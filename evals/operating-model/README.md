@@ -16,7 +16,7 @@ This is the behavioural eval for `#15521` (extending the patterns of
 3. **Declared pack-relation compliance across the 5 bridges** — Goals, Product,
    Marketing, Architecture, Work nesting: every required edge must be a
    predicate declared in `packs/*/manifest.yaml`, with the declared endpoint
-   kinds and direction, not a prose sentence in a field.
+   kinds and edge orientation, not a prose sentence in a field.
 4. **Query walkability** — can the graph answer *"Which goals and customer pain
    points does Epic X serve?"* by walking `epic -> goal` and
    `epic -> issue -> feature -> customerProblem`?

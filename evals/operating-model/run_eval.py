@@ -34,14 +34,12 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parents[1]
 FIXTURES = HERE / "fixtures"
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import grader  # noqa: E402
 
-PASS_THRESHOLD = 0.80
 _DASHBOARD_URL_DEFAULT = "https://app.premiselabs.co"
 _MANAGED_KEYS = (
     "OPENROUTER_API_KEY",
@@ -146,6 +144,11 @@ def collect_mcp_observations(
     saved_sdk = getattr(mcp_server, "sdk", None)
     saved_cached = getattr(mcp_server, "_sdk", None)
     saved_dashboard = os.environ.get("TORTOISE_DASHBOARD_URL")
+    # Tier 0 must emit no analytics/network: neutralize the dispatch telemetry
+    # seam for the duration of the observation calls.
+    saved_telemetry = getattr(mcp_server, "_emit_mcp_tool_call_telemetry", None)
+    if saved_telemetry is not None:
+        mcp_server._emit_mcp_tool_call_telemetry = lambda *a, **k: None
     tokens = [
         (mcp_auth._transport_mode, mcp_auth._transport_mode.set("stdio")),
         (mcp_auth._current_org_id, mcp_auth._current_org_id.set(None)),
@@ -197,6 +200,8 @@ def collect_mcp_observations(
                 var.reset(token)
         mcp_server.sdk = saved_sdk
         mcp_server._sdk = saved_cached
+        if saved_telemetry is not None:
+            mcp_server._emit_mcp_tool_call_telemetry = saved_telemetry
         if saved_dashboard is None:
             os.environ.pop("TORTOISE_DASHBOARD_URL", None)
         else:
@@ -461,6 +466,20 @@ def run_tier2_mcp_agent(
                     "abstention": 0.0 if label == "neg" else None,
                     "passed": False,
                     "error": "agent timed out after 1800s",
+                }
+                continue
+            except Exception as exc:
+                if proc.poll() is None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    with contextlib.suppress(Exception):
+                        proc.communicate(timeout=30)
+                run_rows[label] = {
+                    "mode": "positive" if label == "pos" else "negative_control",
+                    "overall": 0.0,
+                    "abstention": 0.0 if label == "neg" else None,
+                    "passed": False,
+                    "error": f"agent run failed: {type(exc).__name__}: {exc}",
                 }
                 continue
             sdk = TortoiseSDK(target_path)

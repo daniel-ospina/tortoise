@@ -29,7 +29,6 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parents[1]
 SPEC_PATH = HERE / "fixtures" / "expected.json"
 
 _LAYER_PROP = {
@@ -261,8 +260,27 @@ def _relation_declarations() -> tuple[list[dict[str, Any]], set[str]]:
     return rows, allowed
 
 
-def _edge_matches(edge: dict[str, Any], predicate: str) -> bool:
-    return edge["predicate"].casefold() == predicate.casefold()
+def _candidate_predicates(from_kind: str, to_kind: str, stated: str) -> set[str]:
+    """Predicates that legitimately satisfy a stated bridge relation.
+
+    The product's declared-hierarchy write path rewrites some stated predicates
+    to the declared hierarchy predicate for the kind pair (e.g. ``contains`` /
+    ``decomposesInto`` -> ``hasPart`` on the extractor path). A graph written by
+    that path stores the rewritten predicate, so the bridge must accept it.
+    """
+    candidates = {stated.casefold()}
+    try:
+        from tortoise.domain_loader import _get_registry
+        from tortoise.pack_hierarchy import HIERARCHY_STRUCTURAL, plan_hierarchy_edges
+
+        for edge in plan_hierarchy_edges(
+            [(from_kind, "a", to_kind, "b")], _get_registry()
+        ):
+            if edge.write_path == HIERARCHY_STRUCTURAL and edge.predicate:
+                candidates.add(str(edge.predicate).casefold())
+    except Exception:
+        pass
+    return candidates
 
 
 def grade_positive(
@@ -362,13 +380,15 @@ def grade_positive(
                 entry["reason"] = "endpoint_missing"
                 bridge_results.append(entry)
                 continue
+            candidates = _candidate_predicates(
+                from_node["kind"], to_node["kind"], req["predicate"]
+            )
             found = next(
                 (
                     edge for edge in edges
                     if edge["from_id"] == from_node["id"]
                     and edge["to_id"] == to_node["id"]
-                    and _edge_matches(edge, req["predicate"])
-                    and edge.get("direction") != "<-"
+                    and str(edge["predicate"]).casefold() in candidates
                 ),
                 None,
             )
@@ -468,9 +488,10 @@ def grade_positive(
     workspace_url_measured = mcp_observations is not None and (
         bool(ws_observations) or bool(spec.get("mcp_calls"))
     )
+    expected_calls = len(spec.get("mcp_calls") or [])
     workspace_url_score = (
-        ws_valid / len(ws_observations)
-        if ws_observations
+        ws_valid / max(len(ws_observations), expected_calls)
+        if (ws_observations or expected_calls)
         else 0.0
     )
 
@@ -509,6 +530,9 @@ def grade_positive(
         and walkability >= 0.80
         and (not workspace_url_measured or workspace_url_score >= 0.80)
         and projection["score"] >= 0.80
+        and projection.get("goal_cascade", {}).get("score", 0.0) >= 0.80
+        and projection.get("decisions", {}).get("score", 0.0) >= 0.80
+        and projection.get("business_model_blueprint", {}).get("score", 0.0) >= 0.80
         and not kind_errors
     )
     return {
@@ -635,12 +659,12 @@ def _grade_projections(
                 t = entities_by_key.get(req["to"])
                 if not f or not t or f["layer"] not in ("Object", "Subject") or t["layer"] not in ("Object", "Subject"):
                     continue
-                expected_bp.append((
-                    _bare_kind(f["kind"]),
-                    req["predicate"].casefold(),
-                    _bare_kind(t["kind"]),
-                ))
-        found_bp = [edge for edge in expected_bp if edge in actual_edges]
+                candidates = _candidate_predicates(f["kind"], t["kind"], req["predicate"])
+                expected_bp.append({
+                    (_bare_kind(f["kind"]), cand, _bare_kind(t["kind"]))
+                    for cand in candidates
+                })
+        found_bp = [edges_set for edges_set in expected_bp if edges_set & actual_edges]
         bp_score = (
             len(found_bp) / len(expected_bp)
             if expected_bp

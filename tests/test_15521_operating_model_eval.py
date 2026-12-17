@@ -173,6 +173,21 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert url_only["passed"] is False
     assert url_only["scores"]["workspace_url"] == 0.0
 
+    # A graph written through the extractor path stores the declared hierarchy
+    # predicate (contains/decomposesInto -> hasPart) and must still pass.
+    extracted_script = json.loads(json.dumps(positive_script))
+    for edge in extracted_script["edges"]:
+        if edge["predicate"] in ("contains", "decomposesInto"):
+            edge["predicate"] = "hasPart"
+            edge.pop("direction", None)
+    ext = sdk_factory()
+    try:
+        run_eval.seed_scripted(ext, extracted_script)
+        extractor_written = run_eval._evaluate_positive(ext, spec)
+    finally:
+        ext.close()
+    assert extractor_written["passed"] is True
+
 
 def test_tier2_refuses_without_a_provider_key(monkeypatch):
     for key in run_eval._MANAGED_KEYS:
@@ -209,6 +224,7 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "from tortoise.sdk import TortoiseSDK\n"
         "prompt = sys.argv[-1]\n"
         "db = os.environ['TORTOISE_DB_PATH']\n"
+        "assert os.path.isabs(db)\n"
         "assert os.environ['TORTOISE_DB_URI'] == ''\n"
         "assert os.environ['TORTOISE_API_KEY'] == ''\n"
         "raw = Path('.mcp.json').read_text()\n"
@@ -221,11 +237,29 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         f"    run_eval.seed_scripted(sdk, json.loads(Path({str(script_path)!r}).read_text()))\n"
         "    sdk.close()\n"
     )
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     report = run_eval.run_tier2_mcp_agent(
         grader.load_spec(),
         k=1,
         agent_cmd=f"{sys.executable} {fake_agent}",
+        db_path="rel.db",
     )
     assert report["summary"]["passes"] == 1
     assert report["summary"]["pass_rate"] == 1.0
+
+
+def test_tier2_mcp_agent_records_an_unlaunchable_agent_as_a_failed_run(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-fixture-not-a-real-key")
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    report = run_eval.run_tier2_mcp_agent(
+        grader.load_spec(),
+        k=1,
+        agent_cmd="/nonexistent-operating-model-agent-binary",
+    )
+    assert report["summary"]["passes"] == 0
+    assert report["summary"]["pass_rate"] == 0.0
+    assert all(
+        run["positive"].get("passed") is False
+        for run in report["summary"]["runs"]
+    )
