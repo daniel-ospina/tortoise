@@ -114,7 +114,8 @@ def _modulated(base, strength):
     """
     return base * mitigation_factor_for_strength(strength) ** 0.5
 # Confidence delta the strong (0.50) mitigation must produce downstream
-# (measured ~0.064 on this suite's EP config; threshold is 2x below it).
+# (~0.064 was measured on the pre-v3.47 weight basis; the 0.03 threshold keeps
+# 2x headroom and is unaffected by the v3.47 basis change).
 STRONG_DELTA_MIN = 0.03
 
 SANCTIONED_STRENGTHS = (0.10, 0.30, 0.50)
@@ -223,7 +224,8 @@ class TestWeightMovesByDeclaredDecay:
         unmitigated run (delta below STRONG_DELTA_MIN), because the weight was
         never applied.
         Reachable: the T0 source drives a real EP cascade onto the unevidenced
-        downstream claim, measured ~0.064 at strength 0.50.
+        downstream claim (the ~0.064 figure was measured pre-v3.47; the
+        assertion uses the conservative 0.03 threshold).
         Mutation (RED): neuter the strength application — the two runs become
         identical and the delta assertion fails.
         """
@@ -545,9 +547,10 @@ class TestRetractionStopsTheDampener:
     def test_retracting_a_mitigation_restores_the_weight(self):
         """The named #9962 test: mitigate → retract → the weight is undamped.
 
-        Failing state (measured on origin/main@4c797596d, 2026-10-25):
-        ``w_eff`` stays 0.5000 after ``retract_point`` because the
-        ``mitigated_by`` read has no status predicate.
+        Failing state (measured on origin/main@4c797596d, 2026-10-25, on the
+        pre-v3.47 base-1.0 basis): ``w_eff`` stays 0.5000 after
+        ``retract_point`` because the ``mitigated_by`` read has no status
+        predicate.
         Reachable: a real ``mitigate_operator`` write on a real IMPL operator,
         then the real ``retract_point`` door, read back by the real
         factor-extraction path.
@@ -705,8 +708,9 @@ class TestMitigationIsBornCurrent:
         tests above leave uncovered: ``mitigate_operator`` re-uses an existing
         mitigation instead of minting a duplicate. Once the read prices
         ``m.status``, updating a RETRACTED node in place would report success
-        and dampen nothing (measured before this guard: weight stayed 1.0000
-        with the node still ``retracted``) — the same silent no-op the missing
+        and dampen nothing (measured before this guard on the pre-v3.47
+        base-1.0 basis: weight stayed 1.0000 with the node still
+        ``retracted``) — the same silent no-op the missing
         status caused. Retraction is terminal, so the node is not revived: the
         re-assertion is a NEW mitigation Point and the retracted one keeps its
         history, which the max-strength read then ignores.
@@ -880,7 +884,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
         after = compute_operator_weight(proj, op_id)
         assert after == pytest.approx(IMPL_BASE_WEIGHT), (
             "a crash-retry reinstated a retraction a human made: "
-            f"undamped=1.0, after redelivery={after}")
+            f"undamped={IMPL_BASE_WEIGHT}, after redelivery={after}")
         assert second["warnings"] == [], second["warnings"]
 
     def test_a_redelivery_of_a_strengthless_legacy_mitigation_is_a_redelivery(

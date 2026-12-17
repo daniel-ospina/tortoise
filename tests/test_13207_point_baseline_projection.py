@@ -24,9 +24,10 @@ over the whole producer→record→cache loop, not one assertion per key:
    statement the projection builds binds the COMPLETE triple;
 2. an unsourced point stores NO baseline triple in graph or record (v3.47 P1:
    the universal Beta(1,1) default is the ABSENCE of a baseline);
-3. a record-sourced rebuild re-derives the EP pair from the record's truth, so a
-   rebuilt point is calibrated instead of silently EP-inert (#8699's class, one
-   lane over);
+3. a record-sourced rebuild re-derives the EP pair from the record's truth for
+   points the record holds a baseline for, so such a rebuilt point is
+   calibrated instead of silently EP-inert (#8699's class, one lane over); an
+   unsourced point stays absent/uncalibrated (Beta(1,1) is the absence);
 4. a caller cannot forge the record's own names through a props bag.
 
 The REAL-POSTGRES proof that these statements satisfy both CHECKs is the PGlite
@@ -134,14 +135,17 @@ def test_a_system_default_point_produces_no_storable_triple(armed):
 
 
 def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
-    """The cache half: a record-sourced rebuild yields CALIBRATED points.
+    """The cache half: a record-sourced rebuild re-derives calibrated points.
 
     `rebuild_from_record` materialises what the record holds — the author-set
-    triple and the `baseline_system_default` marker — and the EP scalars are
-    DERIVED, so they must come back or every rebuilt point reads as uncalibrated
+    triple (and, for legacy/credibility-stamped rows, the
+    `baseline_system_default` marker) — and the EP scalars are DERIVED, so they
+    must come back for those points or they read as uncalibrated
     (`compute_confidence(require_calibration=True)` raises, EP treats it as
-    prior-less). The pre-hydration state is asserted too: that is the defect,
-    and asserting it is what keeps this test from passing vacuously.
+    prior-less). An unsourced point carries no stored baseline (v3.47 P1) and
+    the hydration leaves it absent/uncalibrated. The pre-hydration state is
+    asserted too: that is the defect, and asserting it is what keeps this test
+    from passing vacuously.
     """
     sdk, _log = armed
     author = sdk._create_point("statement", "an authored claim",

@@ -230,8 +230,9 @@ class TestMitigatedBySurvivesRebuild:
         """``w_eff`` before the rebuild == ``w_eff`` after it.
 
         Failing state (pre-fix): post-rebuild weight reads the undecayed base
-        (4.0) instead of ``base * M(strength)**0.5`` — ~2.828 at
-        strength=0.50 is the first parametrisation to RED.
+        (4.0) instead of ``base * M(strength)**0.5`` — ~3.578 at
+        strength=0.10 is the first parametrisation to RED (and ~2.828 at
+        0.50).
         """
         sdk, events = _fresh_sdk(tmp_path)
         try:
@@ -653,9 +654,10 @@ class TestMitigatedBySurvivesRebuild:
         ``mitigate_operator`` accepts one (the range check passes for
         ``False``/``True``), ``weights.mitigation_factor_for_strength`` clamps it
         to the band edge, and the node stores it. Refusing it in the gate would
-        silently drop a real mitigation's edge — measured ``w_eff`` 0.9 live ->
-        1.0 rebuilt for ``False``. Rejecting a bool belongs at the WRITER, as
-        its own decision; the fold mirrors what the writer accepted.
+        silently drop a real mitigation's edge — measured ``w_eff`` ~3.578 live
+        -> 4.0 rebuilt for ``False`` (0.10 → ×0.80, then M**0.5 on the 4.0
+        base). Rejecting a bool belongs at the WRITER, as its own decision; the
+        fold mirrors what the writer accepted.
         """
         sdk, events = _fresh_sdk(tmp_path)
         try:
