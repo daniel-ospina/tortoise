@@ -11004,7 +11004,13 @@ def _coerce_props(props: dict) -> dict:
         # Explicit top-level kwargs are the caller's more specific intent —
         # they win over nested props on collision (mirrors the MCP server,
         # where explicit tool args override user-supplied props).
-        props.update({k: v for k, v in nested.items() if k not in props})
+        # ⛔ Iterate the RAW table, not ``nested.items()``: a dict subclass can
+        # override ``items()`` to SYNTHESIZE keys the underlying table (which
+        # ``json.dumps`` and the fold read) does not hold. Folding those keys
+        # here would make the writer raise on a coordinate the guards
+        # (``_raw_items``) never see — the fail-open the nested-event Phase-1
+        # guard exists to prevent (#16527 review, synthesizing-mapping class).
+        props.update({k: v for k, v in _raw_items(nested) if k not in props})
     elif nested is not None:
         # Scalar 'props' value — restore as a literal property.
         props["props"] = nested
@@ -44633,7 +44639,12 @@ class TortoiseSDK:
             self._check_item_shape("sources", i, item, viols)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            item = dict(item)
+            # ⛔ Copy the RAW table (``_raw_items``), not ``dict(item)``: a
+            # dict subclass can synthesize keys through ``__iter__``/``items``
+            # that ``json.dumps`` and the fold never read — normalizing them
+            # here would make the writer raise on a coordinate Phase 1's
+            # ``_raw_items`` walk never saw (#16527 synthesizing-mapping class).
+            item = dict(_raw_items(item))
             ref = item.pop("ref", None)
             url = item.pop("url", None)
             source_kind = item.pop("sourceKind", None)
@@ -44747,7 +44758,8 @@ class TortoiseSDK:
             self._check_item_shape("points", i, item, viols, source_refs=source_refs)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            item = dict(item)
+            # ⛔ Copy the RAW table (see the sources loop above).
+            item = dict(_raw_items(item))
             ref = item.pop("ref", None)
             # CYCLE-25: kind-absent DEFAULTS to 'statement' (v3.8 canonical —
             # the extraction write kind). Legacy kinds are write-compat; the
@@ -44857,7 +44869,8 @@ class TortoiseSDK:
             self._check_item_shape("entities", i, item, viols)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            item = dict(item)
+            # ⛔ Copy the RAW table (see the sources loop above).
+            item = dict(_raw_items(item))
             ref = item.pop("ref", None)
             etype = _type_text(item.pop("type", None))
             name = item.pop("name", None)

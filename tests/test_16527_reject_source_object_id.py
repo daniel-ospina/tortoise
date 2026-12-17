@@ -100,6 +100,42 @@ class _HiddenPropsGetDict(dict):
         return dict.get(self, key, default)
 
 
+class _SynthItemsDict(dict):
+    """A dict subclass that SYNTHESIZES extra keys via ``items()``.
+
+    The synthesized keys are NOT in the underlying table, so ``json.dumps``
+    and the fold never read them; a writer that iterates ``.items()`` sees
+    them while a ``_raw_items`` guard does not.
+    """
+
+    def __init__(self, real, synth):
+        super().__init__(real)
+        self._synth = dict(synth)
+
+    def items(self):
+        yield from dict.items(self)
+        yield from self._synth.items()
+
+
+class _SynthKeysDict(dict):
+    """A dict subclass that SYNTHESIZES extra keys via keys/iter/getitem."""
+
+    def __init__(self, real, synth):
+        super().__init__(real)
+        self._synth = dict(synth)
+
+    def __iter__(self):
+        return iter(list(dict.keys(self)) + list(self._synth))
+
+    def keys(self):
+        return list(dict.keys(self)) + list(self._synth)
+
+    def __getitem__(self, key):
+        if key in self._synth and key not in self:
+            return self._synth[key]
+        return dict.__getitem__(self, key)
+
+
 def _indexer(transport: MockGitHubTransport) -> GitHubIndexer:
     return GitHubIndexer("fake-token", httpx_client=httpx.AsyncClient(transport=transport))
 
@@ -386,6 +422,37 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             ).result_set[0][0] == 0, (
                 f"the {label} bundle was refused AFTER committing an earlier "
                 "bundle item")
+
+        # #16527 review (synthesizing-mapping class): a dict subclass that
+        # SYNTHESIZES keys through the overridable mapping protocol must not
+        # make the writer raise mid-bundle. ``json.dumps`` and the fold read
+        # only the underlying table, so the writer and Phase 1 must read the
+        # SAME view — the synthesized coordinate is silently dropped, never a
+        # partial-mutation abort and never a forged reference edge.
+        for label, entity_item in (
+            ("synth-items-props", {
+                "type": "subject", "name": "S-poison",
+                "props": _SynthItemsDict(
+                    {"harmless": 1},
+                    {"event": {"sourceObjectId": victim}}),
+            }),
+            ("synth-keys-item", _SynthKeysDict(
+                {"type": "subject", "name": "S"},
+                {"event": {"sourceObjectId": victim}})),
+        ):
+            leading_content = f"leading point before {label} bundle"
+            sdk._ingest({
+                "points": [{"content": leading_content}],
+                "entities": [entity_item],
+            })
+            assert proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.content = $c RETURN count(p)",
+                params={"c": leading_content},
+            ).result_set[0][0] == 1, (
+                f"the {label} bundle was wrongly refused mid-write")
+            assert proj.g.ro_query(
+                refs_cypher, params={"id": victim}).result_set[0][0] == 0, (
+                f"the {label} synthesized coordinate forged a reference edge")
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(
