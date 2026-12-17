@@ -4854,6 +4854,19 @@ class _EntityHandlers:
             "ELSE coalesce(d.journal_only, false) END",
             {"keys": keys, "sid": sid, "kind": kind, "seq": seq},
         )
+        if seq is not None:
+            # Restore writes BOTH the dated journal spelling and the undated
+            # payload alias as markers at this seq; clearing only the refused
+            # event's own token keys leaves the sibling spelling flagged as
+            # unbound upgrade evidence, refusing a later genuinely new
+            # delivery that the record accepts.
+            self._exec_skos_cypher(
+                self.g,
+                "MATCH (d:Meta) WHERE d.key STARTS WITH 'skos:SessionDelivery:' "
+                "AND d.seq = $seq AND d.session = $sid "
+                "SET d.journal_only = false",
+                {"seq": seq, "sid": sid},
+            )
 
     def _session_delivery_mark(self, ev: dict, kind: str, seq: int | None) -> None:
         """Persist the delivery evidence and the session's latest tombstone."""

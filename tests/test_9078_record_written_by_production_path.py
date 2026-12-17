@@ -4361,6 +4361,33 @@ def test_session_refusal_markers_preserve_prior_state_and_clear_upgrade_binding(
         apply([bd_new], start=13)
         assert state(sid_b) == ([], [])
 
+        # The sibling (dated) journal spelling captured at restore must also
+        # stop being unbound upgrade evidence after the refusal binds its seq.
+        sid_c = "sess-refuse-upgrade-dated"
+        c1 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 1}
+        cd_old = {"type": "SessionDeleted", "id": sid_c}
+        c2 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 5,
+              "ts": "2026-12-14T14:00:09Z"}
+        apply([c1, cd_old, c2], start=20)
+        assert state(sid_c) == ([[sid_c, 5]], [[sid_c, 5]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.session_delivery_binding "
+                "WHERE org_id=%s AND graph_id=%s", tenant)
+            cur.execute(
+                "SELECT recorded_at FROM public.journal_event "
+                "WHERE org_id=%s AND graph_id=%s AND seq=%s",
+                (*tenant, 21))
+            cd_recorded_at = cur.fetchone()[0]
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        apply([cd_old], start=21)
+        cd_new = {"type": "SessionDeleted", "id": sid_c,
+                  "ts": cd_recorded_at.isoformat(), "event_id": "evt-new-c"}
+        apply([cd_new], start=23)
+        assert state(sid_c) == ([], [])
+
 
 def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
     """Unpositioned deliveries order after numbered; fresh identified

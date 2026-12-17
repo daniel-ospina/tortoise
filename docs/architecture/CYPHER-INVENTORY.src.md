@@ -1287,9 +1287,9 @@ remain outside the static count, as tracked in #16039.
 
 ⛔ **MERGE RESOLUTION (`#16503` × `origin/main` `1972e6e5b9`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree.** Composes `#16503`'s six static SKOS read sites (`tortoise/consistency.py::_graph_skos_view` two `plain` + one `adjacency`, `tortoise/record_reconcile.py` three `adjacency`) onto `origin/main`'s `#16456` / `#16538` / `#16534` baseline.
 
-⛔ **MERGE RESOLUTION (`#16378` Slice 2, `feat/16378-session-retry-durability` × `origin/main` `8314e989b9ef`, `#16565`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree.** Composes `main`'s #16565 embed-write-queue movement (`files_scanned` 365, `unresolved` 109, `partial` 379, `shape_plain` write 300) with this branch's Session retry additions (`sites` **1522**, `candidates`/`shape_plain_read` **678**, `shape_plain` **984** = read **678** + write **306**, `non_cypher_door_calls` **337**, `ast_door_calls` **1859** = 1522 + 337; `files` **114**, `files_scanned` **365**, `unresolved`/`shape_unresolved`/`shape_unresolved_unresolved` **109**, `partial` **379**, `adjacency` **373** (250/123), `ep` **31** (20/11), `ddl` **17**, `traversal` **6**, `fulltext` **2**). Re-measured by the tool at this head (**25 pinned counts match**).
+⛔ **MERGE RESOLUTION (`#16378` Slice 2, `feat/16378-session-retry-durability` × `origin/main` `8314e989b9ef`, `#16565`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree.** Composes `main`'s #16565 embed-write-queue movement (`files_scanned` 365, `unresolved` 109, `partial` 379, `shape_plain` write 300) with this branch's Session retry additions (`sites` **1523**, `candidates`/`shape_plain_read` **678**, `shape_plain` **985** = read **678** + write **307**, `non_cypher_door_calls` **337**, `ast_door_calls` **1860** = 1523 + 337; `files` **114**, `files_scanned` **365**, `unresolved`/`shape_unresolved`/`shape_unresolved_unresolved` **109**, `partial` **379**, `adjacency` **373** (250/123), `ep` **31** (20/11), `ddl` **17**, `traversal` **6**, `fulltext` **2**). Re-measured by the tool at this head (**25 pinned counts match**).
 
-<!-- cypher-inventory:sites = 1522 -->
+<!-- cypher-inventory:sites = 1523 -->
 <!-- cypher-inventory:files = 114 -->
 <!-- cypher-inventory:files_scanned = 365 -->
 <!-- cypher-inventory:unresolved = 109 -->
@@ -1298,11 +1298,11 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_ddl = 17 -->
 <!-- cypher-inventory:shape_ep = 31 -->
 <!-- cypher-inventory:shape_fulltext = 2 -->
-<!-- cypher-inventory:shape_plain = 984 -->
+<!-- cypher-inventory:shape_plain = 985 -->
 <!-- cypher-inventory:shape_traversal = 6 -->
 <!-- cypher-inventory:shape_unresolved = 109 -->
 <!-- cypher-inventory:shape_plain_read = 678 -->
-<!-- cypher-inventory:shape_plain_write = 306 -->
+<!-- cypher-inventory:shape_plain_write = 307 -->
 <!-- cypher-inventory:shape_adjacency_read = 250 -->
 <!-- cypher-inventory:shape_adjacency_write = 123 -->
 <!-- cypher-inventory:shape_ep_read = 20 -->
@@ -1312,7 +1312,7 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
 <!-- cypher-inventory:shape_unresolved_unresolved = 109 -->
 <!-- cypher-inventory:non_cypher_door_calls = 337 -->
-<!-- cypher-inventory:ast_door_calls = 1859 -->
+<!-- cypher-inventory:ast_door_calls = 1860 -->
 <!-- cypher-inventory:partial = 379 -->
 
 **Re-cut by PR #16565 (#16529, bounded async write-embedding queue + HTTP embed server) — TWO scanned product modules, no new statement site.** `files_scanned` 363→**365**; the deferred landing's statement is built in `tortoise/embed_write_queue.py::apply_deferred_embedding` and issued through `tortoise/vector_write.py::_embedding_door` (the module's single `store.query(` door, which keeps the `sdk_privatise` untyped-receiver ratchet flat at 12074), so the one door site's statement is now built by the caller and re-classifies ONE `plain` WRITE → `unresolved`: `sites` **1511**, `files` **114**, `shape_plain` 974→**973** (read **673**, write 301→**300**), `unresolved` / `shape_unresolved` / `shape_unresolved_unresolved` 108→**109**, `partial` 380→**379**, `ast_door_calls` **1840** (= 1511 + 329 non-Cypher). Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).
