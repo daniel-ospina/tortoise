@@ -265,6 +265,28 @@ def test_queue_callbacks_run_in_the_submitters_context():
         assert q.stop(drain=True)
 
 
+def test_queue_start_failure_last_error_is_type_only(monkeypatch):
+    """A thread-start failure publishes only the exception TYPE on /health's
+    last_error while on_decline still receives the detailed reason."""
+    q = WriteEmbedQueue(max_queue=2)
+
+    def _boom_start():
+        raise RuntimeError("secret thread pool detail")
+
+    monkeypatch.setattr(q, "_ensure_started", _boom_start)
+    declines: list[str] = []
+    try:
+        assert q.submit(["x"], on_vectors=lambda rows: None,
+                        on_decline=declines.append, label="start-fail") is False
+        last_error = q.stats()["last_error"] or ""
+        assert "queue_start_failed: RuntimeError" in last_error
+        assert "secret thread pool detail" not in last_error
+        assert q.stats()["failed"] == 1
+        assert declines and "secret thread pool detail" in declines[0]
+    finally:
+        q.stop(drain=False, timeout=2.0)
+
+
 def test_callback_failure_last_error_is_type_only():
     """The on_vectors (landed-0) failure branch publishes only the exception
     TYPE on /health — never the raised message."""
@@ -974,6 +996,7 @@ def test_http_server_fail_closed_arms():
         status, body = _post_embed(server, None, token="secret",
                                    raw=b"{" + b" " * (8 * 1024 * 1024))
         assert status == 400, body
+        assert body.get("error") == "invalid body length", body
         status, body = _post_embed(server, {"model": "test-model",
                                             "texts": ["a"]})
         assert status == 401, body
@@ -1024,6 +1047,7 @@ def test_http_server_over_cap_body_answers_400_not_broken_pipe(monkeypatch):
         status, body = _post_embed(server, None, token="secret",
                                    raw=b"x" * (8 * 1024 * 1024))
         assert status == 400, body
+        assert body.get("error") == "invalid body length", body
 
 
 def test_http_server_non_ascii_bearer_token_answers_401():
