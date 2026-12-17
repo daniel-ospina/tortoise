@@ -26,6 +26,7 @@ from unittest import mock
 
 import pytest
 
+from tests.test_hosted_api import TEST_ORG_ID  # fixture side effects
 from tortoise import mcp_server as mcp
 from tortoise.embeddings import EMBEDDING_DIM
 from tortoise.sdk import TortoiseSDK
@@ -235,7 +236,7 @@ def hosted_env(tmp_path, monkeypatch):
     monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
     ha._FALLBACK_KEEPALIVE.clear()
     team = {
-        "org_id": "team-001", "key_id": "test-key-001", "tier": "free",
+        "org_id": TEST_ORG_ID, "key_id": "test-key-001", "tier": "free",
         "graph_id": None, "scopes": [], "legacy_full_access": True,
         "delegation_depth": None, "created_by_key_id": None,
         "max_users": 1, "max_graphs": 1, "max_points": 10000,
@@ -302,7 +303,7 @@ def test_rest_create_point_honors_idempotency_key_and_header(hosted_client):
     assert r5.json()["id"] == r6.json()["id"]
 
     import tortoise.hosted_api as ha
-    sdk = ha._make_sdk(namespace="team-001")
+    sdk = ha._make_sdk(namespace=TEST_ORG_ID)
     try:
         assert _point_count(sdk) == 3, "REST keyed replays minted extra Points"
     finally:
@@ -354,7 +355,7 @@ def test_hosted_rest_cancelled_keyed_write_settles_claim_and_replays(hosted_env,
     assert r2.status_code == 200, r2.text
     assert r1.json()["id"] == r2.json()["id"]
     assert len(calls) == 1, "replay after cancellation re-ran the write"
-    sdk = ha._make_sdk(namespace="team-001")
+    sdk = ha._make_sdk(namespace=TEST_ORG_ID)
     try:
         assert _point_count(sdk) == 1
     finally:
@@ -406,7 +407,7 @@ def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
     assert r2.json()["id"] in dream_calls[0]
     assert len(write_op_calls) == 1
 
-    sdk = ha._make_sdk(namespace="team-001")
+    sdk = ha._make_sdk(namespace=TEST_ORG_ID)
     try:
         assert _point_count(sdk) == 1, "about-edge failure allowed a duplicate Point"
     finally:
@@ -880,7 +881,7 @@ def test_hosted_rest_504_wait_bound_refusal_then_keyed_replay(
         assert r3.status_code == 200, r3.text
         assert r2.json()["id"] == r3.json()["id"]
         assert len(calls) == 1, "replay after 504 re-ran the write"
-    sdk = ha._make_sdk(namespace="team-001")
+    sdk = ha._make_sdk(namespace=TEST_ORG_ID)
     try:
         assert _point_count(sdk) == 1, "504 replay minted a duplicate Point"
     finally:
@@ -966,7 +967,7 @@ def test_quota_refused_keyed_write_releases_claim_and_is_retryable(
     r2 = client.post("/v1/points", json=payload)
     assert r2.status_code == 200, r2.text
     assert len(calls) == 2, "the quota-refused claim was not released for retry"
-    sdk = ha._make_sdk(namespace="team-001")
+    sdk = ha._make_sdk(namespace=TEST_ORG_ID)
     try:
         assert _point_count(sdk) == 1
     finally:
