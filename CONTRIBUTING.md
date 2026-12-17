@@ -390,7 +390,9 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 > `test_13098_cypher_inventory.py`'s ~25-count pins and its §0/§1 prose arms,
 > `test_memory_md_hygiene.py`'s line cap, and the report/evidence/plan-consistency pins),
 > and where such a check has value it lives in the TOOL that measures it
-> (`tools/cypher_inventory.py --check`, run by `cypher-diff.yml`) rather than in a test.
+> (`tools/cypher_inventory.py` as an on-demand tool; the `--check` count-pin CI step in
+> `cypher-diff.yml` was itself retired by `#16609` as artifact measurement) rather than in
+> a test.
 > **OVERRIDES:** the `invariant-protecting` carve-out above, on TWO of its three examples.
 > (1) *"a cited symbol still exists"* — the owner's rule for `#14924` is that a citation is
 > not behaviour, so the symbol-resolution arms **in the files this change deletes** went with the
