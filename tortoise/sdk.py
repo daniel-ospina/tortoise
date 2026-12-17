@@ -1012,9 +1012,10 @@ def _kind_invisible_char(kind: str) -> str | None:
 def _embedder_engine_kick_allowed() -> bool:
     """Whether ENGINE INIT should kick the in-process encoder warm-up (#14186 F5).
 
-    ``False`` when the seam's backing is ``worker`` / ``external``: this process
-    runs no forward pass on those, so an eager load is a 432 MB copy nothing
-    consults — the RSS the ``worker`` backing exists to remove (#13674).
+    ``False`` when NEITHER lane runs a forward pass in this process: the query
+    backing ``worker`` / ``external`` AND no independent ``inprocess`` write
+    backing (#16528) — an eager load is then a 432 MB copy nothing consults —
+    the RSS the ``worker`` backing exists to remove (#13674).
 
     ⛔ FAILS SAFE, in the opposite direction from a skip: a seam that cannot be
     imported answers ``True`` (warm), mirroring ``hosted_api._lifespan``'s
@@ -1026,9 +1027,9 @@ def _embedder_engine_kick_allowed() -> bool:
     inprocess ⇒ yes, unreadable seam ⇒ yes) are pinnable without building a graph.
     """
     try:
-        from .embed_seam import encodes_in_process
+        from .embed_seam import encodes_in_process, write_encodes_in_process
 
-        return encodes_in_process()
+        return encodes_in_process() or write_encodes_in_process()
     except Exception:  # noqa: BLE001, RUF100 — an unreadable seam warms
         return True
 
@@ -57210,6 +57211,14 @@ class TortoiseSDK:
         _include_internal_meta: bool = False,
         _skip_cold_embed_warmup: bool = False,
         _include_decisions: bool = False,
+        # #16532: PRIVATE — the per-read dense-query vector cache. The
+        # supplemental decision leg (#15525) runs a nested
+        # ``_tortoise_fts_query`` over the SAME query text; sharing the one
+        # encoded vector between the two legs keeps a single read to ONE
+        # embed-seam encode instead of submitting the identical text twice.
+        # Created per top-level call (never global), keyed by the dense query
+        # text, and holds successful vectors only.
+        _query_vec_cache: dict[str, list[float]] | None = None,
         _disable_structural: bool = False,
         pool_size: int | None = None,
         leg_trace: list[dict] | None = None,
@@ -58449,6 +58458,14 @@ class TortoiseSDK:
         _decision_failed = False
         _decision_degraded = False
         _decision_filtered = False
+        # #16532: one dense-query encode per read. The supplemental decision leg
+        # below runs a nested read over the SAME query text, so without sharing
+        # the encoded vector the read submitted the identical text to the embed
+        # seam twice — two model inputs, two queue tickets, and (for a read
+        # whose refusal had already published) a second live-looking encode that
+        # a refused-org check could not tell apart from a live read's own leg.
+        if _query_vec_cache is None:
+            _query_vec_cache = {}
         if _arm_decision_leg:
             try:
                 _decision_rows = self._tortoise_fts_query(
@@ -58468,6 +58485,7 @@ class TortoiseSDK:
                     _lexical_only=_lexical_only,
                     _skip_cold_embed_warmup=_skip_cold_embed_warmup,
                     _include_decisions=False,
+                    _query_vec_cache=_query_vec_cache,
                     _disable_structural=(kind is None and not _kinds),
                     suppress_ended_route=True,
                     _record_reads=False,
@@ -58797,6 +58815,27 @@ class TortoiseSDK:
         # encoder bug or a shape error is not the flag's contract.
         query_vec = None
         _vec_reason: str | None = None
+        # #16532: reuse a dense vector this read already encoded (the decision
+        # leg above runs first and shares this per-read cache). Successes only:
+        # a declined encode is not cached, so the per-backing decline path below
+        # runs unchanged rather than replaying a failure.
+        _cached_vec = (
+            _query_vec_cache.get(_dense_query)
+            if _query_vec_cache and _dense_query else None)
+        _reuse_cached_vec = bool(
+            _cached_vec is not None and strategies.get("vector")
+            and query and query.strip())
+        if _reuse_cached_vec:
+            # #16154: a published final refusal aborts the read at the encode
+            # seam's own admission check. Reusing a vector bypasses that call,
+            # so honour the SAME bound read signal here — a refusal published
+            # after the decision leg's encode (but before this leg) must still
+            # end the already-refused read instead of continuing to retrieval.
+            from .query_refusal import current_read_signal as _current_read_signal
+            _read_refusal = _current_read_signal()
+            if _read_refusal is not None and _read_refusal.refused():
+                raise _QueryOmitted()
+            query_vec = _cached_vec
         # ── #14186: WHICH BACKING ENCODES THIS QUERY ────────────────────────
         # The acquire ladder below is a bound on a LOCAL model LOAD (`#13528`):
         # it waits at most `READ_EMBED_BUDGET_S`, then declines so the read's
@@ -58810,7 +58849,8 @@ class TortoiseSDK:
         # breach inside it to `embed_encode` — the step that is actually slow.
         _seam_backing = _embed_seam.resolve_backing()
         _seam_remote = _seam_backing != _embed_seam.BACKING_INPROCESS
-        if strategies.get("vector") and query and query.strip() and _seam_remote:
+        if (not _reuse_cached_vec and strategies.get("vector") and query
+                and query.strip() and _seam_remote):
             _mark_read_stage(STAGE_EMBED_ENCODE)
             _declined = False
             try:
@@ -58842,7 +58882,8 @@ class TortoiseSDK:
                     context="read: the configured embed backing declined",
                     kind=EmbeddingModel.absent_reason())
                 _vec_reason = "encode_failed"
-        elif strategies.get("vector") and query and query.strip():
+        elif (not _reuse_cached_vec and strategies.get("vector") and query
+                and query.strip()):
             from .embeddings import READ_EMBED_BUDGET_S, EmbeddingModel
             from .exceptions import EmbedderUnavailableError
             # #10893: stage marks for the wait-bound breach. `mark` is a NO-OP
@@ -58933,6 +58974,10 @@ class TortoiseSDK:
                     raise
                 except Exception:  # noqa: BLE001, RUF100
                     _vec_reason = "encode_failed"
+        if (query_vec is not None and _query_vec_cache is not None
+                and _dense_query and strategies.get("vector")
+                and query and query.strip()):
+            _query_vec_cache[_dense_query] = query_vec
         if _vec_reason is not None and status_trace is not None:
             # Recorded at the source (the strategy is never submitted) —
             # BEFORE degradation_chain merges its own entries, so the

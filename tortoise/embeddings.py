@@ -1471,8 +1471,12 @@ class EmbeddingModel:
         # (documented retargeting without a restart), and
         # `entity_resolver`/`cross_lens` reach `EmbeddingModel.get()` directly,
         # which loads the local model even under `worker`.
-        if not embed_seam.encodes_in_process():
-            if embed_seam.backing_booting():
+        if not embed_seam.write_encodes_in_process():
+            if embed_seam.write_backing_booting():
+                # Kick a background boot so an independent write worker is
+                # actually constructed and started; a bounded write still
+                # declines rather than waiting on it (#16528 review P3).
+                embed_seam.kick_write_backing_boot()
                 return _WRITE_DECLINE_BACKING_COLD
             return None
         inst = cls._instance
@@ -2134,6 +2138,19 @@ def compute_embeddings(
     """
     if not texts:
         return []
+    return _encode_truncated_batch(texts, max_tokens)
+
+
+def _encode_truncated_batch(
+        texts: list[str], max_tokens: int,
+) -> list[list[float] | None]:
+    """Shared body of :func:`compute_embeddings` and the deferred write queue.
+
+    Truncates every text to ``max_tokens``, encodes through the seam, meters
+    the call, and keeps the #5275 armed refusal on a non-inprocess backing.
+    Shared so the synchronous fold and the opt-in async queue encode the SAME
+    text with the SAME metering/refusal contract (#16529).
+    """
     # ⛔ #14186: only the IN-PROCESS backing needs the local model resolved here.
     # It is the same singleton the seam's in-process backing will use, and the
     # unavailability check below must keep the exact pre-#14186 shape (one
@@ -2141,7 +2158,7 @@ def compute_embeddings(
     # posture moved. A worker or external backing carries its OWN encoder, so
     # demanding a local one would make the seam unable to move the embedder out
     # of this process at all — the whole point of the issue.
-    if (embed_seam.resolve_backing() == embed_seam.BACKING_INPROCESS
+    if (embed_seam.resolve_write_backing() == embed_seam.BACKING_INPROCESS
             and EmbeddingModel.get() is None):
         _note_embed_skip(len(texts))
         return [None] * len(texts)
@@ -2176,11 +2193,11 @@ def compute_embeddings(
         # The in-process backing is deliberately unchanged: its absence exit
         # already reaches ``_unavailable`` through ``get()`` above, so routing a
         # plain encode failure through it would move behaviour no finding covers.
-        if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+        if embed_seam.resolve_write_backing() != embed_seam.BACKING_INPROCESS:
             EmbeddingModel._unavailable(
                 context=(
                     f"write: the embed seam declined on the "
-                    f"{embed_seam.resolve_backing()} backing "
+                    f"{embed_seam.resolve_write_backing()} write backing "
                     f"({type(exc).__name__}: {exc})")[:400],
                 kind=EmbeddingModel.absent_reason())
         return [None] * len(texts)
@@ -2201,6 +2218,25 @@ def compute_embeddings(
         return [embed_seam.vector_to_list(vec) for vec in vecs]
     except Exception:
         return [None] * len(texts)
+
+
+def encode_deferred_texts(
+        texts: list[str], max_tokens: int = EMBED_WORD_BUDGET,
+) -> list[list[float]] | None:
+    """Encode one deferred write-queue batch with the sync path's contract.
+
+    Shares :func:`_encode_truncated_batch` with :func:`compute_embeddings`:
+    the same word-budget truncation, the same metering, and the same #5275
+    armed refusal on a worker/external write backing. Returns ``None`` when
+    any row produced no vector (the queue's "encode declined" arm) rather than
+    a partially-``None`` batch.
+    """
+    if not texts:
+        return []
+    rows = _encode_truncated_batch(list(texts), max_tokens)
+    if any(row is None for row in rows):
+        return None
+    return [row for row in rows if row is not None]
 
 
 def _note_embed_encode(texts: list[str], elapsed_s: float) -> None:
@@ -2420,6 +2456,21 @@ BOUNDED_SCOPE_GRAPH_FOLD = "graph_fold"
 BOUNDED_SCOPE_RECORD_DERIVATION = "record_derivation"
 
 
+def embed_gate_allows(content: object) -> bool:
+    """#16529: would ``encode_for_row`` admit this text past the `#5008` EMBED gate?
+
+    The gate's ONE enforcement point stays `encode_for_row` (pinned by
+    `tests/test_embed_gate_5008.py::test_the_EMBED_flag_is_read_at_the_submission_seam_only`),
+    and the flag itself is read at ONE site, :func:`embed_gate.admit`, which both
+    `encode_for_row` and this pre-submission question call — so the deferred
+    write-embedding path never defers an encode the synchronous seam would
+    refuse, and does not open a second flag read.
+    """
+    if not (isinstance(content, str) and content):
+        return False
+    return embed_gate.admit(content) is None
+
+
 def encode_for_row(
     content: str,
     expected_dim: int | None,
@@ -2516,14 +2567,15 @@ def encode_for_row(
     `graph-scripts/backfill_embeddings.py` (the re-encode tool, whose job is to
     RESTORE vectors — gating it would make it unable to restore one).
     """
-    if embed_gate.embed_gate_enabled():
-        verdict = embed_gate.embedding_verdict(content)
-        if verdict is not None:
-            logger.info(
-                "embed gate: no vector for this row — %s [%s]",
-                verdict["reason"], verdict["rule_id"],
-            )
-            return None
+    verdict = embed_gate.admit(content)
+    if verdict is not None:
+        # Log ONLY the shared rule id: verdict["reason"] embeds a snippet of the
+        # row text, which CodeQL reports as clear-text logging of sensitive data.
+        logger.info(
+            "embed gate: no vector for this row — [%s]",
+            verdict["rule_id"],
+        )
+        return None
     # ⛔ #13224: BOUND the wait for a cold embedder — ONLY for a caller that
     # opted in AND only on a LIVE door. `get()` (reached through
     # `encode_for_store`) blocks up to `_LOAD_TIMEOUT_S` for the load and, during
@@ -2689,7 +2741,7 @@ def _note_cold_write(budget: float, *, reason: str) -> None:
             "`graph-scripts/backfill_embeddings.py` once the backing answers. "
             "Further occurrences are counted on embed metering's `skipped` "
             "term, not logged.",
-            _seam.resolve_backing(),
+            _seam.resolve_write_backing(),
         )
         return
     logger.warning(

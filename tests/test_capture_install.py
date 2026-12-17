@@ -7172,7 +7172,11 @@ _EXPECTED_INSTALL_CONTRACT = {"claude": 14, "codex": 6, "cursor": 7,
                              # BYTES, so an installed generation-1 copy carrying
                              # the old comment would otherwise be accused of
                              # being a LOCAL EDIT it never made.
-                             "antigravity": 2,
+                             # #16076 (Slice 2b) moved 2→3: the SessionStart
+                             # probe now carries `--scope` + `--dir`, so the
+                             # pair bumps together to carry the new behaviour
+                             # to already-installed hosts.
+                             "antigravity": 3,
                              "pi": 42}
 
 

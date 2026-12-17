@@ -94,7 +94,8 @@ The record is three layers, and confidence is derived, never stored on the state
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `IMPL` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write — `->`, `<-`, `<->` or `-` | N-ary | Epistemic (EP confidence) | A supports/implies B. |
 | `NAND` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write — `->`, `<-`, `<->` or `-` | N-ary | Epistemic (EP confidence) | A contradicts B — "A and B can't both be true". `mutuallyExclusive` records `<->`; `refutes` records `->` (the directed attack: the attacker's truth penalises the target, no back-pressure). |
-| `hasPart` | Point → Point | `<->` (composition) | N-ary | Structural via operator label | A contains B (parts/whole cascade). |
+| `coherence` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write — `->`, `<-`, `<->` or `-` | N-ary | Epistemic (EP confidence) | Necessary condition or mutual dependency (§8). `hasPart` and `dependsOn` route to `coherence` with `<-` (requirement → dependent); `coherence` with `<->` models mutual dependency. |
+| `hasPart` | Point → Point | `<-` (composition; requirement → dependent) | N-ary | Structural via `coherence` operator (`hasPart` semantics) | A contains B; routes to `coherence` with `<-` (parts/whole dependency, §8). |
 | `CORRECTS` | Point → Point | unidirectional | 1→1 | — | New point **corrects/replaces** an outdated point — the shared structural replacement marker of supersession and invalidation (§4.7 ‡). Marks the target `outdated: true`. |
 
 **Supersession and invalidation share `CORRECTS`.** `supersede_point(old, new)` marks old `outdated:true`, creates `(new)-[:CORRECTS]->(old)`, and disposes of old's edges; `invalidate_point(id, corrected_by)` does the same but transfers no edges, so the old point retains only the CORRECTS edge as provenance. Only `status='superseded'` separates the two.
@@ -1030,8 +1031,10 @@ supersede_point / invalidate_point          (§3.1: mark old outdated:true,
    → mark affected dirty                    (dirty roots queued)
    → EP re-propagation                      (reverse BFS through IMPL|NAND, max_hops=2)
    → re-persist confidence to affected      (EP runs on dirty roots)
-   → contested-claim detection at query     (variance from persisted α/β;
-     time                                   also surfaced as ep.contested)
+   → contested-claim detection at query     (active opposing conflict —
+     time                                   distinguishing fresh ignorance
+                                            from active debate; surfaced as
+                                            ep.contested)
 ```
 
 **Terminal posterior vacuity decay:** every terminalizing write (retract/supersede/invalidate/assess_source + the rebuild folds) decays the terminal claim to VACUITY — `confidence=0.5`, posterior `(1,1)` — atomically with the status/flag write, so an include-terminal surface never shows a frozen pre-terminal posterior. Decay is UNIFORM across restatement and correction (the old claim is terminal either way; the successor recomputes independently). `ep_alpha`/`ep_beta` are deliberately retained as prior history — there is NO unsupersede path that recovers the old claim's posterior, so the retained prior is the SOLE recovery vector. Every contested computation excludes terminal claims via the shared live predicate (`status ∈ {retracted, superseded, outdated, archived, deprecated}` OR `outdated=true`).

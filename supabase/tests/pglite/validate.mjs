@@ -4087,5 +4087,82 @@ try {
   process.exit(1);
 }
 
+// ── #16552: EntityLinked op="unlink" deletes the concrete relation row ─────
+//
+try {
+  const tenant = ['16552-org', '16552-graph'];
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('16552-org', '16552-org', 'org_16552-org');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('16552-graph', '16552-org', '16552-graph',
+              'org_16552-org_16552-graph');
+  `);
+  const fixture = join(HERE, '..', 'fixtures', 'record_projection_journal.jsonl');
+  const modulePath = join(REPO_ROOT, 'tortoise', 'record_projection.py');
+  const emitted = JSON.parse(execFileSync(
+    'python3', ['-c', PROJECTION_PY, modulePath, fixture, ...tenant],
+    { encoding: 'utf8' },
+  ));
+  const applyPlan = async (plan) => {
+    await db.exec('BEGIN');
+    for (const statement of plan) {
+      await db.query(statement.sql, statement.params);
+    }
+    await db.exec('COMMIT');
+  };
+  await applyPlan(emitted.plan);
+  const readEdge = async () => db.query(
+    `SELECT count(*) AS n FROM public.relation
+      WHERE org_id = $1 AND graph_id = $2 AND rel_type = 'aboutObject'
+        AND src_label = 'Point' AND src_key = 'p1'
+        AND tgt_label = 'Object' AND tgt_key = 'o1'`,
+    tenant);
+  if (Number((await readEdge()).rows[0].n) !== 1) {
+    throw new Error('precondition: the fixture did not land the p1->o1 edge');
+  }
+  const unlinkFile = join(tmpdir(), `16552-unlink-${process.pid}.jsonl`);
+  const writeUnlink = (targetId) => writeFileSync(unlinkFile,
+    `${JSON.stringify({
+      type: 'EntityLinked', ts: '2026-12-16T00:00:00Z',
+      projection_version: 2, id: 'p1', source_label: 'Point',
+      source_id: 'p1', target_label: 'Object', target_id: targetId,
+      edge_type: 'aboutObject', op: 'unlink',
+    })}\n`);
+  writeUnlink('o1');
+  const unlink = JSON.parse(execFileSync(
+    'python3', ['-c', PROJECTION_PY, modulePath, unlinkFile, ...tenant],
+    { encoding: 'utf8' },
+  ));
+  if (!unlink.plan.some((x) => x.sql.startsWith('DELETE FROM public.relation'))) {
+    throw new Error('EntityLinked op=unlink emitted no relation DELETE');
+  }
+  await applyPlan(unlink.plan);
+  if (Number((await readEdge()).rows[0].n) !== 0) {
+    throw new Error('EntityLinked op=unlink did not delete the p1->o1 relation row');
+  }
+  // An absent endpoint is a 0-row SQL no-op: it must not raise or delete another row.
+  const beforeAbsent = await db.query(
+    `SELECT count(*) AS n FROM public.relation
+      WHERE org_id = $1 AND graph_id = $2`, tenant);
+  writeUnlink('no-such-object');
+  const absent = JSON.parse(execFileSync(
+    'python3', ['-c', PROJECTION_PY, modulePath, unlinkFile, ...tenant],
+    { encoding: 'utf8' },
+  ));
+  await applyPlan(absent.plan);
+  const afterAbsent = await db.query(
+    `SELECT count(*) AS n FROM public.relation
+      WHERE org_id = $1 AND graph_id = $2`, tenant);
+  if (Number(afterAbsent.rows[0].n) !== Number(beforeAbsent.rows[0].n)) {
+    throw new Error('an absent-endpoint EntityLinked unlink changed the relation count');
+  }
+  unlinkSync(unlinkFile);
+  console.log('✓ #16552: EntityLinked op=unlink deletes the concrete relation row; absent endpoint is a no-op');
+} catch (e) {
+  console.error(`✗ #16552 EntityLinked unlink FAILED:\n  ${e.message.split('\n').slice(0, 6).join('\n  ')}`);
+  process.exit(1);
+}
+
 console.log('✅ ALL MIGRATIONS + BOTH TEST SUITES + SPOT CHECKS PASSED');
 await db.close();

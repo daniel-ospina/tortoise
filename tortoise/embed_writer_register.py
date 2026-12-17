@@ -1332,6 +1332,21 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             stores=NO_LIVE_VECTOR,  # COMMENT-only match
         ),
     ),
+    # ── #16529 — the bounded async write-embedding queue's deferred writer ──
+    (
+        "tortoise.embed_write_queue::apply_deferred_embedding",
+        WriterClass(
+            RECOGNISED_PRODUCER,
+            "`tortoise/embed_write_queue.py::apply_deferred_embedding` calls the "
+            "canonical clause builder (`set_embedding_clause(\"n\", \"$emb\")`) "
+            "with the in-query `clear_then_set_prefix` guard to land a DERIVED "
+            "vector the bounded async queue encoded off the write path (#16529); "
+            "only `:Subject` / `:Object` are accepted and any other label is "
+            "REFUSED before a query is built",
+            "#16529",
+            stores=("Subject", "Object"),
+        ),
+    ),
 )
 
 #: The register, frozen. `module::symbol` → :class:`WriterClass`; the same key the instrument uses.

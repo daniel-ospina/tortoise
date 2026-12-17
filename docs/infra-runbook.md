@@ -1391,8 +1391,73 @@ The body carries
                             "worker":    {"max_wait_ms": 20.0, "selected": false,
                                           "latency": null, "latency_stale": false},
                             "external":  {"max_wait_ms": 20.0, "selected": false,
-                                          "latency": null, "latency_stale": false}}}
+                                          "latency": null, "latency_stale": false}},
+               "write_lane": {"backing": "inprocess", "independent": false,
+                              "chunk_size": 8, "host_backpressure": true,
+                              "yield_ms": 250.0, "queued": 0,
+                              "submissions": 0, "chunks": 0, "declines": 0,
+                              "overload_yields": 0,
+                              "queue_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                              "encode_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                              "yield_wait_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                              "chunk_sizes": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                              "async_queue": {"enabled": false, "max_size": 1024,
+                                               "queued": 0, "in_flight": 0, "enqueued": 0,
+                                               "completed": 0, "dropped_full": 0, "failed": 0,
+                                               "oldest_pending_s": null, "last_error": null}}}
 ```
+
+**`write_lane` (#16528) is additive write-lane telemetry.** Queries are drained strictly ahead of
+queued write chunks; a write batch is split into bounded chunks so arriving queries interleave,
+and the write lane alone yields under host CPU overload (`cpu-steal` / `cgroup-throttled` /
+`load-above-cpus`) for at most `TORTOISE_EMBED_WRITE_YIELD_MS` on the collector condition variable.
+Its counters/timings never mix into the query-only `latency` block.
+
+**`write_lane.async_queue` (#16529) is the bounded async write-embedding queue's additive
+block**, nested inside `write_lane` so `_EMBED_SEAM_HEALTH_KEYS` is unchanged. It is OFF by
+default (`enabled: false`, the synchronous write path is byte-for-byte untouched). With
+`TORTOISE_EMBED_WRITE_ASYNC=1` the derived `:Subject` / `:Object` folds defer their encode
+to one daemon consumer draining through `encode_texts` (so queries still preempt, chunks
+stay bounded, the host-overload yield still applies, and `TORTOISE_EMBED_WRITE_BACKING=external`
+still serves writes off the shared query collector). ⚠️ **Scope — the derived graph fold only.**
+When the record is armed, the record's own derived `object`/`subject` column
+(`record_writer.derived_embedding_columns`) is NOT deferred by this slice: it still encodes on
+the live record write. The async hook defers the derived graph fold only. The deferred submission happens AFTER the
+derived fold's `MERGE`, so the deferred write finds its node; a process-local per-node write
+generation lets a synchronous fallback bump the counter so an older deferred vector skips the
+overwrite rather than clobbering it (cross-process writes are not covered by that guard). The queue is
+in-memory coordination and is NOT a store: a full queue increments `dropped_full`, a failed
+encode/callback (or a pending item declined by a stopped/timed-out shutdown) increments `failed`
+and sets `last_error`, both call the caller's `on_decline`, and a latched warning names the
+recovery tools — `tools/record_vector_backfill.py` (record rows) and
+`graph-scripts/backfill_embeddings.py` (graph nodes). A queue decline that the fold answers with a
+synchronous fallback does not emit that warning (the row is embedded); a pending item dropped by a
+stopped/timed-out shutdown does, because the row genuinely remains vectorless. `oldest_pending_s` is the queue-lag
+telemetry — the age of the oldest OUTSTANDING item (the pending head, or the
+in-flight item when the pending queue is empty; null only when nothing is
+queued or in flight); `hosted_api`'s lifespan teardown drains the queue
+bounded, and `embed_seam.reset_seam()` drains and clears it.
+
+**Spare-capacity offload at `$0/mo` (#16529).** `tortoise/embed_http_server.py` is a
+stdlib-only `ThreadingHTTPServer` speaking the same vendor-neutral contract as
+`ExternalBacking`, deployable on a spare cmux cloud cell (no Fly hardware added):
+
+```bash
+# on a spare cell (the model preloads once; /health answers 503 until it is ready)
+python -m tortoise.embed_http_server --host 0.0.0.0 --port 8765 --token "$EMBED_TOKEN"
+# on the write lane:
+fly secrets set TORTOISE_EMBED_WRITE_BACKING=external \
+  TORTOISE_EMBED_WRITE_EXTERNAL_URL=http://<spare-cell>:8765/embed \
+  TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN="$EMBED_TOKEN"
+```
+
+It fails closed: `400` on invalid JSON / non-string texts / model mismatch, `401` on a
+missing or wrong `Bearer` token (`hmac.compare_digest`), `413` when `len(texts)` exceeds
+`max_batch` (default 32), `503` while the encoder is cold, and `500` on an encode failure
+(counted in `errors`). `GET /health` returns `503 {"status": "cold", "ready": false, ...}`
+until loaded, then `200 {"status": "ok", "ready": true, "model": ..., "dim": ...,
+"requests": ..., "texts": ..., "errors": ...}`. See `#7795`: a dead endpoint fails closed —
+no silent in-process fallback.
 
 **Every `backings[*]` entry carries the SAME four keys** — `max_wait_ms`, `selected`, `latency`,
 `latency_stale` — whichever backing is selected. The last one answers, per backing, the same
@@ -1434,9 +1499,19 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WORKER_REQUIRE_PEER` | unset | Read by the WORKER process. Unset ⇒ a kernel that reports no peer credential (e.g. macOS, whose `LOCAL_PEERCRED` is not implemented here) is WARNED about once and allowed, on the strength of the private directory. Set to `1` ⇒ such a peer is REFUSED. ⛔ It covers ONE direction: it runs in the process that BOUND the socket, so it refuses foreign CLIENTS — it cannot stop a foreign process that binds the shared path FIRST (that process is the server, and its own check is the attacker's code), and on a kernel that cannot report the uid it refuses every legitimate client too, so the worker backing stops serving rather than hardening. The client's own `connect`-side check cannot be configured at all. Where the path is shared and the kernel reports no `SO_PEERCRED`, **leave the path unshared** — that is the only remedy for the bind-first direction. |
 | `TORTOISE_EMBED_WORKER_PYTHON` | the parent's `sys.executable` | The worker must import the SAME tortoise and extras — a different interpreter is a different encoder. |
 | `TORTOISE_EMBED_EXTERNAL_URL` / `_TOKEN` / `_MODEL` | unset | The remote endpoint, an optional `Bearer`, and the model id to ask for. |
+| `TORTOISE_EMBED_WRITE_BACKING` | inherits `TORTOISE_EMBED_BACKING` | Independent write-lane backing (`inprocess` · `worker` · `external`). `external` serves writes over HTTP and an independent `worker` serves them in its own process, both off the shared query collector so a write boot never stalls live queries; a dead write backing fails closed (#7795). |
+| `TORTOISE_EMBED_WRITE_EXTERNAL_URL` / `_TOKEN` / `_MODEL` | fall back to `TORTOISE_EMBED_EXTERNAL_*` per field | Write-lane external endpoint credentials/model. |
+| `TORTOISE_EMBED_WRITE_CHUNK_SIZE` | `8` | Max texts per write chunk, clamped `1..TORTOISE_EMBED_MAX_BATCH`. |
+| `TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE` | on | Yield the write lane under host CPU starvation (`cpu-steal`, `cgroup-throttled`, `load-above-cpus`); never throttles queries. Monitoring errors fail open. |
+| `TORTOISE_EMBED_WRITE_YIELD_MS` | `250` | Bounded per-chunk host-overload yield; an arriving query wakes it immediately. |
+| `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529); unset/falsy preserves the synchronous write default. Only derived `:Subject`/`:Object` folds defer; record-truth vectors are never deferred, and the record's derived object/subject column still encodes inline when the record is armed. |
+| `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`) and the fold answers with a synchronous encode (no repair hint for that submit-time decline — §4.1.1e). |
 
 All of them are re-read **per call**, so a test or an in-process bulk job can retarget the seam
-without a restart. ⛔ A SERVER cannot: it cannot acquire a new environment, so changing a lever on a
+without a restart — except `TORTOISE_EMBED_WRITE_QUEUE_MAX`, which is read when the process-wide
+`WriteEmbedQueue` is constructed on first use; changing it takes effect only after
+`embed_seam.reset_seam()` / `shutdown_write_async()` rebuilds the queue (a new queue bound, not an
+in-place resize). ⛔ A SERVER cannot: it cannot acquire a new environment, so changing a lever on a
 deployed machine means rolling it (see "Rollback is one variable" below).
 
 #### Default posture, stated
@@ -1466,8 +1541,11 @@ that put the encoder in the SERVING process are gated on the seam's backing, so 
 
 Both existed only to make the *in-process* forward pass warm; with the encode elsewhere they are
 432 MB resident that nothing consults (3.66 GB with two overlapping loads, #13674). No lever has to
-be set: the gate is `embed_seam.encodes_in_process()`, read from the `TORTOISE_EMBED_BACKING`
-value. ⛔ The gate is on those KICKS plus the two READINESS BOUNDS
+be set: the gate is `embed_seam.encodes_in_process() or
+embed_seam.write_encodes_in_process()`, read from the `TORTOISE_EMBED_BACKING` /
+`TORTOISE_EMBED_WRITE_BACKING` values — a remote query lane with an independent
+`inprocess` write lane STILL runs the forward pass here, so it keeps the warm-up on.
+⛔ The gate is on those KICKS plus the two READINESS BOUNDS
 (`EmbeddingModel.await_write_ready_reason` / `await_read_ready_reason`), because with the encoder
 elsewhere their only effect was to start a local load and then decline the write that triggered it.
 It is deliberately NOT inside `start_warm_up` itself — those bounds read that call's return value as
@@ -1475,7 +1553,9 @@ It is deliberately NOT inside `start_warm_up` itself — those bounds read that 
 
 ⛔ **A bounded WRITE declines — `backing_cold` — while the backing is BOOTING, and pays nothing.**
 `encode_for_row(bounded=True)` keeps #13224's promise (a create never waits for setup it did not
-trigger): if `embed_seam.backing_booting()` is true the derived row is stored without a vector and
+trigger): if `embed_seam.write_backing_booting()` is true (the write lane's own
+phase — `backing_booting()` when both lanes share a backing) the derived row is stored
+without a vector and
 `graph-scripts/backfill_embeddings.py` re-encodes it once the backing answers. The alternative —
 carrying on into the seam — would charge the worker's BOOT to the create (#4055/#13224 forbid
 exactly that), so it is refused by design. ⛔ The predicate is the BACKING's phase, not the lever:
@@ -1497,8 +1577,10 @@ those calls block on the seam, which waits out the boot under
 slow rather than wrong. That is the deliberate trade, not an oversight. ⚠️ **And it is not only
 `compute_embeddings`:** the write paths that deliberately bypass the `#13224` gate —
 `encode_batch_for_store`'s turn writers, and `graph-scripts/backfill_embeddings.py` — reach the same
-`_ensure_started` under the same 600 s budget, and `_Collector.submit`'s valve does not shorten it
-because `encode_texts` bypasses the collector. Pre-seam the equivalent cold path was
+`_ensure_started` under the same 600 s budget. Local write chunks queue through
+`_Collector.submit_write`, whose valve is sized for the boot phase (so it does not
+shorten the 600 s boot), while an independent `external` / `worker` write backing runs
+directly on the caller's thread off the collector. Pre-seam the equivalent cold path was
 `EmbeddingModel.get()`, bounded by `_LOAD_TIMEOUT_S` (300 s); the 600 s branch is new, so a backfill
 run started against a cold `worker` is the slow case to expect, not a hung one.
 

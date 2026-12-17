@@ -32,7 +32,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
@@ -5900,9 +5900,13 @@ async def _lifespan(app):
             # and under ``worker`` it is still useful — the worker loads the same
             # model from the same interpreter and reads those pages warm.
             try:
-                from tortoise.embed_seam import encodes_in_process
+                from tortoise.embed_seam import (
+                    encodes_in_process,
+                    write_encodes_in_process,
+                )
 
-                seam_encodes_here = encodes_in_process()
+                seam_encodes_here = (
+                    encodes_in_process() or write_encodes_in_process())
             except Exception as exc:  # never let a lever read block boot
                 _logger.warning(
                     "embeddings: could not read the embed seam's backing (%s) — "
@@ -5911,9 +5915,11 @@ async def _lifespan(app):
             if not seam_encodes_here:
                 _logger.info(
                     "embeddings: background pre-warm skipped — the embed seam's "
-                    "encoder does not run in this process (backing=%r), so a "
-                    "local load would only add a second resident copy (#14186)",
-                    os.environ.get("TORTOISE_EMBED_BACKING") or "inprocess")
+                    "encoder does not run in this process (backing=%r, "
+                    "write_backing=%r), so a local load would only add a second "
+                    "resident copy (#14186)",
+                    os.environ.get("TORTOISE_EMBED_BACKING") or "inprocess",
+                    os.environ.get("TORTOISE_EMBED_WRITE_BACKING") or "same")
             elif _embedder_warmup_enabled():
                 threading.Thread(
                     target=_prewarm_embeddings, name="embedding-prewarm",
@@ -6312,9 +6318,17 @@ async def _lifespan(app):
         # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
         # must not hold shutdown open, and neither drain may become a shutdown
         # FAILURE — hence the suppression, matching the step above.
+        _shutdown_deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
         with suppress(Exception):
             _loop = asyncio.get_running_loop()
-            await _drain_shutdown_work(_loop)
+            await _drain_shutdown_work(_loop, deadline=_shutdown_deadline)
+        # #16529: drain the bounded async write-embedding queue before the
+        # process exits. The wait is off-loop (it blocks a worker thread, not
+        # the event loop) and spends the SAME bounded shutdown deadline rather
+        # than buying a second five seconds; a wedged backing must not hold
+        # shutdown open.
+        with suppress(Exception):
+            await _drain_write_embed_queue(_shutdown_deadline)
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -12115,7 +12129,7 @@ def _embedder_health() -> dict:
 _EMBED_SEAM_HEALTH_KEYS = (
     "backing", "max_wait_ms", "max_batch", "timeout_s", "last_decline",
     "last_decline_age_s", "injected", "backing_state", "latency",
-    "latency_stale", "backings",
+    "latency_stale", "backings", "write_lane",
 )
 
 
@@ -16261,6 +16275,12 @@ DEFAULT_ONBOARDING_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    # #16076 (Slice 2a): scope-aware install probe. Server-owned map of
+    # {harness: {"global": ts | None, "workspaces": {wid: ts}}} — the
+    # scope-aware complement to the install_probe_<h> / record_off_<h> pair.
+    # Deliberately NOT prefixed install_probe_ so the install_probe_<harness>
+    # derivation (and its truth-surface harness-suffix check) stays intact.
+    "probe_scopes": None,
     # #1893: persisted GitHub source-scope keys (written by the dashboard's
     # scope selectors via PATCH — [] = all repos; registered here so the
     # allowlist filter never drops them).
@@ -16866,17 +16886,50 @@ _DETACHED_TELEMETRY: set[asyncio.Task] = set()
 _telemetry_logger = logging.getLogger("tortoise.api")
 
 
-async def _drain_shutdown_work(loop) -> None:
+async def _drain_write_embed_queue(deadline: float) -> None:
+    """Drain the bounded async write-embedding queue OFF the event loop (#16529).
+
+    The wait blocks a worker thread, never the loop, and spends the caller's
+    shared shutdown deadline rather than buying a second five seconds. A
+    failure here is suppressed: a wedged backing must not hold shutdown open.
+    """
+    with suppress(Exception):
+        from tortoise.embed_seam import shutdown_write_async
+
+        remaining = max(0.0, deadline - time.monotonic())
+
+        def _drain() -> None:
+            # Compute the drain budget INSIDE the worker so time spent queued
+            # behind a starved shared default executor does not eat the
+            # backing's own timeout (or hand it a stale, already-expired one).
+            shutdown_write_async(
+                drain=True,
+                timeout=max(0.0, deadline - time.monotonic()))
+
+        # Bound BOTH halves: the drain's own timeout AND the await for a
+        # default-executor worker (`asyncio.to_thread` submits to the shared
+        # pool documented above as a starvation point). A starved pool must not
+        # hold shutdown open past the shared deadline.
+        await asyncio.wait_for(
+            asyncio.to_thread(_drain), timeout=remaining + 0.25)
+
+
+async def _drain_shutdown_work(loop, *,
+                                deadline: float | None = None) -> None:
     """Wait for this loop's capture work and detached telemetry (#14280).
 
     ONE monotonic deadline (at most five seconds) is shared from the start, so
     a slow telemetry write cannot starve capture work or buy a second five
-    seconds. Only work owned by ``loop`` is waited on; foreign live loops are
-    never driven, and closed-loop residue is pruned. Capture work is NEVER
-    cancelled to enforce the wait — the deadline only bounds how long shutdown
-    waits; telemetry keeps its own cancellation/warning policy.
+    seconds. A caller may pass the deadline it already started so later
+    shutdown steps (#16529's async write-embedding queue drain) spend the SAME
+    budget rather than adding a second one. Only work owned by ``loop`` is
+    waited on; foreign live loops are never driven, and closed-loop residue is
+    pruned. Capture work is NEVER cancelled to enforce the wait — the deadline
+    only bounds how long shutdown waits; telemetry keeps its own
+    cancellation/warning policy.
     """
-    deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
+    if deadline is None:
+        deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
 
     def _telemetry_pending() -> list:
         # Drop only unfinishable entries: a task on a closed loop can never
@@ -30949,6 +31002,11 @@ class InstallProbeRequest(BaseModel):
     # `record_off_<h>`; False (sent by `tortoise record off --harness <h>`)
     # stamps `record_off_<h>` so Settings stops offering STOP permanently.
     active: bool = True
+    # #16076 (Slice 2a): scope-aware install probe (optional, additive). A
+    # legacy client sends neither field and keeps the legacy global behavior;
+    # the CLI/hook seam (Slice 2b) sends `scope` plus an opaque `workspace_id`.
+    scope: Literal["global", "workspace"] | None = None
+    workspace_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("harness")
     @classmethod
@@ -30970,6 +31028,31 @@ class InstallProbeRequest(BaseModel):
                 f"(registered: {', '.join(registered)})")
         return v
 
+    @field_validator("workspace_id")
+    @classmethod
+    def _validate_probe_workspace_id(cls, v):
+        # #16076 / W-7: the workspace identity is an OPAQUE id (the CLI sends
+        # ws_<16-hex>; see session_attribution). Raw paths are rejected by the
+        # tight charset — `/`, `\` and `..` can never reach the state map.
+        if v is None:
+            return v
+        v = v.strip()
+        if (not v or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", v)
+                or ".." in v):
+            raise ValueError(
+                "workspace_id must match ^[A-Za-z0-9_.:-]{1,64}$ and "
+                "contain no '..'")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_scope_workspace_pair(self):
+        # workspace_id is meaningful only for the workspace scope — a raw
+        # workspace id on a global or unscoped probe is a caller error (422).
+        if self.workspace_id is not None and self.scope != "workspace":
+            raise ValueError(
+                "workspace_id is only allowed when scope == 'workspace'")
+        return self
+
 
 @app.post("/v1/sessions/install-probe")
 async def session_install_probe(body: InstallProbeRequest,
@@ -30986,25 +31069,41 @@ async def session_install_probe(body: InstallProbeRequest,
     # C5 #2114 (review P2): the probe writes onboarding state (registry/org
     # node) — org-level surface; graph-bound keys rejected.
     _reject_graph_bound_org_surface(org, "install probe")
-    if body.active:
-        updates = {
-            f"install_probe_{body.harness}": now,
-            f"record_off_{body.harness}": None,
-        }
-    else:
-        updates = {f"record_off_{body.harness}": now}
     try:
-        # #4625: write-only — the return is discarded, and #4625 names this
-        # endpoint alongside the capture path.
-        _update_onboarding_state(org["org_id"], _echo=False, **updates)
+        # #16076 (Slice 2a): the scope-aware transition runs INSIDE the
+        # onboarding-state CAS loop (one read + one guarded write), so the
+        # #16054 conditional `record_off_<h>` stamp is evaluated atomically
+        # against the SAME state the probe writes. The echo fields are
+        # computed from the final applied state, not from a separate read.
+        installed_scopes, workspace_count, record_off_stamped = (
+            _mutate_jsonb_state_cas(
+                org["org_id"],
+                lambda state: _apply_install_probe_state(
+                    state,
+                    harness=body.harness,
+                    now=now,
+                    active=body.active,
+                    scope=body.scope,
+                    workspace_id=body.workspace_id,
+                ),
+                describe=(
+                    f"install-probe {body.harness} active={body.active} "
+                    f"scope={body.scope}"),
+            ))
     except Exception:
         _logger.exception(
-            "install-probe state write failed (team=%s harness=%s active=%s)",
-            org["org_id"], body.harness, body.active)
+            "install-probe state write failed "
+            "(team=%s harness=%s active=%s scope=%s)",
+            org["org_id"], body.harness, body.active, body.scope)
         raise HTTPException(status_code=500,
                             detail="install-probe recording failed") from None
     return {"harness": body.harness, "probe_at": now, "active": body.active,
-            "org_id": org["org_id"]}
+            "org_id": org["org_id"],
+            # #16076 (Slice 2a): strictly additive scope-aware response fields.
+            "scope": body.scope,
+            "installed_scopes": installed_scopes,
+            "workspace_count": workspace_count,
+            "record_off_stamped": record_off_stamped}
 
 
 # ── POST /v1/sessions/commit — epic #909 slice 5b (plan §6.1, W-3, W-7) ────
@@ -49456,6 +49555,10 @@ _ONBOARDING_DEFAULT_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    # #16076 (Slice 2a): server-owned scope-aware probe map. NOT prefixed
+    # install_probe_ (see DEFAULT_ONBOARDING_STATE) so the install_probe_<h>
+    # harness derivation stays intact.
+    "probe_scopes": None,
     # #1893: persisted GitHub source-scope keys (dashboard scope selectors
     # PATCH these; [] = all repos). Registered in BOTH default dicts + the
     # PATCH model — the state-key registration test pins all four surfaces.
@@ -49960,6 +50063,41 @@ def _cas_write_onboarding_state(org_id: str, state: dict,
     return bool(rows)
 
 
+def _mutate_jsonb_state_cas[T](
+        org_id: str, mutate: Callable[[dict], T], *, describe: str) -> T:
+    """#16076 (Slice 2a): run a PURE ``mutate(state)`` inside the #3553
+    onboarding-state compare-and-set loop.
+
+    ``mutate`` takes the CURRENT state dict and mutates it in place to produce
+    the next state, returning whatever the caller needs from the FINAL applied
+    state (the value is returned from the attempt that won the CAS). On a
+    version mismatch the whole state is RE-READ (so the concurrent writer's
+    keys are merged rather than overwritten) and ``mutate`` is re-run from the
+    fresh state — the transition must therefore be a pure function of
+    ``state`` (no I/O, no closure over a mutable read).
+
+    CONFLICT POLICY + TOCTOU fallback are #3553's, unchanged: the budget is
+    ``_ONBOARDING_STATE_CAS_ATTEMPTS`` and a version of ``None`` (identity
+    absent) is the PRE-#3553 whole-dict write, safe only while the identity
+    STAYS absent (see ``_write_jsonb_fields_cas``'s docstring for the stated
+    residual). On exhaustion raise ``OnboardingStateConflictError`` (fail-loud).
+    """
+    last_version: int | None = None
+    for _ in range(_ONBOARDING_STATE_CAS_ATTEMPTS):
+        state, version = _read_onboarding_state_and_version(org_id)
+        result = mutate(state)
+        if version is None:
+            _write_onboarding_state(org_id, state)
+            return result
+        last_version = version
+        if _cas_write_onboarding_state(org_id, state, version):
+            return result
+    raise OnboardingStateConflictError(
+        f"onboarding state for {org_id!r} changed under "
+        f"{_ONBOARDING_STATE_CAS_ATTEMPTS} concurrent CAS attempts "
+        f"(last observed version {last_version}); {describe}")
+
+
 def _write_jsonb_fields_cas(org_id: str, fields: dict) -> None:
     """#3553: apply OPERATIONAL ``fields`` to the jsonb state under an
     optimistic compare-and-set on ``state_version``.
@@ -49989,22 +50127,107 @@ def _write_jsonb_fields_cas(org_id: str, fields: dict) -> None:
     write. Closing it means re-reading once and CASing when the identity
     materialized, or carrying a passed-in version into ``_write_onboarding_state``.
     """
-    last_version: int | None = None
-    for _ in range(_ONBOARDING_STATE_CAS_ATTEMPTS):
-        state, version = _read_onboarding_state_and_version(org_id)
+    def _mutate(state: dict) -> None:
         for k, v in fields.items():
             state[k] = v
-        if version is None:
-            _write_onboarding_state(org_id, state)
-            return
-        last_version = version
-        if _cas_write_onboarding_state(org_id, state, version):
-            return
-    raise OnboardingStateConflictError(
-        f"onboarding state for {org_id!r} changed under "
-        f"{_ONBOARDING_STATE_CAS_ATTEMPTS} concurrent CAS attempts "
-        f"(last observed version {last_version}); fields "
-        f"{sorted(fields)}")
+
+    _mutate_jsonb_state_cas(
+        org_id, _mutate, describe=f"fields {sorted(fields)}")
+
+
+# #16076 (Slice 2a): scope-aware install-probe state shape and bounds.
+_PROBE_SCOPES_MAX_WORKSPACES = 64
+_PROBE_SCOPES_DEFAULT_WORKSPACE = "_default"
+
+
+def _installed_scopes_for(entry: dict | None) -> str | None:
+    """#16076: derive the dashboard scope badge from a per-harness
+    ``probe_scopes`` entry. ``None`` (no entry) means "no scope info"; the
+    four strings describe the ACTIVE scope set."""
+    if not isinstance(entry, dict):
+        return None
+    global_ts = entry.get("global")
+    workspaces = entry.get("workspaces") or {}
+    if global_ts and workspaces:
+        return "both"
+    if global_ts:
+        return "global"
+    if workspaces:
+        return "repo-only"
+    return "none"
+
+
+def _apply_install_probe_state(
+        state: dict, *, harness: str, now: str, active: bool,
+        scope: str | None, workspace_id: str | None,
+) -> tuple[str | None, int, bool]:
+    """#16076 (Slice 2a): the PURE install-probe transition, applied inside the
+    onboarding-state CAS loop (``_mutate_jsonb_state_cas``). No I/O — it
+    mutates the passed ``state`` and returns the derived response fields
+    ``(installed_scopes, workspace_count, record_off_stamped)``.
+
+    A legacy unscoped probe (``scope is None``) is treated as GLOBAL — the
+    legacy ``tortoise record on|off --harness <h>`` has no repo context and
+    toggles the global seam, keeping ``probe_scopes`` consistent with the
+    legacy ``install_probe_<h>`` / ``record_off_<h>`` pair.
+
+    Schema: ``state["probe_scopes"][harness] = {"global": ts | None,
+    "workspaces": {wid: ts}}`` capped at ``_PROBE_SCOPES_MAX_WORKSPACES``
+    workspaces per harness (evicting the OLDEST timestamp).
+
+    #16054: ``record_off_<h>`` is stamped ONLY when the transition leaves
+    ``global`` absent AND ``workspaces`` empty — an off that still leaves a
+    repo seam capturing never reads as "stopped" (both → repo-only).
+    ``install_probe_<h>`` stays a last-seen marker and is NOT cleared on off.
+    """
+    eff_scope = scope or "global"
+
+    # Defensive deep-copy: the CAS loop re-reads a fresh dict per attempt, but
+    # a stored jsonb parse can shallow-share its nested dict with the read's
+    # projection, so the mutation must never alias a dict another reader holds.
+    raw = state.get("probe_scopes")
+    probe_scopes: dict = {}
+    if isinstance(raw, dict):
+        for h, raw_entry in raw.items():
+            if not isinstance(raw_entry, dict):
+                continue
+            probe_scopes[h] = {
+                "global": raw_entry.get("global"),
+                "workspaces": dict(raw_entry.get("workspaces") or {}),
+            }
+
+    entry = probe_scopes.get(harness)
+    if entry is None:
+        entry = {"global": None, "workspaces": {}}
+        probe_scopes[harness] = entry
+    workspaces: dict = entry["workspaces"]
+
+    record_off_stamped = False
+    if active:
+        state[f"install_probe_{harness}"] = now
+        state[f"record_off_{harness}"] = None
+        if eff_scope == "global":
+            entry["global"] = now
+        else:
+            wid = workspace_id or _PROBE_SCOPES_DEFAULT_WORKSPACE
+            workspaces[wid] = now
+            # Cap at 64: evict the OLDEST timestamp (a repeated probe re-stamps
+            # an existing wid and does not grow the map).
+            while len(workspaces) > _PROBE_SCOPES_MAX_WORKSPACES:
+                oldest = min(workspaces, key=lambda w: workspaces[w])
+                del workspaces[oldest]
+    else:
+        if eff_scope == "global":
+            entry["global"] = None
+        else:
+            wid = workspace_id or _PROBE_SCOPES_DEFAULT_WORKSPACE
+            workspaces.pop(wid, None)
+        if entry["global"] is None and not workspaces:
+            state[f"record_off_{harness}"] = now
+            record_off_stamped = True
+
+    state["probe_scopes"] = probe_scopes
+    return _installed_scopes_for(entry), len(workspaces), record_off_stamped
 
 
 def _write_onboarding_state(org_id: str, state: dict) -> None:
@@ -51322,6 +51545,10 @@ class OnboardingStatePatchRequest(BaseModel):
     record_off_openclaw: str | None = None
     record_off_hermes: str | None = None
     record_off_antigravity: str | None = None
+    # #16076 (Slice 2a): server-owned scope-aware probe map — registered so
+    # the key round-trips through the PATCH surface (its 403 refusal is
+    # exercised by test_capture_verification_keys_not_client_writable).
+    probe_scopes: dict | None = None
     # #1726 (Slice 1): docs staged + ingested — server-written; registered so
     # the key round-trips through the PATCH surface.
     github_docs_indexed: bool | None = None
@@ -51436,6 +51663,10 @@ def _capture_server_owned_keys() -> set[str]:
           if (k := _capture_last_error_key(h)) is not None},
         *{k for k in _ALLOWED_STATE_KEYS if k.startswith("install_probe_")},
         *{k for k in _ALLOWED_STATE_KEYS if k.startswith("record_off_")},
+        # #16076 (Slice 2a): the scope-aware probe map is a server observation
+        # (written only by the install-probe endpoint's CAS loop) — a client
+        # PATCH must never fabricate or rewind scope state.
+        "probe_scopes",
     }
 
 
@@ -56197,8 +56428,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
       residual goes invisible.
     * ``_relink_sessions_after_index`` (the completion relink pass) is ALSO
       still inline: it is a sync helper that constructs its own SDK and
-      attaches, so it carries the same #7500 constraint. Declared, not
-      silently absorbed.
+      attaches, so it carries the same #7500 constraint, and as of #1843
+      Slice 1a(ii) its per-session record turn reads run on the same loop.
+      Declared, not silently absorbed.
 
     Consequence for the guard: this body stays declared in
     ``_KNOWN_INLINE_HELPER_RESIDUAL``. Both remaining sites are one level
@@ -56632,6 +56864,26 @@ def _prior_stored_turn_count(proj, session_id: str) -> int:
         return 0
 
 
+_TURN_ID_INDEX_RE = re.compile(r"_t([0-9]+)$")
+
+
+def _turn_id_above(turn_id: object, mark: int) -> bool:
+    """Is this graph turn Point ABOVE the session's inclusive live id-space
+    end? A turn id that does not carry an index (`{session}_t{i}`) cannot be
+    compared to the mark, so it is KEPT (the same degradation
+    ``record_read.merge_turn_payloads`` applies)."""
+    match = _TURN_ID_INDEX_RE.search(str(turn_id))
+    if match is None:
+        return False
+    try:
+        return int(match.group(1)) > mark
+    except ValueError:
+        # A digit run past CPython's int-conversion limit (the same trap
+        # `record_read._turn_index` handles): the index cannot be compared to
+        # the mark, so KEEP the turn rather than aborting the whole pass.
+        return False
+
+
 def _relink_sessions_after_index(org_id: str) -> None:
     """#1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking pass for
     the org's captured sessions after an index completes.
@@ -56640,19 +56892,28 @@ def _relink_sessions_after_index(org_id: str) -> None:
     no-match links; once the index lands (entities minted), the pass resolves
     them. Best-effort: a failure is logged, never fatal to the job status.
 
-    ⚠️ DOCUMENTED RESIDUAL — a SILENT NO-OP on an armed deployment (#10000
-    review P2). It finds its work by walking `CONTAINS -> Point {pointKind:
-    'event'}`, which is the TURN NODE collection; once the record holds the turns
-    the capture writes no turn node (`sdk._write_capture_turns` takes the record
-    branch), so this query returns nothing and the post-index re-link pass never
-    runs for the sessions it exists to re-link — `entity_links_attempted` /
-    `entity_links_created` are never written for them. Recorded rather than fixed
-    because the fix is not local: the session list and each session's turn TEXTS
-    both have to come from the record (a per-session tenant-scoped
-    `session_turns` read), which is the same re-pointing work #10000 owns for the
-    graph-side purge step and its measurement. It is the `session_reinjection`
-    class of residual, and it must land before the turn nodes are purged or the
-    sessions captured under the old store lose their re-link pass.
+    #1843 Slice 1a(ii): a ``record_only`` session holds its turns in Postgres
+    and writes NO graph turn node, so the pre-#10000 walk
+    (``CONTAINS -> Point {pointKind:'event'}``) returned nothing and the pass
+    was a silent no-op for exactly the sessions it exists to re-link. It now
+    ALSO enumerates every ``:Session`` (id + ``turn_max_index``) and reads the
+    session's turn texts from the record (tenant-scoped
+    ``_record_read.session_turns``, one pooled read per session, fail-soft so
+    one bad session cannot break the rest):
+
+    * a session with ZERO graph turn ``:Point``s links the Session only
+      (``turn_ids=None``) — ``(Session)-[:aboutObject]->(Object)`` resolves
+      without doomed ``Point`` link attempts inflating
+      ``entity_links_attempted``;
+    * a session WITH graph turn points keeps the per-``Point`` linking path and
+      links its Session from BOTH stores' texts — the writer's store decision
+      is per TURN, so a SPLIT session (some turns in the graph, some in the
+      record) exists, and the serving read serves their UNION
+      (``record_read.merge_turn_payloads``, #10000 review P0).
+
+    The record tenant resolves the way the write and serving-read doors resolve
+    it: the org's default graph from ``public.graphs``, else the env pair
+    ``record_tenant()`` (a declared single-tenant deployment, #10067).
     """
     try:
         from .session_link import link_session_entities
@@ -56674,7 +56935,43 @@ def _relink_sessions_after_index(org_id: str) -> None:
         _bind_default_graph_record_tenant(_link_sdk, org_id,
                                           default_graph_id=tenant)
         proj = _link_sdk._get_proj()
-        rows = proj.g.query(
+
+        # Whether the record can even hold turns for this org right now — the
+        # ONE declaration (record_holds_turns), asked the way the READ doors
+        # ask it (consult_breaker=False), so this pass cannot decide "the
+        # record holds the turns" where the capture write put them in the
+        # graph. A journal-less SDK, an unarmed record DSN, or an
+        # unpronounceable tenant (no control-plane row and no env/scope pair)
+        # all make a record read pointless and are skipped.
+        from tortoise.record_writer import record_holds_turns, record_tenant
+        # The tenant pair the record read is scoped to. `_org_default_graph`
+        # answers from `public.graphs` (a multi-tenant control plane); on a
+        # declared single-tenant deployment with no control-plane row the ENV
+        # pair is the record's arming surface — the WRITE door
+        # (`record_tenant_effective`) and the serving read door
+        # (`_record_tenant_for_read`) both fall back to `record_tenant()`, so
+        # this pass must too, or it would decide "the record holds nothing"
+        # where the capture actually put the turns (#10067 / #10000).
+        _record_tenant_pair = (
+            (org_id, tenant) if tenant is not None else record_tenant())
+        _record_armed = (
+            _record_tenant_pair is not None
+            and record_holds_turns(
+                journal_configured=(
+                    getattr(_link_sdk, "_event_log_path", None) is not None),
+                tenant=_record_tenant_pair,
+                consult_breaker=False))
+        # ONE record connection for the whole pass, never one per session. On
+        # an armed deployment every session's turns are read from the record
+        # (it is the store of record, §9.1/D1 — a graph turn Point a re-capture
+        # did not sweep may hold text the record has since superseded), and a
+        # connect that fails is paid ONCE here rather than once per session at
+        # the full connect bound (#10067 / #10000).
+
+        # Graph-resident turn points: the pre-arming population and any capture
+        # whose record write was refused. Linked exactly as before (Session +
+        # per-Point).
+        rows = proj.g.ro_query(
             "MATCH (s:Session)-[:CONTAINS]->(t:Point) "
             "WHERE t.pointKind='event' "
             "RETURN s.id, t.id, t.content").result_set
@@ -56683,18 +56980,250 @@ def _relink_sessions_after_index(org_id: str) -> None:
             by_session.setdefault(sid, ([], []))
             by_session[sid][0].append(str(content or ""))
             by_session[sid][1].append(tid)
-        for sid, (texts, tids) in by_session.items():
-            result = link_session_entities(proj, sid, texts, turn_ids=tids,
-                                           sdk=_link_sdk)
+
+        # #1843 Slice 1a(ii): enumerate EVERY session (id + turn_max_index) so
+        # record_only sessions — zero graph turn Points — are not invisible to
+        # the pass. `turn_max_index` is the live id-space end the record read
+        # needs to tell a COMPLETE record from a split store.
+        all_sessions = proj.g.ro_query(
+            "MATCH (s:Session) RETURN s.id, s.turn_max_index").result_set
+
+        # Opened HERE — after both graph reads — and closed before the
+        # graph-linking loop, so no exception path can leak it.
+        # ⛔ READ ALL RECORD TURNS BEFORE THE GRAPH-LINKING LOOP, THEN ROLL BACK
+        # AND CLOSE. The connection is borrowed in a transaction (`open_record`
+        # leaves autocommit off and sets a transaction-local statement_timeout),
+        # and `_default_connect` bounds idle-in-transaction at 60 s. Interleaving
+        # one read with each session's unbounded graph linking leaves the handle
+        # idle in transaction while the linker runs, so a slow session would let
+        # the server terminate the backend and turn every remaining session's
+        # record read into an empty answer. Finishing the reads first means no
+        # later read in this pass uses the handle, so a slow session can no
+        # longer poison the remaining record reads. ⛔ `close()` on the pooled
+        # handle only PARKS the transaction (`_park_connection` deliberately
+        # does not roll back — `#9558`), so the pass rolls back explicitly —
+        # ONE round trip per indexing pass, not per read borrow — to end the
+        # transaction and its AccessShareLocks before any graph work.
+        _record_turns_by_session: dict[str, list[tuple[str, str]]] = {}
+        _record_conn = None
+        if _record_armed:
+            try:
+                _record_conn = _open_record()
+            except Exception:
+                _logger.warning(
+                    "record connection for the relink pass failed (team=%s) — "
+                    "linking from the graph turn Points only", org_id,
+                    exc_info=True)
+            if _record_conn is not None:
+                try:
+                    for sid, mark in all_sessions:
+                        _record_turns_by_session[sid] = (
+                            _relink_record_turn_texts(
+                                _record_conn, *_record_tenant_pair, sid, mark))
+                finally:
+                    # `_PooledConnection.close()` only parks the handle; the
+                    # read transaction (and its AccessShareLocks) ends at an
+                    # explicit rollback, not at release (#9558).
+                    with contextlib.suppress(Exception):
+                        _record_conn.rollback()
+                    with contextlib.suppress(Exception):
+                        _record_conn.close()
+
+        for sid, mark in all_sessions:
+            texts, tids = by_session.get(sid, ([], []))
+            # ⛔ RESIDUE ON THE GRAPH SIDE TOO. `turn_max_index` is the
+            # session's inclusive live id-space end, and
+            # `merge_turn_payloads` drops a row above it from EITHER store
+            # — where the residue sits is not what makes it residue (the
+            # failed sweep leaves it in both, #10021 review P3). A graph
+            # turn id carries its index as the `_tN` suffix, the same
+            # contract the record filter reads.
+            _mark = mark if isinstance(mark, int) else None
+            if _mark is not None:
+                kept = [(t, x) for t, x in zip(texts, tids, strict=True)
+                        if not _turn_id_above(x, _mark)]
+                texts = [t for t, _ in kept]
+                tids = [x for _, x in kept]
+            record_turns = _record_turns_by_session.get(sid, [])
+            # ⛔ THE TWO STORES ARE UNIONED FOR THE SESSION LINK, with the
+            # record winning on a shared turn id. The writer's store
+            # decision is per TURN while this pass's is per session, so a
+            # session whose turns are split across the two stores (a
+            # refused per-turn record write, an append after arming, or a
+            # re-capture whose graph rows were not swept) exists; the
+            # serving read door serves the UNION of the two for the same
+            # session, the record's row superseding the graph's for an id
+            # both hold (#10000 review P0). A record-only turn has no
+            # Point endpoint of its own, so the per-Point loop still walks
+            # the graph turn ids only (`link_session_entities` zips the
+            # ids against the leading texts).
+            _record_by_id = {turn_id: content
+                             for turn_id, content in record_turns}
+            if tids:
+                texts = [_record_by_id.get(tid, text)
+                         for tid, text in zip(tids, texts, strict=True)]
+                _graph_ids = set(tids)
+                _extra = [content for turn_id, content in record_turns
+                          if turn_id not in _graph_ids]
+                result = link_session_entities(
+                    proj, sid, texts + _extra, turn_ids=tids,
+                    sdk=_link_sdk)
+            elif record_turns:
+                result = link_session_entities(
+                    proj, sid, [content for _, content in record_turns],
+                    turn_ids=None, sdk=_link_sdk)
+            else:
+                continue
             if result["attempted"]:
                 proj.g.query(
                     "MATCH (s:Session {id:$sid}) SET "
-                    "s.entity_links_attempted=$a, s.entity_links_created=$c",
+                    "s.entity_links_attempted=$a, "
+                    "s.entity_links_created=$c",
                     params={"sid": sid, "a": result["attempted"],
                             "c": result["created"]})
     except Exception:
         _logger.exception(
             "session re-linking after index failed (team=%s)", org_id)
+
+
+def _relink_record_turn_texts(conn, org_id: str, tenant: str,
+                              session_id: str,
+                              turn_max_index: object) -> list[tuple[str, str]]:
+    """One session's turn texts, read from the record — fail-soft.
+
+    #1843 Slice 1a(ii): a record-only session's turns live in Postgres, so the
+    graph walk cannot supply the texts the entity linker extracts refs from.
+    Reads on the pass's ONE shared connection (``conn``, opened by the caller),
+    tenant-scoped by ``_record_read.session_turns``; a session whose read
+    fails is logged and returns ``[]`` so it cannot break the org's pass. Each
+    entry is ``(turn_id, content)`` — the id lets the caller supersede a graph
+    turn Point's row on a shared id — and the content is the STORED framed
+    ``"[role] body"`` text the graph path feeds the linker from ``t.content``,
+    so ``extract_refs`` sees identical input on both lanes.
+
+    Called for EVERY session while the record is armed: for a session with
+    zero graph turn ``:Point``s (a ``record_only`` session) the record rows are
+    the ONLY evidence, and for a graph-resident or SPLIT session the CALLER
+    merges them with the graph-side rows — the union the serving read door
+    serves (``record_read.merge_turn_payloads``), the record's row superseding
+    the graph's for a turn id BOTH hold. There is NO coverage gate that skips a
+    fully graph-covered session: a graph turn Point a re-capture did not sweep
+    can hold stale text while the record holds the current turn.
+
+    A PARTIAL answer (``answered=False``, ``kind=PARTIAL``) still CARRIES the
+    turn rows the record holds: on a ``record_only`` session they are the only
+    evidence there is, and on a split session they are the record's half of the
+    union. Dropping them would make either a silent relink no-op — the very
+    defect this slice removes — so those rows ARE linked from, with a WARNING
+    naming the divergence. A record holding no rows at all answers nothing for
+    the session: ``NO_ACCOUNT`` is the ordinary pre-arming state (debug),
+    anything else is a divergence (warning).
+
+    ⛔ A ROW ABOVE the session's inclusive ``turn_max_index`` is RESIDUE (a
+    shorter re-capture whose record delete was refused): it is DROPPED, never
+    linked from — the same rows ``record_read.merge_turn_payloads`` refuses.
+    """
+    _mark = turn_max_index if isinstance(turn_max_index, int) else None
+    # ⛔ A FAILED READ MUST NOT LEAVE THE SHARED CONNECTION POISONED. This reads
+    # on the pass's ONE connection (autocommit off — `open_record` leaves the
+    # transaction boundary to the caller), so a statement-level failure aborts
+    # the enclosing transaction (25P02) and every later session's read on that
+    # handle would fail — turning one unreadable session into a silent no-op for
+    # the rest of the org (the exact defect this slice removes). A SAVEPOINT
+    # keeps the transaction — and `open_record`'s transaction-local
+    # `statement_timeout` bound — USABLE; a plain `rollback()` would drop the
+    # bound. The `record_projection` presence-read pattern (#14002 review
+    # cycle 4, P2).
+    _savepoint = not bool(getattr(conn, "autocommit", False))
+    try:
+        if _savepoint:
+            _sp = conn.cursor()
+            try:
+                _sp.execute("SAVEPOINT relink_session_turns")
+            finally:
+                _sp.close()
+        try:
+            answer = _record_read.session_turns(
+                conn, org_id=org_id, graph_id=tenant,
+                session_id=session_id, turn_max_index=_mark)
+        except Exception:
+            if _savepoint:
+                try:
+                    _sp = conn.cursor()
+                    try:
+                        _sp.execute(
+                            "ROLLBACK TO SAVEPOINT relink_session_turns")
+                        _sp.execute("RELEASE SAVEPOINT relink_session_turns")
+                    finally:
+                        _sp.close()
+                except Exception:
+                    # The recovery IS the safety property (the same rule
+                    # `record_projection._export_statement` carries): its own
+                    # failure must not look like the harmless one the caller
+                    # already logs — name that the shared handle is now
+                    # unusable for the rest of this pass.
+                    _logger.warning(
+                        "savepoint recovery for the relink record read failed "
+                        "(session=%s, team=%s) — the shared record connection's "
+                        "transaction is now unusable for the rest of this pass",
+                        session_id, org_id, exc_info=True)
+            raise
+        if _savepoint:
+            try:
+                _sp = conn.cursor()
+                try:
+                    _sp.execute("RELEASE SAVEPOINT relink_session_turns")
+                finally:
+                    _sp.close()
+            except Exception:
+                _logger.warning(
+                    "RELEASE SAVEPOINT after the relink record read failed "
+                    "(session=%s, team=%s) — the shared record connection may "
+                    "be unusable for the rest of this pass", session_id,
+                    org_id, exc_info=True)
+        turns = tuple(getattr(answer, "turns", ()) or ())
+        # ⛔ A ROW ABOVE THE SESSION'S LIVE ID-SPACE END IS RESIDUE — a shorter
+        # re-capture whose record delete was refused. `_shortfall` reports that
+        # state as PARTIAL and still CARRIES those rows, so linking from the
+        # raw tuple would extract refs from turns the session no longer owns
+        # (the same rows `record_read.merge_turn_payloads` drops). The mark is
+        # the inclusive end, so `index <= mark` is kept; a row the answer could
+        # not place (`index` is not an int) is kept rather than guessed at.
+        kept = [turn for turn in turns
+                if _mark is None or not isinstance(turn.index, int)
+                or turn.index <= _mark]
+        _residue = len(turns) - len(kept)
+        if _residue:
+            _logger.warning(
+                "record turn read for relink carries %d row(s) ABOVE the "
+                "session's turn_max_index (%s) — dropping them (session=%s, "
+                "team=%s)", _residue, _mark, session_id, org_id)
+        turns = tuple(kept)
+        if not answer.answered:
+            reason = getattr(answer, "reason", None)
+            kind = getattr(answer, "kind", None)
+            if turns:
+                _logger.warning(
+                    "record turn read for relink is PARTIAL (session=%s, "
+                    "team=%s, kind=%s: %s) — linking from the %d turn(s) the "
+                    "record holds (merged with any graph-side turns)",
+                    session_id, org_id, kind, reason, len(turns))
+            elif kind == _record_read.TurnAnswer.NO_ACCOUNT:
+                _logger.debug(
+                    "record holds no account of session %s (team=%s: %s) — "
+                    "nothing to relink", session_id, org_id, reason)
+            else:
+                _logger.warning(
+                    "record did not answer for session %s (team=%s, kind=%s: "
+                    "%s) — nothing to relink", session_id, org_id, kind,
+                    reason)
+        return [(str(turn.turn_id), turn.content) for turn in turns]
+    except Exception:
+        _logger.warning(
+            "record turn read for relink failed (session=%s, team=%s) — "
+            "skipping the record half of this session's link", session_id,
+            org_id, exc_info=True)
+        return []
 
 
 @app.post("/v1/index/github")

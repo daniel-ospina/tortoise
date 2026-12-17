@@ -89,7 +89,8 @@ def _mean_after(mechanism: str, source: tuple[float, float],
     """
     stub = types.SimpleNamespace(
         g=types.SimpleNamespace(
-            query=lambda *a, **k: types.SimpleNamespace(result_set=[])))
+            query=lambda *a, **k: types.SimpleNamespace(result_set=[]),
+            ro_query=lambda *a, **k: types.SimpleNamespace(result_set=[])))
     ep = TortoiseEP(stub, damping=1.0, max_iter=1, tol=1e-9, n_quad=8)
     ep._node_cache = {"A": source, "B": target}
     ep._msg_cache = {}
@@ -107,7 +108,8 @@ def _ep_stub(source=HELD, target=HELD) -> TortoiseEP:
     a cold factor update sees."""
     stub = types.SimpleNamespace(
         g=types.SimpleNamespace(
-            query=lambda *a, **k: types.SimpleNamespace(result_set=[])))
+            query=lambda *a, **k: types.SimpleNamespace(result_set=[]),
+            ro_query=lambda *a, **k: types.SimpleNamespace(result_set=[])))
     ep = TortoiseEP(stub, damping=1.0, max_iter=1, tol=1e-9, n_quad=8)
     ep._node_cache = {"A": source, "B": target}
     ep._msg_cache = {}
@@ -120,7 +122,8 @@ def _means_after(mechanism: str, source: tuple[float, float],
     """(source mean, target mean) after ONE factor update on the REAL path."""
     stub = types.SimpleNamespace(
         g=types.SimpleNamespace(
-            query=lambda *a, **k: types.SimpleNamespace(result_set=[])))
+            query=lambda *a, **k: types.SimpleNamespace(result_set=[]),
+            ro_query=lambda *a, **k: types.SimpleNamespace(result_set=[])))
     ep = TortoiseEP(stub, damping=1.0, max_iter=1, tol=1e-9, n_quad=8)
     ep._node_cache = {"A": source, "B": target}
     ep._msg_cache = {}
@@ -1890,6 +1893,9 @@ def test_the_SVBP_decline_warning_survives_a_NULL_op_type(monkeypatch):
         def query(self, *_a, **_k):
             return _Res()
 
+        def ro_query(self, *_a, **_k):
+            return _Res()
+
     proj = FalkorProjection.__new__(FalkorProjection)
     proj.__dict__["g"] = _G()
     # the live method reads more than op_types; stub the two queries it needs
@@ -1901,7 +1907,7 @@ def test_the_SVBP_decline_warning_survives_a_NULL_op_type(monkeypatch):
             result_set = rows if calls["n"] == 1 else []
         return _R()
 
-    proj.__dict__["g"] = type("G", (), {"query": staticmethod(_query)})()
+    proj.__dict__["g"] = type("G", (), {"query": staticmethod(_query), "ro_query": staticmethod(_query)})()
     factors, _meta = FalkorProjection.extract_svbp_factors(proj)
     assert factors == [], factors
 

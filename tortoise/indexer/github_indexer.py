@@ -1087,10 +1087,31 @@ class GitHubIndexer:
     @staticmethod
     def _event_exists(proj, event_id: str) -> bool:
         """True when an Event node with the eventId already exists."""
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (e:Event {eventId:$eid}) RETURN e.eventId",
             params={"eid": event_id}).result_set
         return bool(rows)
+
+    @staticmethod
+    def _pr_event_closing_state(proj, event_id: str) -> tuple[bool, list[str]]:
+        """The persisted closing state of a PR Event: ``(exists, closing_ids)``.
+
+        Reads the LIVE node's ``closingIssueIds`` (the #1843 Slice 1b ids the
+        PR body's closing keywords resolved to). Returns ``(False, [])`` when
+        the Event is absent, and ``(True, [...])`` when present — an absent or
+        non-array ``closingIssueIds`` prop reads as ``[]`` (never a body byte;
+        the ids-only #3998/D30 contract).
+        """
+        rows = proj.g.ro_query(
+            "MATCH (e:Event {eventId:$eid}) "
+            "RETURN e.eventId, e.closingIssueIds",
+            params={"eid": event_id}).result_set
+        if not rows:
+            return (False, [])
+        stored = rows[0][1]
+        if isinstance(stored, (list, tuple)):
+            return (True, [str(x) for x in stored])
+        return (True, [])
 
     @staticmethod
     def _entity_registered(proj, label: str, id_val: str,
@@ -1132,7 +1153,7 @@ class GitHubIndexer:
         input), so there is no injection surface.
         """
         try:
-            rows = proj.g.query(
+            rows = proj.g.ro_query(
                 f"MATCH (n:{label} {{id:$id}}) RETURN n.id",
                 params={"id": id_val}).result_set
         except Exception:
@@ -1272,13 +1293,16 @@ class GitHubIndexer:
                        *, journal_ids: set | None = None) -> dict:
         """Project one issue: Object + Subjects + Events (object-only, #1844).
 
-        Returns {"points_created", "statements_superseded", "events_minted"}
-        — points_created/statements_superseded are ALWAYS 0 now (the
-        1:1 statement write is removed from the default path; the stats
+        Returns {"points_created", "statements_superseded", "events_minted",
+        "object_id"} — points_created/statements_superseded are ALWAYS 0 now
+        (the 1:1 statement write is removed from the default path; the stats
         keys stay for API-shape stability and are reserved for #1843).
+        ``object_id`` is the imported issue Object's stable id (None when the
+        projection refused) — collected by ``_project_items`` for the #16543
+        reverse reconciliation pass.
         """
         stats = {"points_created": 0, "statements_superseded": 0,
-                 "events_minted": 0}
+                 "events_minted": 0, "object_id": None}
         obj = github_map.issue_to_object(issue, repo)
         if obj is None:
             return stats
@@ -1294,6 +1318,10 @@ class GitHubIndexer:
                                          "product-implementer"):
                 del obj[_k]
         obj_id = obj["id"]
+        # #16543: expose the imported Object's stable id so ``_project_items``
+        # can run the reverse reconciliation pass (link PR Events whose
+        # ``closingIssueIds`` name an Object projected in THIS walk).
+        stats["object_id"] = obj_id
         # Previous issue-state from the PRE-EXISTING row's `status` + POSITION —
         # read BEFORE
         # applying the fresh Object so the probe describes the PREVIOUS
@@ -1874,26 +1902,55 @@ class GitHubIndexer:
     def _project_pr(self, sdk, proj, repo: str, pr: dict) -> dict:
         ev = github_map.pr_to_event(pr, repo)
         if ev is None:
-            return {"events_minted": 0, "event_id": None, "closing_ids": []}
+            return {"events_minted": 0, "event_id": None, "closing_ids": [],
+                    "stale_closing_ids": []}
         # PR events share one deterministic id — the MERGE updates the node
         # in place (state changes keep it current), but the count must be
         # honest: events_minted counts GENUINE mints only (P2, PR #1792).
         # #7951: the node write goes through the SDK's live entity door, but
         # only a GENUINE mint is journaled — a re-run that merely refreshes
         # an existing PR Event must not grow the journal on every poll.
-        closing_ids = github_map.pr_closing_issue_ids(pr, repo)
-        minted = 0 if self._event_exists(proj, ev["eventId"]) else 1
-        sdk._apply_and_journal(proj, ev, journal=bool(minted))
+        #
+        # #16543: `closingIssueIds` is CONTENT that can change across polls
+        # (a body edit moves the closing-keyword targets). The node folds the
+        # envelope through MERGE, so re-applying an existing Event re-SETs the
+        # prop; but a JOURNALED re-apply is what makes `rebuild_all` reproduce
+        # it — journal only when the event is a genuine mint OR the persisted
+        # closing ids changed. A body edit that clears every keyword carries
+        # `ev["closingIssueIds"] = []` explicitly so the stale node value is
+        # cleared (the envelope omits the key when empty).
+        closing_ids = list(ev.get("closingIssueIds") or [])
+        exists, prev_closing = self._pr_event_closing_state(
+            proj, ev["eventId"])
+        minted = 0 if exists else 1
+        if exists and prev_closing and not closing_ids:
+            ev["closingIssueIds"] = []
+        closing_changed = exists and (prev_closing != closing_ids)
+        sdk._apply_and_journal(
+            proj, ev, journal=bool(minted or closing_changed))
+        # #16552 review P2: a body edit can REMOVE or MOVE a closing keyword
+        # (`Closes #100` → `Closes #101`). Collect the stale targets so
+        # ``_project_items`` retracts their ``aboutObject`` edges through
+        # ``session_link.unlink_entity`` — otherwise the persisted
+        # ``closingIssueIds`` and the outgoing edges contradict each other,
+        # live and after ``rebuild_all``. Case-insensitive comparison matches
+        # the resolution rule used by the link pass.
+        closing_lower = {cid.lower() for cid in closing_ids}
+        stale_closing_ids = (
+            [oid for oid in prev_closing
+             if str(oid).lower() not in closing_lower]
+            if closing_changed else [])
         # #1843 (Slice 1b): the PR's closing-keyword targets become
         # ``(Event)-[:aboutObject]->(Object)`` edges in ``_project_items``'s
         # deferred post-walk pass (the stream is walked ``updated_at`` DESC,
         # so a PR projected before the issue Object it references has no
         # target yet). This method only COLLECTS the closing ids; same-walk
         # resolution runs in ``_project_items``, and cross-walk/cross-repo
-        # backfill is tracked in #16543. ZERO new Cypher query sites: the
-        # only queries are ``session_link.link_entity``'s own probe + MERGE.
+        # backfill is tracked in #16543. ZERO new Cypher query sites here: the
+        # only queries are ``session_link``'s own probes/MERGE/DELETE.
         return {"events_minted": minted, "event_id": ev["eventId"],
-                "closing_ids": closing_ids}
+                "closing_ids": closing_ids,
+                "stale_closing_ids": stale_closing_ids}
 
     # ── Backfill (T1-P1 + T2-P3) ────────────────────────────────────
 
@@ -2107,6 +2164,18 @@ class GitHubIndexer:
         # walk (quota-cut prefix included) means the same-walk issue Objects
         # exist by the time the links run.
         pending_pr_links: list[tuple[str, list[str]]] = []
+        # #16552 review P2: closing-keyword targets a body edit REMOVED/MOVED
+        # — their stale ``aboutObject`` edges are retracted in the post-walk
+        # pass (resolved case-insensitively against the same batched lookup).
+        pending_pr_unlinks: list[tuple[str, list[str]]] = []
+        # #16543: the Object ids projected by THIS walk, and the (Event, Object)
+        # pairs already linked — the reverse reconciliation pass links PR Events
+        # whose ``closingIssueIds`` name an Object projected in THIS walk (a PR
+        # indexed in a PREVIOUS walk, or a cross-repo PR-first ordering), and
+        # ``linked_pairs`` dedupes across the forward + reverse passes so the
+        # same pair is never probed twice.
+        projected_issue_oids: list[str] = []
+        linked_pairs: set[tuple[str, str]] = set()
         for item in items:
             if quota_check is not None:
                 try:
@@ -2127,6 +2196,10 @@ class GitHubIndexer:
                 if pr_result["closing_ids"]:
                     pending_pr_links.append(
                         (pr_result["event_id"], pr_result["closing_ids"]))
+                if pr_result.get("stale_closing_ids"):
+                    pending_pr_unlinks.append(
+                        (pr_result["event_id"],
+                         pr_result["stale_closing_ids"]))
             else:
                 # #16224: open a non-folded-event collector so a lifecycle
                 # write the projection REFUSES (an `ambiguous-entity-name` /
@@ -2162,6 +2235,8 @@ class GitHubIndexer:
                 stats["points_created"] += s_stats["points_created"]
                 stats["statements_superseded"] += s_stats["statements_superseded"]
                 stats["events_minted"] += s_stats["events_minted"]
+                if s_stats.get("object_id"):
+                    projected_issue_oids.append(s_stats["object_id"])
             stats["processed"] += 1
             # #3539 §D progress beat: the projection loop is synchronous (it
             # never yields), so without this a long single-repo walk beats
@@ -2180,30 +2255,109 @@ class GitHubIndexer:
                             and n["number"] > newest["number"])):
                     newest = {"updated_at": n["updated_at"],
                               "number": n["number"]}
-        # #1843 (Slice 1b): the deferred post-walk link pass. Runs AFTER every
-        # item of the walk — a quota-cut prefix included, since the break
-        # above still leaves the collected pairs below the cut — so the
-        # same-walk issue Objects exist by the time these links run. ZERO new
-        # Cypher query sites: the only queries are `session_link.link_entity`'s
-        # own probe + MERGE (idempotent; a PR with no closing keywords, or an
-        # ``ev is None`` projection, contributes no pair).
+        # #1843 (Slice 1b) + #16543: the deferred post-walk link passes. Runs
+        # AFTER every item of the walk — a quota-cut prefix included, since the
+        # break above still leaves the collected pairs below the cut — so the
+        # same-walk issue Objects exist by the time these links run. TWO
+        # passes, each ONE batched resolution query + the ``link_entity``
+        # probe/MERGE per unseen pair:
         #
-        # #16542: ``owner/repo`` case is preserved verbatim from the body, so
-        # a mixed-case ``Fixes Other/Repo2#5`` resolves ``github-issue-Other/
-        # Repo2-5`` — which misses the lowercase Object id the graph holds
-        # (``github-issue-other/repo2-5``). When the exact-case link creates
-        # 0 edges and the oid is NOT already lowercase, retry the same
-        # ``link_entity`` with ``oid.lower()`` (the same probe + MERGE, no new
-        # query site).
-        for pr_eid, oids in pending_pr_links:
-            for oid in oids:
-                created = session_link.link_entity(
-                    proj, "Event", pr_eid, oid, edge_type="aboutObject",
-                    target_label="Object", sdk=sdk)
-                if not created and oid.lower() != oid:
-                    session_link.link_entity(
-                        proj, "Event", pr_eid, oid.lower(),
-                        edge_type="aboutObject", target_label="Object", sdk=sdk)
+        #    RETRACTION (#16552 P2): resolve any stale closing id a body edit
+        #    removed/moved against the same Objects, and DELETE its edge
+        #    (``unlink_entity`` journals an ``op="unlink"`` EntityLinked record
+        #    so ``rebuild_all`` reproduces the removal).
+        # 1. FORWARD (same-walk): resolve every collected closing id against
+        #    the graph's ``pm:issue`` Objects in ONE query, then link. This
+        #    subsumes the old per-oid ``link_entity`` + ``oid.lower()`` retry
+        #    (#16542): a mixed-case ``Fixes Other/Repo2#5`` id resolves
+        #    through the lower-case map to ``github-issue-other/repo2-5``.
+        # 2. REVERSE (#16543): a PR projected in a PREVIOUS walk (or a
+        #    cross-repo PR-first ordering) already carries ``closingIssueIds``
+        #    on its Event while the issue Object did not exist yet. Now that
+        #    THIS walk projected those Objects, query every ``github_pr``
+        #    Event with a non-null ``closingIssueIds`` and link any whose ids
+        #    resolve to a freshly-projected Object.
+        def _link_once(pr_eid: str, target_oid: str) -> None:
+            pair = (pr_eid, target_oid)
+            if pair in linked_pairs:
+                return
+            linked_pairs.add(pair)
+            session_link.link_entity(
+                proj, "Event", pr_eid, target_oid, edge_type="aboutObject",
+                target_label="Object", sdk=sdk)
+
+        unlinked_pairs: set[tuple[str, str]] = set()
+
+        def _unlink_once(pr_eid: str, target_oid: str) -> None:
+            pair = (pr_eid, target_oid)
+            if pair in unlinked_pairs:
+                return
+            unlinked_pairs.add(pair)
+            session_link.unlink_entity(
+                proj, "Event", pr_eid, target_oid, edge_type="aboutObject",
+                target_label="Object", sdk=sdk)
+
+        if pending_pr_links or pending_pr_unlinks:
+            lids = sorted(
+                {oid.lower() for _, oids in pending_pr_links for oid in oids}
+                | {oid.lower() for _, oids in pending_pr_unlinks
+                   for oid in oids})
+            rows = proj.g.ro_query(
+                "MATCH (o:Object) WHERE o.objectKind = 'pm:issue' "
+                "AND toLower(o.id) IN $lids RETURN o.id",
+                params={"lids": lids}).result_set
+            exact_oids: set[str] = set()
+            by_lower: dict[str, list[str]] = {}
+            for (oid,) in rows:
+                soid = str(oid)
+                exact_oids.add(soid)
+                by_lower.setdefault(soid.lower(), []).append(soid)
+            for key in by_lower:
+                by_lower[key] = sorted(set(by_lower[key]))
+            # Retractions first (so the journal orders the stale unlink before
+            # any freshly-created link), then the forward link pass.
+            for pr_eid, oids in pending_pr_unlinks:
+                for oid in oids:
+                    targets = ([oid] if oid in exact_oids
+                                else by_lower.get(oid.lower(), []))
+                    for target_oid in targets:
+                        _unlink_once(pr_eid, target_oid)
+            for pr_eid, oids in pending_pr_links:
+                for oid in oids:
+                    targets = ([oid] if oid in exact_oids
+                                else by_lower.get(oid.lower(), []))
+                    for target_oid in targets:
+                        _link_once(pr_eid, target_oid)
+
+        if projected_issue_oids:
+            projected_exact = set(projected_issue_oids)
+            projected_by_lower: dict[str, list[str]] = {}
+            for oid in projected_issue_oids:
+                projected_by_lower.setdefault(oid.lower(), []).append(oid)
+            for key in projected_by_lower:
+                projected_by_lower[key] = sorted(set(projected_by_lower[key]))
+            # Scope the scan to Events that actually name one of THIS walk's
+            # projected ids — an unscoped `closingIssueIds IS NOT NULL` returns
+            # every historical PR Event on every poll (O(all PR links)).
+            rows = proj.g.ro_query(
+                "MATCH (e:Event) WHERE e.sourceKind = 'github_pr' "
+                "AND e.closingIssueIds IS NOT NULL "
+                "AND ANY(cid IN e.closingIssueIds "
+                "        WHERE toLower(cid) IN $lids) "
+                "RETURN e.eventId, e.closingIssueIds",
+                params={"lids": sorted(projected_by_lower)}).result_set
+            for event_id, cids in rows:
+                if not isinstance(event_id, str) or not isinstance(
+                        cids, (list, tuple)):
+                    continue
+                for cid in cids:
+                    cid_s = str(cid)
+                    if not cid_s:
+                        continue
+                    targets = ([cid_s] if cid_s in projected_exact
+                                else projected_by_lower.get(cid_s.lower(), []))
+                    for target_oid in targets:
+                        _link_once(event_id, target_oid)
         # Honest truncation (P1-3): "N issues beyond window" from the
         # rel="last" upper-bound estimate — 0 when nothing is known to
         # remain beyond the cap window. #1990: a DIFF walk that stopped at

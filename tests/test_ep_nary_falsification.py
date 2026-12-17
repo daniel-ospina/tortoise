@@ -46,7 +46,9 @@ def _stub_proj():
     """Projection stub: TortoiseEP.__init__ only needs .g (never queried
     when caches are pre-populated and I/O boundary is stubbed)."""
     return types.SimpleNamespace(
-        g=types.SimpleNamespace(query=lambda *a, **k: types.SimpleNamespace(result_set=[]))
+        g=types.SimpleNamespace(
+            query=lambda *a, **k: types.SimpleNamespace(result_set=[]),
+            ro_query=lambda *a, **k: types.SimpleNamespace(result_set=[]))
     )
 
 
@@ -224,6 +226,8 @@ def test_nary_cacheless_direct_call_conserves():
             if "SET r.msg_alpha" in cypher:
                 written.append((params["oid"], params["cid"]))
             return types.SimpleNamespace(result_set=[])
+
+        ro_query = query
 
     ep = TortoiseEP(types.SimpleNamespace(g=_G()), damping=1.0, n_quad=8)
     assert not hasattr(ep, "_msg_cache"), "fresh instance has no msg cache"

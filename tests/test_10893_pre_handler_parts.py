@@ -1912,6 +1912,16 @@ def test_mcp_two_organizations_identical_question_only_refused_org_omitted(
     question = "shared-org-question-16154"
     backing = _MCPGateBacking()
     es.install_backing(backing)
+    import tortoise.search_engine as se_mod
+    point_vector_calls: list = []
+    real_run_vector = se_mod.run_vector_query
+
+    def _spy_run_vector(graph, query_vec, *args, **kwargs):
+        if kwargs.get("entity_type", "point") == "point":
+            point_vector_calls.append(query_vec)
+        return real_run_vector(graph, query_vec, *args, **kwargs)
+
+    monkeypatch.setattr(se_mod, "run_vector_query", _spy_run_vector)
     blocker = threading.Thread(
         target=lambda: es.encode_query("org-blocker"), daemon=True)
     res_a: dict = {}
@@ -1964,6 +1974,10 @@ def test_mcp_two_organizations_identical_question_only_refused_org_omitted(
         rendered_calls = [" ".join(batch) for batch in backing.calls]
         assert sum(question in text for text in rendered_calls) == 1, (
             f"the refused org A query also reached the backing: {backing.calls}")
+        assert point_vector_calls and all(
+            vec is not None for vec in point_vector_calls), (
+            "org B's live point read did not run its dense leg with its own "
+            f"vector: {point_vector_calls}")
     finally:
         backing.release_first.set()
         for thread in (blocker, thread_a, thread_b):

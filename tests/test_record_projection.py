@@ -2128,6 +2128,44 @@ def test_direct_edge_repoint_delete_only_deletes_rather_than_upserts():
     assert params == ("o", "g", "aboutPoint", "p1", "p2", 0)
 
 
+def test_entity_linked_unlink_deletes_the_relation_row():
+    """#16552 review P2: `EntityLinked op="unlink"` is a DELETE, not an upsert.
+
+    The retraction half of the record carrier: without this branch the record
+    route re-inserted the stale `(Event)-[:aboutObject]->(Object)` row the
+    graph had just removed.
+    """
+    statements = rp.mutations_for(
+        {"type": "EntityLinked", "ts": "T", "id": "github-pr-acme/repo1-7",
+         "source_label": "Event", "source_id": "github-pr-acme/repo1-7",
+         "target_label": "Object", "target_id": "github-issue-acme/repo1-100",
+         "edge_type": "aboutObject", "op": "unlink"},
+        org_id="o", graph_id="g",
+    )
+    assert len(statements) == 1, statements
+    sql, params = statements[0].sql, statements[0].params
+    assert sql.startswith("DELETE FROM public.relation"), sql
+    assert "INSERT" not in sql and "node_identity" not in sql
+    # `%s` binds positionally in SQL-text order: the USING resolvers' params
+    # come BEFORE the WHERE params, so the placeholder count and the order
+    # must agree (a WHERE-first tuple binds the edge type into the subselect).
+    assert sql.count("%s") == len(params)
+    assert params[:6] == (
+        "o", "g", "github-pr-acme/repo1-7",
+        "o", "g", "github-issue-acme/repo1-100",
+    )
+    assert params[6:] == ("o", "g", "aboutObject", "Event", "Object", 0)
+    # F2: an unknown `op` is a malformed no-op, never a fall-through to upsert.
+    bogus = rp.mutations_for(
+        {"type": "EntityLinked", "ts": "T", "id": "github-pr-acme/repo1-7",
+         "source_label": "Event", "source_id": "github-pr-acme/repo1-7",
+         "target_label": "Object", "target_id": "github-issue-acme/repo1-100",
+         "edge_type": "aboutObject", "op": "bogus"},
+        org_id="o", graph_id="g",
+    )
+    assert bogus == []
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # §4.4 pass-2b — a STRUCTURAL `DirectEdgeRepoint` is a MOVE (#9972 + #9973)
 # ════════════════════════════════════════════════════════════════════════════

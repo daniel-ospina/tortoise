@@ -696,15 +696,16 @@ def _drive_fold(monkeypatch, rows, excluded_statuses=None):
     import tortoise.cache_projection as cp
 
     class _Node:
-        """The two attributes the fold reads."""
+        """The attributes the fold reads (a RecordNode carries its label too)."""
 
-        def __init__(self, row):
+        def __init__(self, row, label="Object"):
+            self.label = label
             self.key = row.get("id")
             self.props = {key: value for key, value in row.items()
                           if key not in ("id", "has_embedding_vec")}
 
     monkeypatch.setattr(record_vector, "_rows_as_dicts", lambda cur: rows)
-    monkeypatch.setattr(cp, "node_from_row", lambda label, row: _Node(row))
+    monkeypatch.setattr(cp, "node_from_row", lambda label, row: _Node(row, label))
     monkeypatch.setattr(cp, "read_lifecycle_events", lambda conn, **kwargs: [])
 
     class _NoopCursor:
@@ -868,6 +869,7 @@ def test_the_prefetch_row_budget_declines_instead_of_truncating(monkeypatch):
     import tortoise.cache_projection as cp
 
     class _Node:
+        label = "Object"
         key = "o_13422_row"
         props: ClassVar[dict] = {}
 
@@ -930,15 +932,16 @@ def test_the_probe_column_is_POPPED_before_the_projection(monkeypatch):
     seen: list[dict] = []
 
     class _Node:
-        """The only two attributes the fold reads — a double, not a projection."""
+        """The attributes the fold reads — a double, not a projection."""
 
-        def __init__(self, key):
+        def __init__(self, key, label="Object"):
+            self.label = label
             self.key = key
             self.props: dict = {}
 
     def _spy(label, row):
         seen.append(dict(row))
-        return _Node(row.get("id"))
+        return _Node(row.get("id"), label)
 
     monkeypatch.setattr(record_vector, "_rows_as_dicts",
                         lambda cur: [{"id": "o_13422_probe",
