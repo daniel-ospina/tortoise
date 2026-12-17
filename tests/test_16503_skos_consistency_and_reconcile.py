@@ -2999,3 +2999,58 @@ def test_consistency_skos_unlabeled_delete_prunes_sim_tags_for_reconcile(tmp_pat
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_deferred_tag_for_recreated_entity_retries_edge(tmp_path):
+    """#16580 re-review round 14: a deferred forward EntityTagged whose entity
+    is deleted and then re-created still retries (the final entity exists),
+    matching the graph replay engines."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "deferred-tag-recreated-entity")
+
+    later = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "late-r14")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement", "status": "live"}},
+        {"type": "EntityTagged", "entity_label": "Point", "entity_id": "p1",
+         "concept_id": later, "tag_labels": ["late"]},
+        {"type": "EntityMutated", "op": "delete", "id": "p1", "label": "Point"},
+        {"type": "ConceptCreated", "id": later, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "late-r14",
+         "pref_label": "Late", "origin": "runtime", "status": "live"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "b", "pointKind": "statement", "status": "live"}},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
+            params={"cid": later},
+        ).result_set == [[1]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()
