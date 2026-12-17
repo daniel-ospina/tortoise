@@ -38,11 +38,14 @@ from .sense_making import (
     _ro_resolve_entity,
     _safe_registry,
     build_workspace_url,
+    business_model_blueprint,
     decision_argument_graph,
     entity_history_and_sources,
+    entity_neighborhood_projection,
     goal_cascade_projection,
     list_sense_making_decisions,
     list_sense_making_goals,
+    model_kind_instances,
     search_entities,
 )
 from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitigation_multiplier
@@ -1053,6 +1056,102 @@ async def get_entity_history(
         scoped_org,
         lambda sdk: entity_history_and_sources(sdk, entity_id, limit=limit, visibility=visibility),
         op="sense_making.history",
+    )
+    res["capabilities"] = capabilities
+    res["workspace_url"] = build_workspace_url(
+        "entity", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
+    )
+    return res
+
+
+@router.get("/sense-making/model/blueprint")
+async def get_sense_making_model_blueprint(
+    include_empty: bool = Query(default=False),
+    include_drafts: bool = Query(default=True),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.model_blueprint", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: business_model_blueprint(
+            sdk,
+            include_empty=include_empty,
+            include_drafts=include_drafts,
+            visibility=visibility,
+        ),
+        op="sense_making.model_blueprint",
+    )
+    res["capabilities"] = capabilities
+    res["workspace_url"] = build_workspace_url(
+        "model", None, graph_id=scoped_org.get("graph_id"), hosted=True
+    )
+    return res
+
+
+@router.get("/sense-making/model/kinds/{kind_slug}")
+async def get_sense_making_model_kind_instances(
+    kind_slug: str,
+    limit: int = Query(default=40, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    include_drafts: bool = Query(default=True),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.model_kind", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: model_kind_instances(
+            sdk,
+            kind_slug,
+            limit=limit,
+            offset=offset,
+            include_drafts=include_drafts,
+            visibility=visibility,
+        ),
+        op="sense_making.model_kind",
+    )
+    res["capabilities"] = capabilities
+    res["workspace_url"] = build_workspace_url(
+        "model",
+        None if kind_slug.lower() == "all" else kind_slug,
+        graph_id=scoped_org.get("graph_id"),
+        hosted=True,
+    )
+    return res
+
+
+@router.get("/sense-making/entities/{entity_id}/neighborhood")
+async def get_entity_neighborhood(
+    entity_id: str,
+    edge_roles: str | None = Query(default=None),
+    neighbor_kinds: str | None = Query(default=None),
+    limit: int = Query(default=36, ge=1, le=100),
+    include_drafts: bool = Query(default=True),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.entity_neighborhood", graph_id=graph_id
+    )
+    role_list = [r.strip() for r in (edge_roles or "").split(",") if r.strip()] or None
+    kind_list = [k.strip() for k in (neighbor_kinds or "").split(",") if k.strip()] or None
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: entity_neighborhood_projection(
+            sdk,
+            entity_id,
+            edge_roles=role_list,
+            neighbor_kinds=kind_list,
+            limit=limit,
+            include_drafts=include_drafts,
+            visibility=visibility,
+        ),
+        op="sense_making.entity_neighborhood",
     )
     res["capabilities"] = capabilities
     res["workspace_url"] = build_workspace_url(

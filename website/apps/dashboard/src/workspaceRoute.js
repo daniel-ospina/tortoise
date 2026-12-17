@@ -1,6 +1,6 @@
 const PENDING_MAP_HASH_KEY = 'tortoise.pendingMapHash'
 const RFC3986_ID_RE = /^[A-Za-z0-9._~:%+-]+$/
-const VALID_KINDS = new Set(['goal', 'decision', 'entity'])
+const VALID_KINDS = new Set(['goal', 'decision', 'entity', 'model'])
 
 function safeDecode(raw) {
   if (typeof raw !== 'string' || !raw || !RFC3986_ID_RE.test(raw)) return null
@@ -41,6 +41,9 @@ export function parseMapHash(rawHash) {
   if (segments.length === 1) {
     return { kind: 'index', id: null, graphId }
   }
+  if (segments.length === 2 && segments[1] === 'model') {
+    return { kind: 'model', id: null, graphId }
+  }
   if (segments.length !== 3) return null
 
   const kind = segments[1]
@@ -54,7 +57,9 @@ export function parseMapHash(rawHash) {
 export function buildMapHash({ kind = 'index', id = null, graphId = null } = {}) {
   const safeKind = VALID_KINDS.has(kind) ? kind : 'index'
   let base = '#/map'
-  if (safeKind !== 'index' && typeof id === 'string' && id.trim()) {
+  if (safeKind === 'model' && !(typeof id === 'string' && id.trim())) {
+    base = '#/map/model'
+  } else if (safeKind !== 'index' && typeof id === 'string' && id.trim()) {
     base = `#/map/${safeKind}/${encodeURIComponent(id.trim())}`
   }
   if (typeof graphId === 'string' && graphId.trim() && graphId.trim() !== 'default') {

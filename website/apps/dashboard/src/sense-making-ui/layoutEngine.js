@@ -1811,3 +1811,348 @@ export function computeLayoutMetrics(layout) {
     detail: { crossings, behind },
   }
 }
+
+const RANK_MODEL_ROLES = new Set(['containment', 'flow', 'gate', 'stewardship'])
+const MODEL_EDGE_TONE = {
+  feedback: 'bad',
+  gate: 'warn',
+  containment: 'cyan',
+  flow: 'ok',
+  stewardship: 'slate',
+  epistemic: 'cyan',
+}
+
+function modelNodeSize(item, { isFocal = false, isKind = false } = {}) {
+  if (isKind) {
+    const lines = estimateTitleLines(item?.kind_label || item?.title, 22)
+    return { w: 224, h: 78 + lines * 18 }
+  }
+  const ownerH = Array.isArray(item?.owners) && item.owners.length > 0 ? 22 : 0
+  const stageH = item?.pipeline_stage ? 18 : 0
+  if (isFocal) {
+    const lines = estimateTitleLines(item?.title, 26)
+    return { w: 296, h: 108 + lines * 20 + ownerH + stageH }
+  }
+  const lines = estimateTitleLines(item?.title, 23)
+  return { w: 236, h: 86 + lines * 18 + ownerH + stageH }
+}
+
+function decorateModelEdge(edge, fromId, toId) {
+  const role = edge.visual_role || 'related'
+  const isFeedback = role === 'feedback'
+  const isRelated = role === 'related'
+  return {
+    ...edge,
+    from_id: fromId,
+    to_id: toId,
+    tone: edge.tone || MODEL_EDGE_TONE[role] || 'slate',
+    isBackEdge: Boolean(edge.is_back_edge || isFeedback),
+    isRelated: Boolean(edge.isRelated || isRelated),
+    edge_kind: role === 'gate' ? 'direct' : (edge.edge_kind || 'structural'),
+  }
+}
+
+function orientRankEdge(edge) {
+  const role = edge.visual_role || 'related'
+  if (role === 'stewardship') {
+    return { flowFrom: edge.to_id, flowTo: edge.from_id }
+  }
+  if (role === 'containment') {
+    const parentToChild = edge.containment_dir !== 'child_to_parent'
+    return {
+      flowFrom: parentToChild ? edge.from_id : edge.to_id,
+      flowTo: parentToChild ? edge.to_id : edge.from_id,
+    }
+  }
+  if (edge.direction === '<-') {
+    return { flowFrom: edge.to_id, flowTo: edge.from_id }
+  }
+  return { flowFrom: edge.from_id, flowTo: edge.to_id }
+}
+
+function routeConnectedAndStandalone({ items, edges, levelGap = 86 }) {
+  const validIds = new Set(items.map((it) => it.id))
+  const visibleEdges = edges.filter(
+    (e) => validIds.has(e.from_id) && validIds.has(e.to_id) && e.from_id !== e.to_id,
+  )
+
+  const connectedSet = new Set()
+  for (const e of visibleEdges) {
+    connectedSet.add(e.from_id)
+    connectedSet.add(e.to_id)
+  }
+
+  const connectedItems = items.filter((it) => connectedSet.has(it.id))
+  const standaloneItems = items.filter((it) => !connectedSet.has(it.id))
+
+  let connNodes = []
+  let routedEdges = []
+  let connWidth = 0
+  let connHeight = 0
+
+  if (connectedItems.length > 0) {
+    const rankCandidates = visibleEdges
+      .filter((e) => RANK_MODEL_ROLES.has(e.visual_role))
+      .map((e) => ({ ...e, ...orientRankEdge(e) }))
+
+    const inDeg = new Map(connectedItems.map((it) => [it.id, 0]))
+    for (const re of rankCandidates) {
+      inDeg.set(re.flowTo, (inDeg.get(re.flowTo) || 0) + 1)
+    }
+    let roots = connectedItems.filter((it) => (inDeg.get(it.id) || 0) === 0).map((it) => it.id)
+    if (!roots.length) roots = [connectedItems[0].id]
+
+    const acyclicRank = breakCycles(roots, connectedItems.map((it) => it.id), rankCandidates)
+    const tierOf = new Map(connectedItems.map((it) => [it.id, 0]))
+    for (let pass = 0; pass < connectedItems.length; pass++) {
+      let changed = false
+      for (const re of acyclicRank) {
+        if (re.isBackEdge) continue
+        const nextT = Math.min(8, (tierOf.get(re.flowFrom) ?? 0) + 1)
+        if (nextT > (tierOf.get(re.flowTo) ?? 0)) {
+          tierOf.set(re.flowTo, nextT)
+          changed = true
+        }
+      }
+      if (!changed) break
+    }
+
+    const tieredConnected = connectedItems.map((it) => ({ ...it, tier: tierOf.get(it.id) ?? 0 }))
+    const finalEdges = visibleEdges.map((e) => {
+      const ta = tierOf.get(e.from_id) ?? 0
+      const tb = tierOf.get(e.to_id) ?? 0
+      const isFeedback = e.visual_role === 'feedback'
+      return {
+        ...e,
+        isBackEdge: Boolean(e.isBackEdge || isFeedback || (RANK_MODEL_ROLES.has(e.visual_role) && orientRankEdge(e).flowFrom !== (ta <= tb ? e.from_id : e.to_id) && ta !== tb)),
+      }
+    })
+
+    const routed = routeLayeredGraph({
+      items: tieredConnected,
+      edges: finalEdges,
+      levelGap,
+    })
+    connNodes = [...routed.placedItems.values()]
+    routedEdges = routed.routedEdges
+    connWidth = routed.width
+    connHeight = routed.height
+  }
+
+  const cols = Math.min(4, Math.max(1, standaloneItems.length))
+  const rows = []
+  for (let i = 0; i < standaloneItems.length; i += cols) {
+    const slice = standaloneItems.slice(i, i + cols)
+    const rowWidth = slice.reduce((acc, item) => acc + item.w, 0) + GAP_X * Math.max(0, slice.length - 1)
+    const rowHeight = Math.max(...slice.map((item) => item.h))
+    rows.push({ slice, rowWidth, rowHeight })
+  }
+
+  const maxRowWidth = rows.length ? Math.max(...rows.map((r) => r.rowWidth)) : 0
+  const finalWidth = Math.ceil(Math.max(connWidth, maxRowWidth + PAD * 2, 320))
+
+  const connDx = connNodes.length && finalWidth > connWidth ? Math.round((finalWidth - connWidth) / 2) : 0
+  if (connDx !== 0) {
+    for (const n of connNodes) {
+      n.x += connDx
+      n.cx += connDx
+    }
+    for (const e of routedEdges) {
+      if (typeof e.pillX === 'number') e.pillX += connDx
+      e.segs = (e.segs || []).map((seg) => seg.map((pt) => ({ x: pt.x + connDx, y: pt.y })))
+      e.d = segmentsToPathD(e.segs)
+    }
+  }
+
+  const standaloneNodes = []
+  let yCursor = connNodes.length ? connHeight - PAD + 44 : PAD
+  const baseTier = connNodes.length ? Math.max(...connNodes.map((n) => n.tier ?? 0)) + 1 : 0
+  rows.forEach((row, rIdx) => {
+    let xCursor = Math.max(PAD, Math.round((finalWidth - row.rowWidth) / 2))
+    for (const item of row.slice) {
+      const x = Math.round(xCursor)
+      const y = Math.round(yCursor)
+      standaloneNodes.push({
+        ...item,
+        tier: baseTier + rIdx,
+        x,
+        y,
+        cx: x + item.w / 2,
+        bottom: y + item.h,
+      })
+      xCursor += item.w + GAP_X
+    }
+    yCursor += row.rowHeight + 28
+  })
+
+  const outNodes = [...connNodes, ...standaloneNodes]
+  const finalHeight = standaloneNodes.length
+    ? Math.ceil(yCursor - 28 + PAD)
+    : Math.ceil(Math.max(connHeight, 200))
+
+  return {
+    nodes: outNodes,
+    stubs: [],
+    mitigations: [],
+    edges: routedEdges,
+    width: finalWidth,
+    height: finalHeight,
+    focalIds: outNodes.map((n) => n.id),
+  }
+}
+
+/**
+ * Spatial Level-0 Business Model Blueprint across active SKOS Kinds.
+ * Uses only structural rank roles (containment, flow, gate) for layer depth so
+ * problem/risk feedback loops never invert or scramble architectural tiers.
+ */
+export function layoutModelBlueprint({ kinds = [], edges = [], showFeedback = true } = {}) {
+  const validKinds = (kinds || []).filter((k) => k?.canonical_kind)
+  if (!validKinds.length) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
+  }
+
+  const selfLoopsByKind = new Map()
+  const filteredEdges = []
+  for (const e of edges || []) {
+    if (!e?.from_kind || !e?.to_kind) continue
+    if (e.from_kind === e.to_kind || e.is_self_loop) {
+      selfLoopsByKind.set(e.from_kind, (selfLoopsByKind.get(e.from_kind) || 0) + (e.edge_count || 1))
+      continue
+    }
+    if (!showFeedback && e.visual_role === 'feedback') continue
+    filteredEdges.push(decorateModelEdge(e, e.from_kind, e.to_kind))
+  }
+
+  const items = validKinds.map((k) => {
+    const sz = modelNodeSize(k, { isKind: true })
+    return {
+      ...k,
+      id: k.canonical_kind,
+      title: k.kind_label || k.canonical_kind,
+      internal_edge_count: selfLoopsByKind.get(k.canonical_kind) || 0,
+      isModelKind: true,
+      w: sz.w,
+      h: sz.h,
+    }
+  })
+
+  return routeConnectedAndStandalone({ items, edges: filteredEdges, levelGap: 88 })
+}
+
+/**
+ * Spatial Level-1 layout for instances of a single SKOS kind (or small <=25 graphs).
+ */
+export function layoutModelInstances({ instances = [], edges = [], showFeedback = true } = {}) {
+  const valid = (instances || []).filter((n) => n?.id)
+  if (!valid.length) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
+  }
+
+  const items = valid.map((n) => {
+    const sz = modelNodeSize(n)
+    return { ...n, w: sz.w, h: sz.h }
+  })
+  const preparedEdges = (edges || [])
+    .filter((e) => e?.from_id && e?.to_id && e.from_id !== e.to_id && (showFeedback || e.visual_role !== 'feedback'))
+    .map((e) => decorateModelEdge(e, e.from_id, e.to_id))
+
+  return routeConnectedAndStandalone({ items, edges: preparedEdges, levelGap: 84 })
+}
+
+/**
+ * Spatial Level-1 Entity Neighborhood layout:
+ * Places upstream parents/providers/goals at Tier 0, focal entity at Tier 1,
+ * and downstream children/gates/problems/related nodes below.
+ */
+export function layoutEntityNeighborhood({ entity, nodes = [], edges = [], showFeedback = true } = {}) {
+  if (!entity?.id) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
+  }
+  const focusId = entity.id
+  const nodeMap = new Map((nodes || []).filter((n) => n?.id && n.id !== focusId).map((n) => [n.id, n]))
+  const validIds = new Set([focusId, ...nodeMap.keys()])
+
+  const visibleEdges = (edges || [])
+    .filter(
+      (e) =>
+        e?.from_id &&
+        e?.to_id &&
+        e.from_id !== e.to_id &&
+        validIds.has(e.from_id) &&
+        validIds.has(e.to_id) &&
+        (showFeedback || e.visual_role !== 'feedback'),
+    )
+    .map((e) => decorateModelEdge(e, e.from_id, e.to_id))
+
+  const upstreamIds = new Set()
+  const downstreamIds = new Set()
+  for (const e of visibleEdges) {
+    if (e.from_id !== focusId && e.to_id !== focusId) continue
+    const otherId = e.from_id === focusId ? e.to_id : e.from_id
+    const role = e.visual_role || 'related'
+    if (role === 'feedback' || role === 'epistemic' || role === 'related' || e.predicate === 'consideredIn' || e.predicate === 'selectedIn') {
+      downstreamIds.add(otherId)
+      continue
+    }
+    if (role === 'containment') {
+      const parentId = e.containment_dir === 'child_to_parent' ? e.to_id : e.from_id
+      if (parentId === otherId) upstreamIds.add(otherId)
+      else downstreamIds.add(otherId)
+      continue
+    }
+    if (e.predicate === 'addresses' && e.from_id === focusId) {
+      upstreamIds.add(otherId)
+      continue
+    }
+    if (role === 'flow') {
+      const flowSrc = e.direction === '<-' ? e.to_id : e.from_id
+      if (flowSrc === otherId && e.predicate !== 'producedBy') {
+        upstreamIds.add(otherId)
+      } else {
+        downstreamIds.add(otherId)
+      }
+      continue
+    }
+    downstreamIds.add(otherId)
+  }
+
+  const rawItems = [
+    { ...entity, isFocal: true, rawTier: 1, ...modelNodeSize(entity, { isFocal: true }) },
+  ]
+  for (const [nid, n] of nodeMap) {
+    const rawTier = upstreamIds.has(nid) ? 0 : downstreamIds.has(nid) ? 2 : 2
+    rawItems.push({ ...n, rawTier, ...modelNodeSize(n) })
+  }
+
+  // Re-index occupied tiers densely (0..k) so routeLayeredGraph never reserves an empty top strip
+  const occupiedTiers = [...new Set(rawItems.map((it) => it.rawTier))].sort((a, b) => a - b)
+  const tierRemap = new Map(occupiedTiers.map((t, idx) => [t, idx]))
+  const items = rawItems.map((it) => ({ ...it, tier: tierRemap.get(it.rawTier) ?? 0 }))
+
+  const tierOf = new Map(items.map((it) => [it.id, it.tier]))
+  const routedInputEdges = visibleEdges.map((e) => {
+    const ta = tierOf.get(e.from_id) ?? 0
+    const tb = tierOf.get(e.to_id) ?? 0
+    return {
+      ...e,
+      isBackEdge: Boolean(e.visual_role === 'feedback' || (ta > tb && e.visual_role !== 'containment' && e.predicate !== 'addresses')),
+    }
+  })
+
+  const { placedItems, routedEdges, width, height } = routeLayeredGraph({
+    items,
+    edges: routedInputEdges,
+    levelGap: 84,
+  })
+  const outNodes = [...placedItems.values()]
+  return {
+    nodes: outNodes,
+    stubs: [],
+    mitigations: [],
+    edges: routedEdges,
+    width,
+    height,
+    focalIds: [focusId],
+  }
+}
