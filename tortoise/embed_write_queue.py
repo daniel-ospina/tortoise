@@ -286,7 +286,9 @@ class WriteEmbedQueue:
             self._record_decline(
                 item,
                 f"queue_start_failed: {type(exc).__name__}: {exc}",
-                error=True, hint_key="queue_start_failed", hint=False)
+                error=True, hint_key="queue_start_failed", hint=False,
+                public_reason=(
+                    f"queue_start_failed: {type(exc).__name__}"))
             return False
         declined: str | None = None
         unstartable = False
