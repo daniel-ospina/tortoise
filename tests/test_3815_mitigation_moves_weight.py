@@ -373,7 +373,8 @@ class TestBatchComposition:
         would give the wrong price for the three live mitigations.
         Reachable: three real mitigation Points with real ``mitigated_by``
         edges on ONE operator, read by the real propagation path.
-        Mutation (RED): neuter the strength application (all → 1.0).
+        Mutation (RED): neuter the strength application (modulator → 1.0,
+        weight → 4.0).
         """
         sdk = fresh_sdk()
         _src, claim, op_id = make_impl_chain(sdk)
@@ -417,14 +418,13 @@ class TestBatchComposition:
         """The failure this clause exists to prevent: a batch nuking EP weights.
 
         Failing state: a downstream confidence collapses to ~0 (or a factor's
-        resolved weight falls below half the base) when three mitigations
-        arrive together — the overwrite/nuke failure.
+        resolved weight falls below the v3.47 band floor, base × 0.1) when
+        three mitigations arrive together — the overwrite/nuke failure.
         Reachable: three mitigated operators propagate in one ``run_ep`` pass.
         Mutation (RED): neuter the strength application → the resolved weights
-        return to the undecayed base (4.0), so the "keeps at least half" pin
-        still passes but the
-        per-operator decay pin in the sibling test fails; this test REDs when
-        the batch collapses the weights below the band floor.
+        return to the undecayed base (4.0), so the band-floor pin still passes
+        but the per-operator decay pin in the sibling test fails; this test
+        REDs when the batch collapses the weights below the band floor.
         """
         sdk = fresh_sdk()
         claims = []
@@ -436,9 +436,9 @@ class TestBatchComposition:
         confidences = run_ep(sdk)
         for claim_id, op_id in claims:
             w = resolved_weight(sdk, op_id, claim_id)
-            assert w >= IMPL_BASE_WEIGHT * 0.5, (
+            assert w >= IMPL_BASE_WEIGHT * 0.1, (
                 f"batch mitigation nuked operator {op_id!r}: w={w} fell below "
-                f"the band floor {IMPL_BASE_WEIGHT * 0.5}"
+                f"the band floor {IMPL_BASE_WEIGHT * 0.1}"
             )
             conf = get_conf(confidences, claim_id)
             assert conf > 0.05, (
