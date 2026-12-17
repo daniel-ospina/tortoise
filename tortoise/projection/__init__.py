@@ -22045,7 +22045,7 @@ class FalkorProjection(
                         self.g,
                         "UNWIND $pins AS pin MERGE (b:Meta {key:pin.key}) "
                         "SET b.session=pin.session, b.kind=pin.kind, b.seq=pin.seq, "
-                        "b.applied=pin.applied",
+                        "b.applied=pin.applied, b.journal_only=pin.journal_only",
                         {"pins": deliveries[start:start + 1000]},
                     )
             if limit is None and getattr(view, "session_state_pins", None):

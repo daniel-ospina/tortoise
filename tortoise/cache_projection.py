@@ -4291,6 +4291,11 @@ def _session_binding_pins(
         if isinstance(row, Mapping) and row.get("digest")
         and row.get("applied") and row.get("seq") is not None
     }
+    bound_seqs = {
+        int(row["seq"]) for row in rows
+        if isinstance(row, Mapping) and row.get("seq") is not None
+        and row.get("edit_key") == f"seq:{int(row['seq'])}"
+    }
     for row in rows:
         if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
             continue
@@ -4313,6 +4318,7 @@ def _session_binding_pins(
                 "kind": row.get("kind"),
                 "seq": None if seq is None else int(seq) - 1,
                 "applied": row.get("applied"),
+                "journal_only": False,
             }
             delivery_pins[token] = _prefer_pin(
                 delivery_pins.get(token), candidate)
@@ -4362,11 +4368,16 @@ def _session_binding_pins(
             # anonymous undated retry matches the restored graph.
             tokens.append(identity.undated_alias)
         kind = "recorded" if row.get("event_type") == "SessionRecorded" else "deleted"
+        # A journal row with no binding at its position is a pre-binding
+        # (upgrade) delivery: its markers carry only the journal spelling, so
+        # an identified lookup may consult them as retry evidence.
+        journal_only = not (seq is not None and int(seq) in bound_seqs)
         for token_digest in tokens:
             token = "skos:SessionDelivery:" + token_digest
             candidate = {
                 "key": token, "session": sid, "kind": kind,
                 "seq": None if seq is None else int(seq) - 1, "applied": True,
+                "journal_only": journal_only,
             }
             delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
         if seq is not None and (sid not in latest or int(seq) >= latest[sid]["seq"]):

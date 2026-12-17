@@ -4388,6 +4388,31 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         apply([e1], position=False)
         assert rows(sid_e) == ([], [])
 
+        # Upgrade + restore: identified retries must not delete/mutate the
+        # replacement in the record OR the rebuilt warm graph.
+        sid_f = "sess-idrestore"
+        f1 = {"type": "SessionRecorded", "id": sid_f, "turn_count": 1,
+              "ts": "2026-12-14T12:00:00Z", "event_id": "evt-f1"}
+        fd = {"type": "SessionDeleted", "id": sid_f,
+              "ts": "2026-12-14T12:00:01Z", "event_id": "evt-fd"}
+        f2 = {"type": "SessionRecorded", "id": sid_f, "turn_count": 5,
+              "ts": "2026-12-14T12:00:02Z", "event_id": "evt-f2"}
+        apply([f1, fd, f2], start=11)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s", tenant)
+        proj._delete_typed_entity("Session", "id", sid_f, delete_missing=True)
+        proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),
+                                 confirm_destructive=True)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        apply([fd], start=14)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        apply([f1], start=15)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        apply([fd], position=False)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""

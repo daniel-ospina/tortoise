@@ -4540,8 +4540,10 @@ class _EntityHandlers:
                     state_seq = int(rows[0][1])
                 except (TypeError, ValueError):
                     state_seq = None
-        tokens = session_delivery_tokens(
-            identity, identified=bool(ev.get("event_id")))
+        identified = bool(ev.get("event_id"))
+        tokens = session_delivery_tokens(identity, identified=identified)
+        alias_tokens = session_delivery_tokens(identity, identified=False)
+        precise_keys = {"skos:SessionDelivery:" + t for t in tokens}
         if has_seq:
             if state_seq is not None and seq < state_seq:
                 return False, seq
@@ -4550,15 +4552,12 @@ class _EntityHandlers:
             # deleted Session or remove a later incarnation.
             marked = self._exec_skos_cypher(
                 self.g,
-                "MATCH (d:Meta) WHERE d.key IN $keys RETURN d.seq",
-                {"keys": ["skos:SessionDelivery:" + t for t in tokens]},
+                "MATCH (d:Meta) WHERE d.key IN $keys "
+                "RETURN d.key, d.seq, d.journal_only",
+                {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
             ).result_set
-            marker_seqs: list[int | None] = []
-            for row in marked:
-                try:
-                    marker_seqs.append(None if row[0] is None else int(row[0]))
-                except (TypeError, ValueError):
-                    marker_seqs.append(None)
+            marker_seqs = self._session_marker_seqs(
+                marked, precise_keys, identified)
             # The latest fold was unpositioned: a delivery already seen is
             # older than it, never a new numbered incarnation.
             if marker_seqs and (state_unpositioned
@@ -4569,12 +4568,38 @@ class _EntityHandlers:
             return True, None
         markers = self._exec_skos_cypher(
             self.g,
-            "MATCH (d:Meta) WHERE d.key IN $keys RETURN d.key LIMIT 1",
-            {"keys": ["skos:SessionDelivery:" + t for t in tokens]},
+            "MATCH (d:Meta) WHERE d.key IN $keys "
+            "RETURN d.key, d.seq, d.journal_only",
+            {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
         ).result_set
-        if markers:
+        if self._session_marker_seqs(markers, precise_keys, identified):
             return False, None
         return True, None
+
+    @staticmethod
+    def _session_marker_seqs(
+        rows: Any, precise_keys: set[str], identified: bool,
+    ) -> list[int | None]:
+        """Seq evidence from Session delivery markers.
+
+        An identified delivery trusts its precise digest markers; a journal-
+        only (pre-binding, unbound) alias marker is also evidence because the
+        journal dropped event_id before any binding row existed. A binding-
+        backed alias marker belongs to a known event and must not refuse a
+        genuinely new identified incarnation.
+        """
+        seqs: list[int | None] = []
+        for row in rows or []:
+            key = row[0] if len(row) > 0 else None
+            unbound = bool(row[2]) if len(row) > 2 else False
+            if identified and key not in precise_keys and not unbound:
+                continue
+            try:
+                seqs.append(None if len(row) < 2 or row[1] is None
+                            else int(row[1]))
+            except (TypeError, ValueError):
+                seqs.append(None)
+        return seqs
 
     def _session_delivery_mark(self, ev: dict, kind: str, seq: int | None) -> None:
         """Persist the delivery evidence and the session's latest tombstone."""
@@ -4588,7 +4613,8 @@ class _EntityHandlers:
         self._exec_skos_cypher(
             self.g,
             "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
-            "SET d.applied=true, d.session=$sid, d.kind=$kind, d.seq=$seq",
+            "SET d.applied=true, d.session=$sid, d.kind=$kind, d.seq=$seq, "
+            "d.journal_only=false",
             {"keys": ["skos:SessionDelivery:" + t for t in tokens],
              "sid": sid, "kind": kind, "seq": seq},
         )
