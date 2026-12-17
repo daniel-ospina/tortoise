@@ -136,6 +136,26 @@ class _SynthKeysDict(dict):
         return dict.__getitem__(self, key)
 
 
+class _HiddenContainsDict(dict):
+    """A dict subclass hiding entries from iter/keys/items AND `__contains__`.
+
+    The entries are still in the underlying table, so ``json.dumps`` and the
+    writer's raw normalization read them; a guard using ``in`` misses them.
+    """
+
+    def __iter__(self):
+        return iter(())
+
+    def keys(self):
+        return []
+
+    def items(self):
+        return []
+
+    def __contains__(self, key):
+        return False
+
+
 def _indexer(transport: MockGitHubTransport) -> GitHubIndexer:
     return GitHubIndexer("fake-token", httpx_client=httpx.AsyncClient(transport=transport))
 
@@ -453,6 +473,36 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             assert proj.g.ro_query(
                 refs_cypher, params={"id": victim}).result_set[0][0] == 0, (
                 f"the {label} synthesized coordinate forged a reference edge")
+
+        # #16527 review (hiding-mapping + __contains__): entries hidden from
+        # ``__contains__``/``__iter__`` must still be refused at Phase 1,
+        # because the writer's raw normalization and ``json.dumps`` both read
+        # them — otherwise a server-managed key is splat-bound live (or the
+        # bundle aborts mid-write after the leading point committed).
+        for label, bundle, leading in (
+            ("hidden-server-id", {
+                "entities": [_HiddenContainsDict({
+                    "type": "event", "name": "E", "eventKind": "x",
+                    "_server_id": "forged-event-id"})]}, None),
+            ("hidden-raw-state", {
+                "sources": [_HiddenContainsDict({
+                    "url": "https://example.test/x", "sourceKind": "document",
+                    "raw_state": "deleted"})]}, None),
+            ("hidden-dedup", {
+                "points": [
+                    {"content": "leading point before hidden-dedup"},
+                    _HiddenContainsDict({"content": "p2", "dedup": False}),
+                ]}, "leading point before hidden-dedup"),
+        ):
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+            if leading is not None:
+                assert proj.g.ro_query(
+                    "MATCH (p:Point) WHERE p.content = $c RETURN count(p)",
+                    params={"c": leading},
+                ).result_set[0][0] == 0, (
+                    f"the {label} bundle was refused AFTER committing the "
+                    "leading point")
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(

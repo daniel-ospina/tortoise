@@ -9882,6 +9882,20 @@ def _raw_items(mapping):
     return mapping.items()
 
 
+def _raw_has_key(mapping, name: str) -> bool:
+    """True when `name` is a key in `mapping`'s RAW table.
+
+    ``name in mapping`` dispatches to a dict subclass's ``__contains__``
+    override, which can hide entries that ``json.dumps`` and the writer's raw
+    normalization (``dict(_raw_items(mapping))``) still read (#16527). Read the
+    raw table instead, so a Phase-1 presence check and the writer agree on the
+    same keys.
+    """
+    if not isinstance(mapping, dict):
+        return False
+    return dict.__contains__(mapping, name)
+
+
 def _key_matches(key, name: str) -> bool:
     """True when a dict key can be *read as* `name` by the fold's dict lookup.
 
@@ -40506,7 +40520,7 @@ class TortoiseSDK:
                 "message": f"ingest: {section}[{index}] must be a dict",
             })
             return
-        if "batch_id" in item:
+        if _raw_has_key(item, "batch_id"):
             violations.append({
                 "section": section, "index": index,
                 "message": f"ingest: {section}[{index}] batch_id is "
@@ -40537,7 +40551,7 @@ class TortoiseSDK:
         # carrying it would splat-bind create_event's keyword-only param below
         # (the _coerce_props reject never sees it: the key binds the param, it
         # never lands in props). Same shape-time reject as batch_id/is_episodic.
-        if "_server_id" in item:
+        if _raw_has_key(item, "_server_id"):
             violations.append({
                 "section": section, "index": index,
                 "message": f"ingest: {section}[{index}] _server_id is "
@@ -40552,7 +40566,7 @@ class TortoiseSDK:
         # on purpose (a tenant payload must not be able to set OR CLEAR a
         # recorded absence). Rejected on every spelling.
         for _rsk in ("raw_state", "rawState", "rawStateAt"):
-            if _rsk in item:
+            if _raw_has_key(item, _rsk):
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: {section}[{index}] {_rsk} is "
@@ -40646,7 +40660,7 @@ class TortoiseSDK:
             # PRESENCE precedence, so `props: {"dedup": …}` is shadowed and then
             # popped (measured); a double-wrapped spelling is left nested and
             # is never consulted for the fold decision.
-            if "dedup" in item:
+            if _raw_has_key(item, "dedup"):
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: {section}[{index}] dedup is not a "
@@ -40673,7 +40687,7 @@ class TortoiseSDK:
                     "message": f"ingest: points[{index}] quote exceeds 200 "
                                f"characters (provenance quote cap, v3.6 #11)",
                 })
-            if "c_cal" in item:
+            if _raw_has_key(item, "c_cal"):
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: points[{index}] c_cal is "
