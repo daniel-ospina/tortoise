@@ -270,10 +270,10 @@ def test_rollout_succeeds_when_full_dream_converges_with_partial_coverage(tmp_pa
     sdk = _make_sdk(tmp_path, "partial_cov")
     try:
         ids = _build_two_component_graph(sdk)
-        # Attach a modulator/mitigation point via the SDK so reachable claims > affected claims.
+        # Attach a relevance modifier point via the SDK so reachable claims > affected claims.
         sdk._mitigate_operator(
             ids["op1"],
-            "modulator context",
+            "relevance modifier context",
             charge="decrease",
             magnitude="slight",
         )

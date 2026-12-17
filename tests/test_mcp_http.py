@@ -248,7 +248,8 @@ class TestAuthPreLeak:
             ma.OrgResolutionMiddleware._get_registry_sdk = orig_init
 
     def test_revoked_key_fails_after_cache_expiry(self, tmp_path):
-        """Revoked key works ≤60s (cache hit), fails after cache expiry (fresh cache → 401)."""
+        """#16444: revoking a key immediately evicts warm OrgResolutionMiddleware
+        cache entries (0s stale window) and also rejects on a fresh app (401)."""
         from starlette.testclient import TestClient  # noqa: F401, I001
         from tortoise.mcp_server import create_http_app
 
@@ -268,13 +269,12 @@ class TestAuthPreLeak:
             r = tc.post("/mcp", headers=headers,
                         json={"jsonrpc": "2.0", "method": "tools/list", "id": 1})
             assert r.status_code == 200
-            # Revoke the key in the registry
+            # Revoke the key in the registry -> immediately evicts warm cache (#16444)
             key_id = key_info["id"]
             reg_sdk._apikey_revoke(key_id)
-            # Same app: cache hit → still passes ≤60s
             r = tc.post("/mcp", headers=headers,
                         json={"jsonrpc": "2.0", "method": "tools/list", "id": 1})
-            assert r.status_code == 200  # cache hit window
+            assert r.status_code == 401
         # FRESH app (empty cache) → registry check runs → revoked → 401
         app2 = create_http_app(allowed_origins=[], _registry_sdk=reg_sdk)
         tc2 = _mounted_test_client(app2)

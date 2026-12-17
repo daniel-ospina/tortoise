@@ -2072,6 +2072,226 @@ class TestS5:
         assert "MITIGATES" in types
         assert not any("target edge not emitted" in w for w in result["warnings"])
 
+    @staticmethod
+    def _assert_target_refusal(result, causes, source_texts):
+        # A target endpoint mint can also mention MITIGATES. Only the refusal
+        # explains why the objection was lost, and must not repeat the input.
+        refusals = [w.casefold() for w in result["warnings"] if "MITIGATES" in w
+                    and any(word in w.casefold() for word in
+                            ("dropped", "refused", "rejected", "unresolved", "declined"))]
+        assert any(cause in w for cause in causes for w in refusals), result["warnings"]
+        assert not any(text.casefold() in w for text in source_texts for w in refusals)
+
+    def test_mitigates_cannot_replace_a_declined_nand_or_attach_to_independent_support(self):
+        """#16261: the veto leaves the evidence and an independent argument intact."""
+        from tortoise.commit_schema import validate_payload_dict
+
+        minutes = "The signed minutes record a unanimous vote for renewal."
+        approval = "The board approved the lease renewal."
+        recording = "The recording of the vote is incomplete."
+        correction = "The clerk may have issued corrected minutes."
+        claims = (minutes, approval, recording, correction)
+        edus = [{"index": i, "role": "user", "text": text} for i, text in enumerate(claims)]
+        points = [{"content": text, "pointKind": "statement", "quote": text} for text in claims]
+        nand = {"src": minutes, "dst": approval, "op_type": "NAND"}
+        support = {**nand, "op_type": "IMPL"}
+        refused = {"src": recording, "dst": approval, "op_type": "MITIGATES",
+                   "target_edge": nand, "strength": 0.5}
+        genuine = {"src": correction, "dst": approval, "op_type": "MITIGATES",
+                   "target": support, "strength": 0.1}
+        verdict = {"a": minutes, "b": approval, "verdict": "neutral"}
+        baseline = v2.execute_embed({"points": points}, RESOLVED_SEARCH,
+                                    session_id="lease", edus=edus)["payload"]
+        ids = {p["content"]: p["id"] for p in baseline["points"]}
+
+        for rows, expected in (
+            ([nand, refused], []),
+            ([support, nand, refused], ["IMPL"]),
+            ([support, nand, refused, genuine], ["IMPL", "MITIGATES"]),
+            ([genuine, refused, nand, support], ["IMPL", "MITIGATES"]),
+            ([refused, nand, genuine], ["IMPL", "MITIGATES"]),  # #2552
+        ):
+            batch = {"points": points, "operators": rows}
+            veto_warnings: list[str] = []
+            v2._veto_declared_nand_rows(batch, [verdict], veto_warnings.append)
+            result = v2.execute_embed(batch, RESOLVED_SEARCH, session_id="lease", edus=edus)
+            payload = result["payload"]
+            operators = payload["operators"]
+            assert sorted(o["op_type"] for o in operators) == expected
+            assert result["stats"]["operators"] == len(expected)
+            assert payload["provenance_refs"] == baseline["provenance_refs"]
+            assert sorted((p["source_turn_id"], p["id"], p["content"], p["quote"])
+                          for p in payload["points"]) == [
+                (i, ids[t], t, t) for i, t in enumerate(claims)]
+            for op in operators:
+                if op["op_type"] == "IMPL":
+                    assert (op["src"], op["dst"]) == (ids[minutes], ids[approval])
+                else:
+                    assert (op["src"], op["dst"], op["strength"]) == (
+                        ids[correction], ids[approval], 0.1)
+                    assert op["target"] == {"src": ids[minutes], "dst": ids[approval],
+                                            "op_type": "IMPL"}
+            self._assert_target_refusal(result, ("nand",), claims)
+            validation, _ = validate_payload_dict(payload)
+            assert validation.ok, validation.errors
+
+    def test_mitigates_respects_the_ordered_target_and_only_defaults_an_omitted_kind(self):
+        """#16261: neither a different mechanism nor its reverse is the requested bridge."""
+        a, b, reason = "A permit is required.", "The site can open.", "An exemption may apply."
+        points = [{"content": text, "pointKind": "statement"} for text in (a, b, reason)]
+        pair = {"src": a, "dst": b}
+        impl = {**pair, "op_type": "IMPL"}
+        coherence = {**pair, "op_type": "coherence"}
+        nand = {**pair, "op_type": "NAND"}
+        attack = {"src": reason, "dst": b, "op_type": "MITIGATES", "strength": 0.3}
+
+        orphan = "Unstated condition."
+        invalid = ("invalid", "unsupported", "unknown", "malformed")
+        for existing, target, causes in (
+            ([], nand, ("nand",)), ([], coherence, ("coherence",)),
+            ([coherence], nand, ("nand",)), ([impl], coherence, ("coherence",)),
+            ([coherence], impl, ("impl",)), ([nand], nand, ("nand",)),
+            ([{**nand, "src": b, "dst": a}], nand, ("nand",)),
+            ([{**coherence, "src": b, "dst": a}], coherence, ("coherence",)),
+            ([], {**pair, "op_type": ""}, invalid), ([], {**pair, "op_type": None}, invalid),
+            ([], {**pair, "op_type": "unknown"}, invalid), ([], {**nand, "src": orphan}, ("nand",)),
+            ([impl], {**pair, "op_type": reason}, invalid), ([], reason, invalid),
+            ([], {**impl, "src": ""}, ("not emitted", "missing", "endpoint")),
+            ([], {**impl, "src": b}, ("not emitted", "self", "endpoint")),
+        ):
+            batch = {"points": points, "operators": [{**attack, "target": target}, *existing]}
+            result = v2.execute_embed(batch, RESOLVED_SEARCH, session_id="permit")
+            payload = result["payload"]
+            ids = {p["content"]: p["id"] for p in payload["points"]}
+            assert set(ids) == {a, b, reason}
+            assert [(o["src"], o["dst"], o["op_type"]) for o in payload["operators"]] == [
+                (ids[e["src"]], ids[e["dst"]], e["op_type"]) for e in existing]
+            self._assert_target_refusal(result, causes, (a, b, reason, orphan))
+
+        for existing, target, kind in (
+            ([], pair, "IMPL"), ([coherence], pair, "coherence"),
+            ([coherence], {**pair, "op_type": "COHERENCE"}, "coherence"),
+            ([impl, coherence], {**pair, "op_type": "impl"}, "IMPL"),
+        ):
+            batch = {"points": points, "operators": [*existing, {**attack, "target_edge": target}]}
+            payload = v2.execute_embed(batch, RESOLVED_SEARCH, session_id="permit")["payload"]
+            ids = {p["content"]: p["id"] for p in payload["points"]}
+            assert sorted((o["src"], o["dst"], o["op_type"]) for o in payload["operators"]
+                          if o["op_type"] != "MITIGATES") == sorted(
+                (ids[a], ids[b], e["op_type"]) for e in existing or [impl])
+            mit, = (o for o in payload["operators"] if o["op_type"] == "MITIGATES")
+            assert (mit["src"], mit["dst"]) == (ids[reason], ids[b])
+            assert mit["target"] == {"src": ids[a], "dst": ids[b], "op_type": kind}
+
+    def test_mitigates_retry_keeps_the_genuine_objection_when_both_share_a_held_source(
+            self, tmp_path):
+        """#16261: after identity resolves, a refused objection cannot displace the real one."""
+        from tortoise.identity_hold import HoldStore
+
+        a, b, reason = "The permit was signed.", "Opening is authorized.", "The copy may be stale."
+        points = [{"content": text, "pointKind": "statement"} for text in (a, b)]
+        pair = {"src": a, "dst": b}
+        objection = {"src": reason, "dst": b, "op_type": "MITIGATES"}
+        refused = {**objection, "target_edge": {**pair, "op_type": "NAND"}, "strength": 0.5}
+        genuine = {**objection, "target": {**pair, "op_type": "impl"}, "strength": 0.1}
+        implicit = {**objection, "target": pair, "strength": 0.1}
+        for i, rows in enumerate(([refused, genuine], [genuine, refused],
+                                  [refused, implicit], [implicit, refused])):
+            store = HoldStore(tmp_path / f"hold-{i}.jsonl")
+            first = v2.execute_embed({"points": points, "operators": rows}, {},
+                                     session_id="held", hold_store=store)
+            assert not first["payload"]["operators"] and store.pending()
+            retry = v2.execute_embed({"points": points, "operators": []}, RESOLVED_SEARCH,
+                                     session_id="retry", hold_store=store)
+            payload = retry["payload"]
+            ids = {p["content"]: p["id"] for p in payload["points"]}
+            operators = payload["operators"]
+            assert sorted(o["op_type"] for o in operators) == ["IMPL", "MITIGATES"]
+            support = next(o for o in operators if o["op_type"] == "IMPL")
+            assert (support["src"], support["dst"]) == (ids[a], ids[b])
+            mit = next(o for o in operators if o["op_type"] == "MITIGATES")
+            assert (mit["src"], mit["dst"], mit["strength"]) == (ids[reason], ids[b], 0.1)
+            assert mit["target"] == {"src": ids[a], "dst": ids[b], "op_type": "IMPL"}
+            self._assert_target_refusal(retry, ("nand",), (a, b, reason))
+            assert not store.pending()
+
+    def test_merge_embed_lists_preserves_distinct_mitigates_target_kinds_and_aliases(self):
+        """#16261: merge_embed_lists handles target/target_edge and keeps omitted,
+        invalid, NAND, IMPL, and coherence targets distinct regardless of order."""
+        a, b, reason = "Claim A supports the proposal.", "The proposal proceeds.", "A caveat applies."
+        base = {"entities": [], "events": [], "points": [], "chain_notes": [], "link_before_create": []}
+        base_mit = {"src": reason, "dst": b, "op_type": "MITIGATES"}
+        pair = {"src": a, "dst": b}
+
+        for left_target, right_target, left_key, right_key in (
+            ({**pair, "op_type": "impl"}, {**pair, "op_type": "NAND"}, "target", "target_edge"),
+            (pair, {**pair, "op_type": ""}, "target", "target"),
+            ({**pair, "op_type": "IMPL"}, {**pair, "op_type": "coherence"}, "target", "target"),
+            ({**pair, "op_type": "IMPL"}, "malformed-string-target", "target", "target"),
+        ):
+            op_l = {**base_mit, left_key: left_target, "strength": 0.1}
+            op_r = {**base_mit, right_key: right_target, "strength": 0.5}
+            for s2_op, s4_op in ((op_l, op_r), (op_r, op_l)):
+                merged = v2.merge_embed_lists(
+                    {**base, "operators": [s2_op]},
+                    {**base, "operators": [s4_op]},
+                )
+                assert len(merged["operators"]) == 2, (s2_op, s4_op, merged["operators"])
+
+        # Equivalent valid target spellings fold, with S4 taking precedence.
+        merged_eq = v2.merge_embed_lists(
+            {**base, "operators": [{**base_mit, "target": {**pair, "op_type": "IMPL"}, "strength": 0.1}]},
+            {**base, "operators": [{**base_mit, "target_edge": {**pair, "op_type": "impl"}, "strength": 0.3}]},
+        )
+        assert len(merged_eq["operators"]) == 1, merged_eq["operators"]
+        assert merged_eq["operators"][0]["strength"] == 0.3
+
+    def test_mitigates_held_nested_target_endpoint_never_revives_standalone_on_retry(
+            self, tmp_path):
+        """#16261: a held target endpoint preserves the full MITIGATES operator on
+        drain and a held NAND target endpoint never revives as a standalone IMPL/NAND."""
+        from tortoise.identity_hold import HoldStore
+
+        a = "The site safety checklist is signed."
+        b = "The warehouse may reopen."
+        reason = "The checklist date is illegible."
+        points = [{"content": a, "pointKind": "statement"},
+                  {"content": reason, "pointKind": "statement"}]
+        impl_mit = {"src": reason, "dst": a, "op_type": "MITIGATES",
+                    "target": {"src": a, "dst": b, "op_type": "IMPL"}, "strength": 0.1}
+        nand_mit = {"src": reason, "dst": a, "op_type": "MITIGATES",
+                    "target_edge": {"src": a, "dst": b, "op_type": "NAND"}, "strength": 0.5}
+
+        # Valid held nested endpoint drains as IMPL + MITIGATES (not lost/dropped).
+        store_ok = HoldStore(tmp_path / "hold-valid-target.jsonl")
+        first_ok = v2.execute_embed({"points": points, "operators": [impl_mit]}, {},
+                                    session_id="held-t1", hold_store=store_ok)
+        assert not first_ok["payload"]["operators"] and store_ok.pending()
+        retry_ok = v2.execute_embed(
+            {"points": [{"content": t, "pointKind": "statement"} for t in (a, b, reason)],
+             "operators": []},
+            RESOLVED_SEARCH, session_id="retry-t1", hold_store=store_ok,
+        )
+        assert sorted(o["op_type"] for o in retry_ok["payload"]["operators"]) == ["IMPL", "MITIGATES"]
+        assert not store_ok.pending()
+
+        # Held NAND target endpoint (via unresolved objection source) stays refused
+        # on retry and emits zero standalone IMPL/NAND.
+        store_nand = HoldStore(tmp_path / "hold-nand-target.jsonl")
+        first_nand = v2.execute_embed(
+            {"points": [{"content": a, "pointKind": "statement"}], "operators": [nand_mit]},
+            {}, session_id="held-t2", hold_store=store_nand,
+        )
+        assert not first_nand["payload"]["operators"] and store_nand.pending()
+        retry_nand = v2.execute_embed(
+            {"points": [{"content": t, "pointKind": "statement"} for t in (a, b, reason)],
+             "operators": []},
+            RESOLVED_SEARCH, session_id="retry-t2", hold_store=store_nand,
+        )
+        assert retry_nand["payload"]["operators"] == []
+        self._assert_target_refusal(retry_nand, ("nand",), (a, b, reason))
+        assert not store_nand.pending()
+
     def test_non_dict_entries_skipped(self):
         """Review fix: non-dict array entries must not crash S3/S5."""
         embed = json.loads(json.dumps(S2_FIXTURE))

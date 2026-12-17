@@ -452,8 +452,11 @@ def _seed_tenant_manifest_skos(
 
     Seeds the custom manifest's concepts/links into BOTH the FalkorDB hot cache
     (after core schemes are ensured) and the Postgres record (after core schemes
-    are ensured, with ``HAS_KIND``/``HAS_GENRE`` backfilled).  Failures are
-    logged, never raised: the manifest install itself has already landed.
+    are ensured, with ``HAS_KIND``/``HAS_GENRE`` backfilled).  Graph and
+    writer-owned Postgres failures are logged, never raised: the manifest
+    install itself has already landed.  A CALLER-owned ``record_conn`` seeding
+    failure DOES propagate, because the caller's transaction may now be aborted
+    and must not mistake that for a successful seed (#16537).
     """
     import contextlib
 
@@ -515,8 +518,13 @@ def _seed_tenant_manifest_skos(
             from tortoise import record_writer
 
             armed = record_writer.record_dsn() is not None
-        except Exception:  # noqa: BLE001, RUF100
-            armed = False
+        except Exception as exc:  # noqa: BLE001, RUF100
+            log.warning(
+                "pack manifest %s: Postgres SKOS seeding skipped — the record "
+                "DSN is malformed/refused (%s: %s)",
+                manifest_data.get("namespace"), type(exc).__name__, exc,
+            )
+            return
         if armed:
             log.warning(
                 "pack manifest %s: Postgres SKOS seeding skipped — no record "
@@ -527,6 +535,7 @@ def _seed_tenant_manifest_skos(
 
     def _apply_record(conn: Any, *, owns_conn: bool) -> None:
         from tortoise.skos_type_seeder import (
+            _SeedConnectionUnsupported,
             ensure_record_type_schemes_seeded,
             mark_record_type_schemes_seeded,
             seed_custom_manifest_to_store,
@@ -547,10 +556,10 @@ def _seed_tenant_manifest_skos(
                     cache_key=cache_key, defer_mark=True,
                 )
                 core_seeded_ok = True
-            except Exception as seed_exc:  # noqa: BLE001, RUF100
-                # Best-effort core seeding: a stub/fake connection cannot seed,
-                # but the manifest's own seeding below is still attempted (and
-                # is itself idempotent). `core_seeded_ok` stays False so the
+            except _SeedConnectionUnsupported as seed_exc:
+                # A test double is not a driver; core seeding is skipped, but
+                # the manifest's own seeding below is still attempted (and is
+                # itself idempotent). `core_seeded_ok` stays False so the
                 # tenant is NEVER marked seeded when core seeding failed.
                 log.warning(
                     "pack manifest %s: core SKOS seeding did not run for %s/%s "
@@ -558,6 +567,14 @@ def _seed_tenant_manifest_skos(
                     manifest_data.get("namespace"), org_id, graph_id,
                     type(seed_exc).__name__, seed_exc,
                 )
+            except Exception:
+                # A real core-seed failure may have aborted the transaction.
+                # The outer except rolls back an OWNED connection; a
+                # caller-owned transaction is left to the caller, and the
+                # error propagates so the caller knows it is aborted rather
+                # than getting a success that fails on its next statement
+                # (25P02).
+                raise
             seed_custom_manifest_to_store(
                 manifest_data, record_conn=conn, org_id=org_id,
                 graph_id=graph_id, backfill_relations=True,
@@ -578,14 +595,10 @@ def _seed_tenant_manifest_skos(
                     )
 
     if record_conn is not None:
-        try:
-            _apply_record(record_conn, owns_conn=False)
-        except Exception as exc:  # noqa: BLE001, RUF100
-            log.warning(
-                "pack manifest %s: Postgres SKOS seeding did not run (%s: %s) "
-                "— the manifest is installed; re-upload or restore the pack to retry",
-                manifest_data.get("namespace"), type(exc).__name__, exc,
-            )
+        # Caller-owned transaction: NEVER commit/rollback/mark, and propagate a
+        # seeding error so the caller does not mistake an aborted transaction
+        # for a successful seed (#16537 round-3 P2).
+        _apply_record(record_conn, owns_conn=False)
         return
     opener = getattr(sdk, "_open_pg_record", None)
     if not callable(opener):
@@ -613,7 +626,10 @@ def upsert_tenant_manifest(
     Returns the record.
 
     Raises ValueError on validation failure (caller maps to 422) — the
-    graph is never touched on a failed validation.
+    graph is never touched on a failed validation.  With a caller-owned
+    ``record_conn``, a SKOS seeding error propagates AFTER the graph writes
+    have landed (the caller's transaction may be aborted); writer-owned and
+    graph seeding failures are only logged.
 
     ``status`` (#1936) is the ``:PackInstall`` activation state to write, and
     defaults to ``active`` — the upload/provision routes' behaviour, unchanged.

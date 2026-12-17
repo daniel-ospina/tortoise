@@ -106,15 +106,15 @@ number.
    *"this state is based on these reasons"* — never *"this decision was made
    because of these reasons"*. An `IMPL`/`NAND` edge that targets the decision
    event is a modelling error, not a shortcut.
-5. **Research relevance modulations (mitigations) to the option–criterion connections.**
+5. **Research relevance modifiers for the option–criterion connections.**
    Sometimes a finding NANDs an option itself ("out of stock") — but mostly
-   findings **modulate the operator** (the criterion is TRUE but bears LESS or
-   MORE on this option). Express fit on the operator via
+   findings **modify the operator's relevance** (the criterion is TRUE but
+   bears LESS or MORE on this option). Express fit on the operator via
    `tortoise_adjust_relationship(id=<op_id>, reason=..., magnitude=..., charge=...)`,
    never NAND the option for a bad fit.
-6. **Optional: sub-modulations & operator ratings.** A modulation reason can
-   itself carry an operator (nested relevance). When you can grade how sound a
-   connection is, rate the operator with
+6. **Optional: nested relevance modifiers & operator ratings.** A relevance
+   modifier reason can itself carry an operator (nested relevance). When you
+   can grade how sound a connection is, rate the operator with
    `tortoise_adjust_relationship(id=<op_id>, bias=..., precision=..., consistency=..., directness=...)`.
 7. **Options can also couple among themselves** — mutual support (`IMPL`) or
    competition/mutual exclusivity (`tortoise_choices` / `NAND`).

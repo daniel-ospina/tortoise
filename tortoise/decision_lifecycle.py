@@ -28,6 +28,8 @@ Why the reads exist at all, and what they are NOT:
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+
 from .lifecycle_vocabulary import (
     DECISION_EVENT_KIND,
     DECISION_OUTCOME_NONE,
@@ -40,6 +42,7 @@ __all__ = [
     "DECISION_EVENT_KIND",
     "DECISION_OUTCOME_NONE",
     "concluded_decisions",
+    "decision_participation_counts",
     "finished_decisions",
     "is_decision_concluded",
     "is_decision_finished",
@@ -168,6 +171,64 @@ def stored_event_lifecycle(graph, event_id: object) -> dict | None:
     return {"endedAt": row[1], "eventKind": row[2], "status": row[3]}
 
 
+def decision_participation_counts(
+    graph,
+    decision_ids: Iterable[object],
+    *,
+    admit: Callable[[str], bool] | None = None,
+) -> dict[str, dict[str, int]]:
+    """Batch selected/option counts per decision — ONE read for every door.
+
+    ⛔ ONE read for every door that has to answer "how many options did this
+    decision SELECT / consider" (#15195, extended to the batch door in #16579's
+    review P3), for the reason :func:`stored_event_lifecycle` states: a door
+    that spells its own count is a second spelling of the rule. Both
+    :func:`selected_count` and ``sense_making.list_sense_making_decisions``
+    read through here, so the two cannot drift.
+
+    Returns ``{decision_id: {"selected_count": int, "option_count": int}}`` for
+    each requested id (an unknown id reads 0/0). ``admit`` is an optional
+    node-visibility predicate — the core-neutral seam the sense-making doors
+    receive as a ``ReadVisibilityPolicy`` — and a node without an identity
+    (``coalesce(id, eventId, url)``) is never counted, because no door can
+    admit or address it.
+    """
+    ids = list(dict.fromkeys(
+        d for d in decision_ids if isinstance(d, str) and d
+    ))
+    if graph is None or not ids:
+        return {}
+    rows = graph.ro_query(
+        "MATCH (e:Event) WHERE e.eventId IN $ids OR e.id IN $ids "
+        "OPTIONAL MATCH (opt)-[r:consideredIn|selectedIn]->(e) "
+        "RETURN e.eventId AS evid, e.id AS eid, type(r) AS rtype, "
+        "       coalesce(opt.id, opt.eventId, opt.url) AS oid",
+        params={"ids": ids},
+    ).result_set
+    wanted = set(ids)
+    buckets: dict[str, dict[str, set[str]]] = {}
+    for evid, eid, rtype, oid in rows:
+        for did in (evid, eid):
+            if not isinstance(did, str) or did not in wanted:
+                continue
+            bucket = buckets.setdefault(did, {"selected": set(), "option": set()})
+            if not isinstance(oid, str) or not oid:
+                continue
+            if admit is not None and not admit(oid):
+                continue
+            bucket["option"].add(oid)
+            if rtype == "selectedIn":
+                bucket["selected"].add(oid)
+    out: dict[str, dict[str, int]] = {}
+    for did in ids:
+        bucket = buckets.get(did)
+        out[did] = {
+            "selected_count": len(bucket["selected"]) if bucket else 0,
+            "option_count": len(bucket["option"]) if bucket else 0,
+        }
+    return out
+
+
 def selected_count(graph, decision_id: object) -> int:
     """How many options this decision SELECTED (#15195).
 
@@ -178,17 +239,15 @@ def selected_count(graph, decision_id: object) -> int:
     INTO the door (``refuse_event_lifecycle_state(selected_count=...)``) — an
     ended-with-selection record cannot become ``deprecated`` without retracting
     the selection first, which is the reopen path.
+
+    Delegates to :func:`decision_participation_counts` — the ONE spelling.
     """
     if graph is None or not isinstance(decision_id, str):
         return 0
-    rows = graph.ro_query(
-        "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
-        "OPTIONAL MATCH (s)-[:selectedIn]->(e) "
-        "RETURN count(DISTINCT s)",
-        params={"id": decision_id},
-    ).result_set
     try:
-        return int(rows[0][0] or 0) if rows else 0
+        return decision_participation_counts(graph, [decision_id]).get(
+            decision_id, {}
+        ).get("selected_count", 0)
     except (TypeError, ValueError):
         return 0
 

@@ -64,6 +64,7 @@ from tortoise.projection.nonfolded import (
     record_non_folded,
 )
 from tortoise.quantity import QUANTITY_VALUE_FIELDS
+from tortoise.skos_kind_resolver import kind_alias_spellings
 from tortoise.source_identity import (
     SourceEditIdentity,
     SourceKey,
@@ -71,6 +72,8 @@ from tortoise.source_identity import (
     deterministic_source_id,
     normalize_source_url,
     resolve_source,
+    session_delivery_tokens,
+    session_edit_identity,
 )
 
 # #8933: the identifier ALIAS derivation shares ONE implementation with the
@@ -1746,16 +1749,17 @@ def stated_point_aliases(payload: dict) -> tuple[list[str], str | None]:
     return aliases, derive_alias_text(aliases)
 
 
-#: `#15707` slice 2 — the `:Subject` layer's analogue of
-#: `_POINT_JSON_RECORD_PROPS`: the properties whose PAYLOAD form is a list of
-#: RECORDS and whose GRAPH form is ONE compact JSON scalar.
+#: `#15707` slice 2 & `#16632` — the `:Subject` / `:Object` entity layer's
+#: analogue of `_POINT_JSON_RECORD_PROPS`: the properties whose PAYLOAD form is
+#: a list of RECORDS and whose GRAPH form is ONE compact JSON scalar.
 #:
 #: Today's single member is ``externalIds``: the owner ruling of 2026-12-09 (4C)
-#: adds it so one `Subject` can be reconciled against the IAM layers that name
-#: the same actor (Entra Agent ID, Okta AI Agent Identity, an OIDC ``iss``+``sub``
-#: pair, a GitHub/Slack handle, or an ephemeral per-session agent) without
-#: changing ``Subject.id`` — the identity stays opaque, the external handles are
-#: DATA on it.
+#: added it to `:Subject` so actors reconcile against external IAM directories
+#: (Entra Agent ID, Okta AI Agent Identity, OIDC ``iss``+``sub``, GitHub/Slack),
+#: and `#16632` extends the identical contract to `:Object` so cross-tool
+#: objects (HubSpot deals, Linear issues, Stripe subscriptions, Notion pages,
+#: GitHub repos) store structured external handles without changing their opaque
+#: ``id``.
 #:
 #: **Why it cannot be stored as the payload's list.** FalkorDB silently drops an
 #: array of maps: the driver degrades the value to ``null`` before dispatch
@@ -1768,7 +1772,9 @@ def stated_point_aliases(payload: dict) -> tuple[list[str], str | None]:
 #: escaping) so a rebuild replaying the same record re-derives byte-identical
 #: bytes — the #330 parity condition, the same one `encode_json_record_props`
 #: states for ``mentions``.
-_SUBJECT_JSON_RECORD_PROPS: frozenset = frozenset({"externalIds"})
+_ENTITY_JSON_RECORD_PROPS: frozenset = frozenset({"externalIds"})
+_SUBJECT_JSON_RECORD_PROPS: frozenset = _ENTITY_JSON_RECORD_PROPS
+_OBJECT_JSON_RECORD_PROPS: frozenset = _ENTITY_JSON_RECORD_PROPS
 
 #: One `externalIds` entry's bound set (#15707). Bounded because every entry
 #: rides the node, the journal line and the record row: an unbounded caller list
@@ -1944,8 +1950,8 @@ def normalize_external_ids(value: object) -> list[dict] | None:
     return records
 
 
-def encode_subject_json_record_props(props: dict) -> None:
-    """`_SUBJECT_JSON_RECORD_PROPS` — THE ONE HOME of the Subject list→JSON encode.
+def encode_entity_json_record_props(props: dict) -> None:
+    """`_ENTITY_JSON_RECORD_PROPS` — THE ONE HOME of the Subject/Object list→JSON encode.
 
     Same contract as `encode_json_record_props`, one layer over: turns the
     payload's list of records into ONE compact JSON scalar so FalkorDB stores it
@@ -1961,7 +1967,7 @@ def encode_subject_json_record_props(props: dict) -> None:
     """
     import json
 
-    for key in _SUBJECT_JSON_RECORD_PROPS:
+    for key in _ENTITY_JSON_RECORD_PROPS:
         value = props.get(key)
         if value is None:
             continue
@@ -1981,8 +1987,8 @@ def encode_subject_json_record_props(props: dict) -> None:
             ensure_ascii=False)
 
 
-def decode_subject_json_record_props(props: dict) -> dict:
-    """Return ``props`` with every `_SUBJECT_JSON_RECORD_PROPS` key back in RECORD form.
+def decode_entity_json_record_props(props: dict) -> dict:
+    """Return ``props`` with every `_ENTITY_JSON_RECORD_PROPS` key back in RECORD form.
 
     The read half of the encode: a graph read hands back the compact JSON scalar,
     and a consumer asked for ``externalIds`` means the list of
@@ -1995,7 +2001,7 @@ def decode_subject_json_record_props(props: dict) -> dict:
     if not props:
         return props
     out = None
-    for key in _SUBJECT_JSON_RECORD_PROPS:
+    for key in _ENTITY_JSON_RECORD_PROPS:
         if key not in props:
             continue
         parsed = normalize_external_ids(props.get(key))
@@ -2005,6 +2011,11 @@ def decode_subject_json_record_props(props: dict) -> dict:
             out = dict(props)
         out[key] = parsed
     return props if out is None else out
+
+
+# Backwards-compatible aliases from #15707 slice 2 (extended to :Object in #16632).
+encode_subject_json_record_props = encode_entity_json_record_props
+decode_subject_json_record_props = decode_entity_json_record_props
 
 
 def flatten_search_keys_prop(props: dict) -> None:
@@ -2752,7 +2763,7 @@ class _EntityHandlers:
         "parentEvent", "participants", "classificationLevel",
         "format", "embedding",
         "kindConceptId", "kind_concept_id",
-        "aboutSubject", "aboutObject", "objectType", "uses",
+        "aboutSubject", "aboutObject", "aboutEntities", "objectType", "uses",
         "childEvents", "scopedFacts",
         # #8019: the connector content carrier. `itemState` is the canonical
         # projection the version digest reads — it is a dict, so
@@ -3204,6 +3215,13 @@ class _EntityHandlers:
         "id",  # MERGE key (n:Point {id:$id}) — not a SET clause
         "content", "is_operator", "op_type", "pointKind", "status",
         "kindConceptId", "kind_concept_id",
+        # #16467: the snake_case kind alias spellings are NEVER node props on
+        # a Point, and a snapshot must not map them onto canonical keys either
+        # (only state patches accept the alias — #16191 pin). Keeping them here
+        # makes the open-set passthrough skip them, so a legacy
+        # PointAdded/PointPromoted snapshot cannot write or resurrect a stale
+        # `point_kind` beside the canonical property.
+        *kind_alias_spellings(),
         # #8488 scope 1 (schema A′): the enriched text a captured turn's vector
         # describes, stored on the node beside ``content`` (which stays raw and
         # keyword-searchable). Own clause in ``_upsert_point_props``, so the
@@ -4606,6 +4624,304 @@ class _EntityHandlers:
             matched, _reason = self._fold_entity_linked_reason(ev)
             applied += matched
         return applied
+
+    def _session_delivery_decide(self, ev: dict, kind: str) -> tuple[bool, int | None]:
+        """Decide whether one Session lifecycle delivery may fold here.
+
+        A deleted Session is a tombstone that outlives its node: a retried old
+        SessionRecorded may not revive it, and a retried old SessionDeleted may
+        not remove a replacement.  Numbered journal positions order deliveries;
+        unpositioned/allocated deliveries fall back to the deterministic
+        delivery digest.
+        """
+        from tortoise.source_identity import _session_delivery
+
+        if not isinstance(ev, dict):
+            return True, None
+        sid = ev.get("id")
+        if not isinstance(sid, str) or not sid:
+            return True, None
+        identity = session_edit_identity(ev)
+        digest = identity.digest
+        receipt = _session_delivery.get()
+        receipt_position = None
+        if (receipt is not None and receipt.projection is self
+                and receipt.digest == digest
+                and receipt.session_id in (None, sid)
+                and receipt.kind in (None, "", kind)):
+            if receipt.applied is False:
+                return False, receipt.position
+            if receipt.applied is True:
+                # The record's effective decision is authoritative: a stale
+                # marker left by an upgrade/restore must not override an
+                # applied fold or refuse an applied deletion.
+                return True, receipt.position
+        seq = getattr(self, "_replay_seq", -1)
+        if receipt_position is not None:
+            seq = receipt_position
+        has_seq = isinstance(seq, int) and seq >= 0
+        rows = self._exec_skos_cypher(
+            self.g,
+            "OPTIONAL MATCH (s:Meta {key:$key}) "
+            "RETURN s.state, s.seq, s.digest, s.positioned, s.unpositioned_seen",
+            {"key": "skos:SessionState:" + sid},
+        ).result_set
+        state_seq = None
+        state_kind = None
+        state_digest = None
+        state_unpositioned = False
+        state_unpositioned_seen = False
+        if rows and rows[0]:
+            state_kind = rows[0][0]
+            state_digest = rows[0][2]
+            if len(rows[0]) > 3 and rows[0][3] is not None and not rows[0][3]:
+                state_unpositioned = True
+            if len(rows[0]) > 4 and rows[0][4]:
+                state_unpositioned_seen = True
+            if rows[0][1] is not None:
+                try:
+                    state_seq = int(rows[0][1])
+                except (TypeError, ValueError):
+                    state_seq = None
+        identified = bool(ev.get("event_id"))
+        positional_only = identity.instant is None and not identified
+        tokens = session_delivery_tokens(identity, identified=identified)
+        alias_tokens = session_delivery_tokens(identity, identified=False)
+        precise_keys = {"skos:SessionDelivery:" + t for t in tokens}
+        if has_seq:
+            if state_seq is not None and seq < state_seq:
+                return False, seq
+            # A delivery already marked at another position is a retry of
+            # that delivery: position ordering alone would let it revive a
+            # deleted Session or remove a later incarnation.
+            marked = self._exec_skos_cypher(
+                self.g,
+                "MATCH (d:Meta) WHERE d.key IN $keys "
+                "RETURN d.key, d.seq, d.journal_only, d.applied",
+                {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
+            ).result_set
+            marker_info = self._session_marker_info(
+                marked, precise_keys, identified)
+            marker_seqs = [ms for ms, _ in marker_info]
+            refused_markers = [ms for ms, applied in marker_info if not applied]
+            if positional_only:
+                # An anonymous undated payload has no identity beyond its
+                # position: a later position is a legitimate re-capture
+                # (#7951) while the state is positioned. Once an unpositioned
+                # delivery is the latest state, any already-seen delivery is
+                # older than it — a renumbered retry is refused. A sticky
+                # unpositioned_seen refuses only a renumbered retry (a marker
+                # at another position), never the own-position replay.
+                if any(ms == seq for ms in refused_markers):
+                    return False, seq
+                if state_unpositioned and marker_seqs:
+                    return False, seq
+                if any(ms is None for ms in marker_seqs):
+                    return False, seq
+                if (state_unpositioned_seen
+                        and any(ms is not None and ms != seq
+                                for ms in marker_seqs)):
+                    return False, seq
+                if ((state_unpositioned or state_unpositioned_seen)
+                        and not any(ms == seq for ms in marker_seqs)):
+                    # Mirror the record's earlier-journal-with-unpositioned
+                    # guard: the journal drops ts/event_id, so an anonymous
+                    # undated payload matching ANY earlier delivery of this
+                    # session after an unpositioned delivery is a retry.
+                    payload_marker = self._exec_skos_cypher(
+                        self.g,
+                        "MATCH (d:Meta) WHERE d.key STARTS WITH $prefix "
+                        "AND d.journal_only = true "
+                        "RETURN d.key LIMIT 1",
+                        {"prefix": "skos:SessionDelivery:" + identity.prefix},
+                    ).result_set
+                    if payload_marker:
+                        return False, seq
+                return True, seq
+            # A previously refused delivery stays refused (the record keeps
+            # its binding row at applied=false).
+            if refused_markers:
+                return False, seq
+            # The latest fold was unpositioned: a delivery already seen is
+            # older than it, never a new numbered incarnation. A sticky
+            # unpositioned_seen refuses a marker at another position, not the
+            # own-position replay.
+            if marker_seqs:
+                if (state_unpositioned
+                        or any(ms is None or ms != seq
+                               for ms in marker_seqs)):
+                    return False, seq
+            elif (state_unpositioned and state_seq is not None
+                    and seq <= state_seq):
+                return False, seq
+            return True, seq
+        if receipt is not None and receipt.applied is True:
+            return True, None
+        markers = self._exec_skos_cypher(
+            self.g,
+            "MATCH (d:Meta) WHERE d.key IN $keys "
+            "RETURN d.key, d.seq, d.journal_only, d.applied",
+            {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
+        ).result_set
+        marker_info = self._session_marker_info(
+            markers, precise_keys, identified)
+        if any(not applied for _, applied in marker_info):
+            return False, None
+        if marker_info:
+            # A repeated delivery of the operation the session already
+            # records is idempotent (and still runs its cleanup); a retry that
+            # would switch state — revive a delete or remove a replacement —
+            # is refused.
+            if ((state_kind == kind and state_digest in (None, digest))
+                    or (kind == "deleted" and state_kind is None)):
+                return True, None
+            return False, None
+        return True, None
+
+    @staticmethod
+    def _session_marker_info(
+        rows: Any, precise_keys: set[str], identified: bool,
+    ) -> list[tuple[int | None, bool]]:
+        """Seq and applied evidence from Session delivery markers.
+
+        An identified delivery trusts its precise digest markers; a journal-
+        only (pre-binding, unbound) alias marker is also evidence because the
+        journal dropped event_id before any binding row existed. A binding-
+        backed alias marker belongs to a known event and must not refuse a
+        genuinely new identified incarnation. A missing `applied` property is
+        treated as applied (markers written before refusal evidence existed).
+        """
+        info: list[tuple[int | None, bool]] = []
+        for row in rows or []:
+            key = row[0] if len(row) > 0 else None
+            unbound = bool(row[2]) if len(row) > 2 else False
+            applied = True if len(row) < 4 or row[3] is None else bool(row[3])
+            if identified and key not in precise_keys and not unbound:
+                continue
+            try:
+                seq = (None if len(row) < 2 or row[1] is None
+                       else int(row[1]))
+            except (TypeError, ValueError):
+                seq = None
+            info.append((seq, applied))
+        return info
+
+    def _session_marker_keys(self, identity: Any) -> list[str]:
+        """Delivery marker keys for this event plus any receipt alias spelling."""
+        from tortoise.source_identity import _session_delivery
+
+        tokens = session_delivery_tokens(identity)
+        keys = ["skos:SessionDelivery:" + t for t in tokens]
+        receipt = _session_delivery.get()
+        if (receipt is not None and receipt.projection is self
+                and receipt.digest == identity.digest):
+            for alias in getattr(receipt, "alias_digests", ()):
+                key = "skos:SessionDelivery:" + alias
+                if key not in keys:
+                    keys.append(key)
+        return keys
+
+    def _session_delivery_refuse(self, ev: dict, kind: str, seq: int | None) -> None:
+        """Persist refusal evidence without overwriting an applied marker."""
+        if not isinstance(ev, dict):
+            return
+        sid = ev.get("id")
+        if not isinstance(sid, str) or not sid:
+            return
+        from tortoise.source_identity import _session_delivery
+
+        identity = session_edit_identity(ev)
+        receipt = _session_delivery.get()
+        if (receipt is not None and receipt.projection is self
+                and receipt.applied is False
+                and receipt.persisted is False
+                and receipt.digest == identity.digest):
+            # A transient record-side failure left no persisted decision;
+            # persisting a graph refusal would poison a later successful retry
+            # that the record did not refuse.
+            return
+        keys = self._session_marker_keys(identity)
+        self._exec_skos_cypher(
+            self.g,
+            "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
+            "SET d.applied = coalesce(d.applied, false), "
+            "d.session = coalesce(d.session, $sid), "
+            "d.kind = coalesce(d.kind, $kind), "
+            # An applied marker is evidence of a DIFFERENT delivery that shares
+            # an alias key (e.g. an older unpositioned fold); never stamp this
+            # refused delivery's seq onto it or its own-position replay would
+            # match the corrupted marker and apply. Only a fresh/refused marker
+            # records this position.
+            "d.seq = CASE WHEN coalesce(d.applied, false) THEN d.seq "
+            "ELSE coalesce(d.seq, $seq) END, "
+            # A numbered refusal writes a binding row at its seq, so a restored
+            # pre-binding marker at THAT seq is no longer unbound upgrade
+            # evidence; leaving journal_only=true would refuse a later genuinely
+            # new delivery that the record accepts.
+            "d.journal_only = CASE WHEN d.seq = $seq THEN false "
+            "ELSE coalesce(d.journal_only, false) END",
+            {"keys": keys, "sid": sid, "kind": kind, "seq": seq},
+        )
+        if seq is not None:
+            # Restore writes BOTH the dated journal spelling and the undated
+            # payload alias as markers at this seq; clearing only the refused
+            # event's own token keys leaves the sibling spelling flagged as
+            # unbound upgrade evidence, refusing a later genuinely new
+            # delivery that the record accepts.
+            self._exec_skos_cypher(
+                self.g,
+                "MATCH (d:Meta) WHERE d.key STARTS WITH 'skos:SessionDelivery:' "
+                "AND d.seq = $seq AND d.session = $sid "
+                "SET d.journal_only = false",
+                {"seq": seq, "sid": sid},
+            )
+
+    def _session_delivery_mark(self, ev: dict, kind: str, seq: int | None) -> None:
+        """Persist the delivery evidence and the session's latest tombstone."""
+        if not isinstance(ev, dict):
+            return
+        sid = ev.get("id")
+        if not isinstance(sid, str) or not sid:
+            return
+        identity = session_edit_identity(ev)
+        keys = self._session_marker_keys(identity)
+        if seq is None:
+            # Only THIS delivery's precise digest may establish that it is an
+            # already-positioned replay: the journal-alias token is shared by
+            # distinct event_ids with the same payload and timestamp.
+            positioned_already = self._exec_skos_cypher(
+                self.g,
+                "MATCH (d:Meta {key:$key}) "
+                "WHERE d.seq IS NOT NULL AND d.applied = true RETURN d.key",
+                {"key": "skos:SessionDelivery:" + identity.digest},
+            ).result_set
+            if positioned_already:
+                # An idempotent unpositioned replay of an already-positioned
+                # delivery must not erase its seq or downgrade the state pin.
+                return
+        self._exec_skos_cypher(
+            self.g,
+            "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
+            "SET d.applied=true, d.session=$sid, d.kind=$kind, d.seq=$seq, "
+            "d.journal_only=false",
+            {"keys": keys, "sid": sid, "kind": kind, "seq": seq},
+        )
+        if seq is None:
+            self._exec_skos_cypher(
+                self.g,
+                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.digest=$digest, "
+                "s.positioned=false, s.unpositioned_seen=true",
+                {"key": "skos:SessionState:" + sid, "kind": kind,
+                 "digest": identity.digest},
+            )
+        else:
+            self._exec_skos_cypher(
+                self.g,
+                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.seq=$seq, "
+                "s.digest=$digest, s.positioned=true",
+                {"key": "skos:SessionState:" + sid, "kind": kind,
+                 "seq": seq, "digest": identity.digest},
+            )
 
     def _fold_session_recorded(self, ev: dict) -> int:
         """#3664: fold a ``SessionRecorded`` record into the :Session node.
@@ -6513,6 +6829,11 @@ class _EntityHandlers:
         # #228: persist arbitrary caller-supplied props on the entity the MERGE
         # above addressed by id (#3590).
         self._union_entity_aliases("Object", oid, ev)
+        # #16632 (twin of #15707 slice 2 on _upsert_subject): normalize list-form
+        # `externalIds` to one compact JSON scalar before `_persist_extra_props`
+        # so direct/replay ObjectRegistered payloads never hit the #7369 array-of-
+        # maps silent drop. Idempotent when already encoded by the SDK door.
+        encode_entity_json_record_props(ev)
         self._persist_extra_props(
             "MATCH (n:Object {id: $id})",
             {"id": oid},

@@ -139,76 +139,66 @@ class TestDedupHitAppliesAuthoredBaseline:
         sdk._get_proj()._link_source(pid, "https://t1-dedup.example")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         after = sdk._get_point(pid)
-        # 1 + word(0.1) + T1(4.0) = 5.1 -> 0.8361
-        assert after.get("ep_alpha") == pytest.approx(5.1)
+        # 1 + word(AUTHOR_ASSERTION_WEAK_PC=0.0 under v3.47 P1) + T1(4.0) = 5.0
+        assert after.get("ep_alpha") == pytest.approx(5.0 + AUTHOR_ASSERTION_WEAK_PC)
         assert after.get("baseline_source") == "inherited-from-source"
         assert after["ep_alpha"] > before["ep_alpha"], (
             "a real source must displace the weak authored body")
 
     def test_dedup_hit_onto_a_born_live_decide_part_keeps_the_2199_default(
             self, sdk):
-        """#398/#6151 Defect 1 — the decide-part dedup hit.
-
-        A decide part born live carries the #2199 default Beta(3,1). The word
-        ADDS its weak body ON TOP of that provision (3.1 -> 0.7561) and writes
-        the label + the recorded marker, so the labelled claim is never weaker
-        than the same part unlabelled (frozen at 0.75).
-        """
+        """ONTOLOGY v3.47 (P1) retired the #2199 kind-derived Beta(3,1) default:
+        a born-live decide part starts with no persisted baseline (universal 50%
+        prior), and a dedup hit with a credibility word records the label and
+        neutral Beta(1 + AUTHOR_ASSERTION_WEAK_PC, 1) baseline."""
         content = "#6151 born-live decide part dedup word"
         pid = sdk._create_point("option", content)["id"]
         born = sdk._get_point(pid)
-        assert born.get("baseline_source") == "system-default"
-        assert born.get("baseline_system_default") is True
+        assert born.get("baseline_source") is None
+        assert born.get("baseline_system_default") is None
         sdk._create_point("option", content, dedup=True, credibility="gold")
         hit = sdk._get_point(pid)
-        assert hit.get("ep_alpha") == pytest.approx(3.0 + AUTHOR_ASSERTION_WEAK_PC)
+        assert hit.get("ep_alpha") == pytest.approx(1.0 + AUTHOR_ASSERTION_WEAK_PC)
         assert hit.get("baseline_source") == "set-by-author"
         assert hit.get("credibility") == "T0"
+        expected_mean = (1.0 + AUTHOR_ASSERTION_WEAK_PC) / (2.0 + AUTHOR_ASSERTION_WEAK_PC)
         assert hit["ep_alpha"] / (hit["ep_alpha"] + hit["ep_beta"]) \
-            == pytest.approx(0.7561, abs=0.0001)
-        # And the #2199 provision survives a recompute (never weaker than the
-        # unlabelled part's frozen 0.75).
+            == pytest.approx(expected_mean, abs=0.0001)
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         rec = sdk._get_point(pid)
-        assert rec.get("ep_alpha") == pytest.approx(3.1)
+        assert rec.get("ep_alpha") == pytest.approx(1.0 + AUTHOR_ASSERTION_WEAK_PC)
 
     def test_dedup_hit_plain_point_rules_out_the_ladder_prior(self, sdk):
         """#398/#6151 Defect 1 — the measured value, not the superseded 0.9091.
 
-        The dedup hit onto a point with NO baseline must land at ONE weak body
-        (1.1 -> 0.5238), never the 10:1 T0 prior (10.0 -> 0.9091).
+        Under ONTOLOGY v3.47 (P1, AUTHOR_ASSERTION_WEAK_PC=0.0), a dedup hit
+        with a credibility word onto a point with NO baseline lands at neutral
+        Beta(1, 1) (0.5000), never the 10:1 T0 prior (10.0 -> 0.9091).
         """
         content = "#6151 plain point dedup word"
         pid = sdk._create_point("statement", content, dedup=True)["id"]
         sdk._create_point("statement", content, dedup=True, credibility="gold")
         pt = sdk._get_point(pid)
         mean = pt["ep_alpha"] / (pt["ep_alpha"] + pt["ep_beta"])
-        assert mean == pytest.approx(0.5238, abs=0.0001)
+        expected_mean = (1.0 + AUTHOR_ASSERTION_WEAK_PC) / (2.0 + AUTHOR_ASSERTION_WEAK_PC)
+        assert mean == pytest.approx(expected_mean, abs=0.0001)
         assert mean != pytest.approx(0.9091, abs=0.0001)
         assert pt.get("credibility") == "T0"
 
     def test_dedup_hit_does_not_grant_2199_to_a_born_draft_option(self, sdk):
-        """#6151 review P2 (N2) — the dedup over-grant.
-
-        A decide part BORN live always carries `baseline_set=true` (it got the
-        #2199 default at create, `_baseline_create_fields`), so `baseline_set`
-        false on the EXISTING point is PROOF the default was never granted.
-        The old branch nevertheless decided from the CURRENT call's kind/status
-        and stamped the +2.0 default onto a born-DRAFT option on a dedup hit.
-
-        Measured before: ep_alpha 3.1, mean 0.7561, marker=True (an unearned
-        +2.0 alpha). After: the word is the option's whole baseline — one weak
-        body on neutral — 1.1 / 0.5238, and NO marker.
-        """
+        """#6151 review P2 (N2) — a born-draft option receives no kind-default
+        on a dedup hit; under ONTOLOGY v3.47 (P1) it lands at Beta(1, 1) (0.50)
+        with the authored credibility label and no system-default marker."""
         content = "#6151 born draft option dedup default"
         pid = sdk._create_point("option", content, status="draft")["id"]
         assert sdk._get_point(pid).get("baseline_set") is None, (
-            "a born-draft decide part never received the #2199 default")
+            "a born-draft decide part never received a system default")
         hit = sdk._create_point("option", content, dedup=True, credibility="gold")
         assert hit.get("ep_alpha") == pytest.approx(
             1.0 + AUTHOR_ASSERTION_WEAK_PC), hit
         mean = hit["ep_alpha"] / (hit["ep_alpha"] + hit["ep_beta"])
-        assert mean == pytest.approx(0.5238, abs=0.0001), hit
+        expected_mean = (1.0 + AUTHOR_ASSERTION_WEAK_PC) / (2.0 + AUTHOR_ASSERTION_WEAK_PC)
+        assert mean == pytest.approx(expected_mean, abs=0.0001), hit
         assert hit.get("baseline_system_default") is None, hit
         assert hit.get("credibility") == "T0", hit
 

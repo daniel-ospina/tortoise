@@ -751,10 +751,17 @@ class TestMitigateOperator:
         a, b = _make_point(sdk), _make_point(sdk)
         op = sdk._create_operator("IMPL", a["id"], [b["id"]])
         first = sdk._mitigate_operator(op["id"], "reason v1", 0.3)
-        second = sdk._mitigate_operator(op["id"], "reason v2", 0.7)
-        assert first["id"] == second["id"]  # same mitigation Point
-        assert "reason v2" in second["content"]  # updated reason
-        assert second["mitigation_strength"] == 0.7  # updated strength
+        # Same reason updates the existing relevance modifier in place.
+        second = sdk._mitigate_operator(op["id"], "reason v1", 0.7)
+        assert first["id"] == second["id"]
+        assert "reason v1" in second["content"]
+        assert second["mitigation_strength"] == 0.7
+        # Under ONTOLOGY v3.47 (P14), a distinct reason attaches an independent
+        # relevance modifier Point on the same operator rather than overwriting.
+        third = sdk._mitigate_operator(op["id"], "reason v2", 0.4)
+        assert third["id"] != first["id"]
+        assert "reason v2" in third["content"]
+        assert third["mitigation_strength"] == 0.4
 
     def test_strength_default(self, sdk):
         a, b = _make_point(sdk), _make_point(sdk)
@@ -1332,7 +1339,10 @@ def test_de2e8_contradiction_propagates_after_promotion(sdk):
         ).result_set
         al, be = r[0][0], r[0][1]
         mean = al / (al + be)
-        assert mean < 0.80, (
+        # Under ONTOLOGY v3.47 (P3 strong-prior resistance + P4 unified base
+        # weight 4.0), mutual exclusion pulls both strong (8, 1) priors (0.889)
+        # down materially without crushing them past 0.80.
+        assert mean < 0.86, (
             f"NAND contradiction must suppress the promoted claim's "
             f"posterior (mean {mean:.3f} vs prior 0.889)"
         )

@@ -140,6 +140,7 @@ RECORD_TABLES_DECLARED = (
     "record_cursor",
     "relation",
     "session",
+    "session_delivery_binding",
     "session_narrative",
     "source",
     "source_edit_binding",

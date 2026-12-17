@@ -1260,7 +1260,7 @@ def _payload_matching(seen: list, prefix: str) -> dict:
 def _both_payloads(seen: list) -> tuple[dict, dict, dict]:
     """One real VET, CLASSIFY and NLI request, through the seams.
 
-    `#15834` added a THIRD versioned question set (`nli-v2`, `nli_choose`), so the
+    `#15834` added a THIRD versioned question set (`nli_choose`, now `nli-v3`), so the
     framing guard below must cover it too: a framing constant that is defined and
     spliced into the VET and CLASSIFY questions but not the NLI one is exactly the
     inert-enforcer shape this test exists to red — and the NLI question is the one
@@ -1328,7 +1328,7 @@ def test_every_question_frames_state_as_untrusted_data(monkeypatch):
     # The version is what an artifact stamps, so a wording change that keeps the
     # old version makes every stamped record lie about the question it answered.
     assert (seam.VET_PROMPT, seam.CLASSIFY_PROMPT, seam.NLI_PROMPT) == (
-        "vet-v2", "classify-v2", "nli-v2"), (
+        "vet-v2", "classify-v2", "nli-v3"), (
         "the framing is a WORDING CHANGE — every prompt version must move, or an "
         "armed run's record cannot say which question it answered")
 

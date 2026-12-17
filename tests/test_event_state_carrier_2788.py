@@ -133,6 +133,9 @@ class TestTheLaneIsAStateCarrier:
             "confidence",
             "posterior_alpha",
             "posterior_beta",
+            "ep_conflict",
+            "ep_support_pressure",
+            "ep_attack_pressure",
             "lastDreamedAt",
             "outdated",
         }

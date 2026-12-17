@@ -68,6 +68,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
+from tortoise.capture_spool import _has_source_identity
 from tortoise.sdk import (
     _capture_turn_frame,
     _capture_turn_role_text,
@@ -432,6 +433,12 @@ def confirm_capture(
     if not session_id or not rows:
         # Nothing was posted to confirm. Never claim a commitment for a
         # payload we never sent.
+        return UNKNOWN
+    if _has_source_identity(rows):
+        # #16006: `GET /v1/sessions/<id>` serves only turn ids, roles, and
+        # text — never per-turn `doc_id` / `source_id` / `source_ref`. A
+        # text-only read cannot prove that a labelled capture (or an origin
+        # edit on identical text) committed, so refuse to confirm and defer.
         return UNKNOWN
     want = expected_turns(session_id, rows)
     # Computed LAZILY: the exact comparison is the common case and the raw

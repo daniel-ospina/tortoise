@@ -71,8 +71,40 @@ export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } =
       requestJson(`/sense-making/decisions/${encodeURIComponent(decisionId)}`),
     getEntityHistory: (entityId) =>
       requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/history`),
+    getModelBlueprint: ({ includeEmpty = false, includeDrafts = true } = {}) =>
+      requestJson('/sense-making/model/blueprint', {
+        params: {
+          include_empty: includeEmpty ? 'true' : 'false',
+          include_drafts: includeDrafts ? 'true' : 'false',
+        },
+      }),
+    getModelKindInstances: (kindSlug, { limit = 40, offset = 0, includeDrafts = true } = {}) =>
+      requestJson(`/sense-making/model/kinds/${encodeURIComponent(kindSlug)}`, {
+        params: {
+          limit,
+          offset,
+          include_drafts: includeDrafts ? 'true' : 'false',
+        },
+      }),
+    getEntityNeighborhood: (entityId, { edgeRoles = null, neighborKinds = null, limit = 36, includeDrafts = true } = {}) =>
+      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/neighborhood`, {
+        params: {
+          edge_roles: Array.isArray(edgeRoles) ? edgeRoles.join(',') : edgeRoles,
+          neighbor_kinds: Array.isArray(neighborKinds) ? neighborKinds.join(',') : neighborKinds,
+          limit,
+          include_drafts: includeDrafts ? 'true' : 'false',
+        },
+      }),
     getFeeds: () => requestJson('/sense-making/indicators/feeds'),
-    search: (q) => requestJson('/sense-making/search', { params: { q } }),
+    search: (q, opts = {}) =>
+      requestJson('/sense-making/search', {
+        params: {
+          q,
+          limit: opts?.limit,
+          types: opts?.types,
+          kinds: opts?.kinds,
+        },
+      }),
     getCandidates: ({ suggest = false, ...body }) =>
       requestJson('/relations/candidates', {
         method: 'POST',
