@@ -29,6 +29,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
+from .concept_cache import ConceptCache
 from .decide_wiring import participation_roles
 from .decision_lifecycle import (
     _KIND_PREFILTER as _DECISION_KIND_PREFILTER,
@@ -56,7 +57,11 @@ from .live import (
 from .navigation import _HOP_KEYS, _SAFE_LABEL_RE, is_operator_node
 from .pack_hierarchy import declared_hierarchy
 from .pack_registry import (
+    SEMANTICS_DIRECTIONS,
+    SEMANTICS_TRANSITION,
+    SEMANTICS_VALUES,
     bare_edge_refusal,
+    effective_direction,
 )
 from .projection.entities import publishable_payload
 from .search_engine import (
@@ -65,6 +70,16 @@ from .search_engine import (
     belief_value,
     ep_state,
     ep_state_resolve,
+)
+from .skos_kind_resolver import (
+    CORE_DOCUMENT_GENRES_SCHEME,
+    CORE_EVENT_TYPES_SCHEME,
+    CORE_OBJECT_TYPES_SCHEME,
+    CORE_POINT_TYPES_SCHEME,
+    CORE_SOURCE_TYPES_SCHEME,
+    CORE_SUBJECT_TYPES_SCHEME,
+    SCHEME_IDS,
+    resolve_kind_concept_id,
 )
 from .validity import window_read_fields
 from .weights import (
@@ -140,13 +155,73 @@ _EDGE_DISPLAY_LABELS: dict[tuple[str, str | None], str] = {
     ("hasTarget", "->"): "Target bar",
     ("hasPart", "<->"): "Includes",
     ("hasPart", "->"): "Includes",
+    ("contains", "->"): "Includes",
+    ("decomposesInto", "->"): "Decomposes into",
+    ("partOf", "->"): "Part of",
+    ("partOfSprint", "->"): "In sprint",
     ("dependsOn", "->"): "Depends on",
+    ("dependsOn", "<-"): "Depends on",
+    ("gatedBy", "->"): "Gated by",
+    ("gatedBy", "<-"): "Gated by",
+    ("access", "->"): "Accesses",
     ("ownedBy", "->"): "Accountable owner",
+    ("ownedBy", "<-"): "Holds stake in",
+    ("holds", "<-"): "Holds stake in",
+    ("holds", "->"): "Holds stake in",
     ("managedBy", "->"): "Managed by",
+    ("assignedTo", "->"): "Assigned to",
+    ("serves", "->"): "Provides to",
+    ("realises", "->"): "Implements",
+    ("produces", "->"): "Produces",
+    ("produces", "<-"): "Produced by",
+    ("producedBy", "->"): "Produced by",
+    ("producedBy", "<-"): "Produced by",
+    ("causes", "->"): "Causes",
+    ("transacts", "-"): "Transacts with",
+    ("transacts", "->"): "Transacts with",
+    ("funds", "-"): "Funds",
+    ("funds", "->"): "Funds",
+    ("fixes", "->"): "Fixes",
+    ("manifests", "->"): "Manifests",
+    ("blocks", "->"): "Blocks",
+    ("protects", "->"): "Protects",
     ("related", "-"): "Related",
     ("consideredIn", "->"): "Considered option",
     ("selectedIn", "->"): "Chosen option",
 }
+
+_ACCESS_QUALIFIER_LABELS: dict[str, str] = {
+    "read": "Reads",
+    "write": "Writes",
+    "read-write": "Reads & writes",
+}
+
+_LAYER_TO_SCHEME: dict[str, str] = {
+    "Object": CORE_OBJECT_TYPES_SCHEME,
+    "Subject": CORE_SUBJECT_TYPES_SCHEME,
+    "Point": CORE_POINT_TYPES_SCHEME,
+    "Event": CORE_EVENT_TYPES_SCHEME,
+    "Source": CORE_SOURCE_TYPES_SCHEME,
+    "Document": CORE_DOCUMENT_GENRES_SCHEME,
+}
+
+_ACTOR_BARE_KINDS = frozenset({
+    "subject", "naturalperson", "legalperson", "organization",
+    "team", "role", "agent", "customer", "competitor", "person", "org",
+})
+_PROBLEM_BARE_KINDS = frozenset({
+    "problem", "bug", "incident", "risk", "technicaldebt",
+    "defect", "outage", "customerproblem",
+})
+_EXECUTION_BARE_KINDS = frozenset({
+    "project", "workitem", "epic", "issue", "card",
+    "sprint", "actionitem", "campaign", "program",
+})
+_GOVERNANCE_CANONICAL_SLUGS = frozenset({
+    "core:goal", "core:indicator", "core:target", "core:agreement",
+    "core:rule", "core:standard", "core:budget", "core:spec",
+    "core:outcome", "core:strategy", "core:plan",
+})
 
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _DEFAULT_STRUCTURAL_OUT_PREDS = frozenset({"hasPart", "dependsOn", "decomposesInto"})
@@ -479,8 +554,15 @@ def _edge_display_label(
     mechanism: str | None = None,
     direction: str | None = None,
     registry: Any = None,
+    *,
+    semantics: str | None = None,
+    qualifier: str | None = None,
 ) -> str:
     verb = (predicate or mechanism or "").strip()
+    if semantics == "access" or verb == "access":
+        if isinstance(qualifier, str) and qualifier.strip().lower() in _ACCESS_QUALIFIER_LABELS:
+            return _ACCESS_QUALIFIER_LABELS[qualifier.strip().lower()]
+        return "Accesses"
     if verb in ("contradicts", "CONTRADICTS") or (mechanism == "NAND" and direction == "<->"):
         return "Contradicts"
     if mechanism == "NAND" and verb not in ("mitigated_by",):
@@ -491,6 +573,8 @@ def _edge_display_label(
         return "Contradicts" if direction == "<->" else "Refutes"
     if verb == "supports" and direction == "<->":
         return "Mutually supportive"
+    if verb in ("ownedBy", "holds") and direction == "<-":
+        return "Holds stake in"
     key = (verb, direction)
     if key in _EDGE_DISPLAY_LABELS:
         return _EDGE_DISPLAY_LABELS[key]
@@ -498,27 +582,36 @@ def _edge_display_label(
         if p == verb:
             return label
     reg = registry if registry is not None else _safe_registry()
-    if reg is not None and verb:
+    sem = semantics
+    if not sem and reg is not None and verb:
         try:
             for row in reg.list_relations():
                 if row.get("predicate") == verb:
-                    sem = row.get("semantics")
-                    if sem == "hasPart":
-                        return "Includes"
-                    if sem == "addresses":
-                        return "Works toward"
-                    if sem == "dependsOn":
-                        return "Depends on"
-                    if sem == "causes":
-                        return "Drives"
-                    if sem == "serves":
-                        return "Provides to"
-                    if sem == "realises":
-                        return "Implements"
-                    if sem == "produces":
-                        return "Produces"
+                    raw_sem = row.get("semantics")
+                    sem = SEMANTICS_TRANSITION.get(raw_sem, raw_sem) if isinstance(raw_sem, str) else None
+                    break
         except Exception:
-            pass
+            sem = None
+    if sem == "hasPart":
+        return "Includes"
+    if sem == "addresses":
+        return "Works toward"
+    if sem == "dependsOn":
+        return "Depends on"
+    if sem == "causes":
+        return "Causes"
+    if sem == "serves":
+        return "Provides to"
+    if sem == "realises":
+        return "Implements"
+    if sem == "produces":
+        return "Produces"
+    if sem == "transacts":
+        return "Transacts with"
+    if sem == "ownedBy":
+        return "Holds stake in" if direction == "<-" else "Accountable owner"
+    if sem == "managedBy":
+        return "Managed by"
     return _camel_to_title(verb).capitalize() if verb else "Related"
 
 
@@ -772,24 +865,27 @@ def _filter_why_block(
 
 
 def build_workspace_url(
-    route_kind: Literal["goal", "decision", "entity"],
-    entity_id: str,
+    route_kind: Literal["goal", "decision", "entity", "model"],
+    entity_id: str | None,
     *,
     graph_id: str | None = None,
     hosted: bool = False,
 ) -> str | None:
     """Return canonical Web Map URL or ``None`` on unconfigured self-host/stdio."""
-    if route_kind not in ("goal", "decision", "entity"):
+    if route_kind not in ("goal", "decision", "entity", "model"):
         raise ValueError(f"Unsupported route_kind: {route_kind!r}")
-    if not isinstance(entity_id, str) or not entity_id:
+    if route_kind != "model" and (not isinstance(entity_id, str) or not entity_id):
         raise ValueError("entity_id must be a non-empty string")
     base = (os.environ.get("TORTOISE_DASHBOARD_URL") or "").strip().rstrip("/")
     if not base:
         if not hosted:
             return None
         base = _DEFAULT_HOSTED_DASHBOARD_URL
-    encoded_id = quote(entity_id, safe="")
-    url = f"{base}/#/map/{route_kind}/{encoded_id}"
+    if route_kind == "model" and (not isinstance(entity_id, str) or not entity_id):
+        url = f"{base}/#/map/model"
+    else:
+        encoded_id = quote(str(entity_id), safe="")
+        url = f"{base}/#/map/{route_kind}/{encoded_id}"
     if isinstance(graph_id, str) and graph_id and graph_id != "default":
         url += f"?graph={quote(graph_id, safe='')}"
     return url
@@ -829,6 +925,14 @@ def search_entities(
     collected: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     fetch_cap = cap * 4
+
+    caches = _concept_caches_for_proj(proj, registry)
+    kind_meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    goal_kinds = (
+        set(registry.read_filter_kinds("goal"))
+        if registry is not None
+        else {"goal", "core:goal"}
+    )
 
     for layer in allowed_layers:
         if needle:
@@ -885,6 +989,18 @@ def search_entities(
                     raw_k = node.get("kind") or ""
                     if raw_k not in allowed_kinds and f"core:{raw_k}" not in allowed_kinds:
                         continue
+                meta = _resolve_kind_metadata(
+                    node.get("kind"),
+                    node["layer"],
+                    caches=caches,
+                    registry=registry,
+                    meta_cache=kind_meta_cache,
+                )
+                node["canonical_kind"] = meta["canonical_slug"]
+                node["family"] = meta["family"]
+                node["search_group"] = _search_group_for_node(
+                    node, props_dict, meta, goal_kinds
+                )
                 seen_ids.add(eid)
                 collected.append(node)
                 layer_collected += 1
@@ -2561,14 +2677,1611 @@ def entity_history_and_sources(
     }
 
 
+# ── Pack-Agnostic Business Model & Entity Neighborhood Projections ───────────
+
+_NOISE_EVENT_KINDS = frozenset({
+    "measurement", "extraction", "pointAdded", "turn",
+    "occurrence", "documentCreated", "AgentSession", "sessionCaptured",
+})
+_NON_MODEL_EDGE_TYPES = frozenset({
+    "references", "extractedFrom", "aboutReading", "mitigated_by", "CORRECTS",
+})
+_ROLE_PRIORITY: dict[str, int] = {
+    "containment": 0,
+    "flow": 1,
+    "gate": 2,
+    "feedback": 3,
+    "epistemic": 4,
+    "related": 5,
+    "stewardship": 6,
+}
+
+
+def _concept_caches_for_proj(proj: Any, registry: Any = None) -> tuple[Any, ...]:
+    """Return ordered ConceptCaches: graph snapshot (custom/live) then pack registry."""
+    found: list[Any] = []
+    if proj is not None:
+        try:
+            snap = ConceptCache.snapshot_for_projection(proj)
+            if snap is not None and getattr(snap, "_concepts", None):
+                found.append(snap)
+        except Exception:
+            pass
+    reg = registry if registry is not None else _safe_registry()
+    reg_cache = getattr(reg, "concept_cache", None) if reg is not None else None
+    if reg_cache is not None and all(c is not reg_cache for c in found):
+        found.append(reg_cache)
+    return tuple(found)
+
+
+def _lookup_concept_record(
+    raw_kind: str | None,
+    layer: str,
+    caches: tuple[Any, ...],
+) -> tuple[Any, Any] | tuple[None, None]:
+    if not raw_kind:
+        return None, None
+    cleaned = str(raw_kind).strip()
+    if not cleaned:
+        return None, None
+    scheme_slug = _LAYER_TO_SCHEME.get(layer)
+    scheme_id = SCHEME_IDS.get(scheme_slug) if scheme_slug else None
+    for cache in caches:
+        cid = resolve_kind_concept_id(
+            cleaned,
+            entity_label=layer,
+            concept_cache=cache,
+            fallback_to_other=False,
+        )
+        rec = cache.get_concept(cid) if cid else None
+        if rec is None:
+            probes = (cleaned, f"core:{cleaned}") if ":" not in cleaned else (cleaned,)
+            for probe in probes:
+                hits = cache.resolve_by_label(
+                    probe, scheme_id=scheme_id, include_deprecated=True
+                )
+                if not hits:
+                    hits = cache.resolve_by_label(probe, include_deprecated=True)
+                if hits:
+                    rec = hits[0]
+                    break
+        if rec is not None:
+            rec = cache.follow_superseded(rec.id) or rec
+            return cache, rec
+    return None, None
+
+
+def _classify_kind_family(
+    *,
+    canonical_slug: str,
+    layer: str,
+    scheme_slug: str,
+    ancestors: Sequence[str],
+    behavior: Mapping[str, Any],
+) -> str:
+    anc_and_self = {canonical_slug, *ancestors}
+    bare_lower = (
+        canonical_slug.split(":", 1)[-1].replace("_", "").replace("-", "").lower()
+    )
+    if (
+        layer == "Subject"
+        or scheme_slug == CORE_SUBJECT_TYPES_SCHEME
+        or "core:Subject" in anc_and_self
+        or bare_lower in _ACTOR_BARE_KINDS
+    ):
+        return "actor"
+    if (
+        "core:Problem" in anc_and_self
+        or behavior.get("storeAs") == "problem"
+        or bare_lower in _PROBLEM_BARE_KINDS
+    ):
+        return "problem"
+    if (
+        "core:Project" in anc_and_self
+        or "core:WorkItem" in anc_and_self
+        or bare_lower in _EXECUTION_BARE_KINDS
+    ):
+        return "execution"
+    if bool(anc_and_self & _GOVERNANCE_CANONICAL_SLUGS) or bool(behavior.get("values")):
+        return "governance"
+    return "offering"
+
+
+def _resolve_kind_metadata(
+    raw_kind: str | None,
+    layer: str,
+    *,
+    caches: tuple[Any, ...],
+    registry: Any = None,
+    meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    cache_key = (str(raw_kind or ""), str(layer or "Object"))
+    if meta_cache is not None and cache_key in meta_cache:
+        return meta_cache[cache_key]
+
+    cache, rec = _lookup_concept_record(raw_kind, layer, caches)
+    if rec is not None and cache is not None:
+        canonical_slug = rec.slug
+        pref_label = rec.pref_label
+        scheme_obj = cache.get_scheme(rec.scheme_id)
+        scheme_slug = rec.scheme_slug or (scheme_obj.slug if scheme_obj else "")
+        eq_ids = cache._exact_match_closure([rec.id])
+        exact_matches = tuple(
+            sorted(
+                peer.slug
+                for pid in eq_ids
+                if pid != rec.id and (peer := cache.get_concept(pid)) is not None
+            )
+        )
+        anc_slugs: list[str] = []
+        visited = set(eq_ids)
+        queue = list(eq_ids)
+        while queue:
+            cur_id = queue.pop(0)
+            for pid in cache.broader_parents(cur_id):
+                if pid not in visited:
+                    visited.add(pid)
+                    p_rec = cache.get_concept(pid)
+                    if p_rec is not None:
+                        anc_slugs.append(p_rec.slug)
+                        queue.append(pid)
+        try:
+            eff_behavior = cache.effective_behavior(rec.id)
+        except Exception:
+            eff_behavior = dict(rec.behavior or {})
+        pack_ns = (
+            rec.pack_id
+            or (canonical_slug.split(":", 1)[0] if ":" in canonical_slug else None)
+        )
+    else:
+        cleaned = str(raw_kind or "").strip()
+        canonical_slug = cleaned or layer
+        if registry is not None and cleaned:
+            pref_label = _kind_display_label(cleaned, [layer], registry=registry)
+        else:
+            pref_label = _camel_to_title(canonical_slug) if cleaned else layer
+        scheme_slug = _LAYER_TO_SCHEME.get(layer, "")
+        anc_slugs = []
+        exact_matches = ()
+        eff_behavior = {}
+        pack_ns = canonical_slug.split(":", 1)[0] if ":" in canonical_slug else None
+
+    family = _classify_kind_family(
+        canonical_slug=canonical_slug,
+        layer=layer,
+        scheme_slug=scheme_slug,
+        ancestors=anc_slugs,
+        behavior=eff_behavior,
+    )
+    info: dict[str, Any] = {
+        "canonical_slug": canonical_slug,
+        "pref_label": pref_label,
+        "scheme_slug": scheme_slug,
+        "ancestors": tuple(anc_slugs),
+        "exact_matches": exact_matches,
+        "family": family,
+        "behavior": eff_behavior,
+        "pack": pack_ns,
+    }
+    if meta_cache is not None:
+        meta_cache[cache_key] = info
+    return info
+
+
+def _search_group_for_node(
+    node: Mapping[str, Any],
+    raw_props: Mapping[str, Any],
+    meta: Mapping[str, Any],
+    goal_kinds: set[str],
+) -> str:
+    raw_k = node.get("kind") or ""
+    c_slug = meta.get("canonical_slug") or ""
+    if raw_k in goal_kinds or f"core:{raw_k}" in goal_kinds or c_slug == "core:goal":
+        return "goal"
+    if node.get("layer") == "Event" and names_a_decision(raw_props.get("eventKind")):
+        return "decision"
+    if meta.get("family") == "actor" or node.get("layer") == "Subject":
+        return "subject"
+    if node.get("layer") == "Object":
+        return "object"
+    if node.get("layer") == "Point":
+        return "claim"
+    return "event"
+
+
+def _extract_pipeline_stage(
+    raw_props: Mapping[str, Any],
+    meta: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    pipeline = meta.get("behavior", {}).get("pipeline")
+    stage_val = (
+        raw_props.get("stage")
+        or raw_props.get("pipelineStage")
+        or raw_props.get("pipelineSlot")
+        or raw_props.get("status")
+    )
+    if isinstance(pipeline, Mapping):
+        stages = list(pipeline.get("stages") or ())
+        needle = str(stage_val or pipeline.get("defaultStage") or "").strip().lower()
+        for st in stages:
+            if not isinstance(st, Mapping):
+                continue
+            sid = str(st.get("id") or "").strip()
+            slot = str(st.get("slot") or "").strip()
+            if needle and (sid.lower() == needle or slot.lower() == needle):
+                return {
+                    "id": sid,
+                    "label": str(st.get("label") or _camel_to_title(sid)),
+                    "slot": slot or None,
+                    "outcome": st.get("outcome"),
+                }
+    slot_prop = raw_props.get("pipelineSlot")
+    stage_prop = raw_props.get("stage") or raw_props.get("pipelineStage")
+    if stage_prop or slot_prop:
+        sid = str(stage_prop or slot_prop)
+        return {
+            "id": sid,
+            "label": _camel_to_title(sid),
+            "slot": str(slot_prop) if slot_prop else None,
+            "outcome": None,
+        }
+    return None
+
+
+def _extract_structured_values(
+    raw_props: Mapping[str, Any],
+    meta: Mapping[str, Any],
+) -> dict[str, Any]:
+    val_spec = meta.get("behavior", {}).get("values")
+    if not isinstance(val_spec, Mapping) or not val_spec:
+        return {}
+    out: dict[str, Any] = {}
+    for field_key in val_spec:
+        if not isinstance(field_key, str) or not field_key:
+            continue
+        raw_val = raw_props.get(field_key)
+        if raw_val is None or isinstance(raw_val, (dict, list)):
+            continue
+        label = _camel_to_title(field_key)
+        out[label] = raw_val
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _model_project_node(
+    raw_props: Mapping[str, Any],
+    labels: Sequence[str],
+    *,
+    caches: tuple[Any, ...],
+    registry: Any = None,
+    meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    node = _project_node(raw_props, labels, registry=registry)
+    meta = _resolve_kind_metadata(
+        node.get("kind"),
+        node["layer"],
+        caches=caches,
+        registry=registry,
+        meta_cache=meta_cache,
+    )
+    out = dict(node)
+    out["canonical_kind"] = meta["canonical_slug"]
+    if node.get("kind"):
+        out["kind_label"] = meta["pref_label"]
+    out["scheme"] = meta["scheme_slug"]
+    out["family"] = meta["family"]
+    stage = _extract_pipeline_stage(raw_props, meta)
+    if stage is not None:
+        out["pipeline_stage"] = stage
+    values = _extract_structured_values(raw_props, meta)
+    if values:
+        out["values"] = values
+    return out
+
+
+def _build_relation_catalog(
+    registry: Any,
+    *,
+    caches: tuple[Any, ...],
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    rows_by_pred: dict[str, list[dict[str, Any]]] = {}
+    containment_edges: list[tuple[str, str, str]] = []
+    seen_containment: set[tuple[str, str]] = set()
+    hierarchy_preds: set[str] = {"hasPart", "contains", "decomposesInto", "partOf", "partOfSprint"}
+    chains: list[dict[str, Any]] = []
+
+    if registry is None:
+        return {
+            "rows_by_pred": rows_by_pred,
+            "containment_edges": containment_edges,
+            "hierarchy_preds": hierarchy_preds,
+            "chains": chains,
+        }
+
+    def _canon_endpoint(ep: object) -> str | None:
+        if not isinstance(ep, str) or not ep.strip():
+            return None
+        cleaned = ep.strip()
+        if cleaned in ("Subject", "Object", "Point", "Event", "Source"):
+            return cleaned
+        layer = "Subject" if "subject" in cleaned.lower() else "Object"
+        return _resolve_kind_metadata(
+            cleaned, layer, caches=caches, registry=registry, meta_cache=meta_cache
+        )["canonical_slug"]
+
+    for h in declared_hierarchy(registry) or ():
+        if not h.predicate:
+            continue
+        hierarchy_preds.add(h.predicate)
+        p_canon = _canon_endpoint(h.from_kind)
+        c_canon = _canon_endpoint(h.to_kind)
+        if p_canon and c_canon and p_canon != c_canon and (p_canon, c_canon) not in seen_containment:
+            seen_containment.add((p_canon, c_canon))
+            containment_edges.append((p_canon, c_canon, h.predicate))
+
+    try:
+        rel_rows = list(registry.list_relations())
+    except Exception:
+        rel_rows = []
+    for row in rel_rows:
+        if not isinstance(row, Mapping) or row.get("declarationOnly"):
+            continue
+        pred = row.get("predicate")
+        if not isinstance(pred, str) or not pred.strip():
+            continue
+        raw_sem = row.get("semantics")
+        canon_sem = (
+            SEMANTICS_TRANSITION.get(raw_sem, raw_sem)
+            if isinstance(raw_sem, str) and raw_sem
+            else None
+        )
+        from_c = _canon_endpoint(row.get("fromKind") or row.get("from"))
+        to_c = _canon_endpoint(row.get("toKind") or row.get("to"))
+        eff_dir = row.get("effective_direction") or effective_direction(dict(row))
+        entry = {
+            "predicate": pred,
+            "pack": row.get("pack"),
+            "canonical_semantics": canon_sem,
+            "cardinality": row.get("cardinality"),
+            "effective_direction": eff_dir,
+            "declared_direction": row.get("direction"),
+            "from_canonical": from_c,
+            "to_canonical": to_c,
+        }
+        rows_by_pred.setdefault(pred, []).append(entry)
+        if canon_sem == "hasPart":
+            hierarchy_preds.add(pred)
+            if row.get("cardinality") == "many_to_one" or pred == "partOf":
+                p_canon, c_canon = to_c, from_c
+            else:
+                p_canon, c_canon = from_c, to_c
+            if p_canon and c_canon and p_canon != c_canon and (p_canon, c_canon) not in seen_containment:
+                seen_containment.add((p_canon, c_canon))
+                containment_edges.append((p_canon, c_canon, pred))
+
+    packs = getattr(registry, "packs", None) or {}
+    for ns, pack in sorted(packs.items()):
+        for ch in getattr(pack, "chains", ()) or ():
+            if not isinstance(ch, Mapping):
+                continue
+            raw_steps = list(ch.get("steps") or ())
+            resolved_steps: list[str] = []
+            for st in raw_steps:
+                if not isinstance(st, str) or not st.strip():
+                    continue
+                probe = st.strip() if ":" in st else f"{ns}:{st.strip()}"
+                meta = _resolve_kind_metadata(
+                    probe, "Object", caches=caches, registry=registry, meta_cache=meta_cache
+                )
+                resolved_steps.append(meta["canonical_slug"])
+            if len(resolved_steps) >= 2:
+                chains.append({
+                    "pack": ns,
+                    "id": str(ch.get("id") or ""),
+                    "name": str(ch.get("name") or ch.get("id") or ""),
+                    "description": ch.get("description"),
+                    "steps": resolved_steps,
+                })
+
+    return {
+        "rows_by_pred": rows_by_pred,
+        "containment_edges": containment_edges,
+        "hierarchy_preds": hierarchy_preds,
+        "chains": chains,
+    }
+
+
+def _match_catalog_row(
+    catalog: Mapping[str, Any],
+    predicate: str,
+    from_canonical: str,
+    to_canonical: str,
+    to_layer: str,
+) -> Mapping[str, Any] | None:
+    rows = catalog.get("rows_by_pred", {}).get(predicate)
+    if not rows:
+        return None
+    for row in rows:
+        fc, tc = row.get("from_canonical"), row.get("to_canonical")
+        if fc == from_canonical and tc in (to_canonical, to_layer):
+            return row
+    for row in rows:
+        if row.get("from_canonical") == from_canonical or row.get("to_canonical") in (to_canonical, to_layer):
+            return row
+    return rows[0]
+
+
+def _classify_model_edge(
+    *,
+    predicate: str,
+    mechanism: str | None,
+    direction: str | None,
+    qualifier: str | None,
+    from_meta: Mapping[str, Any],
+    to_meta: Mapping[str, Any],
+    to_layer: str,
+    catalog: Mapping[str, Any],
+    registry: Any = None,
+) -> dict[str, Any]:
+    pred = (predicate or mechanism or "related").strip()
+    row = _match_catalog_row(
+        catalog,
+        pred,
+        from_meta.get("canonical_slug") or "",
+        to_meta.get("canonical_slug") or "",
+        to_layer,
+    )
+    if pred in SEMANTICS_VALUES and pred not in ("addresses", "supports"):
+        semantics = pred
+    elif row and row.get("canonical_semantics"):
+        semantics = str(row["canonical_semantics"])
+    elif pred in SEMANTICS_VALUES:
+        semantics = pred
+    elif pred in SEMANTICS_TRANSITION:
+        semantics = SEMANTICS_TRANSITION[pred]
+    elif mechanism == "NAND":
+        semantics = "refutes"
+    elif mechanism == "IMPL":
+        semantics = "supports"
+    elif mechanism == "coherence":
+        semantics = "dependsOn"
+    else:
+        semantics = "related"
+
+    raw_dir = direction.strip() if isinstance(direction, str) and direction.strip() else None
+    if raw_dir in ("->", "<-", "-"):
+        eff_dir = raw_dir
+    elif raw_dir == "<->" and semantics == "hasPart":
+        eff_dir = "<->"
+    else:
+        eff_dir = (
+            (row.get("effective_direction") if row else None)
+            or SEMANTICS_DIRECTIONS.get(semantics)
+            or raw_dir
+            or "->"
+        )
+
+    containment_dir: str | None = None
+    is_containment = semantics == "hasPart" or pred in catalog.get("hierarchy_preds", ())
+    if is_containment:
+        if (
+            pred == "partOf"
+            or (row and row.get("cardinality") == "many_to_one")
+            or (eff_dir == "<-" and pred not in ("hasPart", "contains", "decomposesInto"))
+        ):
+            containment_dir = "child_to_parent"
+        else:
+            containment_dir = "parent_to_child"
+
+    from_fam = from_meta.get("family")
+    to_fam = to_meta.get("family")
+    if is_containment:
+        visual_role = "containment"
+    elif (
+        semantics in ("ownedBy", "managedBy")
+        and eff_dir != "<-"
+        and (to_layer == "Subject" or to_fam == "actor")
+    ):
+        visual_role = "stewardship"
+    elif (
+        semantics == "causes"
+        or pred in ("fixes", "manifests")
+        or from_fam == "problem"
+        or to_fam == "problem"
+    ):
+        visual_role = "feedback"
+    elif semantics in ("dependsOn", "access"):
+        visual_role = "gate"
+    elif semantics in ("realises", "serves", "produces", "transacts", "addresses") or (
+        semantics in ("ownedBy", "managedBy") and eff_dir == "<-"
+    ):
+        visual_role = "flow"
+    elif semantics in ("supports", "refutes", "mutuallySupportive", "mutuallyExclusive") or mechanism in (
+        "IMPL", "NAND", "coherence"
+    ):
+        visual_role = "epistemic"
+    else:
+        visual_role = "related"
+
+    display_label = _edge_display_label(
+        pred,
+        mechanism=mechanism,
+        direction=eff_dir,
+        registry=registry,
+        semantics=semantics,
+        qualifier=qualifier,
+    )
+    return {
+        "semantics": semantics,
+        "direction": eff_dir,
+        "visual_role": visual_role,
+        "containment_dir": containment_dir,
+        "display_label": display_label,
+        "qualifier": qualifier,
+        "is_back_edge": visual_role == "feedback",
+    }
+
+
+def _row_is_active(
+    status: object,
+    outdated: object,
+    is_closed: object,
+    slot: object,
+    *,
+    include_drafts: bool,
+) -> bool:
+    if is_terminal_status(status, bool(outdated), is_closed=is_closed, stage_slot=slot):
+        return False
+    return not (not include_drafts and status_as_reported(status) == "draft")
+
+
+def _collect_owners_for_entities(
+    g: Any,
+    entity_ids: Sequence[str],
+    *,
+    caches: tuple[Any, ...],
+    registry: Any,
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+    catalog: Mapping[str, Any],
+    include_drafts: bool,
+    visibility: ReadVisibilityPolicy | None,
+) -> dict[str, list[dict[str, Any]]]:
+    if not entity_ids:
+        return {}
+    ids = list(dict.fromkeys(entity_ids))
+    raw_rows: list[tuple[str, str, list[Any], dict[str, Any], str, str | None, str | None]] = []
+
+    dir_rows = g.ro_query(
+        "MATCH (n)-[r]->(s:Subject) "
+        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "AND type(r) <> 'INPUT' "
+        "AND coalesce(s.is_operator, false) = false "
+        "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
+        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(s.id, s.eventId) AS sid, "
+        "       labels(s), properties(s), coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id",
+        params={"ids": ids},
+    ).result_set
+    for eid, sid, slbls, sprops, pred, direction, op_id in dir_rows:
+        if eid and sid:
+            raw_rows.append((eid, sid, list(slbls or ["Subject"]), dict(sprops or {}), pred, direction, op_id))
+
+    op_rows = g.ro_query(
+        "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
+        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
+        "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
+        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(s.id, s.eventId) AS sid, "
+        "       labels(s), properties(s), coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+        "       coalesce(op.direction, r.direction) AS dir, op.id AS op_id",
+        params={"ids": ids},
+    ).result_set
+    for eid, sid, slbls, sprops, pred, direction, op_id in op_rows:
+        if eid and sid:
+            raw_rows.append((eid, sid, list(slbls or ["Subject"]), dict(sprops or {}), pred, direction, op_id))
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    seen: set[tuple[str, str, str]] = set()
+    for eid, sid, slbls, sprops, pred, direction, op_id in raw_rows:
+        if not _admit_edge(visibility, eid, sid, operator_id=op_id):
+            continue
+        if (eid, sid, pred) in seen:
+            continue
+        s_node = _model_project_node(
+            sprops, slbls, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        if s_node["is_terminal"] or (not include_drafts and s_node["is_draft"]):
+            continue
+        s_meta = _resolve_kind_metadata(
+            s_node.get("kind"), "Subject", caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        edge_info = _classify_model_edge(
+            predicate=pred,
+            mechanism=None,
+            direction=direction,
+            qualifier=None,
+            from_meta={"canonical_slug": "", "family": "offering"},
+            to_meta=s_meta,
+            to_layer="Subject",
+            catalog=catalog,
+            registry=registry,
+        )
+        if edge_info["visual_role"] != "stewardship":
+            continue
+        seen.add((eid, sid, pred))
+        out.setdefault(eid, []).append({
+            "id": sid,
+            "title": s_node["title"],
+            "kind_label": s_node["kind_label"],
+            "predicate": pred,
+            "display_label": edge_info["display_label"],
+        })
+    return out
+
+
+def _collect_model_edges_between(
+    g: Any,
+    node_ids: Sequence[str],
+    nodes_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    caches: tuple[Any, ...],
+    registry: Any,
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+    catalog: Mapping[str, Any],
+    visibility: ReadVisibilityPolicy | None,
+) -> list[dict[str, Any]]:
+    ids = list(dict.fromkeys(node_ids))
+    if len(ids) < 2:
+        return []
+    raw_edges: list[dict[str, Any]] = []
+
+    dir_rows = g.ro_query(
+        "MATCH (a)-[r]->(b) "
+        "WHERE coalesce(a.id, a.eventId, a.url) IN $ids "
+        "AND coalesce(b.id, b.eventId, b.url) IN $ids "
+        f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+        "AND a <> b "
+        "RETURN coalesce(a.id, a.eventId, a.url) AS aid, coalesce(b.id, b.eventId, b.url) AS bid, "
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.qualifier AS qual, r.direction AS dir",
+        params={"ids": ids},
+    ).result_set
+    for aid, bid, rtype, pred, qual, direction in dir_rows:
+        if not aid or not bid or aid == bid or rtype in _NON_MODEL_EDGE_TYPES or pred in _NON_MODEL_EDGE_TYPES:
+            continue
+        if not _admit_edge(visibility, aid, bid):
+            continue
+        raw_edges.append({
+            "from_id": aid,
+            "to_id": bid,
+            "operator_id": None,
+            "edge_kind": "direct",
+            "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else "IMPL",
+            "predicate": pred,
+            "qualifier": qual,
+            "direction": direction,
+        })
+
+    op_rows = g.ro_query(
+        "MATCH (a)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(b) "
+        "WHERE coalesce(a.id, a.eventId, a.url) IN $ids "
+        "AND coalesce(b.id, b.eventId, b.url) IN $ids "
+        "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND r.idx >= 1 AND a <> b "
+        "RETURN coalesce(a.id, a.eventId, a.url) AS aid, coalesce(b.id, b.eventId, b.url) AS bid, "
+        "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, "
+        "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+        "       coalesce(r.qualifier, op.qualifier) AS qual, coalesce(op.direction, r.direction) AS dir",
+        params={"ids": ids},
+    ).result_set
+    for aid, bid, op_id, mech, pred, qual, direction in op_rows:
+        if not aid or not bid or aid == bid or pred in _SKOS_EXCLUDED_RELS or pred in _NON_MODEL_EDGE_TYPES:
+            continue
+        if not _admit_edge(visibility, aid, bid, operator_id=op_id):
+            continue
+        raw_edges.append({
+            "from_id": aid,
+            "to_id": bid,
+            "operator_id": op_id,
+            "edge_kind": "operator",
+            "mechanism": mech,
+            "predicate": pred,
+            "qualifier": qual,
+            "direction": direction,
+        })
+
+    op_ids = [r["operator_id"] for r in raw_edges if r["operator_id"]]
+    mit_by_op = _mitigations_for_operators(g, op_ids, visibility=visibility)
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str | None]] = set()
+    for rec in raw_edges:
+        ekey = (rec["from_id"], rec["to_id"], rec["predicate"], rec["operator_id"])
+        if ekey in seen:
+            continue
+        seen.add(ekey)
+        s_node = nodes_by_id.get(rec["from_id"])
+        t_node = nodes_by_id.get(rec["to_id"])
+        if s_node is None or t_node is None:
+            continue
+        from_meta = _resolve_kind_metadata(
+            s_node.get("kind"), s_node.get("layer") or "Object",
+            caches=caches, registry=registry, meta_cache=meta_cache,
+        )
+        to_meta = _resolve_kind_metadata(
+            t_node.get("kind"), t_node.get("layer") or "Object",
+            caches=caches, registry=registry, meta_cache=meta_cache,
+        )
+        cls = _classify_model_edge(
+            predicate=rec["predicate"],
+            mechanism=rec["mechanism"],
+            direction=rec["direction"],
+            qualifier=rec["qualifier"],
+            from_meta=from_meta,
+            to_meta=to_meta,
+            to_layer=t_node.get("layer") or "Object",
+            catalog=catalog,
+            registry=registry,
+        )
+        mits = mit_by_op.get(rec["operator_id"], []) if rec["operator_id"] else []
+        fwd, bwd = direction_flows(cls["direction"])
+        src_belief = t_node.get("belief") if (bwd and not fwd) else s_node.get("belief")
+        sig_label, w_score = _edge_signal_label(
+            mechanism=rec["mechanism"],
+            src_belief=src_belief,
+            mitigations=mits,
+            predicate=rec["predicate"],
+        )
+        edges.append({
+            "id": rec["operator_id"] or f"{rec['from_id']}::{rec['predicate']}::{rec['to_id']}",
+            "from_id": rec["from_id"],
+            "to_id": rec["to_id"],
+            "predicate": rec["predicate"],
+            "semantics": cls["semantics"],
+            "visual_role": cls["visual_role"],
+            "containment_dir": cls["containment_dir"],
+            "qualifier": cls["qualifier"],
+            "display_label": cls["display_label"],
+            "mechanism": rec["mechanism"],
+            "epistemic": rec["mechanism"] in ("IMPL", "NAND", "coherence") and cls["visual_role"] == "epistemic",
+            "direction": cls["direction"],
+            "edge_kind": rec["edge_kind"],
+            "operator_id": rec["operator_id"],
+            "mitigations": mits,
+            "signal_label": sig_label,
+            "signal_weight": w_score,
+            "is_back_edge": cls["is_back_edge"],
+        })
+    return edges
+
+
+def business_model_blueprint(
+    sdk: Any,
+    *,
+    include_empty: bool = False,
+    include_drafts: bool = False,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, Any]:
+    """Return a pack-agnostic Level-0 SKOS Kind Blueprint across Objects & Subjects."""
+    proj = sdk._get_proj()
+    g = proj.g
+    registry = _safe_registry()
+    caches = _concept_caches_for_proj(proj, registry)
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
+
+    kind_buckets: dict[str, dict[str, Any]] = {}
+    total_objects = 0
+    total_subjects = 0
+
+    def _add_kind_count(layer: str, raw_kind: str, status: object, cnt: int) -> None:
+        nonlocal total_objects, total_subjects
+        meta = _resolve_kind_metadata(
+            raw_kind, layer, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        slug = meta["canonical_slug"]
+        bucket = kind_buckets.get(slug)
+        if bucket is None:
+            bucket = {
+                "canonical_kind": slug,
+                "kind_label": meta["pref_label"],
+                "scheme": meta["scheme_slug"],
+                "family": meta["family"],
+                "pack": meta["pack"],
+                "is_goal_kind": slug == "core:goal" or "core:goal" in meta["ancestors"],
+                "count": 0,
+                "draft_count": 0,
+                "is_empty": False,
+                "containment_parent": None,
+                "exact_matches": list(meta["exact_matches"]),
+                "aliases": [],
+            }
+            kind_buckets[slug] = bucket
+        bucket["count"] += cnt
+        if status_as_reported(status) == "draft":
+            bucket["draft_count"] += cnt
+        if raw_kind and raw_kind not in bucket["aliases"] and raw_kind != slug:
+            bucket["aliases"].append(raw_kind)
+        if meta["family"] == "actor" or layer == "Subject":
+            total_subjects += cnt
+        else:
+            total_objects += cnt
+
+    if visibility is None:
+        obj_rows = g.ro_query(
+            "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            "RETURN coalesce(n.objectKind, 'Object') AS rk, coalesce(n.status, 'live') AS st, "
+            "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot, count(n) AS cnt"
+        ).result_set
+        for rk, st, outd, cls, slot, cnt in obj_rows:
+            if _row_is_active(st, outd, cls, slot, include_drafts=include_drafts):
+                _add_kind_count("Object", str(rk or "Object"), st, int(cnt or 0))
+
+        subj_rows = g.ro_query(
+            "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            "RETURN coalesce(n.subjectKind, 'Subject') AS rk, coalesce(n.status, 'live') AS st, "
+            "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot, count(n) AS cnt"
+        ).result_set
+        for rk, st, outd, cls, slot, cnt in subj_rows:
+            if _row_is_active(st, outd, cls, slot, include_drafts=include_drafts):
+                _add_kind_count("Subject", str(rk or "Subject"), st, int(cnt or 0))
+    else:
+        obj_nodes = g.ro_query(
+            "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            "RETURN n.id AS eid, coalesce(n.objectKind, 'Object') AS rk, coalesce(n.status, 'live') AS st, "
+            "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot"
+        ).result_set
+        for eid, rk, st, outd, cls, slot in obj_nodes:
+            if eid and _admit_node(visibility, eid) and _row_is_active(
+                st, outd, cls, slot, include_drafts=include_drafts
+            ):
+                _add_kind_count("Object", str(rk or "Object"), st, 1)
+
+        subj_nodes = g.ro_query(
+            "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            "RETURN n.id AS eid, coalesce(n.subjectKind, 'Subject') AS rk, coalesce(n.status, 'live') AS st, "
+            "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot"
+        ).result_set
+        for eid, rk, st, outd, cls, slot in subj_nodes:
+            if eid and _admit_node(visibility, eid) and _row_is_active(
+                st, outd, cls, slot, include_drafts=include_drafts
+            ):
+                _add_kind_count("Subject", str(rk or "Subject"), st, 1)
+
+    edge_buckets: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
+
+    def _accumulate_kind_edge(
+        *,
+        albls: Sequence[Any],
+        aok: Any,
+        ask: Any,
+        ast: Any,
+        aout: Any,
+        acls: Any,
+        aslot: Any,
+        blbls: Sequence[Any],
+        bok: Any,
+        bsk: Any,
+        bst: Any,
+        bout: Any,
+        bcls: Any,
+        bslot: Any,
+        mech: str,
+        pred: str,
+        qual: Any,
+        direction: Any,
+        cnt: int,
+    ) -> None:
+        if not pred or pred in _SKOS_EXCLUDED_RELS or pred in _NON_MODEL_EDGE_TYPES:
+            return
+        if not _row_is_active(ast, aout, acls, aslot, include_drafts=include_drafts):
+            return
+        if not _row_is_active(bst, bout, bcls, bslot, include_drafts=include_drafts):
+            return
+        a_layer = "Subject" if "Subject" in (albls or ()) else "Object"
+        b_layer = "Subject" if "Subject" in (blbls or ()) else "Object"
+        a_rk = str((ask if a_layer == "Subject" else aok) or a_layer)
+        b_rk = str((bsk if b_layer == "Subject" else bok) or b_layer)
+        a_meta = _resolve_kind_metadata(
+            a_rk, a_layer, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        b_meta = _resolve_kind_metadata(
+            b_rk, b_layer, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        a_slug = a_meta["canonical_slug"]
+        b_slug = b_meta["canonical_slug"]
+        if a_slug not in kind_buckets or b_slug not in kind_buckets:
+            return
+        cls_info = _classify_model_edge(
+            predicate=pred,
+            mechanism=mech,
+            direction=direction,
+            qualifier=qual,
+            from_meta=a_meta,
+            to_meta=b_meta,
+            to_layer=b_layer,
+            catalog=catalog,
+            registry=registry,
+        )
+        key = (
+            a_slug,
+            b_slug,
+            pred,
+            cls_info["semantics"],
+            cls_info["direction"],
+            str(qual or ""),
+        )
+        cur = edge_buckets.get(key)
+        if cur is None:
+            edge_buckets[key] = {
+                "id": f"bp::{a_slug}::{pred}::{b_slug}::{cls_info['direction']}",
+                "from_kind": a_slug,
+                "to_kind": b_slug,
+                "from_label": a_meta["pref_label"],
+                "to_label": b_meta["pref_label"],
+                "predicate": pred,
+                "semantics": cls_info["semantics"],
+                "visual_role": cls_info["visual_role"],
+                "containment_dir": cls_info["containment_dir"],
+                "direction": cls_info["direction"],
+                "qualifier": cls_info["qualifier"],
+                "display_label": cls_info["display_label"],
+                "edge_count": 0,
+                "is_back_edge": cls_info["is_back_edge"],
+                "is_self_loop": a_slug == b_slug,
+            }
+        edge_buckets[key]["edge_count"] += cnt
+
+    if visibility is None:
+        dir_bp_rows = g.ro_query(
+            "MATCH (a)-[r]->(b) "
+            "WHERE (a:Object OR a:Subject) AND (b:Object OR b:Subject) "
+            "AND coalesce(a.is_operator, false) = false AND coalesce(b.is_operator, false) = false "
+            f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] AND a <> b "
+            "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag AND NOT a:GraphEvent "
+            "AND NOT b:Concept AND NOT b:ConceptScheme AND NOT b:Tag AND NOT b:GraphEvent "
+            "RETURN labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
+            "       coalesce(a.outdated, false), a.isClosed, a.pipelineSlot, "
+            "       labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
+            "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
+            "       type(r), coalesce(r.label, type(r)), r.qualifier, r.direction, count(r)"
+        ).result_set
+        for row in dir_bp_rows:
+            _accumulate_kind_edge(
+                albls=row[0], aok=row[1], ask=row[2], ast=row[3], aout=row[4], acls=row[5], aslot=row[6],
+                blbls=row[7], bok=row[8], bsk=row[9], bst=row[10], bout=row[11], bcls=row[12], bslot=row[13],
+                mech=str(row[14] or "IMPL"), pred=str(row[15] or row[14] or "related"),
+                qual=row[16], direction=row[17], cnt=int(row[18] or 0),
+            )
+
+        op_bp_rows = g.ro_query(
+            "MATCH (a)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(b) "
+            "WHERE (a:Object OR a:Subject) AND (b:Object OR b:Subject) "
+            "AND coalesce(a.is_operator, false) = false AND coalesce(b.is_operator, false) = false "
+            "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND r.idx >= 1 AND a <> b "
+            "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag AND NOT a:GraphEvent "
+            "AND NOT b:Concept AND NOT b:ConceptScheme AND NOT b:Tag AND NOT b:GraphEvent "
+            "RETURN labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
+            "       coalesce(a.outdated, false), a.isClosed, a.pipelineSlot, "
+            "       labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
+            "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
+            "       coalesce(op.op_type, type(r)), coalesce(op.label, r.label, op.op_type, type(r)), "
+            "       coalesce(r.qualifier, op.qualifier), coalesce(op.direction, r.direction), count(op)"
+        ).result_set
+        for row in op_bp_rows:
+            _accumulate_kind_edge(
+                albls=row[0], aok=row[1], ask=row[2], ast=row[3], aout=row[4], acls=row[5], aslot=row[6],
+                blbls=row[7], bok=row[8], bsk=row[9], bst=row[10], bout=row[11], bcls=row[12], bslot=row[13],
+                mech=str(row[14] or "IMPL"), pred=str(row[15] or row[14] or "related"),
+                qual=row[16], direction=row[17], cnt=int(row[18] or 0),
+            )
+    else:
+        dir_vis_rows = g.ro_query(
+            "MATCH (a)-[r]->(b) "
+            "WHERE (a:Object OR a:Subject) AND (b:Object OR b:Subject) "
+            "AND coalesce(a.is_operator, false) = false AND coalesce(b.is_operator, false) = false "
+            f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] AND a <> b "
+            "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag AND NOT a:GraphEvent "
+            "AND NOT b:Concept AND NOT b:ConceptScheme AND NOT b:Tag AND NOT b:GraphEvent "
+            "RETURN coalesce(a.id, a.eventId), labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
+            "       coalesce(a.outdated, false), a.isClosed, a.pipelineSlot, "
+            "       coalesce(b.id, b.eventId), labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
+            "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
+            "       type(r), coalesce(r.label, type(r)), r.qualifier, r.direction"
+        ).result_set
+        for row in dir_vis_rows:
+            if not _admit_edge(visibility, row[0], row[8]):
+                continue
+            _accumulate_kind_edge(
+                albls=row[1], aok=row[2], ask=row[3], ast=row[4], aout=row[5], acls=row[6], aslot=row[7],
+                blbls=row[9], bok=row[10], bsk=row[11], bst=row[12], bout=row[13], bcls=row[14], bslot=row[15],
+                mech=str(row[16] or "IMPL"), pred=str(row[17] or row[16] or "related"),
+                qual=row[18], direction=row[19], cnt=1,
+            )
+
+        op_vis_rows = g.ro_query(
+            "MATCH (a)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(b) "
+            "WHERE (a:Object OR a:Subject) AND (b:Object OR b:Subject) "
+            "AND coalesce(a.is_operator, false) = false AND coalesce(b.is_operator, false) = false "
+            "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND r.idx >= 1 AND a <> b "
+            "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag AND NOT a:GraphEvent "
+            "AND NOT b:Concept AND NOT b:ConceptScheme AND NOT b:Tag AND NOT b:GraphEvent "
+            "RETURN coalesce(a.id, a.eventId), labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
+            "       coalesce(a.outdated, false), a.isClosed, a.pipelineSlot, "
+            "       coalesce(b.id, b.eventId), labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
+            "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
+            "       op.id, coalesce(op.op_type, type(r)), coalesce(op.label, r.label, op.op_type, type(r)), "
+            "       coalesce(r.qualifier, op.qualifier), coalesce(op.direction, r.direction)"
+        ).result_set
+        for row in op_vis_rows:
+            if not _admit_edge(visibility, row[0], row[8], operator_id=row[16]):
+                continue
+            _accumulate_kind_edge(
+                albls=row[1], aok=row[2], ask=row[3], ast=row[4], aout=row[5], acls=row[6], aslot=row[7],
+                blbls=row[9], bok=row[10], bsk=row[11], bst=row[12], bout=row[13], bcls=row[14], bslot=row[15],
+                mech=str(row[17] or "IMPL"), pred=str(row[18] or row[17] or "related"),
+                qual=row[19], direction=row[20], cnt=1,
+            )
+
+    active_slugs = set(kind_buckets.keys())
+    unused_pack_kinds: list[dict[str, Any]] = []
+    seen_empty_slugs: set[str] = set()
+    for cache in caches:
+        for scheme_slug, layer_name in (
+            (CORE_OBJECT_TYPES_SCHEME, "Object"),
+            (CORE_SUBJECT_TYPES_SCHEME, "Subject"),
+        ):
+            sid = SCHEME_IDS.get(scheme_slug)
+            if not sid:
+                continue
+            for rec in cache.concepts_in_scheme(sid):
+                if rec.origin != "pack" or rec.slug in active_slugs or rec.slug in seen_empty_slugs:
+                    continue
+                seen_empty_slugs.add(rec.slug)
+                meta = _resolve_kind_metadata(
+                    rec.slug, layer_name, caches=caches, registry=registry, meta_cache=meta_cache
+                )
+                unused_pack_kinds.append({
+                    "canonical_kind": meta["canonical_slug"],
+                    "kind_label": meta["pref_label"],
+                    "scheme": meta["scheme_slug"],
+                    "family": meta["family"],
+                    "pack": meta["pack"],
+                    "is_goal_kind": (
+                        meta["canonical_slug"] == "core:goal"
+                        or "core:goal" in meta["ancestors"]
+                    ),
+                    "count": 0,
+                    "draft_count": 0,
+                    "is_empty": True,
+                    "containment_parent": None,
+                    "exact_matches": list(meta["exact_matches"]),
+                    "aliases": [],
+                })
+
+    empty_kind_count = len(unused_pack_kinds)
+    if include_empty:
+        for item in unused_pack_kinds:
+            kind_buckets[item["canonical_kind"]] = item
+
+    # Assign containment_parent from observed containment edges first, then declared hierarchy ∪ hasPart
+    best_obs_parent: dict[str, tuple[int, str]] = {}
+    for edge in edge_buckets.values():
+        if edge["visual_role"] != "containment" or edge["is_self_loop"]:
+            continue
+        if edge["containment_dir"] == "child_to_parent":
+            child_k, parent_k = edge["from_kind"], edge["to_kind"]
+        else:
+            parent_k, child_k = edge["from_kind"], edge["to_kind"]
+        prev = best_obs_parent.get(child_k)
+        if prev is None or edge["edge_count"] > prev[0]:
+            best_obs_parent[child_k] = (edge["edge_count"], parent_k)
+    for child_k, (_, parent_k) in best_obs_parent.items():
+        if child_k in kind_buckets and parent_k in kind_buckets:
+            kind_buckets[child_k]["containment_parent"] = parent_k
+    for parent_k, child_k, _pred in catalog.get("containment_edges", ()):
+        if (
+            child_k in kind_buckets
+            and parent_k in kind_buckets
+            and kind_buckets[child_k]["containment_parent"] is None
+        ):
+            kind_buckets[child_k]["containment_parent"] = parent_k
+
+    kinds_list = sorted(
+        kind_buckets.values(),
+        key=lambda k: (1 if k["is_empty"] else 0, -k["count"], k["kind_label"].lower()),
+    )
+    edges_list = sorted(
+        edge_buckets.values(),
+        key=lambda e: (-e["edge_count"], e["from_kind"], e["predicate"], e["to_kind"]),
+    )
+    total_entities = total_objects + total_subjects
+    active_chains = [
+        ch
+        for ch in catalog.get("chains", ())
+        if include_empty or sum(1 for st in ch["steps"] if st in active_slugs) >= 2
+    ]
+    return {
+        "total_entities": total_entities,
+        "total_objects": total_objects,
+        "total_subjects": total_subjects,
+        "active_kind_count": len(active_slugs),
+        "empty_kind_count": empty_kind_count,
+        "include_empty": bool(include_empty),
+        "recommended_view": "instances" if 0 < total_entities <= 25 else "blueprint",
+        "kinds": kinds_list,
+        "edges": edges_list,
+        "chains": active_chains,
+    }
+
+
+def model_kind_instances(
+    sdk: Any,
+    kind_slug: str,
+    *,
+    limit: int = 40,
+    offset: int = 0,
+    include_drafts: bool = False,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, Any]:
+    """Return bounded instances, inter-instance edges, and owner chips for one kind or ``'all'``."""
+    proj = sdk._get_proj()
+    g = proj.g
+    registry = _safe_registry()
+    caches = _concept_caches_for_proj(proj, registry)
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
+
+    cap = max(1, min(int(limit or 40), 100))
+    start = max(0, int(offset or 0))
+    cleaned_kind = (kind_slug or "").strip() or "all"
+
+    if cleaned_kind.lower() == "all":
+        kind_info = {
+            "canonical_kind": "all",
+            "kind_label": "All Entities",
+            "family": "offering",
+            "scheme": "",
+        }
+        obj_rows = g.ro_query(
+            "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            "RETURN n.id AS eid, labels(n), properties(n)"
+        ).result_set
+        subj_rows = g.ro_query(
+            "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            "RETURN n.id AS eid, labels(n), properties(n)"
+        ).result_set
+        combined_rows = [*obj_rows, *subj_rows]
+    else:
+        cache_hit, rec = _lookup_concept_record(cleaned_kind, "Object", caches)
+        if rec is None:
+            cache_hit, rec = _lookup_concept_record(cleaned_kind, "Subject", caches)
+        probe_layer = (
+            "Subject"
+            if (rec is not None and rec.scheme_slug == CORE_SUBJECT_TYPES_SCHEME)
+            else "Object"
+        )
+        kind_meta = _resolve_kind_metadata(
+            cleaned_kind, probe_layer, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        kind_info = {
+            "canonical_kind": kind_meta["canonical_slug"],
+            "kind_label": kind_meta["pref_label"],
+            "family": kind_meta["family"],
+            "scheme": kind_meta["scheme_slug"],
+        }
+        if kind_meta["canonical_slug"] in ("core:Object", "Object"):
+            combined_rows = g.ro_query(
+                "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                "RETURN n.id AS eid, labels(n), properties(n)"
+            ).result_set
+        elif kind_meta["canonical_slug"] in ("core:Subject", "Subject"):
+            combined_rows = g.ro_query(
+                "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                "RETURN n.id AS eid, labels(n), properties(n)"
+            ).result_set
+        else:
+            match_slugs: set[str] = {cleaned_kind, kind_meta["canonical_slug"], *kind_meta["exact_matches"]}
+            if cache_hit is not None and rec is not None:
+                for cid in cache_hit.read_filter_concepts(rec.id, include_deprecated=True):
+                    c_rec = cache_hit.get_concept(cid)
+                    if c_rec is not None:
+                        match_slugs.add(c_rec.slug)
+                        if ":" in c_rec.slug:
+                            match_slugs.add(c_rec.slug.split(":", 1)[1])
+            if registry is not None:
+                for k in (cleaned_kind, kind_meta["canonical_slug"]):
+                    match_slugs.update(registry.read_filter_kinds(k))
+            for s in list(match_slugs):
+                if ":" in s:
+                    match_slugs.add(s.split(":", 1)[1])
+            match_list = sorted(match_slugs)
+            obj_rows = g.ro_query(
+                "MATCH (n:Object) WHERE coalesce(n.objectKind, 'Object') IN $kinds "
+                "AND coalesce(n.is_operator, false) = false "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                "RETURN n.id AS eid, labels(n), properties(n)",
+                params={"kinds": match_list},
+            ).result_set
+            subj_rows = g.ro_query(
+                "MATCH (n:Subject) WHERE coalesce(n.subjectKind, 'Subject') IN $kinds "
+                "AND coalesce(n.is_operator, false) = false "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                "RETURN n.id AS eid, labels(n), properties(n)",
+                params={"kinds": match_list},
+            ).result_set
+            combined_rows = [*obj_rows, *subj_rows]
+
+    all_nodes: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for eid, lbls, raw_props in combined_rows:
+        if not eid or eid in seen_ids or not _admit_node(visibility, eid):
+            continue
+        props = dict(raw_props or {})
+        if is_operator_node(props):
+            continue
+        node = _model_project_node(
+            props, list(lbls or []), caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        if node["is_terminal"] or (not include_drafts and node["is_draft"]):
+            continue
+        seen_ids.add(eid)
+        all_nodes.append(node)
+
+    all_nodes.sort(key=lambda item: ((item.get("title") or "").lower(), item["id"]))
+    total_count = len(all_nodes)
+    page_nodes = all_nodes[start : start + cap]
+    page_by_id = {n["id"]: n for n in page_nodes}
+    page_ids = list(page_by_id.keys())
+
+    owners_map = _collect_owners_for_entities(
+        g, page_ids, caches=caches, registry=registry, meta_cache=meta_cache,
+        catalog=catalog, include_drafts=include_drafts, visibility=visibility,
+    )
+    for item in page_nodes:
+        item["owners"] = owners_map.get(item["id"], [])[:3]
+
+    edges = _collect_model_edges_between(
+        g, page_ids, page_by_id, caches=caches, registry=registry, meta_cache=meta_cache,
+        catalog=catalog, visibility=visibility,
+    )
+    return {
+        "kind": kind_info,
+        "total_count": total_count,
+        "limit": cap,
+        "offset": start,
+        "has_more": start + len(page_nodes) < total_count,
+        "instances": page_nodes,
+        "edges": edges,
+    }
+
+
+def entity_neighborhood_projection(
+    sdk: Any,
+    entity_id: str,
+    *,
+    edge_roles: Sequence[str] | None = None,
+    neighbor_kinds: Sequence[str] | None = None,
+    limit: int = 36,
+    include_drafts: bool = False,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, Any]:
+    """Return bounded 1-hop neighborhood around any Object, Subject, Event, or Point."""
+    proj = sdk._get_proj()
+    g = proj.g
+    registry = _safe_registry()
+    caches = _concept_caches_for_proj(proj, registry)
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
+    cap = max(1, min(int(limit or 36), 100))
+
+    resolved = _ro_resolve_entity(g, entity_id)
+    if resolved is None:
+        raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
+    root_labels, root_raw = resolved
+    canonical_id = _entity_id_of(root_raw) or entity_id
+    if not _admit_node(visibility, canonical_id):
+        raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
+
+    focal_node = _model_project_node(
+        root_raw, root_labels, caches=caches, registry=registry, meta_cache=meta_cache
+    )
+    focal_meta = _resolve_kind_metadata(
+        focal_node.get("kind"), focal_node["layer"], caches=caches, registry=registry, meta_cache=meta_cache
+    )
+
+    raw_hops: list[dict[str, Any]] = []
+
+    dir_out = g.ro_query(
+        "MATCH (n)-[r]->(m) "
+        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+        "AND coalesce(m.is_operator, false) = false "
+        "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND n <> m "
+        "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.qualifier AS qual, r.direction AS dir",
+        params={"eid": canonical_id},
+    ).result_set
+    for mid, mlbls, mprops, rtype, pred, qual, direction in dir_out:
+        if mid:
+            raw_hops.append({
+                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "from_id": canonical_id, "to_id": mid, "operator_id": None, "edge_kind": "direct",
+                "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else "IMPL",
+                "predicate": pred, "qualifier": qual, "direction": direction,
+            })
+
+    dir_in = g.ro_query(
+        "MATCH (m)-[r]->(n) "
+        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+        "AND coalesce(m.is_operator, false) = false "
+        "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND m <> n "
+        "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.qualifier AS qual, r.direction AS dir",
+        params={"eid": canonical_id},
+    ).result_set
+    for mid, mlbls, mprops, rtype, pred, qual, direction in dir_in:
+        if mid:
+            raw_hops.append({
+                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "from_id": mid, "to_id": canonical_id, "operator_id": None, "edge_kind": "direct",
+                "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else "IMPL",
+                "predicate": pred, "qualifier": qual, "direction": direction,
+            })
+
+    op_out = g.ro_query(
+        "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(m) "
+        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false "
+        "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND n <> m "
+        "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
+        "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+        "       coalesce(r.qualifier, op.qualifier) AS qual, coalesce(op.direction, r.direction) AS dir",
+        params={"eid": canonical_id},
+    ).result_set
+    for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_out:
+        if mid:
+            raw_hops.append({
+                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "from_id": canonical_id, "to_id": mid, "operator_id": op_id, "edge_kind": "operator",
+                "mechanism": mech, "predicate": pred, "qualifier": qual, "direction": direction,
+            })
+
+    op_in = g.ro_query(
+        "MATCH (m)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(n) "
+        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false "
+        "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND m <> n "
+        "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
+        "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+        "       coalesce(r.qualifier, op.qualifier) AS qual, coalesce(op.direction, r.direction) AS dir",
+        params={"eid": canonical_id},
+    ).result_set
+    for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_in:
+        if mid:
+            raw_hops.append({
+                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "from_id": mid, "to_id": canonical_id, "operator_id": op_id, "edge_kind": "operator",
+                "mechanism": mech, "predicate": pred, "qualifier": qual, "direction": direction,
+            })
+
+    role_filter = {r.strip() for r in edge_roles if r and r.strip()} if edge_roles else None
+    kind_filter = {k.strip() for k in neighbor_kinds if k and k.strip()} if neighbor_kinds else None
+
+    neighbors_all: dict[str, dict[str, Any]] = {}
+    focal_owners: list[dict[str, Any]] = []
+    seen_owner_ids: set[str] = set()
+    linked_goals: dict[str, dict[str, Any]] = {}
+    linked_decisions: dict[str, dict[str, Any]] = {}
+    candidate_priority: dict[str, tuple[int, str]] = {}
+    candidate_roles: dict[str, set[str]] = {}
+    stewardship_only_ids: set[str] = set()
+    non_stewardship_ids: set[str] = set()
+
+    for hop in raw_hops:
+        pred = hop["predicate"]
+        if pred in _NON_MODEL_EDGE_TYPES or pred in _SKOS_EXCLUDED_RELS:
+            continue
+        if not _admit_edge(visibility, hop["from_id"], hop["to_id"], operator_id=hop["operator_id"]):
+            continue
+        m_props = hop["other_props"]
+        if is_operator_node(m_props):
+            continue
+        m_labels = hop["other_labels"]
+        if "Event" in m_labels and m_props.get("eventKind") in _NOISE_EVENT_KINDS and pred.startswith("about"):
+            continue
+        m_node = _model_project_node(
+            m_props, m_labels, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        if m_node["is_terminal"] or (not include_drafts and m_node["is_draft"]):
+            continue
+        m_meta = _resolve_kind_metadata(
+            m_node.get("kind"), m_node["layer"], caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        from_meta = focal_meta if hop["from_id"] == canonical_id else m_meta
+        to_meta = m_meta if hop["to_id"] == m_node["id"] else focal_meta
+        to_layer = m_node["layer"] if hop["to_id"] == m_node["id"] else focal_node["layer"]
+        cls_info = _classify_model_edge(
+            predicate=pred,
+            mechanism=hop["mechanism"],
+            direction=hop["direction"],
+            qualifier=hop["qualifier"],
+            from_meta=from_meta,
+            to_meta=to_meta,
+            to_layer=to_layer,
+            catalog=catalog,
+            registry=registry,
+        )
+        oid = m_node["id"]
+        role = cls_info["visual_role"]
+
+        if m_node["canonical_kind"] == "core:goal" or "core:goal" in m_meta["ancestors"]:
+            linked_goals[oid] = {
+                "id": oid,
+                "title": m_node["title"],
+                "kind_label": m_node["kind_label"],
+                "belief_label": m_node["belief_label"],
+                "status": m_node["status"],
+            }
+        if "Event" in m_labels and names_a_decision(m_props.get("eventKind")):
+            sel_cnt = _visible_selected_count(g, oid, visibility)
+            linked_decisions[oid] = {
+                "decision_id": oid,
+                "title": m_node["title"],
+                "is_finished": is_decision_finished(m_props.get("endedAt")),
+                "is_concluded": is_decision_concluded(m_props.get("endedAt"), sel_cnt),
+                "selected_count": sel_cnt,
+            }
+
+        if role == "stewardship" and focal_meta["family"] != "actor" and hop["to_id"] == oid:
+            stewardship_only_ids.add(oid)
+            if oid not in seen_owner_ids:
+                seen_owner_ids.add(oid)
+                focal_owners.append({
+                    "id": oid,
+                    "title": m_node["title"],
+                    "kind_label": m_node["kind_label"],
+                    "predicate": pred,
+                    "display_label": cls_info["display_label"],
+                })
+        else:
+            non_stewardship_ids.add(oid)
+
+        neighbors_all[oid] = m_node
+        candidate_roles.setdefault(oid, set()).add(role)
+        prio = _ROLE_PRIORITY.get(role, 5)
+        prev = candidate_priority.get(oid)
+        if prev is None or prio < prev[0]:
+            candidate_priority[oid] = (prio, role)
+
+    focal_node["owners"] = focal_owners[:5]
+    # Keep Subjects in owner chips only unless they also hold non-stewardship links or are explicitly filtered
+    eligible_ids = [
+        nid
+        for nid in neighbors_all
+        if nid in non_stewardship_ids or (kind_filter is not None and neighbors_all[nid]["canonical_kind"] in kind_filter)
+    ]
+    if role_filter is not None:
+        eligible_ids = [nid for nid in eligible_ids if candidate_roles.get(nid, set()) & role_filter]
+    if kind_filter is not None:
+        eligible_ids = [nid for nid in eligible_ids if neighbors_all[nid]["canonical_kind"] in kind_filter]
+
+    # Round-robin selection by kind bucket so one populous kind (e.g. 80 issues) never starves others
+    by_kind_bucket: dict[str, list[str]] = {}
+    for nid in eligible_ids:
+        kslug = neighbors_all[nid]["canonical_kind"]
+        by_kind_bucket.setdefault(kslug, []).append(nid)
+    for ids_list in by_kind_bucket.values():
+        ids_list.sort(
+            key=lambda nid: (
+                candidate_priority.get(nid, (5, "related"))[0],
+                (neighbors_all[nid].get("title") or "").lower(),
+                nid,
+            )
+        )
+    ordered_kinds = sorted(
+        by_kind_bucket.keys(),
+        key=lambda kslug: (
+            min(candidate_priority.get(nid, (5, "related"))[0] for nid in by_kind_bucket[kslug]),
+            len(by_kind_bucket[kslug]),
+            kslug,
+        ),
+    )
+
+    selected_ids: list[str] = []
+    idx_by_kind = {k: 0 for k in ordered_kinds}
+    while len(selected_ids) < cap:
+        progressed = False
+        for kslug in ordered_kinds:
+            pos = idx_by_kind[kslug]
+            ids_list = by_kind_bucket[kslug]
+            if pos < len(ids_list):
+                selected_ids.append(ids_list[pos])
+                idx_by_kind[kslug] = pos + 1
+                progressed = True
+                if len(selected_ids) >= cap:
+                    break
+        if not progressed:
+            break
+
+    selected_set = set(selected_ids)
+    visible_nodes = [neighbors_all[nid] for nid in selected_ids]
+    owners_map = _collect_owners_for_entities(
+        g, selected_ids, caches=caches, registry=registry, meta_cache=meta_cache,
+        catalog=catalog, include_drafts=include_drafts, visibility=visibility,
+    )
+    for n in visible_nodes:
+        n["owners"] = owners_map.get(n["id"], [])[:3]
+
+    expand_buckets: list[dict[str, Any]] = []
+    for kslug in ordered_kinds:
+        ids_list = by_kind_bucket[kslug]
+        shown = sum(1 for nid in ids_list if nid in selected_set)
+        sample = neighbors_all[ids_list[0]]
+        primary_role = candidate_priority.get(ids_list[0], (5, "related"))[1]
+        expand_buckets.append({
+            "canonical_kind": kslug,
+            "kind_label": sample["kind_label"],
+            "family": sample["family"],
+            "visual_role": primary_role,
+            "total": len(ids_list),
+            "shown": shown,
+            "remaining": len(ids_list) - shown,
+        })
+
+    all_visible_map: dict[str, Mapping[str, Any]] = {
+        canonical_id: focal_node,
+        **{n["id"]: n for n in visible_nodes},
+    }
+    edges = _collect_model_edges_between(
+        g, list(all_visible_map.keys()), all_visible_map,
+        caches=caches, registry=registry, meta_cache=meta_cache,
+        catalog=catalog, visibility=visibility,
+    )
+    edges.sort(key=lambda e: (_ROLE_PRIORITY.get(e["visual_role"], 5), e["display_label"], e["id"]))
+
+    return {
+        "entity": focal_node,
+        "owners": focal_owners[:5],
+        "nodes": visible_nodes,
+        "edges": edges,
+        "expand_buckets": expand_buckets,
+        "total_neighbor_count": len(eligible_ids),
+        "truncated": len(visible_nodes) < len(eligible_ids),
+        "linked_goals": sorted(linked_goals.values(), key=lambda x: x["title"].lower()),
+        "linked_decisions": sorted(linked_decisions.values(), key=lambda x: x["title"].lower()),
+    }
+
+
 __all__ = [
     "ReadVisibilityPolicy",
     "SenseMakingNotFoundError",
     "build_workspace_url",
+    "business_model_blueprint",
     "decision_argument_graph",
     "entity_history_and_sources",
+    "entity_neighborhood_projection",
     "goal_cascade_projection",
     "list_sense_making_decisions",
     "list_sense_making_goals",
+    "model_kind_instances",
     "search_entities",
 ]

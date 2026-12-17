@@ -177,6 +177,16 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     zero_opt_claim = _seed_calibrated(sdk, "Legacy worker scripts still assume non-empty prefix", alpha=7.0, beta=3.0)
     sdk.link_entities("refutes", zero_opt_claim, zero_opt_dec, operator=True, direction="->")
 
+    # Seed realistic Object/Subject business-model topology for Unified Search & Model View
+    svc_api = sdk.create_entity("object", "Checkout API", objectKind="dev:service")["node"]["id"]
+    db_orders = sdk.create_entity("object", "Orders DB", objectKind="dev:dataStore")["node"]["id"]
+    team_plat = sdk.create_entity("subject", "Platform Engineering", subjectKind="core:Team")["node"]["id"]
+    arch_dec = sdk.create_entity("event", "Adopt circuit breaker for Checkout API", eventKind="decision")["node"]["id"]
+    sdk.link_entities("dependsOn", svc_api, db_orders)
+    sdk.link_entities("ownedBy", svc_api, team_plat)
+    sdk.link_entities("addresses", svc_api, root_goal, direction="->")
+    sdk.link_entities("consideredIn", svc_api, arch_dec)
+
     wrapper = FastAPI()
 
     @wrapper.get("/api/session")
@@ -435,8 +445,13 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         expect(page).to_have_url(re.compile(rf"#/map/goal/{re.escape(root_goal)}"), timeout=10_000)
         expect(page.get_by_role("region", name="Focal goal").get_by_role("heading", name="Zero-downtime releases v2")).to_be_visible(timeout=10_000)
 
-        # ── Scenario 2b: Zero-option Decision Event with direct claim ────────
-        page.get_by_label("Decision selector").select_option(zero_opt_dec)
+        # ── Scenario 2b: Zero-option Decision Event via Unified Map Search ────
+        search_box = page.get_by_role("combobox", name="Search map")
+        search_box.click()
+        search_box.fill("lane job prefix")
+        expect(page.get_by_role("option", name=re.compile(r"The lane job prefix name repair"))).to_be_visible(timeout=10_000)
+        page.get_by_role("option", name=re.compile(r"The lane job prefix name repair")).click()
+        expect(page).to_have_url(re.compile(rf"#/map/decision/{re.escape(zero_opt_dec)}"), timeout=10_000)
         expect(page.get_by_role("region", name="Decision overview node")).to_be_visible(timeout=15_000)
         expect(page.get_by_text("Return None instead of raising ValueError when cursor validation fails.")).to_be_visible()
         expect(page.get_by_text("Legacy worker scripts still assume non-empty prefix")).to_be_visible()
@@ -447,6 +462,54 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
             shot_dir.mkdir(parents=True, exist_ok=True)
             page.wait_for_timeout(300)
             page.screenshot(path=str(shot_dir / "verify_zero_option_decision.png"))
+
+        # ── Scenario 2c: Unified Search, Entity Neighborhood, & Model Blueprint ─
+        search_box = page.get_by_role("combobox", name="Search map")
+        search_box.click()
+        search_box.fill("Checkout")
+        checkout_opt = page.get_by_role("group", name="Objects").get_by_role("option", name=re.compile(r"^Checkout API"))
+        expect(checkout_opt).to_be_visible(timeout=10_000)
+        expect(page.get_by_role("group", name="Objects")).to_be_visible()
+        if shot_dir:
+            page.wait_for_timeout(200)
+            page.screenshot(path=str(shot_dir / "verify_map_search.png"))
+
+        checkout_opt.click()
+        expect(page.get_by_role("region", name="Focused entity")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("article", name="Orders DB")).to_be_visible()
+        expect(page.get_by_role("button", name=re.compile(r"Platform Engineering")).first).to_be_visible()
+        expect(page.get_by_role("button", name=re.compile(r"Zero-downtime releases v2 →"))).to_be_visible()
+        nh_toolbar = page.locator(".sm-map-toolbar").bounding_box()
+        assert nh_toolbar and nh_toolbar["height"] < 68, f"Toolbar wrapped on Neighborhood view: {nh_toolbar}"
+        if shot_dir:
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(shot_dir / "verify_entity_neighborhood.png"))
+
+        # Switch to Model tab (small graph auto-opens All Entities) -> drill back to Level-0 Blueprint
+        page.get_by_role("button", name=re.compile(r"^Model \(")).click()
+        back_bp = page.get_by_role("button", name="← Model Blueprint")
+        expect(back_bp).to_be_visible(timeout=15_000)
+        if shot_dir:
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(shot_dir / "verify_all_entities.png"))
+        back_bp.click()
+        expect(page.get_by_label("Model Blueprint spatial map")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("article", name="Service")).to_be_visible()
+        expect(page.get_by_role("article", name="Team")).to_be_visible()
+        bp_toolbar = page.locator(".sm-map-toolbar").bounding_box()
+        assert bp_toolbar and bp_toolbar["height"] < 68, f"Toolbar wrapped on Model Blueprint view: {bp_toolbar}"
+        if shot_dir:
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(shot_dir / "verify_model_blueprint.png"))
+
+        # Cross-view navigation back to Entity Neighborhood & Linked Goal bridge
+        search_box.click()
+        search_box.fill("Checkout")
+        page.get_by_role("group", name="Objects").get_by_role("option", name=re.compile(r"^Checkout API")).click()
+        expect(page.get_by_role("button", name=re.compile(r"Zero-downtime releases v2 →"))).to_be_visible(timeout=15_000)
+        page.get_by_role("button", name=re.compile(r"Zero-downtime releases v2 →")).click()
+        expect(page).to_have_url(re.compile(rf"#/map/goal/{re.escape(root_goal)}"), timeout=10_000)
+        expect(page.get_by_role("region", name="Focal goal").get_by_role("heading", name="Zero-downtime releases v2")).to_be_visible(timeout=10_000)
 
         # ── Scenario 3a: Read-only viewer role & Unmeasured honesty ───────────
         role_state["role"] = "viewer"
