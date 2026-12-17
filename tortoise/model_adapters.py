@@ -1161,6 +1161,7 @@ def _build_routing_model(model_id: str, pool_names: list[str], *,
 # ── In-process failover cooldown (D5 flap guard) ───────────────────────────
 
 _FAILOVER_COOLDOWN: dict[str, float] = {}  # provider -> last transient failure ts
+_BILLING_COOLDOWN: dict[str, float] = {}  # provider -> last billing exhaustion ts (#16568)
 _FAILOVER_LOCK = threading.Lock()
 
 
@@ -1174,27 +1175,46 @@ def _failover_cooldown_seconds() -> float:
         return 300.0
 
 
-def _note_failure(provider: str, cooldown_s: float) -> None:
+def _note_cooldown(table: dict[str, float], provider: str,
+                   cooldown_s: float) -> None:
     if cooldown_s <= 0:
         return
     with _FAILOVER_LOCK:
-        _FAILOVER_COOLDOWN[provider] = time.time()
+        table[provider] = time.time()
 
 
-def _primary_in_cooldown(provider: str, cooldown_s: float) -> bool:
+def _in_cooldown(table: dict[str, float], provider: str,
+                 cooldown_s: float) -> bool:
     if cooldown_s <= 0:
         return False
     with _FAILOVER_LOCK:
-        ts = _FAILOVER_COOLDOWN.get(provider)
+        ts = table.get(provider)
     if ts is None:
         return False
     return (time.time() - ts) < cooldown_s
+
+
+def _note_failure(provider: str, cooldown_s: float) -> None:
+    _note_cooldown(_FAILOVER_COOLDOWN, provider, cooldown_s)
+
+
+def _note_billing_exhausted(provider: str, cooldown_s: float) -> None:
+    _note_cooldown(_BILLING_COOLDOWN, provider, cooldown_s)
+
+
+def _primary_in_cooldown(provider: str, cooldown_s: float) -> bool:
+    return _in_cooldown(_FAILOVER_COOLDOWN, provider, cooldown_s)
+
+
+def _is_in_billing_cooldown(provider: str, cooldown_s: float) -> bool:
+    return _in_cooldown(_BILLING_COOLDOWN, provider, cooldown_s)
 
 
 def _reset_failover_cooldown() -> None:
     """Test seam — clears the process-local flap state."""
     with _FAILOVER_LOCK:
         _FAILOVER_COOLDOWN.clear()
+        _BILLING_COOLDOWN.clear()
 
 
 # ── RoutingModel (D4/D5) ───────────────────────────────────────────────────
@@ -1229,7 +1249,9 @@ class RoutingModel:
     primary's cooldown lapsed) may return the session to the primary
     (clearing the sticky on success). A primary in the process-local
     cooldown window is skipped outright (fallback used directly) — the
-    #1350 flap protection.
+    #1350 flap protection — UNLESS the fallback is in billing cooldown while
+    the primary is not (#16568), so a transient primary glitch cannot trap
+    subsequent calls on a 402-exhausted fallback.
 
     Exposes the capture meta contract (D8): ``provider`` (the configured
     primary), ``route``/``last_route`` (the active / most-recent route),
@@ -1295,9 +1317,36 @@ class RoutingModel:
         # probe (`tools/longmem_eval/preflight.py`); nothing else reads it.
         self.last_error_provider: str | None = None
 
+    def _call_fallback(self, *, system: str, user: str,
+                       max_tokens: int | None = None) -> str:
+        """Invoke the fallback lane and record its billing/transient cooldown on failure."""
+        try:
+            return self._call(self.fallback, system, user, failover=True,
+                              max_tokens=max_tokens)
+        except Exception as fb_exc:  # noqa: BLE001, RUF100 — record fallback failure
+            self.errors.append(f"{type(fb_exc).__name__}: {fb_exc}")
+            fb_billing = is_billing_exhausted(fb_exc)
+            if fb_billing:
+                _note_billing_exhausted(self.fallback.provider, self.cooldown_s)
+                _note_failure(self.fallback.provider, self.cooldown_s)
+            elif not is_fatal(fb_exc):
+                _note_failure(self.fallback.provider, self.cooldown_s)
+            raise
+
     def complete(self, *, system: str, user: str,
                  max_tokens: int | None = None) -> str:
-        if self.fallback is not None and (
+        # #16568: never strand calls on a billing-exhausted fallback while the
+        # primary is not itself billing-exhausted (e.g. a transient primary
+        # timeout/stall followed by HTTP 402 on an un-funded fallback key).
+        fallback_in_billing = (
+            self.fallback is not None
+            and _is_in_billing_cooldown(self.fallback.provider, self.cooldown_s)
+        )
+        fallback_billing_dead = (
+            fallback_in_billing
+            and not _is_in_billing_cooldown(self.primary.provider, self.cooldown_s)
+        )
+        if self.fallback is not None and not fallback_billing_dead and (
                 self._failed_over
                 or _primary_in_cooldown(self.primary.provider, self.cooldown_s)):
             # R2 + half-open (#2384): a sticky _failed_over must not strand
@@ -1336,23 +1385,28 @@ class RoutingModel:
                                       can_failover=True)
                 except Exception as e:  # noqa: BLE001, RUF100 — classify first
                     self.errors.append(f"{type(e).__name__}: {e}")
-                    if is_fatal(e) and not is_billing_exhausted(e):
+                    probe_billing = is_billing_exhausted(e)
+                    if is_fatal(e) and not probe_billing:
                         raise
+                    if probe_billing:
+                        _note_billing_exhausted(self.primary.provider,
+                                                self.cooldown_s)
                     _note_failure(self.primary.provider, self.cooldown_s)
                     # Fall THROUGH to Site 2 — same shape as Site 3's failover,
                     # so a probe that fails on billing ends on the fallback
                     # rather than stranding the call on the refused primary.
-            return self._call(self.fallback, system, user, failover=True,
-                              max_tokens=max_tokens)
+            return self._call_fallback(system=system, user=user,
+                                       max_tokens=max_tokens)
+        fallback_billing_ready = (
+            self.fallback is not None and not fallback_in_billing
+        )
         try:
             return self._call(self.primary, system, user, failover=False,
                               max_tokens=max_tokens,
-                              # #16025/#16050: THIS site decides whether the
-                              # refusal can still continue the call — the FULL
-                              # billing class (402 + key-limit 403) fails over
-                              # to the fallback below, so `has_alternative` is
-                              # simply "is a fallback configured".
-                              can_failover=self.fallback is not None)
+                              # #16025/#16050/#16568: THIS site decides whether
+                              # a usable alternative lane exists for the call
+                              # (a billing-exhausted fallback is not usable).
+                              can_failover=fallback_billing_ready)
         except Exception as e:  # noqa: BLE001, RUF100 — classify first
             self.errors.append(f"{type(e).__name__}: {e}")
             # #16050, SITE 3 — the normal primary call. The gate is the FULL
@@ -1379,15 +1433,24 @@ class RoutingModel:
             # a KeyboardInterrupt/SystemExit/CancelledError must PROPAGATE rather
             # than be classified as a provider fault and turned into a backup
             # call.
-            if (is_fatal(e) and not is_billing_exhausted(e)) or self.fallback is None:
-                # auth (401, signature-less 403) + config 4xx — never fail over;
-                # the no-fallback case raises regardless, so a billing refusal
-                # with nowhere to go is still loud.
+            primary_billing = is_billing_exhausted(e)
+            if (is_fatal(e) and not primary_billing) or self.fallback is None:
+                # Auth (401, signature-less 403), config 4xx, or no fallback —
+                # raise untouched without side effects on process-local state.
                 raise
-            _note_failure(self.primary.provider, self.cooldown_s)
+            if primary_billing:
+                _note_billing_exhausted(self.primary.provider, self.cooldown_s)
+                _note_failure(self.primary.provider, self.cooldown_s)
+            if not fallback_billing_ready:
+                # Fallback already known billing-exhausted (#16568): re-raise
+                # without turning a retryable primary transient error into 402.
+                raise
+            out = self._call_fallback(system=system, user=user,
+                                      max_tokens=max_tokens)
+            if not primary_billing:
+                _note_failure(self.primary.provider, self.cooldown_s)
             self._failed_over = True
-            return self._call(self.fallback, system, user, failover=True,
-                              max_tokens=max_tokens)
+            return out
 
     def _call(self, adapter, system: str, user: str, *, failover: bool,
               max_tokens: int | None = None,
@@ -1425,12 +1488,15 @@ class RoutingModel:
             raise
         finally:
             self._in_flight = None
+        with _FAILOVER_LOCK:
+            _FAILOVER_COOLDOWN.pop(adapter.provider, None)
+            _BILLING_COOLDOWN.pop(adapter.provider, None)
         if adapter is self.primary:
             # #2384 option A: a successful primary call proves the lane
             # healthy — reset its consecutive-stall count (a success between
             # stalls is never a trip) and, on a half-open probe success,
-            # clear the sticky _failed_over so the session returns to the
-            # primary.
+            # clear the sticky _failed_over so the session stays on the
+            # recovered primary (#16568).
             self._stall_strikes[self.primary.provider] = 0
             self._failed_over = False
         self.last_route = adapter.provider
