@@ -738,6 +738,9 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     # here because it is a DECLARED column of the record — the closure above
     # requires every one to be judged, an expression, or named.
     "graph_event.recorded_at",
+    # #16378 Slice 2: the binding table's application-order column is a
+    # database DEFAULT (`nextval(...)`), never bound by a Python producer.
+    "session_delivery_binding.ordinal",
     # ── event ───────────────────────────────────────────────────────
     "event.captured_at",
     "event.classification_level",

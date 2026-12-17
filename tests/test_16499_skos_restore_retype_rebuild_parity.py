@@ -121,6 +121,7 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
         "journal_event": [],
         "node_identity": [],
         "source_edit_binding": [],
+        "session_delivery_binding": [],
         "concept_scheme": [
             {
                 "id": scheme_id,

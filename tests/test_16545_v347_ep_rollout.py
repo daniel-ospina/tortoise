@@ -95,17 +95,20 @@ def test_rollout_clears_pre_v347_messages_and_matches_clean_v347_beliefs(tmp_pat
     try:
         ids = _build_two_component_graph(sdk)
         ep = sdk._get_ep()
-        # Plant pre-v3.47 legacy message slots directly (simulating a persisted pre-v3.47 DB).
+        # Plant pre-v3.47 legacy message slots directly (simulating a persisted pre-v3.47 DB):
+        # - dual-positive (msg_alpha=5.0, msg_beta=2.0) on component 1
+        # - negative msg_alpha (-0.34, 0.33) + dual-positive back_msg on component 2
         ep._write_message(ids["op1"], ids["b"], 5.0, 2.0, rel_type="IMPL")
-        ep._write_message(ids["op3"], ids["e"], 0.0, 9.0, rel_type="NAND")
+        ep._write_message(ids["op3"], ids["e"], -0.34, 9.0, rel_type="NAND")
         ep._write_back_message(ids["op3"], ids["e"], 3.0, 1.5, rel_type="NAND")
 
-        # Dry-run must detect both dual-positive edges and change nothing.
+        # Dry-run must detect both dual-positive edges and the negative slot without writing.
         dry = mod.rollout_v347_ep_messages(sdk, dry_run=True)
         assert dry["dry_run"] is True
         assert dry["converged"] is True
         assert dry["cleared_edges"] == 0
         assert dry["before"]["dual_positive_edges"] == 2
+        assert dry["before"]["negative_slot_edges"] == 1
         assert dry["before"]["edges_with_messages"] == 2
         assert dry["after"] == dry["before"]
 
@@ -123,6 +126,7 @@ def test_rollout_clears_pre_v347_messages_and_matches_clean_v347_beliefs(tmp_pat
         assert applied["converged"] is True
         assert applied["cleared_edges"] == 6  # 3 binary operators × 2 edges each
         assert applied["after"]["dual_positive_edges"] == 0
+        assert applied["after"]["negative_slot_edges"] == 0
 
         # Every node in BOTH components now matches the clean v3.47 reference exactly.
         for key in ("a", "b", "c", "d", "e"):
@@ -216,12 +220,67 @@ def test_iter_orgs_unpacks_query_all_tuple_and_checks_complete(monkeypatch):
             assert "id" in (select or [])
             return ([{"id": "org_alpha", "graph_name": "org_org_alpha"}], self._complete)
 
+    def _fake_graph_metadata(_cp, org_id):
+        assert org_id == "org_alpha"
+        return [
+            {
+                "graph_id": "default",
+                "stable_id": "g_def1",
+                "namespace": "org_org_alpha",
+                "kind": "default",
+            },
+            {
+                "graph_id": "g_custom2",
+                "stable_id": "g_custom2",
+                "namespace": "org_org_alpha_g_custom2",
+                "kind": "custom",
+            },
+        ]
+
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(sc, "get_control_plane", lambda: _FakeCP(True))
-    orgs = mod._iter_orgs()
-    assert orgs == [{"org_id": "org_alpha", "graph_name": "org_org_alpha"}]
+    monkeypatch.setattr(sc, "graph_metadata", _fake_graph_metadata)
+    graphs = mod._iter_org_graphs()
+    assert graphs == [
+        {
+            "org_id": "org_alpha",
+            "graph_id": "g_def1",
+            "graph_name": "org_org_alpha",
+            "kind": "default",
+        },
+        {
+            "org_id": "org_alpha",
+            "graph_id": "g_custom2",
+            "graph_name": "org_org_alpha_g_custom2",
+            "kind": "custom",
+        },
+    ]
 
     # Incomplete pagination must fail closed rather than silently falling back or partial-rolling.
     monkeypatch.setattr(sc, "get_control_plane", lambda: _FakeCP(False))
     with pytest.raises(RuntimeError, match="incomplete"):
-        mod._iter_orgs()
+        mod._iter_org_graphs()
+
+
+def test_rollout_succeeds_when_full_dream_converges_with_partial_coverage(tmp_path: Path):
+    """Graphs with mitigation/passive claims naturally report coverage < 1.0
+    even after mode='full' converges across 100% of live operators; rollout
+    must trust converged_all rather than spinning stale-first loops."""
+    mod = _load_script()
+    sdk = _make_sdk(tmp_path, "partial_cov")
+    try:
+        ids = _build_two_component_graph(sdk)
+        # Attach a modulator/mitigation point via the SDK so reachable claims > affected claims.
+        sdk._mitigate_operator(
+            ids["op1"],
+            "modulator context",
+            charge="decrease",
+            magnitude="slight",
+        )
+        report = mod.rollout_v347_ep_messages(sdk, dry_run=False)
+        assert report["converged"] is True
+        assert report["followup_passes"] == 0
+        assert report["after"]["dual_positive_edges"] == 0
+        assert report["after"]["negative_slot_edges"] == 0
+    finally:
+        sdk.close()
