@@ -49,9 +49,9 @@ uv run python tools/test_lane.py run -- tests/test_15521_operating_model_eval.py
 uv run python evals/operating-model/run_eval.py --tier 0 --json
 
 # Tier 2 — LIVE (NEVER auto-run in PR CI); key source declared by the wrapper:
-tools/run-with-eval-keys.sh python3 evals/operating-model/run_eval.py \
+tools/run-with-eval-keys.sh uv run python evals/operating-model/run_eval.py \
     --tier 2 --mode extractor --k 3 --json
-tools/run-with-eval-keys.sh python3 evals/operating-model/run_eval.py \
+tools/run-with-eval-keys.sh uv run python evals/operating-model/run_eval.py \
     --tier 2 --mode mcp-agent --k 3 --json
 ```
 

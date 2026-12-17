@@ -87,7 +87,7 @@ python3 evals/mcp-selection/run.py --transport pi     # the graded selection num
 python3 evals/injection-ax/l2_routing.py --check --transport scripted  # deterministic L2 routing proxy, no cost
 python3 evals/injection-ax/l2_routing.py --transport pi --json         # graded L2 live routing
 uv run python evals/operating-model/run_eval.py --tier 0 --json        # deterministic operating-model Tier 0 (no LLM)
-tools/run-with-eval-keys.sh python3 evals/operating-model/run_eval.py --tier 2 --mode extractor --k 3 --json  # live Tier 2
+tools/run-with-eval-keys.sh uv run python evals/operating-model/run_eval.py --tier 2 --mode extractor --k 3 --json  # live Tier 2
 ```
 
 `claim-relations` runs the PRODUCTION decision path (`triage_pairs`) with the mechanism

@@ -434,6 +434,17 @@ def grade_positive(
                 entry["reason"] = "edge_missing_or_reversed"
                 bridge_results.append(entry)
                 continue
+            # A stored `<-` direction contradicts a declaration that says `->`;
+            # where the pack itself declares `<-` (e.g. contains/decomposesInto)
+            # the stored endpoint orientation is authoritative.
+            if str(found.get("direction") or "").strip() == "<-":
+                from tortoise.pack_registry import declared_directions
+
+                declared_dirs = declared_directions(label=req["predicate"]) or []
+                if any(d == "->" for d, _ in declared_dirs):
+                    entry["reason"] = "edge_reversed"
+                    bridge_results.append(entry)
+                    continue
             if req["predicate"].casefold() not in allowed_predicates:
                 entry["reason"] = "predicate_undeclared"
                 bridge_results.append(entry)
@@ -663,10 +674,19 @@ def _grade_projections(
     try:
         listed = sense_making.list_sense_making_decisions(sdk).get("decisions") or []
         titles = [str(d.get("title") or "") for d in listed]
+
+        def _title_matches(expected: str, title: str) -> bool:
+            a, t = _norm(expected), _norm(title)
+            if not a or not t:
+                return False
+            if a == t:
+                return True
+            a_tokens, t_tokens = set(a.split()), set(t.split())
+            return len(a_tokens) >= 2 and a_tokens <= t_tokens
+
         found = []
         for expected in expected_decisions:
-            alias = _norm(expected)
-            if any(alias == _norm(t) or alias in _norm(t) or _norm(t) in alias for t in titles):
+            if any(_title_matches(expected, t) for t in titles):
                 found.append(expected)
         dec_score = len(found) / len(expected_decisions) if expected_decisions else 1.0
         out["decisions"] = {

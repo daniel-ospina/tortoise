@@ -204,6 +204,34 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
         ext.close()
     assert extractor_written["passed"] is True
 
+    # Same graph with bare node kinds (an MCP-only agent may store them) still passes.
+    bare_script = json.loads(json.dumps(extracted_script))
+    for node in bare_script["nodes"]:
+        if node.get("kind") and ":" in str(node["kind"]):
+            node["kind"] = str(node["kind"]).split(":")[-1]
+    bare = sdk_factory()
+    try:
+        run_eval.seed_scripted(bare, bare_script)
+        bare_written = run_eval._evaluate_positive(bare, spec)
+    finally:
+        bare.close()
+    assert bare_written["passed"] is True
+
+    # A stored `<-` direction on a relation the pack declares `->` is rejected.
+    rev = sdk_factory()
+    try:
+        run_eval.seed_scripted(rev, positive_script)
+        graph = grader.read_graph(rev)
+        for edge in graph["edges"]:
+            if edge["predicate"] == "addresses":
+                edge["direction"] = "<-"
+                break
+        reversed_edge = grader.grade_positive(rev, spec, graph=graph)
+    finally:
+        rev.close()
+    assert reversed_edge["passed"] is False
+    assert any(b.get("reason") == "edge_reversed" for b in reversed_edge["details"]["bridges"])
+
 
 def test_tier2_refuses_without_a_provider_key(monkeypatch):
     for key in run_eval._MANAGED_KEYS:
@@ -243,13 +271,12 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "assert os.path.isabs(db)\n"
         "assert os.environ['TORTOISE_DB_URI'] == ''\n"
         "assert os.environ['TORTOISE_API_KEY'] == ''\n"
-        "raw = Path('.mcp.json').read_text()\n"
         "agent_dir = os.environ['PI_CODING_AGENT_DIR']\n"
         "assert agent_dir != str(Path.home() / '.pi' / 'agent')\n"
-        "agent_cfg = json.loads((Path(agent_dir) / 'mcp.json').read_text())\n"
-        "assert 'mcp_bridge' not in json.dumps(agent_cfg)\n"
-        "assert agent_cfg['mcpServers']['tortoise']['env']['TORTOISE_DB_PATH'] == db\n"
+        "raw = Path(agent_dir, 'mcp.json').read_text()\n"
+        "agent_cfg = json.loads(raw)\n"
         "assert 'mcp_bridge' not in raw\n"
+        "assert not Path('.mcp.json').exists()\n"
         "cfg = json.loads(raw)['mcpServers']['tortoise']\n"
         "assert cfg['env']['TORTOISE_DB_PATH'] == db\n"
         "assert cfg['env']['TORTOISE_DB_URI'] == ''\n"

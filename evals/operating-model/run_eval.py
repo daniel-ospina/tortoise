@@ -129,41 +129,38 @@ def collect_mcp_observations(
     explicitly empty one. Restore the previous values in `finally`.
     """
     saved_env = {name: os.environ.get(name) for name in _HOSTED_CREDENTIAL_VARS}
-    for name in _HOSTED_CREDENTIAL_VARS:
-        os.environ[name] = ""
-    try:
-        from tortoise import mcp_auth, mcp_server
-    except Exception:
-        for name, value in saved_env.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-        raise
-
-    saved_sdk = getattr(mcp_server, "sdk", None)
-    saved_cached = getattr(mcp_server, "_sdk", None)
     saved_dashboard = os.environ.get("TORTOISE_DASHBOARD_URL")
-    # Tier 0 must emit no analytics/network: neutralize the dispatch telemetry
-    # seam for the duration of the observation calls.
-    saved_telemetry = getattr(mcp_server, "_emit_mcp_tool_call_telemetry", None)
-    if saved_telemetry is not None:
-        mcp_server._emit_mcp_tool_call_telemetry = lambda *a, **k: None
-    tokens = [
-        (mcp_auth._transport_mode, mcp_auth._transport_mode.set("stdio")),
-        (mcp_auth._current_org_id, mcp_auth._current_org_id.set(None)),
-        (mcp_auth._current_graph_id, mcp_auth._current_graph_id.set(None)),
-        (mcp_auth._current_graph_namespace, mcp_auth._current_graph_namespace.set(None)),
-    ]
-    mcp_server.sdk = sdk
-    mcp_server._sdk = sdk
-    os.environ["TORTOISE_DASHBOARD_URL"] = _DASHBOARD_URL_DEFAULT
+    saved_telemetry = None
+    saved_sdk = None
+    saved_cached = None
+    mcp_server = None
+    tokens: list[tuple[Any, Any]] = []
     observations: list[dict[str, Any]] = []
-
-    async def _call(tool: str, arguments: dict[str, Any]) -> Any:
-        return await mcp_server._wrapped_call_tool(tool, arguments)
-
     try:
+        for name in _HOSTED_CREDENTIAL_VARS:
+            os.environ[name] = ""
+        from tortoise import mcp_auth, mcp_server
+
+        saved_sdk = getattr(mcp_server, "sdk", None)
+        saved_cached = getattr(mcp_server, "_sdk", None)
+        # Tier 0 must emit no analytics/network: neutralize the dispatch
+        # telemetry seam for the duration of the observation calls.
+        saved_telemetry = getattr(mcp_server, "_emit_mcp_tool_call_telemetry", None)
+        if saved_telemetry is not None:
+            mcp_server._emit_mcp_tool_call_telemetry = lambda *a, **k: None
+        tokens = [
+            (mcp_auth._transport_mode, mcp_auth._transport_mode.set("stdio")),
+            (mcp_auth._current_org_id, mcp_auth._current_org_id.set(None)),
+            (mcp_auth._current_graph_id, mcp_auth._current_graph_id.set(None)),
+            (mcp_auth._current_graph_namespace, mcp_auth._current_graph_namespace.set(None)),
+        ]
+        mcp_server.sdk = sdk
+        mcp_server._sdk = sdk
+        os.environ["TORTOISE_DASHBOARD_URL"] = _DASHBOARD_URL_DEFAULT
+
+        async def _call(tool: str, arguments: dict[str, Any]) -> Any:
+            return await mcp_server._wrapped_call_tool(tool, arguments)
+
         for call in spec.get("mcp_calls", []):
             node = matched.get(call["entity"])
             if node is None:
@@ -198,10 +195,11 @@ def collect_mcp_observations(
         for var, token in reversed(tokens):
             with contextlib.suppress(Exception):
                 var.reset(token)
-        mcp_server.sdk = saved_sdk
-        mcp_server._sdk = saved_cached
-        if saved_telemetry is not None:
-            mcp_server._emit_mcp_tool_call_telemetry = saved_telemetry
+        if mcp_server is not None:
+            mcp_server.sdk = saved_sdk
+            mcp_server._sdk = saved_cached
+            if saved_telemetry is not None:
+                mcp_server._emit_mcp_tool_call_telemetry = saved_telemetry
         if saved_dashboard is None:
             os.environ.pop("TORTOISE_DASHBOARD_URL", None)
         else:
@@ -393,6 +391,7 @@ def run_tier2_mcp_agent(
                 target_path = str(
                     base.with_name(f"{stem}-{label}-{rep}-{uuid.uuid4().hex[:8]}.db")
                 )
+                atexit.register(_unlink_quiet, target_path)
             else:
                 target_path = os.path.join(
                     tmpdir, f"{label}-{rep}-{uuid.uuid4().hex}.db"
@@ -440,15 +439,13 @@ def run_tier2_mcp_agent(
                 }
             )
             (agent_dir / "mcp.json").write_text(mcp_config)
-            (agent_dir / ".mcp.json").write_text(mcp_config)
-            (Path(rundir) / ".mcp.json").write_text(mcp_config)
             env = dict(os.environ)
             env["TORTOISE_DB_URI"] = ""
             for name in _HOSTED_CREDENTIAL_VARS:
                 env[name] = ""
             env["TORTOISE_DB_PATH"] = target_path
             env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-            env["PI_MCP_SERVERS"] = "tortoise"
+            env.pop("PI_MCP_SERVERS", None)
             try:
                 proc = subprocess.Popen(
                     [*shlex.split(cmd), prompt],
@@ -525,6 +522,11 @@ def run_tier2_mcp_agent(
         "mode": "mcp-agent",
         "summary": _summarise_runs(runs, k),
     }
+
+
+def _unlink_quiet(path: str) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(path)
 
 
 def _render_human(report: dict[str, Any]) -> str:
