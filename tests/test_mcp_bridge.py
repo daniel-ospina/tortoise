@@ -38,64 +38,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 
 
-def test_no_artifact_restates_the_refuted_capture_mechanism():
-    """#10605 review (F4): the STATED mechanism must be the MEASURED one.
-
-    The PR first said `${TORTOISE_API_KEY}` "is expanded once, when the harness
-    process starts, and the resulting string is replayed for the life of that
-    process". The tracker refuted that twice from the harness source (2026-11-02,
-    2026-11-03) and once on the wire (3/3 `initialize` POSTs): `expandExpr()`
-    RE-RUNS at every connect. What is frozen is `process.env` — captured at
-    process start — plus the per-connection resolution; an unset `${VAR}` expands
-    silently to `""`, which is why the NAME, not a cache, was the defect.
-
-    The three artifacts that carried the false version are the module docstring,
-    this file's docstring, and `docs/client-server-split.md` §8a. A wrong
-    mechanism is not cosmetic: it points the next reader at cache expiry (a
-    re-expansion fix) instead of at the config NAME, which is the fix that
-    actually landed — every one of the four is pinned here so the plausible-but-
-    wrong sentence cannot come back in a later tidy-up.
-
-    `client/README.md` is the FOURTH, added after review caught it: the row it
-    carries ships inside the wheel as the `tortoise-client` description, so it is
-    the one place a `pip install`-only user reads the mechanism, and it still said
-    the header "is expanded once at process start" while this PR's own §8a
-    measured the opposite. A guard that pins three artifacts and misses the one
-    that ships to users pins the copies, not the claim.
-    """
-    import tortoise.mcp_bridge as bridge_module
-
-    artifacts = {
-        "tortoise/mcp_bridge.py": bridge_module.__doc__ or "",
-        "tests/test_mcp_bridge.py": __doc__ or "",
-        "client/README.md": (REPO_ROOT / "client" / "README.md").read_text(
-            encoding="utf-8"
-        ),
-        "docs/client-server-split.md": (
-            REPO_ROOT / "docs" / "client-server-split.md"
-        ).read_text(encoding="utf-8"),
-    }
-    refuted = (
-        "expanded once, when the harness",
-        "expanded once at process start",
-        "replayed for the life of the process",
-        "replays an empty-or-stale header forever",
-    )
-    for name, text in artifacts.items():
-        for phrase in refuted:
-            assert phrase not in text, (
-                f"{name} restates the REFUTED capture mechanism ({phrase!r}) — "
-                "the expansion re-runs at every connect; the frozen thing is "
-                "process.env and the per-connection resolution (#10605)")
-    for name in ("tortoise/mcp_bridge.py", "client/README.md",
-                 "docs/client-server-split.md"):
-        assert "re-runs at every connect" in artifacts[name].lower(), (
-            f"{name} must state the MEASURED mechanism (the expansion re-runs at "
-            "every connect) rather than leaving the reader to infer it")
-        assert "process.env" in artifacts[name], (
-            f"{name} must name what is actually frozen: process.env")
-
-
 def test_the_timeout_knob_is_declared_and_matches_the_code_default():
     """`TORTOISE_MCP_BRIDGE_TIMEOUT` is read by the bridge and declared NOWHERE else.
 

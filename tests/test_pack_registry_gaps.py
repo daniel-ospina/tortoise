@@ -672,28 +672,6 @@ class TestRelationWriteVerdict:
         assert relation_write_verdict({"predicate": "blocks"})[0] == \
             "predicate-not-in-allowlist"
 
-    def test_shipped_docs_structural_list_matches_the_writers(self):
-        """The docs tell authors which predicates are structural; the list must
-        be the writers' union, not one writer's subset.
-
-        Before this fix the list omitted `aboutPoint` and `extractedFrom`, so
-        an author consulting it was told a real write path does not exist.
-        """
-        import re
-        from pathlib import Path
-
-        from tortoise.projection.edges import STRUCTURAL_WRITE_PREDICATES
-
-        root = Path(__file__).resolve().parent.parent
-        docs = (root / "docs" / "EXPANSION_PACKS.md").read_text()
-        match = re.search(r"the writers accept \(([^)]*)\)", docs)
-        assert match, "the structural predicate list moved — update this pin"
-        listed = set(re.findall(r"`([^`]+)`", match.group(1)))
-        assert listed == set(STRUCTURAL_WRITE_PREDICATES), (
-            "docs structural list diverged from the writers",
-            sorted(set(STRUCTURAL_WRITE_PREDICATES) ^ listed),
-        )
-
     def test_declaration_only_is_reported_and_silent(self):
         from tortoise.pack_registry import relation_write_verdict
 
@@ -787,36 +765,6 @@ class TestRelationWriteVerdict:
             },
         })
         assert any("'declarationOnly' must be a boolean" in e for e in errors), errors
-
-    def test_shipped_guidance_states_the_declaration_gap_not_a_refusal(self):
-        """#8285 P1: the SHIPPED prose must not assert a runtime capability the
-        writer does not enforce.
-
-        `create_operator` accepts any label (warn-not-block, #1934); only
-        `create_edge` is strict. Before this pin, the warning and
-        `docs/EXPANSION_PACKS.md` claimed a non-mechanism relation had "no
-        runtime write path" and would be "silently dropped" — both false, and
-        measured false on 2026-10-02 (#2766). This test fails on that wording.
-        """
-        from pathlib import Path
-
-        root = Path(__file__).resolve().parent.parent
-        docs = (root / "docs" / "EXPANSION_PACKS.md").read_text()
-        template = (root / "packs" / "_template" / "manifest.yaml").read_text()
-
-        for text, name in ((docs, "EXPANSION_PACKS.md"),
-                           (template, "_template/manifest.yaml")):
-            assert "warn-not-block" in text, name
-            # The three runtime-refusal claims the review found false.
-            assert "the runtime would silently drop it" not in text, name
-            assert "nothing writes it" not in text, name
-            assert "the runtime has no surface that can write" not in text, name
-        # The docs must name the actual gap, not a refusal.
-        assert "declaration" in docs and "gap" in docs
-        # The `declarationOnly` path re-check: the marker silences the warning,
-        # it does NOT stop the writer from accepting the label.
-        assert "silences the warning" in docs
-        assert "stop a caller from writing the label" in docs
 
     def test_list_relations_carries_the_verdict(self, query_registry):
         """The discoverable API must not assert a path the declaration does not

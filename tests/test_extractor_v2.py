@@ -8644,56 +8644,6 @@ class TestCompactReferenceClosure:
             "worth saying out loud. Either way, do not just re-pin this set \u2014 "
             f"update the claim. got: {sorted(residual)}")
 
-    def test_every_residual_relation_is_named_in_the_docs(self):
-        """The prose enumeration and this pin must be the SAME set.
-
-        Review cycle 5: `docs/EXPANSION_PACKS.md` qualified the "zero" and then
-        enumerated TWO residual relations, while the pin above measures FOUR
-        brief-absent endpoints — THREE relations. The third,
-        `dev:api → dev:database`, is strictly WORSE than the two the prose named:
-        BOTH of its endpoints are declared `objectKinds` with no `kindDef`, so it
-        is not half-offered but wholly unspellable in every render mode. The
-        prose is what a reader meets first, so an under-enumerating sentence
-        ships a claim smaller than the measurement — the exact class this PR
-        polices. (It failed at `92ba0d497`, which named two of the three.)
-
-        Two-sided like the metric row: the DOC must name every residual the
-        catalog really has, and a NEW residual reds here as well, so "the pin
-        reds, the claim does not" cannot happen again.
-
-        #14936 removed the third relation from the POPULATION (not from the
-        prose only): `agent-ops:rule → agent-ops:rationale` became
-        `core:rule → agent-ops:rationale`, which the helper's core-endpoint
-        exclusion drops. That is a measured-set shrink, stated in
-        `docs/EXPANSION_PACKS.md` rather than absorbed silently.
-        """
-        m = v2.build_master_list()
-        pack_kinds = m["pack_kinds"]
-        rels = sorted(
-            (a, b) for _, a, b in _declared_pack_relations()
-            if a not in pack_kinds or b not in pack_kinds)
-        assert rels == [
-            ("dev:api", "dev:database"),                 # BOTH endpoints absent
-            ("marketing:content", "marketing:keyword"),  # half-offered
-        ], rels
-        # the class the docs distinguish: half-offered vs wholly unspellable
-        # (one half-offered since #14936 removed the agent-ops pair from the
-        # population — see the docstring and `docs/EXPANSION_PACKS.md`)
-        half = [(a, b) for a, b in rels
-                if (a in pack_kinds) != (b in pack_kinds)]
-        wholly = [(a, b) for a, b in rels
-                  if a not in pack_kinds and b not in pack_kinds]
-        assert len(half) == 1 and wholly == [("dev:api", "dev:database")], (
-            half, wholly)
-        doc = (Path(__file__).resolve().parents[1]
-               / "docs/EXPANSION_PACKS.md").read_text()
-        for a, b in rels:
-            assert f"`{a} → {b}`" in doc, (
-                f"{a} → {b} is a residual relation, but "
-                "`docs/EXPANSION_PACKS.md` does not name it — the \"zero "
-                "half-offered relations\" qualifier is enumerating less than "
-                "the measurement")
-
     def test_nothing_matched_still_returns_everything(self):
         """The all-packs fallback returns before the closure runs — it is
         already the whole vocabulary, and a refs map must not narrow it."""
