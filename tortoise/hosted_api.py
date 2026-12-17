@@ -32191,14 +32191,17 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     for ev in (payload.events or []):
         proj.g.query(
             # #15734: canonical `id` key, `eventId` mirrored beside it.
+            # #16631: persist optional typed reading `value` and `unit`.
             "MERGE (e:Event {id:$eid}) "
             "SET e.eventId=$eid, e.eventKind=$ek, e.name=$name, e.content=$content, "
             "    e.confidence=$conf, e.source_ref=$sref, e.is_episodic=true, "
+            "    e.value=coalesce($val, e.value), e.unit=coalesce($unit, e.unit), "
             "    e.capturedAt=coalesce(e.capturedAt, $cap), "
             "    e.startedAt=coalesce(e.startedAt, $sat), e.updatedAt=$now",
             params={"eid": ev.id, "ek": ev.eventKind, "name": ev.content[:80],
                     "content": ev.content, "conf": ev.confidence,
-                    "sref": ev.source_ref, "cap": ev.captured_at or now,
+                    "sref": ev.source_ref, "val": ev.value, "unit": ev.unit,
+                    "cap": ev.captured_at or now,
                     "sat": ev.started_at or ev.captured_at or now,
                     "now": now},
         )

@@ -121,17 +121,15 @@ THE TWO MEASUREMENT-SHAPE GAPS THIS INHERITS, AND WHAT IS DONE ABOUT EACH
    ``None`` — so the only way to know a reading HAS its mandatory source is to
    ask the graph. Each reading is probed after the write, and a reading without
    the edge is named in ``provenance_unlinked`` on the reply.
-   ⚠️ **The edge is LIVE-ONLY.** ``references`` whose source endpoint is a
-   ``:Source`` is the shape the record carrier DECLINES
-   (``projection/edges.py``, ``SOURCE_ENDPOINT_CANONICAL_RELS`` and the
-   per-write caveat: it is reported through ``_log_identity_skip`` with
-   ``drops_record=True``), so ``rebuild_all`` will not re-mint it (#9834 owns
-   the fold change). The reading event AND its ``about*`` edge DO replay
-   (``EventRecorded`` + ``about*`` are in ``RECORD_CARRIED_STRUCTURAL_RELS``),
-   and the provenance survives in a durable form regardless — ``decisionId`` is a
-   property on the reading, so after a rebuild "which decision produced this
-   number" is still answerable from the record even though the ``:Source`` node
-   link is gone.
+   ✅ **The edge is LIVE *AND* REPLAY-PRESERVED (#16631).** The reading's
+   ``EventRecorded`` payload carries ``sourceUrl=source_url``, so
+   ``_upsert_event`` -> ``_materialize_connector_source`` re-mints the
+   ``(Source)-[:references]->(Event)`` edge on ``rebuild_all`` exactly as it
+   exists live — the second-write ``link_source_to_entity`` call alone was
+   live-only and vanished on journal rebuild. The reading event, its ``about*``
+   edges, and its ``Source`` link all replay (``rebuild_all`` parity pinned in
+   ``tests/test_16631_readings_and_ephemeral_cache.py``), and ``decisionId``
+   remains a durable property on the reading as well.
    The source URL is ``decision:<id>``, the same synthetic-scheme convention
    ``_materialize_session_source`` uses for a session-named source
    (``session:<id>``). ``source_kind`` is the door's registered default
@@ -663,10 +661,16 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
             # addressable from the option is reported instead of written as an
             # edge that lands nowhere (#3586's handle arm).
             unlinked.append(option_id)
+        # #16631: pass `sourceUrl=source_url` on the EventRecorded payload so
+        # `_upsert_event` -> `_materialize_connector_source` wires
+        # `(Source {url: decision:<id>})-[:references]->(Event)` both live AND
+        # across `rebuild_all` (the second-write `link_entities("references")`
+        # alone was live-only and vanished on journal rebuild).
         event = sdk._create_event(
             _reading_name(resolved, option_id),
             READING_EVENT_KIND,
             startedAt=ended_at,
+            sourceUrl=source_url,
             **about,
             **props,
         )

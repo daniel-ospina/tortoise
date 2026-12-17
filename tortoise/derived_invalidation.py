@@ -429,13 +429,21 @@ def _retirement(node: Any, *, goal: bool = False) -> str | None:
     return None
 
 
+_BAR_UNREADABLE = object()
+
+
 def _live_bar(node: dict) -> dict:
     """The target's CURRENT judging bar, with each field independently readable.
 
     ``Target.from_node`` refuses a target that declares no comparison; this
     reader must NOT refuse, because "the target stopped declaring a comparator"
     is itself a revision to report rather than a raise — so an unreadable field
-    is carried through as ``None`` and described by :func:`_drift`.
+    is carried through as a sentinel/None and described by :func:`_drift`.
+
+    ``unit``/``max_age_s`` (#16631) are the optional bar fields added beside
+    ``comparator``/``threshold``/``dwell``. ``unit``/``max_age_s`` are absent by
+    default (``None``), so an unreadable declaration is distinct from absent via
+    :data:`_BAR_UNREADABLE`.
     """
     comparator = node.get("comparator")
     try:
@@ -445,9 +453,28 @@ def _live_bar(node: dict) -> dict:
     dwell = _declared_dwell(node.get("dwell"))
     if isinstance(dwell, bool) or not isinstance(dwell, int) or dwell < 1:
         dwell = None
+    raw_unit = node.get("unit")
+    if raw_unit is None:
+        unit: object = None
+    elif isinstance(raw_unit, str):
+        unit = raw_unit.strip().lower() or None
+    else:
+        unit = _BAR_UNREADABLE
+    raw_max = (
+        node["maxAgeSeconds"]
+        if ("maxAgeSeconds" in node and node["maxAgeSeconds"] is not None)
+        else node.get("max_age_s")
+    )
+    if raw_max is None:
+        max_age: object = None
+    else:
+        parsed = _num(raw_max)
+        max_age = float(parsed) if (parsed is not None and parsed >= 0.0) else _BAR_UNREADABLE
     return {"comparator": canonical,
             "threshold": _num(node.get("threshold")),
-            "dwell": dwell}
+            "dwell": dwell,
+            "unit": unit,
+            "max_age_s": max_age}
 
 
 def _drift(judgement: dict, node: dict) -> str | None:
@@ -495,6 +522,41 @@ def _drift(judgement: dict, node: dict) -> str | None:
             )
         elif live["dwell"] != recorded_dwell:
             changes.append(f"dwell {recorded_dwell} -> {live['dwell']}")
+
+    # #16631: unit pin and freshness window — the two bar fields this PR added.
+    # Compare normalized forms; absent (None) on the claim means the judgement
+    # was derived when the target declared none, so a target that now declares
+    # one (or stops declaring one) is a bar revision.
+    recorded_unit_raw = judgement.get("unit")
+    if isinstance(recorded_unit_raw, str):
+        recorded_unit = recorded_unit_raw.strip().lower() or None
+    else:
+        recorded_unit = None
+    live_unit = live["unit"]
+    if live_unit is _BAR_UNREADABLE:
+        changes.append(
+            f"unit {recorded_unit!r} -> unreadable ({node.get('unit')!r})"
+        )
+    elif live_unit != recorded_unit:
+        changes.append(f"unit {recorded_unit!r} -> {live_unit!r}")
+
+    recorded_max_raw = judgement.get("maxAgeSeconds")
+    if recorded_max_raw is None:
+        recorded_max_raw = judgement.get("max_age_s")
+    recorded_max_num = _num(recorded_max_raw) if recorded_max_raw is not None else None
+    recorded_max = float(recorded_max_num) if recorded_max_num is not None else None
+    live_max = live["max_age_s"]
+    if live_max is _BAR_UNREADABLE:
+        raw_live_max = (
+            node["maxAgeSeconds"]
+            if ("maxAgeSeconds" in node and node["maxAgeSeconds"] is not None)
+            else node.get("max_age_s")
+        )
+        changes.append(
+            f"max_age_s {recorded_max!r} -> unreadable ({raw_live_max!r})"
+        )
+    elif live_max != recorded_max:
+        changes.append(f"max_age_s {recorded_max!r} -> {live_max!r}")
 
     return ", ".join(changes) if changes else None
 

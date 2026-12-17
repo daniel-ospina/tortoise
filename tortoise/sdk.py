@@ -73413,6 +73413,23 @@ class TortoiseSDK:
             else:
                 _about_entity_targets, _about_idless_probes = [], []
                 _about_record_targets = set()
+            # #16631: carry an inline `source` URL onto `sourceUrl` on the
+            # EventRecorded payload so `_upsert_event` ->
+            # `_materialize_connector_source` preserves
+            # `(Source)-[:references]->(Event)` across `rebuild_all` (otherwise
+            # `_wire_inline_source`'s `_link_source_to_entity` is live-only).
+            if _source_spec and not props.get("sourceUrl"):
+                _inline_sk = _source_spec.get("sourceKind")
+                _inline_sk_ok = True
+                if _inline_sk:
+                    try:
+                        self._refuse_unapproved_kind("sourceKind", _inline_sk)
+                    except Exception:
+                        _inline_sk_ok = False
+                if _inline_sk_ok:
+                    props["sourceUrl"] = _source_spec["url"]
+                    if _inline_sk and not props.get("sourceKind"):
+                        props["sourceKind"] = _inline_sk
             if _strict_durable_write_mode.get() and _scope_denial is None and _about_writes:
                 node, _apply_event_cache = self._create_entity(
                     "Event", eid, {

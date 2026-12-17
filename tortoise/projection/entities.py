@@ -3482,6 +3482,12 @@ class _EntityHandlers:
         # "Point prop %r is not declared" drift warning.
         "judgementState", "judgementReason", "judgementStrength",
         "comparator", "threshold", "dwell",
+        # #16631: the two optional bar fields copied onto the claim alongside
+        # comparator/threshold/dwell so a later target revision of either is
+        # detectable by `derived_invalidation._drift`. Declared for the same
+        # measured reason as the row above (undeclared Point props log a FALSE
+        # `"Point prop %r is not declared"` drift warning on every rebuild).
+        "unit", "maxAgeSeconds",
         "goalId", "indicatorId", "targetId", "readingId", "readingValue",
         "evaluatedAt",
         # #11926: the instant the reading this judgement consumed was taken — the
