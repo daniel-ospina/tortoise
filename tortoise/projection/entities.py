@@ -4595,6 +4595,7 @@ class _EntityHandlers:
                     payload_marker = self._exec_skos_cypher(
                         self.g,
                         "MATCH (d:Meta) WHERE d.key STARTS WITH $prefix "
+                        "AND d.journal_only = true "
                         "RETURN d.key LIMIT 1",
                         {"prefix": "skos:SessionDelivery:" + identity.prefix},
                     ).result_set

@@ -4546,8 +4546,8 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         assert rows(sid_q) == ([], [])
 
         # A dated identified record + unpositioned delete, then an anonymous
-        # undated record of the same payload: the record's journal-payload
-        # guard and the graph's payload-prefix guard both refuse.
+        # undated record of the same payload: the earlier journal row is bound
+        # to its own delivery, so neither store refuses the new record.
         sid_r = "sess-dated-unpos-und"
         r1 = {"type": "SessionRecorded", "id": sid_r, "turn_count": 1,
               "ts": "2026-12-15T11:00:00Z", "event_id": "evt-r1"}
@@ -4557,7 +4557,9 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         apply([r1], start=34)
         apply([rd], position=False)
         apply([r2], start=35)
-        assert rows(sid_r) == ([], [])
+        # r1's journal row is BOUND to its own delivery, so it does not refuse
+        # the new anonymous undated record; both stores recreate the session.
+        assert rows(sid_r) == ([[sid_r, 1]], [[sid_r, 1]])
         # Restore keeps the latest numbered delivery's digest, so an old
         # unpositioned retry still cannot mutate the newer incarnation.
         view = read_record_view(app, org_id=org, graph_id=graph)
