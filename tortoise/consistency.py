@@ -1724,6 +1724,11 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
         if t in ("PointPromoted", "OperatorPromoted"):
             p = ev.get("point")
             if isinstance(p, dict) and p.get("id"):
+                from tortoise.skos_kind_resolver import kind_alias_spellings
+
+                _kind_aliases = kind_alias_spellings()
+                if any(_ka in p for _ka in _kind_aliases):
+                    p = {k: v for k, v in p.items() if k not in _kind_aliases}
                 if t == "OperatorPromoted":
                     p = _promotion_point_with_operator(p)
                 entry = by_id.get(p["id"])
@@ -3730,7 +3735,7 @@ def _fold_journal_skos(
                 continue
             modeled_entities.add(("Point", pid))
             explicit_kcid = explicit_type_ids(p, ev.get("_skos_inferred")).get("kind")
-            raw_kind = p.get("pointKind") or p.get("point_kind")
+            raw_kind = p.get("pointKind")
             stated_kcid = p.get("kindConceptId") or p.get("kind_concept_id")
             kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "point")
             _apply_kind_assignment("Point", pid, kcid, explicit_kcid=explicit_kcid)
@@ -3743,7 +3748,7 @@ def _fold_journal_skos(
             if ("Point", pid) not in modeled_entities:
                 continue
             explicit_kcid = explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind")
-            raw_kind = ev.get("pointKind") or ev.get("point_kind")
+            raw_kind = ev.get("pointKind")
             stated_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
             kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "point")
             _apply_kind_assignment("Point", pid, kcid, explicit_kcid=explicit_kcid)
