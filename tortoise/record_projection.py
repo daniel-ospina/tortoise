@@ -5275,11 +5275,26 @@ def _session_allow_new_sql(
             params.extend((org_id, graph_id, record.get("type"),
                            journal_payload(record), identity.instant,
                            identity.instant, org_id, graph_id))
+        elif identity.instant is None:
+            # An undated identified delivery shares its payload spelling with
+            # the anonymous form in the journal (ts/event_id both stripped), so
+            # any earlier journal row of this payload is retry evidence —
+            # whether or not its binding still exists (upgrade window).
+            sql += (
+                " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
+                "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
+                "AND j.payload = %s::jsonb "
+                "AND (%s::timestamp IS NULL "
+                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))"
+            )
+            params.extend((org_id, graph_id, record.get("type"),
+                           journal_payload(record), identity.instant,
+                           identity.instant))
         else:
-            # An identified retry during the pre-binding upgrade window has
-            # no binding digest yet. Only an UNBOUND journal row is evidence
-            # of that pre-binding delivery; a bound row belongs to a known
-            # event_id and must not refuse a genuinely new incarnation.
+            # An identified dated retry during the pre-binding upgrade window
+            # has no binding digest yet. Only an UNBOUND journal row is
+            # evidence of that pre-binding delivery; a bound row belongs to a
+            # known event_id and must not refuse a genuinely new incarnation.
             sql += (
                 " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
                 "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
@@ -5363,10 +5378,23 @@ def _session_allow_new_sql(
                 org_id, graph_id, position, event_type, payload,
                 instant, instant,
             )
+        elif instant is None:
+            # Undated identified delivery: the journal cannot distinguish it
+            # from an anonymous spelling of the same payload, so any earlier
+            # journal row of this payload is retry evidence.
+            add(
+                "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+                "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+                "AND j.event_type = %s AND j.payload = %s::jsonb "
+                "AND (%s::timestamp IS NULL "
+                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))",
+                org_id, graph_id, position, event_type, payload,
+                instant, instant,
+            )
         else:
-            # Identified retry in the pre-binding upgrade window: match only
-            # an UNBOUND earlier journal row (a bound row belongs to a known
-            # event_id and must not refuse a genuinely new incarnation).
+            # Identified dated retry in the pre-binding upgrade window: match
+            # only an UNBOUND earlier journal row (a bound row belongs to a
+            # known event_id and must not refuse a genuinely new incarnation).
             add(
                 "NOT EXISTS (SELECT 1 FROM public.journal_event j "
                 "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "

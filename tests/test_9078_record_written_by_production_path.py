@@ -4634,6 +4634,51 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         # r1's journal row is BOUND to its own delivery, so it does not refuse
         # the new anonymous undated record; both stores recreate the session.
         assert rows(sid_r) == ([[sid_r, 1]], [[sid_r, 1]])
+
+        # Upgrade with live markers (bindings deleted, warm graph not rebuilt):
+        # an undated identified retry of an old anonymous delivery is refused
+        # in both the record and the graph.
+        sid_y = "sess-upgrade-live-markers"
+        y1 = {"type": "SessionRecorded", "id": sid_y, "turn_count": 2}
+        ydel = {"type": "SessionDeleted", "id": sid_y}
+        y2 = {"type": "SessionRecorded", "id": sid_y, "turn_count": 2,
+              "event_id": "evt-y2"}
+        apply([y1, ydel], start=36)
+        assert rows(sid_y) == ([], [])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_y))
+        apply([y2], position=False)
+        assert rows(sid_y) == ([], [])
+
+        # An applied receipt is authoritative over stale unpositioned markers.
+        from tortoise.source_identity import _session_delivery, _SessionDelivery
+
+        sid_z = "sess-receipt-authority"
+        zu2 = {"type": "SessionDeleted", "id": sid_z}
+        zu3 = {"type": "SessionRecorded", "id": sid_z, "turn_count": 1}
+        apply([zu2], position=False)
+        apply([zu3], position=False)
+        assert rows(sid_z) == ([[sid_z, 1]], [[sid_z, 1]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_z))
+        zdel = {"type": "SessionDeleted", "id": sid_z}
+        record_projection.replay([dict(zdel)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=38)
+        app.commit()
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(zdel).digest, session_id=sid_z,
+            kind="deleted", position=37, applied=True, persisted=True,
+            projection=proj)
+        token = _session_delivery.set(receipt)
+        try:
+            proj.apply(dict(zdel), journal_seq=37)
+        finally:
+            _session_delivery.reset(token)
+        assert rows(sid_z) == ([], [])
         # Restore keeps the latest numbered delivery's digest, so an old
         # unpositioned retry still cannot mutate the newer incarnation.
         view = read_record_view(app, org_id=org, graph_id=graph)

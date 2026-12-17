@@ -4636,7 +4636,10 @@ class _EntityHandlers:
             if receipt.applied is False:
                 return False, receipt.position
             if receipt.applied is True:
-                receipt_position = receipt.position
+                # The record's effective decision is authoritative: a stale
+                # marker left by an upgrade/restore must not override an
+                # applied fold or refuse an applied deletion.
+                return True, receipt.position
         seq = getattr(self, "_replay_seq", -1)
         if receipt_position is not None:
             seq = receipt_position
@@ -4682,7 +4685,10 @@ class _EntityHandlers:
                 {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
             ).result_set
             marker_info = self._session_marker_info(
-                marked, precise_keys, identified)
+                marked, precise_keys, identified,
+                alias_ok_key=(
+                    "skos:SessionDelivery:" + identity.undated_alias
+                    if identified and identity.instant is None else None))
             marker_seqs = [ms for ms, _ in marker_info]
             refused_markers = [ms for ms, applied in marker_info if not applied]
             if positional_only:
@@ -4745,7 +4751,10 @@ class _EntityHandlers:
             {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
         ).result_set
         marker_info = self._session_marker_info(
-            markers, precise_keys, identified)
+            markers, precise_keys, identified,
+            alias_ok_key=(
+                "skos:SessionDelivery:" + identity.undated_alias
+                if identified and identity.instant is None else None))
         if any(not applied for _, applied in marker_info):
             return False, None
         if marker_info:
@@ -4762,6 +4771,7 @@ class _EntityHandlers:
     @staticmethod
     def _session_marker_info(
         rows: Any, precise_keys: set[str], identified: bool,
+        *, alias_ok_key: str | None = None,
     ) -> list[tuple[int | None, bool]]:
         """Seq and applied evidence from Session delivery markers.
 
@@ -4776,7 +4786,8 @@ class _EntityHandlers:
         for row in rows or []:
             key = row[0] if len(row) > 0 else None
             unbound = bool(row[2]) if len(row) > 2 else False
-            if identified and key not in precise_keys and not unbound:
+            if (identified and key not in precise_keys
+                    and not unbound and key != alias_ok_key):
                 continue
             try:
                 seq = (None if len(row) < 2 or row[1] is None
