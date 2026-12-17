@@ -3,8 +3,9 @@
 Pins:
 
 * ``WriteEmbedQueue`` order, bounded-full non-silent rejection (``dropped_full``
-  + ``on_decline`` + latched repair hint naming the two recovery tools),
-  backing-failure decline, and shutdown drain;
+  + ``on_decline``, and NO repair hint on a submit-time decline), backing-failure
+  decline and shutdown-drop decline (accepted items, which DO emit the latched
+  repair hint naming the two recovery tools), and shutdown drain;
 * the additive ``write_lane.async_queue`` telemetry nested inside the existing
   ``write_lane`` block, with ``_EMBED_SEAM_HEALTH_KEYS`` unchanged;
 * the opt-in deferred embedding hook on the derived ``:Subject`` / ``:Object``
@@ -144,8 +145,9 @@ def test_queue_preserves_order_and_runs_callbacks():
 
 
 def test_full_queue_rejects_non_silently_and_reports_telemetry(caplog):
-    """A full queue returns False, calls on_decline, counts dropped_full,
-    exposes oldest_pending_s and a latched repair hint."""
+    """A full queue returns False, calls on_decline, counts dropped_full and
+    exposes oldest_pending_s — and emits NO repair hint at submit time (the
+    fold answers the decline with a synchronous encode)."""
     import logging
 
     gated = _GatedEmbed()
@@ -715,6 +717,20 @@ def test_timed_out_shutdown_clears_singleton_so_next_submit_works(monkeypatch):
     finally:
         gated.release.set()
         embed_seam.shutdown_write_async(drain=True, timeout=2.0)
+
+
+def test_http_server_ipv6_loopback_bind_url_is_bracketed():
+    """`host="::1"` is an allowlisted loopback bind: it must construct on an
+    AF_INET6 socket and render a bracketed URL (not raise gaierror)."""
+    try:
+        server = EmbedHttpServer(host="::1", encoder=_encoder,
+                                 model="test-model", dim=2)
+    except OSError as exc:                     # no IPv6 on this host
+        pytest.skip(f"IPv6 loopback unavailable: {exc}")
+    try:
+        assert server.url.startswith("http://[::1]:")
+    finally:
+        server.shutdown()
 
 
 def test_http_server_shutdown_without_start_returns_promptly():

@@ -15,10 +15,13 @@ every item inherits the Slice-1 (#16528) write-lane guarantees:
 
 ⛔ THE QUEUE IS NOT A STORE. It is in-memory coordination only. If a process
 dies — or the queue refuses an item, the backing fails, or a callback raises —
-the affected ROWS simply stay without a vector. Nothing is silently dropped:
-the queue increments ``dropped_full`` / ``failed``, invokes the caller's
-``on_decline`` and emits a latched repair hint naming the two shipped recovery
-tools:
+the affected ROWS simply stay without a vector; a dead process cannot log
+anything. Nothing is silently dropped while the process runs:
+the queue increments ``dropped_full`` / ``failed`` and invokes the caller's
+``on_decline``. An ACCEPTED item that later fails, or is dropped by a
+stopped/timed-out shutdown, also emits a latched repair hint; a SUBMIT-time
+decline does NOT (the caller answers it with a synchronous encode, so the row
+is embedded — runbook §4.1.1e). The two shipped recovery tools are:
 
 * ``tools/record_vector_backfill.py`` — the record's derived embedding columns;
 * ``graph-scripts/backfill_embeddings.py`` — graph nodes whose ``embedding``
@@ -359,7 +362,8 @@ class WriteEmbedQueue:
             while self._pending:
                 abandoned.append(self._pending.popleft())
         # A timed-out drain or a non-draining stop never loses items silently:
-        # every item we did not encode is declined with the repair hint.
+        # every ACCEPTED item we did not encode is declined AND emits the
+        # repair hint (the row genuinely remains vectorless).
         for item in abandoned:
             self._record_decline(
                 item, "queue_stopped_before_encode", error=True,
@@ -489,7 +493,9 @@ class WriteEmbedQueue:
         # decline only, with an `await_write_ready_reason` value) and explicitly
         # exclude a post-bound refusal (wrong-width store, encoder raised). A
         # queue decline is reported by this queue's own telemetry (`failed` /
-        # `dropped_full` / `last_error` on /health) and the latched repair hint.
+        # `dropped_full` / `last_error` on /health); the latched repair hint is
+        # emitted only when `hint=True` (accepted items that fail or are
+        # abandoned, never a submit-time decline the fold answers with sync).
         self._run_decline(item, reason, hint=hint, hint_key=hint_key)
 
     def _run_decline(self, item: PendingWriteEmbed, reason: str, *,
