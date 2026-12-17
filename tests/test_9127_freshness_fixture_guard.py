@@ -183,6 +183,11 @@ def _literal_names(tree: ast.Module) -> dict[str, str]:
         ):
             _record_binding(node.target, node.value, raw)
     _record_parametrize(tree, raw)
+    for node in ast.walk(tree):
+        if (isinstance(node, (ast.For, ast.AsyncFor))
+                and isinstance(node.iter, (ast.Tuple, ast.List))):
+            for entry in node.iter.elts:
+                _record_binding(node.target, entry, raw)
 
     def resolves_text(value: ast.expr | None, depth: int = 0) -> str | None:
         if value is None or depth > 8:
