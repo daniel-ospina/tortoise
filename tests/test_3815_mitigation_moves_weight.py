@@ -355,14 +355,16 @@ class TestBatchComposition:
                 f"strength={strength}, expected={expected}, observed={observed}"
             )
 
-    def test_multiple_mitigation_points_compose_by_max_not_overwrite(self):
-        """Import artifact: 3 mitigation points compose by max strength.
+    def test_multiple_mitigation_points_compose_log_additively(self):
+        """3 mitigation points compose LOG-ADDITIVELY (ONTOLOGY v3.47 P14).
 
-        The declared rule (weights.py docstring): the strongest strength
-        governs; dampening never stacks past the band edge. The failing states
-        that must RED this are therefore (i) last-wins (the LAST point created
-        carries 0.30 → 0.70), (ii) product stacking
-        (0.50*0.10*0.30 factors = 0.315), and (iii) a nuke to the 0.1 clamp.
+        The declared rule (weights.py docstring, #16545): modifiers combine
+        as the product of each ``M ** eps``, clamped to [0.1, 2.0] — so
+        same-side dampeners stack (bounded) and equal pro/con cancel cleanly
+        to 1.0. The failing states that must RED this are therefore
+        (i) last-wins (the LAST point created carries 0.30) and (ii) the
+        superseded pre-v3.47 max-governs rule (strongest alone: 0.50), which
+        would give the wrong price for the three live mitigations.
         Reachable: three real mitigation Points with real ``mitigated_by``
         edges on ONE operator, read by the real propagation path.
         Mutation (RED): neuter the strength application (all → 1.0).
@@ -371,7 +373,7 @@ class TestBatchComposition:
         _src, claim, op_id = make_impl_chain(sdk)
         proj = sdk._get_proj()
         # Created strongest-first so "last-wins" (0.30) is distinguishable
-        # from the declared max-governs rule (0.50).
+        # from the declared log-additive composition.
         for strength, mid in ((0.50, "raw-mit-a"), (0.10, "raw-mit-b"), (0.30, "raw-mit-c")):
             proj.g.query(
                 "CREATE (m:Point {id:$mid, content:$c, "

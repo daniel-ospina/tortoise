@@ -518,20 +518,30 @@ def test_a_post_create_baseline_write_is_journaled_and_reaches_the_record(armed)
 def test_an_explicit_prior_write_clears_the_birth_marker_in_both_views(armed):
     """The #2199 marker the same statement clears is journaled too (#13207).
 
-    `_set_point_baseline` removes `baseline_system_default` on its two frozen
-    provenance classes, and that marker is COMPARED by `check_consistency`. While
-    the clear had no record, a born-live decide part reddened the gate on
-    `baseline_system_default` the moment a prior was set explicitly — a FAITHFUL
-    graph reported as diverged, with an `action` ("replay the journal") that
-    reproduces the marker the graph had already dropped.
+    Under v3.47 P1 (#16525) an unsourced Point carries NO birth marker (the
+    universal 50% default is the absence of a baseline); a mitigation Point
+    created with a credibility word is still born with
+    `baseline_system_default: True`, so it is the marker-bearing fixture here.
+    `_set_point_baseline` removes that marker on its two frozen provenance
+    classes, and the marker is COMPARED by `check_consistency`. While the clear
+    had no record, such a Point reddened the gate on `baseline_system_default`
+    the moment a prior was set explicitly — a FAITHFUL graph reported as
+    diverged, with an `action` ("replay the journal") that reproduces the
+    marker the graph had already dropped.
     """
     sdk, log = armed
-    point = sdk._create_point("decision", "ship it or not", credibility="high")
-    node = sdk._get_point(point["id"])
+    src = sdk._create_point("statement", "source claim", status="live")
+    claim = sdk._create_point("statement", "target claim", status="live")
+    op = sdk._create_operator("IMPL", src["id"], [claim["id"]])
+    mit = sdk._mitigate_operator(op["id"], "a limitation", strength=0.5,
+                                 credibility="T2")
+    mid = mit["id"]
+    node = sdk._get_point(mid)
+    assert node["baseline_system_default"] is True
     assert node["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
 
-    sdk._set_point_baseline(point["id"], 0.6, 0.4)
-    node = sdk._get_point(point["id"])
+    sdk._set_point_baseline(mid, 0.6, 0.4)
+    node = sdk._get_point(mid)
     assert node["baseline_source"] == "set-by-author"
     assert node.get("baseline_system_default") is None
 
