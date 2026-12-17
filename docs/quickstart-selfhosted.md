@@ -325,11 +325,11 @@ Tortoise ships five starter expansion packs (`dev`, `marketing`, `product-strate
   ```
 
 - **Learn the manifest format:** See [docs/EXPANSION_PACKS.md](EXPANSION_PACKS.md) and [`packs/_template/manifest.yaml`](../packs/_template/manifest.yaml).
-- **Portable W3C SKOS export:** Export your graph and complete SKOS taxonomy as standard JSON-LD 1.1 or RDF Turtle:
+- **Portable W3C SKOS export:** Export your graph and complete SKOS taxonomy as standard JSON-LD 1.1 or RDF Turtle (pass `--no-encrypt` — the CLI encrypts into a `tortoise-export-v1` envelope by default, which is not parseable as JSON-LD/Turtle):
 
   ```bash
-  tortoise export --db "$TORTOISE_DB_URI" --format jsonld --output graph.jsonld
-  tortoise export --db "$TORTOISE_DB_URI" --format turtle --output graph.ttl
+  tortoise export --no-encrypt --db "$TORTOISE_DB_URI" --format jsonld --output graph.jsonld
+  tortoise export --no-encrypt --db "$TORTOISE_DB_URI" --format turtle --output graph.ttl
   ```
 
 ## 8. Migrating from self-hosted to cloud

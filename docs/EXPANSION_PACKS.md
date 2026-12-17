@@ -425,11 +425,13 @@ Because pack kinds, document genres, and topic tags are stored as W3C SKOS `Conc
 
   ```bash
   # JSON-LD 1.1 with offline @context
-  tortoise export --db ~/.tortoise/tortoise.db --format jsonld --output graph.jsonld
+  tortoise export --no-encrypt --db ~/.tortoise/tortoise.db --format jsonld --output graph.jsonld
 
   # RDF Turtle
-  tortoise export --db ~/.tortoise/tortoise.db --format turtle --output graph.ttl
+  tortoise export --no-encrypt --db ~/.tortoise/tortoise.db --format turtle --output graph.ttl
   ```
+
+  ⚠️ `tortoise export` encrypts by default: without `--no-encrypt` the document is wrapped in an encrypted `tortoise-export-v1` envelope, which an RDF/JSON-LD consumer cannot parse.
 
 - **Hosted REST API (owner session):**
   - `GET /v1/organizations/{org_id}/export?format=jsonld` (or `format=turtle`)
