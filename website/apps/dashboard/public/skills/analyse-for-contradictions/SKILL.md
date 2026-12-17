@@ -85,9 +85,10 @@ deliberate act through `how-to-use-tortoise`.
      superseded shows up here.
    - **Lifecycle-level** — `tortoise_check_confidence(topic=<topic>)` returns
      the dated, ordered belief chain of concluded decision events: which
-     decision held when, what options were selected, what contradicted it, and
-     what superseded it. Use it when the claim looks like a *reversal* rather
-     than a conflict ("we decided A in March; this plan assumes ¬A").
+     decision held when, which options it selected (per-row `selected`), and
+     whether an earlier decision was later superseded (per-row `status`). Use
+     it when the claim looks like a *reversal* rather than a conflict ("we
+     decided A in March; this plan assumes ¬A").
 4. **Grade each match.** Read the confidence, not just the existence:
    `tortoise_check_confidence(claim_id=<point id>)` → confidence mean and
    spread, or the confidence breakdown on the search result. Then classify:
