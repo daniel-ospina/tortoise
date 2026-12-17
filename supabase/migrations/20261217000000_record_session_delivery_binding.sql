@@ -9,7 +9,6 @@ SET LOCAL statement_timeout = '3s';
 -- table keeps both the per-delivery decision and the per-session position
 -- evidence a later replay needs to avoid reviving a deleted Session or
 -- mutating a replacement.
-CREATE SEQUENCE IF NOT EXISTS public.session_delivery_binding_ordinal_seq;
 CREATE TABLE IF NOT EXISTS public.session_delivery_binding (
     org_id text NOT NULL,
     graph_id text NOT NULL,
@@ -19,7 +18,12 @@ CREATE TABLE IF NOT EXISTS public.session_delivery_binding (
     kind text NOT NULL CHECK (kind IN ('recorded', 'deleted')),
     seq bigint,
     applied boolean NOT NULL,
-    ordinal bigint NOT NULL DEFAULT nextval('public.session_delivery_binding_ordinal_seq'),
+    -- Identity (not a standalone DEFAULT nextval) so record backups carry
+    -- the sequence position: pg_dump --data-only emits setval for an owned
+    -- identity sequence, keeping application order monotonic across restore.
+    ordinal bigint GENERATED ALWAYS AS IDENTITY (
+        SEQUENCE NAME public.session_delivery_binding_ordinal_seq
+    ),
     PRIMARY KEY (org_id, graph_id, edit_key),
     FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id) ON DELETE CASCADE
 );
