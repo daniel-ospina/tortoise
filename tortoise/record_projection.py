@@ -9643,8 +9643,13 @@ def _narrative_upsert_statement(
         [f"{c} = EXCLUDED.{c}" for c in values] + [f"{c} = NULL" for c in resets]
     )
     if gate is not None:
+        # Keep the VALUES shape parseable (the declared-type pin reads the
+        # bound columns from it); the gate filters the single candidate row.
+        gated_placeholders = ", ".join(
+            ["%s"] * (len(columns) - 1) + ["%s::jsonb"])
         values_sql = (
-            f"SELECT {placeholders} WHERE {gate.sql}"
+            f"SELECT * FROM (VALUES ({gated_placeholders})) AS _nv "
+            f"WHERE {gate.sql}"
         )
         sql = (
             f"INSERT INTO public.{NARRATIVE_TABLE} ({', '.join(columns)}) "

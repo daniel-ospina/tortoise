@@ -4256,6 +4256,7 @@ def _session_binding_pins(
     refused_seqs: set[int] = set()
     unpositioned_applied: set[str] = set()
     has_binding_latest: set[str] = set()
+    max_seq: dict[str, int] = {}
 
     def _prefer_pin(
         existing: Mapping[str, Any] | None, candidate: Mapping[str, Any],
@@ -4361,6 +4362,7 @@ def _session_binding_pins(
             if sid not in latest or seq_value >= latest[sid]["seq"]:
                 latest[sid] = {"seq": seq_value, "digest": row["digest"],
                                "kind": row.get("kind"), "positioned": True}
+            max_seq[sid] = max(max_seq.get(sid, 0), seq_value)
     history = _rows(
         cur,
         "SELECT seq, event_type, recorded_at, payload FROM public.journal_event "
@@ -4427,6 +4429,7 @@ def _session_binding_pins(
             hist_digest = main_digests.get((sid, int(seq)), identity.digest)
             latest[sid] = {"seq": int(seq), "digest": hist_digest,
                            "kind": kind, "positioned": True}
+            max_seq[sid] = max(max_seq.get(sid, 0), int(seq))
     states: dict[str, Mapping[str, Any]] = {}
     for sid in (set(latest) | set(latest_applied) | set(unpositioned_applied)
                 | present_sessions):
@@ -4449,6 +4452,10 @@ def _session_binding_pins(
             positioned = False
         elif info.get("seq") is not None:
             positioned = True
+        if info.get("seq") is None and sid in max_seq:
+            # The live graph preserves the last numbered seq watermark across
+            # an unpositioned fold; restore the same value.
+            props["seq"] = int(max_seq[sid]) - 1
         if digest_val:
             props["digest"] = digest_val
         if positioned is not None:
