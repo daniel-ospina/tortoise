@@ -566,10 +566,11 @@ DOCUMENT_EXTRACTION_POLICY = (
     "two emitted entities (never for mere co-mention, discussion, or single-"
     "entity statements, and do NOT emit `related` merely because people work "
     "together, collaborate on, or are co-mentioned alongside a service or system). "
-    "Strictly respect declared `src -> dst` order (`ownedBy`/`managedBy`: "
-    "`Entity -> Subject`, NEVER `Subject -> Entity`; containment: "
-    "`container -> part`, preferring any declared pack containment predicate "
-    "instead of adding a duplicate generic `hasPart`)."
+    "Strictly respect declared `src -> dst` order (`ownedBy`/`managedBy`/`authoredBy`: "
+    "`Entity -> Subject`, NEVER `Subject -> Entity`; `participatesIn`: "
+    "`Subject -> Event`; containment & organisational membership: "
+    "`container/group -> part/member` via `hasPart` — preferring any declared "
+    "pack containment predicate instead of adding a duplicate generic `hasPart`)."
 )
 
 
@@ -2354,11 +2355,14 @@ except Exception:
 #: read. A missing one degrades the whole sentence rather than raising: this runs
 #: at IMPORT (it builds ``OUTPUT_CONTRACT``), so a ``KeyError`` here would take
 #: out every importer of this module over a prompt sentence.
-_NARROWED_MEANINGS = ("dependsOn", "serves", "access", "realises", "produces")
+_NARROWED_MEANINGS = (
+    "dependsOn", "serves", "access", "realises", "produces",
+    "hasPart", "authoredBy", "participatesIn",
+)
 
 
 def _relation_narrowing_sentence() -> str:
-    """The three #15642 meanings a chooser actually confuses, in their own words.
+    """The #15642 / #14936 meanings a chooser actually confuses, in their own words.
 
     Built from ``pack_registry.SEMANTICS_DESCRIPTIONS`` *and*
     ``RELATION_QUALIFIER_VALUES`` / ``RELATION_QUALIFIER_REQUIRED`` rather than
@@ -2376,10 +2380,19 @@ def _relation_narrowing_sentence() -> str:
     rules = getattr(_pack_registry, "RELATION_DIRECTION_RULES", None) or {}
     realises_endpoints = rules.get("realises")
     produces_endpoints = rules.get("produces")
+    has_part_endpoints = rules.get("hasPart")
+    authored_endpoints = rules.get("authoredBy")
+    participates_endpoints = rules.get("participatesIn")
     realises_rule = (f" — endpoints: {realises_endpoints}"
                      if realises_endpoints else "")
     produces_rule = (f" — endpoints: {produces_endpoints}"
                      if produces_endpoints else "")
+    has_part_rule = (f" — endpoints: {has_part_endpoints}"
+                     if has_part_endpoints else "")
+    authored_rule = (f" — endpoints: {authored_endpoints}"
+                     if authored_endpoints else "")
+    participates_rule = (f" — endpoints: {participates_endpoints}"
+                         if participates_endpoints else "")
     qualifier_note = ""
     if values and required:
         qualifier_note = (
@@ -2390,12 +2403,15 @@ def _relation_narrowing_sentence() -> str:
         qualifier_note = "\n"
     return (
         "\nRELATION CHOICE — pick the meaning by its own definition, not by "
-        "what sounds closest (#15642):\n"
+        "what sounds closest (#15642, #14936):\n"
         f"  dependsOn = {gloss['dependsOn']}\n"
         f"  serves = {gloss['serves']}{(' — endpoints: ' + rules['serves']) if rules.get('serves') else ''}\n"
         f"  access = {gloss['access']}{(' — endpoints: ' + rules['access']) if rules.get('access') else ''}{qualifier_note}"
         f"  realises = {gloss['realises']}{realises_rule}\n"
         f"  produces = {gloss['produces']}{produces_rule}\n"
+        f"  hasPart = {gloss['hasPart']}{has_part_rule}\n"
+        f"  authoredBy = {gloss['authoredBy']}{authored_rule}\n"
+        f"  participatesIn = {gloss['participatesIn']}{participates_rule}\n"
     )
 
 
@@ -2420,7 +2436,7 @@ OUTPUT_CONTRACT = """{
     {"src": str, "dst": str, "op_type": "IMPL|NAND|coherence"},
     {"src": str, "dst": str, "op_type": "MITIGATES", "target_edge": {"src": str, "dst": str, "op_type": "IMPL"}, "strength": 0.1|0.3|0.5}
   ],
-  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|realises|serves|access", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|realises|serves|access|null", "qualifier": "read|write|read-write|null"}],  # S5 Job 1 (#10999): an ENTITY↔ENTITY relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are entity NAMES that must ALSO appear in entities[] above — spell one exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). `qualifier` is REQUIRED for `access` (say HOW the doer uses the thing) and takes no other value; an `access` without one is DROPPED (#15642). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
+  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|authoredBy|participatesIn|realises|serves|access", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|authoredBy|participatesIn|realises|serves|access|null", "qualifier": "read|write|read-write|null"}],  # S5 Job 1 (#10999): an ENTITY↔ENTITY relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are entity NAMES that must ALSO appear in entities[] above — spell one exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). `qualifier` is REQUIRED for `access` (say HOW the doer uses the thing) and takes no other value; an `access` without one is DROPPED (#15642). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
   "chain_notes": [{"chain": str, "finding": str, "action": "repaired|warned", "note": str}],
   "link_before_create": [{"searched_for": str, "found": bool, "note": str}],
   "retractions": [{"content": str}|"id": str]  # E7: explicit withdrawals — emit when the conversation RETRACTS a previously-stated fact (additive; omit when nothing is withdrawn)
@@ -2621,10 +2637,10 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
   1. Connect entities to each other via `relations[]` using declared verbs (`serves`,
      `access`, `dependsOn`, `addresses`, `hasPart`, `ownedBy`, `produces`, `realises`,
      `causes`, `supports`, `refutes`, `related`, `transacts`, `managedBy`,
-     `mutuallySupportive`, `mutuallyExclusive`, plus any pack-declared verb in the
-     OUTPUT CONTRACT below) — each verb's meaning, and any `qualifier` it
-     requires, are declared there too (a bare `access` is refused without one;
-     `dependsOn` means PREREQUISITE only).
+     `authoredBy`, `participatesIn`, `mutuallySupportive`, `mutuallyExclusive`,
+     plus any pack-declared verb in the OUTPUT CONTRACT below) — each verb's
+     meaning, and any `qualifier` it requires, are declared there too (a bare
+     `access` is refused without one; `dependsOn` means PREREQUISITE only).
   2. Whenever a rationale/evidence `Point` justifies, implies, contradicts, or
      qualifies a `core:decision` (or other `Event`) or another `Point`, ALWAYS emit
      the corresponding `IMPL`, `NAND`, or `MITIGATES` entry in `operators[]` (using
@@ -14020,10 +14036,12 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
     try:
         from .relation_write import (
             _managed_by_orientation,
+            _participates_in_orientation,
             _subject_or_unresolved_ownership_abstain,
         )
     except Exception:
         _managed_by_orientation = None
+        _participates_in_orientation = None
         _subject_or_unresolved_ownership_abstain = None
 
     kept: list[dict] = []
@@ -14063,10 +14081,13 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # alias block placed after that gate was unreachable and dropped every
         # `uses` as invented (#15674 review P1). `semantics: uses` folds too.
         _raw_semantics = item.get("semantics")
-        _sem_uses = (isinstance(_raw_semantics, str)
-                     and _raw_semantics.strip().casefold() == "uses")
+        _sem_fold = (_raw_semantics.strip().casefold()
+                     if isinstance(_raw_semantics, str) and _raw_semantics.strip()
+                     else "")
+        _sem_uses = _sem_fold == "uses"
         _stated_predicate = predicate
-        _uses_alias = predicate.casefold() == "uses" or _sem_uses
+        _pred_fold = predicate.casefold()
+        _uses_alias = _pred_fold == "uses" or _sem_uses
         if _uses_alias:
             predicate = "access"
             # A WRONG-TYPED semantics value is preserved for the warning arm
@@ -14074,6 +14095,20 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             # being silently rewritten to "access" (#15674 review P3).
             if _raw_semantics is None or isinstance(_raw_semantics, str):
                 _raw_semantics = "access"
+        # #14936 (Owner Decision 1, 2026-12-16): align `memberOf` and
+        # `hasMember` onto `hasPart` with defined direction
+        # (`group -[:hasPart]-> member`). Normalised BEFORE the declared-
+        # vocabulary gate so neither spelling is dropped as invented; `memberOf`
+        # reverses its endpoints below while `hasMember` keeps `group -> member`.
+        _member_of_pred = _pred_fold == "memberof"
+        _has_member_pred = _pred_fold == "hasmember"
+        _membership_alias = _member_of_pred or _has_member_pred
+        if _membership_alias:
+            predicate = "hasPart"
+            if _raw_semantics is None or isinstance(_raw_semantics, str):
+                _raw_semantics = "hasPart"
+        elif _sem_fold in ("memberof", "hasmember"):
+            _raw_semantics = "hasPart"
         r_src = _resolve_relation_endpoint(src, exact, folded)
         _src_store = None
         if r_src is None:
@@ -14225,6 +14260,15 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # inverse-spelling guard at the write leg needs the stated order, not
         # the re-oriented names this door emits.
         _pre_orient_src, _pre_orient_dst = r_src, r_dst
+        # #14936 (Owner Decision 1, 2026-12-16): `memberOf` (member -> group)
+        # reverses endpoints onto `group -[:hasPart]-> member` unconditionally,
+        # even when endpoint kinds are absent or ambiguous.
+        if _member_of_pred:
+            r_src, r_dst = r_dst, r_src
+            _src_kind, _dst_kind = _dst_kind, _src_kind
+            warnings.append(
+                f"relations[{i}] RE-ORIENTED ({_stated_predicate} -> hasPart: "
+                f"{r_src} -> {r_dst}) (#14936)")
         if _src_kind and _dst_kind:
             _orient_done = False
             _abstain_ownership = (
@@ -14256,6 +14300,16 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                     warnings.append(
                         f"relations[{i}] RE-ORIENTED ({predicate}: "
                         f"{_src_kind} -> {_dst_kind})")
+            if not _orient_done and _participates_in_orientation is not None:
+                _participates = _participates_in_orientation(
+                    predicate, _src_kind, _dst_kind)
+                if _participates is not None:
+                    r_src, r_dst = r_dst, r_src
+                    _src_kind, _dst_kind = _dst_kind, _src_kind
+                    _orient_done = True
+                    warnings.append(
+                        f"relations[{i}] RE-ORIENTED ({predicate}: "
+                        f"{_src_kind} -> {_dst_kind})")
             _sem_norm = (_declared_meaning.casefold()
                          if isinstance(_declared_meaning, str) and _declared_meaning
                          else "")
@@ -14280,10 +14334,10 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         key = (r_src, r_dst, predicate.casefold(), _qual_value or "")
         if key in seen:
             _prev_rel = kept[seen[key]]
-            if _uses_alias and "stated_predicate" not in _prev_rel:
+            if (_uses_alias or _membership_alias) and "stated_predicate" not in _prev_rel:
                 # Keep the story's own verb on the surviving record whichever
-                # order `uses` / explicit `access(read)` were listed in
-                # (#15674 review P3).
+                # order an alias (`uses`, `memberOf`, `hasMember`) and its
+                # canonical target were listed in (#15674 / #14936).
                 _prev_rel["stated_predicate"] = _stated_predicate
             if ("semantics" not in _prev_rel
                     and isinstance(_declared_meaning, str)
@@ -14311,10 +14365,10 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         if (r_src, r_dst) != (_pre_orient_src, _pre_orient_dst):
             rel["stated_src"] = _pre_orient_src
             rel["stated_dst"] = _pre_orient_dst
-        if _uses_alias:
+        if _uses_alias or _membership_alias:
             # Carry the story's own verb to the planner, so the receipt's
-            # `stated_predicate` is `uses` rather than the normalised `access`
-            # (#15674 review P3).
+            # `stated_predicate` records `uses`/`memberOf`/`hasMember` rather
+            # than only the normalised canonical verb (#15674 / #14936).
             rel["stated_predicate"] = _stated_predicate
         if _qual_value is not None:
             rel["qualifier"] = _qual_value

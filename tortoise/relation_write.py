@@ -1009,12 +1009,12 @@ def _subject_kind_folded() -> frozenset[str] | None:
 
 
 def _canonical_ownership_predicate(predicate: str) -> str:
-    """Normalise declared, snake-case, or case-folded ``ownedBy`` / ``managedBy`` spellings."""
+    """Normalise declared, snake-case, or case-folded ``ownedBy`` / ``managedBy`` / ``authoredBy`` spellings."""
     try:
         from .relation_guards import canonical_predicate
 
         canon = canonical_predicate(predicate)
-        if canon in ("managedBy", "ownedBy"):
+        if canon in ("managedBy", "ownedBy", "authoredBy"):
             return canon
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         pass
@@ -1023,15 +1023,17 @@ def _canonical_ownership_predicate(predicate: str) -> str:
         return "managedBy"
     if folded == "ownedby":
         return "ownedBy"
+    if folded == "authoredby":
+        return "authoredBy"
     return str(predicate or "").strip()
 
 
 def _subject_or_unresolved_ownership_abstain(
     predicate: str, src_kind: str | None, dst_kind: str | None,
 ) -> bool:
-    """True when ``ownedBy``/``managedBy`` ends are Subject↔Subject or unresolved/catch-all."""
+    """True when ``ownedBy``/``managedBy``/``authoredBy`` ends are Subject↔Subject or unresolved/catch-all."""
     canon = _canonical_ownership_predicate(predicate)
-    if canon not in ("managedBy", "ownedBy"):
+    if canon not in ("managedBy", "ownedBy", "authoredBy"):
         return False
     if not (isinstance(src_kind, str) and src_kind.strip()
             and isinstance(dst_kind, str) and dst_kind.strip()):
@@ -1050,22 +1052,22 @@ def _managed_by_orientation(
     predicate: str, src_kind: str | None, dst_kind: str | None,
     *, allow_owned: bool = False,
 ) -> dict | None:
-    """ONTOLOGY §3.6 orientation for ``managedBy`` (and readable ``ownedBy`` fallback).
+    """ONTOLOGY §3.6 orientation for ``managedBy`` / ``authoredBy`` (and readable ``ownedBy`` fallback).
 
     ``relation_guards.orient_declared_pair`` intentionally abstains on
-    ``managedBy`` until a pack declares a ``managedBy`` row (`#14304` pin), and
-    checks subject ends case-sensitively for ``ownedBy``. That left word-order
-    emissions like ``Person --managedBy--> Customer`` or mixed-case Subject kinds
-    (``core:NaturalPerson``) reaching the writer unflipped. ``ONTOLOGY §3.6`` defines
-    both senses as ``Entity -> Subject``. Only flips when ``src_kind`` is a declared
-    Subject kind (case-folded) and ``dst_kind`` is a concrete non-Subject kind;
-    abstains on Subject↔Subject or unresolved / catch-all ends
-    (``other``, ``core:other``, ``unclassified``), and skips ``ownedBy`` unless
-    ``allow_owned`` is True (so unreadable declaration sets stay fail-closed per
-    ``#14304``).
+    ``managedBy`` and ``authoredBy`` until a pack declares a row (`#14304` pin),
+    and checks subject ends case-sensitively for ``ownedBy``. That left
+    word-order emissions like ``Person --managedBy--> Customer`` or
+    ``Person --authoredBy--> Design Doc`` reaching the writer unflipped.
+    ``ONTOLOGY §3.5–§3.6`` defines all three senses as ``Entity -> Subject``.
+    Only flips when ``src_kind`` is a declared Subject kind (case-folded) and
+    ``dst_kind`` is a concrete non-Subject kind; abstains on Subject↔Subject or
+    unresolved / catch-all ends (``other``, ``core:other``, ``unclassified``),
+    and skips ``ownedBy`` unless ``allow_owned`` is True (so unreadable
+    declaration sets stay fail-closed per ``#14304``).
     """
     canon = _canonical_ownership_predicate(predicate)
-    allowed = ("managedBy", "ownedBy") if allow_owned else ("managedBy",)
+    allowed = ("managedBy", "ownedBy", "authoredBy") if allow_owned else ("managedBy", "authoredBy")
     if canon not in allowed:
         return None
     if not (isinstance(src_kind, str) and src_kind.strip()
@@ -1097,6 +1099,62 @@ def _managed_by_orientation(
         "message": (
             f"{predicate} ({src_kind} -> {dst_kind}) is re-oriented to "
             "Entity -> Subject (ONTOLOGY §3.6)"),
+    }
+
+
+def _event_kind_folded() -> frozenset[str] | None:
+    """Case-folded declared §5 Event kinds (bare and ``core:``-prefixed) + ``event``."""
+    try:
+        from .pack_registry import CANONICAL_EVENT_KINDS
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    event_folded = {"event"}
+    for _ek in CANONICAL_EVENT_KINDS:
+        _ek_fold = str(_ek).strip().casefold()
+        if not _ek_fold:
+            continue
+        event_folded.add(_ek_fold)
+        event_folded.add(f"core:{_ek_fold}")
+    return frozenset(event_folded)
+
+
+def _participates_in_orientation(
+    predicate: str, src_kind: str | None, dst_kind: str | None,
+) -> dict | None:
+    """ONTOLOGY §3.6 orientation for ``participatesIn`` (``Subject -> Event``).
+
+    Only flips when ``src_kind`` is a declared Event kind and ``dst_kind`` is a
+    declared Subject kind; abstains on all other kind combinations.
+    """
+    folded = str(predicate or "").strip().casefold().replace("_", "").replace("-", "")
+    if folded != "participatesin":
+        return None
+    if not (isinstance(src_kind, str) and src_kind.strip()
+            and isinstance(dst_kind, str) and dst_kind.strip()):
+        return None
+    try:
+        from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    subj_folded = _subject_kind_folded()
+    event_folded = _event_kind_folded()
+    if subj_folded is None or event_folded is None:
+        return None
+    src_norm = src_kind.strip().casefold()
+    dst_norm = dst_kind.strip().casefold()
+    if not (src_norm in event_folded and dst_norm in subj_folded):
+        return None
+    return {
+        "outcome": ORIENTATION_REVERSED,
+        "predicate": predicate,
+        "stated": {"from": src_kind, "to": dst_kind},
+        "written": {"from": dst_kind, "to": src_kind},
+        "rule": RULE_ORIENTATION,
+        "evidence": "ontology-3.6-participatesIn",
+        "declaredFor": [{"fromKind": "Subject", "toKind": "Event"}],
+        "message": (
+            f"{predicate} ({src_kind} -> {dst_kind}) is re-oriented to "
+            "Subject -> Event (ONTOLOGY §3.6)"),
     }
 
 
@@ -1590,6 +1648,21 @@ def plan_relation_edges(
                 isinstance(raw_qualifier, str) and not raw_qualifier.strip()
             ):
                 raw_qualifier = "read"
+        # ── #14936 (Owner Decision 1, 2026-12-16): align `memberOf` and
+        # `hasMember` onto `hasPart` with defined direction
+        # (`group -[:hasPart]-> member`). `memberOf` (`member -> group`)
+        # reverses its endpoints below; `hasMember` (`group -> member`) keeps
+        # its order. Preserves `stated_predicate` on the receipt and lets
+        # `memberOf`, `hasMember`, and explicit `hasPart` on the same pair
+        # fold onto ONE edge instead of double-counting.
+        _member_of_pred = _pred_fold == "memberof"
+        _has_member_pred = _pred_fold == "hasmember"
+        if _member_of_pred or _has_member_pred:
+            predicate = "hasPart"
+            if semantics is None or isinstance(semantics, str):
+                semantics = "hasPart"
+        elif _sem_fold in ("memberof", "hasmember"):
+            semantics = "hasPart"
         reason = _endpoint_reason(entity_index, src) \
             or _endpoint_reason(entity_index, dst)
         if reason is not None:
@@ -1674,6 +1747,33 @@ def plan_relation_edges(
         src_id, src_kind = _entity_kind(entity_index, src)
         dst_id, dst_kind = _entity_kind(entity_index, dst)
 
+        # #14936 (Owner Decision 1, 2026-12-16): `memberOf` (member -> group)
+        # normalises onto `hasPart` (group -> member) by reversing its endpoints
+        # and declaring the reversal on `RelationEdge.orientation`.
+        _member_of_orientation: dict | None = None
+        if _member_of_pred:
+            _orig_src_kind, _orig_dst_kind = src_kind, dst_kind
+            src_id, dst_id = dst_id, src_id
+            src_kind, dst_kind = dst_kind, src_kind
+            try:
+                from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
+            except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+                ORIENTATION_REVERSED = "reversed_orientation"
+                RULE_ORIENTATION = "relation_orientation"
+            _member_of_orientation = {
+                "outcome": ORIENTATION_REVERSED,
+                "predicate": "hasPart",
+                "stated": {"from": _orig_src_kind or src, "to": _orig_dst_kind or dst},
+                "written": {"from": _orig_dst_kind or dst, "to": _orig_src_kind or src},
+                "rule": RULE_ORIENTATION,
+                "evidence": "ontology-14936-memberOf-to-hasPart",
+                "declaredFor": [{"fromKind": "Group", "toKind": "Member"}],
+                "message": (
+                    f"memberOf ({src} -> {dst}) is normalised to hasPart "
+                    f"({dst} -> {src}) (#14936)"
+                ),
+            }
+
         # ── 0. the DECLARED orientation of the pair outranks the WORD ORDER
         # (#14304). This is BEFORE the hierarchy arm on purpose: the declaration
         # is the pack's statement about how the two ENDS relate, so it governs
@@ -1719,15 +1819,23 @@ def plan_relation_edges(
                 orientation = managed
                 src_id, dst_id = dst_id, src_id
                 src_kind, dst_kind = dst_kind, src_kind
-            elif (declared_pairs is not None
-                  and (semantics is None or not semantics.strip()
-                       or semantics.strip().casefold() == "haspart")):
-                containment = _containment_orientation(predicate, src_kind, dst_kind)
-                if containment is not None:
-                    orientation, predicate = containment
-                    if orientation is not None:
-                        src_id, dst_id = dst_id, src_id
-                        src_kind, dst_kind = dst_kind, src_kind
+            else:
+                participates = _participates_in_orientation(predicate, src_kind, dst_kind)
+                if participates is not None:
+                    orientation = participates
+                    src_id, dst_id = dst_id, src_id
+                    src_kind, dst_kind = dst_kind, src_kind
+                elif (declared_pairs is not None
+                      and (semantics is None or not semantics.strip()
+                           or semantics.strip().casefold() == "haspart")):
+                    containment = _containment_orientation(predicate, src_kind, dst_kind)
+                    if containment is not None:
+                        orientation, predicate = containment
+                        if orientation is not None:
+                            src_id, dst_id = dst_id, src_id
+                            src_kind, dst_kind = dst_kind, src_kind
+        if orientation is None and _member_of_orientation is not None:
+            orientation = _member_of_orientation
 
         # ── 1. a DECLARED hierarchy over the stated pair wins ──────────────
         planned = plan_hierarchy_edges(

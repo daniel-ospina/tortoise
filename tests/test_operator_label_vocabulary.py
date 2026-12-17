@@ -60,6 +60,9 @@ O8_SEMANTICS_VOCABULARY = {
     "related",
     "ownedBy",
     "managedBy",
+    # #14936 (Owner Decision 1, 2026-12-16) — promoted structural gaps.
+    "authoredBy",
+    "participatesIn",
     # #15642 (owner ruling 2026-12-09) — the provisioning / use half. Structural
     # meanings (no mechanism, `—` in §8), so they are labels and not belief
     # carriers; `access` additionally REQUIRES a `read`/`write`/`read-write`

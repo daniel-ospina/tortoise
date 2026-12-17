@@ -621,6 +621,15 @@ SEMANTICS_VALUES = frozenset({
     "hasPart", "dependsOn", "transacts", "related",
     # core structural rows (ONTOLOGY §3.6) a pack may name as a meaning
     "ownedBy", "managedBy",
+    # #14936 (Owner Decision 1, 2026-12-16, comment 7787853059): promote the
+    # two genuine non-overlapping gaps (`authoredBy`, `participatesIn`) into
+    # Layer-2 semantics. Both are structural (`—` in §8, absent from
+    # `SEMANTICS_MECHANISMS`, mirroring `ownedBy`/`managedBy`): authorship and
+    # event participation describe who created or attended something, not how
+    # belief moves. Organisational membership (`memberOf`/`hasMember`) is NOT
+    # added here — it folds onto `hasPart` with defined direction
+    # (`group -[:hasPart]-> member`).
+    "authoredBy", "participatesIn",
     # ── #15642 — THE PROVISIONING / USE HALF (owner ruling 2026-12-09) ──────
     # The closed set could say what was decided and why, and NOTHING about who
     # does what for whom: "I do this for you" and "I read your data" both
@@ -676,6 +685,11 @@ SEMANTICS_DIRECTIONS: dict[str, str] = {
     "dependsOn": "<-",
     "ownedBy": "->",
     "managedBy": "->",
+    # #14936 (Owner Decision 1, 2026-12-16): `authoredBy` runs Entity -> Subject
+    # (same sense as `ownedBy`/`managedBy`); `participatesIn` runs Subject ->
+    # Event (ONTOLOGY §3.6 / §8).
+    "authoredBy": "->",
+    "participatesIn": "->",
     "mutuallySupportive": "<->",
     "mutuallyExclusive": "<->",
     "hasPart": "<-",
@@ -903,6 +917,13 @@ RELATION_DIRECTION_RULES: dict[str, str] = {
     "produces": "the TARGET is the producer and brought the source into "
                 "existence (recorded direction `<-`); one fact, one edge with "
                 "`realises`",
+    "hasPart": "WHOLE/GROUP -> PART/MEMBER (also covers organisational "
+               "membership: `memberOf` reverses member -> group onto "
+               "`group -[:hasPart]-> member`; `hasMember` normalises directly)",
+    "authoredBy": "artifact/entity -> the Subject who authored it "
+                  "(Entity -> Subject)",
+    "participatesIn": "Subject -> the Event they take part in "
+                      "(Subject -> Event)",
 }
 
 # ── One-line GENUS-DIFFERENTIA gloss per closed-vocabulary value (#15642) ──
@@ -918,7 +939,7 @@ SEMANTICS_DESCRIPTIONS: dict[str, str] = {
     "causes": "brought the target about — untyped causation",
     "mutuallySupportive": "each end reinforces the other",
     "mutuallyExclusive": "they rule each other out",
-    "hasPart": "composition — the whole requires its parts",
+    "hasPart": "composition & membership — the whole/group contains its part/member (group -> member)",
     # ⛔ NARROWED by #15642 (owner ruling 2026-12-09). `dependsOn` is a
     # PREREQUISITE, not a generic "needs": the target must EXIST, or must have
     # HAPPENED, for this to work ("the deploy cannot run until the build
@@ -935,6 +956,8 @@ SEMANTICS_DESCRIPTIONS: dict[str, str] = {
     "related": "the deliberately ambiguous generic association",
     "ownedBy": "accountability — the target owns the source (§3.6)",
     "managedBy": "operational responsibility — the target runs the source (§3.6)",
+    "authoredBy": "authorship — the target authored or created the source (§3.5–§3.6)",
+    "participatesIn": "event participation — the source (Subject) takes part in the target (Event) (§3.6)",
     "produces": "production — the target brought the source into existence",
     "realises": "a concrete thing embodies the capability/requirement it realises",
     "serves": "provision — the source PROVIDES something to the target",
