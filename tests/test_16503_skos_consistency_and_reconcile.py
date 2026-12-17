@@ -2258,3 +2258,62 @@ def test_consistency_skos_reconcile_keeps_superseded_placeholder(tmp_path):
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_superseded_placeholder_survives_later_tag_restatement(tmp_path):
+    """#16580 re-review round 5: a later Point snapshot restating a tag after
+    its placeholder was superseded resolves the at-or-before hint in
+    rebuild_all's pass 2, so the superseded placeholder is still materialised
+    and all engines agree with check_consistency."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "superseded-placeholder-restated")
+
+    det = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "stale-tag")
+    target = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "fresh-tag")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "ConceptCreated", "id": target, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "fresh-tag",
+         "pref_label": "Fresh", "origin": "runtime", "status": "live"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement",
+            "status": "live", "tags": ["stale-tag"]}},
+        {"type": "ConceptSuperseded", "id": det, "merged_into": target},
+        {"type": "PointRevised", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement",
+            "status": "live", "tags": ["stale-tag"]}},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        row = proj.g.query(
+            "MATCH (c:Concept {id:$cid}) RETURN c.status, c.supersededBy",
+            params={"cid": det},
+        ).result_set
+        assert row and row[0][0] == "superseded", (label, row)
+        assert row[0][1] == target, (label, row)
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()

@@ -2160,15 +2160,14 @@ class _EdgeHandlers:
                         ]
                         if not matches:
                             continue
-                        # Entries are seq-sorted. In the CHRONOLOGICAL engine
-                        # (`rebuild(log)`, flagged by `_in_replay_log`) the
-                        # resolution is the LATEST hint AT OR BEFORE this
-                        # event's seq — a later snapshot must not leak
-                        # backwards. In `rebuild_all`'s pass 2 the edges are
-                        # wired from the FINAL snapshot, so the latest hint is
-                        # the right one.
+                        # Entries are seq-sorted. Whenever a replay seq is in
+                        # force, resolve to the LATEST hint AT OR BEFORE that
+                        # seq — a later snapshot must not leak backwards. This
+                        # applies to rebuild_all's pass 2 as well: the
+                        # point_tags timeline entry performs the final-snapshot
+                        # sync at the point's last tag seq.
                         cur_seq = getattr(self, "_replay_seq", -1)
-                        if getattr(self, "_in_replay_log", False) and isinstance(cur_seq, int) and cur_seq >= 0:
+                        if isinstance(cur_seq, int) and cur_seq >= 0:
                             upto = [m for m in matches if m[0] <= cur_seq]
                             chosen = upto[-1][1] if upto else matches[0][1]
                         else:
