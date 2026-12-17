@@ -30,6 +30,14 @@ def _make_proj(tmp_path: Path, tag: str) -> FalkorProjection:
     )
 
 
+def _gq(proj, cypher, **kwargs):
+    return proj.g.query(cypher, **kwargs)
+
+
+def _wipe(proj):
+    return _gq(proj, "MATCH (n) DETACH DELETE n")
+
+
 def _full_skos_record_view() -> tuple[cp.RecordView, dict[str, str]]:
     """Build a RecordView covering ConceptScheme, Concept (with behavior, altLabels,
     supersededBy, PG-only timestamps/embedding), and all 6 taxonomy edge types."""
@@ -373,27 +381,27 @@ def test_record_reconcile_skos_parity_divergence_and_partial_residency(tmp_path)
 
         # 1b. Detects modified ConceptScheme, modified Concept (behaviorJson/prefLabel),
         #     extra Concept, missing Concept, and SKOS edge mutations.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (s:ConceptScheme {id:$sid}) SET s.title = 'Tampered Scheme'",
             params={"sid": ids["topic_scheme_id"]},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (c:Concept {id:$cid}) SET c.prefLabel = 'Tampered', c.behaviorJson = '{\"extractable\": false}'",
             params={"cid": ids["c_parent"]},
         )
-        proj.g.query(
+        _gq(proj, 
             "CREATE (:Concept {id:'cpt_rogue', schemeId:$sid, schemeRole:'topic', slug:'rogue', prefLabel:'Rogue', altLabels:[], status:'live', origin:'runtime'})",
             params={"sid": ids["topic_scheme_id"]},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (p:Point {id:'pt-hot'})-[r:TAGGED]->(c:Concept {id:$cid}) DELETE r",
             params={"cid": ids["c_child"]},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (a:Concept {id:$a})-[r:RELATED]->(b:Concept {id:$b}) SET r.note = 'mutated'",
             params={"a": ids["c_child"], "b": ids["c_rel"]},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (a:Concept {id:$a}), (b:Concept {id:$b}) MERGE (a)-[:BROADER]->(b)",
             params={"a": ids["c_rel"], "b": ids["c_parent"]},
         )
@@ -431,8 +439,8 @@ def test_record_reconcile_skos_parity_divergence_and_partial_residency(tmp_path)
         #     and Concept->Concept edges stay always-hot.
         proj.rebuild_from_record(view, confirm_destructive=True)
         # Evict pt-cold and src-doc from cache and declare partial residency covering only pt-hot.
-        proj.g.query("MATCH (p:Point {id:'pt-cold'}) DETACH DELETE p")
-        proj.g.query("MATCH (s:Source {id:'src-doc'}) DETACH DELETE s")
+        _gq(proj, "MATCH (p:Point {id:'pt-cold'}) DETACH DELETE p")
+        _gq(proj, "MATCH (s:Source {id:'src-doc'}) DETACH DELETE s")
         partial_decl = ResidencyDeclaration(
             coverage=COVERAGE_PARTIAL,
             hot_keys=frozenset({"Point:pt-hot"}),
@@ -457,11 +465,11 @@ def test_record_reconcile_skos_parity_divergence_and_partial_residency(tmp_path)
 
         # Deleting a Concept->Concept BROADER edge or a Concept node under partial residency
         # MUST still report divergence (SKOS taxonomy itself is always hot).
-        proj.g.query(
+        _gq(proj, 
             "MATCH (a:Concept {id:$a})-[r:BROADER]->(b:Concept {id:$b}) DELETE r",
             params={"a": ids["c_child"], "b": ids["c_parent"]},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (c:Concept {id:$cid}) DETACH DELETE c",
             params={"cid": ids["c_exact"]},
         )
@@ -664,7 +672,7 @@ def test_consistency_skos_lifecycle_recovery_tamper_and_sidecar_migration(tmp_pa
         baseline_hash = first["db_hash"]
 
         # 2b. Clean parity after recover_from_log (wipe + recover).
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         after_recover = consistency.check_consistency(log_path, proj)
@@ -694,7 +702,7 @@ def test_consistency_skos_lifecycle_recovery_tamper_and_sidecar_migration(tmp_pa
         assert stored["format_version"] == consistency._PROJECTION_STATE_FORMAT
 
         # 2d. Tampering a Concept moves db_hash & fails skos_ok / hash_match / ok.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (c:Concept {id:$cid}) SET c.prefLabel = 'Corrupted'",
             params={"cid": c_keep},
         )
@@ -711,25 +719,25 @@ def test_consistency_skos_lifecycle_recovery_tamper_and_sidecar_migration(tmp_pa
 
         # Restore prefLabel, then verify deleting TAGGED, BROADER, HAS_KIND, and a Concept
         # are each caught cleanly.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (c:Concept {id:$cid}) SET c.prefLabel = 'Backend'",
             params={"cid": c_keep},
         )
         assert consistency.check_consistency(log_path, proj)["ok"] is True
 
-        proj.g.query(
+        _gq(proj, 
             "MATCH (p:Point {id:'pt-1'})-[r:TAGGED]->(c:Concept {id:$cid}) DELETE r",
             params={"cid": c_keep},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (a:Concept {id:$a})-[r:BROADER]->(b:Concept {id:$b}) DELETE r",
             params={"a": c_leaf, "b": c_keep},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (o:Object {id:'obj-1'})-[r:HAS_KIND]->(c:Concept {id:$cid}) DELETE r",
             params={"cid": c_obj_epic},
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (c:Concept {id:$cid}) DETACH DELETE c",
             params={"cid": c_exact},
         )
@@ -889,10 +897,10 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
         assert clean["ok"] is True, clean
         assert clean["skos_ok"] is True, clean
         assert clean["divergent_skos"] == []
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'pt-clear'})-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set[0][0] == 0
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'op-tag'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": c_widget},
         ).result_set[0][0] == 1
@@ -900,19 +908,19 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
         # Both replay engines must reproduce the SAME chronological resolution
         # (concept created after the tag -> deterministic placeholder, matching
         # live; concept renamed after the tag -> keeps the original Concept).
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         rebuilt = consistency.check_consistency(log_path, proj)
         assert rebuilt["ok"] is True, rebuilt
         assert rebuilt["skos_ok"] is True, rebuilt
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         assert consistency.recover_from_log(str(events_dir), proj)["recovered"] is True
         recovered = consistency.check_consistency(log_path, proj)
         assert recovered["ok"] is True, recovered
         assert recovered["skos_ok"] is True, recovered
 
         # Duplicate TAGGED edge must NOT collapse into a false PASS.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (p:Point {id:'pt-tag'}), (c:Concept {id:$cid}) "
             "CREATE (p)-[:TAGGED {_dup:true}]->(c)",
             params={"cid": c_widget},
@@ -924,10 +932,10 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
             d.get("field") == "duplicate" and d.get("kind") == "edge"
             for d in dup_edge["divergent_skos"]
         ), dup_edge["divergent_skos"]
-        proj.g.query("MATCH ()-[r:TAGGED {_dup:true}]->() DELETE r")
+        _gq(proj, "MATCH ()-[r:TAGGED {_dup:true}]->() DELETE r")
 
         # Duplicate Concept node at one id must fail closed too.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (s:ConceptScheme {id:$sid}) "
             "CREATE (c:Concept {id:$cid, schemeId:$sid, slug:'widget', prefLabel:'Gadget', _dup:true})",
             params={"sid": DEFAULT_TOPIC_SCHEME_ID, "cid": c_widget},
@@ -939,10 +947,10 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
             d.get("field") == "duplicate" and d.get("kind") == "Concept"
             for d in dup_node["divergent_skos"]
         ), dup_node["divergent_skos"]
-        proj.g.query("MATCH (c:Concept {_dup:true}) DETACH DELETE c")
+        _gq(proj, "MATCH (c:Concept {_dup:true}) DETACH DELETE c")
 
         # Keyless Concept node must fail closed, not be silently skipped.
-        proj.g.query("CREATE (c:Concept {prefLabel:'Keyless'})")
+        _gq(proj, "CREATE (c:Concept {prefLabel:'Keyless'})")
         keyless = consistency.check_consistency(log_path, proj)
         assert keyless["ok"] is False
         assert keyless["skos_ok"] is False
@@ -950,13 +958,13 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
             d.get("field") == "keyless" and d.get("kind") == "Concept"
             for d in keyless["divergent_skos"]
         ), keyless["divergent_skos"]
-        proj.g.query("MATCH (c:Concept {prefLabel:'Keyless'}) DETACH DELETE c")
+        _gq(proj, "MATCH (c:Concept {prefLabel:'Keyless'}) DETACH DELETE c")
 
         # Pre-#15783 legacy point: no stored kindConceptId and no HAS_KIND edge.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (p:Point {id:'pt-legacy'})-[r:HAS_KIND]->(:Concept) DELETE r"
         )
-        proj.g.query(
+        _gq(proj, 
             "MATCH (p:Point {id:'pt-legacy'}) REMOVE p.kindConceptId"
         )
         sidecar = Path(consistency.projection_state_path(log_path))
@@ -1277,17 +1285,17 @@ def test_consistency_skos_chronological_retype_reupsert_url_source_and_supersede
             proj.apply(ev)
 
         # Verify expected live graph SKOS state before checking consistency.
-        tgt_a_alts = proj.g.query(
+        tgt_a_alts = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.altLabels",
             params={"cid": c_tgt_a},
         ).result_set[0][0]
         assert tgt_a_alts == ["SecOnly"]
-        tgt_b_alts = proj.g.query(
+        tgt_b_alts = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.altLabels",
             params={"cid": c_tgt_b},
         ).result_set[0][0]
         assert tgt_b_alts == ["PreB", "AbsorbedB"]
-        pt_tag_count = proj.g.query(
+        pt_tag_count = _gq(proj, 
             "MATCH (p:Point {id:'pt-tags-empty-str'})-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set[0][0]
         assert pt_tag_count == 0
@@ -1303,12 +1311,12 @@ def test_consistency_skos_chronological_retype_reupsert_url_source_and_supersede
             ("Point", "pt-explicit-rev", c_pt_hypothesis),
             ("Point", "pt-raw-rev", c_pt_hypothesis),
         ):
-            rows = proj.g.query(
+            rows = _gq(proj, 
                 f"MATCH (e:{label} {{id:$eid}})-[:HAS_KIND]->(c:Concept) RETURN c.id",
                 params={"eid": eid},
             ).result_set
             assert [r[0] for r in rows] == [expected_kcid], (label, eid, rows)
-        src_mut_genres = proj.g.query(
+        src_mut_genres = _gq(proj, 
             "MATCH (s:Source {id:'src-mut'})-[:HAS_GENRE]->(c:Concept) RETURN c.id"
         ).result_set
         assert [r[0] for r in src_mut_genres] == [c_doc_brief]
@@ -1322,7 +1330,7 @@ def test_consistency_skos_chronological_retype_reupsert_url_source_and_supersede
         baseline_hash = live_res["db_hash"]
 
         # 2. Clean parity after wipe + recover_from_log().
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         after_rec = consistency.check_consistency(log_path, proj)
@@ -1332,7 +1340,7 @@ def test_consistency_skos_chronological_retype_reupsert_url_source_and_supersede
         assert after_rec["db_hash"] == baseline_hash
 
         # 3. Verify URL-only Source HAS_GENRE & TAGGED edges are actively enforced.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (s:Source {id:$sid})-[r:TAGGED|HAS_GENRE]->(:Concept) DELETE r",
             params={"sid": url_only_sid},
         )
@@ -1451,22 +1459,22 @@ def test_consistency_skos_forward_link_absorbed_alias_scheme_and_invalid_edge(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         _rec = consistency.recover_from_log(str(events_dir), proj)
         assert _rec["recovered"] is True, _rec
         rec = consistency.check_consistency(log_path, proj)
         assert rec["ok"] is True, rec
         assert rec["skos_ok"] is True, rec
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p-alias'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": target},
         ).result_set == [[1]]
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p-scheme'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": topic_placeholder},
         ).result_set == [[1]]
         # Rebuild resolves the same hints (absorbed alias + scheme exclusion).
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         rebuilt = consistency.check_consistency(log_path, proj)
         assert rebuilt["ok"] is True, rebuilt
@@ -1474,7 +1482,7 @@ def test_consistency_skos_forward_link_absorbed_alias_scheme_and_invalid_edge(tm
 
         # An extra edge whose (source label, relation) shape is invalid for the
         # SKOS contract must fail closed, not be skipped.
-        proj.g.query(
+        _gq(proj, 
             "MATCH (c:Concept {id:$a}) CREATE (c)-[:TAGGED {_bad:true}]->(c)",
             params={"a": target},
         )
@@ -1591,51 +1599,51 @@ def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         _rec = consistency.recover_from_log(str(events_dir), proj)
         assert _rec["recovered"] is True, _rec
         rec = consistency.check_consistency(log_path, proj)
         assert rec["ok"] is True, rec
         assert rec["skos_ok"] is True, rec
         # The id-less creates took their derived ids and the forward link folded.
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": child, "b": parent},
         ).result_set == [[1]]
         # The superseded placeholder's link was repointed to the survivor and
         # NOT re-created afterwards (no stale edge on the superseded concept).
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": placeholder, "b": child},
         ).result_set == [[0]]
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": survivor, "b": child},
         ).result_set == [[1]]
         # Both rebuild engines reach the same SKOS view.
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         rebuilt_all = consistency.check_consistency(log_path, proj)
         assert rebuilt_all["ok"] is True, rebuilt_all
         assert rebuilt_all["skos_ok"] is True, rebuilt_all
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": child, "b": parent},
         ).result_set == [[1]]
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": survivor, "b": child},
         ).result_set == [[1]]
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         rebuilt_log = consistency.check_consistency(log_path, proj)
         assert rebuilt_log["ok"] is True, rebuilt_log
         assert rebuilt_log["skos_ok"] is True, rebuilt_log
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": child, "b": parent},
         ).result_set == [[1]]
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": survivor, "b": child},
         ).result_set == [[1]]
@@ -1702,12 +1710,12 @@ def test_consistency_skos_supersede_before_later_creation_stays_live(tmp_path):
     ]
 
     def _assert_live_placeholder(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status, c.supersededBy",
             params={"cid": placeholder},
         ).result_set
         assert row and row[0][0] == "live", (label, row)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p-tag'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": placeholder},
         ).result_set == [[1]], label
@@ -1718,14 +1726,14 @@ def test_consistency_skos_supersede_before_later_creation_stays_live(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_live_placeholder("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_live_placeholder("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_live_placeholder("rebuild")
     finally:
@@ -1791,11 +1799,11 @@ def test_consistency_skos_tag_untag_deferral_preserves_journal_order(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": c1},
         ).result_set == [[0]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p2'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": c2},
         ).result_set == [[1]], label
@@ -1806,14 +1814,14 @@ def test_consistency_skos_tag_untag_deferral_preserves_journal_order(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -1862,7 +1870,7 @@ def test_consistency_skos_reconciled_placeholder_retag_resolves_to_target(tmp_pa
         for ev in events:
             log.append(ev)
         for eng in ("recover", "rebuild_all", "rebuild"):
-            proj.query("MATCH (n) DETACH DELETE n")
+            _wipe(proj)
             if eng == "recover":
                 consistency.recover_from_log(str(events_dir), proj)
             elif eng == "rebuild_all":
@@ -1872,11 +1880,11 @@ def test_consistency_skos_reconciled_placeholder_retag_resolves_to_target(tmp_pa
             rec = consistency.check_consistency(log_path, proj)
             assert rec["ok"] is True, (eng, rec)
             assert rec["skos_ok"] is True, (eng, rec)
-            assert proj.g.query(
+            assert _gq(proj, 
                 "MATCH (:Point {id:'p2'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
                 params={"cid": target},
             ).result_set == [[1]], eng
-            assert proj.g.query(
+            assert _gq(proj, 
                 "MATCH (:Concept {id:$cid}) RETURN count(*)",
                 params={"cid": placeholder},
             ).result_set == [[0]], eng
@@ -1924,7 +1932,7 @@ def test_consistency_skos_entity_tagged_hint_does_not_backdate_concept_presence(
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": cid},
         ).result_set
@@ -1936,14 +1944,14 @@ def test_consistency_skos_entity_tagged_hint_does_not_backdate_concept_presence(
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -1988,7 +1996,7 @@ def test_consistency_skos_untag_before_later_snapshot_tag_keeps_later_edge(tmp_p
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": cid},
         ).result_set == [[1]], label
@@ -1999,14 +2007,14 @@ def test_consistency_skos_untag_before_later_snapshot_tag_keeps_later_edge(tmp_p
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2048,11 +2056,11 @@ def test_consistency_skos_hint_placeholder_kept_while_another_holder_survives(tm
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p3'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": det_cid},
         ).result_set == [[1]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$cid}) RETURN count(*)",
             params={"cid": det_cid},
         ).result_set == [[1]], label
@@ -2063,14 +2071,14 @@ def test_consistency_skos_hint_placeholder_kept_while_another_holder_survives(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2109,11 +2117,11 @@ def test_consistency_skos_forward_tag_deferred_past_later_point_snapshot(tmp_pat
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": det_cid},
         ).result_set == [[1]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": later},
         ).result_set == [[0]], label
@@ -2124,14 +2132,14 @@ def test_consistency_skos_forward_tag_deferred_past_later_point_snapshot(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2170,12 +2178,12 @@ def test_consistency_skos_supersede_before_later_same_id_create_keeps_later_live
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": det},
         ).result_set
         assert row and row[0][0] == "live", (label, row)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": target},
         ).result_set == [[1]], label
@@ -2186,14 +2194,14 @@ def test_consistency_skos_supersede_before_later_same_id_create_keeps_later_live
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2233,12 +2241,12 @@ def test_consistency_skos_reconcile_keeps_superseded_placeholder(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": det},
         ).result_set
         assert row and row[0][0] == "superseded", (label, row)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p2'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": target},
         ).result_set == [[1]], label
@@ -2249,14 +2257,14 @@ def test_consistency_skos_reconcile_keeps_superseded_placeholder(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2295,7 +2303,7 @@ def test_consistency_skos_superseded_placeholder_survives_later_tag_restatement(
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status, c.supersededBy",
             params={"cid": det},
         ).result_set
@@ -2308,14 +2316,14 @@ def test_consistency_skos_superseded_placeholder_survives_later_tag_restatement(
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2360,26 +2368,26 @@ def test_consistency_skos_malformed_tag_records_drop_not_crash_or_false_green(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         assert rec.get("malformed_skipped") == 3, rec
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
         verdict = consistency.check_consistency(log_path, proj)
         assert verdict["ok"] is True, verdict
 
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
         assert consistency.check_consistency(log_path, proj)["ok"] is True
 
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
         assert consistency.check_consistency(log_path, proj)["ok"] is True
@@ -2406,19 +2414,19 @@ def test_consistency_skos_malformed_supersede_id_drops_not_crashes(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         assert consistency.check_consistency(log_path, proj)["ok"] is True
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
         assert consistency.check_consistency(log_path, proj)["ok"] is True
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
         assert consistency.check_consistency(log_path, proj)["ok"] is True
@@ -2454,7 +2462,7 @@ def test_consistency_skos_deferred_entity_tag_applies_before_snapshot_clear(tmp_
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set == [[0]], label
         verdict = consistency.check_consistency(log_path, proj)
@@ -2464,14 +2472,14 @@ def test_consistency_skos_deferred_entity_tag_applies_before_snapshot_clear(tmp_
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2513,15 +2521,15 @@ def test_consistency_skos_replaced_snapshot_tag_keeps_placeholder_concept(tmp_pa
 
     def _assert_parity(label: str) -> None:
         for cid in (foo, bar, baz):
-            assert proj.g.query(
+            assert _gq(proj, 
                 "MATCH (:Concept {id:$cid}) RETURN count(*)",
                 params={"cid": cid},
             ).result_set == [[1]], (label, cid)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": bar},
         ).result_set == [[1]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p2'})-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set == [[0]], label
         verdict = consistency.check_consistency(log_path, proj)
@@ -2531,14 +2539,14 @@ def test_consistency_skos_replaced_snapshot_tag_keeps_placeholder_concept(tmp_pa
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2576,7 +2584,7 @@ def test_consistency_skos_snapshot_clear_drops_deferred_forward_tag(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set == [[0]], label
         verdict = consistency.check_consistency(log_path, proj)
@@ -2586,14 +2594,14 @@ def test_consistency_skos_snapshot_clear_drops_deferred_forward_tag(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2633,11 +2641,11 @@ def test_consistency_skos_entity_tagged_reconciles_between_snapshots(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$cid}) RETURN count(*)",
             params={"cid": foo},
         ).result_set == [[0]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": bar},
         ).result_set == [[1]], label
@@ -2648,14 +2656,14 @@ def test_consistency_skos_entity_tagged_reconciles_between_snapshots(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2686,11 +2694,11 @@ def test_consistency_skos_deleted_point_snapshot_tag_keeps_placeholder_concept(t
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN count(*)",
             params={"cid": foo},
         ).result_set == [[1]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[0]], label
         verdict = consistency.check_consistency(log_path, proj)
@@ -2700,14 +2708,14 @@ def test_consistency_skos_deleted_point_snapshot_tag_keeps_placeholder_concept(t
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2744,7 +2752,7 @@ def test_consistency_skos_deleted_point_predelete_tag_reconciles_placeholder(tmp
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN count(*)",
             params={"cid": foo},
         ).result_set == [[0]], label
@@ -2755,14 +2763,14 @@ def test_consistency_skos_deleted_point_predelete_tag_reconciles_placeholder(tmp
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2802,7 +2810,7 @@ def test_consistency_skos_entity_tagged_keeps_holderless_placeholder(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN count(*)",
             params={"cid": foo},
         ).result_set == [[1]], label
@@ -2813,14 +2821,14 @@ def test_consistency_skos_entity_tagged_keeps_holderless_placeholder(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2860,7 +2868,7 @@ def test_consistency_skos_reconcile_keeps_placeholder_held_by_later_deleted_enti
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN count(*)",
             params={"cid": foo},
         ).result_set == [[1]], label
@@ -2871,14 +2879,14 @@ def test_consistency_skos_reconcile_keeps_placeholder_held_by_later_deleted_enti
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2914,10 +2922,10 @@ def test_consistency_skos_deferred_tag_for_deleted_entity_does_not_retry_edge(tm
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH ()-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set == [[0]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN count(*)",
             params={"cid": foo},
         ).result_set == [[1]], label
@@ -2928,14 +2936,14 @@ def test_consistency_skos_deferred_tag_for_deleted_entity_does_not_retry_edge(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2976,7 +2984,7 @@ def test_consistency_skos_unlabeled_delete_prunes_sim_tags_for_reconcile(tmp_pat
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN count(*)",
             params={"cid": foo},
         ).result_set == [[0]], label
@@ -2987,14 +2995,14 @@ def test_consistency_skos_unlabeled_delete_prunes_sim_tags_for_reconcile(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3031,7 +3039,7 @@ def test_consistency_skos_deferred_tag_for_recreated_entity_retries_edge(tmp_pat
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
             params={"cid": later},
         ).result_set == [[1]], label
@@ -3042,14 +3050,14 @@ def test_consistency_skos_deferred_tag_for_recreated_entity_retries_edge(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3086,7 +3094,7 @@ def test_consistency_skos_inline_tag_before_delete_recreate_dropped(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH ()-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set == [[0]], label
         verdict = consistency.check_consistency(log_path, proj)
@@ -3096,14 +3104,14 @@ def test_consistency_skos_inline_tag_before_delete_recreate_dropped(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3144,7 +3152,7 @@ def test_consistency_skos_pending_untag_kept_with_pending_tag(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH ()-[r:TAGGED]->(:Concept) RETURN count(r)"
         ).result_set == [[0]], label
         verdict = consistency.check_consistency(log_path, proj)
@@ -3154,14 +3162,14 @@ def test_consistency_skos_pending_untag_kept_with_pending_tag(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3196,12 +3204,12 @@ def test_consistency_skos_promoted_only_snapshot_tags_feed_hints(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": det},
         ).result_set
         assert row and row[0][0] == "superseded", (label, row)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": survivor},
         ).result_set == [[1]], label
@@ -3212,14 +3220,14 @@ def test_consistency_skos_promoted_only_snapshot_tags_feed_hints(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3267,7 +3275,7 @@ def test_consistency_skos_dead_point_snapshots_mint_no_phantom_concepts(tmp_path
 
     def _assert_parity(label: str) -> None:
         for cid in ghosts:
-            assert proj.g.query(
+            assert _gq(proj, 
                 "MATCH (c:Concept {id:$cid}) RETURN count(*)",
                 params={"cid": cid},
             ).result_set == [[0]], (label, cid)
@@ -3278,14 +3286,14 @@ def test_consistency_skos_dead_point_snapshots_mint_no_phantom_concepts(tmp_path
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3327,7 +3335,7 @@ def test_consistency_skos_deleted_point_cids_do_not_hold_placeholder_in_hints(tm
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.prefLabel",
             params={"cid": foo},
         ).result_set
@@ -3339,14 +3347,14 @@ def test_consistency_skos_deleted_point_cids_do_not_hold_placeholder_in_hints(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3388,7 +3396,7 @@ def test_consistency_skos_revised_tags_none_clears_hint_holder(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.prefLabel",
             params={"cid": foo},
         ).result_set
@@ -3400,14 +3408,14 @@ def test_consistency_skos_revised_tags_none_clears_hint_holder(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3454,7 +3462,7 @@ def test_consistency_skos_snapshot_clear_resets_entity_tag_holders(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.prefLabel",
             params={"cid": foo},
         ).result_set
@@ -3466,14 +3474,14 @@ def test_consistency_skos_snapshot_clear_resets_entity_tag_holders(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3524,7 +3532,7 @@ def test_consistency_skos_reconcile_before_later_supersede_deletes_placeholder(t
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN count(*)",
             params={"cid": det},
         ).result_set == [[0]], label
@@ -3535,14 +3543,14 @@ def test_consistency_skos_reconcile_before_later_supersede_deletes_placeholder(t
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3586,7 +3594,7 @@ def test_consistency_skos_reconcile_requires_entity_to_hold_placeholder(tmp_path
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": det},
         ).result_set
@@ -3598,14 +3606,14 @@ def test_consistency_skos_reconcile_requires_entity_to_hold_placeholder(tmp_path
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3636,12 +3644,12 @@ def test_consistency_skos_entity_tagged_to_same_placeholder_keeps_it(tmp_path):
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": det},
         ).result_set
         assert row and row[0][0] == "live", (label, row)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": det},
         ).result_set == [[1]], label
@@ -3652,14 +3660,14 @@ def test_consistency_skos_entity_tagged_to_same_placeholder_keeps_it(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3701,12 +3709,12 @@ def test_consistency_skos_hint_reconcile_uses_resolved_supersede_target(tmp_path
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": det},
         ).result_set
         assert row and row[0][0] == "superseded", (label, row)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": baz},
         ).result_set == [[1]], label
@@ -3717,14 +3725,14 @@ def test_consistency_skos_hint_reconcile_uses_resolved_supersede_target(tmp_path
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3776,16 +3784,16 @@ def test_consistency_skos_hint_resolves_supersede_for_non_point_entities(tmp_pat
     ]
 
     def _assert_parity(label: str) -> None:
-        row = proj.g.query(
+        row = _gq(proj, 
             "MATCH (c:Concept {id:$cid}) RETURN c.status",
             params={"cid": det},
         ).result_set
         assert row and row[0][0] == "superseded", (label, row)
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Object {id:'o1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": baz},
         ).result_set == [[1]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p2'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": baz},
         ).result_set == [[1]], label
@@ -3796,14 +3804,14 @@ def test_consistency_skos_hint_resolves_supersede_for_non_point_entities(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3840,11 +3848,11 @@ def test_consistency_skos_supersede_repoint_requires_target_present_at_seq(tmp_p
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": r_cid},
         ).result_set == [[1]], label
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
             params={"cid": z_cid},
         ).result_set == [[0]], label
@@ -3855,14 +3863,14 @@ def test_consistency_skos_supersede_repoint_requires_target_present_at_seq(tmp_p
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3902,7 +3910,7 @@ def test_consistency_skos_supersede_broader_repoint_requires_target_present(tmp_
     ]
 
     def _assert_parity(label: str) -> None:
-        assert proj.g.query(
+        assert _gq(proj, 
             "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": a_cid, "b": b_cid},
         ).result_set == [[1]], label
@@ -3913,14 +3921,14 @@ def test_consistency_skos_supersede_broader_repoint_requires_target_present(tmp_
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        _wipe(proj)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:

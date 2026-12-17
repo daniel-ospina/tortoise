@@ -21089,7 +21089,8 @@ class FalkorProjection(
                 "AND coalesce(det.status, 'live') = 'live' "
                 "AND coalesce(det.supersededBy, '') = '' "
             )
-            self.g.query(
+            self._exec_skos_cypher(
+                self.g,
                 "MATCH (det:Concept {id:$cid}) "
                 "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
                 + _live_pred
@@ -21101,13 +21102,14 @@ class FalkorProjection(
                 "AND NOT (det)-[:EXACT_MATCH]-() "
                 "AND NOT (det)<-[:TAGGED]-() "
                 "DELETE det",
-                params={"cid": _det_cid},
+                {"cid": _det_cid},
             )
 
         def _ensure_placeholder_concept(_det_cid: str, _label: str) -> None:
-            _row = self.g.query(
+            _row = self._exec_skos_cypher(
+                self.g,
                 "MATCH (c:Concept {id:$cid}) RETURN count(c)",
-                params={"cid": _det_cid},
+                {"cid": _det_cid},
             ).result_set
             if _row and _row[0][0]:
                 return
@@ -21117,7 +21119,8 @@ class FalkorProjection(
             )
             from tortoise.ids import normalize_tag_name
 
-            self.g.query(
+            self._exec_skos_cypher(
+                self.g,
                 "MERGE (s:ConceptScheme {id:$sid}) "
                 "ON CREATE SET s.slug=$sslug, s.role='topic', "
                 "              s.governanceMode='open', s.title='Topics' "
@@ -21126,7 +21129,7 @@ class FalkorProjection(
                 "              c.slug=$slug, c.prefLabel=$pref, "
                 "              c.altLabels=[], c.status='live', "
                 "              c.origin='runtime'",
-                params={
+                {
                     "sid": DEFAULT_TOPIC_SCHEME_ID,
                     "sslug": DEFAULT_TOPIC_SCHEME_SLUG,
                     "cid": _det_cid,
@@ -21168,16 +21171,18 @@ class FalkorProjection(
                 # edge and delete it under the as-of-seq live predicate.
                 if (isinstance(_elbl, str)
                         and _elbl in _CANONICAL_ENTITY_LABELS):
-                    self.g.query(
+                    self._exec_skos_cypher(
+                        self.g,
                         f"MATCH (e:{_elbl} {{id:$eid}})-"
                         "[r:TAGGED]->(d:Concept {id:$det}) DELETE r",
-                        params={"eid": _eid, "det": _det},
+                        {"eid": _eid, "det": _det},
                     )
                 else:
-                    self.g.query(
+                    self._exec_skos_cypher(
+                        self.g,
                         "MATCH (e)-[r:TAGGED]->(d:Concept {id:$det}) "
                         "WHERE e.id=$eid DELETE r",
-                        params={"eid": _eid, "det": _det},
+                        {"eid": _eid, "det": _det},
                     )
                 if not any(e[2] == _det for e in _sim_tagged_edges):
                     _delete_orphan_placeholder(_det, treat_live=True)
@@ -21197,21 +21202,24 @@ class FalkorProjection(
                             and (_sd_lbl is None or _e[0] == _sd_lbl))
                 }
                 if _sd_lbl is None or _sd_lbl not in _CANONICAL_ENTITY_LABELS:
-                    self.g.query(
+                    self._exec_skos_cypher(
+                        self.g,
                         "MATCH (e)-[r:TAGGED]->(:Concept) WHERE e.id=$id "
                         "DELETE r",
-                        params={"id": _sd_id},
+                        {"id": _sd_id},
                     )
                 else:
-                    self.g.query(
+                    self._exec_skos_cypher(
+                        self.g,
                         f"MATCH (e:{_sd_lbl} {{id:$id}})-[r:TAGGED]->(:Concept) "
                         "DELETE r",
-                        params={"id": _sd_id},
+                        {"id": _sd_id},
                     )
                 continue
             if _kind == "mint_concepts":
                 for _rec in _tev:
-                    self.g.query(
+                    self._exec_skos_cypher(
+                        self.g,
                         "MERGE (s:ConceptScheme {id:$sid}) "
                         "ON CREATE SET s.slug=$sslug, s.role=$srole, "
                         "              s.governanceMode='open', s.title=$stitle "
@@ -21220,7 +21228,7 @@ class FalkorProjection(
                         "              c.slug=$slug, c.prefLabel=$pref, "
                         "              c.altLabels=$alts, c.status=$status, "
                         "              c.origin=$origin",
-                        params={
+                        {
                             "sid": _rec.scheme_id,
                             "sslug": _rec.scheme_slug,
                             "srole": getattr(_rec, "scheme_role", "topic") or "topic",
@@ -21338,9 +21346,10 @@ class FalkorProjection(
                 if _tm == 0 and _tr == "absent":
                     _target_exists = False
                     if isinstance(_cid_t, str) and _cid_t:
-                        _target_exists = bool(self.g.query(
+                        _target_exists = bool(self._exec_skos_cypher(
+                            self.g,
                             "MATCH (c:Concept {id:$cid}) RETURN count(c)",
-                            params={"cid": _cid_t},
+                            {"cid": _cid_t},
                         ).result_set[0][0])
                     if (_target_exists and isinstance(_elbl_t, str)
                             and isinstance(_eid_t, str)):
