@@ -20790,8 +20790,10 @@ class FalkorProjection(
         # from the restored :PackManifest nodes before materialising HAS_KIND.
         with _replay_write_scope():
             seed_tenant_manifest_type_schemes(self)
-        if _needs_shipped:
-            self._materialize_rebuild_kind_concept_edges()
+        # HAS_KIND/HAS_GENRE materialisation runs AFTER the SKOS sweep below:
+        # a tag-minted placeholder Concept does not exist until the sweep's
+        # `mint_concepts`/`point_tags` entries run, and `origin/main` synced
+        # tags before materialising so those edges landed.
         # Chronological Concept vocabulary the journal fold (`_fold_journal_skos`)
         # holds at each seq: shipped baseline (seeded above), every
         # `ConceptCreated` (deriving the id like `_upsert_concept`), and every
@@ -21437,6 +21439,8 @@ class FalkorProjection(
             except Exception:
                 logger.exception(
                     "rebuild_all: deferred %s fold failed", _dkind)
+        if _needs_shipped:
+            self._materialize_rebuild_kind_concept_edges()
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator
