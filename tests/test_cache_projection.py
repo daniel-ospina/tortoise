@@ -1969,7 +1969,7 @@ _UNWRAP_MARK = "jsonb_typeof(payload -> 'event') = 'object'"
 #: is materialised by the record and must not be excluded by the single-row
 #: door), so the pattern tolerates both the closing paren and its absence and
 #: matches the LAST `->> '<key>' … = %s` in the statement.
-_ID_CLAUSE_RE = re.compile(r"->> '(\w+)'\)? = %s")
+_ID_CLAUSE_RE = re.compile(r"->> '(\w+)'\)? = (?:ANY\()?%s")
 
 #: The event types the id narrowing covers, READ OUT OF THE STATEMENT (review
 #: round 2, P2). It used to be hardcoded here, which made the fake unable to fail
@@ -2114,7 +2114,11 @@ def _project_journal_rows(sql: str, rows, params):
             row = dict(row)
             nested = payload.get("event") if isinstance(payload, dict) else None
             src = nested if (unwrap and isinstance(nested, dict)) else (payload or {})
-            row["event_type"] = row.get("event_type") or src.get("type")
+            row["event_type"] = (
+                row.get("event_type")
+                or src.get("type")
+                or (payload.get("type") if isinstance(payload, dict) else None)
+            )
             row["event_kind"] = src.get("eventKind")
             row["object_name"] = src.get("object")
             if _selects_target_object_id:
@@ -2144,12 +2148,16 @@ def _project_journal_rows(sql: str, rows, params):
                 _etype = row.get("event_type")
                 _about_list = (about if isinstance(about, (list, tuple))
                                else ([about] if about else []))
-                name_match = (
+                _is_recorded = (
                     _etype == "EventRecorded"
+                    or (not from_record and _etype is None)
+                )
+                name_match = (
+                    _is_recorded
                     and row.get("object_name") in (keys_names or ())
                 )
                 about_match = (
-                    _etype == "EventRecorded"
+                    _is_recorded
                     and (any(w in (keys_about_ent or ()) for w in _about_list)
                          or any(w in (keys_about_camel or ())
                                 for w in _about_list))
@@ -2227,6 +2235,17 @@ class _FakeCursor:
             self._current = self._rows.get("source_history", [])
         elif table == "journal_event":
             self._current = _project_journal_rows(sql, self._current, params)
+        elif table == "record_lifecycle_events_for_batch":
+            # #16656: narrowed lifecycle reads route through the hardened
+            # SECURITY DEFINER RPC `(graph_id, names, ids, limit)`. Project
+            # `journal_event` fixtures with the exact batch semantics.
+            graph_id, names, ids, lim = params
+            rpc_rows = _project_journal_rows(
+                cp._LIFECYCLE_EVENTS_FOR_BATCH_SQL,
+                self._rows.get("journal_event", []),
+                (self._tenant, graph_id, names, names, names, ids, ids),
+            )
+            self._current = rpc_rows[:lim] if lim is not None else rpc_rows
 
     def fetchall(self):
         return list(self._current)

@@ -400,21 +400,20 @@ def test_overlay_record_beats_resident_falkor_status(pg_sdk, monkeypatch):
         f"expected exactly one batched lifecycle scan, "
         f"got {conn.lifecycle_scans}")
 
-    # The ONE scan used the batch SQL with the exact params: the three name arms
-    # carry the sorted names, the id arm carries the sorted ids, and the
-    # `targetObjectId` arm (#16224) binds the same id set again.
+    # #16656: the ONE scan routes through the hardened SECURITY DEFINER RPC
+    # with the sorted names and sorted ids and ZERO caller-supplied `org_id`.
     journal = [row for row in conn.executed
-               if "journal_event" in " ".join(row[0].split())]
+               if "record_lifecycle_events_for_batch" in " ".join(row[0].split())]
     assert len(journal) == 1, (
-        f"expected 1 journal_event query, got {len(journal)}")
+        f"expected 1 lifecycle RPC query, got {len(journal)}")
     sql, params = journal[0]
     flat = " ".join(sql.split())
-    assert "= ANY(%s::text[])" in flat
-    assert "?| %s::text[]" in flat
+    assert "FROM public.record_lifecycle_events_for_batch(" in flat
     assert params == (
-        conn.org_id, "graph-16472",
-        ["Agent", "One"], ["Agent", "One"], ["Agent", "One"],
-        ["obj-0", "subj-0"], ["obj-0", "subj-0"],
+        "graph-16472",
+        ["Agent", "One"],
+        ["obj-0", "subj-0"],
+        None,
     )
 
 
@@ -498,12 +497,11 @@ def test_lifecycle_events_batch_targets_and_ids():
     assert [e.target_id for e in got] == ["obj-0"]
     (sql, params), = cur.calls
     flat = " ".join(sql.split())
-    assert "= ANY(%s::text[])" in flat
-    assert "?| %s::text[]" in flat
-    # #16224: the fifth arm binds the same id set for the `targetObjectId`
-    # coordinate, so the batch carries a second `ids` parameter.
-    assert params == ("o", "g", ["One"], ["One"], ["One"],
-                      ["obj-0"], ["obj-0"])
+    # #16656: narrowed batch reads route through the hardened SECURITY DEFINER
+    # RPC with zero caller-supplied `org_id` parameter (tenant comes from
+    # `app.current_org_id`).
+    assert "FROM public.record_lifecycle_events_for_batch(" in flat
+    assert params == ("g", ["One"], ["obj-0"], None)
 
     # Both axes empty (nothing but non-strings) -> zero reads.
     empty = _Cur()
@@ -545,7 +543,7 @@ def test_rank_options_one_hop_hydrates_overlay_once(pg_sdk, monkeypatch):
             norm = " ".join(sql.split())
             if "set_config" in norm or "pg_roles" in norm:
                 self._one = (org_id, False)
-            elif "journal_event" in norm:
+            elif "journal_event" in norm or "record_lifecycle_events_for_batch" in norm:
                 lifecycle_scans.append(1)
                 self._rows = []
                 self._one = None
