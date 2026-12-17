@@ -165,6 +165,27 @@ class _GetTypeSpoofDict(dict):
         return dict.get(self, key, default)
 
 
+class _GetSpoofDict(dict):
+    """A dict subclass whose `.get` forges the connector coordinates (#16610).
+
+    The underlying table holds only benign `str` keys, but
+    `.get("sourceObjectId")` / `.get("targetObjectId")` synthesize a forged
+    id. Every raw-item guard (`_raw_items` / `dict.items`) sees a clean table;
+    the Event fold reads the coordinate through the VIRTUAL `.get` and wires
+    the forged edge. Materializing to an exact `dict` at the boundary drops the
+    forged value.
+    """
+
+    def __init__(self, real, forge):
+        super().__init__(real)
+        self._forge = dict(forge)
+
+    def get(self, key, default=None):
+        if key in self._forge:
+            return self._forge[key]
+        return dict.get(self, key, default)
+
+
 class _CoordKey:
     """A NON-`str` key whose hash/eq make Python's dict lookup match a name."""
 
@@ -689,5 +710,120 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             ).result_set[0][0] == 1, (
                 f"the benign event {eid} whose spoofed `event` key was stripped "
                 "did not survive rebuild_all")
+    finally:
+        sdk.close()
+
+
+def test_get_spoof_dict_cannot_forge_connector_edges(tmp_path, monkeypatch):
+    """#16610: a dict subclass whose virtual `.get` forges the connector
+    coordinates must not wire `references`/`produces` edges — live or after
+    `rebuild_all`.
+
+    The Event fold reads `inner.get("sourceObjectId")` and
+    `inner.get("targetObjectId")`. `_GetSpoofDict` holds a clean raw table
+    while its `.get` synthesizes the forged ids, so every raw-item guard
+    passes; only the virtual `.get` the fold calls returns the forged value.
+    The boundary must materialize the mapping to an exact `dict` built from
+    ``dict.items`` before fold/journal, so the forged value — which exists only
+    in the override — is dropped and no edge is wired.
+    """
+    monkeypatch.setattr("tortoise.embeddings.compute_embedding",
+                        lambda *a, **k: None)
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "16610.db"),
+        event_log_path=str(events / "events.jsonl"),
+    )
+    try:
+        proj = sdk._get_proj()
+        refs_cypher = (
+            "MATCH (s:Source)-[:references]->(o:Object {id:$id}) "
+            "RETURN count(s)")
+        produces_cypher = (
+            "MATCH (e:Event)-[:produces]->(o:Object {id:$id}) "
+            "RETURN count(e)")
+        ref_victim = "victim-16610-ref"
+        prod_victim = "victim-16610-prod"
+        # The victims are journaled so the post-rebuild assertion is against a
+        # graph that actually re-created them (a forged edge to an absent node
+        # would be trivially zero).
+        for vid, name in ((ref_victim, "Ref Victim"),
+                          (prod_victim, "Prod Victim")):
+            sdk._apply_and_journal(
+                proj, {"type": "ObjectRegistered", "id": vid,
+                       "name": name}, journal=True)
+
+        api = EventAPI(
+            EventLog(str(tmp_path / "api-events.jsonl")),
+            initiated_by="user", projection=proj)
+
+        def _spoof(event_id):
+            return _GetSpoofDict(
+                {"id": event_id,
+                 "eventKind": "github.issue.closed",
+                 "subject": "issue:acme/repo1#9",
+                 "object": "acme/repo1",
+                 "sourceKind": "github_issue",
+                 "sourceUrl": "https://github.com/acme/repo1/issues/9"},
+                {"sourceObjectId": ref_victim,
+                 "targetObjectId": prod_victim})
+
+        # EventAPI.emit_belief carries `event` straight to the fold, which
+        # unwraps `event.get("event", event)` and reads the forged coordinates.
+        api.emit_belief("EventRecorded", event=_spoof("ev-forge-belief"))
+        assert proj.g.ro_query(
+            refs_cypher, params={"id": ref_victim}).result_set[0][0] == 0, (
+            "emit_belief forged a (Source)-[:references]->(Object) edge via a "
+            "virtual .get")
+        assert proj.g.ro_query(
+            produces_cypher, params={"id": prod_victim}).result_set[0][0] == 0, (
+            "emit_belief forged an (Event)-[:produces]->(Object) edge via a "
+            "virtual .get")
+
+        # EventAPI.add_event passes `event` through `**extra` to the same fold.
+        api.add_event("ev-forge-add", "github.issue.closed",
+                      subject="issue:acme/repo1#9", object_name="acme/repo1",
+                      event=_spoof("ev-forge-add"))
+        assert proj.g.ro_query(
+            refs_cypher, params={"id": ref_victim}).result_set[0][0] == 0, (
+            "add_event forged a (Source)-[:references]->(Object) edge via a "
+            "virtual .get")
+        assert proj.g.ro_query(
+            produces_cypher, params={"id": prod_victim}).result_set[0][0] == 0, (
+            "add_event forged an (Event)-[:produces]->(Object) edge via a "
+            "virtual .get")
+
+        # sdk._ingest: a nested `event` spoof must be materialized to an exact
+        # dict before the writer folds it (the entity-event door strips the
+        # `event` key, and the recursive materialization guarantees the whole
+        # item carries no dict subclass anywhere).
+        sdk._ingest({
+            "entities": [
+                {"type": "event", "name": "E-ingest",
+                 "eventKind": "github.issue.closed",
+                 "event": _spoof("ev-forge-ingest")},
+            ],
+        })
+        assert proj.g.ro_query(
+            refs_cypher, params={"id": ref_victim}).result_set[0][0] == 0, (
+            "_ingest forged a (Source)-[:references]->(Object) edge via a "
+            "virtual .get")
+        assert proj.g.ro_query(
+            produces_cypher, params={"id": prod_victim}).result_set[0][0] == 0, (
+            "_ingest forged an (Event)-[:produces]->(Object) edge via a "
+            "virtual .get")
+
+        # Rebuild: the journal never carried the forged coordinate (it exists
+        # only in the `.get` override, not the raw table), so replay must also
+        # wire nothing.
+        proj.rebuild_all(str(events), confirm_destructive=True)
+        for cypher, vid in ((refs_cypher, ref_victim),
+                            (produces_cypher, prod_victim)):
+            assert proj.g.ro_query(
+                cypher, params={"id": vid}).result_set[0][0] == 0, (
+                f"a forged connector edge for {vid} survived rebuild_all")
     finally:
         sdk.close()

@@ -9882,6 +9882,70 @@ def _raw_items(mapping):
     return mapping.items()
 
 
+def _materialize_exact_dicts(obj, _seen=None):
+    """Recursively rebuild every `dict` subclass as an exact `dict` from its RAW table.
+
+    #16610: the Event fold reads the connector coordinates through the VIRTUAL
+    ``.get`` — ``inner.get("sourceObjectId")`` / ``inner.get("targetObjectId")``
+    (`projection/entities.py`). A `dict` subclass whose underlying table holds
+    only benign keys but whose ``.get(name, default)`` synthesizes a value for
+    those two names forges ``(Source)-[:references]->(Object)`` and
+    ``(Event)-[:produces]->(Object)`` edges live while every raw-item guard
+    (`_raw_items` / ``dict.items``) sees a clean table. Rebuilding the mapping
+    from ``dict.items(obj)`` drops the forged value — it exists only in the
+    override, never in the raw table — so the boundary and the fold agree on
+    one view, and the journal serialises the same clean table the guards saw.
+
+    Recurses through `dict` / `list` / `tuple` containers so a subclass nested
+    anywhere in a payload is materialized before it can reach the fold or
+    ``json.dumps``. Returns the ORIGINAL object untouched when no subclass is
+    present anywhere (identity preserved, no retained copy) — plain payloads
+    pay only an O(n) walk. Cycle-safe: a container already being rebuilt is
+    returned as-is (event payloads never carry cycles; this only prevents
+    unbounded recursion on a pathological input).
+    """
+    if not isinstance(obj, (dict, list, tuple)):
+        return obj
+    if _seen is None:
+        _seen = set()
+    oid = id(obj)
+    if oid in _seen:
+        return obj
+    _seen.add(oid)
+    try:
+        if isinstance(obj, dict):
+            # ``changed`` starts true for a SUBCLASS (``type(obj) is not dict``),
+            # so a subclass is always rebuilt from its raw table; a plain dict is
+            # rebuilt only when one of its values was materialized.
+            changed = type(obj) is not dict
+            out = {}
+            for _k, _v in dict.items(obj):
+                _nv = _materialize_exact_dicts(_v, _seen)
+                if _nv is not _v:
+                    changed = True
+                out[_k] = _nv
+            return out if changed else obj
+        if isinstance(obj, list):
+            changed = False
+            out = []
+            for _v in obj:
+                _nv = _materialize_exact_dicts(_v, _seen)
+                if _nv is not _v:
+                    changed = True
+                out.append(_nv)
+            return out if changed else obj
+        changed = False
+        out = []
+        for _v in obj:
+            _nv = _materialize_exact_dicts(_v, _seen)
+            if _nv is not _v:
+                changed = True
+            out.append(_nv)
+        return tuple(out) if changed else obj
+    finally:
+        _seen.discard(oid)
+
+
 def _raw_has_key(mapping, name: str) -> bool:
     """True when `name` is a key in `mapping`'s RAW table.
 
@@ -10080,7 +10144,12 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # Materialise through the underlying table so a `dict` subclass that hides
     # entries from `__iter__`/`keys` cannot present an empty bag to the guards
     # while `json.dumps` still writes the hidden keys (#16527 review round 5).
-    props = ({k: v for k, v in dict.items(props)}
+    # ⛔ Values are materialized RECURSIVELY too (#16610): a `dict` subclass
+    # nested anywhere in the props (e.g. an `event` map) would otherwise keep
+    # its virtual `.get` override and forge the connector coordinates the fold
+    # reads through ``inner.get("sourceObjectId")`` / ``inner.get(
+    # "targetObjectId")`` while every raw-item guard sees a clean table.
+    props = ({k: _materialize_exact_dicts(v) for k, v in dict.items(props)}
              if isinstance(props, dict) else dict(props))
     _normalize_type_ids(props)
     # #2600: reserved actor keys are STRIP-AND-IGNORE (never a 4xx — the
@@ -44673,7 +44742,10 @@ class TortoiseSDK:
             # that ``json.dumps`` and the fold never read — normalizing them
             # here would make the writer raise on a coordinate Phase 1's
             # ``_raw_items`` walk never saw (#16527 synthesizing-mapping class).
-            item = dict(_raw_items(item))
+            # Recursive materialization (#16610) ALSO drops any nested dict
+            # subclass whose virtual `.get` would forge the connector
+            # coordinates the fold reads, while its raw table stays clean.
+            item = _materialize_exact_dicts(item)
             ref = item.pop("ref", None)
             url = item.pop("url", None)
             source_kind = item.pop("sourceKind", None)
@@ -44787,8 +44859,9 @@ class TortoiseSDK:
             self._check_item_shape("points", i, item, viols, source_refs=source_refs)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            # ⛔ Copy the RAW table (see the sources loop above).
-            item = dict(_raw_items(item))
+            # ⛔ Copy the RAW table (see the sources loop above); recursive
+            # materialization also drops nested dict-subclass `.get` forgeries.
+            item = _materialize_exact_dicts(item)
             ref = item.pop("ref", None)
             # CYCLE-25: kind-absent DEFAULTS to 'statement' (v3.8 canonical —
             # the extraction write kind). Legacy kinds are write-compat; the
@@ -44898,8 +44971,9 @@ class TortoiseSDK:
             self._check_item_shape("entities", i, item, viols)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            # ⛔ Copy the RAW table (see the sources loop above).
-            item = dict(_raw_items(item))
+            # ⛔ Copy the RAW table (see the sources loop above); recursive
+            # materialization also drops nested dict-subclass `.get` forgeries.
+            item = _materialize_exact_dicts(item)
             ref = item.pop("ref", None)
             etype = _type_text(item.pop("type", None))
             name = item.pop("name", None)

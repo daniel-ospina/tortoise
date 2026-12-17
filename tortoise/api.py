@@ -3191,6 +3191,20 @@ class EventAPI:
         # replay could restore (#9231 review P2).
         from . import live_write
 
+        # #16610: materialize any `dict` subclass in the payload to an exact
+        # `dict` from its raw table BEFORE the fold and the journal. The Event
+        # fold reads the connector coordinates via the VIRTUAL `.get`
+        # (`inner.get("sourceObjectId")` / `inner.get("targetObjectId")`), so a
+        # `dict` subclass with a clean raw table but a lying `.get` would forge
+        # `(Source)-[:references]->(Object)` / `produces` edges while every
+        # raw-item guard above saw nothing. Runs AFTER those guards (so their
+        # non-exact-`str` / server-managed-key refusals still see the raw table)
+        # and AFTER the stamp, immediately before the commit point — the one
+        # seam every EventAPI door (`add_event` / `add_object` / `emit_belief` /
+        # `add_point`) funnels through. Plain payloads are returned untouched.
+        from .sdk import _materialize_exact_dicts
+        event = _materialize_exact_dicts(event)
+
         live_write.write(
             event, log=self.log, durable=getattr(self.log, "durable", True),
             projection=self.projection, scope_label="event_api._emit")
