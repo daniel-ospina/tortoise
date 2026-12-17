@@ -318,6 +318,32 @@ class _Upstream:
         #: Answer the FIRST id of a batch and then stall with keepalives: the shape
         #: that shows whether a timeout keeps the replies it already received.
         self.answer_first_then_stall = False
+        #: When set to `(status, content_type, raw_bytes, extra_headers, stop_event)`,
+        #: stream that non-SSE body ONE BYTE every 40 ms so plain `response.read()`
+        #: outlives the bridge wall clock (#15593). A per-request `stop_event`
+        #: avoids resetting a shared event before the previous task wakes.
+        self.trickle: tuple[
+            int, bytes, bytes, list[tuple[bytes, bytes]], threading.Event
+        ] | None = None
+
+    async def _send_trickle(self, send) -> None:
+        status, content_type, raw, extra_headers, stop = self.trickle
+        with contextlib.suppress(Exception):
+            await send({
+                "type": "http.response.start",
+                "status": status,
+                "headers": [(b"content-type", content_type), *extra_headers],
+            })
+            for index in range(len(raw)):
+                if stop.is_set() or self.release.is_set():
+                    break
+                await send({
+                    "type": "http.response.body",
+                    "more_body": True,
+                    "body": raw[index : index + 1],
+                })
+                await asyncio.sleep(0.04)
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
 
     async def _answer_first_then_stall(self, request_id, send) -> None:
         """One id answered, the rest never — with keepalives, until `release`."""
@@ -382,6 +408,9 @@ class _Upstream:
         })
 
         method = payload.get("method") if isinstance(payload, dict) else None
+        if self.trickle is not None:
+            await self._send_trickle(send)
+            return
         if self.answer_first_then_stall and isinstance(payload, list):
             await self._answer_first_then_stall(payload[0]["id"], send)
             return
@@ -2037,8 +2066,8 @@ def test_a_READ_timeout_names_the_read_bound_that_fired():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
-            yield ": keepalive"
+        def iter_bytes(self):
+            yield b": keepalive\n"
             raise httpx.ReadTimeout("read timed out")
 
     class _NoHeaders:
@@ -2152,7 +2181,7 @@ def test_a_DATA_only_stream_still_hits_the_wall_clock():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             # Bounded in TIME, not by iteration count: 200k tight iterations were
             # measured to cross a 0.3 s deadline with only ~2.4x headroom, so a faster
             # host exhausted the generator FIRST and the case red then reported "the
@@ -2161,9 +2190,11 @@ def test_a_DATA_only_stream_still_hits_the_wall_clock():
             import time
 
             for _ in range(1_000):
-                yield ('data: {"jsonrpc": "2.0", "method": "notifications/progress", '
-                       '"params": {"progressToken": 1, "progress": 1}}')
-                yield ""
+                yield (
+                    b'data: {"jsonrpc": "2.0", "method": "notifications/progress", '
+                    b'"params": {"progressToken": 1, "progress": 1}}\n'
+                )
+                yield b"\n"
                 time.sleep(0.001)
 
     class _Client:
@@ -2212,15 +2243,17 @@ def test_a_MIXED_stream_is_not_reported_as_keepalives_only():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
-            yield ('data: {"jsonrpc": "2.0", "method": "notifications/progress", '
-                   '"params": {"progressToken": 1, "progress": 1}}')
-            yield ""
+        def iter_bytes(self):
+            yield (
+                b'data: {"jsonrpc": "2.0", "method": "notifications/progress", '
+                b'"params": {"progressToken": 1, "progress": 1}}\n'
+            )
+            yield b"\n"
             # The budget expires while the endpoint is quiet, so the NEXT line to
             # arrive is a keepalive — the timing that used to decide the wording.
             time.sleep(0.4)
-            yield ": keepalive"
-            yield ": keepalive"
+            yield b": keepalive\n"
+            yield b": keepalive\n"
 
     class _Client:
         def stream(self, *_a, **_k):
@@ -2259,14 +2292,14 @@ def test_a_PURE_keepalive_stream_is_reported_as_keepalives():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             # Bounded in TIME, not only in count: a tight loop of 200k trivial lines
             # finished in ~30 ms — before the 0.2 s budget — so the stream ENDED and
             # the case measured the no-reply guard instead of the clock.
             import time
 
             for _ in range(1_000):
-                yield ": keepalive"
+                yield b": keepalive\n"
                 time.sleep(0.002)
 
     class _Client:
@@ -2305,13 +2338,13 @@ def test_a_MALFORMED_event_still_counts_as_a_stream_that_sent_something():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             import time
 
-            yield "data: {not json"
-            yield ""
+            yield b"data: {not json\n"
+            yield b"\n"
             for _ in range(1_000):
-                yield ": keepalive"
+                yield b": keepalive\n"
                 time.sleep(0.002)
 
     class _Client:
@@ -2364,12 +2397,12 @@ def test_a_MALFORMED_only_stream_still_hits_the_wall_clock():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             import time
 
             for _ in range(1_000):
-                yield "data: {not json"
-                yield ""
+                yield b"data: {not json\n"
+                yield b"\n"
                 time.sleep(0.001)
 
     class _Client:
@@ -2429,11 +2462,11 @@ def test_an_event_that_never_TERMINATES_still_hits_the_wall_clock():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             import time
 
             for _ in range(1_000):
-                yield "data: {not json"
+                yield b"data: {not json\n"
                 time.sleep(0.001)
 
     class _Client:
@@ -2493,16 +2526,16 @@ def test_an_event_straddling_the_deadline_by_more_lines_is_cut():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             # The first line lands at t=0, INSIDE the budget; at 1 ms/line the deadline
             # passes around line 300, so this event straddles it by `late` lines.
-            yield 'data: {"jsonrpc": "2.0", "id": 14, "result": {"items": ['
+            yield b'data: {"jsonrpc": "2.0", "id": 14, "result": {"items": [\n'
             for index in range(total_lines):
                 time.sleep(0.001)
-                yield f"data: {index},"
+                yield f"data: {index},\n".encode()
             time.sleep(0.001)
-            yield "data: 999]}}"
-            yield ""
+            yield b"data: 999]}}\n"
+            yield b"\n"
 
     class _Client:
         def stream(self, *_args, **_kwargs):
@@ -2557,12 +2590,12 @@ def test_a_reply_arriving_just_past_the_deadline_is_still_relayed():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             # The whole event lands AFTER the deadline: the read was slow, not the
             # server absent. Both lines still arrive inside the httpx read bound.
             time.sleep(budget + 0.05)
-            yield 'data: {"jsonrpc": "2.0", "id": 12, "result": {"ok": true}}'
-            yield ""
+            yield b'data: {"jsonrpc": "2.0", "id": 12, "result": {"ok": true}}\n'
+            yield b"\n"
 
     class _Client:
         def stream(self, *_args, **_kwargs):
@@ -2612,13 +2645,13 @@ def test_a_reply_split_across_data_lines_is_still_relayed():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             # The whole event lands past the deadline, split over three data lines —
             # the shape a pretty-printed JSON-RPC reply takes.
             time.sleep(budget + 0.05)
-            yield 'data: {"jsonrpc": "2.0", "id": 12, "result": {'
-            yield 'data:   "ok": true}}'
-            yield ""
+            yield b'data: {"jsonrpc": "2.0", "id": 12, "result": {\n'
+            yield b'data:   "ok": true}}\n'
+            yield b"\n"
 
     class _Client:
         def stream(self, *_args, **_kwargs):
@@ -2665,16 +2698,16 @@ def test_a_LONG_event_that_started_inside_the_budget_is_still_relayed():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             # 38 lines, 10 ms apart: the deadline (0.3 s) passes around line 30, so a
             # length-bounded cut truncates the reply and a per-event one does not.
-            yield 'data: {"jsonrpc": "2.0", "id": 13, "result": {"items": ['
+            yield b'data: {"jsonrpc": "2.0", "id": 13, "result": {"items": [\n'
             for index in range(36):
                 time.sleep(0.01)
-                yield f'data: {index},'
+                yield f"data: {index},\n".encode()
             time.sleep(0.01)
-            yield "data: 99]}}"
-            yield ""
+            yield b"data: 99]}}\n"
+            yield b"\n"
 
     class _Client:
         def stream(self, *_args, **_kwargs):
@@ -2717,12 +2750,12 @@ def test_a_BATCH_answered_in_part_never_denies_the_answer_it_relays():
         def __exit__(self, *_exc):
             return False
 
-        def iter_lines(self):
-            yield 'data: {"jsonrpc": "2.0", "id": 21, "result": {"ok": true}}'
-            yield ""
+        def iter_bytes(self):
+            yield b'data: {"jsonrpc": "2.0", "id": 21, "result": {"ok": true}}\n'
+            yield b"\n"
             time.sleep(0.4)
             for _ in range(4):
-                yield ": keepalive"
+                yield b": keepalive\n"
 
     class _Client:
         def stream(self, *_args, **_kwargs):
@@ -2953,6 +2986,174 @@ def test_forward_hands_each_leg_the_read_bound_that_belongs_to_it(upstream):
         f"{seen[-1].read:g}s — without the {mcp_bridge._DIAGNOSIS_MARGIN:g}s silence cap "
         "a keepalive landing just before the deadline buys a fresh full budget and the "
         "named error lands past the client's own 60 s")
+
+
+def test_no_newline_sse_byte_trickle_hits_the_wall_clock_and_decodes_chunks():
+    """A byte stream with NO newline still hits `deadline`, while preserving valid chunks.
+
+    #15593: `response.iter_lines()` yields nothing until `\\n`/`\\r` arrives, so a
+    stream trickling bytes without newlines never checked `deadline` while
+    internal line/text buffers grew unbounded and httpx's per-read timer kept
+    resetting. Iterating bytes checks the clock per chunk while keeping split
+    multi-byte UTF-8, `\\r\\n` boundaries, and earlier completed events intact.
+    """
+    import time
+
+    from tortoise import mcp_bridge
+
+    class _Stream:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/event-stream"}
+
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_bytes(self):
+            yield from self._chunks()
+
+    def _client(chunks_fn):
+        class _Client:
+            def stream(self, *_args, **_kwargs):
+                return _Stream(chunks_fn)
+        return _Client()
+
+    budget = 0.25
+
+    # 1. Partial reply delivered first, then endless bytes without a newline.
+    def _answered_then_no_newline():
+        yield b'data: {"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}\n\n'
+        yield b"data: "
+        for _ in range(1_500):
+            yield b"x"
+            time.sleep(0.001)
+
+    started = time.monotonic()
+    frames = mcp_bridge.forward(_client(_answered_then_no_newline), {}, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.5, f"no-newline byte trickle outlived {budget:g}s budget ({elapsed:.2f}s)"
+    by_id = {frame.get("id"): frame for frame in frames}
+    assert by_id[1].get("result") == {"ok": True}, frames
+    message = by_id[2]["error"]["message"]
+    assert mcp_bridge._BYTES_WITHOUT_NEWLINE_PAST_DEADLINE in message, message
+    assert mcp_bridge._KEEPALIVES_ONLY not in message, message
+    assert mcp_bridge._EVENTS_WITHOUT_A_REPLY not in message, message
+
+    # 2. Stream with zero complete lines at all (not even a keepalive newline).
+    def _pure_no_newline():
+        for _ in range(1_500):
+            yield b"a"
+            time.sleep(0.001)
+
+    started = time.monotonic()
+    pure = mcp_bridge.forward(_client(_pure_no_newline), {}, [
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+    assert time.monotonic() - started < 1.5
+    assert mcp_bridge._BYTES_WITHOUT_NEWLINE_PAST_DEADLINE in pure[0]["error"]["message"]
+
+    # 3. Multi-byte UTF-8 and `\r\n` split across chunks decode cleanly on normal flow.
+    payload_bytes = (
+        b'data: {"jsonrpc": "2.0", "id": 4, "result": {"note": "'
+        + "caf\u00e9 \u2014 na\u00efve".encode()
+        + b'"}}\r'
+    )
+    split_at = payload_bytes.index(b"\xc3") + 1  # mid UTF-8 sequence
+
+    def _split_chunks():
+        yield payload_bytes[:split_at]
+        yield payload_bytes[split_at:]
+        yield b"\n\r\n"
+
+    decoded = mcp_bridge.forward(_client(_split_chunks), {}, [
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+    assert decoded == [{
+        "jsonrpc": "2.0", "id": 4, "result": {"note": "caf\u00e9 \u2014 na\u00efve"},
+    }], decoded
+
+
+def test_trickled_non_sse_and_status_bodies_hit_the_wall_clock(
+    upstream, home, monkeypatch,
+):
+    """All four non-SSE `response.read()` paths obey `deadline` per byte chunk."""
+    import threading
+    import time
+
+    import httpx
+
+    from tortoise import mcp_bridge
+
+    url, stub = upstream
+    monkeypatch.setenv("TORTOISE_MCP_URL", url)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_trickle")
+    budget = 0.25
+    # 120 bytes * 40 ms = 4.8 s if unbounded (> the 0.25 s bridge budget, < the
+    # 5.0 s httpx per-read timeout so only `_read_body`'s deadline can cut it).
+    padding = b"x" * 120
+    cases = [
+        (200, b"application/json", b'{"jsonrpc":"2.0","id":1,"result":{"pad":"' + padding + b'"}}', []),
+        (401, b"application/json", b'{"error":"unauthorized-' + padding + b'"}', []),
+        (500, b"text/plain", b"server-error-" + padding, []),
+        (307, b"text/plain", b"redirect-" + padding, [(b"location", b"https://other.invalid/mcp")]),
+    ]
+
+    with httpx.Client() as client:
+        for index, (status, content_type, raw_body, extra_headers) in enumerate(cases, start=1):
+            stop = threading.Event()
+            stub.trickle = (status, content_type, raw_body, extra_headers, stop)
+            started = time.monotonic()
+            try:
+                frames = mcp_bridge.forward(
+                    client,
+                    {},
+                    {"jsonrpc": "2.0", "id": index, "method": "tools/list"},
+                    {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT},
+                )
+                elapsed = time.monotonic() - started
+            finally:
+                stop.set()
+
+            assert elapsed < 2.0, (status, elapsed, frames)
+            message = frames[0]["error"]["message"]
+            assert "still arriving after the budget" in message, (status, message)
+            assert "bytes read)" in message, (status, message)
+
+    # A complete single-chunk non-SSE reply landing past `deadline` and closing at
+    # EOF is delivered intact rather than discarded as a trickle.
+    class _SingleChunk:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "application/json"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_bytes(self):
+            time.sleep(budget + 0.05)
+            yield b'{"jsonrpc": "2.0", "id": 99, "result": {"single": true}}'
+
+    class _SingleClient:
+        def stream(self, *_args, **_kwargs):
+            return _SingleChunk()
+
+    delivered = mcp_bridge.forward(
+        _SingleClient(),
+        {},
+        {"jsonrpc": "2.0", "id": 99, "method": "tools/list"},
+        {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT},
+    )
+    assert delivered == [{"jsonrpc": "2.0", "id": 99, "result": {"single": True}}], delivered
 
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────

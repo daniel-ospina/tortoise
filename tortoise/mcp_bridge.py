@@ -120,17 +120,17 @@ is this a tool CALL?
   `tools/call` is the one long-budget request kind the client has, and it is matched
   by NAME, never by the `tools/` prefix (`_TOOL_CALL_METHODS`).
 
-Both legs are WALL CLOCKS on the SSE body, and that is load-bearing rather than
-pedantic: httpx's per-request `timeout` is a per-READ bound, while the endpoint's
-Streamable-HTTP response carries an SSE keepalive comment every 15 s
-(sse_starlette's `DEFAULT_PING_INTERVAL`, started unconditionally) — so on a stream
-that is open but not answering, an idle bound never fires. Measured: an 18 s bridge
-budget and a 25 s tool call returned the result after 28 s. A keepalive is not
-progress, so each leg also carries a clock, and because this module reads stdin
-SEQUENTIALLY, a request with no clock would silence every later frame of the
-session, not just its own. (A NON-SSE `application/json` body is the one shape the
-clock does not cover: it is read whole under httpx's per-read bound, and FastMCP
-only takes that path when JSON responses are enabled.)
+Both legs are WALL CLOCKS across SSE and non-SSE/status bodies (#15535, #15593),
+and that is load-bearing rather than pedantic: httpx's per-request `timeout` is a
+per-READ bound, while the endpoint's Streamable-HTTP response carries an SSE
+keepalive comment every 15 s (sse_starlette's `DEFAULT_PING_INTERVAL`, started
+unconditionally) — so on a stream that is open but not answering, or a response
+trickling bytes without newlines or non-SSE chunks, an idle bound never fires.
+Measured: an 18 s bridge budget and a 25 s tool call returned the result after
+28 s. A keepalive or byte trickle is not progress, so each leg evaluates its clock
+per chunk via `_iter_sse_lines()` and `_read_body()`, and because this module
+reads stdin SEQUENTIALLY, a request with no clock would silence every later frame
+of the session, not just its own.
 
 The clock is evaluated on byte arrival, so a live-but-silent stream is detected up
 to one keepalive interval late: the short leg therefore reserves
@@ -183,6 +183,7 @@ All diagnostics go to STDERR: stdout carries JSON-RPC and nothing else.
 """
 from __future__ import annotations
 
+import codecs
 import contextlib
 import json
 import math
@@ -328,6 +329,14 @@ _EVENT_UNTERMINATED_PAST_DEADLINE = (
 _UNPARSEABLE_EVENTS_PAST_DEADLINE = (
     "the stream was still sending events past the budget and its latest one did not "
     "parse, so a reply to the id(s) still unanswered may be malformed rather than absent"
+)
+
+#: The sibling when a stream trickles raw bytes with NO newline (`\r`/`\n`) past the
+#: budget. `iter_lines()` only yielded once a line terminator arrived, so checking the
+#: clock solely inside the line loop left a no-newline stream unbounded (#15593).
+_BYTES_WITHOUT_NEWLINE_PAST_DEADLINE = (
+    "the stream was still sending bytes past the budget with no complete line "
+    "to parse, so a reply to the id(s) still unanswered may be truncated in transit"
 )
 
 
@@ -880,6 +889,108 @@ def _partial_reply(
 _MAX_LATE_EVENT_LINES = 32
 
 
+def _read_body(response: httpx.Response, deadline: float | None) -> bytes:
+    """Read a non-SSE response body chunk-by-chunk under the caller's wall clock.
+
+    A plain `response.read()` is governed only by httpx's per-READ bound, which
+    resets on every incoming chunk — so a body trickled slowly outlives the
+    bridge budget indefinitely (#15593). Partial bytes are discarded rather than
+    relayed: a partial JSON or HTTP error body is never a complete reply.
+    """
+    chunks: list[bytes] = []
+    for chunk in response.iter_bytes():
+        # Evaluate only once bytes are STILL arriving beyond the first chunk past
+        # `deadline`, so a complete single-chunk reply arriving right at the wire
+        # and closing at EOF is not discarded for a trickle cut.
+        if chunks and deadline is not None and time.monotonic() > deadline:
+            raise _BudgetExpired(
+                [],
+                "the response body was still arriving after the budget "
+                f"({sum(len(part) for part in chunks) + len(chunk)} bytes read)",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _sse_decoder(response: httpx.Response) -> codecs.IncrementalDecoder:
+    """Incremental text decoder matching `response.encoding` (UTF-8 default)."""
+    encoding = getattr(response, "encoding", None) or "utf-8"
+    try:
+        return codecs.getincrementaldecoder(encoding)(errors="replace")
+    except LookupError:
+        return codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+
+def _drain_lines(buf: str, pending_cr: bool) -> tuple[list[str], str, bool]:
+    """Split complete `\\n`/`\\r\\n`/`\\r` lines from `buf`, tracking trailing `\\r`."""
+    lines: list[str] = []
+    pos = 0
+    length = len(buf)
+    while pos < length:
+        nl = buf.find("\n", pos)
+        cr = buf.find("\r", pos)
+        if cr == -1 and nl == -1:
+            break
+        if nl != -1 and (cr == -1 or nl < cr):
+            lines.append(buf[pos:nl])
+            pos = nl + 1
+        else:
+            lines.append(buf[pos:cr])
+            if cr + 1 < length:
+                pos = cr + 2 if buf[cr + 1] == "\n" else cr + 1
+            else:
+                pending_cr = True
+                pos = cr + 1
+    return lines, buf[pos:], pending_cr
+
+
+def _iter_sse_lines(
+    response: httpx.Response, messages: list[Any], deadline: float | None,
+):
+    """Yield decoded lines from `response.iter_bytes()`, bounding no-newline trickles.
+
+    `response.iter_lines()` buffers until a newline arrives, so a byte trickle
+    without `\\n`/`\\r` never enters the line loop's deadline checks and grows
+    unbounded while re-arming httpx's per-read timeout (#15593). Complete lines
+    extracted from a chunk are yielded first so an event completing right on
+    arrival can still satisfy `pending`; if bytes remain unterminated (or a chunk
+    produces no line) after the deadline passes, `_BudgetExpired` fires
+    immediately with whatever `messages` already completed.
+    """
+    decoder = _sse_decoder(response)
+    buf = ""
+    pending_cr = False
+    for chunk in response.iter_bytes():
+        text = decoder.decode(chunk, final=False)
+        consumed_cr_lf = False
+        if text and pending_cr:
+            pending_cr = False
+            if text.startswith("\n"):
+                text = text[1:]
+                consumed_cr_lf = not text
+        if text:
+            buf += text
+        lines, buf, pending_cr = _drain_lines(buf, pending_cr)
+        for line in lines:
+            yield line
+        if (
+            (buf or (not lines and not consumed_cr_lf))
+            and deadline is not None
+            and time.monotonic() > deadline
+        ):
+            raise _BudgetExpired(messages, _BYTES_WITHOUT_NEWLINE_PAST_DEADLINE)
+    tail = decoder.decode(b"", final=True)
+    if tail and pending_cr and tail.startswith("\n"):
+        tail = tail[1:]
+    if tail:
+        buf += tail
+    lines, buf, _pending_cr = _drain_lines(buf, pending_cr)
+    for line in lines:
+        yield line
+    if buf:
+        yield buf
+
+
 def _response_messages(
     response: httpx.Response, expected_ids: list, sent: Connection,
     deadline: float | None = None,
@@ -912,12 +1023,9 @@ def _response_messages(
     The cost of the second rule is stated at `_MAX_LATE_EVENT_LINES`: an event that
     straddles the deadline by more lines than that is cut.
 
-    ⛔ THE CLOCK IS CHECKED PER LINE, and that is a stated residual rather than a claim
-    of coverage: `iter_lines()` yields nothing until a newline arrives, so a stream that
-    sends bytes and never a `\n` never enters this loop, and its buffer grows while
-    every byte resets the per-READ bound. Bounding THAT needs the deadline evaluated
-    inside a byte loop, which is a change of its own (filed as #15593, not fixed here) —
-    the same shape as the non-SSE residual documented below.
+    Both paths evaluate the wall clock at chunk granularity (#15593): the SSE leg
+    streams bytes via `_iter_sse_lines()` so a no-newline byte trickle cannot
+    buffer unboundedly past `deadline`, and the non-SSE leg uses `_read_body()`.
 
     Returns `(messages, snippet)` — `snippet` is the raw body when it was small
     enough to read whole, so a caller can quote it. It is empty for a streamed
@@ -926,14 +1034,7 @@ def _response_messages(
     """
     content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
     if content_type != "text/event-stream":
-        # ⛔ RESIDUAL, stated rather than claimed away: the wall clock bounds the SSE
-        # body, not this one. `read()` is bounded only by httpx's per-read timeout,
-        # which every chunk resets — the same "a keepalive is not progress" argument
-        # applies to a body trickled faster than the bound. FastMCP only takes this
-        # path when JSON responses are enabled (`is_json_response_enabled` defaults
-        # off), so it is narrow; bounding it means iterating bytes here, which is a
-        # change of its own rather than a silent extra.
-        raw = response.read()
+        raw = _read_body(response, deadline)
         # REDACT FIRST, then truncate: a cut that lands INSIDE the credential
         # leaves a fragment `str.replace` can no longer match, so redacting after
         # the slice leaks the value in parts.
@@ -968,7 +1069,7 @@ def _response_messages(
     #: still counts as "the stream sent something".
     events = 0
     try:
-        for line in response.iter_lines():
+        for line in _iter_sse_lines(response, messages, deadline):
             if line.strip():
                 if line.startswith("data:"):
                     # A DATA line is not a deadline trigger on its own: it may be the
@@ -1397,7 +1498,8 @@ def forward(
                     # is the only place a hop can happen: same-origin 307/308 is
                     # followed, everything else is refused without being sent.
                     text = redact(
-                        response.read().decode("utf-8", "replace"), connection.key)
+                        _read_body(response, deadline).decode("utf-8", "replace"),
+                        connection.key)
                     target = _redirect_target(
                         url, response.headers.get("location", ""))
                     if target is None:
@@ -1431,7 +1533,8 @@ def forward(
                     continue
 
                 if response.status_code in _AUTH_STATUSES:
-                    rejected = response.read().decode("utf-8", "replace")
+                    rejected = _read_body(
+                        response, deadline).decode("utf-8", "replace")
                     return _errors_for(
                         payload, -32001,
                         _refusal_message(response.status_code, rejected, connection),
@@ -1452,7 +1555,7 @@ def forward(
                     return _errors_for(
                         payload, -32603,
                         f"MCP endpoint returned HTTP {response.status_code}: "
-                        f"{redact(response.read().decode('utf-8', 'replace'), connection.key)[:400]}",
+                        f"{redact(_read_body(response, deadline).decode('utf-8', 'replace'), connection.key)[:400]}",
                     )
 
                 messages, snippet = _response_messages(
