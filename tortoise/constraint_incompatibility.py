@@ -2155,6 +2155,10 @@ _COUNT_UNITS: dict[str, str] = {
     "seat": "seat", "seats": "seat",
     "hour": "hour", "hours": "hour",
     "fte": "fte", "person": "person", "people": "person",
+    "staff": "person", "staff member": "person", "staff members": "person",
+    "head": "person", "heads": "person",
+    "employee": "person", "employees": "person",
+    "engineer": "person", "engineers": "person",
     "day": "day", "days": "day",
     "slot": "slot", "slots": "slot",
 }
@@ -2169,8 +2173,41 @@ _COUNT = re.compile(
     # should type anyway (the same exact-in/exact-out rule that makes money abstain), so
     # the cap costs no recall and makes the scan linear.
     r"\b(?P<num>\d[\d,]{0,24})\s*(?P<unit>"
-    + "|".join(sorted(_COUNT_UNITS, key=len, reverse=True)) + r")\b",
+    + "|".join(
+        k.replace(" ", r"[\s\-]+") for k in sorted(_COUNT_UNITS, key=len, reverse=True)
+    ) + r")\b",
     re.IGNORECASE)
+
+#: Non-person collocations where bare `head` / `heads` denotes a site,
+#: comparison, livestock, produce, or document rather than people (#14936).
+_NON_PERSON_HEAD_AFTER = re.compile(
+    r"^(?:(?:[^\S\r\n]|[\-\u2013\u2014])+to(?:[^\S\r\n]|[\-\u2013\u2014])+head\b"
+    r"|[^\S\r\n]+up\b"
+    r"|[\-\u2013\u2014](?:up|on)\b"
+    # `head on collisions` — keep `heads on site` (people) allowed.
+    r"|[^\S\r\n]+on[^\S\r\n]+(?:collisions?|crashes?|crash|impacts?|attacks?|approaches?|views?|competitions?|matches?|tests?|encounters?|races?)\b"
+    r"|(?:[^\S\r\n]+|[\-\u2013\u2014])(?:offices?|quarters?|lights?|lines?|sets?|phones?|aches?|winds?|way|starts?|counts?|room|first)\b"
+    r"|[^\S\r\n]+of[^\S\r\n]+(?:terms|agreements?|state|households?|cattle|livestock|sheep|poultry|chickens?|pork|beef|fish|grain|corn|wheat|hay|produce|fruit|flowers|trees?|lettuce|garlic|broccoli|cabbage|beer|foam)\b)",
+    re.IGNORECASE,
+)
+
+#: Non-person nouns and shadowed count units modified attributively by `staff`,
+#: `staff member`, `employee`, or `engineer` (`25 staff seats`, `25 engineer hours`,
+#: `1 employee laptop`, `25 staff member laptops`).
+_NON_PERSON_COUNT_AFTER = re.compile(
+    r"^(?:['\u2019]s?)?(?:[^\S\r\n]+|[\-\u2013\u2014])(?:"
+    r"seats?|hours?|days?|slots?|ftes?|people|person|"
+    r"laptops?|accounts?|badges?|desks?|devices?|passes?|keys?|licen[cs]es?|"
+    r"rooms?|offices?|emails?|records?|reports?|profiles?|machines?|workstations?|phones?|"
+    r"expenses?|costs?|salar(?:y|ies)|wages?|benefits?|bonus(?:es)?|shifts?|vacations?|meetings?|"
+    r"requests?|tickets?|roles?|positions?|titles?|"
+    r"cuts?|layoffs?|redundanc(?:y|ies)|reductions?|loss(?:es)?|exits?|departures?|"
+    r"turnovers?|attrition|training|courses?|workshops?|certifications?|surveys?|"
+    r"appraisals?|reviews?|interviews?|complaints?|grievances?|promotions?|"
+    r"projects?|tasks?|incidents?|cases?|claims?|audits?|inspections?|fines?|penalt(?:y|ies)"
+    r")\b",
+    re.IGNORECASE,
+)
 
 #: ⛔ THE UNITS THIS MODULE CAN ACTUALLY TYPE, as one exported set (#14978 review round 42,
 #: P1). A declaration naming anything else is a rule that can NEVER fire — the arithmetic
@@ -2449,7 +2486,19 @@ def extract_quantities(text: str) -> list[Quantity]:
         val = _num(m.group("num"))
         if val is None or _imprecise(text, m):
             continue
-        out.append(Quantity(value=val, unit=_COUNT_UNITS[m.group("unit").lower()],
+        unit_word = _WHITESPACE_RUN.sub(
+            " ", m.group("unit").lower().replace("-", " ")
+        )
+        if unit_word in ("employee", "engineer", "staff member") and val != 1:
+            continue
+        tail = text[m.end():m.end() + 48]
+        if unit_word in ("head", "heads") and _NON_PERSON_HEAD_AFTER.match(tail):
+            continue
+        if (unit_word in ("staff", "staff member", "staff members", "employee",
+                          "employees", "engineer", "engineers")
+                and _NON_PERSON_COUNT_AFTER.match(tail)):
+            continue
+        out.append(Quantity(value=val, unit=_COUNT_UNITS[unit_word],
                             verbatim=m.group(0).strip()))
     return out
 
@@ -2467,7 +2516,7 @@ def extract_quantities(text: str) -> list[Quantity]:
 #: The exact spelling `_RANGE_BEFORE`'s docstring names ("between 10 and 25 people") did
 #: abstain, which is why the gap survived. An optional measure word is tolerated on
 #: either side of the connector, and BOTH ends are refused.
-_RANGE_UNIT = r"(?:%|percent|per\s?cent|people|person|seats?|slots?|hours?|days?|ftes?)?"
+_RANGE_UNIT = r"(?:%|percent|per\s?cent|people|person|staff(?:[\s\-]+members?)?|heads?|employees?|engineers?|seats?|slots?|hours?|days?|ftes?)?"
 #: ⛔ THE LEFT CONTEXT IS BOUNDED, AND THE DIGIT RUN WITH IT (#14978 review, P2). The
 #: prefix test ran `_RANGE_BEFORE.search(text[:match.start()])` over an UNBOUNDED slice of
 #: the row, and `\d[\d.,]*` followed by an anchored `$` re-scans every start position —

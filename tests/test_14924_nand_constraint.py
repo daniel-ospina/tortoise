@@ -30,6 +30,7 @@ from tortoise.connection_dispatch import (
 from tortoise.constraint_incompatibility import (
     _CAPACITY_NOUN_PHRASES,
     _VERY_CAP_HEADS,
+    EXTRACTABLE_UNITS,
     SHARE_OF_ONE_WHOLE,
     check_pair,
     extract_quantities,
@@ -7559,4 +7560,194 @@ class TestAConstraintDerivedNANDFinallyNamesItsConstraintInTheGraph:
         assert module._constraint_label({"label": "constraint:fake"}) == ""
         assert module._constraint_label(
             {"label": "constraint:implicit:share_of_one_whole-ish"}) == ""
+
+
+class TestPersonUnitSpellingsAndRanges14936:
+    """`staff`, `heads`, `employees`, and `engineers` fold onto canonical `person`,
+    non-person `head` collocations and compounds abstain, and ranges honour the exact
+    same abstentions through end-to-end dispatch (#14936)."""
+
+    def test_person_unit_variants_compute_capacity_and_abstain_on_ranges(self) -> None:
+        from tortoise.constraint_incompatibility import Quantity
+
+        assert "person" in EXTRACTABLE_UNITS
+        for alias in ("staff", "head", "heads", "employee", "employees",
+                      "engineer", "engineers"):
+            assert alias not in EXTRACTABLE_UNITS, alias
+
+        # Validator must still refuse surface aliases as constraint units
+        for dead in ("staff", "heads"):
+            direct_errs = validate_constraint_rows(
+                [{"id": "c1", "type": "capacity", "on": "dev:licence",
+                  "bound": 20, "unit": dead}], "tpl")
+            assert direct_errs and "not one the arithmetic can type" in direct_errs[0]
+            mapped_errs = validate_constraint_rows(
+                [{"id": "c2", "type": "capacity", "on": "dev:licence",
+                  "bound": 20, "unit": "seat", "capacityByUnit": {"seat": dead}}], "tpl")
+            assert mapped_errs and "not one the arithmetic can type" in mapped_errs[0]
+
+        # Positive extraction across numeric and word spellings -> canonical 'person'
+        for sample, want in (
+            ("Twenty-five staff are being onboarded to Acme Insights next month.", 25),
+            ("Twelve staff members need access.", 12),
+            ("1 staff member is assigned.", 1),
+            ("We need 25 staff\nSeats are limited.", 25),
+            ("The platform team is approved for 40 heads.", 40),
+            ("We have 25 heads on site.", 25),
+            ("The hiring plan adds 8 engineers.", 8),
+            ("Twelve employees need access.", 12),
+            ("1 employee needs access.", 1),
+            ("1 engineer is assigned.", 1),
+        ):
+            qs = extract_quantities(sample)
+            assert len(qs) == 1, (sample, qs)
+            assert qs[0].unit == "person"
+            assert qs[0].value == Fraction(want)
+
+        # Compound words, shadowed adjuncts, and non-person `head`/`heads` collocations abstain
+        for non_person in (
+            "We have 10 headcount.",
+            "3 headquarters opened.",
+            "12 staffed desks.",
+            "The Acme licence covers 25 staff seats.",
+            "Engineering logged 25 staff hours on the Acme licence.",
+            "The vendor billed 25 engineer hours for the Acme licence.",
+            "Acme ordered 25 employee laptops for the Acme licence rollout.",
+            "Acme ordered 25 staff member laptops for the Acme licence rollout.",
+            "The Acme licence covers 25 staff member seats.",
+            "1 staff seat is spare.",
+            "1 staff member laptop is spare.",
+            "1 employee laptop is spare.",
+            "The legal team signed 25 heads of terms for the Acme licence.",
+            "The company operates 25 head offices using the Acme licence.",
+            "The company runs 25 head-office sites.",
+            "We ran 25 head-to-head tests of the Acme licence.",
+            "We did 25 head to head runs.",
+            "We ran 25 head\u2013to\u2013head tests.",
+            "Team got 25 heads-up alerts.",
+            "Project logged 25 head starts.",
+            "The ranch owns 25 head of cattle near the Acme licence office.",
+            "Acme announced 25 staff cuts today.",
+            "The Acme licence team logged 25 staff training days.",
+            "25 head-on collisions occurred near the Acme licence office.",
+            "Acme ordered 25 employees laptops for the Acme licence rollout.",
+            "The Acme licence covers 25 staff members seats.",
+            "The vendor billed 25 staff members hours for the Acme licence.",
+            "Acme is reviewing 25 engineers reports for the Acme licence.",
+            "We need 25 staff-member seats for the Acme licence.",
+            "We need 25 head on collisions with the Acme licence.",
+            "The legal team signed 25 heads up alerts for the Acme licence.",
+            "Acme ordered 25 employees' laptops for the Acme licence rollout.",
+            "The Acme licence team logged 25 staff's training days.",
+            "The Acme licence covers 25 staff\u00a0seats.",
+        ):
+            assert extract_quantities(non_person) == [], non_person
+
+        # Plural and numeric forms still count as people when not attributive
+        for sample, want in (
+            ("The Acme licence covers 25 employees.", 25),
+            ("The Acme licence covers 25 staff members.", 25),
+            ("The Acme licence covers 25 engineers.", 25),
+            ("The Acme licence covers 25 staff.", 25),
+            ("The Acme licence covers 25 staff-members.", 25),
+            ("The Acme licence covers 25 heads.", 25),
+            ("The Acme licence covers 25 head-chefs.", 25),
+            ("The Acme licence covers 25 head-coaches.", 25),
+        ):
+            qs = extract_quantities(sample)
+            assert len(qs) == 1, (sample, qs)
+            assert qs[0].unit == "person"
+            assert qs[0].value == Fraction(want)
+
+        # Declared capacity fires past bound and abstains within bound
+        licence = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence",
+            bound=20, unit="seat", capacity_by_unit={"seat": "person"},
+        )
+        over = check_pair(
+            "The Acme Insights licence covers 20 seats.",
+            "Twenty-five staff need access to the tool.",
+            constraints=[licence], subjects={"acme licence"},
+            kinds_a={"dev:licence"}, kinds_b={"core:team"},
+        )
+        assert over is not None and over.kind == "capacity", over
+
+        licence_wide = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence",
+            bound=30, unit="seat", capacity_by_unit={"seat": "person"},
+        )
+        under = check_pair(
+            "The Acme Insights licence covers 30 seats.",
+            "Twenty-five staff need access to the tool.",
+            constraints=[licence_wide], subjects={"acme licence"},
+            kinds_a={"dev:licence"}, kinds_b={"core:team"},
+        )
+        assert under is None, under
+
+        # Symmetric range abstentions: no partial or upper end may leak into a sum
+        for ranged in (
+            "We need between 10 and 30 engineers.",
+            "We expect 15-25 staff to onboard next month.",
+            "The team needs from 10 heads to 25 heads.",
+            "We need from 10 staff members to 25 staff members to use the Acme licence.",
+            "We expect 10 staff members - 25 staff members on the Acme licence.",
+            "Onboarding covers 10 to 30 employees.",
+        ):
+            assert extract_quantities(ranged) == [], ranged
+            assert check_pair(
+                "The Acme Insights licence covers 20 seats.",
+                ranged,
+                constraints=[licence], subjects={"acme licence"},
+                kinds_a={"dev:licence"}, kinds_b={"core:team"},
+            ) is None
+
+        # Unit-repeated `between N <unit> and M <unit>`: upper end refused, no sum
+        for repeated, expected_verbatim in (
+            ("We need between 10 engineers and 30 engineers to have access.", "10 engineers"),
+            ("Between 10 staff members and 25 staff members need access to the Acme licence.", "10 staff members"),
+            ("We need between 10 staff-members and 25 staff-members to use the Acme licence.", "10 staff-members"),
+        ):
+            assert extract_quantities(repeated) == [
+                Quantity(value=Fraction(10, 1), unit="person", verbatim=expected_verbatim)
+            ]
+            assert check_pair(
+                "The Acme Insights licence covers 20 seats.",
+                repeated,
+                constraints=[licence], subjects={"acme licence"},
+                kinds_a={"dev:licence"}, kinds_b={"core:team"},
+            ) is None
+
+        # End-to-end nand_candidates -> triage_pairs -> writes_nand
+        ents = [{"name": "Acme licence", "kind": "dev:licence"}]
+        pos_batch = _batch(
+            "The Acme licence covers 20 seats.",
+            "Twenty-five staff need access to the Acme licence.",
+            entities=(("Acme licence",), ("Acme licence",)),
+        )
+        pos_verdicts, _ = triage_pairs(
+            nand_candidates(pos_batch, ents, constraints=[licence]),
+            constraints=[licence],
+        )
+        pos_written = [v for v in pos_verdicts if writes_nand(v)]
+        assert len(pos_written) == 1, pos_verdicts
+        assert pos_written[0]["verdict"] == NLI_CONSTRAINT
+        assert pos_written[0]["constraint"]["kind"] == "capacity"
+
+        for neg_text in (
+            "The legal team signed 25 heads of terms for the Acme licence.",
+            "The Acme licence covers 25 staff seats.",
+            "The vendor billed 25 engineer hours for the Acme licence.",
+            "Between 10 staff members and 25 staff members need access to the Acme licence.",
+        ):
+            neg_batch = _batch(
+                "The Acme licence covers 20 seats.",
+                neg_text,
+                entities=(("Acme licence",), ("Acme licence",)),
+            )
+            neg_verdicts, _ = triage_pairs(
+                nand_candidates(neg_batch, ents, constraints=[licence]),
+                constraints=[licence],
+            )
+            assert [v for v in neg_verdicts if writes_nand(v)] == [], (neg_text, neg_verdicts)
+
 
