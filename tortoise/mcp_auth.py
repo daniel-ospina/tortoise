@@ -30,9 +30,11 @@ import ipaddress
 import logging
 import os
 import re
+import threading
 import time
+import weakref
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from typing import Any
 
@@ -48,6 +50,10 @@ from tortoise.rate_buckets import (
     _bucket_touch,
 )
 from tortoise.sdk import TortoiseSDK
+
+# Captured before any test monkeypatches `mcp_auth.time` with a SimpleNamespace
+# carrying only `.time` (e.g. test_oauth_mcp.py TTL-shift tests).
+_monotonic = time.monotonic
 
 #: This module had no logger before the wait-bound `on_starved` seam (#10602
 #: residual): a monitoring failure there must be FINDABLE, and an `async def`
@@ -1656,6 +1662,271 @@ def _unauthorized_challenge(request: Request,
     return {"WWW-Authenticate": f'Bearer resource_metadata="{url}"'}
 
 
+# ── Auth cache invalidation & revocation epochs (#16444) ───────────────────
+#
+# OrgResolutionMiddleware caches (ts, org, limits) for 60s to absorb MCP init
+# bursts. Without explicit invalidation, revoking a tt_/tk_ key, revoking an
+# oat_ token, or removing a member left up to a 60s stale window on warm cache
+# hits. Two layers close this cleanly:
+#   1. Immediate in-process eviction + monotonic revocation epochs:
+#      `invalidate_auth_cache(...)` bumps a monotonic epoch for the targeted
+#      scope (token_hash, key_id(s), (org_id, user_id), user_id, org_id, or
+#      global) AND actively pops matching entries from every live
+#      OrgResolutionMiddleware._cache. Capturing the epoch BEFORE a cache-miss
+#      resolution also prevents an in-flight resolution from caching a result
+#      that was invalidated while the control-plane read was in flight.
+#   2. Cross-worker revocation/policy epoch seam:
+#      `set_auth_revocation_epoch_reader(fn)` lets a multi-worker deployment
+#      supply a shared per-org revocation epoch reader `(org_id) -> int`. Any
+#      increase beyond the epoch recorded when the entry was cached forces a
+#      fresh resolution (fail-closed if the reader raises).
+#      ⚠️ RESIDUAL (#16444): NO production caller installs a reader yet — the
+#      only callers of `set_auth_revocation_epoch_reader` are tests. On a
+#      multi-worker / multi-machine deployment, a revocation performed by
+#      worker A therefore leaves worker B serving a warm cached entry for up
+#      to AUTH_CACHE_TTL_S (60s); the durable DB row is authoritative and
+#      fails the NEXT resolution, but the cross-worker stale window remains
+#      the cache TTL until a shared epoch producer/reader is wired at startup.
+AUTH_CACHE_TTL_S = 60
+_AUTH_EPOCH_PRUNE_AGE_S = AUTH_CACHE_TTL_S * 2
+_AUTH_EPOCH_PRUNE_THRESHOLD = 1024
+
+_AUTH_CACHE_LOCK = threading.Lock()
+_LIVE_AUTH_MIDDLEWARES: weakref.WeakSet[OrgResolutionMiddleware] = weakref.WeakSet()
+_AUTH_CACHE_EPOCH: int = 0
+_GLOBAL_INVALIDATION_EPOCH: int = 0
+_ORG_INVALIDATION_EPOCHS: dict[str, tuple[int, float]] = {}
+_USER_ORG_INVALIDATION_EPOCHS: dict[tuple[str, str], tuple[int, float]] = {}
+_USER_INVALIDATION_EPOCHS: dict[str, tuple[int, float]] = {}
+_KEY_INVALIDATION_EPOCHS: dict[str, tuple[int, float]] = {}
+_TOKEN_HASH_INVALIDATION_EPOCHS: dict[str, tuple[int, float]] = {}
+_EXTERNAL_REVOCATION_EPOCH_READER: Callable[[str | None], int] | None = None
+
+
+def _token_cache_hash(token: str) -> str:
+    """SHA-256 hex digest of a raw Bearer token (matches oauth._sha256)."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _entry_user_ids(org: dict) -> set[str]:
+    """All user identifiers carried on a resolved credential dict."""
+    out: set[str] = set()
+    for field in ("user_id", "actor_user_id", "created_by"):
+        val = org.get(field)
+        if isinstance(val, str) and val:
+            out.add(val)
+    return out
+
+
+def _prune_epoch_map(store: dict[Any, tuple[int, float]], cutoff: float) -> None:
+    if len(store) <= _AUTH_EPOCH_PRUNE_THRESHOLD:
+        return
+    stale = [k for k, (_, ts) in store.items() if ts < cutoff]
+    for k in stale:
+        store.pop(k, None)
+
+
+def _current_auth_cache_epoch() -> int:
+    with _AUTH_CACHE_LOCK:
+        return _AUTH_CACHE_EPOCH
+
+
+def _read_external_revocation_epoch(org_id: str | None) -> tuple[bool, int | None]:
+    """Return ``(configured, epoch)``. On reader failure returns ``(True, None)``."""
+    with _AUTH_CACHE_LOCK:
+        reader = _EXTERNAL_REVOCATION_EPOCH_READER
+    if reader is None:
+        return False, None
+    try:
+        return True, int(reader(org_id))
+    except Exception:
+        _logger.warning(
+            "mcp_auth: external revocation epoch reader failed for org=%s — "
+            "forcing fresh auth resolution", org_id, exc_info=True)
+        return True, None
+
+
+def set_auth_revocation_epoch_reader(
+    reader: Callable[[str | None], int] | None,
+) -> None:
+    """Register (or clear) the cross-worker revocation/policy epoch reader (#16444)."""
+    global _EXTERNAL_REVOCATION_EPOCH_READER
+    with _AUTH_CACHE_LOCK:
+        _EXTERNAL_REVOCATION_EPOCH_READER = reader
+
+
+def _is_cache_entry_invalidated(
+    cached_epoch: int,
+    cached_ext_epoch: int | None,
+    *,
+    token: str,
+    org: dict,
+) -> bool:
+    """True when an invalidation epoch has superseded a cached resolution."""
+    oid = org.get("org_id")
+    kid = org.get("key_id")
+    parent_kid = org.get("created_by_key_id")
+    uids = _entry_user_ids(org)
+    th = _token_cache_hash(token)
+    with _AUTH_CACHE_LOCK:
+        if cached_epoch < _GLOBAL_INVALIDATION_EPOCH:
+            return True
+        if oid:
+            rec = _ORG_INVALIDATION_EPOCHS.get(oid)
+            if rec is not None and rec[0] > cached_epoch:
+                return True
+        if kid:
+            rec = _KEY_INVALIDATION_EPOCHS.get(kid)
+            if rec is not None and rec[0] > cached_epoch:
+                return True
+        if parent_kid:
+            rec = _KEY_INVALIDATION_EPOCHS.get(parent_kid)
+            if rec is not None and rec[0] > cached_epoch:
+                return True
+        rec = _TOKEN_HASH_INVALIDATION_EPOCHS.get(th)
+        if rec is not None and rec[0] > cached_epoch:
+            return True
+        for uid in uids:
+            if oid:
+                rec = _USER_ORG_INVALIDATION_EPOCHS.get((oid, uid))
+                if rec is not None and rec[0] > cached_epoch:
+                    return True
+            rec = _USER_INVALIDATION_EPOCHS.get(uid)
+            if rec is not None and rec[0] > cached_epoch:
+                return True
+        # Legacy org_memberships-path keys carry no key_id and no user_id on the
+        # resolved dict; any member removal/change in their org forces a re-read.
+        if oid and kid is None and not uids:
+            for (o, _), (ep, _) in _USER_ORG_INVALIDATION_EPOCHS.items():
+                if o == oid and ep > cached_epoch:
+                    return True
+        ext_reader = _EXTERNAL_REVOCATION_EPOCH_READER
+    if ext_reader is not None:
+        try:
+            cur_ext = int(ext_reader(oid))
+        except Exception:
+            _logger.warning(
+                "mcp_auth: external revocation epoch check failed for org=%s — "
+                "failing closed to fresh resolution", oid, exc_info=True)
+            return True
+        if cached_ext_epoch is None or cur_ext > cached_ext_epoch:
+            return True
+    return False
+
+
+def _entry_matches_invalidation(
+    token: str,
+    org: dict,
+    *,
+    org_id: str | None,
+    user_id: str | None,
+    key_ids: set[str],
+    token_hashes: set[str],
+    global_clear: bool,
+) -> bool:
+    if global_clear:
+        return True
+    if token_hashes and _token_cache_hash(token) in token_hashes:
+        return True
+    if key_ids:
+        kid = org.get("key_id")
+        parent_kid = org.get("created_by_key_id")
+        if (kid and kid in key_ids) or (parent_kid and parent_kid in key_ids):
+            return True
+    if user_id and (org_id is None or org.get("org_id") == org_id):
+        uids = _entry_user_ids(org)
+        if user_id in uids:
+            return True
+        if (org_id is not None and org.get("org_id") == org_id
+                and org.get("key_id") is None and not uids):
+            return True
+    return bool(
+        org_id and not user_id and not key_ids and not token_hashes
+        and org.get("org_id") == org_id
+    )
+
+
+def invalidate_auth_cache(
+    *,
+    org_id: str | None = None,
+    user_id: str | None = None,
+    key_id: str | None = None,
+    key_ids: Iterable[str] | None = None,
+    token: str | None = None,
+    token_hash: str | None = None,
+) -> int:
+    """Immediately invalidate matching cached MCP auth entries (#16444).
+
+    Scoping rules:
+      * ``token`` / ``token_hash`` — invalidates that specific bearer token
+        (e.g., ``POST /oauth/revoke``).
+      * ``key_id`` / ``key_ids`` — invalidates those API keys and any cached
+        delegated children carrying them as ``created_by_key_id``.
+      * ``(org_id, user_id)`` — invalidates that user's credentials in
+        ``org_id`` (and any legacy membership-path keys in ``org_id`` that carry
+        no ``key_id``/``user_id``), leaving other members' entries warm.
+      * ``user_id`` alone — invalidates that user across all orgs.
+      * ``org_id`` alone (no ``user_id``, ``key_id``/``key_ids``, or
+        ``token``/``token_hash``) — invalidates every cached entry for the org.
+      * No arguments — global invalidation of all cached entries.
+
+    Returns the new monotonic invalidation epoch.
+    """
+    global _AUTH_CACHE_EPOCH, _GLOBAL_INVALIDATION_EPOCH
+    all_key_ids: set[str] = set()
+    if isinstance(key_id, str) and key_id:
+        all_key_ids.add(key_id)
+    if key_ids:
+        for kid in key_ids:
+            if isinstance(kid, str) and kid:
+                all_key_ids.add(kid)
+    all_token_hashes: set[str] = set()
+    if isinstance(token, str) and token:
+        all_token_hashes.add(_token_cache_hash(token))
+    if isinstance(token_hash, str) and token_hash:
+        all_token_hashes.add(token_hash)
+
+    clean_org = org_id if isinstance(org_id, str) and org_id else None
+    clean_user = user_id if isinstance(user_id, str) and user_id else None
+    has_specific = bool(all_key_ids or all_token_hashes or clean_user)
+    global_clear = not has_specific and clean_org is None
+
+    with _AUTH_CACHE_LOCK:
+        _AUTH_CACHE_EPOCH += 1
+        ep = _AUTH_CACHE_EPOCH
+        mono = _monotonic()
+        cutoff = mono - _AUTH_EPOCH_PRUNE_AGE_S
+        if global_clear:
+            _GLOBAL_INVALIDATION_EPOCH = ep
+        else:
+            for th in all_token_hashes:
+                _TOKEN_HASH_INVALIDATION_EPOCHS[th] = (ep, mono)
+            for kid in all_key_ids:
+                _KEY_INVALIDATION_EPOCHS[kid] = (ep, mono)
+            if clean_user and clean_org:
+                _USER_ORG_INVALIDATION_EPOCHS[(clean_org, clean_user)] = (ep, mono)
+            elif clean_user:
+                _USER_INVALIDATION_EPOCHS[clean_user] = (ep, mono)
+            if clean_org and not has_specific:
+                _ORG_INVALIDATION_EPOCHS[clean_org] = (ep, mono)
+            _prune_epoch_map(_TOKEN_HASH_INVALIDATION_EPOCHS, cutoff)
+            _prune_epoch_map(_KEY_INVALIDATION_EPOCHS, cutoff)
+            _prune_epoch_map(_USER_ORG_INVALIDATION_EPOCHS, cutoff)
+            _prune_epoch_map(_USER_INVALIDATION_EPOCHS, cutoff)
+            _prune_epoch_map(_ORG_INVALIDATION_EPOCHS, cutoff)
+        middlewares = list(_LIVE_AUTH_MIDDLEWARES)
+
+    for mw in middlewares:
+        mw.evict_matching(
+            org_id=clean_org,
+            user_id=clean_user,
+            key_ids=all_key_ids,
+            token_hashes=all_token_hashes,
+            global_clear=global_clear,
+        )
+    return ep
+
+
 class OrgResolutionMiddleware(BaseHTTPMiddleware):
     """Bearer token → org_id ContextVar. 401 pre-tool-leak (D3, D17).
 
@@ -1688,7 +1959,46 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         self._emit_challenge = emit_challenge
         self._init_lock = asyncio.Lock()
         self._cache: OrderedDict[str, tuple[float, dict, dict]] = OrderedDict()  # (ts, org, limits)
+        self._cache_epochs: dict[str, tuple[int, int | None]] = {}
+        self._cache_lock = threading.Lock()
         self._max_cache = max_cache
+        with _AUTH_CACHE_LOCK:
+            _LIVE_AUTH_MIDDLEWARES.add(self)
+
+    def evict_matching(
+        self,
+        *,
+        org_id: str | None = None,
+        user_id: str | None = None,
+        key_ids: set[str] | None = None,
+        token_hashes: set[str] | None = None,
+        global_clear: bool = False,
+    ) -> int:
+        """Evict cached entries matching the given invalidation criteria."""
+        k_ids = key_ids or set()
+        t_hashes = token_hashes or set()
+        with self._cache_lock:
+            if global_clear:
+                removed = len(self._cache)
+                self._cache.clear()
+                self._cache_epochs.clear()
+                return removed
+            to_pop = [
+                tok for tok, (_, org, _) in self._cache.items()
+                if _entry_matches_invalidation(
+                    tok,
+                    org,
+                    org_id=org_id,
+                    user_id=user_id,
+                    key_ids=k_ids,
+                    token_hashes=t_hashes,
+                    global_clear=False,
+                )
+            ]
+            for tok in to_pop:
+                self._cache.pop(tok, None)
+                self._cache_epochs.pop(tok, None)
+            return len(to_pop)
 
     async def _get_registry_sdk(self) -> TortoiseSDK:
         if self._registry_sdk is None:
@@ -1746,13 +2056,23 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             )
         is_oauth = token.startswith("oat_")
         now = time.time()
-        cached = self._cache.get(token)
-        if cached and now - cached[0] < 60:
+        with self._cache_lock:
+            cached = self._cache.get(token)
+            cached_meta = self._cache_epochs.get(token, (0, None))
+        if cached and now - cached[0] < AUTH_CACHE_TTL_S:
             # #308 (delta 14): a suspension signal forces a FRESH resolution —
             # a cached entry can never serve a suspended org. The set is a
             # cache-invalidation signal only; durable suspended_at decides.
             from tortoise.abuse import is_suspended_signal
             if is_suspended_signal(cached[1].get("org_id") or ""):
+                cached = None
+            # #16444: reject warm entries superseded by a key/token revocation,
+            # seat removal, or cross-worker revocation epoch bump.
+            if cached is not None and _is_cache_entry_invalidated(
+                    cached_meta[0], cached_meta[1], token=token, org=cached[1]):
+                with self._cache_lock:
+                    self._cache.pop(token, None)
+                    self._cache_epochs.pop(token, None)
                 cached = None
             # C2 (#2111) defense-in-depth: a deleg=0 minted key must never
             # ride a warm cache entry. Fresh resolution gates BEFORE the
@@ -1761,12 +2081,17 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # that costs one dict lookup to close.
             if cached is not None and not is_oauth \
                     and cached[1].get("delegation_depth") == 0:
-                self._cache.pop(token, None)
+                with self._cache_lock:
+                    self._cache.pop(token, None)
+                    self._cache_epochs.pop(token, None)
                 cached = None
-        if cached and now - cached[0] < 60:
+        if cached and now - cached[0] < AUTH_CACHE_TTL_S:
             org, limits = cached[1], cached[2]
-            self._cache.move_to_end(token)  # true LRU
+            with self._cache_lock:
+                if token in self._cache:
+                    self._cache.move_to_end(token)  # true LRU
         else:
+            resolve_epoch = _current_auth_cache_epoch()
             try:
                 # #767 (plan Task 3): Supabase-backed resolution (lookup_hash)
                 # when the control plane is Supabase-backed — the SAME shared
@@ -1988,7 +2313,9 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 except Exception:
                     suspended_at = None  # best-effort selfhost enforcement
             if suspended_at is not None:
-                self._cache.pop(token, None)
+                with self._cache_lock:
+                    self._cache.pop(token, None)
+                    self._cache_epochs.pop(token, None)
                 return _jsonrpc_error(
                     ERR_SUSPENDED, suspended_message(),
                     {"code": "SUSPENDED", "appeal_url": appeal_url()},
@@ -2019,9 +2346,20 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # mutates a cached object on a warm hit.
             from tortoise.sdk import _alias_actor_user_id
             _alias_actor_user_id(org)
-            if len(self._cache) >= self._max_cache:
-                self._cache.popitem(last=False)  # evict LRU
-            self._cache[token] = (now, org, limits)
+            ext_configured, ext_epoch = _read_external_revocation_epoch(
+                org.get("org_id"))
+            # #16444: only cache if no invalidation occurred while resolution
+            # was in flight (and if an external reader is configured, it
+            # succeeded so we have a valid epoch baseline).
+            if ((not ext_configured or ext_epoch is not None)
+                    and not _is_cache_entry_invalidated(
+                        resolve_epoch, ext_epoch, token=token, org=org)):
+                with self._cache_lock:
+                    if len(self._cache) >= self._max_cache:
+                        evicted_tok, _ = self._cache.popitem(last=False)  # evict LRU
+                        self._cache_epochs.pop(evicted_tok, None)
+                    self._cache[token] = (now, org, limits)
+                    self._cache_epochs[token] = (resolve_epoch, ext_epoch)
         _current_org_id.set(org["org_id"])
         _current_org_limits.set(limits)
         # #2600: canonical actor_user_id ContextVar — the org dict is

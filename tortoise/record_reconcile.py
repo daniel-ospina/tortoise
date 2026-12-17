@@ -859,7 +859,10 @@ def scan_cache_skos_edges(
             if isinstance(lbl, str) and _valid_skos_edge_endpoints(rel_type, lbl)
         ]
         if not matching_labels:
-            continue
+            raise ReconciliationUnavailable(
+                f"a cache SKOS {rel_type!r} edge has no valid source label "
+                f"({a_labels!r}) — divergence is UNKNOWN, not zero"
+            )
         for src_label in matching_labels:
             src_key = a_id if isinstance(a_id, str) and a_id else (
                 a_event_id if src_label == "Event" and isinstance(a_event_id, str) and a_event_id
@@ -1035,6 +1038,33 @@ class RecordReconcileResult:
 
     def as_dict(self) -> dict:
         payload = self.report.as_dict()
+        # The SKOS-edge leg is part of the top-level verdict (`checked` /
+        # `divergent` / `verdict()` above). Fold its counts and divergent keys
+        # into the top-level payload too, so a machine consumer reading
+        # `divergent` never sees 0 over a SKOS-only divergence.
+        skos = self.skos_edges
+        if skos is not None:
+            payload["checked"] = self.checked
+            payload["divergent"] = self.divergent
+            payload["missing_in_cache"] = (
+                payload.get("missing_in_cache", 0) + skos.missing_in_cache
+            )
+            payload["extra_in_cache"] = (
+                payload.get("extra_in_cache", 0) + skos.extra_in_cache
+            )
+            payload["field_mismatches"] = (
+                payload.get("field_mismatches", 0) + skos.field_mismatches
+            )
+            payload["form_normalized"] = (
+                payload.get("form_normalized", 0) + skos.form_normalized
+            )
+            keys = list(payload.get("divergent_keys") or ())
+            seen = set(keys)
+            for key in skos.divergent_keys:
+                if key not in seen:
+                    seen.add(key)
+                    keys.append(key)
+            payload["divergent_keys"] = keys
         payload.update({
             "verdict": self.verdict(),
             "not_hot": self.not_hot,

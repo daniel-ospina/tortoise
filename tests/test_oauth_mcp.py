@@ -2218,19 +2218,9 @@ class TestMcpBoundary:
             assert rr.status_code == 401
 
     def test_revoked_oauth_token_401_on_a_warm_cache_within_ttl(self, api_client, session_user):
-        """#2864 — the 60s warm-token cache is REAL and this pins it.
-
-        ``TeamResolutionMiddleware`` keys its cache by raw token and serves a
-        warm hit for 60s WITHOUT re-introspecting (``mcp_auth.py:279-297``), so
-        ``resolve_oauth_access_token``'s ``revoked_at`` check is bypassed until
-        the entry ages out. ``test_revoked_oauth_token_401`` above cannot see
-        this: it builds a FRESH app per call, i.e. a cold cache.
-
-        This deliberately drives ONE client (one app -> one middleware -> one
-        cache) so the grace window is observable. The grace is a documented
-        design trade-off for the multi-machine deployment (a revocation on one
-        Fly machine cannot invalidate another's cache), not an accident —
-        pinning the exact bound is what stops it drifting silently.
+        """#16444 — revoking an OAuth token via ``POST /oauth/revoke`` immediately
+        evicts warm ``OrgResolutionMiddleware._cache`` entries (0s stale window
+        in-process) so the very next MCP request returns 401 within the 60s TTL.
         """
         tc, cp = api_client
         session_user(_U1)
@@ -2244,11 +2234,8 @@ class TestMcpBoundary:
         with mcp_tc:
             # 1. a good request warms the cache for this token
             assert mcp_tc.post("/mcp", json=call).status_code == 200
-            # 2. revoke out of band. The revoke ENDPOINT returns 200 even for an
-            #    unknown or already-revoked token (RFC 7009 idempotence —
-            #    oauth.py::revoke_token), so a 200 proves NOTHING about whether
-            #    the row was actually marked. Assert the stored row instead, or
-            #    step 3 could pass while the revoke silently no-opped.
+            # 2. revoke via /oauth/revoke — stamps revoked_at AND invalidates the
+            #    in-process MCP auth cache immediately.
             rev = tc.post("/oauth/revoke",
                           data={"token": access,
                                 "token_type_hint": "access_token"})
@@ -2261,15 +2248,14 @@ class TestMcpBoundary:
                 f"is marked revoked ({len(rows)} rows) — step 3 below would prove "
                 f"nothing. (Matching on token_hash, not just any revoked_at, so a "
                 f"revoke of some other token cannot make this pass.)")
-            # 3. warm hit still authenticates — the bounded grace
-            assert mcp_tc.post("/mcp", json=call).status_code == 200
+            # 3. warm entry was evicted — the very next call is rejected 401
+            assert mcp_tc.post("/mcp", json=call).status_code == 401
 
     def test_revoked_oauth_token_rejected_once_the_cache_entry_expires(
             self, api_client, session_user, monkeypatch):
-        """#2864 — the other half of the bound: past 60s the entry is stale, the
-        token is re-introspected, and the revocation takes effect. Without this
-        half the grace above would be indistinguishable from a token that is
-        never revoked at all."""
+        """#2864 / #16444 — even for an out-of-band DB revocation (another
+        worker without an in-process eviction signal), past 60s the entry is
+        stale, the token is re-introspected, and the revocation takes effect."""
         from types import SimpleNamespace
 
         import tortoise.mcp_auth as mcp_auth
@@ -2285,11 +2271,12 @@ class TestMcpBoundary:
         mcp_tc.headers.update(_mcp_headers(access))
         with mcp_tc:
             assert mcp_tc.post("/mcp", json=call).status_code == 200
-            rev = tc.post("/oauth/revoke",
-                          data={"token": access,
-                                "token_type_hint": "access_token"})
-            assert rev.status_code == 200, rev.text
+            # Simulate an out-of-band revocation on another worker (DB write
+            # without this worker's in-process invalidation signal).
             h = _sha256(access)
+            for r in cp.tables["oauth_access_tokens"]:
+                if r.get("token_hash") == h:
+                    r["revoked_at"] = "2026-08-15T00:00:00+00:00"
             assert any(r.get("token_hash") == h and r.get("revoked_at")
                        for r in cp.tables["oauth_access_tokens"]), (
                 "revoke did not land for this token")

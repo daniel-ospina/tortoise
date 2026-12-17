@@ -274,6 +274,103 @@ def _mutually_equivalent_spellings(a: dict, b: dict) -> bool:
     return bool(key_a) and key_a == _spelling_equivalence_key(b.get("name"))
 
 
+def _decode_external_ids(raw: object) -> list[dict]:
+    """Decode an entity's ``externalIds`` from JSON string or record list (#16632).
+
+    Reuses :func:`tortoise.projection.entities.normalize_external_ids` so graph
+    reads (compact JSON scalar) and in-memory/test dicts (list of records) share
+    one lenient decoder that skips blank/malformed entries without failing.
+    """
+    if raw is None:
+        return []
+    from .projection.entities import normalize_external_ids
+
+    return normalize_external_ids(raw) or []
+
+
+def _external_id_keys(raw: object) -> list[tuple[str, str]]:
+    """Normalized ``(provider.lower(), id)`` match keys for an entity (#16632)."""
+    records = _decode_external_ids(raw)
+    if not records:
+        return []
+    return sorted({
+        (rec["provider"].strip().lower(), rec["id"].strip())
+        for rec in records
+        if rec.get("provider") and rec.get("id")
+    })
+
+
+def _union_external_ids(survivor_raw: object, candidate_raw: object) -> list[dict]:
+    """Deduplicated union of ``externalIds`` for merge preservation (#16632).
+
+    Survivor handles take precedence at the ``EXTERNAL_ID_MAX_ENTRIES`` bound so
+    existing cross-tool provenance on the canonical survivor is never evicted.
+    Deduplication keys on normalized ``(provider.lower(), id)``; when both carry
+    the same handle and the survivor lacks ``permanence``, the candidate's
+    declared ``permanence`` is preserved.
+    """
+    from .projection.entities import EXTERNAL_ID_MAX_ENTRIES
+
+    survivor_records = _decode_external_ids(survivor_raw)
+    candidate_records = _decode_external_ids(candidate_raw)
+    if not survivor_records and not candidate_records:
+        return []
+
+    by_key: dict[tuple[str, str], dict] = {}
+    ordered: list[dict] = []
+    for rec in survivor_records:
+        key = (rec["provider"].strip().lower(), rec["id"].strip())
+        if key in by_key:
+            continue
+        copy = dict(rec)
+        by_key[key] = copy
+        ordered.append(copy)
+        if len(ordered) >= EXTERNAL_ID_MAX_ENTRIES:
+            break
+
+    for rec in candidate_records:
+        key = (rec["provider"].strip().lower(), rec["id"].strip())
+        existing = by_key.get(key)
+        if existing is not None:
+            if "permanence" not in existing and "permanence" in rec:
+                existing["permanence"] = rec["permanence"]
+            continue
+        if len(ordered) >= EXTERNAL_ID_MAX_ENTRIES:
+            break
+        copy = dict(rec)
+        by_key[key] = copy
+        ordered.append(copy)
+
+    ordered.sort(key=lambda r: (r["provider"], r["id"]))
+    return ordered
+
+
+def _mutually_equivalent_external_ids(
+    a: dict,
+    b: dict,
+    ext_keys_by_id: dict[str, set[tuple[str, str]]],
+) -> bool:
+    """True when ``a`` and ``b`` belong to ONE shared-``externalIds`` cluster (#16632).
+
+    Mirrors :func:`_mutually_equivalent_spellings` (#16607) for the deterministic
+    ``external_id`` rung: 3+ entities carrying the same ``(provider, id)`` resolve
+    cleanly to the oldest canonical survivor, while conflicting declared kinds,
+    previously rejected pairs, or two genuinely distinct non-matching entities
+    linked only through a multi-handle candidate stay ``ambiguous`` / ``tied_with``.
+    """
+    if a["id"] == b["id"]:
+        return True
+    if a.get("label") != b.get("label"):
+        return False
+    if a.get("kind") and b.get("kind") and a["kind"] != b["kind"]:
+        return False
+    if _pair_reviewed(a, b) or _pair_reviewed(b, a):
+        return False
+    keys_a = ext_keys_by_id.get(str(a["id"]))
+    keys_b = ext_keys_by_id.get(str(b["id"]))
+    return bool(keys_a and keys_b and (keys_a & keys_b))
+
+
 def block_key(folded: str) -> str:
     """The record-linkage blocking key: the first ``MIN_BLOCK_CHARS`` characters."""
     return folded[:MIN_BLOCK_CHARS]
@@ -301,7 +398,7 @@ _ENTITY_READ = (
     "     'archived','retracted']) "
     "RETURN n.id, n.name, n.canonical_name, n.{kind}, n.createdAt, "
     "       coalesce(n.dedup_reviewed, ''), n.dedup_target_id, "
-    "       n.dedup_rejected_targets"
+    "       n.dedup_rejected_targets, n.externalIds"
 )
 
 
@@ -350,10 +447,12 @@ def _read_entities(graph, label: str) -> list[dict]:
     out = []
     for row in rows:
         (node_id, name, canonical, kind, created_at, reviewed, reviewed_target,
-         rejected_targets) = row
+         rejected_targets) = row[:8]
+        raw_external_ids = row[8] if len(row) > 8 else None
         if not name:
             continue
         folded = normalize_entity_name(canonical or name)
+        decoded_ext = _decode_external_ids(raw_external_ids)
         out.append({
             "id": str(node_id),
             "label": label,
@@ -365,6 +464,7 @@ def _read_entities(graph, label: str) -> list[dict]:
             "dedup_reviewed": reviewed or "",
             "dedup_target_id": reviewed_target,
             "dedup_rejected_targets": rejected_targets,
+            "externalIds": decoded_ext or None,
         })
     return out
 
@@ -483,6 +583,84 @@ def entity_candidates(graph, *, limit: int | None = 50,
         entities = scan_entities(graph, labels=labels)
         if not entities:
             return []
+        by_id = {str(ent["id"]): ent for ent in entities}
+        emitted: set[tuple[str, str]] = set()
+        pairs: list[dict] = []
+
+        # ── Rung 0: Deterministic externalIds index FIRST (#16632) ───────
+        # Consult normalized `(provider.strip().lower(), id.strip())` handles
+        # BEFORE name/alias/blocking/fuzzy/semantic rungs so cross-tool entities
+        # sharing an exact external handle match at score 1.0 even when their
+        # display names share zero lexical or blocking overlap.
+        ext_keys_by_id: dict[str, set[tuple[str, str]]] = {}
+        ext_buckets: dict[tuple[str, str, str], list[dict]] = {}
+        for ent in entities:
+            keys = _external_id_keys(ent.get("externalIds"))
+            if not keys:
+                continue
+            eid = str(ent["id"])
+            ext_keys_by_id[eid] = set(keys)
+            ent_label = ent["label"]
+            for prov, ext_id in keys:
+                ext_buckets.setdefault((ent_label, prov, ext_id), []).append(ent)
+
+        ext_pair_matches: dict[tuple[str, str], list[dict[str, str]]] = {}
+        for (_ent_label, prov, ext_id), bucket_members in sorted(ext_buckets.items()):
+            if len(bucket_members) < 2:
+                continue
+            ordered = sorted(
+                bucket_members,
+                key=lambda e: (str(e["createdAt"] or ""), e["id"]),
+            )
+            ref = {"provider": prov, "id": ext_id}
+            for i, left in enumerate(ordered):
+                for right in ordered[i + 1:]:
+                    if left["id"] == right["id"]:
+                        continue
+                    ext_pair_matches.setdefault(
+                        (left["id"], right["id"]), []).append(ref)
+
+        for (survivor_id, candidate_id), matched_refs in ext_pair_matches.items():
+            survivor = by_id[survivor_id]
+            candidate = by_id[candidate_id]
+            # Respect #2730 §6.7 previously rejected pairs (in either direction).
+            if _pair_reviewed(survivor, candidate) or _pair_reviewed(candidate, survivor):
+                continue
+            emitted.add((survivor_id, candidate_id))
+            kind_mismatch = bool(
+                survivor["kind"] and candidate["kind"]
+                and survivor["kind"] != candidate["kind"])
+            fuzzy_sim = (1.0 if survivor["folded"] == candidate["folded"]
+                         else similarity(survivor["folded"], candidate["folded"]))
+            deduped_refs = sorted(
+                {(r["provider"], r["id"]) for r in matched_refs})
+            pairs.append({
+                "id": candidate["id"],
+                "candidate_id": candidate["id"],
+                "existing_id": survivor["id"],
+                "target_id": survivor["id"],
+                "name": candidate["name"],
+                "existing_name": survivor["name"],
+                "label": survivor["label"],
+                "kind": candidate["kind"],
+                "existing_kind": survivor["kind"],
+                "kind_mismatch": kind_mismatch,
+                "method": "external_id",
+                "match_reason": "external_id",
+                "matched_external_ids": [
+                    {"provider": prov, "id": ext_id}
+                    for prov, ext_id in deduped_refs
+                ],
+                "similarity": 1.0,
+                "fuzzy_similarity": round(float(fuzzy_sim), 4),
+                "semantic_similarity": None,
+                # Conflicting declared kinds are evidence AGAINST identity
+                # (#2730 §6.7): never auto_mergeable even on shared externalId.
+                "auto_mergeable": bool(not kind_mismatch),
+                "candidate_type": "entity",
+                "status": "pending",
+            })
+
         # ⛔ #12295 — MULTI-KEY BLOCKING. This used to group on ONE key,
         # ``block_key(folded)`` = the first ``MIN_BLOCK_CHARS`` folded
         # characters, so ``the project alpha`` and ``alpha project`` — a
@@ -511,7 +689,6 @@ def entity_candidates(graph, *, limit: int | None = 50,
                 _stats["max_block_size"], _stats["members"],
                 "/".join(sorted({e["label"] for e in entities})),
                 _stats["blocks"])
-        by_id = {str(ent["id"]): ent for ent in entities}
         #: Pairs already compared. A union of keys puts one PAIR in several blocks
         #: (up to ~12: ``E``, ``B``, ``P``, one ``T`` per token, 8 ``S`` bands), and
         #: a pair's ROW is identical in every one of them — `fuzzy_sim`, `sem_sim`,
@@ -522,15 +699,15 @@ def entity_candidates(graph, *, limit: int | None = 50,
         #: surfaces as ``ambiguous`` / ``tied_with`` rather than silently merging
         #: (#2730 §6.7). Meanwhile, the ``best`` reduction below collapses tied
         #: survivors that are *mutually equivalent spelling variants* of ONE entity
-        #: (``plan_doc`` / ``plan-doc`` / ``the plan doc``) to their deterministic
-        #: canonical survivor (oldest ``createdAt``, then ``id``) so 3+ spelling
-        #: clusters no longer trigger permanent ``approve_merge`` lockout (#16607).
+        #: (``plan_doc`` / ``plan-doc`` / ``the plan doc``) or *mutually equivalent
+        #: shared-externalId clusters* (#16632) to their deterministic canonical
+        #: survivor (oldest ``createdAt``, then ``id``) so 3+ clusters no longer
+        #: trigger permanent ``approve_merge`` lockout (#16607).
         #: ⛔ The dedupe is checked at the TOP of the pair loop, before the vector
         #: lookup, the length prune and ``similarity``: a dedupe placed after them
         #: skips only the append, and the repeated comparison it was added to avoid
         #: still happens (a pair in 6 blocks measured 6 ``similarity`` calls, and a
         #: never-emitted transposition 3 — #12295 round-2 B4).
-        emitted: set[tuple[str, str]] = set()
 
         sem: dict = {}
         if include_semantic and len(entities) <= SEMANTIC_MAX_ENTITIES:
@@ -545,7 +722,6 @@ def entity_candidates(graph, *, limit: int | None = 50,
         else:
             _SEM_FLOOR = 1.0
 
-        pairs: list[dict] = []
         for member_ids in blocks:
             members = [by_id[i] for i in member_ids if i in by_id]
             if len(members) < 2:
@@ -659,8 +835,16 @@ def entity_candidates(graph, *, limit: int | None = 50,
             grouped.setdefault(pair["candidate_id"], []).append(pair)
         best: dict[str, dict] = {}
         for cid, group in grouped.items():
-            group.sort(key=lambda p: (-p["similarity"], *_survivor_order(p)))
+            # Deterministic rung precedence: `external_id` outranks name rungs
+            # at equal similarity (#16632), and within a rung oldest `(createdAt,
+            # id)` is the canonical survivor (#16607).
+            group.sort(key=lambda p: (
+                -p["similarity"],
+                0 if p["method"] == "external_id" else 1,
+                *_survivor_order(p),
+            ))
             top_sim = group[0]["similarity"]
+            top_is_ext = group[0]["method"] == "external_id"
             # Deduplicate top-scoring rows by survivor id while preserving
             # deterministic canonical survivor order (oldest createdAt, then id).
             tied_rows: list[dict] = []
@@ -668,18 +852,22 @@ def entity_candidates(graph, *, limit: int | None = 50,
             for p in group:
                 if abs(p["similarity"] - top_sim) >= 1e-9:
                     break
+                if top_is_ext and p["method"] != "external_id":
+                    break
                 sid = p["existing_id"]
                 if sid in seen_survivors:
                     continue
                 seen_survivors.add(sid)
                 tied_rows.append(p)
 
-            # Collapse tied survivors that are mutually equivalent spelling
-            # variants of ONE entity (#16607) onto their canonical survivor
-            # (oldest createdAt, then id), while preserving `ambiguous` /
-            # `tied_with` whenever two tied survivors are genuinely distinct
-            # entities (fuzzy/semantic rivals, destructive fold collisions such
-            # as C++/C#/C, conflicting declared kinds, or rejected pairs).
+            # Collapse tied survivors that are mutually equivalent (shared
+            # externalIds cluster under #16632, or benign spelling variants under
+            # #16607) onto their canonical survivor (oldest createdAt, then id),
+            # while preserving `ambiguous` / `tied_with` whenever two tied
+            # survivors are genuinely distinct entities (fuzzy/semantic rivals,
+            # destructive fold collisions such as C++/C#/C, two distinct external
+            # targets linked only through a multi-handle candidate, conflicting
+            # declared kinds, or previously rejected pairs).
             clusters: list[list[dict]] = []
             for p in tied_rows:
                 p_ent = by_id.get(p["existing_id"])
@@ -688,7 +876,12 @@ def entity_candidates(graph, *, limit: int | None = 50,
                     for cluster in clusters:
                         if all(
                             (m_ent := by_id.get(m["existing_id"])) is not None
-                            and _mutually_equivalent_spellings(p_ent, m_ent)
+                            and (
+                                _mutually_equivalent_external_ids(
+                                    p_ent, m_ent, ext_keys_by_id)
+                                if top_is_ext
+                                else _mutually_equivalent_spellings(p_ent, m_ent)
+                            )
                             for m in cluster
                         ):
                             cluster.append(p)
@@ -821,22 +1014,43 @@ def find_live_holder(graph, label: str, folded: str) -> list[tuple[str, str]]:
 
 def resolve_entity_name(graph, label: str, name: str, *,
                         include_semantic: bool = False,
-                        encode_fn=None) -> dict:
+                        encode_fn=None,
+                        external_ids: object = None) -> dict:
     """Run the ladder for ONE name and say what it found — never silently "new".
 
     Returns ``{name, folded, resolution, entity_id, similarity, requires_review,
-    candidates}`` where ``resolution`` is ``exact`` | ``alias`` | ``fuzzy`` |
-    ``semantic`` | ``new``.
+    candidates}`` where ``resolution`` is ``external_id`` | ``exact`` |
+    ``alias`` | ``fuzzy`` | ``semantic`` | ``new`` | ``ambiguous``.
 
-    ``exact``/``alias`` are deterministic and safe to write onto
+    ``external_id``/``exact``/``alias`` are deterministic and safe to write onto
     (``requires_review=False``). ``fuzzy``/``semantic`` are PROPOSALS:
     ``requires_review=True`` always, because similarity alone is not evidence
     enough to merge (#2730 §6.7 gate). ``ambiguous`` — more than one live entity
-    whose name FOLDS to this key, whether found by its stored key or by the fold
-    — is returned with every holder id and ``entity_id=None``, never collapsed to
-    one: route-then-refuse (#3590 R8).
+    matching the supplied external handle or folded key — is returned with every
+    holder id and ``entity_id=None``, never collapsed to one: route-then-refuse
+    (#3590 R8).
     """
     folded = normalize_entity_name(name)
+    entities: list[dict] | None = None
+
+    # Rung 0 (#16632): consult supplied `externalIds` FIRST before name/alias.
+    wanted_ext_keys = set(_external_id_keys(external_ids))
+    if wanted_ext_keys:
+        entities = scan_entities(graph, labels=(label,))
+        ext_matches = [
+            ent for ent in entities
+            if set(_external_id_keys(ent.get("externalIds"))) & wanted_ext_keys
+        ]
+        if len(ext_matches) == 1:
+            return {"name": name, "folded": folded, "label": label,
+                    "resolution": "external_id", "entity_id": ext_matches[0]["id"],
+                    "similarity": 1.0, "requires_review": False, "candidates": []}
+        if len(ext_matches) > 1:
+            return {"name": name, "folded": folded, "label": label,
+                    "resolution": "ambiguous", "entity_id": None,
+                    "similarity": 1.0, "requires_review": True,
+                    "candidates": [ent["id"] for ent in ext_matches]}
+
     holders = find_live_holder(graph, label, folded)
     if len(holders) == 1:
         entity_id, rung = holders[0]
@@ -849,7 +1063,8 @@ def resolve_entity_name(graph, label: str, name: str, *,
                 "similarity": 1.0, "requires_review": True,
                 "candidates": [h[0] for h in holders]}
 
-    entities = scan_entities(graph, labels=(label,))
+    if entities is None:
+        entities = scan_entities(graph, labels=(label,))
     # ⛔ DETERMINISTIC EQUALITY COMES FIRST, and it is a GROUP, not a winner.
     # `find_live_holder` above answers from the STORED keys (`canonical_name`,
     # `aliases`). An entity written before #12047 carries neither — the exact
@@ -1063,10 +1278,11 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # `id` is a natural key on exactly two of them).
     survivor = _identity_row(
         graph, survivor_id, "s",
-        "RETURN s.name, coalesce(s.aliases, []), s.canonical_name")
+        "RETURN s.name, coalesce(s.aliases, []), s.canonical_name, s.externalIds")
     if survivor is None:
         raise ValueError(f"No entity {survivor_id!r}")
-    survivor_name, aliases, survivor_canonical = survivor
+    survivor_name, aliases, survivor_canonical = survivor[:3]
+    survivor_external_ids_raw = survivor[3] if len(survivor) > 3 else None
     # `aliases` is an undeclared-but-writable property, so a caller may have
     # stored a bare string (`update_entity(id, aliases="foo")` is reachable).
     # Iterating it would then manufacture one "alias" PER CHARACTER — silently
@@ -1076,10 +1292,12 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     elif not isinstance(aliases, (list, tuple)):
         aliases = []
     candidate = _identity_row(
-        graph, candidate_id, "c", "RETURN c.name, c.canonical_name, c.aliases")
+        graph, candidate_id, "c",
+        "RETURN c.name, c.canonical_name, c.aliases, c.externalIds")
     if candidate is None:
         raise ValueError(f"No entity {candidate_id!r}")
-    candidate_name, candidate_canonical, candidate_aliases = candidate
+    candidate_name, candidate_canonical, candidate_aliases = candidate[:3]
+    candidate_external_ids_raw = candidate[3] if len(candidate) > 3 else None
     folded = normalize_entity_name(candidate_canonical or candidate_name)
     # The candidate's own aliases travel with it: a group that already folded
     # `the team` into THIS node keeps that spelling after the node itself is
@@ -1164,7 +1382,13 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     if not survivor_canonical:
         sdk.update_knowledge(survivor_id,
                           canonical_name=normalize_entity_name(survivor_name))
-    sdk.update_knowledge(survivor_id, aliases=alias_list)
+    merged_external_ids = _union_external_ids(
+        survivor_external_ids_raw, candidate_external_ids_raw)
+    if merged_external_ids:
+        sdk.update_knowledge(
+            survivor_id, aliases=alias_list, externalIds=merged_external_ids)
+    else:
+        sdk.update_knowledge(survivor_id, aliases=alias_list)
     # ⛔ The candidate's `canonical_name` is only FILLED, never rewritten — the
     # same rule as the survivor arm above. A caller-supplied value is a real
     # addressable spelling (`_with_folded_entity_name` setdefaults, and
@@ -1196,6 +1420,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     out = {"survivor_id": survivor_id, "candidate_id": candidate_id,
            "aliases": alias_list, "method": method,
            "similarity": round(float(similarity), 4)}
+    if merged_external_ids:
+        out["externalIds"] = merged_external_ids
     if survivor_hops:
         # Evidence, not a warning: the merge LANDED, on the entity the graph says
         # survives. A caller comparing this id with the one it passed can see the
@@ -1264,11 +1490,14 @@ def entity_pair_for(graph, candidate_id: str, *,
             f"entity {candidate_id!r} matches {len(tied)} survivors at "
             f"similarity {top['similarity']:.4f} ({tied}) — refusing to guess "
             f"which one to merge into")
-    return {"candidate_id": candidate_id,
+    pair = {"candidate_id": candidate_id,
             "survivor_id": top["existing_id"],
             "method": top["method"],
             "similarity": top["similarity"],
             "kind_mismatch": bool(top.get("kind_mismatch"))}
+    if top.get("matched_external_ids"):
+        pair["matched_external_ids"] = top["matched_external_ids"]
+    return pair
 
 
 # ── holdsRole production (person → role) ─────────────────────────────────

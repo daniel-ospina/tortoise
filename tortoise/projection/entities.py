@@ -1749,16 +1749,17 @@ def stated_point_aliases(payload: dict) -> tuple[list[str], str | None]:
     return aliases, derive_alias_text(aliases)
 
 
-#: `#15707` slice 2 — the `:Subject` layer's analogue of
-#: `_POINT_JSON_RECORD_PROPS`: the properties whose PAYLOAD form is a list of
-#: RECORDS and whose GRAPH form is ONE compact JSON scalar.
+#: `#15707` slice 2 & `#16632` — the `:Subject` / `:Object` entity layer's
+#: analogue of `_POINT_JSON_RECORD_PROPS`: the properties whose PAYLOAD form is
+#: a list of RECORDS and whose GRAPH form is ONE compact JSON scalar.
 #:
 #: Today's single member is ``externalIds``: the owner ruling of 2026-12-09 (4C)
-#: adds it so one `Subject` can be reconciled against the IAM layers that name
-#: the same actor (Entra Agent ID, Okta AI Agent Identity, an OIDC ``iss``+``sub``
-#: pair, a GitHub/Slack handle, or an ephemeral per-session agent) without
-#: changing ``Subject.id`` — the identity stays opaque, the external handles are
-#: DATA on it.
+#: added it to `:Subject` so actors reconcile against external IAM directories
+#: (Entra Agent ID, Okta AI Agent Identity, OIDC ``iss``+``sub``, GitHub/Slack),
+#: and `#16632` extends the identical contract to `:Object` so cross-tool
+#: objects (HubSpot deals, Linear issues, Stripe subscriptions, Notion pages,
+#: GitHub repos) store structured external handles without changing their opaque
+#: ``id``.
 #:
 #: **Why it cannot be stored as the payload's list.** FalkorDB silently drops an
 #: array of maps: the driver degrades the value to ``null`` before dispatch
@@ -1771,7 +1772,9 @@ def stated_point_aliases(payload: dict) -> tuple[list[str], str | None]:
 #: escaping) so a rebuild replaying the same record re-derives byte-identical
 #: bytes — the #330 parity condition, the same one `encode_json_record_props`
 #: states for ``mentions``.
-_SUBJECT_JSON_RECORD_PROPS: frozenset = frozenset({"externalIds"})
+_ENTITY_JSON_RECORD_PROPS: frozenset = frozenset({"externalIds"})
+_SUBJECT_JSON_RECORD_PROPS: frozenset = _ENTITY_JSON_RECORD_PROPS
+_OBJECT_JSON_RECORD_PROPS: frozenset = _ENTITY_JSON_RECORD_PROPS
 
 #: One `externalIds` entry's bound set (#15707). Bounded because every entry
 #: rides the node, the journal line and the record row: an unbounded caller list
@@ -1947,8 +1950,8 @@ def normalize_external_ids(value: object) -> list[dict] | None:
     return records
 
 
-def encode_subject_json_record_props(props: dict) -> None:
-    """`_SUBJECT_JSON_RECORD_PROPS` — THE ONE HOME of the Subject list→JSON encode.
+def encode_entity_json_record_props(props: dict) -> None:
+    """`_ENTITY_JSON_RECORD_PROPS` — THE ONE HOME of the Subject/Object list→JSON encode.
 
     Same contract as `encode_json_record_props`, one layer over: turns the
     payload's list of records into ONE compact JSON scalar so FalkorDB stores it
@@ -1964,7 +1967,7 @@ def encode_subject_json_record_props(props: dict) -> None:
     """
     import json
 
-    for key in _SUBJECT_JSON_RECORD_PROPS:
+    for key in _ENTITY_JSON_RECORD_PROPS:
         value = props.get(key)
         if value is None:
             continue
@@ -1984,8 +1987,8 @@ def encode_subject_json_record_props(props: dict) -> None:
             ensure_ascii=False)
 
 
-def decode_subject_json_record_props(props: dict) -> dict:
-    """Return ``props`` with every `_SUBJECT_JSON_RECORD_PROPS` key back in RECORD form.
+def decode_entity_json_record_props(props: dict) -> dict:
+    """Return ``props`` with every `_ENTITY_JSON_RECORD_PROPS` key back in RECORD form.
 
     The read half of the encode: a graph read hands back the compact JSON scalar,
     and a consumer asked for ``externalIds`` means the list of
@@ -1998,7 +2001,7 @@ def decode_subject_json_record_props(props: dict) -> dict:
     if not props:
         return props
     out = None
-    for key in _SUBJECT_JSON_RECORD_PROPS:
+    for key in _ENTITY_JSON_RECORD_PROPS:
         if key not in props:
             continue
         parsed = normalize_external_ids(props.get(key))
@@ -2008,6 +2011,11 @@ def decode_subject_json_record_props(props: dict) -> dict:
             out = dict(props)
         out[key] = parsed
     return props if out is None else out
+
+
+# Backwards-compatible aliases from #15707 slice 2 (extended to :Object in #16632).
+encode_subject_json_record_props = encode_entity_json_record_props
+decode_subject_json_record_props = decode_entity_json_record_props
 
 
 def flatten_search_keys_prop(props: dict) -> None:
@@ -4290,7 +4298,8 @@ class _EntityHandlers:
                 frozenset(extras))
 
     def _upsert_point_edges(self, p: dict, contains_session: str | None = None, *,
-                            deferred_refs: list | None = None) -> None:
+                            deferred_refs: list | None = None,
+                            sync_tags: bool = True) -> None:
         """Wire all Point edges (provenance + about + operator + session).
 
         Single source of truth for Point edge parity between apply() and
@@ -4371,11 +4380,12 @@ class _EntityHandlers:
         # The `isinstance(..., list)` test is `_sync_tags`' own list-only rule
         # (the live rule too), so a payload that stated a scalar `tags` restores
         # the PROPERTY without inventing edges on either path.
-        _tag_row = self.g.query(
-            "MATCH (n:Point {id:$id}) RETURN n.tags", params={"id": p["id"]},
-        ).result_set
-        if _tag_row and isinstance(_tag_row[0][0], list):
-            self._sync_tags(p["id"], _tag_row[0][0])
+        if sync_tags:
+            _tag_row = self.g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.tags", params={"id": p["id"]},
+            ).result_set
+            if _tag_row and isinstance(_tag_row[0][0], list):
+                self._sync_tags(p["id"], _tag_row[0][0])
         if p.get("operator"):
             self._create_edges(p)
 
@@ -6821,6 +6831,11 @@ class _EntityHandlers:
         # #228: persist arbitrary caller-supplied props on the entity the MERGE
         # above addressed by id (#3590).
         self._union_entity_aliases("Object", oid, ev)
+        # #16632 (twin of #15707 slice 2 on _upsert_subject): normalize list-form
+        # `externalIds` to one compact JSON scalar before `_persist_extra_props`
+        # so direct/replay ObjectRegistered payloads never hit the #7369 array-of-
+        # maps silent drop. Idempotent when already encoded by the SDK door.
+        encode_entity_json_record_props(ev)
         self._persist_extra_props(
             "MATCH (n:Object {id: $id})",
             {"id": oid},
@@ -10718,6 +10733,12 @@ class _EntityHandlers:
         from tortoise.projection import _writable_id
 
         if not _writable_id(source_id) or not _writable_id(target_id) or source_id == target_id:
+            return
+        _t_row = self.g.ro_query(
+            "MATCH (t:Concept {id:$tid}) RETURN count(t)",
+            params={"tid": target_id},
+        ).result_set
+        if not _t_row or not _t_row[0][0]:
             return
         extra_alts = self._skos_alt_labels(absorbed_alt_labels)
         # Update target altLabels if explicit absorbed_alt_labels are provided.

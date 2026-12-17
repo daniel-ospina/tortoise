@@ -154,6 +154,9 @@ def test_an_oauth_token_installs_the_default_graphs_record_tenant(monkeypatch):
     cp = FakeControlPlane()
     cp.seed("organizations", [_org_row(OAUTH_ORG)])
     cp.seed("graphs", [_default_row(OAUTH_ORG)])
+    cp.seed("org_memberships", [{
+        "user_id": USER, "org_id": OAUTH_ORG, "role": "owner", "status": "active",
+    }])
     org = _oauth_org(monkeypatch, cp)
 
     assert org["default_graph_id"] == DEFAULT_ROW_ID

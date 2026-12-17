@@ -12747,28 +12747,155 @@ class FalkorProjection(
     def _build_replay_tag_concept_hints(
         self, events: list[dict]
     ) -> dict[str, list[tuple[int, str, Any]]]:
-        """Pre-index Point ``EntityTagged(tag_labels=...)`` hints for replay parity (#15782)."""
+        """Pre-index Point tag events and ``EntityTagged`` hints for replay parity.
+
+        Point snapshots (``PointAdded``/``PointRevised``/``PointPromoted`` and
+        the operator variants) resolve their tag labels against the concept
+        vocabulary as of THAT event's seq, matching live ``apply()`` — even
+        though rebuild's pass 2 wires edges after pass 1a created every node.
+        """
         from tortoise.concept_cache import (
             DEFAULT_TOPIC_SCHEME_ID,
             DEFAULT_TOPIC_SCHEME_SLUG,
             ConceptRecord,
         )
-        from tortoise.ids import normalize_tag_name
+        from tortoise.ids import (
+            deterministic_concept_id,
+            normalize_tag_name,
+        )
 
         concepts_meta: dict[str, dict] = {}
+        _speculative_placeholders: set[str] = set()
+        _dropped_placeholder_seqs: dict[str, int] = {}
+        _concept_has_catalogue_edge: set[str] = set()
+        _hint_edges: set[tuple[str, str, str]] = set()
+        _point_tag_cids: dict[str, set[str]] = {}
+        _entity_tag_cids: dict[tuple, set[str]] = {}
         raw_tagged: list[tuple[int, str, str, str]] = []
-        _hint_types = frozenset({"ConceptCreated", "ConceptUpdated", "EntityTagged"})
+        raw_point_tags: list[tuple[int, str, str, ConceptRecord]] = []
+        _hint_types = frozenset({
+            "ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated",
+            "ConceptSuperseded", "ConceptLinked", "EntityTagged",
+            "EntityUntagged", "PointAdded", "PointRevised",
+            "PointPromoted", "OperatorAdded", "OperatorPromoted",
+        })
+
+        def _resolve_meta_for_tag(norm_slug: str, raw_lower: str) -> dict | None:
+            candidates: list[tuple[int, int, str]] = []
+            for cid_cand, meta in concepts_meta.items():
+                if meta["scheme_id"] != DEFAULT_TOPIC_SCHEME_ID:
+                    continue
+                st = meta["status"] or "live"
+                if st not in ("live", "draft", "superseded"):
+                    continue
+                slug = str(meta["slug"] or "")
+                pref = str(meta["pref_label"] or "").lower()
+                alts = {str(a).lower() for a in (meta.get("alt_labels") or ())}
+                if (slug == norm_slug or pref in (norm_slug, raw_lower)
+                        or norm_slug in alts or raw_lower in alts):
+                    st_rank = 0 if st == "live" else (1 if st == "draft" else 2)
+                    slug_rank = 0 if slug == norm_slug else 1
+                    candidates.append((st_rank, slug_rank, cid_cand))
+            if not candidates:
+                return None
+            candidates.sort()
+            cur = candidates[0][2]
+            seen = {cur}
+            for _ in range(10):
+                meta = concepts_meta.get(cur)
+                if not meta:
+                    break
+                sup = meta.get("superseded_by")
+                if (meta["status"] == "superseded" and isinstance(sup, str)
+                        and sup and sup in concepts_meta and sup not in seen):
+                    seen.add(sup)
+                    cur = sup
+                else:
+                    break
+            return concepts_meta.get(cur)
+
+        def _rec_from_meta(meta: dict) -> ConceptRecord:
+            return ConceptRecord(
+                id=meta["id"],
+                scheme_id=meta["scheme_id"],
+                scheme_role=meta["scheme_role"],
+                scheme_slug=meta["scheme_slug"],
+                slug=meta["slug"],
+                pref_label=meta["pref_label"],
+                alt_labels=meta["alt_labels"],
+                status=meta["status"],
+                origin=meta["origin"],
+            )
+
+        _alive_points: set[str] = set()
         for seq, raw_ev in enumerate(events):
             if not isinstance(raw_ev, dict):
                 continue
-            if raw_ev.get("type") not in _hint_types:
+            _raw_t = raw_ev.get("type")
+            _raw_pt = raw_ev.get("point")
+            if (_raw_t in ("EntityMutated", "PointsMerged")
+                    or (isinstance(_raw_pt, dict)
+                        and _raw_pt.get("type") in (
+                            "EntityMutated", "PointsMerged"))):
+                _dev = self._norm(raw_ev)
+                _dt = _dev.get("type")
+                if _dt == "EntityMutated" and _dev.get("op") == "delete":
+                    _del_lbl = _dev.get("label")
+                    _del_id = _dev.get("id")
+                    _known_del_lbl = (
+                        _del_lbl if isinstance(_del_lbl, str)
+                        and _del_lbl in _CANONICAL_ENTITY_LABELS else None
+                    )
+                    if (isinstance(_del_id, str) and _del_id
+                            and _known_del_lbl in (None, "Point")):
+                        _alive_points.discard(_del_id)
+                    if isinstance(_del_id, str) and _del_id:
+                        if _known_del_lbl in (None, "Point"):
+                            _point_tag_cids.pop(_del_id, None)
+                        if _known_del_lbl is None:
+                            for _ek in [
+                                _k for _k in _entity_tag_cids
+                                if _k[1] == _del_id
+                            ]:
+                                _entity_tag_cids.pop(_ek, None)
+                        else:
+                            _entity_tag_cids.pop(
+                                (_known_del_lbl, _del_id), None)
+                    continue
+                if _dt == "PointsMerged":
+                    for _mid in _dev.get("merge_ids") or []:
+                        if isinstance(_mid, str) and _mid:
+                            _alive_points.discard(_mid)
+                            _point_tag_cids.pop(_mid, None)
+                            _entity_tag_cids.pop(("Point", _mid), None)
+                    continue
+            if _raw_t not in _hint_types:
                 pt = raw_ev.get("point")
                 if not isinstance(pt, dict) or pt.get("type") not in _hint_types:
                     continue
             ev = self._norm(raw_ev)
             t = ev.get("type")
-            if t == "ConceptCreated":
+            if t == "ConceptSchemeUpserted":
+                # Schemes are not Concepts (even when their id/slug is the
+                # default topic scheme) — never index them in `concepts_meta`.
+                continue
+            elif t == "ConceptCreated":
                 cid = ev.get("id")
+                if not cid:
+                    # `_upsert_concept` derives the id when the event carries
+                    # none (deterministic for `origin: core|pack`); the replay
+                    # vocabulary must index it under the same id.
+                    _cslug = ev.get("slug")
+                    _csch = ev.get("scheme_slug") or ev.get("schemeSlug") or ""
+                    _corig = ev.get("origin") or "runtime"
+                    if (
+                        str(_corig) in ("core", "pack")
+                        and isinstance(_cslug, str) and _cslug.strip()
+                        and isinstance(_csch, str) and _csch.strip()
+                    ):
+                        from tortoise.ids import concept_id_for_origin
+
+                        cid = concept_id_for_origin(str(_corig), str(_csch), _cslug)
                 if isinstance(cid, str) and cid:
                     alts = ev.get("alt_labels", ev.get("altLabels"))
                     concepts_meta[cid] = {
@@ -12784,7 +12911,12 @@ class FalkorProjection(
                         ),
                         "status": ev.get("status") or "live",
                         "origin": ev.get("origin") or "runtime",
+                        "superseded_by": ev.get("superseded_by") or ev.get("supersededBy"),
+                        "definition": ev.get("definition"),
+                        "scope_note": ev.get("scope_note") or ev.get("scopeNote"),
                     }
+                    # A real ConceptCreated owns the id — no longer speculative.
+                    _speculative_placeholders.discard(cid)
             elif t == "ConceptUpdated":
                 cid = ev.get("id")
                 if isinstance(cid, str) and cid in concepts_meta:
@@ -12799,6 +12931,69 @@ class FalkorProjection(
                         )
                     if ev.get("status"):
                         meta["status"] = ev["status"]
+                    if ev.get("superseded_by") or ev.get("supersededBy"):
+                        meta["superseded_by"] = ev.get("superseded_by") or ev.get("supersededBy")
+                    if "definition" in ev:
+                        meta["definition"] = ev.get("definition")
+                    if "scope_note" in ev or "scopeNote" in ev:
+                        meta["scope_note"] = ev.get("scope_note") or ev.get("scopeNote")
+            elif t == "ConceptSuperseded":
+                cid = ev.get("id")
+                if isinstance(cid, str) and cid in concepts_meta:
+                    meta = concepts_meta[cid]
+                    meta["status"] = "superseded"
+                    sup = (ev.get("superseded_by") or ev.get("supersededBy")
+                           or ev.get("merged_into") or ev.get("mergedInto"))
+                    if isinstance(sup, str) and sup:
+                        meta["superseded_by"] = sup
+                        extra = ev.get("absorbed_alt_labels", ev.get("absorbedAltLabels"))
+                        if sup in concepts_meta and extra is not None:
+                            from tortoise.cache_projection import normalize_skos_alt_labels
+
+                            tgt = concepts_meta[sup]
+                            t_pref = " ".join(str(tgt.get("pref_label") or "").strip().lower().split())
+                            existing = normalize_skos_alt_labels(tgt.get("alt_labels"))
+                            merged: list[str] = []
+                            seen: set[str] = set()
+                            for lbl in (*existing, *normalize_skos_alt_labels(extra)):
+                                norm = " ".join(lbl.strip().lower().split())
+                                if norm and norm != t_pref and norm not in seen:
+                                    seen.add(norm)
+                                    merged.append(lbl)
+                            tgt["alt_labels"] = tuple(merged)
+            elif t == "ConceptLinked":
+                _lsrc = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+                _ltgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+                _lrel = ev.get("rel_type") or ev.get("relType") or ev.get("edge_type")
+                # Only a link that actually LANDS (both endpoints in the
+                # vocabulary at this seq, non-self-loop, no BROADER cycle)
+                # creates a catalogue edge — mirroring `_fold_concept_linked`'s
+                # predicate — so a failed link cannot keep a placeholder the
+                # reconciliation should have retired.
+                if (
+                    _lrel in ("BROADER", "RELATED", "EXACT_MATCH")
+                    and isinstance(_lsrc, str) and _lsrc
+                    and isinstance(_ltgt, str) and _ltgt
+                    and _lsrc != _ltgt
+                    and _lsrc in concepts_meta and _ltgt in concepts_meta
+                ):
+                    _lands = True
+                    if _lrel == "BROADER":
+                        _stack = [_ltgt]
+                        _seen_b = {_ltgt}
+                        while _stack:
+                            _cur = _stack.pop()
+                            if _cur == _lsrc:
+                                _lands = False
+                                break
+                            for _bs, _bt, _br in _hint_edges:
+                                if _br == "BROADER" and _bs == _cur and _bt not in _seen_b:
+                                    _seen_b.add(_bt)
+                                    _stack.append(_bt)
+                    if _lands:
+                        _hint_edges.add((_lsrc, _lrel, _ltgt))
+                        _concept_has_catalogue_edge.add(_lsrc)
+                        _concept_has_catalogue_edge.add(_ltgt)
             elif t == "EntityTagged":
                 elbl = ev.get("entity_label") or ev.get("entityLabel")
                 eid = ev.get("entity_id") or ev.get("entityId")
@@ -12816,25 +13011,184 @@ class FalkorProjection(
                         for x in raw_lbls
                         if isinstance(x, (str, int, float, bool)) and str(x).strip()
                     ]
-                if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
+                _rt_cid = cid
+                if isinstance(cid, str) and cid:
+                    # Resolve through the supersede chain using the vocabulary
+                    # AS OF this seq (mirroring `_fold_entity_tagged`), for
+                    # every entity label and with or without tag_labels, and
+                    # snapshot the meta here so a later ConceptUpdated /
+                    # supersession cannot leak backwards into this hint.
+                    _rt_seen = {_rt_cid}
+                    for _ in range(10):
+                        _rt_meta = concepts_meta.get(_rt_cid)
+                        if not _rt_meta:
+                            break
+                        _rt_sup = _rt_meta.get("superseded_by")
+                        if (_rt_meta.get("status") == "superseded"
+                                and isinstance(_rt_sup, str) and _rt_sup
+                                and _rt_sup not in _rt_seen):
+                            _rt_seen.add(_rt_sup)
+                            _rt_cid = _rt_sup
+                        else:
+                            break
+                _rt_meta_snap = (
+                    dict(concepts_meta.get(_rt_cid) or {})
+                    if isinstance(_rt_cid, str) else {}
+                )
+                if (elbl == "Point" and isinstance(eid, str)
+                        and isinstance(cid, str) and lbls):
                     for lbl in lbls:
-                        raw_tagged.append((seq, eid, cid, lbl))
+                        raw_tagged.append((seq, eid, _rt_cid, lbl, _rt_meta_snap))
+                _ent_key = (
+                    (elbl, eid)
+                    if isinstance(elbl, str) and isinstance(eid, str)
+                    else None
+                )
+                if _ent_key is not None and isinstance(_rt_cid, str) and _rt_cid:
+                    _entity_tag_cids.setdefault(_ent_key, set()).add(_rt_cid)
+                # Mirror the fold's reconciliation: an `EntityTagged` resolving a
+                # label to a REAL Concept deletes the speculative deterministic
+                # placeholder an earlier point tag minted — ONLY under the fold's
+                # full orphan predicate (runtime, live, not superseded, no alt
+                # labels/definition/scopeNote, no catalogue edge, and no other
+                # entity still TAGGED to it).
+                if isinstance(_rt_cid, str) and _rt_cid and lbls:
+                    for lbl in lbls:
+                        _nlbl = normalize_tag_name(lbl)
+                        if not _nlbl:
+                            continue
+                        _det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _nlbl)
+                        if not _det_cid or _det_cid == _rt_cid:
+                            continue
+                        _det_meta = concepts_meta.get(_det_cid)
+                        if _det_meta is None:
+                            continue
+                        _holds_det = (
+                            (_ent_key is not None
+                             and _det_cid in _entity_tag_cids.get(_ent_key, ()))
+                            or (elbl == "Point" and isinstance(eid, str)
+                                and _det_cid in _point_tag_cids.get(eid, ()))
+                        )
+                        if (
+                            _holds_det
+                            and _det_meta.get("origin") == "runtime"
+                            and (_det_meta.get("status") or "live") == "live"
+                            and not _det_meta.get("superseded_by")
+                            and not _det_meta.get("alt_labels")
+                            and not _det_meta.get("definition")
+                            and not _det_meta.get("scope_note")
+                            and _det_cid not in _concept_has_catalogue_edge
+                        ):
+                            # The reconciliation removes THIS entity's edge to
+                            # the placeholder before checking for other holders.
+                            if _ent_key is not None:
+                                _entity_tag_cids.get(_ent_key, set()).discard(_det_cid)
+                                if elbl == "Point" and isinstance(eid, str):
+                                    _point_tag_cids.get(eid, set()).discard(_det_cid)
+                            _still_held = any(
+                                _det_cid in _s for _s in _point_tag_cids.values()
+                            ) or any(
+                                _det_cid in _s for _s in _entity_tag_cids.values()
+                            )
+                            if not _still_held:
+                                concepts_meta.pop(_det_cid, None)
+                                _speculative_placeholders.discard(_det_cid)
+                                _dropped_placeholder_seqs.setdefault(_det_cid, seq)
+            elif t == "EntityUntagged":
+                elbl = ev.get("entity_label") or ev.get("entityLabel")
+                eid = ev.get("entity_id") or ev.get("entityId")
+                cid = ev.get("concept_id") or ev.get("conceptId")
+                if (isinstance(cid, str) and cid
+                        and isinstance(elbl, str) and isinstance(eid, str)):
+                    _entity_tag_cids.get((elbl, eid), set()).discard(cid)
+                    if elbl == "Point":
+                        _point_tag_cids.get(eid, set()).discard(cid)
+            elif t in (
+                "PointAdded", "PointRevised", "PointPromoted",
+                "OperatorAdded", "OperatorPromoted",
+            ):
+                p = ev.get("point") if isinstance(ev.get("point"), dict) else ev
+                pid = p.get("id") or ev.get("id")
+                if not isinstance(pid, str) or not pid:
+                    continue
+                if t in (
+                    "PointAdded", "OperatorAdded",
+                    "PointPromoted", "OperatorPromoted",
+                ):
+                    _alive_points.add(pid)
+                elif pid not in _alive_points:
+                    # A tag snapshot for a Point that does not exist at this
+                    # seq (never created, or hard-deleted): the live/recover
+                    # engines mint nothing for it, so the hint vocabulary must
+                    # not either.
+                    continue
+                tag_payload = p if "tags" in p else ev
+                wrote_tags, stated_tags = _stated_tags(tag_payload)
+                _tags_list: list | None = None
+                if wrote_tags and isinstance(stated_tags, (list, tuple)):
+                    _tags_list = list(stated_tags)
+                elif (t == "PointRevised" and "tags" in tag_payload
+                        and not tag_payload["tags"]):
+                    _tags_list = []
+                if _tags_list is None:
+                    continue
+                _resolved_point_cids: set[str] = set()
+                for tag in _tags_list:
+                    if not isinstance(tag, (str, int, float, bool)):
+                        continue
+                    pref_label = str(tag).strip()
+                    norm_slug = normalize_tag_name(tag)
+                    if not pref_label or not norm_slug:
+                        continue
+                    meta = _resolve_meta_for_tag(norm_slug, pref_label.lower())
+                    if meta is not None:
+                        rec = _rec_from_meta(meta)
+                    else:
+                        cid_det = deterministic_concept_id(
+                            DEFAULT_TOPIC_SCHEME_SLUG, norm_slug)
+                        # The writer MINTS this deterministic placeholder when no
+                        # topic Concept matches, so the replayed vocabulary must
+                        # hold it from this seq on: a later tag ranks it (slug
+                        # rank 0, as live `_sync_tags` does) and a later
+                        # ConceptSuperseded / ConceptUpdated applies to it
+                        # instead of the resolution re-minting a live placeholder
+                        # that ignores the supersede chain.
+                        rec = ConceptRecord(
+                            id=cid_det,
+                            scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+                            scheme_role="topic",
+                            scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
+                            slug=norm_slug,
+                            pref_label=pref_label,
+                            alt_labels=(),
+                            status="live",
+                            origin="runtime",
+                        )
+                        concepts_meta.setdefault(cid_det, {
+                            "id": cid_det,
+                            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                            "scheme_role": "topic",
+                            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                            "slug": norm_slug,
+                            "pref_label": pref_label,
+                            "alt_labels": (),
+                            "status": "live",
+                            "origin": "runtime",
+                            "superseded_by": None,
+                            "definition": None,
+                            "scope_note": None,
+                        })
+                        _speculative_placeholders.add(cid_det)
+                    raw_point_tags.append((seq, pid, pref_label, rec))
+                    _resolved_point_cids.add(rec.id)
+                _point_tag_cids[pid] = set(_resolved_point_cids)
+                _entity_tag_cids[("Point", pid)] = set(_resolved_point_cids)
 
         hints: dict[str, list[tuple[int, str, Any]]] = {}
-        for seq, eid, cid, lbl in raw_tagged:
-            meta = concepts_meta.get(cid)
-            if meta is not None:
-                rec = ConceptRecord(
-                    id=meta["id"],
-                    scheme_id=meta["scheme_id"],
-                    scheme_role=meta["scheme_role"],
-                    scheme_slug=meta["scheme_slug"],
-                    slug=meta["slug"],
-                    pref_label=meta["pref_label"],
-                    alt_labels=meta["alt_labels"],
-                    status=meta["status"],
-                    origin=meta["origin"],
-                )
+        for seq, eid, cid, lbl, _rt_meta in raw_tagged:
+            meta = _rt_meta or concepts_meta.get(cid)
+            if meta:
+                rec = _rec_from_meta(meta)
             else:
                 rec = ConceptRecord(
                     id=cid,
@@ -12848,6 +13202,14 @@ class FalkorProjection(
                     origin="runtime",
                 )
             hints.setdefault(eid, []).append((seq, lbl, rec))
+        for seq, pid, lbl, rec in raw_point_tags:
+            hints.setdefault(pid, []).append((seq, lbl, rec))
+        for entries in hints.values():
+            entries.sort(key=lambda item: item[0])
+        # The seq each reconciled-away placeholder was DELETED at: the graph
+        # `rebuild_all` builds must treat it as absent from that seq until a
+        # later snapshot re-mints it (a supersede in between must not mark it).
+        self._replay_dropped_placeholder_seqs = _dropped_placeholder_seqs
         return hints
 
     def __init__(self, path: str | None = None, *,
@@ -15464,6 +15826,58 @@ class FalkorProjection(
         # ``EntityLinked`` below — this engine feeds ``apply()`` ONE record at a
         # time, so a link whose endpoint is created LATER would wire to nothing.
         about_link_events: list[tuple[int, dict]] = []
+        # #16499/#16580: a SKOS `ConceptLinked` whose endpoint is created LATER
+        # in the journal folds to `(0, "absent")` on this one-record-at-a-time
+        # engine. Retry ONLY those after the pass — the same observation-based
+        # deferral `recover_from_log` uses, so the four replay engines agree
+        # without folding a link that already matched a second time.
+        deferred_concept_links: list[tuple[int, str, dict]] = []
+        pending_skos_entities: set[tuple] = set()
+        _pending_fold_names = {
+            "ConceptLinked": "_fold_concept_linked",
+            "EntityTagged": "_fold_entity_tagged",
+            "EntityUntagged": "_fold_entity_untagged",
+        }
+
+        def _pending_skos_key(_ev: dict):
+            _elbl = _ev.get("entity_label") or _ev.get("entityLabel")
+            _eid = _ev.get("entity_id") or _ev.get("entityId")
+            return (_elbl, _eid)
+
+        def _flush_pending_skos(entity_key: tuple) -> None:
+            if not deferred_concept_links:
+                return
+            _keep: list[tuple[int, str, dict]] = []
+            for _dseq, _dkind, _dev in deferred_concept_links:
+                _devn = self._norm(_dev)
+                if _pending_skos_key(_devn) != entity_key:
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                _dfold = getattr(self, _pending_fold_names[_dkind], None)
+                if not callable(_dfold):
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                try:
+                    _dm, _dr = _dfold(_devn)
+                except Exception:
+                    logger.exception(
+                        "rebuild: pending %s fold failed", _dkind)
+                    continue
+                if _dm == 0 and _dr == "absent":
+                    if _dkind == "EntityUntagged":
+                        if any(
+                            _k[1] == "EntityTagged" and _k[0] < _dseq
+                            and _pending_skos_key(self._norm(_k[2])) == entity_key
+                            for _k in _keep
+                        ):
+                            _keep.append((_dseq, _dkind, _dev))
+                    else:
+                        _keep.append((_dseq, _dkind, _dev))
+            deferred_concept_links[:] = _keep
+            if not any(_pending_skos_key(self._norm(_dev)) == entity_key
+                       for _dseq, _dkind, _dev in deferred_concept_links):
+                pending_skos_entities.discard(entity_key)
+
         # #3585 re-review (cycle 2, FIX A): the whole-journal surviving Object
         # keys + the ids it hard-deletes, so ``apply()`` can refuse a supersede
         # whose target the journal never leaves in place while NOT refusing a
@@ -15525,6 +15939,33 @@ class FalkorProjection(
                 if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                     entity_link_events.append((seq, ev))
                     continue
+                if isinstance(ev, dict) and ev.get("type") in (
+                        "ConceptLinked", "EntityTagged", "EntityUntagged"):
+                    _sk_kind = ev["type"]
+                    _sk_entity_key = None
+                    if _sk_kind in ("EntityTagged", "EntityUntagged"):
+                        _sk_elbl = ev.get("entity_label") or ev.get("entityLabel")
+                        _sk_eid = ev.get("entity_id") or ev.get("entityId")
+                        if (isinstance(_sk_elbl, str) and isinstance(_sk_eid, str)
+                                and _writable_id(_sk_eid)):
+                            _sk_entity_key = (_sk_elbl, _sk_eid)
+                        if (_sk_entity_key is not None
+                                and _sk_entity_key in pending_skos_entities):
+                            deferred_concept_links.append((seq, _sk_kind, ev))
+                            continue
+                    _sk_fold = getattr(self, {
+                        "ConceptLinked": "_fold_concept_linked",
+                        "EntityTagged": "_fold_entity_tagged",
+                        "EntityUntagged": "_fold_entity_untagged",
+                    }[_sk_kind], None)
+                    if callable(_sk_fold):
+                        _cl_matched, _cl_reason = _sk_fold(self._norm(ev))
+                        if (_sk_kind != "EntityUntagged"
+                                and _cl_matched == 0 and _cl_reason == "absent"):
+                            deferred_concept_links.append((seq, _sk_kind, ev))
+                            if _sk_entity_key is not None:
+                                pending_skos_entities.add(_sk_entity_key)
+                        continue
                 # Key the dispatch on the PLAN, not the raw envelope type: the plan
                 # selects by the NORMALIZED type (``_norm`` splices a nested
                 # payload), so a ``type``-in-``point`` record is planned here but
@@ -15554,6 +15995,39 @@ class FalkorProjection(
                     # record must be replayed through its inner dict, or the sweep
                     # reads a shape with no ``aboutLinks`` and drops the link.
                     about_link_events.append((seq, _norm(ev)))
+                _nev = self._norm(ev)
+                if (isinstance(_nev, dict) and _nev.get("type") in (
+                        "PointAdded", "PointRevised", "PointPromoted",
+                        "OperatorAdded", "OperatorPromoted")):
+                    _np = (_nev.get("point")
+                           if isinstance(_nev.get("point"), dict) else _nev)
+                    _npid = _np.get("id") or _nev.get("id")
+                    if (isinstance(_npid, str) and _npid
+                            and ("Point", _npid) in pending_skos_entities):
+                        _flush_pending_skos(("Point", _npid))
+                        _npayload = _np if "tags" in _np else _nev
+                        _nwrote, _nstated = _stated_tags(_npayload)
+                        _nsync = None
+                        if _nwrote and isinstance(_nstated, (list, tuple)):
+                            _nsync = list(_nstated)
+                        elif (_nev.get("type") == "PointRevised"
+                                and "tags" in _npayload
+                                and not _npayload["tags"]):
+                            _nsync = []
+                        if _nsync is not None:
+                            _pkey = ("Point", _npid)
+                            deferred_concept_links[:] = [
+                                _d for _d in deferred_concept_links
+                                if not (_d[0] < seq
+                                        and _pending_skos_key(self._norm(_d[2])) == _pkey)
+                            ]
+                            if not any(
+                                _pending_skos_key(self._norm(_d[2])) == _pkey
+                                for _d in deferred_concept_links
+                            ):
+                                pending_skos_entities.discard(_pkey)
+                            with _replay_write_scope():
+                                self._sync_tags(_npid, _nsync)
         finally:
             self._in_replay_log = False
         if deferred_corrects:
@@ -15568,6 +16042,23 @@ class FalkorProjection(
                     "rebuild: deferred CORRECTS fold failed; %d edge(s) not "
                     "replayed", len(deferred_corrects))
         self.fold_deferred_entity_links(entity_link_events, hard_delete_seqs)
+        _sk_fold_names = {
+            "ConceptLinked": "_fold_concept_linked",
+            "EntityTagged": "_fold_entity_tagged",
+            "EntityUntagged": "_fold_entity_untagged",
+        }
+        for _cl_seq, _cl_kind, _cl_ev in sorted(
+                deferred_concept_links, key=lambda item: item[0]):
+            _sk_fold = getattr(self, _sk_fold_names[_cl_kind], None)
+            if not callable(_sk_fold):
+                continue
+            try:
+                _sk_fold(self._norm(_cl_ev))
+            except Exception:
+                # post-wipe: a failed retry must not abort the replay
+                logger.exception(
+                    "rebuild: deferred %s fold failed", _cl_kind)
+
         # #8398: re-wire the journaled Event→entity about* links now that every
         # endpoint the journal can restore exists. Reported, never raised — the
         # graph was already wiped, so a failure must not abort the replay.
@@ -18800,8 +19291,17 @@ class FalkorProjection(
             elif t == "ConceptUpdated":
                 self._update_concept(ev)
             elif t == "ConceptSuperseded":
-                self._fold_concept_superseded(ev, repoint_edges=False)
-                concept_tag_timeline.append((seq, "supersede", ev))
+                # `supersede-miss` records a 0-row fold: the Concept is not
+                # materialised yet (a tag-minted placeholder is minted in pass 2,
+                # or a ConceptCreated orders after this supersede). ONLY those
+                # get the node mark re-applied in the pass-2 sweep below —
+                # re-applying an ALREADY-matched supersede would overwrite a
+                # later ConceptCreated's `status` that pass 1b already folded.
+                _supseq_kind = (
+                    "supersede" if self._fold_concept_superseded(ev, repoint_edges=False) else
+                    "supersede-miss"
+                )
+                concept_tag_timeline.append((seq, _supseq_kind, ev))
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
             elif t == "EntityKindSet":
@@ -20259,7 +20759,9 @@ class FalkorProjection(
                 # payload reaches here would still ride the replay permit.
                 with _fold_lane_for_event(seq, event_source):
                     self._upsert_point_edges(
-                        p, contains_session=raw_contains_session, deferred_refs=deferred_refs.get(seq))
+                        p, contains_session=raw_contains_session,
+                        deferred_refs=deferred_refs.get(seq),
+                        sync_tags=False)
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*
@@ -20297,23 +20799,617 @@ class FalkorProjection(
         # from the restored :PackManifest nodes before materialising HAS_KIND.
         with _replay_write_scope():
             seed_tenant_manifest_type_schemes(self)
-        for _seq, _cev in concept_link_events:
-            self._fold_concept_linked(_cev)
+        # HAS_KIND/HAS_GENRE materialisation runs AFTER the SKOS sweep below:
+        # a tag-minted placeholder Concept does not exist until the sweep's
+        # `mint_concepts`/`point_tags` entries run, and `origin/main` synced
+        # tags before materialising so those edges landed.
+        # Chronological Concept vocabulary the journal fold (`_fold_journal_skos`)
+        # holds at each seq: shipped baseline (seeded above), every
+        # `ConceptCreated` (deriving the id like `_upsert_concept`), and every
+        # Concept the replay's tag hints resolve to at their own seq. Used to
+        # decide whether a `ConceptLinked` was present at ITS seq: one folded
+        # chronologically must be repointed by a LATER supersede (journal order),
+        # while one whose endpoint was not there yet is deferred and folds once
+        # after every supersede.
+        _concept_present_from: dict[str, int] = {}
+        _concept_created_seq: dict[str, int] = {}
+        _first_supersede_seq: dict[str, int] = {}
+        _supersede_steps: dict[str, list[tuple[int, str]]] = {}
+        for _sseq, _sraw in enumerate(events):
+            if not isinstance(_sraw, dict):
+                continue
+            _sraw_t = _sraw.get("type")
+            _sraw_pt = _sraw.get("point")
+            if (_sraw_t != "ConceptSuperseded"
+                    and not (isinstance(_sraw_pt, dict)
+                             and _sraw_pt.get("type") == "ConceptSuperseded")):
+                continue
+            _sev = self._norm(_sraw)
+            _sid = _sev.get("id")
+            if isinstance(_sid, str) and _sid:
+                _prev = _first_supersede_seq.get(_sid)
+                if _prev is None or _sseq < _prev:
+                    _first_supersede_seq[_sid] = _sseq
+                _sup_by = (
+                    _sev.get("superseded_by") or _sev.get("supersededBy")
+                    or _sev.get("merged_into") or _sev.get("mergedInto")
+                )
+                if isinstance(_sup_by, str) and _sup_by:
+                    _supersede_steps.setdefault(_sid, []).append(
+                        (_sseq, _sup_by))
+
+        def _resolve_concept_as_of(_cid, _asof_seq):
+            _cur = _cid
+            _seen = {_cur}
+            for _ in range(10):
+                _steps = _supersede_steps.get(_cur)
+                if not _steps:
+                    break
+                _eligible = [s for s in _steps if s[0] <= _asof_seq]
+                if not _eligible:
+                    break
+                _sup = max(_eligible)[1]
+                if _sup in _seen:
+                    break
+                _seen.add(_sup)
+                _cur = _sup
+            return _cur
+
+        def _note_concept_present(_pcid, _pseq: int) -> None:
+            if (isinstance(_pcid, str) and _pcid
+                    and (_pcid not in _concept_present_from
+                         or _pseq < _concept_present_from[_pcid])):
+                _concept_present_from[_pcid] = _pseq
+
         if _needs_shipped:
-            self._materialize_rebuild_kind_concept_edges()
-        for _seq, _kind, _tev in sorted(concept_tag_timeline, key=lambda item: item[0]):
+            from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+            for _sev in build_type_scheme_seed_events():
+                if isinstance(_sev, dict) and _sev.get("type") == "ConceptCreated":
+                    _note_concept_present(_sev.get("id"), -1)
+        from tortoise.ids import concept_id_for_origin as _pres_cid_for_origin
+
+        for _pseq, _pev in enumerate(events):
+            if isinstance(_pev, dict) and _pev.get("type") == "ConceptCreated":
+                _pcid = _pev.get("id")
+                if not _pcid:
+                    _pslug = _pev.get("slug")
+                    _psch = _pev.get("scheme_slug") or _pev.get("schemeSlug") or ""
+                    _porig = _pev.get("origin") or "runtime"
+                    if (
+                        str(_porig) in ("core", "pack")
+                        and isinstance(_pslug, str) and _pslug.strip()
+                        and isinstance(_psch, str) and _psch.strip()
+                    ):
+                        _pcid = _pres_cid_for_origin(str(_porig), str(_psch), _pslug)
+                _note_concept_present(_pcid, _pseq)
+                if isinstance(_pcid, str) and _pcid:
+                    _concept_created_seq[_pcid] = max(
+                        _concept_created_seq.get(_pcid, -1), _pseq)
+        _snapshot_tag_types = (
+            "PointAdded", "PointRevised", "PointPromoted",
+            "OperatorAdded", "OperatorPromoted",
+        )
+        for _hlist in (self._replay_tag_concept_hints or {}).values():
+            for _hseq, _hlbl, _hrec in _hlist:
+                # Only a point-snapshot tag hint mints/holds a Concept node;
+                # an `EntityTagged` hint never creates a Concept (its fold only
+                # MERGEs an edge to an existing one), so it must not make a
+                # later ConceptSuperseded look like it had a live target.
+                _hev = (
+                    events[_hseq]
+                    if isinstance(_hseq, int) and 0 <= _hseq < len(events)
+                    else None
+                )
+                _htype = _hev.get("type") if isinstance(_hev, dict) else None
+                if _htype not in _snapshot_tag_types and isinstance(_hev, dict):
+                    _hp = _hev.get("point")
+                    if isinstance(_hp, dict):
+                        _htype = _hp.get("type")
+                if _htype not in _snapshot_tag_types:
+                    continue
+                _note_concept_present(getattr(_hrec, "id", None), _hseq)
+        _CONCEPT_ABSENT_AT = len(events) + 1
+        # Reconciliation-deleted placeholders are ABSENT from their drop seq
+        # until a later tag hint re-mints them: a supersede landing in that
+        # window must no-op (the journal fold and the chronological engines see
+        # no such Concept), or it would mark a node that does not exist yet.
+        _dropped_ph_seqs = getattr(self, "_replay_dropped_placeholder_seqs", None) or {}
+        _dropped_windows: dict[str, tuple[int, int]] = {}
+        for _dph_cid, _dph_seq in _dropped_ph_seqs.items():
+            _dph_remint = _CONCEPT_ABSENT_AT
+            for _hlist2 in (self._replay_tag_concept_hints or {}).values():
+                for _h2seq, _h2lbl, _h2rec in _hlist2:
+                    if (getattr(_h2rec, "id", None) == _dph_cid
+                            and _h2seq > _dph_seq and _h2seq < _dph_remint):
+                        _dph_remint = _h2seq
+            _dropped_windows[_dph_cid] = (_dph_seq, _dph_remint)
+
+        def _placeholder_deleted_at(_cid, _seq) -> bool:
+            _win = _dropped_windows.get(_cid)
+            return bool(_win and _win[0] < _seq < _win[1])
+
+        # ONE seq-ordered SKOS sweep: `ConceptLinked`, `EntityTagged`,
+        # `EntityUntagged` and the `ConceptSuperseded` repoint land in journal
+        # order (a link after a supersede must NOT be repointed by it); a link
+        # whose endpoint was not in the vocabulary at its own seq is deferred
+        # and folded once after the sweep — the same contract as
+        # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos`.
+        # Replay every Point tag snapshot's EFFECTIVE state at its own seq so
+        # placeholder Concepts are minted and TAGGED edges are reconciled in
+        # journal order against EntityTagged/EntityUntagged (and a later clear
+        # or fresh incarnation wipes the earlier edges).
+        _point_tag_timeline: list[tuple[int, dict]] = []
+        _sim_delete_events: list[tuple[int, dict]] = []
+        _point_eff_tags: dict[str, list | None] = {}
+        _point_alive: set[str] = set()
+        for _pt_seq, _pt_raw in enumerate(events):
+            if not isinstance(_pt_raw, dict):
+                continue
+            _pt_ev = self._norm(_pt_raw)
+            _pt_t = _pt_ev.get("type")
+            if _pt_t == "PointsMerged":
+                for _mid in _pt_ev.get("merge_ids") or []:
+                    if not isinstance(_mid, str) or not _mid:
+                        continue
+                    if _point_eff_tags.get(_mid) is not None:
+                        _point_tag_timeline.append(
+                            (_pt_seq, {"pid": _mid, "tags": []}))
+                    _point_eff_tags.pop(_mid, None)
+                    _point_alive.discard(_mid)
+                    _sim_delete_events.append(
+                        (_pt_seq, {"id": _mid, "label": "Point"}))
+                continue
+            if _pt_t == "EntityMutated" and _pt_ev.get("op") == "delete":
+                _del_lbl = _pt_ev.get("label")
+                _del_id = _pt_ev.get("id")
+                if isinstance(_del_id, str) and _del_id:
+                    _known_lbl = (
+                        _del_lbl if isinstance(_del_lbl, str)
+                        and _del_lbl in _CANONICAL_ENTITY_LABELS else None
+                    )
+                    if _known_lbl in (None, "Point"):
+                        if _point_eff_tags.get(_del_id) is not None:
+                            _point_tag_timeline.append(
+                                (_pt_seq, {"pid": _del_id, "tags": []}))
+                        _point_eff_tags.pop(_del_id, None)
+                        _point_alive.discard(_del_id)
+                    _sim_delete_events.append(
+                        (_pt_seq, {"id": _del_id, "label": _known_lbl}))
+                continue
+            if _pt_t not in _snapshot_tag_types:
+                continue
+            _pt_p = (
+                _pt_ev.get("point")
+                if isinstance(_pt_ev.get("point"), dict) else _pt_ev
+            )
+            _pt_pid = _pt_p.get("id") or _pt_ev.get("id")
+            if not isinstance(_pt_pid, str) or not _pt_pid:
+                continue
+            _pt_payload = _pt_p if "tags" in _pt_p else _pt_ev
+            _pt_wrote, _pt_stated = _stated_tags(_pt_payload)
+            _is_create = _pt_t in (
+                "PointAdded", "OperatorAdded", "PointPromoted", "OperatorPromoted"
+            )
+            _fresh = _is_create and _pt_pid not in _point_alive
+            if _fresh:
+                _point_alive.add(_pt_pid)
+                _point_eff_tags.setdefault(_pt_pid, None)
+            if _pt_t == "PointRevised":
+                # A revision of a Point that does not exist at this seq (never
+                # created, or hard-deleted) is a forward reference the live and
+                # chronological engines skip — it contributes no timeline entry
+                # (and mints nothing) here either.
+                if _pt_pid not in _point_alive:
+                    continue
+                if "tags" in _pt_payload:
+                    _pt_val = _pt_payload["tags"]
+                    if _pt_wrote and isinstance(_pt_stated, (list, tuple)):
+                        _pt_list = list(_pt_stated)
+                        _point_eff_tags[_pt_pid] = _pt_list
+                        _point_tag_timeline.append(
+                            (_pt_seq, {"pid": _pt_pid, "tags": _pt_list}))
+                    elif not _pt_val:
+                        _point_eff_tags[_pt_pid] = []
+                        _point_tag_timeline.append(
+                            (_pt_seq, {"pid": _pt_pid, "tags": []}))
+                    elif _pt_wrote:
+                        _point_eff_tags[_pt_pid] = None
+                    else:
+                        _point_eff_tags[_pt_pid] = None
+                        # A malformed list value ([None]) still clears the
+                        # derived edges; a non-list map degrades to null with
+                        # the live edge set untouched (#15782/#8333).
+                        if isinstance(_pt_val, (list, tuple)):
+                            _point_tag_timeline.append(
+                                (_pt_seq, {"pid": _pt_pid, "tags": []}))
+            else:
+                if _pt_wrote and isinstance(_pt_stated, (list, tuple)):
+                    _pt_list = list(_pt_stated)
+                    _point_eff_tags[_pt_pid] = _pt_list
+                    _point_tag_timeline.append(
+                        (_pt_seq, {"pid": _pt_pid, "tags": _pt_list}))
+                elif _pt_wrote:
+                    _point_eff_tags[_pt_pid] = None
+        # Mint every snapshot-stated tag's Concept at its own seq — the graph
+        # has no Concept GC, so even a tag from a later-deleted Point (where
+        # `_sync_tags` cannot MERGE through the absent node) still leaves its
+        # placeholder Concept, matching live/recover/rebuild(log) and the fold.
+        _mint_by_seq: dict[int, dict[str, Any]] = {}
+        for _hpid, _hlist in (self._replay_tag_concept_hints or {}).items():
+            for _hseq, _hlbl, _hrec in _hlist:
+                _hev = (
+                    events[_hseq]
+                    if isinstance(_hseq, int) and 0 <= _hseq < len(events)
+                    else None
+                )
+                _ht = _hev.get("type") if isinstance(_hev, dict) else None
+                if _ht not in _snapshot_tag_types and isinstance(_hev, dict):
+                    _hp = _hev.get("point")
+                    if isinstance(_hp, dict):
+                        _ht = _hp.get("type")
+                if _ht not in _snapshot_tag_types:
+                    continue
+                _rid = getattr(_hrec, "id", None)
+                if isinstance(_rid, str) and _rid:
+                    _mint_by_seq.setdefault(_hseq, {})[_rid] = _hrec
+        _skos_timeline: list[tuple[int, int, str, Any]] = [
+            (_lseq, 0, "link", _lcev) for _lseq, _lcev in concept_link_events
+        ]
+        _skos_timeline.extend(
+            (_tseq, 1, _tkind, _tev)
+            for _tseq, _tkind, _tev in concept_tag_timeline
+        )
+        _skos_timeline.extend(
+            (_pt_seq, 1, "point_tags", _pt_payload)
+            for _pt_seq, _pt_payload in _point_tag_timeline
+        )
+        _skos_timeline.extend(
+            (_mseq, 0, "mint_concepts", list(_recs.values()))
+            for _mseq, _recs in _mint_by_seq.items()
+        )
+        _skos_timeline.extend(
+            (_dseq, 1, "sim_delete", _dobj)
+            for _dseq, _dobj in _sim_delete_events
+        )
+        _skos_timeline.sort(key=lambda item: (item[0], item[1]))
+        _deferred_rebuild_links: list[tuple[int, dict]] = []
+        _deferred_skos_tags: list[tuple[int, str, dict]] = []
+        _pending_skos_entities: set[tuple] = set()
+        _sim_tagged_edges: set[tuple[str, str, str]] = set()
+
+        def _tag_labels_of(_ev: dict) -> list[str]:
+            _raw = (
+                _ev.get("tag_labels") or _ev.get("tagLabels")
+                or _ev.get("tag_label") or _ev.get("tagLabel")
+            )
+            if isinstance(_raw, str) and _raw.strip():
+                return [_raw.strip()]
+            if isinstance(_raw, (list, tuple)):
+                return [
+                    str(_x).strip() for _x in _raw
+                    if isinstance(_x, str) and _x.strip()
+                ]
+            return []
+
+        def _delete_orphan_placeholder(
+                _det_cid: str, *, treat_live: bool = False) -> None:
+            _live_pred = (
+                "" if treat_live else
+                "AND coalesce(det.status, 'live') = 'live' "
+                "AND coalesce(det.supersededBy, '') = '' "
+            )
+            self.g.query(
+                "MATCH (det:Concept {id:$cid}) "
+                "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
+                + _live_pred
+                + "AND coalesce(det.definition, '') = '' "
+                "AND coalesce(det.scopeNote, '') = '' "
+                "AND size(coalesce(det.altLabels, [])) = 0 "
+                "AND NOT (det)-[:BROADER]-() "
+                "AND NOT (det)-[:RELATED]-() "
+                "AND NOT (det)-[:EXACT_MATCH]-() "
+                "AND NOT (det)<-[:TAGGED]-() "
+                "DELETE det",
+                params={"cid": _det_cid},
+            )
+
+        def _ensure_placeholder_concept(_det_cid: str, _label: str) -> None:
+            _row = self.g.query(
+                "MATCH (c:Concept {id:$cid}) RETURN count(c)",
+                params={"cid": _det_cid},
+            ).result_set
+            if _row and _row[0][0]:
+                return
+            from tortoise.concept_cache import (
+                DEFAULT_TOPIC_SCHEME_ID,
+                DEFAULT_TOPIC_SCHEME_SLUG,
+            )
+            from tortoise.ids import normalize_tag_name
+
+            self.g.query(
+                "MERGE (s:ConceptScheme {id:$sid}) "
+                "ON CREATE SET s.slug=$sslug, s.role='topic', "
+                "              s.governanceMode='open', s.title='Topics' "
+                "MERGE (c:Concept {id:$cid}) "
+                "ON CREATE SET c.schemeId=$sid, c.schemeRole='topic', "
+                "              c.slug=$slug, c.prefLabel=$pref, "
+                "              c.altLabels=[], c.status='live', "
+                "              c.origin='runtime'",
+                params={
+                    "sid": DEFAULT_TOPIC_SCHEME_ID,
+                    "sslug": DEFAULT_TOPIC_SCHEME_SLUG,
+                    "cid": _det_cid,
+                    "slug": normalize_tag_name(_label) or _det_cid,
+                    "pref": _label,
+                },
+            )
+            _inv = getattr(self, "_invalidate_graph_concept_cache", None)
+            if _inv is not None:
+                _inv()
+
+        def _sim_reconcile_labels(
+                _elbl, _eid, _lbls, _event_seq=None, _resolved_cid=None) -> None:
+            from tortoise.concept_cache import (
+                DEFAULT_TOPIC_SCHEME_SLUG,
+            )
+            from tortoise.ids import deterministic_concept_id, normalize_tag_name
+
+            for _lbl in _lbls:
+                _n = normalize_tag_name(_lbl)
+                if not _n:
+                    continue
+                _det = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _n)
+                if not _det or _det == _resolved_cid:
+                    continue
+                if (_elbl, _eid, _det) not in _sim_tagged_edges:
+                    continue
+                _sup_seq = _first_supersede_seq.get(_det)
+                _treat_live = (
+                    _sup_seq is None
+                    or (_event_seq is not None and _sup_seq > _event_seq)
+                )
+                if not _treat_live:
+                    continue
+                _sim_tagged_edges.discard((_elbl, _eid, _det))
+                # Pass 1b may have already marked this placeholder superseded
+                # for a LATER supersede seq, which made the graph fold's own
+                # reconciliation query skip it. Remove this entity's TAGGED
+                # edge and delete it under the as-of-seq live predicate.
+                if (isinstance(_elbl, str)
+                        and _elbl in _CANONICAL_ENTITY_LABELS):
+                    self.g.query(
+                        f"MATCH (e:{_elbl} {{id:$eid}})-"
+                        "[r:TAGGED]->(d:Concept {id:$det}) DELETE r",
+                        params={"eid": _eid, "det": _det},
+                    )
+                else:
+                    self.g.query(
+                        "MATCH (e)-[r:TAGGED]->(d:Concept {id:$det}) "
+                        "WHERE e.id=$eid DELETE r",
+                        params={"eid": _eid, "det": _det},
+                    )
+                if not any(e[2] == _det for e in _sim_tagged_edges):
+                    _delete_orphan_placeholder(_det, treat_live=True)
+                else:
+                    # Another holder survives in the journal at this seq;
+                    # the graph fold's final-graph orphan delete must not
+                    # remove the Concept it is still attached to.
+                    _ensure_placeholder_concept(_det, _lbl)
+
+        for _seq, _ord, _kind, _tev in _skos_timeline:
+            if _kind == "sim_delete":
+                _sd_id = _tev.get("id")
+                _sd_lbl = _tev.get("label")
+                _sim_tagged_edges = {
+                    _e for _e in _sim_tagged_edges
+                    if not (_e[1] == _sd_id
+                            and (_sd_lbl is None or _e[0] == _sd_lbl))
+                }
+                if _sd_lbl is None or _sd_lbl not in _CANONICAL_ENTITY_LABELS:
+                    self.g.query(
+                        "MATCH (e)-[r:TAGGED]->(:Concept) WHERE e.id=$id "
+                        "DELETE r",
+                        params={"id": _sd_id},
+                    )
+                else:
+                    self.g.query(
+                        f"MATCH (e:{_sd_lbl} {{id:$id}})-[r:TAGGED]->(:Concept) "
+                        "DELETE r",
+                        params={"id": _sd_id},
+                    )
+                continue
+            if _kind == "mint_concepts":
+                for _rec in _tev:
+                    self.g.query(
+                        "MERGE (s:ConceptScheme {id:$sid}) "
+                        "ON CREATE SET s.slug=$sslug, s.role=$srole, "
+                        "              s.governanceMode='open', s.title=$stitle "
+                        "MERGE (c:Concept {id:$cid}) "
+                        "ON CREATE SET c.schemeId=$sid, c.schemeRole=$srole, "
+                        "              c.slug=$slug, c.prefLabel=$pref, "
+                        "              c.altLabels=$alts, c.status=$status, "
+                        "              c.origin=$origin",
+                        params={
+                            "sid": _rec.scheme_id,
+                            "sslug": _rec.scheme_slug,
+                            "srole": getattr(_rec, "scheme_role", "topic") or "topic",
+                            "stitle": "Topics",
+                            "cid": _rec.id,
+                            "slug": _rec.slug,
+                            "pref": _rec.pref_label,
+                            "alts": list(getattr(_rec, "alt_labels", ()) or ()),
+                            "status": _rec.status,
+                            "origin": _rec.origin,
+                        },
+                    )
+                _inv = getattr(self, "_invalidate_graph_concept_cache", None)
+                if _inv is not None:
+                    _inv()
+                continue
+            if _kind == "point_tags":
+                _pkey = ("Point", _tev["pid"])
+                if _deferred_skos_tags:
+                    _deferred_skos_tags[:] = [
+                        _d for _d in _deferred_skos_tags
+                        if not (
+                            _d[0] < _seq
+                            and (
+                                (_d[2].get("entity_label")
+                                 or _d[2].get("entityLabel")),
+                                (_d[2].get("entity_id")
+                                 or _d[2].get("entityId")
+                                 or _d[2].get("id")),
+                            ) == _pkey
+                        )
+                    ]
+                    if not any(
+                        (
+                            (_d[2].get("entity_label")
+                             or _d[2].get("entityLabel")),
+                            (_d[2].get("entity_id")
+                             or _d[2].get("entityId")
+                             or _d[2].get("id")),
+                        ) == _pkey
+                        for _d in _deferred_skos_tags
+                    ):
+                        _pending_skos_entities.discard(_pkey)
+                _pt_pid2 = _tev["pid"]
+                _sim_tagged_edges = {
+                    _e for _e in _sim_tagged_edges
+                    if not (_e[0] == "Point" and _e[1] == _pt_pid2)
+                }
+                _phints = (self._replay_tag_concept_hints or {}).get(_pt_pid2, [])
+                for _pt_lbl in _tev["tags"]:
+                    _lbl_s = str(_pt_lbl).strip()
+                    _ms = [
+                        (_es, _rec) for _es, _rl, _rec in _phints
+                        if (_rl == _lbl_s or _rl.lower() == _lbl_s.lower())
+                        and _es <= _seq
+                    ]
+                    if _ms:
+                        _sim_tagged_edges.add(("Point", _pt_pid2, _ms[-1][1].id))
+                _prev_in_replay = getattr(self, "_in_replay_log", False)
+                _prev_replay_seq = getattr(self, "_replay_seq", -1)
+                self._in_replay_log = True
+                self._replay_seq = _seq
+                try:
+                    self._sync_tags(_pt_pid2, _tev["tags"])
+                finally:
+                    self._in_replay_log = _prev_in_replay
+                    self._replay_seq = _prev_replay_seq
+                continue
+            if _kind == "link":
+                _lsrc = _tev.get("src_id") or _tev.get("srcId") or _tev.get("src")
+                _ltgt = _tev.get("tgt_id") or _tev.get("tgtId") or _tev.get("tgt")
+                if any(
+                    not isinstance(_x, str)
+                    or _concept_present_from.get(_x, _CONCEPT_ABSENT_AT) > _seq
+                    for _x in (_lsrc, _ltgt)
+                ):
+                    _deferred_rebuild_links.append((_seq, _tev))
+                    continue
+                _lm, _lr = self._fold_concept_linked(_tev)
+                if _lm == 0 and _lr == "absent":
+                    _deferred_rebuild_links.append((_seq, _tev))
+                continue
             if _kind in ("tag", "untag"):
                 _elbl = _tev.get("entity_label") or _tev.get("entityLabel")
                 _eid = _tev.get("entity_id") or _tev.get("entityId") or _tev.get("id")
-                if isinstance(_elbl, str) and isinstance(_eid, str) and _hard_delete_suppresses(
-                    hard_delete_seqs, _eid, _elbl, _seq,
-                ):
+                _sk_key = (
+                    (_elbl, _eid)
+                    if (isinstance(_elbl, str) and isinstance(_eid, str)
+                        and _writable_id(_eid))
+                    else None
+                )
+                if (_sk_key is not None
+                        and _sk_key in _pending_skos_entities):
+                    _deferred_skos_tags.append((_seq, _kind, _tev))
                     continue
+                if _kind == "tag":
+                    _tag_cid = _tev.get("concept_id") or _tev.get("conceptId")
+                    if (isinstance(_tag_cid, str)
+                            and _concept_present_from.get(_tag_cid, -1) > _seq):
+                        _deferred_skos_tags.append((_seq, _kind, _tev))
+                        if _sk_key is not None:
+                            _pending_skos_entities.add(_sk_key)
+                        continue
             if _kind == "tag":
-                self._fold_entity_tagged(_tev)
+                _tm, _tr = self._fold_entity_tagged(_tev)
+                _elbl_t = _tev.get("entity_label") or _tev.get("entityLabel")
+                _eid_t = (_tev.get("entity_id") or _tev.get("entityId")
+                          or _tev.get("id"))
+                _cid_t = _tev.get("concept_id") or _tev.get("conceptId")
+                _lbls_t = _tag_labels_of(_tev)
+                _resolved_cid_t = (
+                    _resolve_concept_as_of(_cid_t, _seq)
+                    if isinstance(_cid_t, str) and _cid_t else None
+                )
+                if _tm == 0 and _tr == "absent":
+                    _target_exists = False
+                    if isinstance(_cid_t, str) and _cid_t:
+                        _target_exists = bool(self.g.query(
+                            "MATCH (c:Concept {id:$cid}) RETURN count(c)",
+                            params={"cid": _cid_t},
+                        ).result_set[0][0])
+                    if (_target_exists and isinstance(_elbl_t, str)
+                            and isinstance(_eid_t, str)):
+                        _sim_reconcile_labels(
+                            _elbl_t, _eid_t, _lbls_t, _seq, _resolved_cid_t)
+                    else:
+                        _deferred_skos_tags.append((_seq, _kind, _tev))
+                        if _sk_key is not None:
+                            _pending_skos_entities.add(_sk_key)
+                elif (isinstance(_elbl_t, str) and isinstance(_eid_t, str)
+                        and isinstance(_cid_t, str) and _cid_t):
+                    _sim_tagged_edges.add((_elbl_t, _eid_t, _resolved_cid_t))
+                    _sim_reconcile_labels(
+                        _elbl_t, _eid_t, _lbls_t, _seq, _resolved_cid_t)
             elif _kind == "untag":
+                _elbl_u = _tev.get("entity_label") or _tev.get("entityLabel")
+                _eid_u = (_tev.get("entity_id") or _tev.get("entityId")
+                          or _tev.get("id"))
+                _cid_u = _tev.get("concept_id") or _tev.get("conceptId")
+                if (isinstance(_elbl_u, str) and isinstance(_eid_u, str)
+                        and isinstance(_cid_u, str)):
+                    _sim_tagged_edges.discard((_elbl_u, _eid_u, _cid_u))
                 self._fold_entity_untagged(_tev)
-            elif _kind == "supersede":
+            elif _kind in ("supersede", "supersede-miss"):
+                if _kind == "supersede-miss":
+                    # The mark AND the repoint apply ONLY when the Concept
+                    # existed at this supersede's own seq in the journal
+                    # vocabulary (a tag-minted placeholder minted in pass 2 from
+                    # an earlier tag). A ConceptCreated that orders AFTER this
+                    # supersede keeps `live` (journal order: create wins), and a
+                    # tag that mints the placeholder later must not be marked or
+                    # repointed by an earlier supersede.
+                    _sup_cid = _tev.get("id")
+                    if not isinstance(_sup_cid, str) or not _sup_cid:
+                        continue
+                    if (_concept_present_from.get(_sup_cid, _CONCEPT_ABSENT_AT)
+                            > _seq) or _placeholder_deleted_at(_sup_cid, _seq):
+                        continue
+                    # A ConceptCreated ordering AFTER this supersede wins
+                    # (journal order): keep the created status, but the
+                    # supersedeBy MARK still lands (the live `_upsert_concept`
+                    # ON MATCH preserves supersededBy), and the repoint still
+                    # lands on the edges that existed at _seq.
+                    if _concept_created_seq.get(_sup_cid, -1) <= _seq:
+                        self._fold_concept_superseded(_tev, repoint_edges=False)
+                    else:
+                        _late_sup_by = (
+                            _tev.get("superseded_by", _tev.get("supersededBy"))
+                            or _tev.get("merged_into") or _tev.get("mergedInto")
+                        )
+                        if isinstance(_sup_cid, str) and _late_sup_by:
+                            _r = self._write_taxonomy(
+                                self.g,
+                                "MATCH (c:Concept {id:$id}) "
+                                "SET c.supersededBy=$sup RETURN c.id",
+                                {"id": _sup_cid, "sup": str(_late_sup_by)},
+                            )
+                            if _r.result_set:
+                                self._invalidate_graph_concept_cache()
                 _merged_into = _tev.get("merged_into") or _tev.get("mergedInto")
                 _sup_by = _tev.get("superseded_by", _tev.get("supersededBy")) or _merged_into
                 _has_merge = (
@@ -20321,7 +21417,10 @@ class FalkorProjection(
                     or "absorbed_alt_labels" in _tev
                     or "absorbedAltLabels" in _tev
                 )
-                if _sup_by and _has_merge and isinstance(_tev.get("id"), str):
+                if (_sup_by and _has_merge
+                        and isinstance(_tev.get("id"), str)
+                        and _concept_present_from.get(
+                            str(_sup_by), -1) <= _seq):
                     self._repoint_superseded_concept_tags(
                         _tev["id"],
                         str(_sup_by),
@@ -20329,6 +21428,31 @@ class FalkorProjection(
                             "absorbed_alt_labels", _tev.get("absorbedAltLabels")
                         ),
                     )
+        # Forward-referenced links and deferred tag/untag ops fold ONCE after
+        # the sweep, in ONE seq-ordered list — the same retry order
+        # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos` use (a
+        # link and a tag at different seqs must retry in seq order, or a tag
+        # that reconciles a placeholder away lands after the link that needed
+        # it, or vice versa).
+        _deferred_ops: list[tuple[int, int, str, object]] = []
+        for _dlseq, _dlev in _deferred_rebuild_links:
+            _deferred_ops.append((_dlseq, 0, "link", _dlev))
+        for _dtseq, _dtkind, _dtev in _deferred_skos_tags:
+            _deferred_ops.append((_dtseq, 1, _dtkind, _dtev))
+        for _dseq, _dord, _dkind, _dob in sorted(
+                _deferred_ops, key=lambda item: (item[0], item[1])):
+            try:
+                if _dkind == "link":
+                    self._fold_concept_linked(_dob)
+                elif _dkind == "tag":
+                    self._fold_entity_tagged(_dob)
+                else:
+                    self._fold_entity_untagged(_dob)
+            except Exception:
+                logger.exception(
+                    "rebuild_all: deferred %s fold failed", _dkind)
+        if _needs_shipped:
+            self._materialize_rebuild_kind_concept_edges()
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator
