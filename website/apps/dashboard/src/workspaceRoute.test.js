@@ -35,6 +35,12 @@ test('parseMapHash handles #/map, #/workspace alias, RFC 3986 IDs, and ?graph= w
     id: 'pt-7',
     graphId: 'team_2',
   })
+  assert.deepEqual(parseMapHash('#/map/model'), { kind: 'model', id: null, graphId: null })
+  assert.deepEqual(parseMapHash('#/map/model/product-strategy%3Aproduct?graph=g9'), {
+    kind: 'model',
+    id: 'product-strategy:product',
+    graphId: 'g9',
+  })
   assert.equal(parseMapHash('#/map/goal/%ZZ'), null)
   assert.equal(parseMapHash('#/overview'), null)
   assert.equal(parseMapHash('#access_token=secret'), null)
@@ -43,6 +49,8 @@ test('parseMapHash handles #/map, #/workspace alias, RFC 3986 IDs, and ?graph= w
 
 test('buildMapHash constructs canonical #/map/... routes and omits default graph param', () => {
   assert.equal(buildMapHash({ kind: 'index' }), '#/map')
+  assert.equal(buildMapHash({ kind: 'model' }), '#/map/model')
+  assert.equal(buildMapHash({ kind: 'model', id: 'dev:issue', graphId: 'eng' }), '#/map/model/dev%3Aissue?graph=eng')
   assert.equal(buildMapHash({ kind: 'goal', id: 'g 1' }), '#/map/goal/g%201')
   assert.equal(buildMapHash({ kind: 'goal', id: 'g1', graphId: 'default' }), '#/map/goal/g1')
   assert.equal(buildMapHash({ kind: 'decision', id: 'dec:1', graphId: 'eng' }), '#/map/decision/dec%3A1?graph=eng')

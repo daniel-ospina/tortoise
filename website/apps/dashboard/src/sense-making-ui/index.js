@@ -18,14 +18,18 @@ export {
   computeTransitiveImplied,
   foldCompletedNodes,
   layoutDecisionGraph,
+  layoutEntityNeighborhood,
   layoutGoalCascade,
   layoutGoalsOverview,
+  layoutModelBlueprint,
+  layoutModelInstances,
 } from './layoutEngine.js'
 export {
   CREDIBILITY_TIERS,
   DRAFT_KIND_OPTIONS,
   confidenceBadgeForNode,
   displayPredicateLabel,
+  familyLabelForKey,
   measurementBadgeForNode,
   safeExternalUrl,
   sanitizeDisplayText,
