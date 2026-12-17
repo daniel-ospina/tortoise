@@ -3534,7 +3534,10 @@ def _capture_turn_embeddings(
     """
     try:
         from .embeddings import encode_batch_for_store
-        return encode_batch_for_store(turn_texts, expected_dim)
+        # #16684: session turn embeds are the background capture workload; they
+        # stay unbounded (#5004) but queue behind interactive queries/writes.
+        with _embed_seam.background_capture_lane():
+            return encode_batch_for_store(turn_texts, expected_dim)
     except Exception:  # noqa: BLE001, RUF100 — embedding is optional
         # Embedding is optional, but a WHOLE-BATCH failure must stay audible:
         # silently returning `None` per turn is indistinguishable from "the
@@ -25959,6 +25962,7 @@ class TortoiseSDK:
     # the surface — and it is the second third of the same ruling ("referenced surplus
     # methods go private, not deleted"), applied to the one door that acquired real
     # in-process callers after the deletion was approved.
+    @_embed_seam.background_capture_embeds
     @counts_capture_ops
     def _capture_session(
         self,
@@ -30482,6 +30486,7 @@ class TortoiseSDK:
             }}
         return _res
 
+    @_embed_seam.mark_interactive_write
     def update_knowledge(self, id: str, *, valid_until: str | None = None,
                          invalid_at: str | None = None,
                          corrected_by_id: str | None = None,
@@ -30662,6 +30667,7 @@ class TortoiseSDK:
         with _cache_fold_denial_scope():
             return self._update_entity_any(id, **props)
 
+    @_embed_seam.mark_interactive_write
     def delete_knowledge(self, id: str) -> bool:
         """Remove knowledge — **a node or a link**. Hard removal; there is no undo.
 
@@ -31325,7 +31331,8 @@ class TortoiseSDK:
                 # SAME text paying a second model call.
                 props["embedding"] = (
                     derived_embedding.encode(
-                        _new_content, proj.required_embedding_dim)
+                        _new_content, proj.required_embedding_dim,
+                        bounded=True)
                     if _new_content else None)
             except Exception:
                 props["embedding"] = None
@@ -59701,6 +59708,7 @@ class TortoiseSDK:
             expand_structural_hops,
             _recency_factors,
             _trace_entry,
+            QUERY_EMBED_BUDGET_EXCEEDED,
             VECTOR_LEG_BUDGET_MS, VECTOR_MECHANISM_KEY, MECHANISM_PGVECTOR,
             # #13674: the non-raising mirror of #2952 — "which legs did this
             # read actually use" as a word, so a query DECLARES ``hybrid``
@@ -60599,8 +60607,11 @@ class TortoiseSDK:
                 and query.strip() and _seam_remote):
             _mark_read_stage(STAGE_EMBED_ENCODE)
             _declined = False
+            _declined_reason = "encode_failed"
             try:
-                query_vec = _embed_seam.encode_query(_dense_query)
+                with _embed_seam.query_encode_budget(
+                        _embed_seam.resolve_query_embed_budget_s()):
+                    query_vec = _embed_seam.encode_query(_dense_query)
                 # The backing produced no vector. Recorded with the term the local
                 # encode arm already uses rather than a new one: the leg trace's
                 # reason vocabulary is read by operators and pinned by rows, and a
@@ -60611,6 +60622,12 @@ class TortoiseSDK:
                 # #16154: a private omission is NOT a decline or failure; let it
                 # end the already-refused read before fallback/credit/faults.
                 raise
+            except _embed_seam.QueryEmbedBudgetExceeded:
+                # #16684: the interactive query embed did not finish within its
+                # budget — the dense leg declined and the disclosure names why
+                # (#13108: never a silent keyword-only fallback).
+                _declined = True
+                _declined_reason = QUERY_EMBED_BUDGET_EXCEEDED
             except Exception:  # noqa: BLE001, RUF100
                 _declined = True
             if _declined:
@@ -60627,7 +60644,7 @@ class TortoiseSDK:
                 EmbeddingModel._unavailable(
                     context="read: the configured embed backing declined",
                     kind=EmbeddingModel.absent_reason())
-                _vec_reason = "encode_failed"
+                _vec_reason = _declined_reason
         elif (not _reuse_cached_vec and strategies.get("vector") and query
                 and query.strip()):
             from .embeddings import READ_EMBED_BUDGET_S, EmbeddingModel
@@ -60713,11 +60730,17 @@ class TortoiseSDK:
                     # (`EmbeddingModel.get()` + `ensure_embed_threads()` +
                     # `model.encode([text])`), now with the query coalesced
                     # behind the backing's bounded window.
-                    query_vec = _embed_seam.encode_query(_dense_query)
+                    # #16684: bound the interactive wait so a saturated seam
+                    # degrades cleanly inside the transport wait bound (#13108).
+                    with _embed_seam.query_encode_budget(
+                            _embed_seam.resolve_query_embed_budget_s()):
+                        query_vec = _embed_seam.encode_query(_dense_query)
                     if query_vec is None:
                         _vec_reason = "encode_failed"
                 except _QueryOmitted:
                     raise
+                except _embed_seam.QueryEmbedBudgetExceeded:
+                    _vec_reason = QUERY_EMBED_BUDGET_EXCEEDED
                 except Exception:  # noqa: BLE001, RUF100
                     _vec_reason = "encode_failed"
         if (query_vec is not None and _query_vec_cache is not None
@@ -64219,17 +64242,28 @@ class TortoiseSDK:
             if model is None:
                 return None
         try:
-            # THE bounded extra embed: one string, one vector — and on a remote
-            # backing a SECOND round trip for this read: the primary encode above
-            # has RETURNED, so this opens its own batch. What the seam buys is
-            # coalescing with OTHER readers' tickets, not that batch (#14186).
-            expanded_vec = _embed_seam.encode_query(composed)
+            # #16684: this expansion also honours the interactive query budget.
+            with _embed_seam.query_encode_budget(
+                    _embed_seam.resolve_query_embed_budget_s()):
+                # THE bounded extra embed: one string, one vector — and on a remote
+                # backing a SECOND round trip for this read: the primary encode
+                # above has RETURNED, so this opens its own batch. What the seam
+                # buys is coalescing with OTHER readers' tickets, not that batch
+                # (#14186).
+                expanded_vec = _embed_seam.encode_query(composed)
             if expanded_vec is None:
                 return None
         except _QueryOmitted:
             # #16154: propagate a late omission from the conditional expansion
             # to its caller — do not fall back or count the abandoned read.
             raise
+        except _embed_seam.QueryEmbedBudgetExceeded:
+            # #16684: the secondary dense expansion declined on its budget;
+            # keep the primary dense leg and say why.
+            _logger.warning(
+                "C2 dense expansion skipped: query embed budget exceeded — "
+                "keeping the original dense leg")
+            return None
         except Exception:  # noqa: BLE001, RUF100
             _logger.warning(
                 "C2 dense expansion encode failed — keeping the original "
@@ -73964,6 +73998,7 @@ class TortoiseSDK:
                     self, source_label="Event", source_id=eid,
                     target_id=tid, target_label=tlabel, edge_type=rel)
 
+    @_embed_seam.mark_interactive_write
     def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
                        _server_id: str | None = None, intent: str | None = None,
                        **props) -> dict:
@@ -81880,6 +81915,7 @@ class TortoiseSDK:
     # discipline the `_wire_vocabulary_gap_run_reader_10626` note at the foot of
     # this file records. Insert above, and you own 1,400+ cite re-derivations.
 
+    @_embed_seam.mark_interactive_write
     def register_source(self, url: str, sourceKind: str, *,
                         tier: str | None = None,
                         sourceDate: str | None = None,

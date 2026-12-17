@@ -2137,12 +2137,12 @@ def derived_embedding_columns(
         if not (isinstance(_raw, str) and _raw):
             return _DerivedEmbedding(columns={"embedding": None})
         _text = _raw
-    # ⛔ THE ONE POINT ARM WHOSE GRAPH WRITE IS UNBOUNDED. `sdk._update_point`
-    # calls `encode_for_row` with no bound (and `_revise_point` does too), so a
-    # bounded decline here would land the record column at NULL while the graph
-    # waits and stores the vector — the GRAPH-ONLY direction #15975 is about.
-    # Mirror the graph: this write is about to wait on the same model anyway.
-    _encode_bounded = False if record_type == "PointRevised" else bounded
+    # #16684: `PointRevised` is no longer the one unbounded live Point arm —
+    # `sdk._update_point` now encodes its derived content vector with
+    # `bounded=True`, so the record leg mirrors the graph by taking `bounded`
+    # too. Replays still suppress the bound through `_in_replay_scope()` inside
+    # `encode_for_row` (#5004), and a live decline is repairable by a re-derive.
+    _encode_bounded = bounded
     try:
         from .embeddings import BOUNDED_SCOPE_RECORD_DERIVATION
     except Exception:  # noqa: BLE001, RUF100 — an unimportable seam derives nothing

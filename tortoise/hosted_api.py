@@ -28129,6 +28129,24 @@ def _capture_connection_warning(relation_write: dict | None,
             f"the receipt saw, not who omitted it (#11808)")
 
 
+def _background_capture_embeds_async(fn):
+    """#16684: run the whole capture pipeline in the background_capture lane.
+
+    Artifact-level guarantees of this decorator: a contextvar set here is
+    inherited by every ``_run_off_loop`` submission (which copies context) and
+    by the extraction task created below, so every embed emitted by
+    ``/v1/sessions`` capture — turn Points and extracted Points — is classified
+    ``background_capture`` without touching its unbounded (#5004) wait policy.
+    """
+    @functools.wraps(fn)
+    async def _wrapped(*args, **kwargs):
+        from tortoise.embed_seam import background_capture_lane
+        with background_capture_lane():
+            return await fn(*args, **kwargs)
+    return _wrapped
+
+
+@_background_capture_embeds_async
 @counts_capture_ops_async  # #3359: count graph ops for the whole capture
 async def _capture_session_impl(body: SessionRequest, request: Request | None,
                                 org: dict, slot: _CaptureSlot,

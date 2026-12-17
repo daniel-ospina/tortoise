@@ -833,6 +833,14 @@ class ReadStages:
 
     # ── reading (the transport seam, at the deadline) ───────────────────────
 
+    def elapsed_s(self) -> float:
+        """Seconds since this request's timeline started (never negative).
+
+        Used by the embed seam to cap a request's query-embed budget by what is
+        left of the transport wait bound (#16684).
+        """
+        return max(0.0, time.monotonic() - self._started_at)
+
     def current(self) -> str:
         """The stage that was OPEN when the bound expired.
 

@@ -107,6 +107,8 @@ from __future__ import annotations
 import collections
 import contextlib
 import contextvars
+import functools
+import inspect
 import json
 import logging
 import math
@@ -140,6 +142,130 @@ class WriteEmbedBudgetExceeded(TimeoutError):
     to :func:`encode_texts`), so record-truth Point writes (``bounded=False``,
     #5004) and journal replays are never affected.
     """
+
+
+class QueryEmbedBudgetExceeded(TimeoutError):
+    """Raised when a bounded INTERACTIVE QUERY embed exceeds its wait budget (#16684).
+
+    The dense leg declines cleanly and the search path records
+    ``query_embed_budget_exceeded`` on its leg trace so the keyword-only result
+    is explicitly disclosed (#13108) rather than silently returned.
+    """
+
+
+#: #16684 — the 3-lane priority vocabulary of the collector.
+#: ``interactive_query`` is the query queue; the two WRITE lanes share the write
+#: queue and are ordered ``interactive_write`` > ``background_capture`` with
+#: bounded anti-starvation fairness.
+PRIORITY_LANE_QUERY = "interactive_query"
+PRIORITY_LANE_INTERACTIVE_WRITE = "interactive_write"
+PRIORITY_LANE_BACKGROUND = "background_capture"
+PRIORITY_LANES: tuple[str, ...] = (
+    PRIORITY_LANE_QUERY,
+    PRIORITY_LANE_INTERACTIVE_WRITE,
+    PRIORITY_LANE_BACKGROUND,
+)
+WRITE_PRIORITY_LANES: tuple[str, ...] = (
+    PRIORITY_LANE_INTERACTIVE_WRITE,
+    PRIORITY_LANE_BACKGROUND,
+)
+
+#: #16684 — the write-lane context. Default ``interactive_write``: every
+#: synchronous write (SDK/REST/MCP) is user-initiated unless a background
+#: producer (``/v1/sessions`` capture) explicitly declares itself lower.
+_WRITE_PRIORITY_LANE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "tortoise_embed_write_priority_lane",
+    default=PRIORITY_LANE_INTERACTIVE_WRITE,
+)
+
+
+def current_write_priority_lane() -> str:
+    """The priority lane for write embeds on this thread/context."""
+    lane = _WRITE_PRIORITY_LANE.get()
+    return lane if lane in WRITE_PRIORITY_LANES else PRIORITY_LANE_INTERACTIVE_WRITE
+
+
+@contextlib.contextmanager
+def write_priority_lane(lane: str):
+    """Bind a write-embed priority lane for the duration of the block (#16684)."""
+    if lane not in WRITE_PRIORITY_LANES:
+        raise ValueError(
+            f"unknown write priority lane {lane!r}; expected one of "
+            f"{', '.join(WRITE_PRIORITY_LANES)}")
+    token = _WRITE_PRIORITY_LANE.set(lane)
+    try:
+        yield lane
+    finally:
+        _WRITE_PRIORITY_LANE.reset(token)
+
+
+@contextlib.contextmanager
+def background_capture_lane():
+    """Mark embeds in this block as background session capture (#16684)."""
+    with write_priority_lane(PRIORITY_LANE_BACKGROUND):
+        yield PRIORITY_LANE_BACKGROUND
+
+
+@contextlib.contextmanager
+def interactive_write_lane():
+    """Mark embeds in this block as an interactive write (#16684)."""
+    with write_priority_lane(PRIORITY_LANE_INTERACTIVE_WRITE):
+        yield PRIORITY_LANE_INTERACTIVE_WRITE
+
+
+def mark_interactive_write(fn):
+    """Decorator: run ``fn`` in the ``interactive_write`` priority lane (#16684)."""
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        with write_priority_lane(PRIORITY_LANE_INTERACTIVE_WRITE):
+            return fn(*args, **kwargs)
+    return _wrapped
+
+
+def background_capture_embeds(fn):
+    """Decorator: mark a (sync or async) capture entry point as background (#16684)."""
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def _async_wrapped(*args, **kwargs):
+            with background_capture_lane():
+                return await fn(*args, **kwargs)
+        return _async_wrapped
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        with background_capture_lane():
+            return fn(*args, **kwargs)
+    return _wrapped
+
+
+#: #16684 — the interactive query-embed wait budget (seconds). Sized below the
+#: 10 s transport wait bound so a saturated embed seam returns fast FTS +
+#: structural results inside the request budget instead of 504ing, and further
+#: capped by remaining read budget in :func:`resolve_query_embed_budget_s`.
+QUERY_EMBED_BUDGET_S = 2.5
+#: Time reserved inside the transport wait bound for the FTS + structural legs
+#: and response assembly that must still run after the query embed declines.
+QUERY_EMBED_READ_RESERVE_S = 2.0
+#: Floor for the remaining-read-budget cap (never zero: a zero wait would turn
+#: a bound into an immediate decline with no attempt at the fast path).
+QUERY_EMBED_BUDGET_FLOOR_S = 0.05
+
+#: Per-call query-embed wait budget (#16684), read inside :func:`encode_query`.
+#: ContextVar (like :data:`_WRITE_ENCODE_MAX_WAIT_S`) so test doubles and other
+#: replacements of ``encode_query`` keep their single-argument call shape.
+_QUERY_ENCODE_MAX_WAIT_S: contextvars.ContextVar[float | None] = (
+    contextvars.ContextVar("tortoise_query_embed_max_wait_s", default=None)
+)
+
+
+@contextlib.contextmanager
+def query_encode_budget(max_wait_s: float | None):
+    """Bound ``encode_query`` total wait (queue + encode) within this block (#16684)."""
+    token = _QUERY_ENCODE_MAX_WAIT_S.set(max_wait_s)
+    try:
+        yield
+    finally:
+        _QUERY_ENCODE_MAX_WAIT_S.reset(token)
 
 
 #: Per-call write-lane wait budget set by ``embeddings.encode_for_row(..., bounded=True)``
@@ -231,6 +357,9 @@ ENV_WRITE_YIELD_MS = "TORTOISE_EMBED_WRITE_YIELD_MS"
 #: Default OFF so every existing write path keeps its synchronous default.
 ENV_WRITE_ASYNC = "TORTOISE_EMBED_WRITE_ASYNC"
 ENV_WRITE_QUEUE_MAX = "TORTOISE_EMBED_WRITE_QUEUE_MAX"
+#: #16684 — write-lane anti-starvation fairness levers.
+ENV_WRITE_PRIORITY_BURST = "TORTOISE_EMBED_WRITE_PRIORITY_BURST"
+ENV_WRITE_BACKGROUND_AGE_S = "TORTOISE_EMBED_WRITE_BACKGROUND_AGE_S"
 
 #: EVERY lever this module reads, in one place. ``tests/conftest.py`` clears this
 #: tuple between tests, so a lever that is added without being listed here leaks
@@ -260,6 +389,8 @@ SEAM_ENV_LEVERS: tuple[str, ...] = (
     ENV_WRITE_YIELD_MS,
     ENV_WRITE_ASYNC,
     ENV_WRITE_QUEUE_MAX,
+    ENV_WRITE_PRIORITY_BURST,
+    ENV_WRITE_BACKGROUND_AGE_S,
     # Read by the WORKER process, not by this module
     # (``tortoise.embed_worker.ENV_WORKER_REQUIRE_PEER``), and listed here because
     # this tuple is the env-lever CENSUS the test fixture clears — a lever the
@@ -296,6 +427,13 @@ DEFAULT_MAX_BATCH = 32
 #: an arriving query waits at most ONE chunk's encode before preempting, large
 #: enough to amortize the encoder's per-call overhead. Clamped to 1..max_batch.
 DEFAULT_WRITE_CHUNK_SIZE = 8
+
+#: #16684 — anti-starvation fairness for the write priority lanes. At most this
+#: many consecutive interactive batches may run while a background_capture chunk
+#: waits; after that (or once the oldest background ticket ages past
+#: :data:`DEFAULT_WRITE_BACKGROUND_AGE_S`) one background chunk is promoted.
+DEFAULT_WRITE_PRIORITY_BURST = 4
+DEFAULT_WRITE_BACKGROUND_AGE_S = 5.0
 
 #: #16528 — how long a write chunk yields to the host when the capacity snapshot
 #: reports CPU starvation (``cpu-steal`` / ``cgroup-throttled`` /
@@ -598,6 +736,44 @@ def resolve_write_async_enabled() -> bool:
     keeps its synchronous default byte-for-byte.
     """
     return env_flag(ENV_WRITE_ASYNC, False)
+
+
+def resolve_write_priority_burst() -> int:
+    """Consecutive interactive batches allowed before a background chunk runs (#16684)."""
+    return _env_int(
+        ENV_WRITE_PRIORITY_BURST, DEFAULT_WRITE_PRIORITY_BURST, minimum=1)
+
+
+def resolve_write_background_age_s() -> float:
+    """Age at which the oldest background ticket is promoted (#16684)."""
+    return _env_float(
+        ENV_WRITE_BACKGROUND_AGE_S, DEFAULT_WRITE_BACKGROUND_AGE_S, minimum=0.0,
+        maximum=MAX_WAIT_MS_CEILING / 1000.0)
+
+
+def resolve_query_embed_budget_s() -> float:
+    """Budget for an interactive query embed, capped by remaining read budget (#16684).
+
+    Reads the bound :class:`~tortoise.read_stages.ReadStages` timeline when one
+    exists and subtracts elapsed time plus :data:`QUERY_EMBED_READ_RESERVE_S`
+    from the transport wait bound (10 s), so a search that already spent most of
+    its budget does not spend 2.5 s more on a saturated embed seam. Unbound
+    callers (CLI/tests/direct SDK) receive the plain :data:`QUERY_EMBED_BUDGET_S`.
+    """
+    budget = float(QUERY_EMBED_BUDGET_S)
+    try:
+        from . import mcp_auth, read_stages
+
+        stages = read_stages.current_stages()
+        if stages is not None:
+            transport_bound = float(
+                getattr(mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0))
+            remaining = (transport_bound - stages.elapsed_s()
+                         - float(QUERY_EMBED_READ_RESERVE_S))
+            budget = min(budget, remaining)
+    except Exception:  # pragma: no cover — a budget read must never break a read
+        pass
+    return max(float(QUERY_EMBED_BUDGET_FLOOR_S), budget)
 
 
 def resolve_write_queue_max() -> int:
@@ -1687,12 +1863,15 @@ class _swallow_oserror:
 class _Ticket:
     """One queued query embed: its text, its result, and the event that fires it."""
 
-    __slots__ = ("choice", "done", "error", "future", "omitted",
+    __slots__ = ("abandoned", "choice", "done", "error", "future", "omitted",
                  "submitted_at", "text", "timing", "vectors")
 
     def __init__(self, text: str, *, timing=None, refusal=None) -> None:
         self.text = text
         self.submitted_at = time.monotonic()
+        #: Set when a budgeted caller stopped waiting before the batch fired; the
+        #: collector skips it rather than encoding a text nobody is waiting for.
+        self.abandoned = False
         #: A bounded reference to the request-local encoding operation (or
         #: ``None`` when the caller is not inside a marked encoding stage). The
         #: ticket carries no request/tenant identifier or text metadata for it.
@@ -1718,13 +1897,16 @@ class _WriteTicket:
     and return a whole row list rather than one row.
     """
 
-    __slots__ = ("done", "error", "fired", "rows", "submitted_at", "texts",
-                 "timeout_s")
+    __slots__ = ("done", "error", "fired", "lane", "rows", "submitted_at",
+                 "texts", "timeout_s")
 
     def __init__(self, texts: Sequence[str],
-                 timeout_s: float | None = None) -> None:
+                 timeout_s: float | None = None,
+                 *, lane: str = PRIORITY_LANE_INTERACTIVE_WRITE) -> None:
         self.texts = list(texts)
         self.timeout_s = timeout_s
+        self.lane = (lane if lane in WRITE_PRIORITY_LANES
+                     else PRIORITY_LANE_INTERACTIVE_WRITE)
         self.submitted_at = time.monotonic()
         self.done = threading.Event()
         #: Set when this write chunk FIRES (starts encoding), before ``done`` is
@@ -1989,6 +2171,20 @@ _COLLECTOR_CLOSED = (
     "embed seam: this collector has been stopped and cannot be reused")
 
 
+def _priority_snapshot_zero() -> dict:
+    """The additive #16684 priority block when no collector exists yet."""
+    return {
+        "order": list(PRIORITY_LANES),
+        "queued": {lane: 0 for lane in PRIORITY_LANES},
+        "served": {lane: 0 for lane in PRIORITY_LANES},
+        "consecutive_interactive_batches": 0,
+        "interactive_burst_limit": resolve_write_priority_burst(),
+        "background_age_promote_s": resolve_write_background_age_s(),
+        "background_fairness_promotions": 0,
+        "query_budget_declines": 0,
+    }
+
+
 class _Collector:
     """The bounded collection window: one queue, one thread, one hard deadline.
 
@@ -2073,10 +2269,16 @@ class _Collector:
         self.batches = 0
         self.coalesced = 0
         self.declines = 0
+        self.query_budget_declines = 0
         self.wait_ms = _Latency()
         self.collect_ms = _Latency()
         self.encode_ms = _Latency()
         self.batch_size = _Latency()
+        #: #16684 priority scheduling state (guarded by ``self._wakeup``).
+        self._consecutive_interactive_batches = 0
+        self._background_fairness_promotions = 0
+        self._served_by_lane: dict[str, int] = {
+            lane: 0 for lane in PRIORITY_LANES}
         #: When the batch currently being collected was DEQUEUED — the instant
         #: its window opened. Set by :meth:`_collect`, read by :meth:`_fire`.
         #: Collector-thread-only, so it needs no lock.
@@ -2085,9 +2287,20 @@ class _Collector:
     # ── submission (any thread) ─────────────────────────────────────────
 
     def submit(self, text: str, *, timeout_s: float,
-               timing=None, refusal=None) -> list[list[float]] | None:
-        """Queue one query embed and block until its batch has answered."""
+               timing=None, refusal=None,
+               max_wait_s: float | None = None) -> list[list[float]] | None:
+        """Queue one query embed and block until its batch has answered.
+
+        ``max_wait_s`` (#16684) bounds the TOTAL wait (queue + encode). When it
+        expires the ticket is abandoned/removed and :class:`QueryEmbedBudgetExceeded`
+        is raised so the read path can disclose the dense-leg decline instead of
+        blowing the transport wait bound.
+        """
         ticket = _Ticket(text, timing=timing, refusal=refusal)
+        budget_deadline = (
+            ticket.submitted_at + max(0.0, float(max_wait_s))
+            if max_wait_s is not None else None
+        )
         try:
             # Ordered admission: a final refusal already published wins even
             # before submission (no queue entry, no submission observation).
@@ -2148,7 +2361,17 @@ class _Collector:
                         write_booting and same_backing):
                     own += resolve_worker_startup_s()
                 fired_by = max(fired_by, ahead + own)
-            if not ticket.done.wait(fired_by):
+            wait_for = fired_by
+            budget_bound_won = False
+            if budget_deadline is not None:
+                remaining_budget = max(
+                    0.0, budget_deadline - time.monotonic())
+                if remaining_budget <= fired_by:
+                    wait_for = remaining_budget
+                    budget_bound_won = True
+                else:
+                    wait_for = fired_by
+            if not ticket.done.wait(wait_for):
                 # #16154: decide the ordered choice BEFORE removing/declining.
                 # A prior final refusal wins over local waiter expiry, even
                 # when the best-effort queue removal loses its race.
@@ -2159,8 +2382,17 @@ class _Collector:
                     raise QueryOmitted()
                 # Drop it so the collector does not encode a text nobody is waiting
                 # for (the caller has already declined).
+                ticket.abandoned = True
                 with self._lock, _swallow_value_error():
                     self._query_queue.remove(ticket)
+                if budget_bound_won:
+                    with self._lock:
+                        self.query_budget_declines += 1
+                    timed_out = QueryEmbedBudgetExceeded(
+                        f"embed seam: interactive query embed exceeded its "
+                        f"{float(max_wait_s):.2f}s budget — dense leg declined")
+                    _note_decline(timed_out)
+                    raise timed_out
                 # ⛔ RECORD it. This raise happens OUTSIDE ``_fire``, so without this
                 # the decline left no trace at all: ``last_decline`` stayed null and
                 # the runbook told an operator to read that absence as "it was only
@@ -2266,7 +2498,8 @@ class _Collector:
 
     def submit_write(self, texts: Sequence[str], *,
                      timeout_s: float,
-                     max_wait_s: float | None = None) -> list[list[float]] | None:
+                     max_wait_s: float | None = None,
+                     lane: str | None = None) -> list[list[float]] | None:
         """Queue one low-priority write chunk and block until it is answered.
 
         Unlike :meth:`submit`, a write chunk carries no query timing/refusal
@@ -2283,7 +2516,11 @@ class _Collector:
         and :class:`WriteEmbedBudgetExceeded` is raised so the interactive create
         returns its ID within the transport wait bound instead of 504ing.
         """
-        ticket = _WriteTicket(texts, timeout_s=timeout_s)
+        resolved_lane = lane if lane is not None else current_write_priority_lane()
+        ticket = _WriteTicket(
+            texts, timeout_s=timeout_s,
+            lane=(resolved_lane if resolved_lane in WRITE_PRIORITY_LANES
+                  else PRIORITY_LANE_INTERACTIVE_WRITE))
         with self._wakeup:
             if self._closed:
                 raise RuntimeError(_COLLECTOR_CLOSED)
@@ -2512,15 +2749,69 @@ class _Collector:
         self.encode_ms.note(
             max(0.0, (time.monotonic() - started) * 1000.0 - bootstrap_ms))
 
+    def _oldest_background_unlocked(self) -> _WriteTicket | None:
+        """Oldest queued ``background_capture`` write ticket, or ``None``.
+
+        Called with ``self._wakeup`` held.
+        """
+        for ticket in self._write_queue:
+            if ticket.lane == PRIORITY_LANE_BACKGROUND:
+                return ticket
+        return None
+
+    def _pop_write_ticket_unlocked(self) -> _WriteTicket | None:
+        """Pop the next write ticket: interactive_write ahead of background_capture.
+
+        FIFO within each lane. Called with ``self._wakeup`` held.
+        """
+        if not self._write_queue:
+            return None
+        for ticket in self._write_queue:
+            if ticket.lane != PRIORITY_LANE_BACKGROUND:
+                self._write_queue.remove(ticket)
+                return ticket
+        return self._write_queue.popleft()
+
+    def priority_snapshot(self) -> dict:
+        """Additive #16684 priority-lane telemetry for ``seam_status()``."""
+        with self._wakeup:
+            queued = {
+                PRIORITY_LANE_QUERY: len(self._query_queue),
+                PRIORITY_LANE_INTERACTIVE_WRITE: sum(
+                    1 for t in self._write_queue
+                    if t.lane != PRIORITY_LANE_BACKGROUND),
+                PRIORITY_LANE_BACKGROUND: sum(
+                    1 for t in self._write_queue
+                    if t.lane == PRIORITY_LANE_BACKGROUND),
+            }
+            served = dict(self._served_by_lane)
+            consecutive = self._consecutive_interactive_batches
+            fairness_promotions = self._background_fairness_promotions
+            budget_declines = self.query_budget_declines
+        return {
+            "order": list(PRIORITY_LANES),
+            "queued": queued,
+            "served": served,
+            "consecutive_interactive_batches": consecutive,
+            "interactive_burst_limit": resolve_write_priority_burst(),
+            "background_age_promote_s": resolve_write_background_age_s(),
+            "background_fairness_promotions": fairness_promotions,
+            "query_budget_declines": budget_declines,
+        }
+
     def _collect(self) -> tuple[str, Any] | None:
         """Take the next query batch or write chunk. ``None`` ⇒ stop.
 
-        #16528 — two-priority scheduling. The high-priority query queue is
-        drained/coalesced STRICTLY ahead of the low-priority write queue: if any
-        query is waiting, a write chunk is never started. A write chunk is only
-        taken when the query queue is empty, and under host overload the write
-        lane yields on the condition variable (where an arriving query wakes it
-        immediately) before taking that chunk.
+        #16684 — three priority lanes: ``interactive_query`` >
+        ``interactive_write`` > ``background_capture``. Queries are drained
+        ahead of both write lanes (#16528); within the write queue an interactive
+        write chunk is served ahead of queued background-capture chunks, with
+        bounded anti-starvation fairness: after
+        :data:`DEFAULT_WRITE_PRIORITY_BURST` consecutive interactive batches (or
+        once the oldest background ticket ages past
+        :data:`DEFAULT_WRITE_BACKGROUND_AGE_S`) one background chunk is promoted.
+        Under host overload a write chunk still yields on the condition variable
+        (where an arriving query wakes it immediately).
         """
         while True:
             with self._wakeup:
@@ -2532,6 +2823,33 @@ class _Collector:
                     # dequeued (and therefore nothing can fire) once it is set. The
                     # tickets still in the queue were already declined by ``stop()``.
                     return None
+                now = time.monotonic()
+                oldest_background = self._oldest_background_unlocked()
+                promote_background = False
+                if oldest_background is not None:
+                    interactive_waiting = bool(self._query_queue) or any(
+                        t.lane != PRIORITY_LANE_BACKGROUND
+                        for t in self._write_queue)
+                    burst_limit = resolve_write_priority_burst()
+                    age_limit = resolve_write_background_age_s()
+                    background_age = now - oldest_background.submitted_at
+                    promote_background = interactive_waiting and (
+                        self._consecutive_interactive_batches >= burst_limit
+                        or (age_limit >= 0.0
+                            and background_age >= age_limit))
+                else:
+                    self._consecutive_interactive_batches = 0
+                if promote_background and oldest_background is not None:
+                    self._background_fairness_promotions += 1
+                    ticket = oldest_background
+                    self._write_queue.remove(ticket)
+                    self._consecutive_interactive_batches = 0
+                    self._served_by_lane[PRIORITY_LANE_BACKGROUND] += 1
+                    self._write_in_flight = True
+                    if self._write_boot_phase():
+                        self._write_boot_in_flight = True
+                        self._write_boot_seq += 1
+                    return ("write", ticket)
                 if self._query_queue:
                     batch = [self._query_queue.popleft()]
                     # ⛔ RECORD THE BOOT PHASE AT THE POP, under this lock: a write
@@ -2543,6 +2861,9 @@ class _Collector:
                         self._query_boot_seq += 1
                     self._query_in_flight = True
                     self._query_batch_seq += 1
+                    self._served_by_lane[PRIORITY_LANE_QUERY] += 1
+                    if oldest_background is not None:
+                        self._consecutive_interactive_batches += 1
                     # ⛔ THE WINDOW OPENS HERE, not at the first ticket's submission: a
                     # ticket that arrived while the previous batch was being encoded sat
                     # in the QUEUE, and that wait is not the window's doing. Anchoring
@@ -2573,7 +2894,16 @@ class _Collector:
                                 continue
                             if not self._write_queue:
                                 continue
-                    ticket = self._write_queue.popleft()
+                    ticket = self._pop_write_ticket_unlocked()
+                    if ticket is None:
+                        continue
+                    if ticket.lane == PRIORITY_LANE_BACKGROUND:
+                        self._consecutive_interactive_batches = 0
+                        self._served_by_lane[PRIORITY_LANE_BACKGROUND] += 1
+                    else:
+                        self._served_by_lane[PRIORITY_LANE_INTERACTIVE_WRITE] += 1
+                        if oldest_background is not None:
+                            self._consecutive_interactive_batches += 1
                     # ⛔ MARK THE CHUNK IN FLIGHT AT THE POP, under this lock: a
                     # query submitted in the gap between the pop and
                     # ``_fire_write`` would otherwise see both flags False and
@@ -2645,6 +2975,10 @@ class _Collector:
         # relabelled by a later refusal.
         live: list[_Ticket] = []
         for ticket in batch:
+            if ticket.abandoned:
+                # #16684: a budgeted caller stopped waiting before this batch
+                # fired; do not spend an encode on a text nobody waits for.
+                continue
             if ticket.choice.cancel_if_refused():
                 self._deliver_omission(ticket)
             else:
@@ -2891,6 +3225,9 @@ class _Collector:
             "collect_ms": self.collect_ms.snapshot(),
             "encode_ms": self.encode_ms.snapshot(),
             "batch_size": self.batch_size.snapshot(),
+            # #16684 — additive priority-lane telemetry; the rest of the
+            # /health latency block is unchanged.
+            "priority": self.priority_snapshot(),
         }
 
 
@@ -3350,8 +3687,15 @@ def _collector_for() -> _Collector:
 # ── the public entry points ──────────────────────────────────────────────────
 
 
-def encode_query(text: str) -> list[float] | None:
+def encode_query(text: str, *,
+                 max_wait_s: float | None = None) -> list[float] | None:
     """Encode ONE query text through the seam, coalesced behind a bounded window.
+
+    ``max_wait_s`` (#16684) caps the TOTAL wait (queue + encode). The bounded
+    interactive search path passes :func:`resolve_query_embed_budget_s`; when
+    it expires a :class:`QueryEmbedBudgetExceeded` is raised so the read can
+    return FTS + structural results with the dense-leg decline disclosed.
+    Omitting it keeps the historical unbounded valve for direct seam callers.
 
     This is the entry point for the *query* embed — the 2-4 s step that runs
     inside the request today. Concurrent callers are collected into a single
@@ -3403,8 +3747,11 @@ def encode_query(text: str) -> list[float] | None:
                         time.monotonic())
         raise QueryOmitted()
     collector = _collector_for()
+    effective_max_wait = (
+        max_wait_s if max_wait_s is not None else _QUERY_ENCODE_MAX_WAIT_S.get())
     rows = collector.submit(text, timeout_s=resolve_timeout_s(),
-                            timing=timing, refusal=signal)
+                            timing=timing, refusal=signal,
+                            max_wait_s=effective_max_wait)
     if rows is None:
         return None
     return rows[0]
@@ -3558,6 +3905,7 @@ def encode_texts(texts: Sequence[str], *,
     active_backing()
     active_write_backing()
     collector = _collector_for()
+    write_lane = current_write_priority_lane()
     chunk_size = resolve_write_chunk_size()
     budget = resolve_timeout_s() if timeout_s is None else timeout_s
     deadline = (
@@ -3572,7 +3920,8 @@ def encode_texts(texts: Sequence[str], *,
             if deadline is not None else None
         )
         chunk_rows = collector.submit_write(
-            chunk, timeout_s=budget, max_wait_s=chunk_max_wait)
+            chunk, timeout_s=budget, max_wait_s=chunk_max_wait,
+            lane=write_lane)
         if chunk_rows is None:
             return None
         rows.extend(chunk_rows)
@@ -3586,6 +3935,9 @@ def _write_lane_status(query_backing: str) -> dict:
     if collector is not None:
         with collector._wakeup:
             queued = len(collector._write_queue)
+        priority = collector.priority_snapshot()
+    else:
+        priority = _priority_snapshot_zero()
     return {
         "backing": write_backing,
         # `external` always serves writes off the shared query path, even when
@@ -3596,6 +3948,8 @@ def _write_lane_status(query_backing: str) -> dict:
         "host_backpressure": resolve_write_host_backpressure(),
         "yield_ms": resolve_write_yield_ms(),
         "queued": queued,
+        "queued_by_lane": priority["queued"],
+        "priority": priority,
         "async_queue": _async_queue_status(),
         **_write_stats.snapshot(),
     }
@@ -3739,6 +4093,7 @@ def seam_status() -> dict:
                     "wait_ms": _Latency().snapshot(),
                     "encode_ms": _Latency().snapshot(),
                     "batch_size": _Latency().snapshot(),
+                    "priority": _priority_snapshot_zero(),
                 }),
             #: Do ``latency`` (and the ``backing_state`` above) describe the
             #: CONFIGURED backing? ``false`` ⇒ the lever has moved since the last
