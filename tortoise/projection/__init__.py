@@ -20761,19 +20761,28 @@ class FalkorProjection(
         # whose endpoint was not in the vocabulary at its own seq is deferred
         # and folded once after the sweep — the same contract as
         # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos`.
-        # Point-snapshot tag syncs are materialised from the node's FINAL
-        # `tags` value (pass 1b has folded every revision) but positioned at
-        # the LAST tag-affecting snapshot event for that Point, so the sweep
-        # orders them against EntityTagged/EntityUntagged in journal order —
-        # without resurrecting a dead incarnation's tags or a value a later
-        # revision cleared.
-        _point_last_tag_seq: dict[str, int] = {}
-        _point_has_tag_list: set[str] = set()
+        # Replay every Point tag snapshot's EFFECTIVE state at its own seq so
+        # placeholder Concepts are minted and TAGGED edges are reconciled in
+        # journal order against EntityTagged/EntityUntagged (and a later clear
+        # or fresh incarnation wipes the earlier edges).
+        _point_tag_timeline: list[tuple[int, dict]] = []
+        _point_eff_tags: dict[str, list | None] = {}
+        _point_alive: set[str] = set()
         for _pt_seq, _pt_raw in enumerate(events):
             if not isinstance(_pt_raw, dict):
                 continue
             _pt_ev = self._norm(_pt_raw)
             _pt_t = _pt_ev.get("type")
+            if _pt_t == "EntityMutated" and _pt_ev.get("op") == "delete":
+                _del_lbl = _pt_ev.get("label")
+                _del_id = _pt_ev.get("id")
+                if _del_lbl == "Point" and isinstance(_del_id, str) and _del_id:
+                    if _point_eff_tags.get(_del_id) is not None:
+                        _point_tag_timeline.append(
+                            (_pt_seq, {"pid": _del_id, "tags": []}))
+                    _point_eff_tags.pop(_del_id, None)
+                    _point_alive.discard(_del_id)
+                continue
             if _pt_t not in _snapshot_tag_types:
                 continue
             _pt_p = (
@@ -20785,33 +20794,47 @@ class FalkorProjection(
                 continue
             _pt_payload = _pt_p if "tags" in _pt_p else _pt_ev
             _pt_wrote, _pt_stated = _stated_tags(_pt_payload)
-            if _pt_wrote and isinstance(_pt_stated, (list, tuple)):
-                _point_has_tag_list.add(_pt_pid)
-            if _pt_t in ("PointAdded", "OperatorAdded"):
-                _point_last_tag_seq[_pt_pid] = _pt_seq
-            elif _pt_t == "PointRevised":
-                if ("tags" in _pt_payload
-                        and (not _pt_payload["tags"] or _pt_wrote)):
-                    _point_last_tag_seq[_pt_pid] = _pt_seq
-            elif (
-                (_pt_wrote and isinstance(_pt_stated, (list, tuple)))
-                or ("tags" in _pt_payload and not _pt_payload["tags"])
-            ):
-                _point_last_tag_seq[_pt_pid] = _pt_seq
-        _point_tag_timeline: list[tuple[int, dict]] = []
-        for _pt_pid, _pt_seq in _point_last_tag_seq.items():
-            if _pt_pid not in _point_has_tag_list:
-                continue
-            _pt_rows = self.g.query(
-                "MATCH (n:Point {id:$id}) RETURN n.tags",
-                params={"id": _pt_pid},
-            ).result_set
-            if _pt_rows and isinstance(_pt_rows[0][0], list):
-                _point_tag_timeline.append(
-                    (_pt_seq, {"pid": _pt_pid, "tags": list(_pt_rows[0][0])}))
-        # Mint every snapshot-stated tag's Concept at its own seq (the graph
-        # has no Concept GC, so a tag later replaced/cleared still leaves its
-        # placeholder Concept in the journal fold and live/recover engines).
+            _is_create = _pt_t in (
+                "PointAdded", "OperatorAdded", "PointPromoted", "OperatorPromoted"
+            )
+            _fresh = _is_create and _pt_pid not in _point_alive
+            if _fresh:
+                _point_alive.add(_pt_pid)
+                _point_eff_tags.setdefault(_pt_pid, None)
+            if _pt_t == "PointRevised":
+                if "tags" in _pt_payload:
+                    _pt_val = _pt_payload["tags"]
+                    if _pt_wrote and isinstance(_pt_stated, (list, tuple)):
+                        _pt_list = list(_pt_stated)
+                        _point_eff_tags[_pt_pid] = _pt_list
+                        _point_tag_timeline.append(
+                            (_pt_seq, {"pid": _pt_pid, "tags": _pt_list}))
+                    elif not _pt_val:
+                        _point_eff_tags[_pt_pid] = []
+                        _point_tag_timeline.append(
+                            (_pt_seq, {"pid": _pt_pid, "tags": []}))
+                    elif _pt_wrote:
+                        _point_eff_tags[_pt_pid] = None
+                    else:
+                        _point_eff_tags[_pt_pid] = None
+                        # A malformed list value ([None]) still clears the
+                        # derived edges; a non-list map degrades to null with
+                        # the live edge set untouched (#15782/#8333).
+                        if isinstance(_pt_val, (list, tuple)):
+                            _point_tag_timeline.append(
+                                (_pt_seq, {"pid": _pt_pid, "tags": []}))
+            else:
+                if _pt_wrote and isinstance(_pt_stated, (list, tuple)):
+                    _pt_list = list(_pt_stated)
+                    _point_eff_tags[_pt_pid] = _pt_list
+                    _point_tag_timeline.append(
+                        (_pt_seq, {"pid": _pt_pid, "tags": _pt_list}))
+                elif _pt_wrote:
+                    _point_eff_tags[_pt_pid] = None
+        # Mint every snapshot-stated tag's Concept at its own seq — the graph
+        # has no Concept GC, so even a tag from a later-deleted Point (where
+        # `_sync_tags` cannot MERGE through the absent node) still leaves its
+        # placeholder Concept, matching live/recover/rebuild(log) and the fold.
         _mint_by_seq: dict[int, dict[str, Any]] = {}
         for _hpid, _hlist in (self._replay_tag_concept_hints or {}).items():
             for _hseq, _hlbl, _hrec in _hlist:
@@ -20826,10 +20849,6 @@ class FalkorProjection(
                     if isinstance(_hp, dict):
                         _ht = _hp.get("type")
                 if _ht not in _snapshot_tag_types:
-                    continue
-                if (isinstance(_hseq, int)
-                        and _hard_delete_suppresses(
-                            hard_delete_seqs, str(_hpid), "Point", _hseq)):
                     continue
                 _rid = getattr(_hrec, "id", None)
                 if isinstance(_rid, str) and _rid:
@@ -20869,7 +20888,7 @@ class FalkorProjection(
                             "sid": _rec.scheme_id,
                             "sslug": _rec.scheme_slug,
                             "srole": getattr(_rec, "scheme_role", "topic") or "topic",
-                            "stitle": _rec.scheme_slug or "Topics",
+                            "stitle": "Topics",
                             "cid": _rec.id,
                             "slug": _rec.slug,
                             "pref": _rec.pref_label,

@@ -4078,12 +4078,10 @@ def _fold_journal_skos(
         ):
             p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
             pid = p.get("id") or ev.get("id")
-            if (
-                not isinstance(pid, str)
-                or not pid
-                or _is_suppressed("Point", pid, seq)
-                or ("Point", pid) not in modeled_entities
-            ):
+            if not isinstance(pid, str) or not pid:
+                continue
+            _p_suppressed = _is_suppressed("Point", pid, seq)
+            if not _p_suppressed and ("Point", pid) not in modeled_entities:
                 continue
             tag_payload = p if "tags" in p else ev
             wrote_tags, stated_tags = entities._stated_tags(tag_payload)
@@ -4128,7 +4126,12 @@ def _fold_journal_skos(
                             "origin": "runtime",
                         }
                 wanted_cids.add(cid)
-                edges[skos_edge_key("TAGGED", "Point", pid, "Concept", cid)] = {}
+                if not _p_suppressed:
+                    edges[skos_edge_key("TAGGED", "Point", pid, "Concept", cid)] = {}
+            if _p_suppressed:
+                # A snapshot later deleted still mints its Concepts (live/
+                # replay have no Concept GC) but contributes no surviving edge.
+                continue
             # Remove stale TAGGED edges on this Point not in wanted_cids (no Concept GC).
             prefix = f"TAGGED:Point:{pid}->Concept:"
             for ek in list(edges):
