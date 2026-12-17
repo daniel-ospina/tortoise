@@ -7442,8 +7442,14 @@ def _cmd_install_antigravity(args) -> int:
     # `<repo>/.agents/mcp_config.json` still listed them. Normalising HERE is
     # what keeps the hooks, the MCP entry and the summary naming one directory.
     try:
-        if Path(workspace).expanduser().resolve().name == ".agents":
-            workspace = str(Path(workspace).expanduser().resolve().parent)
+        # ⛔ CHECK THE `.agents` NAME **BEFORE** RESOLVING SYMLINKS (#16076 review):
+        # a symlinked `<repo>/.agents` resolved to its target, whose name is no
+        # longer `.agents`, so the seam was not round-tripped and the MCP half
+        # looked at `<linked>/.agents/.agents/mcp_config.json` while the hook
+        # half re-nested the seam the same way.
+        _ws_path = Path(workspace).expanduser()
+        if _ws_path.name == ".agents":
+            workspace = str(_ws_path.parent)
     except MemoryError:
         raise
     except Exception as e:
@@ -7517,6 +7523,21 @@ def _cmd_install_antigravity(args) -> int:
             elif result.changed:
                 capture_changed = True
                 changed_hook_scopes.append(h_scope)
+        # #16076 (Slice 2b): `--uninstall` removes capture hooks per scope, so
+        # emit a scoped `active=False` probe for each root that was ACTUALLY
+        # removed — the server clears only that scope (a global seam still
+        # recorded keeps `record_off_<h>` unstamped, per #16054). The workspace
+        # probe carries the opaque W-7 ``ws_<16-hex>`` id, never a raw path.
+        # ⛔ NOT gated on `rc`/`entry.ok`: a PARTIAL uninstall (one scope
+        # removed, the other refused, or the MCP entry refused) still removed a
+        # hook seam, and no later hook probe can report it — the hook is gone.
+        if not dry_run:
+            for h_scope in changed_hook_scopes:
+                _post_install_probe(
+                    "antigravity", active=False, scope=h_scope,
+                    workspace_id=(
+                        _antigravity_workspace_id(workspace)
+                        if h_scope == "workspace" else None))
         try:
             entry = _ag.remove_mcp_entry(home=Path.home(),
                                         workspace=workspace,
@@ -7544,18 +7565,6 @@ def _cmd_install_antigravity(args) -> int:
             # (#3808 R13).
             print("(dry run — nothing was changed)")
             return 0
-        # #16076 (Slice 2b): `--uninstall` removes capture hooks per scope, so
-        # emit a scoped `active=False` probe for each root that was ACTUALLY
-        # removed — the server clears only that scope (a global seam still
-        # recorded keeps `record_off_<h>` unstamped, per #16054). The workspace
-        # probe carries the opaque W-7 ``ws_<16-hex>`` id, never a raw path.
-        if rc == 0:
-            for h_scope in changed_hook_scopes:
-                _post_install_probe(
-                    "antigravity", active=False, scope=h_scope,
-                    workspace_id=(
-                        _antigravity_workspace_id(workspace)
-                        if h_scope == "workspace" else None))
         if rc == 0 and not (capture_changed or entry.changed):
             print("Nothing to uninstall — no Antigravity recorder or MCP entry "
                   "was found in this scope.")
@@ -12314,8 +12323,17 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
     if scope is not None:
         payload["scope"] = scope
         if scope == "workspace":
-            payload["workspace_id"] = _antigravity_workspace_id(
-                getattr(args, "dir", None) or ".")
+            # ⛔ REFUSE an unscoped workspace probe instead of silently deriving
+            # the id from the CWD: a phantom `probe_scopes[harness].workspaces`
+            # row clears only by re-running from the same directory (#16076
+            # review). The hook always passes `--dir`; a human typing the verb
+            # must too.
+            _dir = getattr(args, "dir", None)
+            if not _dir:
+                print("session probe: --scope workspace requires --dir "
+                      "<workspace>", file=_sys.stderr)
+                return 1
+            payload["workspace_id"] = _antigravity_workspace_id(_dir)
     try:
         data = _json.dumps(payload).encode("utf-8")
         req = Request(

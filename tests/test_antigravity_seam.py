@@ -1703,6 +1703,48 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
         api_key="k", api_url="https://api.example") == 0
     assert sent_probes[-1] == {"harness": "antigravity"}, sent_probes
 
+    # `--scope workspace` without `--dir` is REFUSED without posting: deriving
+    # the id from the cwd would mint a phantom workspace row (#16076 review).
+    assert cli._cmd_session_probe(
+        SimpleNamespace(harness="antigravity", scope="workspace", dir=None),
+        api_key="k", api_url="https://api.example") == 1
+    assert len(sent_probes) == 2, sent_probes
+
+    # `--scope global` sends the scope with NO workspace id.
+    assert cli._cmd_session_probe(
+        SimpleNamespace(harness="antigravity", scope="global", dir=None),
+        api_key="k", api_url="https://api.example") == 0
+    assert sent_probes[2] == {"harness": "antigravity", "scope": "global"}, sent_probes
+    assert len(sent_probes) == 3, sent_probes
+
+    # `--uninstall --scope both` emits ONE probe per scope that ACTUALLY
+    # removed hooks: global carries no workspace_id, workspace carries the id.
+    assert cli.main(["install", "antigravity", "--scope", "workspace",
+                     "--dir", str(repo)]) == 0
+    assert cli.main(["install", "antigravity", "--scope", "global"]) == 0
+    before = len(calls)
+    assert cli.main(["install", "antigravity", "--uninstall",
+                     "--scope", "both", "--dir", str(repo)]) == 0
+    assert len(calls) == before + 2, calls
+    assert calls[-2] == ("antigravity", False, "global", None), calls
+    assert calls[-1][:3] == ("antigravity", False, "workspace"), calls
+    assert ws_id.match(calls[-1][3]), calls
+
+    # A PARTIAL uninstall (hooks removed, MCP entry refused) still reports the
+    # removed hook scope — no later hook probe can, the hook is gone.
+    assert cli.main(["install", "antigravity", "--scope", "workspace",
+                     "--dir", str(repo)]) == 0
+    from tortoise import antigravity_config as _ag_mod
+    monkeypatch.setattr(
+        _ag_mod, "remove_mcp_entry",
+        lambda **kw: SimpleNamespace(ok=False, changed=False,
+                                     refusal="boom", actions=[]))
+    before = len(calls)
+    assert cli.main(["install", "antigravity", "--uninstall",
+                     "--scope", "workspace", "--dir", str(repo)]) == 1
+    assert len(calls) == before + 1, calls
+    assert calls[-1][:3] == ("antigravity", False, "workspace"), calls
+    assert ws_id.match(calls[-1][3]), calls
 
 def test_the_hook_and_cli_derive_one_workspace_id_for_a_repo(tmp_path):
     """#16076 (Slice 2b): the hook passes its seam root (`<repo>/.agents`) and
@@ -1726,6 +1768,13 @@ def test_the_hook_and_cli_derive_one_workspace_id_for_a_repo(tmp_path):
     os.symlink(shared, linked / ".agents")
     assert (cli._antigravity_workspace_id(linked)
             == cli._antigravity_workspace_id(linked / ".agents"))
+
+    # The INSTALL half must round-trip the same seam: a symlinked `.agents`
+    # must not be re-nested as `<target>/.agents`, or the installed hook
+    # derives a different id than `record off` / `--uninstall` clears.
+    from tortoise.capture_install import antigravity_workspace_root
+    assert antigravity_workspace_root(linked / ".agents") == linked / ".agents"
+    assert antigravity_workspace_root(linked) == linked / ".agents"
 
 
 def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed():

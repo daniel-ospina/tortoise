@@ -448,10 +448,22 @@ _probe() {
   # global seam stamp different rows. The seam root is the directory CONTAINING
   # the hook's `hooks/` dir — `<repo>/.agents` for a workspace install,
   # `~/.gemini/config` for a global one (two levels above this script) —
-  # resolved here, never from the payload.
-  _SEAM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"
-  if [ -n "$_SEAM_ROOT" ] && [ "$(basename "$_SEAM_ROOT" 2>/dev/null || true)" = ".agents" ]; then
-    ARGS=(session probe --harness antigravity --scope workspace --dir "$_SEAM_ROOT")
+  # RESOLVED FROM THE HOOK'S OWN PATH, never from the payload. The `.agents`
+  # name is checked on that path BEFORE any `cd`, so a seam dir that vanished
+  # cannot fall through and claim the machine-wide `global` scope over a
+  # workspace seam; when it cannot be classified the run keeps the legacy
+  # UNSCOPED probe rather than asserting `global`.
+  _HOOK_PATH="${BASH_SOURCE[0]}"
+  _SEAM_NAME="$(basename "$(dirname "$(dirname "$_HOOK_PATH")")" 2>/dev/null || true)"
+  _SEAM_ROOT="$(cd "$(dirname "$_HOOK_PATH")/.." 2>/dev/null && pwd || true)"
+  [ "$_SEAM_NAME" = ".agents" ] \
+    || _SEAM_NAME="$(basename "$_SEAM_ROOT" 2>/dev/null || true)"
+  if [ "$_SEAM_NAME" = ".agents" ]; then
+    if [ -n "$_SEAM_ROOT" ]; then
+      ARGS=(session probe --harness antigravity --scope workspace --dir "$_SEAM_ROOT")
+    else
+      ARGS=(session probe --harness antigravity)
+    fi
   else
     ARGS=(session probe --harness antigravity --scope global)
   fi

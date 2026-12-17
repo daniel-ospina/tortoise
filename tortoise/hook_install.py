@@ -1446,13 +1446,19 @@ def workspace_scope_root(layout: HarnessLayout,
     machine-wide recorder for a user who asked for a repo-only one (#16054
     review round 6, P1).
     """
-    path = Path(directory).expanduser().resolve()
+    path = Path(directory).expanduser()
     subdir = layout.workspace_subdir
     if subdir is None:
-        return path
-    if path.name == subdir:
-        return path
-    return path / subdir
+        return path.resolve()
+    # ⛔ CHECK THE `.agents` NAME **BEFORE** RESOLVING SYMLINKS (#16076 review):
+    # a symlinked `<repo>/.agents` resolved to its target, whose name is no
+    # longer `.agents`, so the seam was re-nested as `<target>/.agents` — the
+    # installed hook then derived a different workspace id than the CLI, and
+    # `record off`/`--uninstall` could never clear the row it stamped. Keep the
+    # caller's lexical seam name while still making the path absolute; the id
+    # derivation realpaths anyway (so both spellings still converge).
+    seam = path if path.name == subdir else path / subdir
+    return Path(os.path.abspath(seam))
 
 
 def explicit_dir_root(layout: HarnessLayout,
@@ -1473,7 +1479,10 @@ def explicit_dir_root(layout: HarnessLayout,
     (``capture_install``'s scope refusal), so "I asked for repo-only" cannot
     become a machine-wide install (#16054 review round 6, P1).
     """
-    path = Path(directory).expanduser().resolve()
+    # Name check BEFORE resolving symlinks, for the same reason as
+    # `workspace_scope_root` (#16076 review): a symlinked `.agents` must still
+    # round-trip as the seam, not as `<target>/.agents`.
+    path = Path(os.path.abspath(Path(directory).expanduser()))
     subdir = layout.workspace_subdir
     try:
         global_root = default_root(layout, Path.home()).resolve()
@@ -1487,7 +1496,7 @@ def explicit_dir_root(layout: HarnessLayout,
     # `hooks upgrade --dir ~/.gemini/config/.agents` "upgrade" a path no client
     # reads while the real global seam stayed stale (#16054 review round 8).
     seam = path.parent if subdir is not None and path.name == subdir else path
-    if seam == global_root:
+    if seam.resolve() == global_root:
         return global_root
     return workspace_scope_root(layout, path)
 
