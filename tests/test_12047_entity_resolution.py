@@ -436,6 +436,91 @@ class TestApproveMergeOnEntities:
                    if r["candidate_id"] == "sub-3")
         assert row["ambiguous"] is True and row["tied_with"]
 
+    def test_three_spelling_variants_merge_cleanly_while_distinct_ties_refuse(
+            self, sdk_factory):
+        """#16607: 3+ spelling variants of one entity resolve and merge cleanly,
+        while genuinely distinct competing ties still report ambiguous/tied_with
+        and refuse blind merge.
+        """
+        sdk = sdk_factory()
+        # 1) Mutually equivalent 4-spelling cluster (oldest carries largest id to
+        # verify deterministic `(createdAt, id)` survivor selection).
+        _create_raw(sdk, "Object", "obj-z", "plan_doc", "objectKind", "document",
+                    ts="2026-01-01T00:00:00Z")
+        _create_raw(sdk, "Object", "obj-a", "plan-doc", "objectKind", "document",
+                    ts="2026-01-02T00:00:00Z")
+        _create_raw(sdk, "Object", "obj-m", "the plan doc", "objectKind", "document",
+                    ts="2026-01-03T00:00:00Z")
+        _create_raw(sdk, "Object", "obj-b", "Plan  Doc", "objectKind", "document",
+                    ts="2026-01-04T00:00:00Z")
+
+        # 2) Genuinely distinct competing entities (equidistant fuzzy rivals).
+        _create_raw(sdk, "Subject", "acme-hw", "Acme Hardware", "subjectKind",
+                    "organization", ts="2026-01-01T00:00:00Z")
+        _create_raw(sdk, "Subject", "acme-sw", "Acme Software", "subjectKind",
+                    "organization", ts="2026-01-02T00:00:00Z")
+        _create_raw(sdk, "Subject", "acme-cand", "Acme Ware", "subjectKind",
+                    "organization", ts="2026-01-03T00:00:00Z")
+
+        # 3) Destructive fold collision (`C++` / `C#` / `C`) — distinct entities
+        # whose punctuation collapses under `normalize_entity_name`.
+        _create_raw(sdk, "Object", "lang-cpp", "C++", "objectKind", "other",
+                    ts="2026-01-01T00:00:00Z")
+        _create_raw(sdk, "Object", "lang-cs", "C#", "objectKind", "other",
+                    ts="2026-01-02T00:00:00Z")
+        _create_raw(sdk, "Object", "lang-c", "C", "objectKind", "other",
+                    ts="2026-01-03T00:00:00Z")
+
+        # 4) Same-spelling pair previously rejected by a reviewer must NOT be
+        # collapsed when a third spelling arrives.
+        _create_raw(sdk, "Object", "rej-1", "the delta note", "objectKind",
+                    "document", ts="2026-01-01T00:00:00Z")
+        _create_raw(sdk, "Object", "rej-2", "delta_note", "objectKind",
+                    "document", ts="2026-01-02T00:00:00Z",
+                    dedup_reviewed="reject", dedup_target_id="rej-1",
+                    dedup_rejected_targets=["rej-1"])
+        _create_raw(sdk, "Object", "rej-3", "delta-note", "objectKind",
+                    "document", ts="2026-01-03T00:00:00Z")
+
+        queue = {
+            r["candidate_id"]: r
+            for r in sdk.review_link_candidates("dedup", candidate_type="entity",
+                                                limit=100)
+        }
+
+        # Every sibling duplicate of the plan_doc cluster points cleanly to obj-z.
+        for cid in ("obj-a", "obj-m", "obj-b"):
+            row = queue[cid]
+            assert row["ambiguous"] is False, row
+            assert "tied_with" not in row, row
+            assert row["existing_id"] == "obj-z", row
+
+        # Merge newest-first to verify no lockout or chained redirect.
+        for cid in ("obj-b", "obj-m", "obj-a"):
+            verdict = sdk.approve_merge(cid, action="merge")
+            assert verdict["wired"] is True, verdict
+            assert verdict["survived_id"] == "obj-z", verdict
+
+        g = sdk._get_proj().g
+        for cid in ("obj-a", "obj-m", "obj-b"):
+            assert follow_resolved_from(g, "Object", cid) == "obj-z"
+        resolved = resolve_entity_name(g, "Object", "plan-doc")
+        assert resolved["entity_id"] == "obj-z" and resolved["requires_review"] is False
+        remaining_ids = {
+            r["candidate_id"]
+            for r in sdk.review_link_candidates("dedup", candidate_type="entity",
+                                                limit=100)
+        }
+        assert not ({"obj-a", "obj-m", "obj-b"} & remaining_ids), remaining_ids
+
+        # All three genuinely ambiguous cases remain flagged and refuse blind merge.
+        for cid in ("acme-cand", "lang-c", "rej-3"):
+            row = queue[cid]
+            assert row["ambiguous"] is True, row
+            assert row.get("tied_with"), row
+            with pytest.raises(ValueError, match="refusing"):
+                sdk.approve_merge(cid, action="merge")
+
     def test_a_repeat_merge_is_idempotent_and_a_verdict_cannot_be_flipped(
             self, sdk_factory):
         sdk = sdk_factory()

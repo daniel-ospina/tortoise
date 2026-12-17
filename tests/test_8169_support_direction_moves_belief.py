@@ -262,15 +262,15 @@ class TestTheResolvedWeightMoves:
         best, _ = _impl_settled(BEST)
         worst, _ = _impl_settled(WORST)
 
-        assert unrated == pytest.approx(1.0), (
-            f"an unrated IMPL operator must resolve to the neutral 1.0, not {unrated}"
+        assert unrated == pytest.approx(4.0), (
+            f"an unrated IMPL operator must resolve to the neutral 4.0, not {unrated}"
         )
-        assert best == pytest.approx(2.0), (
-            f"a best-rated IMPL operator must resolve to 2.0, not {best} — the "
+        assert best == pytest.approx(8.0), (
+            f"a best-rated IMPL operator must resolve to 8.0, not {best} — the "
             "SUPPORT direction of the band is not reaching the weight"
         )
-        assert worst == pytest.approx(0.5), (
-            f"a worst-rated IMPL operator must resolve to 0.5, not {worst}"
+        assert worst == pytest.approx(2.0), (
+            f"a worst-rated IMPL operator must resolve to 2.0, not {worst}"
         )
 
 
@@ -388,13 +388,13 @@ class TestTheBandIsAMagnitudeNotAPolarity:
         w_best, harder = _nand_settled(BEST)
         w_worst, softer = _nand_settled(WORST)
 
-        # The documented ceiling absorbs the top of the band on a NAND.
-        assert w_best == pytest.approx(10.0), (
-            f"a best-rated NAND must resolve to the clamped 10.0, not {w_best} — "
-            "8.0 * 2.0 = 16.0 absorbed at the ceiling is the documented bound"
+        # Under ONTOLOGY v3.47 (P4), NAND shares the unified 4.0 base weight:
+        # 4.0 * 2.0 = 8.0 best-rated and 4.0 * 0.5 = 2.0 worst-rated.
+        assert w_best == pytest.approx(8.0), (
+            f"a best-rated NAND must resolve to 8.0, not {w_best}"
         )
-        assert w_worst == pytest.approx(4.0), (
-            f"a worst-rated NAND must resolve to 4.0, not {w_worst}"
+        assert w_worst == pytest.approx(2.0), (
+            f"a worst-rated NAND must resolve to 2.0, not {w_worst}"
         )
         assert harder < unrated, (
             f"a best-rated attacking NAND must push the claim DOWN harder: "

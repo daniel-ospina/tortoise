@@ -446,28 +446,28 @@ def test_the_band_is_read_from_the_graph(monkeypatch):
         proj = sdk._get_proj()
 
         unrated = compute_operator_weight(proj, op["id"])
-        assert unrated == 1.0, (
-            f"an unrated IMPL operator reads {unrated}, not the base 1.0 — the "
+        assert unrated == 4.0, (
+            f"an unrated IMPL operator reads {unrated}, not the base 4.0 — the "
             "default is moving the weight without any stated intention"
         )
 
         sdk._annotate_operator(op["id"], bias=0.0, precision=1.0, consistency=1.0, directness=1.0)
         best = compute_operator_weight(proj, op["id"])
-        assert best == pytest.approx(2.0), (
-            f"a perfectly rated IMPL operator reads {best}, not 2.0 — the graph "
+        assert best == pytest.approx(8.0), (
+            f"a perfectly rated IMPL operator reads {best}, not 8.0 — the graph "
             "rating is not reaching the weight"
         )
 
         sdk._annotate_operator(op["id"], bias=1.0, precision=0.0, consistency=0.0, directness=0.0)
         worst = compute_operator_weight(proj, op["id"])
-        assert worst == pytest.approx(0.5), f"a worst-rated operator reads {worst}, not 0.5"
+        assert worst == pytest.approx(2.0), f"a worst-rated operator reads {worst}, not 2.0"
 
         # The live-graph case, as measured: bias 0.1 and 0.9 on the other three.
         sdk._annotate_operator(op["id"], bias=0.1, precision=0.9, consistency=0.9, directness=0.9)
         live_like = compute_operator_weight(proj, op["id"])
-        assert live_like == pytest.approx(1.741101, abs=1e-6), (
+        assert live_like == pytest.approx(4.0 * 1.7411011265922482, abs=1e-5), (
             f"the reading measured on the live graph gives {live_like}, not "
-            "1.741101 — the archived formula took 30.7% of this operator's weight"
+            "6.964405 — the archived formula took 30.7% of this operator's weight"
         )
     finally:
         sdk.close()
@@ -505,15 +505,15 @@ def test_a_malformed_stored_value_cannot_abort_the_reader(monkeypatch):
         sdk._update_point(op["id"], annotator_bias="oops")
         got = compute_operator_weight(proj, op["id"])
         assert 0.1 <= got <= 10.0, f"malformed annotation dim gave {got}, outside [0.1, 10.0]"
-        assert got == 1.0, (
-            f"a malformed annotation dimension gave {got}, not the neutral 1.0 — "
+        assert got == 4.0, (
+            f"a malformed annotation dimension gave {got}, not the neutral 4.0 — "
             "an unreadable value is not a rating"
         )
 
         # 2. An out-of-range dimension that passed through the same surface.
         sdk._update_point(op["id"], annotator_bias=3.0)
         got = compute_operator_weight(proj, op["id"])
-        assert 0.5 <= got <= 2.0, (
+        assert 2.0 <= got <= 8.0, (
             f"an out-of-range dim gave {got}, escaping the documented annotation band"
         )
         sdk._update_point(op["id"], annotator_bias=0.5)
