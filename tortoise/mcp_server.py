@@ -29,6 +29,7 @@ from tortoise.sdk import (TortoiseSDK, _type_text,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
                           _drop_vector_props,  # #15429: the wire shape of a Point row
+                          _key_matches,  # #16527 alias-key refusal
                           _ledger_record as _ledger_record_page)
 # #11609 P2 review: the UC1 preset has ONE home (`sdk.RECALL_STATE_PRESET`, which
 # `recall_state`'s own defaults mirror), and this module ALIASES it rather than
@@ -4918,6 +4919,11 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # in `sdk._sanitize_props` (the fail-closed backstop) matches the two
     # discriminators above.
     "targetObjectId",
+    # #16527: the sibling connector SOURCE reference coordinate
+    # (`sourceObjectId`) wires `(Source)-[:references]->(Object)` when the
+    # event folds; a tenant able to set it could forge that edge onto any
+    # Object. Same two-layer refusal as `targetObjectId`.
+    "sourceObjectId",
     # #3998 (D30): the absent-raw state is server-managed — minted only by
     # `_upsert_source`'s fixed clauses and validated by `validate_raw_state`.
     # The SDK rejects these on a `:Source` through the generic entity route
@@ -5073,14 +5079,44 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
     # ⛔ Use the UNDERLYING string of a `str` subclass: a subclass can
     # override `__hash__`/`__eq__` so set membership misses while JSON
     # serializes the plain key the fold then reads.
+    # Iterate the underlying table (`dict.items`) so a dict subclass hiding
+    # entries from __iter__/keys cannot slip them past this boundary while
+    # JSON still serializes them (#16527 review round 5).
+    def _items(mapping):
+        return (dict.items(mapping) if isinstance(mapping, dict)
+                else getattr(mapping, "items", lambda: ())())
+
     bad = set()
-    for k in (props or {}):
+    for k, _ in _items(props or {}):
         if not isinstance(k, str):
             continue
         text = str.__str__(k)
         if (text in _SERVER_MANAGED_PROPS
                 or _snake(text) in _SERVER_MANAGED_PROPS):
             bad.add(text)
+            continue
+        # A str-subclass key can have innocent CONTENT while its hash/__eq__
+        # make Python dict lookup match a managed name (and JSON writes the
+        # content). Refuse it by the managed name it aliases (#16527).
+        if type(k) is not str:
+            for managed in _SERVER_MANAGED_PROPS:
+                if _key_matches(k, managed):
+                    bad.add(managed)
+                    break
+    # The Event fold unwraps a nested `event` map too, so the connector replay
+    # coordinates stay refused there (only those two, not every entity-agnostic
+    # managed name, to avoid over-blocking a legitimate nested event `id`).
+    # Scan every key that can be read as `event` — including eq/hash aliases.
+    for event_key, nested_event in _items(props or {}):
+        if not _key_matches(event_key, "event"):
+            continue
+        if type(event_key) is not str:
+            bad.add("event")
+        if not isinstance(nested_event, dict):
+            continue
+        for coord in ("targetObjectId", "sourceObjectId"):
+            if any(_key_matches(k, coord) for k, _ in _items(nested_event)):
+                bad.add(coord)
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "
@@ -6440,14 +6476,15 @@ def tortoise_mitigate_operator(id: str, reason: str,
                                charge: Literal["decrease", "increase"] | None = None,
                                credibility: str | int | float | None = None,
                                strength: float | None = None) -> dict:
-    """Create a mitigation Point that modulates an operator's edge strength.
+    """Attach a relevance modifier Point adjusting an operator's edge strength.
 
-    MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
-    module docstring (#2315 as AMENDED by the #14936 owner ruling 2026-12-09: a
-    mitigation is a signed MODULATOR of the link's RELEVANCE, neutral exactly
+    RELEVANCE MODIFIER SEMANTICS — single source of truth is the
+    tortoise/weights.py module docstring (ONTOLOGY v3.47 §3.9: a relevance
+    modifier is a signed modifier of the link's RELEVANCE, neutral exactly
     1.0 — not a one-way dampener). Two claims can both be true and still be
-    irrelevant to each other, so relevance is its own axis; a mitigation says
-    how much a connection BEARS on the matter, never whether it is true.
+    irrelevant to each other, so relevance is its own axis; a relevance
+    modifier says how much a connection BEARS on the matter, never whether it
+    is true.
 
     TWO CLOSED CHOICES, NEVER A FREE NUMBER. The magnitude ladder is geometric,
     so up and down are equal and opposite in log space:
@@ -6469,13 +6506,14 @@ def tortoise_mitigate_operator(id: str, reason: str,
     because any number it could return would be a down-shift handed to a caller
     who asked for up.
 
-    The declared magnitude is the FULL effect; the ACTUAL effect is scaled by
-    how strong the mitigating premise itself is (its own EP confidence, 0.5 =
-    untouched → full effect, lower → shrinks toward neutral, 0 = exactly
-    neutral). A counter-argument against the reason therefore pulls the effect
-    toward neutral from whichever side it was on — doubt means less reason to
-    modulate. The mitigation sends no confidence of its own (ONTOLOGY §2): its
-    confidence is read only as that attenuation scale.
+    The declared magnitude is the FULL effect; the ACTUAL effect scales
+    smoothly with the relevance modifier Point's own EP confidence across
+    `[0, 1]` (`0.0` disproven → exact neutral `1.0`; `0.5` unargued → half
+    log-effect; `1.0` proven → full declared effect). A counter-argument
+    against the reason therefore pulls the effect toward neutral from
+    whichever side it was on — doubt means less reason to adjust relevance.
+    The relevance modifier sends no confidence of its own (ONTOLOGY §2): its
+    confidence is read only as that scaling factor.
 
     reason: Why the edge is less (or, on `increase`, more) relevant than it
       appears.
@@ -6483,15 +6521,15 @@ def tortoise_mitigate_operator(id: str, reason: str,
       (`decisive` is `decrease`-only). Never a numeric magnitude: free 0-100
       elicitation is measurably misread.
     charge: 'decrease' (default, the tool's downward default) or 'increase'.
-    credibility: optional starting belief for the mitigation reason itself
-      (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
-      numeric 0-4) — stamped 'set-by-author'. Omit for the #2199 system
-      starting belief ('medium', provenance 'system-default') so the
-      mitigation is a calibrated live evidence point (no CalibrationError).
-    Idempotent for a CURRENT mitigation — a second call updates it in place.
-    Once it has been withdrawn (retracted/superseded/outdated/archived) the
-    call mints a NEW mitigation Point and returns its id, because a retraction
-    is terminal (#432/#2422) and is never revived by a re-assertion.
+    credibility: optional starting belief for the relevance modifier reason
+      itself (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
+      numeric 0-4) — stamped 'set-by-author'. Omit for the universal 50%
+      unsourced starting belief (ONTOLOGY v3.47 §5).
+    Idempotent for a CURRENT relevance modifier — a second call updates it in
+    place. Once it has been withdrawn (retracted/superseded/outdated/archived)
+    the call mints a NEW relevance modifier Point and returns its id, because
+    a retraction is terminal (#432/#2422) and is never revived by a
+    re-assertion.
     """
     # ⛔ THIS DOOR IS RETIRED (#4282 Phase 2) AND STILL SERVED through the #3883
     # shim, so its OLD `strength=` spelling must keep answering — that is the
@@ -10340,8 +10378,8 @@ def tortoise_adjust_relationship(id: str,
     Dispatches on the ADJUSTMENT:
 
       reason=/magnitude=/charge=/credibility=
-                                      → MODULATE the link's relevance (the
-                                        signed modulator, neutral exactly 1.0).
+                                      → attach a RELEVANCE MODIFIER on the link
+                                        (signed modifier, neutral exactly 1.0).
                                         Was `tortoise_mitigate_operator`.
       bias/precision/consistency/directness
                                       → ANNOTATE the four dimensions. Was
@@ -10444,8 +10482,8 @@ def tortoise_adjust_relationship(id: str,
                 or credibility is not None):
             return _SafeError({
                 "error": ("adjust_relationship: ONE arm per call — the annotation "
-                          "arm records the four dimensions and the modulation arm "
-                          "records a reason + magnitude/charge. Send them as two "
+                          "arm records the four dimensions and the relevance-modifier "
+                          "arm records a reason + magnitude/charge. Send them as two "
                           "calls."),
                 "code": ERR_INVALID})
         return tortoise_annotate_operator(id, bias, precision, consistency,
@@ -10455,7 +10493,7 @@ def tortoise_adjust_relationship(id: str,
             or credibility is not None):
         if not reason:
             return _SafeError({
-                "error": ("adjust_relationship: the modulation arm requires "
+                "error": ("adjust_relationship: the relevance-modifier arm requires "
                           "'reason' — magnitude=/charge= alone says how far to "
                           "move the edge without saying why."),
                 "code": ERR_INVALID})
@@ -10467,8 +10505,8 @@ def tortoise_adjust_relationship(id: str,
 
     return _SafeError({
         "error": ("adjust_relationship: nothing to adjust — pass reason=/magnitude=/"
-                  "charge= to modulate the edge, or all four of bias/precision/"
-                  "consistency/directness to annotate it."),
+                  "charge= to add a relevance modifier on the edge, or all four of "
+                  "bias/precision/consistency/directness to annotate it."),
         "code": ERR_INVALID})
 
 

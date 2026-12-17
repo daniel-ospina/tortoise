@@ -1412,7 +1412,7 @@ class TestWritesAreReadableBack:
         # MISCOUNT reds — a bare `2 member` also matched `12 members` (measured).
         assert " · 2 member" in receipt, receipt
         assert "hasPart" in receipt, receipt
-        assert "impl" in receipt, receipt
+        assert "coherence" in receipt, receipt
 
         status, read = door.call("tortoise_graph_overview",
                                  {"section": "choices", "read": "browse"})
@@ -1430,7 +1430,7 @@ class TestWritesAreReadableBack:
         # different word (measured: emitting `competesWith` kept the receipt
         # assertion green). The row is rendered from the fold, so it is the half
         # that proves the permitted word/charge LANDED.
-        assert "| hasPart | impl |" in row, row
+        assert "| hasPart | coherence |" in row, row
 
     def test_event_write_is_readable_back(self, seeded):
         door, _s, _ = seeded

@@ -19,6 +19,7 @@ export {
   foldCompletedNodes,
   layoutDecisionGraph,
   layoutGoalCascade,
+  layoutGoalsOverview,
 } from './layoutEngine.js'
 export {
   CREDIBILITY_TIERS,

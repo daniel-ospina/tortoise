@@ -1,25 +1,27 @@
 """Operator weight computation for EP factors (#6742).
 
-Derives w from graph structure: mitigation status, edge density,
+Derives w from graph structure: relevance modifiers, edge density,
 context tags, and optionally post-convergence message strengths.
 
-MITIGATION CONVENTION — single source of truth (#2315 as AMENDED by the
-#14936 owner ruling of 2026-12-09: a mitigation is a signed MODULATOR of the
-link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
+RELEVANCE MODIFIER CONVENTION — single source of truth (ONTOLOGY v3.47 §3.9,
+originally #2315 as amended by #14936: a relevance modifier is a signed
+modifier of the link's relevance, neutral exactly 1.0 — not a one-way
+dampener):
 
-* A mitigation is a Point attached to an OPERATOR via
+* A relevance modifier is a Point attached to an OPERATOR via
   ``(op:Point {is_operator:true})-[:mitigated_by]->(m:Point)`` (ONTOLOGY
-  §3.9/§8). The operator mediates an IMPL/NAND edge between two claims.
+  §3.9/§8). The operator mediates an IMPL/NAND/coherence edge between two
+  claims.
 * ⛔ THE RULING THAT SUPERSEDES THE OLD BAND. #2315 (2026-09-07) declared a
   GRADED DAMPENER, strength ∈ [0.10, 0.50], ``w_eff = w * (1 - strength)``: it
   could say "somewhat less relevant" and nothing else — not "irrelevant"
-  (≈0), not "especially relevant" (>1). The owner's 2026-12-09 ruling replaces
-  that band with a MODULATOR whose baseline is **exactly 1.0 = neutral**, going
-  DOWN (less relevant) or UP (more relevant). A mitigation is still never a
-  refutation and never a NAND: it moves how much the connection BEARS on the
-  matter, which is a different axis from whether the connection is true (two
-  claims can both be true and irrelevant to each other).
-* A mitigation declares a CHARGE — ``increase`` (raise relevance) or
+  (≈0), not "especially relevant" (>1). The relevance modifier replaces that
+  band with a signed modifier whose baseline is **exactly 1.0 = neutral**,
+  going DOWN (less relevant) or UP (more relevant). A relevance modifier is
+  still never a refutation and never a NAND: it moves how much the connection
+  BEARS on the matter, which is a different axis from whether the connection
+  is true (two claims can both be true and irrelevant to each other).
+* A relevance modifier declares a CHARGE — ``increase`` (raise relevance) or
   ``decrease`` (lower it) — and a MAGNITUDE. The ladder is GEOMETRIC, so up
   and down are equal and opposite in log space:
 
@@ -46,20 +48,20 @@ link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
 
   0.0 (refuted) → 0.0 (**exactly neutral**); 0.5 (unargued) → 0.5 (half
   log-effect); 1.0 (proven) → 1.0 (full declared effect). Supporting or
-  attacking the modifier smoothly increases or decreases how strongly it
-  modulates the operator's weight.
+  attacking the relevance modifier smoothly increases or decreases how
+  strongly it modifies the operator's weight.
 * ⛔ THE MODIFIER SENDS NO EP MESSAGE, AND ITS OWN CONFIDENCE IS NOT ITS OWN
   BELIEF EVIDENCE (ONTOLOGY §2: "it contributes no confidence of its own").
   Nothing in this module emits or routes a message from the modifier Point;
-  ``m.confidence`` is read as an ATTENUATION SCALE on the operator's weight
+  ``m.confidence`` is read as a SCALING FACTOR on the operator's weight
   (ε above), never fused into the operator's potential and never replaced by
   it. The modifier Point keeps its own Beta prior (universal 50% default) like
   any other claim; the two numbers answer different questions and are not
   interchangeable.
-* WHERE IT APPLIES — the modulator is applied AFTER the structural
-  derivation and its clamp, then re-clamped to the band-expanded ceiling
-  (see ``compute_operator_weight``). All three mechanisms share unified
-  ``OPERATOR_BASE_WEIGHT = 4.0`` (ONTOLOGY v3.47).
+* WHERE IT APPLIES — the combined relevance modifier is applied AFTER the
+  structural derivation and its clamp, then re-clamped to the band-expanded
+  ceiling (see ``compute_operator_weight``). All three mechanisms share
+  unified ``OPERATOR_BASE_WEIGHT = 4.0`` (ONTOLOGY v3.47).
 * COMBINATION (v3.47 P14): log-additive multiplication ``m_eff = clamp(prod m_i, 0.1, 2.0)``
   via :func:`_combine_modulators`, so equal pro and con relevance modifiers
   cancel cleanly to neutral ``1.0`` while same-side modifiers stack within

@@ -102,7 +102,7 @@ function cascadeNodeSize(node, { isRoot = false, isRelated = false, zoomMode = '
 function decisionNodeSize(node, role) {
   const lines = estimateTitleLines(node?.title || node?.content || node?.reason, role === 'decision' ? 32 : 24)
   if (role === 'decision') {
-    return { w: DECISION_GEO.DEC_W, h: 78 + lines * 20 }
+    return { w: DECISION_GEO.DEC_W, h: 78 + lines * 20 + (node?.description ? 32 : 0) }
   }
   if (role === 'option') {
     return { w: DECISION_GEO.OPT_W, h: 112 + lines * 19 }
@@ -1145,6 +1145,166 @@ export function layoutGoalCascade({
 }
 
 /**
+ * Spatial overview layout for all Goals in a graph: renders connected Goals
+ * in hierarchical tiers along their inter-goal edges and arranges standalone
+ * Goals in balanced rows below.
+ */
+export function layoutGoalsOverview({ goals = [], edges = [], zoomMode = 'Balanced' } = {}) {
+  const validGoals = (goals || []).filter((g) => g?.id)
+  if (!validGoals.length) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
+  }
+
+  const goalById = new Map(validGoals.map((g) => [g.id, g]))
+  const validEdges = (edges || []).filter(
+    (e) => e && e.from_id && e.to_id && e.from_id !== e.to_id && goalById.has(e.from_id) && goalById.has(e.to_id),
+  )
+
+  const connectedSet = new Set()
+  for (const e of validEdges) {
+    connectedSet.add(e.from_id)
+    connectedSet.add(e.to_id)
+  }
+
+  const connectedGoals = validGoals.filter((g) => connectedSet.has(g.id))
+  const standaloneGoals = validGoals.filter((g) => !connectedSet.has(g.id))
+
+  let connNodes = []
+  let routedEdges = []
+  let connWidth = 0
+  let connHeight = 0
+
+  if (connectedGoals.length > 0) {
+    // Orient each edge parent -> child using the same predicate/direction
+    // semantics as layoutGoalCascade, so child->parent links (e.g. a sub-goal
+    // that `addresses` its parent) do not invert the hierarchy.
+    const orientedEdges = validEdges.map((e) => {
+      const dirReverse = e.direction === '<-'
+      const semanticFrom = dirReverse ? e.to_id : e.from_id
+      const semanticTo = dirReverse ? e.from_id : e.to_id
+      const rev = CHILD_TO_PARENT_PREDS.has(e.predicate) || CHILD_TO_PARENT_PREDS.has(e.mechanism)
+      const parent = rev ? semanticTo : semanticFrom
+      const child = rev ? semanticFrom : semanticTo
+      return { ...e, flowFrom: parent, flowTo: child }
+    })
+
+    const inDeg = new Map(connectedGoals.map((g) => [g.id, 0]))
+    for (const e of orientedEdges) {
+      inDeg.set(e.flowTo, (inDeg.get(e.flowTo) || 0) + 1)
+    }
+    let roots = connectedGoals.filter((g) => (inDeg.get(g.id) || 0) === 0).map((g) => g.id)
+    if (!roots.length) roots = [connectedGoals[0].id]
+
+    const acyclicConnected = breakCycles(
+      roots,
+      connectedGoals.map((g) => g.id),
+      orientedEdges,
+    )
+
+    const tierOf = new Map(connectedGoals.map((g) => [g.id, 0]))
+    const maxPasses = connectedGoals.length
+    for (let pass = 0; pass < maxPasses; pass++) {
+      let changed = false
+      for (const e of acyclicConnected) {
+        if (e.isBackEdge) continue
+        const nextT = Math.min(8, (tierOf.get(e.flowFrom) ?? 0) + 1)
+        if (nextT > (tierOf.get(e.flowTo) ?? 0)) {
+          tierOf.set(e.flowTo, nextT)
+          changed = true
+        }
+      }
+      if (!changed) break
+    }
+
+    const connItems = connectedGoals.map((g) => {
+      const sz = cascadeNodeSize(g, { isRoot: false, zoomMode })
+      return {
+        ...g,
+        isOverviewGoal: true,
+        tier: tierOf.get(g.id) ?? 0,
+        w: sz.w,
+        h: sz.h,
+      }
+    })
+
+    const routed = routeLayeredGraph({
+      items: connItems,
+      edges: acyclicConnected,
+      levelGap: CASCADE_GEO.LEVEL_GAP,
+    })
+    connNodes = [...routed.placedItems.values()]
+    routedEdges = routed.routedEdges
+    connWidth = routed.width
+    connHeight = routed.height
+  }
+
+  // Group standalone Goals into balanced rows beneath any connected band
+  const cols = Math.min(4, Math.max(1, standaloneGoals.length))
+  const rows = []
+  for (let i = 0; i < standaloneGoals.length; i += cols) {
+    const slice = standaloneGoals.slice(i, i + cols).map((g) => {
+      const sz = cascadeNodeSize(g, { isRoot: false, zoomMode })
+      return { ...g, isOverviewGoal: true, w: sz.w, h: sz.h }
+    })
+    const rowWidth = slice.reduce((acc, item) => acc + item.w, 0) + GAP_X * Math.max(0, slice.length - 1)
+    const rowHeight = Math.max(...slice.map((item) => item.h))
+    rows.push({ slice, rowWidth, rowHeight })
+  }
+
+  const maxRowWidth = rows.length ? Math.max(...rows.map((r) => r.rowWidth)) : 0
+  const finalWidth = Math.ceil(Math.max(connWidth, maxRowWidth + PAD * 2, 320))
+
+  const connDx = connNodes.length && finalWidth > connWidth ? Math.round((finalWidth - connWidth) / 2) : 0
+  if (connDx !== 0) {
+    for (const n of connNodes) {
+      n.x += connDx
+      n.cx += connDx
+    }
+    for (const e of routedEdges) {
+      if (typeof e.pillX === 'number') e.pillX += connDx
+      e.segs = (e.segs || []).map((seg) => seg.map((pt) => ({ x: pt.x + connDx, y: pt.y })))
+      e.d = segmentsToPathD(e.segs)
+    }
+  }
+
+  const standaloneNodes = []
+  let yCursor = connNodes.length ? connHeight - PAD + 44 : PAD
+  const baseTier = connNodes.length ? Math.max(...connNodes.map((n) => n.tier ?? 0)) + 1 : 0
+  rows.forEach((row, rIdx) => {
+    let xCursor = Math.max(PAD, Math.round((finalWidth - row.rowWidth) / 2))
+    for (const item of row.slice) {
+      const x = Math.round(xCursor)
+      const y = Math.round(yCursor)
+      standaloneNodes.push({
+        ...item,
+        tier: baseTier + rIdx,
+        x,
+        y,
+        cx: x + item.w / 2,
+        bottom: y + item.h,
+      })
+      xCursor += item.w + GAP_X
+    }
+    yCursor += row.rowHeight + 28
+  })
+
+  const outNodes = [...connNodes, ...standaloneNodes]
+  const finalHeight = standaloneNodes.length
+    ? Math.ceil(yCursor - 28 + PAD)
+    : Math.ceil(Math.max(connHeight, 200))
+
+  return {
+    nodes: outNodes,
+    stubs: [],
+    mitigations: [],
+    edges: routedEdges,
+    width: finalWidth,
+    height: finalHeight,
+    focalIds: outNodes.map((n) => n.id),
+  }
+}
+
+/**
  * Spatial layout for DecisionArgumentGraph (supports both focused argument graph
  * with depth-2 claims + floating edge mitigations and All-Options comparison tree).
  */
@@ -1202,34 +1362,43 @@ export function layoutDecisionGraph({
     }
   }
 
-  if (!activeOption) {
+  // Anchor on the active option when present; fall back to the Decision Event
+  // itself when a decision has 0 linked options so its card & direct claims still lay out.
+  const focusNode = activeOption || decision
+  const focusRole = activeOption ? 'option' : 'decision'
+  const focusRootId = focusNode ? focusNode.id || focusNode.option_id || focusNode.decision_id : null
+  if (!focusRootId) {
     return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
   }
 
-  const focusOptId = activeOption.id || activeOption.option_id
-  const otherOptionIds = new Set(
-    options.map((o) => o.id || o.option_id).filter((id) => id && id !== focusOptId),
-  )
+  const decisionId = decision ? decision.id || decision.decision_id : null
+  const excludedNodeIds = activeOption
+    ? new Set(options.map((o) => o.id || o.option_id).filter((id) => id && id !== focusRootId))
+    : new Set()
+  // The server excludes the Decision Event from `nodes` (it renders as the
+  // focus card, not a claim), so never let an argument edge promote it into a
+  // bogus raw-id claim card in the BFS below.
+  if (decisionId && decisionId !== focusRootId) excludedNodeIds.add(decisionId)
   const nodesById = new Map(nodes.map((n) => [n.id, n]))
 
-  // Keep edges connected to focusOptId or to claims reachable from focusOptId (excluding sibling options)
+  // Keep edges connected to focusRootId or to claims reachable from focusRootId (excluding sibling options)
   const directEdges = edges.filter(
     (e) =>
-      (e.to_id === focusOptId || e.from_id === focusOptId) &&
-      !otherOptionIds.has(e.from_id) &&
-      !otherOptionIds.has(e.to_id),
+      (e.to_id === focusRootId || e.from_id === focusRootId) &&
+      !excludedNodeIds.has(e.from_id) &&
+      !excludedNodeIds.has(e.to_id),
   )
   const tier1Ids = new Set()
   const sideHint = new Map()
   for (const e of directEdges) {
-    const cid = e.from_id === focusOptId ? e.to_id : e.from_id
-    if (cid === focusOptId) continue
+    const cid = e.from_id === focusRootId ? e.to_id : e.from_id
+    if (cid === focusRootId) continue
     tier1Ids.add(cid)
     if (!sideHint.has(cid)) sideHint.set(cid, e.mechanism === 'NAND' ? 2 : e.mechanism === 'coherence' ? 1 : 0)
   }
 
   // BFS depth assignment for depth-2+ claims (Tier 2 sub-arguments underneath Tier 1 claims!)
-  const tierOf = new Map([[focusOptId, 0]])
+  const tierOf = new Map([[focusRootId, 0]])
   for (const cid of tier1Ids) tierOf.set(cid, 1)
 
   const relevantEdges = [...directEdges]
@@ -1239,8 +1408,8 @@ export function layoutDecisionGraph({
     const next = []
     const fSet = new Set(frontier)
     edges.forEach((e, i) => {
-      if (otherOptionIds.has(e.from_id) || otherOptionIds.has(e.to_id)) return
-      if (e.from_id === focusOptId || e.to_id === focusOptId) return
+      if (excludedNodeIds.has(e.from_id) || excludedNodeIds.has(e.to_id)) return
+      if (e.from_id === focusRootId || e.to_id === focusRootId) return
       const touches = fSet.has(e.from_id) || fSet.has(e.to_id)
       if (!touches) return
       const key = edgeKeyOf(e, i)
@@ -1249,7 +1418,7 @@ export function layoutDecisionGraph({
         relevantEdges.push(e)
       }
       const other = fSet.has(e.from_id) ? e.to_id : e.from_id
-      if (!tierOf.has(other) && other !== focusOptId) {
+      if (!tierOf.has(other) && other !== focusRootId) {
         tierOf.set(other, depth)
         next.push(other)
       }
@@ -1257,12 +1426,12 @@ export function layoutDecisionGraph({
     frontier = next
   }
 
-  const optSz = decisionNodeSize(activeOption, 'option')
+  const focusSz = decisionNodeSize(focusNode, focusRole)
   const items = [
-    { ...activeOption, id: focusOptId, role: 'option', tier: 0, w: optSz.w, h: optSz.h },
+    { ...focusNode, id: focusRootId, role: focusRole, tier: 0, w: focusSz.w, h: focusSz.h },
   ]
   for (const [nid, t] of tierOf) {
-    if (nid === focusOptId) continue
+    if (nid === focusRootId) continue
     const claim = nodesById.get(nid) || {
       id: nid,
       title: nid,
@@ -1285,7 +1454,7 @@ export function layoutDecisionGraph({
     t === 1 ? (a, b) => (sideHint.get(a) ?? 0) - (sideHint.get(b) ?? 0) : null
 
   const acyclicEdges = breakCycles(
-    [focusOptId],
+    [focusRootId],
     items.map((i) => i.id),
     relevantEdges.map((e) => {
       const ta = tierOf.get(e.from_id) ?? 1
@@ -1307,7 +1476,7 @@ export function layoutDecisionGraph({
 
   // Position Floating Relevance Mitigation Cards in left/right wings with dashed arrows hitting edge midpoints
   const placedCards = [...base.placedItems.values()]
-  const focalCard = base.placedItems.get(focusOptId)
+  const focalCard = base.placedItems.get(focusRootId)
   const focalCx = focalCard ? focalCard.cx : base.width / 2
   const tier1Cards = placedCards.filter((c) => c.tier === 1)
   const tier1TopY = tier1Cards.length ? Math.min(...tier1Cards.map((c) => c.y)) : (focalCard ? focalCard.bottom + DECISION_GEO.LEVEL_GAP : 240)

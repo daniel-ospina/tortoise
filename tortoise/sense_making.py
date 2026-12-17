@@ -34,10 +34,10 @@ from .decision_lifecycle import (
     _KIND_PREFILTER as _DECISION_KIND_PREFILTER,
 )
 from .decision_lifecycle import (
+    decision_participation_counts,
     is_decision_concluded,
     is_decision_finished,
     names_a_decision,
-    selected_count,
 )
 from .domain_loader import _get_registry
 from .exceptions import CalibrationError, UnaddressableClaimError
@@ -363,6 +363,11 @@ def _project_node(
         lifecycle_badge = "Active"
 
     eid = _entity_id_of(raw_props) or _entity_id_of(pub) or ""
+    desc = pub.get("description")
+    if not desc and "Event" in labels:
+        raw_content = pub.get("content")
+        if isinstance(raw_content, str) and raw_content.strip() and raw_content.strip() != str(title).strip():
+            desc = raw_content.strip()
     return {
         "id": eid,
         "layer": layer,
@@ -370,7 +375,7 @@ def _project_node(
         "kind": raw_kind,
         "kind_label": _kind_display_label(raw_kind, labels, registry=registry),
         "title": str(title),
-        "description": pub.get("description"),
+        "description": desc,
         "url": pub.get("url") if "Source" in labels else None,
         "status": reported_status or "live",
         "is_draft": is_draft,
@@ -580,7 +585,7 @@ def _mitigations_for_operators(
             "magnitude": eff_magnitude,
             "multiplier": declared_mult,
             "effective_factor": round(eff_factor, 4),
-            "action_label": "Boosts relevance" if eff_charge == "increase" else "Mitigates relevance",
+            "action_label": "Raises relevance" if eff_charge == "increase" else "Lowers relevance",
             "ep_state": ep_info["ep_state"],
             "belief": ep_info["belief"],
             "belief_label": ep_info["belief_label"],
@@ -944,7 +949,107 @@ def list_sense_making_goals(
         goals.append(node)
 
     goals.sort(key=lambda g_item: (g_item.get("title") or "").lower())
-    return {"goals": goals[:cap], "count": min(len(goals), cap)}
+    capped_goals = goals[:cap]
+    goal_edges: list[dict[str, Any]] = []
+    if len(capped_goals) >= 2:
+        gids = [item["id"] for item in capped_goals]
+        belief_by_gid = {item["id"]: item.get("belief") for item in capped_goals}
+        raw_edges: list[dict[str, Any]] = []
+        op_rows = g.ro_query(
+            "MATCH (a)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(b) "
+            "WHERE coalesce(a.id, a.eventId) IN $gids "
+            "AND coalesce(b.id, b.eventId) IN $gids "
+            "AND type(r) IN ['IMPL', 'NAND', 'hasPart', 'coherence'] "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND r.idx >= 1 AND a <> b "
+            "RETURN coalesce(a.id, a.eventId) AS aid, coalesce(b.id, b.eventId) AS bid, "
+            "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, "
+            "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "       coalesce(op.direction, r.direction, '->') AS dir",
+            params={"gids": gids},
+        ).result_set
+        for aid, bid, op_id, mech, pred, direction in op_rows:
+            if not aid or not bid or aid == bid or not _admit_edge(visibility, aid, bid, operator_id=op_id):
+                continue
+            if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn") or pred in _SKOS_EXCLUDED_RELS or direction == "-":
+                continue
+            raw_edges.append({
+                "from_id": aid,
+                "to_id": bid,
+                "operator_id": op_id,
+                "edge_kind": "operator",
+                "mechanism": mech,
+                "predicate": pred,
+                "direction": direction,
+            })
+
+        dir_rows = g.ro_query(
+            "MATCH (a)-[r]->(b) "
+            "WHERE coalesce(a.id, a.eventId) IN $gids "
+            "AND coalesce(b.id, b.eventId) IN $gids "
+            f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "AND a <> b "
+            "RETURN coalesce(a.id, a.eventId) AS aid, coalesce(b.id, b.eventId) AS bid, "
+            "       type(r) AS mech, coalesce(r.label, type(r)) AS pred, "
+            "       coalesce(r.direction, '->') AS dir",
+            params={"gids": gids},
+        ).result_set
+        for aid, bid, mech, pred, direction in dir_rows:
+            if not aid or not bid or aid == bid or not _admit_edge(visibility, aid, bid):
+                continue
+            if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn") or pred in _SKOS_EXCLUDED_RELS or direction == "-":
+                continue
+            raw_edges.append({
+                "from_id": aid,
+                "to_id": bid,
+                "operator_id": None,
+                "edge_kind": "direct",
+                "mechanism": mech,
+                "predicate": pred,
+                "direction": direction,
+            })
+
+        op_ids = [r["operator_id"] for r in raw_edges if r["operator_id"]]
+        mit_by_op = _mitigations_for_operators(g, op_ids, visibility=visibility)
+        seen_goal_edges: set[tuple[str, str, str, str | None]] = set()
+        for rec in raw_edges:
+            ekey = (rec["from_id"], rec["to_id"], rec["predicate"], rec["operator_id"])
+            if ekey in seen_goal_edges:
+                continue
+            seen_goal_edges.add(ekey)
+            mits = mit_by_op.get(rec["operator_id"], []) if rec["operator_id"] else []
+            fwd, bwd = direction_flows(rec["direction"])
+            src_belief = belief_by_gid.get(rec["to_id"] if (bwd and not fwd) else rec["from_id"])
+            sig_label, w_score = _edge_signal_label(
+                mechanism=rec["mechanism"],
+                src_belief=src_belief,
+                mitigations=mits,
+                predicate=rec["predicate"],
+            )
+            goal_edges.append({
+                "id": rec["operator_id"] or f"{rec['from_id']}::{rec['predicate']}::{rec['to_id']}",
+                "from_id": rec["from_id"],
+                "to_id": rec["to_id"],
+                "predicate": rec["predicate"],
+                "display_label": _edge_display_label(
+                    rec["predicate"],
+                    mechanism=rec["mechanism"],
+                    direction=rec["direction"],
+                    registry=registry,
+                ),
+                "mechanism": rec["mechanism"],
+                "epistemic": rec["mechanism"] in ("IMPL", "NAND", "coherence"),
+                "direction": rec["direction"],
+                "edge_kind": rec["edge_kind"],
+                "operator_id": rec["operator_id"],
+                "mitigations": mits,
+                "signal_label": sig_label,
+                "signal_weight": w_score,
+            })
+
+    return {"goals": capped_goals, "edges": goal_edges, "count": len(capped_goals)}
 
 
 def _quantity_from_props(props: Mapping[str, Any]) -> float | None:
@@ -1826,7 +1931,7 @@ def list_sense_making_decisions(
         "RETURN coalesce(e.id, e.eventId) AS did, properties(e) "
         "ORDER BY coalesce(e.startedAt, e.createdAt, '') DESC",
     ).result_set
-    out: list[dict[str, Any]] = []
+    candidates: list[tuple[str, dict[str, Any], bool]] = []
     seen: set[str] = set()
     for did, raw_props in rows:
         if not did or did in seen or not _admit_node(visibility, did):
@@ -1838,7 +1943,21 @@ def list_sense_making_decisions(
         if not include_closed and finished:
             continue
         seen.add(did)
-        sel_cnt = _visible_selected_count(g, did, visibility)
+        candidates.append((did, props, finished))
+
+    counts: dict[str, dict[str, int]] = {}
+    if candidates:
+        counts = decision_participation_counts(
+            g,
+            [did for did, _, _ in candidates],
+            admit=lambda eid: _admit_node(visibility, eid),
+        )
+
+    out: list[dict[str, Any]] = []
+    for did, props, finished in candidates:
+        row_counts = counts.get(did, {})
+        sel_cnt = row_counts.get("selected_count", 0)
+        opt_cnt = row_counts.get("option_count", 0)
         out.append({
             "decision_id": did,
             "title": props.get("name") or did,
@@ -1846,24 +1965,22 @@ def list_sense_making_decisions(
             "is_finished": finished,
             "is_concluded": is_decision_concluded(props.get("endedAt"), sel_cnt),
             "selected_count": sel_cnt,
+            "option_count": opt_cnt,
             "started_at": props.get("startedAt"),
             "ended_at": props.get("endedAt"),
         })
-        if len(out) >= cap:
-            break
-    return {"decisions": out, "count": len(out)}
+    # Prioritize decisions with compared options first (stable sort keeps recency within each bucket)
+    out.sort(key=lambda item: 0 if item["option_count"] > 0 else 1)
+    capped = out[:cap]
+    return {"decisions": capped, "count": len(capped)}
 
 
 def _visible_selected_count(g: Any, decision_id: str, visibility: ReadVisibilityPolicy | None) -> int:
-    if visibility is None:
-        return selected_count(g, decision_id)
-    rows = g.ro_query(
-        "MATCH (s)-[:selectedIn]->(e:Event) "
-        "WHERE e.id = $id OR e.eventId = $id "
-        "RETURN DISTINCT coalesce(s.id, s.eventId, s.url) AS sid",
-        params={"id": decision_id},
-    ).result_set
-    return sum(1 for r in rows if r and r[0] and _admit_node(visibility, r[0]))
+    return decision_participation_counts(
+        g,
+        [decision_id],
+        admit=lambda eid: _admit_node(visibility, eid),
+    ).get(decision_id, {}).get("selected_count", 0)
 
 
 def _edge_signal_targets(edge: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1963,12 +2080,12 @@ def decision_argument_graph(
     visible_opt_ids = [r["option_id"] for r in ranked_rows if _admit_node(visibility, r.get("option_id"))]
     opt_meta = _ro_resolve_batch(g, visible_opt_ids, registry=registry, visibility=visibility)
 
-    # Depth-2 epistemic neighbourhood touching options (operators & direct IMPL/NAND/coherence)
+    # Depth-2 epistemic neighbourhood touching options & decision node (operators & direct IMPL/NAND/coherence)
     arg_nodes_by_id: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
     seen_edges: set[tuple[str, str, str, str | None]] = set()
-    hop_frontier = list(visible_opt_ids)
-    visited_hop = set(visible_opt_ids)
+    hop_frontier = list(dict.fromkeys([*visible_opt_ids, resolved_did]))
+    visited_hop = set(hop_frontier)
     raw_edge_records: list[dict[str, Any]] = []
 
     for _depth in range(2):
@@ -2050,15 +2167,16 @@ def decision_argument_graph(
     op_ids = [r["operator_id"] for r in raw_edge_records if r["operator_id"]]
     mit_by_op = _mitigations_for_operators(g, op_ids, visibility=visibility)
 
+    excluded_arg_ids = set(visible_opt_ids) | {resolved_did}
     for rec in raw_edge_records:
         sid, tid = rec["from_id"], rec["to_id"]
         snode = _project_node(rec["from_props"], rec["from_labels"], registry=registry)
         tnode = _project_node(rec["to_props"], rec["to_labels"], registry=registry)
         if snode["is_terminal"] or tnode["is_terminal"]:
             continue
-        if sid not in visible_opt_ids and sid not in arg_nodes_by_id:
+        if sid not in excluded_arg_ids and sid not in arg_nodes_by_id:
             arg_nodes_by_id[sid] = snode
-        if tid not in visible_opt_ids and tid not in arg_nodes_by_id:
+        if tid not in excluded_arg_ids and tid not in arg_nodes_by_id:
             arg_nodes_by_id[tid] = tnode
         ekey = (sid, tid, rec["predicate"], rec["operator_id"])
         if ekey in seen_edges:
@@ -2093,8 +2211,8 @@ def decision_argument_graph(
             "signal_weight": w_score,
         })
 
-    # Sources backing options & claims (both outgoing extractedFrom/references and incoming Source->references)
-    all_claim_ids = [*visible_opt_ids, *arg_nodes_by_id.keys()]
+    # Sources backing options, decision & claims (both outgoing extractedFrom/references and incoming Source->references)
+    all_claim_ids = list(dict.fromkeys([resolved_did, *visible_opt_ids, *arg_nodes_by_id.keys()]))
     sources: list[dict[str, Any]] = []
     if all_claim_ids:
         s_rows = g.ro_query(

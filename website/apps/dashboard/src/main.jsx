@@ -12051,7 +12051,7 @@ function claimIntentInFlight() {
                       </p>
                       <div className="skill-row">
                         <strong>how-to-use-tortoise</strong>
-                        <span className="dim small">the passive skill — your agent loads it automatically for every graph read/write: points, operators, mitigations, NAND edges, supersede, annotate. Nothing to invoke.</span>
+                        <span className="dim small">the passive skill — your agent loads it automatically for every graph read/write: points, operators, relevance modifiers, NAND edges, supersede, annotate. Nothing to invoke.</span>
                       </div>
                       <div className="skill-row">
                         <strong>tortoise-decide</strong>

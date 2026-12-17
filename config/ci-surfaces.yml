@@ -1578,6 +1578,12 @@ surfaces:
   # no SOURCE_PATTERN) is the subject. DB-free, so NOT carve_out-registered.
   - test_record_verb.py
   - test_15138_graph_topology.py
+  # #15138: the filing-quality measurement suite and its retirement gates, DUAL-
+  # REGISTERED here and on `core` below; neither subject carries a SOURCE_PATTERN,
+  # so a mechanism-only diff falls through to `core`, while an `api`-shaped diff
+  # selects this row.
+  - test_15138_filing_quality.py
+  - test_15138_retirement_gates.py
   # #14342: the intake door's suite, DUAL-REGISTERED here and on `core` below, where
   # `tortoise/capture_intake.py` falls through with no SOURCE_PATTERN. The queue's own
   # suite (`test_capture_intake.py`) is registered `core` only, in the list below.
@@ -4353,6 +4359,7 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_14936_semantics_decision1.py
   - test_15664_kind_identity.py
   - test_15674_legacy_uses.py
   - test_15674_relation_rules.py
@@ -4647,6 +4654,11 @@ surfaces:
   # carve_out-registered.
   - test_record_verb.py
   - test_15138_graph_topology.py
+  # #15138: the filing-quality measurement suite and its retirement gates, DUAL-
+  # REGISTERED with `api` above where a `tortoise/__main__.py`-shaped diff would
+  # otherwise REPLACE this `core` row.
+  - test_15138_filing_quality.py
+  - test_15138_retirement_gates.py
   # #14342: the intake door and its queue, both `core`; the door is DUAL-REGISTERED
   # with `api` above, where a `tortoise/__main__.py`-shaped diff would otherwise
   # REPLACE this `core` row.
@@ -15320,6 +15332,8 @@ durations:
   test_11609_p12_query_destination.py: 0.8  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
   test_5058_provider_silent_cost.py: 0.6  # new in #5058 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.4
   test_15138_graph_topology.py: 0.1  # new in #15138 (the ONE graph-locator resolver), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0
+  test_15138_filing_quality.py: 2.0  # new in #15138 (the filing-quality measurement), flat DEFAULT_FAST_WEIGHT until a sweep measures it
+  test_15138_retirement_gates.py: 2.0  # new in #15138 (the retirement gates), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_capture_intake.py: 2.0  # new in #14342 (the queue), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14718_doc_parser_and_bulk_ingest.py: 3.1  # new in #14718. Hermetic: the documents are assembled in memory by `tools/measure_doc_corpus.py` (no fixture blobs, no network), and the graph is a per-test embedded FalkorDBLite. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0

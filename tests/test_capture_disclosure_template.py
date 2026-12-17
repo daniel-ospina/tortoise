@@ -290,8 +290,10 @@ class TestOffSwitchConstantMatchesTheRealSettingsPath:
         """The shared constant must name a home that actually exists.
 
         The off-switch label is a load-bearing UX fact that can drift after a
-        UI rename, so the anchor id is asserted against the dashboard source.
-        Mutation: rename `id="settings-memory-heading"` in `main.jsx`.
+        UI rename, so both the anchor id and its live heading text are asserted
+        against the dashboard source.
+        Mutation: rename `id="settings-memory-heading"` in `main.jsx`, or change
+        the live heading text at that anchor away from `hosted_label`.
         """
         jsx = MAIN_JSX.read_text(encoding="utf-8")
         off = cd.source()["destinations"]["off_switch"]

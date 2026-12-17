@@ -9,6 +9,7 @@ import {
   foldCompletedNodes,
   layoutDecisionGraph,
   layoutGoalCascade,
+  layoutGoalsOverview,
 } from './sense-making-ui/layoutEngine.js'
 
 test('layoutGoalCascade places multi-tier cascades cleanly with zero arrows behind cards', () => {
@@ -162,7 +163,7 @@ test('layoutDecisionGraph renders depth-2 claims and wing mitigations hitting ed
         to_id: 'opt-1',
         mechanism: 'IMPL',
         display_label: 'Supports',
-        mitigations: [{ id: 'mit-1', action_label: 'Mitigates relevance', magnitude: 'moderate', reason: 'DNS TTL delays detection' }],
+        mitigations: [{ id: 'mit-1', action_label: 'Lowers relevance', magnitude: 'moderate', reason: 'DNS TTL delays detection' }],
       },
       {
         id: 'e2',
@@ -170,7 +171,7 @@ test('layoutDecisionGraph renders depth-2 claims and wing mitigations hitting ed
         to_id: 'opt-1',
         mechanism: 'NAND',
         display_label: 'Refutes',
-        mitigations: [{ id: 'mit-2', action_label: 'Mitigates relevance', magnitude: 'slight', reason: 'Helm handles CRDs automatically' }],
+        mitigations: [{ id: 'mit-2', action_label: 'Lowers relevance', magnitude: 'slight', reason: 'Helm handles CRDs automatically' }],
       },
       {
         id: 'e-sub',
@@ -212,4 +213,94 @@ test('computeInitialViewport enforces READABLE_ZOOM floor on large canvases', ()
   }
   const vp = computeInitialViewport({ layout: largeLayout, roomWidth: 900, roomHeight: 520 })
   assert.ok(vp.k >= READABLE_ZOOM, `expected zoom >= ${READABLE_ZOOM}, got ${vp.k}`)
+})
+
+test('layoutGoalsOverview arranges connected hierarchy above standalone rows with zero edge occlusions', () => {
+  const empty = layoutGoalsOverview({ goals: [] })
+  assert.deepEqual(empty.nodes, [])
+
+  const layout = layoutGoalsOverview({
+    goals: [
+      { id: 'g-parent', title: 'Platform Reliability', ep_state: 'measured', belief: 0.8 },
+      { id: 'g-child', title: 'Zero-downtime releases', ep_state: 'measured', belief: 0.72 },
+      { id: 'g-solo-1', title: 'Solo Objective A', ep_state: 'absent' },
+      { id: 'g-solo-2', title: 'Solo Objective B', ep_state: 'absent' },
+    ],
+    edges: [
+      { id: 'ge-1', from_id: 'g-parent', to_id: 'g-child', predicate: 'hasPart', epistemic: false },
+    ],
+  })
+
+  const parent = layout.nodes.find((n) => n.id === 'g-parent')
+  const child = layout.nodes.find((n) => n.id === 'g-child')
+  const solo1 = layout.nodes.find((n) => n.id === 'g-solo-1')
+  const solo2 = layout.nodes.find((n) => n.id === 'g-solo-2')
+  assert.ok(parent && child && solo1 && solo2)
+  assert.ok(parent.y < child.y, 'connected parent goal must sit above child goal')
+  assert.ok(solo1.y > child.y && solo2.y === solo1.y, 'standalone goals should sit in a neat row below')
+  assert.equal(computeLayoutMetrics(layout).behind, 0)
+})
+
+test('layoutDecisionGraph anchors on the Decision node when options is empty and lays out direct claims', () => {
+  const layout = layoutDecisionGraph({
+    decision: {
+      id: 'dec-0',
+      decision_id: 'dec-0',
+      title: 'Return None on invalid pagination cursor',
+      description: 'Avoid raising ValueError on malformed cursors',
+      selected: [],
+    },
+    options: [],
+    activeOption: null,
+    nodes: [
+      { id: 'cl-1', title: 'Upstream clients handle null cleanly', ep_state: 'measured', belief: 0.8 },
+    ],
+    edges: [
+      { id: 'e-dec', from_id: 'cl-1', to_id: 'dec-0', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
+    ],
+    mode: 'graph',
+  })
+
+  const decNode = layout.nodes.find((n) => n.id === 'dec-0')
+  const claimNode = layout.nodes.find((n) => n.id === 'cl-1')
+  assert.ok(decNode && claimNode)
+  assert.equal(decNode.role, 'decision')
+  assert.equal(claimNode.role, 'claim')
+  assert.ok(decNode.y < claimNode.y)
+  assert.equal(computeLayoutMetrics(layout).behind, 0)
+})
+
+test('layoutGoalsOverview orients child->parent goal edges so the parent sits above the child', () => {
+  const layout = layoutGoalsOverview({
+    goals: [
+      { id: 'g-parent', title: 'Platform Reliability', ep_state: 'measured', belief: 0.8 },
+      { id: 'g-child', title: 'Zero-downtime releases', ep_state: 'measured', belief: 0.72 },
+    ],
+    edges: [
+      { id: 'ge-1', from_id: 'g-child', to_id: 'g-parent', predicate: 'addresses', direction: '->', epistemic: true },
+    ],
+  })
+  const parent = layout.nodes.find((n) => n.id === 'g-parent')
+  const child = layout.nodes.find((n) => n.id === 'g-child')
+  assert.ok(parent && child)
+  assert.ok(parent.y < child.y, 'parent addressed by child goal must sit above the child')
+})
+
+test('layoutDecisionGraph does not promote the Decision id into a bogus claim card', () => {
+  const layout = layoutDecisionGraph({
+    decision: { id: 'dec-1', decision_id: 'dec-1', title: 'Pick option A', selected: [] },
+    options: [{ id: 'opt-1', option_id: 'opt-1', title: 'Option A', ep_state: 'measured', belief: 0.7 }],
+    activeOption: { id: 'opt-1', option_id: 'opt-1', title: 'Option A', ep_state: 'measured', belief: 0.7 },
+    nodes: [
+      { id: 'cl-1', title: 'Supporting claim', ep_state: 'measured', belief: 0.8 },
+    ],
+    edges: [
+      { id: 'e-1', from_id: 'cl-1', to_id: 'opt-1', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
+      { id: 'e-2', from_id: 'cl-1', to_id: 'dec-1', mechanism: 'NAND', display_label: 'Refutes', mitigations: [] },
+    ],
+    mode: 'graph',
+  })
+  assert.ok(layout.nodes.some((n) => n.id === 'opt-1'), 'focus option should render')
+  assert.ok(layout.nodes.some((n) => n.id === 'cl-1'), 'direct claim should render')
+  assert.ok(!layout.nodes.some((n) => n.id === 'dec-1' && n.role === 'claim'), 'decision must not become a bogus claim card')
 })

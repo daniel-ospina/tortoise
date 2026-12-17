@@ -204,9 +204,19 @@ export function DecisionArgumentGraph({
       return (
         <section
           key={node.id}
-          className={`sm-node focal sm-tone-accent ${isSelected ? 'selected' : ''} ${isDimmed ? 'sm-dimmed' : ''}`}
+          className={[
+            'sm-node focal sm-tone-accent',
+            isSelected ? 'selected' : '',
+            isDimmed ? 'sm-dimmed' : '',
+            pickDisabled ? 'sm-pick-off' : '',
+            pickEligible ? 'sm-pick-target' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
           style={{ left: `${node.x}px`, top: `${node.y}px`, width: `${node.w}px`, minHeight: `${node.h}px` }}
           aria-label="Decision overview node"
+          onMouseEnter={() => !pickMode?.active && setHoveredNodeId(decId)}
+          onMouseLeave={() => setHoveredNodeId((cur) => (cur === decId ? null : cur))}
           onClick={(ev) => {
             ev.stopPropagation()
             handleNodeClick(node)
@@ -221,9 +231,17 @@ export function DecisionArgumentGraph({
             )}
           </div>
           <h3 className="sm-node-title">{node.title}</h3>
+          {node.description && <p className="sm-node-desc">{node.description}</p>}
           <div className="sm-node-foot">
-            <span className="sm-dim">{options.length} option{options.length === 1 ? '' : 's'} evaluated</span>
+            <span className="sm-dim">
+              {options.length > 0
+                ? `${options.length} option${options.length === 1 ? '' : 's'} evaluated`
+                : (nodes.length > 0
+                  ? `${nodes.length} linked claim${nodes.length === 1 ? '' : 's'}`
+                  : 'Recorded decision · no options linked')}
+            </span>
           </div>
+          {viewMode === 'graph' && renderDock({ ...node, id: decId })}
         </section>
       )
     }
@@ -328,6 +346,7 @@ export function DecisionArgumentGraph({
     return (
       <article
         key={node.id}
+        aria-label={node.title}
         className={[
           'sm-node',
           claimToneClass(node.mechanism),
@@ -399,7 +418,7 @@ export function DecisionArgumentGraph({
       >
         <div className="sm-node-top">
           <span className="sm-kicker" style={{ color: 'var(--sm-amber)' }}>
-            ⚡ {mit.action_label || 'Mitigates relevance'}
+            ⚡ {mit.action_label || 'Lowers relevance'}
           </span>
           {mit.magnitude && <span className="sm-pill warn">{mit.magnitude}</span>}
         </div>
@@ -426,7 +445,7 @@ export function DecisionArgumentGraph({
         <div className="sm-card-header">
           <div>
             <span className="sm-kicker">
-              {node.role === 'option' ? (isChosen ? 'Chosen Option' : 'Option') : 'Claim'}
+              {node.role === 'decision' ? 'Decision' : node.role === 'option' ? (isChosen ? 'Chosen Option' : 'Option') : 'Claim'}
             </span>
             <h3 className="sm-card-title">{node.title}</h3>
           </div>
@@ -445,25 +464,27 @@ export function DecisionArgumentGraph({
           {node.signal_label && <span className="sm-pill accent">{node.signal_label}</span>}
         </div>
 
+        {node.description && <p className="sm-dim">{node.description}</p>}
+
         <div className="sm-pill-group">
           {typeof onOpenHistory === 'function' && (
             <button type="button" className="sm-chip-btn" onClick={() => onOpenHistory(oid)}>
               Sources &amp; History
             </button>
           )}
-          {canWrite && typeof onOpenConnect === 'function' && node.role !== 'decision' && (
+          {canWrite && typeof onOpenConnect === 'function' && (
             <>
               <button
                 type="button"
                 className="sm-btn ok"
-                onClick={() => onOpenConnect(node, { contextView: 'claims_only', defaultPredicate: 'supports' })}
+                onClick={() => onOpenConnect({ ...node, id: oid }, { contextView: 'claims_only', defaultPredicate: 'supports' })}
               >
                 + Support
               </button>
               <button
                 type="button"
                 className="sm-btn danger"
-                onClick={() => onOpenConnect(node, { contextView: 'claims_only', defaultPredicate: 'refutes' })}
+                onClick={() => onOpenConnect({ ...node, id: oid }, { contextView: 'claims_only', defaultPredicate: 'refutes' })}
               >
                 + Refute
               </button>
@@ -556,14 +577,14 @@ export function DecisionArgumentGraph({
         </div>
 
         <div className="sm-inspector-section">
-          <span className="sm-kicker">Relevance notes ({mitigations.length})</span>
+          <span className="sm-kicker">Relevance modifiers ({mitigations.length})</span>
           {mitigations.length === 0 ? (
-            <p className="sm-dim">No relevance adjustments added yet — add one to weaken or boost this claim&apos;s impact.</p>
+            <p className="sm-dim">No relevance modifiers added yet — add one to lower or raise this claim&apos;s relevance.</p>
           ) : (
             mitigations.map((mit, mIdx) => (
               <div key={mit.id || mIdx} className="sm-arg-box warn">
                 <div className="sm-pill-group">
-                  <span className="sm-pill warn">{mit.action_label || 'Mitigates relevance'}</span>
+                  <span className="sm-pill warn">{mit.action_label || 'Lowers relevance'}</span>
                   {mit.magnitude && <span className="sm-dim">{mit.magnitude}</span>}
                 </div>
                 <div>{mit.content || mit.reason}</div>
@@ -672,6 +693,16 @@ export function DecisionArgumentGraph({
         </div>
       )}
 
+      {viewMode === 'graph' && options.length === 0 && (
+        <div className="sm-parent-bar" role="status">
+          <span className="sm-dim">
+            {nodes.length > 0
+              ? `No compared options linked yet — showing ${nodes.length} claim${nodes.length === 1 ? '' : 's'} connected directly to this decision.`
+              : 'No compared options linked yet — click the decision card or hover to connect supporting or refuting claims.'}
+          </span>
+        </div>
+      )}
+
       <div className={`sm-workspace ${inspectorOpen ? 'has-inspector' : ''}`}>
         <SpatialCanvas
           layout={layout}
@@ -711,7 +742,7 @@ export function DecisionArgumentGraph({
           </span>
           <span className="sm-leg-item">
             <span className="sm-leg-dash" />
-            Mitigates / boosts relevance (on the line)
+            Relevance modifier (on the line)
           </span>
         </div>
         <span>Hover any card for Support / Refute · Click + on any line pill to adjust relevance</span>

@@ -212,6 +212,10 @@ class _Recorder:
         self.statements.append((cypher, params or {}))
         return self._handle.query(cypher, params=params, timeout=timeout)
 
+    def ro_query(self, cypher, params=None, timeout=None):
+        self.statements.append((cypher, params or {}))
+        return self._handle.ro_query(cypher, params=params, timeout=timeout)
+
     def __getattr__(self, name):
         return getattr(self._handle, name)
 

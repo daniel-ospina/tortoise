@@ -4205,7 +4205,7 @@ def test_the_direct_draft_detail_quotes_this_rows_own_figure(sdk):
     issue = next(i for i in _issues(sdk, "superseded_object_active_edges")
                  if i.node_id == v1["id"])
     assert "2.9296" not in issue.detail, issue.detail
-    assert "effective_n 2.5255" in issue.detail, issue.detail
+    assert "effective_n 2.2689" in issue.detail, issue.detail
 
     # …and that figure is the one the emitted repair produces.
     _q(sdk, "MATCH (o:Object {id:$i}) SET o.status='live'", {"i": v2["id"]})
@@ -4214,4 +4214,4 @@ def test_the_direct_draft_detail_quotes_this_rows_own_figure(sdk):
        {"a": p["id"], "v": v1["id"]})
     run = sdk._compute_confidence(anchors=[p["id"]], require_calibration=False)
     assert run["confidences"], run
-    assert round(run["confidences"][v2["id"]]["effective_n"], 4) == 2.5255, run
+    assert round(run["confidences"][v2["id"]]["effective_n"], 4) == 2.2689, run
