@@ -438,10 +438,22 @@ def test_the_EMBED_flag_is_read_at_the_submission_seam_only():
         for p in (_ROOT / "tortoise").rglob("*.py")
         if "embed_gate_enabled" in p.read_text(encoding="utf-8", errors="ignore")
     )
-    assert readers == ["tortoise/embed_gate.py", "tortoise/embeddings.py"], (
-        "`embed_gate_enabled` is read outside the submission seam: " + repr(readers))
+    assert readers == ["tortoise/embed_gate.py"], (
+        "`embed_gate_enabled` is read outside the gate's own module: " + repr(readers))
+    import ast
+
+    gate_src = (_ROOT / "tortoise" / "embed_gate.py").read_text(
+        encoding="utf-8", errors="ignore")
+    flag_calls = [
+        node for node in ast.walk(ast.parse(gate_src))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "embed_gate_enabled"]
+    assert len(flag_calls) == 1, (
+        "the flag is read at more than one site in `embed_gate.py`; the "
+        "submission seam and pre-submission question must share `admit()`")
     seam = _function_source(_ROOT / "tortoise" / "embeddings.py", "encode_for_row")
-    assert "embed_gate.embed_gate_enabled()" in seam, (
+    assert "embed_gate.admit(" in seam, (
         "`encode_for_row` no longer consults the gate, so the predicate is "
         "enforced nowhere even though the flag is armed")
 

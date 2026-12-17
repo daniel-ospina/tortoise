@@ -21,10 +21,13 @@ rules:
 2. **Unmeasured is ``None``, never ``0``.** ``points_used: 0`` reads as an empty
    graph; the #3253 ``graph_size_error`` rule and #9548's record counters
    ("an unread counter and a zero are different facts") are the precedent.
-3. **Reported, never folded into ``status``.** A full graph is not a degraded
-   process; folding it in would pin ``degraded`` for a healthy deployment and
-   let Fly restart it forever — the rule `hosted_api.health`'s docstring already
-   states for `change_feed`, `record`, `build` and `wait_bound_breaches`.
+3. **A genuinely closed write path is NOT a bare ``status: ok`` (#13526).**
+   The original #11892 rule kept quota out of ``status`` so a full graph would
+   not pin a deployment degraded; #13526 measured the opposite failure — every
+   mandated write refused while `health` read `ok`. `tortoise_health` now
+   degrades a bare ``ok`` to ``degraded`` when ``quota.state == "closed"``,
+   while an unmeasurable (`unknown`) or not-applicable quota still leaves the
+   reachability verdict alone.
 
 And one invariant that is the whole point: the report must AGREE with the gate.
 If ``state == "closed"`` the gate must refuse; if the gate refuses the report
@@ -756,13 +759,13 @@ def test_health_carries_a_quota_block(tmp_path, monkeypatch):
     assert quota["resource"] == "points"
     assert quota["state"] == "closed"
     assert quota["points_used"] == 2 and quota["points_limit"] == 2
-    # Reported, never folded: a full graph is not a degraded process.
-    assert report["status"] == "ok"
+    # #13526: a closed write path is not a bare `ok`.
+    assert report["status"] == "degraded"
     sdk.close()
 
 
-def test_a_closed_quota_does_not_degrade_health(tmp_path, monkeypatch):
-    """The recorded rule: folding a quota into `status` restarts healthy boxes."""
+def test_a_closed_quota_degrades_health(tmp_path, monkeypatch):
+    """#13526: `status: ok` while the write path is closed is the false PASS."""
     sdk = _sdk(tmp_path / "h2.db", "h2", points=5)
     _wire_health(monkeypatch, sdk, {"org_id": "team11892", "max_points": 5},
                  metrics=lambda sdk=None, setup_timeout=None: {
@@ -771,7 +774,7 @@ def test_a_closed_quota_does_not_degrade_health(tmp_path, monkeypatch):
 
     report = tortoise_health()
     assert report["quota"]["state"] == "closed"
-    assert report["status"] == "ok"
+    assert report["status"] == "degraded"
     sdk.close()
 
 
@@ -841,7 +844,7 @@ def test_health_reports_closed_when_the_CARRIED_limits_arm_a_dimension(
         "the allowance the carry adds must reach the gate's own input")
     assert report["quota"]["state"] == "closed", (
         "a carried allowance that refuses the write must not read as open")
-    assert report["status"] == "ok"  # still reported, never folded
+    assert report["status"] == "degraded"  # #13526: closed is not ok
     sdk.close()
 
 
@@ -859,6 +862,7 @@ def test_health_reports_closed_when_the_carry_itself_raises(tmp_path, monkeypatc
     report = tortoise_health()
     assert report["quota"]["state"] == "closed"
     assert "could not be resolved/carried" in report["quota"]["error"]
+    assert report["status"] == "degraded"
     sdk.close()
 
 

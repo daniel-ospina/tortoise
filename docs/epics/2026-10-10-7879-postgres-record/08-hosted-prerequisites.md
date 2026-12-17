@@ -85,14 +85,15 @@ reason differs per row:
 Measured on `8767b1c8b` (`origin/main`, 2026-10-21). Every claim below was read in the tree or run;
 the runs and their output are in **§G**.
 
-### A1. The record schema — **EXISTS, 15 tables + 3 views**, and it is the artifact §17.5 pins
+### A1. The record schema — **EXISTS, 16 tables + 3 views**, and it is the artifact §17.5 pins
 
 > **⚖️ Re-derived 2026-10-22 (#9555), re-cut 2026-11-16 (#12894), re-cut again for #13094, updated for #15781, and updated for #16378.** The
 > `Measured on 8767b1c8b` stamp above scopes the measurements; the census in this heading and the
-> row set below reflect all forward record migrations on disk, bringing the count to **15**:
+> row set below reflect all forward record migrations on disk, bringing the count to **16**:
 > `record_cursor` sits after `session_narrative`, `graph_event` (#13094's change-feed record home)
 > after that, `concept_scheme` and `concept` (#15781's SKOS foundation) after that, and
-> `source_edit_binding` (#16378's anonymous source-edit retry ownership binding) fifteenth.
+> `source_edit_binding` (#16378's anonymous source-edit retry ownership binding) fifteenth, and
+> `session_delivery_binding` (#16378 Slice 2's anonymous Session retry binding) sixteenth.
 
 | table / view | file:line | layer |
 |---|---|---|
@@ -111,6 +112,7 @@ the runs and their output are in **§G**.
 | `concept_scheme` | `supabase/migrations/20261212000010_record_skos_concept_foundation.sql:19` | — **NOT in `NODE_TABLES`** (Phase 1 SKOS taxonomy container, #15781). Keyed `(org_id, graph_id, id)` with `UNIQUE (org_id, graph_id, slug)`, `role IN ('kind', 'topic')`, and per-scheme `governance_mode IN ('open', 'governed', 'locked')`. Tenant RLS via `concept_scheme_app_tenant` and `GRANT SELECT, INSERT, UPDATE, DELETE` to `tortoise_record_app` |
 | `concept` | `supabase/migrations/20261212000010_record_skos_concept_foundation.sql:78` | — SKOS `Concept` SOR (#15781, keyed `(org_id, graph_id, node_key)` with `chk_concept_key_matches_id` pinning `node_key = id` and FK into `node_identity` where `'Concept' -> 'id'`). Deliberately omitted from `NODE_TABLES` in Phase 1 (read via `cache_projection.read_skos_view`), with `embedding_vec` + HNSW cosine index when `pgvector` is installed and zero embedding stored in FalkorDB |
 | `source_edit_binding` | `supabase/migrations/20261216020000_record_source_edit_binding.sql:9` | — **NOT a node table**: anonymous Source edit retry ownership binding (#16378 Option C-2). Keyed `(org_id, graph_id, edit_key)` with FK into `public.graphs`; `GRANT SELECT, INSERT` to `tortoise_record_app`, `SELECT` + `_read_org` RLS to `authenticated`, and `ALL` + `_service_role_all` to `service_role` |
+| `session_delivery_binding` | `supabase/migrations/20261217000000_record_session_delivery_binding.sql:12` | — **NOT a node table**: anonymous Session lifecycle retry binding (#16378 Option C-2, Slice 2). Keyed `(org_id, graph_id, edit_key)` with FK into `public.graphs`; records the deterministic `digest`, `session_id`, `kind`, journal `seq` and `applied` decision; `GRANT SELECT, INSERT` to `tortoise_record_app`, `SELECT` + `_read_org` RLS to `authenticated`, and `ALL` + `_service_role_all` to `service_role` |
 | `record_event_stream`, `object_current_status`, `subject_current_status` | `supabase/migrations/20261012000004_record_procedural.sql` | 4 — procedural (**views, no table** — `Object.status` is a cache and is computed, never stored) |
 
 **Supersede chains are in.** `point.status` is a PRIMARY column with the lifecycle journaled;

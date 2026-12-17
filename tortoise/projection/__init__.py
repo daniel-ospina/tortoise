@@ -14843,12 +14843,19 @@ class FalkorProjection(
             # #3664: the :Session node's journal carrier — the capture MERGE
             # is a raw write, so without this a rebuild lost the node (and
             # made any EntityLinked edge from it unreplayable).
+            # #16378 Slice 2: a retried delivery cannot revive a deleted
+            # Session or mutate its replacement.
+            _allowed, _q = self._session_delivery_decide(ev, "recorded")
+            if not _allowed:
+                self._session_delivery_refuse(ev, "recorded", _q)
+                return _skip()
             _session = self._fold_session_recorded(ev)
             # #12943 (review cycle 4, P2): 0 = a malformed record (an
             # unwritable/blank id, or a value the writer would have dropped),
             # so the MERGE never ran. Nothing landed.
             if not _session:
                 return _skip()
+            self._session_delivery_mark(ev, "recorded", _q)
             return _session
         elif t == "SessionDeleted":
             # #7951: the :Session hard-delete carrier (JSONL-only). The
@@ -14861,7 +14868,13 @@ class FalkorProjection(
             # issued. (A 0-row delete DOES issue one: the record's end state.)
             if not ev.get("id"):
                 return _skip()
-            return self._fold_session_deleted(ev)
+            _allowed, _q = self._session_delivery_decide(ev, "deleted")
+            if not _allowed:
+                self._session_delivery_refuse(ev, "deleted", _q)
+                return _skip()
+            _deleted = self._fold_session_deleted(ev)
+            self._session_delivery_mark(ev, "deleted", _q)
+            return _deleted
         elif t == "SubjectAdded":
             # #12943: NOT marked. `_upsert_subject` returns None (it early-returns
             # on an unwritable id/name), so there is no count to test — a falsy
@@ -18667,15 +18680,24 @@ class FalkorProjection(
             elif t == "SessionRecorded":
                 # #3664: the :Session node must exist before any deferred
                 # EntityLinked fold FROM it runs (the sweep below).
-                self._fold_session_recorded(ev)
+                _allowed, _q = self._session_delivery_decide(ev, "recorded")
+                if not _allowed:
+                    self._session_delivery_refuse(ev, "recorded", _q)
+                elif self._fold_session_recorded(ev):
+                    self._session_delivery_mark(ev, "recorded", _q)
             elif t == "SessionDeleted":
                 # #7951: replay the :Session hard delete (see
                 # `_fold_session_deleted`). Idempotent — a 0-row match is
                 # the record's end state, so it is never refused. Also
                 # buffered for the post-pass-2 re-assert (pass 2 re-merges
                 # the container from the deleted Points' `_link_session`).
-                session_delete_folds.append((seq, ev))
-                self._fold_session_deleted(ev)
+                _allowed, _q = self._session_delivery_decide(ev, "deleted")
+                if _allowed:
+                    session_delete_folds.append((seq, ev))
+                    self._fold_session_deleted(ev)
+                    self._session_delivery_mark(ev, "deleted", _q)
+                else:
+                    self._session_delivery_refuse(ev, "deleted", _q)
             elif t == "SourceCreated":
                 # #330 parity with apply(): SourceCreated was dropped by rebuild.
                 self._upsert_source(ev)
@@ -22020,6 +22042,27 @@ class FalkorProjection(
                         self.g,
                         "UNWIND $edits AS edit MERGE (b:Meta {key:edit.token}) SET b.owner=edit.owner",
                         {"edits": edits[start:start + 1000]},
+                    )
+            if limit is None and getattr(view, "session_delivery_pins", None):
+                deliveries = [dict(pin) for pin in view.session_delivery_pins]
+                for start in range(0, len(deliveries), 1000):
+                    self._exec_skos_cypher(
+                        self.g,
+                        "UNWIND $pins AS pin MERGE (b:Meta {key:pin.key}) "
+                        "SET b.session=pin.session, b.kind=pin.kind, b.seq=pin.seq, "
+                        "b.applied=pin.applied, b.journal_only=pin.journal_only",
+                        {"pins": deliveries[start:start + 1000]},
+                    )
+            if limit is None and getattr(view, "session_state_pins", None):
+                states = [dict(pin) for pin in view.session_state_pins]
+                for start in range(0, len(states), 1000):
+                    self._exec_skos_cypher(
+                        self.g,
+                        "UNWIND $pins AS pin MERGE (b:Meta {key:pin.key}) "
+                        "SET b.state=pin.state, b.seq=pin.seq, b.digest=pin.digest, "
+                        "b.positioned=pin.positioned, "
+                        "b.unpositioned_seen=pin.unpositioned_seen",
+                        {"pins": states[start:start + 1000]},
                     )
             # Pin only ordinary nodes selected by this restore. Concept targets
             # can be created before these entities on a compatible reader.

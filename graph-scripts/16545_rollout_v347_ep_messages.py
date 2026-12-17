@@ -23,12 +23,12 @@ This rollout script performs the clean two-step cutover per graph:
   1. ``ep.invalidate_messages()`` — drops ``msg_alpha``, ``msg_beta``,
      ``back_msg_alpha``, ``back_msg_beta`` on all ``IMPL|NAND`` edges AND
      journals ``EdgeMessagesCleared("all")`` so journal rebuild stays in parity.
-  2. ``sdk.dream(mode="full", warm_start=False, require_calibration=False)`` —
+  2. ``sdk._dream(mode="full", warm_start=False, require_calibration=False)`` —
      recomputes whole-graph v3.47 Tilted-Beta beliefs from scratch from the
      durable baselines and operators, stamping ``lastDreamedAt`` and clearing
-     stale dirty roots. If a large graph exceeds the per-chunk operator cap
-     (``coverage < 1.0``), bounded cold ``stale-first`` passes continue until
-     coverage reaches ``1.0`` (or fail closed if convergence stalls).
+     stale dirty roots. ``mode="full"`` is complete-in-one-pass by contract
+     (it batches all live operators up to the 200,000-operator cap and returns
+     ``converged_all=False`` if truncated or any batch fails to converge).
 
 Safety & idempotency
 --------------------
@@ -114,6 +114,16 @@ def inspect_ep_messages(proj) -> dict[str, int]:
             "RETURN count(r)"
         ).result_set
     )
+    negative_slot_edges = _scalar_int(
+        graph.ro_query(
+            "MATCH ()-[r:IMPL|NAND]->() "
+            "WHERE coalesce(r.msg_alpha, 0.0) < 0.0 "
+            "   OR coalesce(r.msg_beta, 0.0) < 0.0 "
+            "   OR coalesce(r.back_msg_alpha, 0.0) < 0.0 "
+            "   OR coalesce(r.back_msg_beta, 0.0) < 0.0 "
+            "RETURN count(r)"
+        ).result_set
+    )
     live_op = _live_only("op.status")
     live_operators = _scalar_int(
         graph.ro_query(
@@ -126,6 +136,7 @@ def inspect_ep_messages(proj) -> dict[str, int]:
         "total_ep_edges": total_ep_edges,
         "edges_with_messages": edges_with_messages,
         "dual_positive_edges": dual_positive_edges,
+        "negative_slot_edges": negative_slot_edges,
         "live_operators": live_operators,
     }
 
@@ -136,7 +147,6 @@ def rollout_v347_ep_messages(
     dry_run: bool = True,
     max_hops: int = 2,
     budget: int | None = None,
-    max_followup_windows: int = 50,
 ) -> dict[str, Any]:
     """Clear pre-v3.47 persisted edge messages and run a cold full dream pass.
 
@@ -164,6 +174,12 @@ def rollout_v347_ep_messages(
     cleared_edges = int(ep.invalidate_messages())
 
     # Step 2: Whole-graph cold dream pass from durable baselines + operators.
+    # mode="full" is complete-in-one-pass by contract (batches all live
+    # operators and returns converged_all=False if truncated at the DoS cap or
+    # if any batch fails to converge). Note that ``coverage`` may legitimately
+    # be < 1.0 when a graph contains mitigation/terminal/passive claims counted
+    # in the reachable denominator, so ``converged_all`` (not ``coverage``) is
+    # the completion verdict.
     dream_result = sdk._dream(
         mode="full",
         max_hops=max_hops,
@@ -173,37 +189,8 @@ def rollout_v347_ep_messages(
     )
     converged = bool(dream_result.get("converged_all", False))
 
-    # Step 3: If a large graph hit the per-chunk operator cap during full mode
-    # (coverage < 1.0 despite converging and affecting reachable claims), drain
-    # remaining stale windows cold. Fail closed if the follow-up cap is hit.
-    followup_passes = 0
-    if (
-        converged
-        and int(dream_result.get("total_affected", 0) or 0) > 0
-        and float(dream_result.get("coverage", 1.0) or 0.0) < 1.0
-    ):
-        drained = False
-        for _ in range(max_followup_windows):
-            win = sdk._dream(
-                mode="stale-first",
-                max_hops=max_hops,
-                budget=budget,
-                warm_start=False,
-                require_calibration=False,
-            )
-            followup_passes += 1
-            if not win.get("converged", False):
-                converged = False
-                break
-            affected = win.get("affected_claims") or []
-            if not affected or float(win.get("coverage", 0.0) or 0.0) >= 1.0:
-                drained = True
-                break
-        if converged and not drained:
-            converged = False
-
     after = inspect_ep_messages(proj)
-    if after["dual_positive_edges"] > 0:
+    if after["dual_positive_edges"] > 0 or after["negative_slot_edges"] > 0:
         converged = False
 
     return {
@@ -212,7 +199,7 @@ def rollout_v347_ep_messages(
         "before": before,
         "cleared_edges": cleared_edges,
         "dream": dream_result,
-        "followup_passes": followup_passes,
+        "followup_passes": 0,
         "after": after,
         "converged": converged,
     }
@@ -235,17 +222,30 @@ def guard_target_graph(graph_name: str, yes: bool = False) -> None:
     sys.exit(1)
 
 
-def _iter_orgs() -> list[dict[str, Any]]:
-    """Enumerate all non-deleted orgs (Supabase control-plane, else registry).
+def _iter_org_graphs() -> list[dict[str, Any]]:
+    """Enumerate every active graph across all non-deleted orgs.
+
+    Returns ``[{org_id, graph_id, graph_name, kind}]`` with ``graph_name``
+    ready for ``TortoiseSDK(graph_name=...)`` (handles both default graphs and
+    custom/promoted ``org_<id>_g_<gid>`` graphs) and ``graph_id`` carrying the
+    stable graph id for ``sdk._bind_record_tenant(org_id, graph_id)``.
 
     Fails closed when Supabase control-plane is enabled and either fails or
     returns an incomplete page walk — never silently falls back to an empty
     registry on a Supabase-hosted deployment.
     """
-    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+    from tortoise.supabase_control import (
+        get_control_plane,
+        graph_metadata,
+        is_supabase_enabled,
+    )
+
+    seen: set[str] = set()
+    targets: list[dict[str, Any]] = []
 
     if is_supabase_enabled():
-        rows, complete = get_control_plane().query_all(
+        cp = get_control_plane()
+        rows, complete = cp.query_all(
             "organizations",
             select=["id", "graph_name"],
             filters=[("deleted_at", "is", None)],
@@ -254,27 +254,91 @@ def _iter_orgs() -> list[dict[str, Any]]:
             raise RuntimeError(
                 "Supabase organizations enumeration was incomplete — refusing partial rollout"
             )
-        return [
-            {"org_id": r["id"], "graph_name": r.get("graph_name")}
-            for r in rows
-            if r.get("id")
-        ]
+        for org_row in rows:
+            oid = org_row.get("id")
+            if not oid:
+                continue
+            graphs = graph_metadata(cp, oid)
+            if not graphs and org_row.get("graph_name"):
+                graphs = [
+                    {
+                        "graph_id": "default",
+                        "stable_id": None,
+                        "namespace": org_row["graph_name"],
+                        "kind": "default",
+                    }
+                ]
+            for gr in graphs:
+                gname = gr.get("namespace")
+                if not gname or gname in seen:
+                    continue
+                seen.add(gname)
+                stable = gr.get("stable_id") or gr.get("graph_id")
+                if stable == "default":
+                    stable = None
+                targets.append(
+                    {
+                        "org_id": oid,
+                        "graph_id": stable,
+                        "graph_name": gname,
+                        "kind": gr.get("kind") or "default",
+                    }
+                )
+        return targets
 
     from tortoise.sdk import TortoiseSDK
 
     sdk = TortoiseSDK()
     try:
         reg = sdk._get_registry()
-        rows = reg.ro_query(
+        team_rows = reg.ro_query(
             "MATCH (t:Team) WHERE t.deleted_at IS NULL RETURN t.id, t.graph_name"
         ).result_set
-        return [
-            {"org_id": r[0], "graph_name": r[1] if len(r) > 1 else None}
-            for r in rows
-            if r and r[0]
-        ]
+        for row in team_rows:
+            if not row or not row[0]:
+                continue
+            oid = row[0]
+            default_gname = row[1] if len(row) > 1 and row[1] else f"org_{oid}"
+            graph_rows = reg.ro_query(
+                "MATCH (g:Graph {org_id: $oid}) "
+                "WHERE coalesce(g.status, 'active') <> 'deleted' "
+                "RETURN g.id, g.namespace, g.kind",
+                params={"oid": oid},
+            ).result_set
+            if graph_rows:
+                for gr in graph_rows:
+                    gid = gr[0] if len(gr) > 0 else None
+                    gname = (gr[1] if len(gr) > 1 and gr[1] else None) or default_gname
+                    kind = (gr[2] if len(gr) > 2 and gr[2] else None) or "custom"
+                    if gname in seen:
+                        continue
+                    seen.add(gname)
+                    targets.append(
+                        {
+                            "org_id": oid,
+                            "graph_id": gid,
+                            "graph_name": gname,
+                            "kind": kind,
+                        }
+                    )
+            elif default_gname not in seen:
+                seen.add(default_gname)
+                targets.append(
+                    {
+                        "org_id": oid,
+                        "graph_id": None,
+                        "graph_name": default_gname,
+                        "kind": "default",
+                    }
+                )
+        return targets
     finally:
         sdk.close()
+
+
+def _iter_orgs() -> list[dict[str, Any]]:
+    """Back-compatible wrapper returning active org graph entries."""
+    return _iter_org_graphs()
 
 
 def _format_report(report: dict[str, Any]) -> str:
@@ -287,6 +351,7 @@ def _format_report(report: dict[str, Any]) -> str:
             f"  before: ep_edges={b['total_ep_edges']} "
             f"with_messages={b['edges_with_messages']} "
             f"dual_positive={b['dual_positive_edges']} "
+            f"negative_slots={b['negative_slot_edges']} "
             f"live_operators={b['live_operators']}"
         ),
     ]
@@ -303,7 +368,8 @@ def _format_report(report: dict[str, Any]) -> str:
         lines.append(
             f"  after:  ep_edges={a['total_ep_edges']} "
             f"with_messages={a['edges_with_messages']} "
-            f"dual_positive={a['dual_positive_edges']}"
+            f"dual_positive={a['dual_positive_edges']} "
+            f"negative_slots={a['negative_slot_edges']}"
         )
     return "\n".join(lines)
 
@@ -342,15 +408,20 @@ def main(argv: list[str] | None = None) -> int:
         help="optional single org/namespace to target",
     )
     ap.add_argument(
+        "--graph-name",
+        default=None,
+        help="optional verbatim FalkorDB graph name (e.g. org_<id>_g_<gid>)",
+    )
+    ap.add_argument(
         "--all-orgs",
         action="store_true",
-        help="enumerate and process all non-deleted hosted orgs",
+        help="enumerate and process every active graph across all non-deleted hosted orgs",
     )
     ap.add_argument(
         "--limit",
         type=int,
         default=0,
-        help="with --all-orgs, process only the first N orgs",
+        help="with --all-orgs, process only the first N graphs",
     )
     ap.add_argument(
         "--max-hops",
@@ -372,43 +443,58 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    if args.all_orgs and args.namespace:
-        ap.error("--all-orgs and --namespace are mutually exclusive")
+    target_flags = sum(bool(x) for x in (args.all_orgs, args.namespace, args.graph_name))
+    if target_flags > 1:
+        ap.error("--all-orgs, --namespace, and --graph-name are mutually exclusive")
     if args.all_orgs and args.db_path:
         ap.error("--all-orgs and --db-path are mutually exclusive")
 
     if not args.db_path:
         os.environ["TORTOISE_DB_URI"] = args.uri
+    from tortoise.config import _resolve_event_log_path
     from tortoise.sdk import TortoiseSDK
 
     log_stream = sys.stderr if args.json_output else sys.stdout
     dry_run = not args.apply
 
-    targets: list[str | None]
+    targets: list[dict[str, Any]]
     if args.all_orgs:
-        orgs = _iter_orgs()
+        targets = _iter_org_graphs()
         if args.limit > 0:
-            orgs = orgs[: args.limit]
-        targets = [o["org_id"] for o in orgs]
+            targets = targets[: args.limit]
         if not targets:
-            print("No active orgs found — nothing to roll out.", file=log_stream)
+            print("No active org graphs found — nothing to roll out.", file=log_stream)
             if args.json_output:
                 print(json.dumps({"dry_run": dry_run, "reports": [], "ok": True}))
             return 0
+    elif args.graph_name:
+        targets = [{"org_id": None, "graph_id": None, "graph_name": args.graph_name}]
     else:
-        targets = [args.namespace]
+        targets = [{"org_id": None, "graph_id": None, "namespace": args.namespace}]
 
     reports: list[dict[str, Any]] = []
     all_ok = True
 
-    for ns in targets:
+    for spec in targets:
+        ns = spec.get("namespace")
+        gname = spec.get("graph_name")
+        org_id = spec.get("org_id")
+        graph_id = spec.get("graph_id")
         sdk_kwargs: dict[str, Any] = {}
-        if ns:
+        if gname:
+            sdk_kwargs["graph_name"] = gname
+        elif ns:
             sdk_kwargs["namespace"] = ns
         if args.db_path:
             sdk_kwargs["db_path"] = args.db_path
+        else:
+            event_log_path = _resolve_event_log_path(namespace=ns, graph_name=gname)
+            if event_log_path:
+                sdk_kwargs["event_log_path"] = event_log_path
         sdk = TortoiseSDK(**sdk_kwargs)
         try:
+            if org_id and graph_id:
+                sdk._bind_record_tenant(org_id, graph_id)
             proj = sdk._get_proj()
             target_graph = getattr(getattr(proj, "g", None), "name", "<unknown>")
             if not dry_run:
@@ -419,24 +505,31 @@ def main(argv: list[str] | None = None) -> int:
                 max_hops=args.max_hops,
                 budget=args.budget,
             )
+            if org_id:
+                report["org_id"] = org_id
+            if graph_id:
+                report["graph_id"] = graph_id
             if ns:
                 report["namespace"] = ns
             reports.append(report)
-            print(_format_report(report), file=log_stream)
+            print(_format_report(report), file=log_stream, flush=True)
             if not report["converged"]:
                 all_ok = False
         except Exception as exc:
             all_ok = False
             err_report = {
-                "namespace": ns,
+                "org_id": org_id,
+                "graph_id": graph_id,
+                "graph": gname or ns,
                 "dry_run": dry_run,
                 "error": f"{type(exc).__name__}: {exc}",
                 "converged": False,
             }
             reports.append(err_report)
             print(
-                f"[ERROR] namespace={ns!r}: {type(exc).__name__}: {exc}",
+                f"[ERROR] target={gname or ns!r}: {type(exc).__name__}: {exc}",
                 file=sys.stderr,
+                flush=True,
             )
         finally:
             sdk.close()

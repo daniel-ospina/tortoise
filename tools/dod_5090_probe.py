@@ -6801,7 +6801,12 @@ def score_rule_bullet() -> Row:
         for node in _ast.walk(_ast.parse(seam_src)):
             if (isinstance(node, _ast.FunctionDef) and node.name == "encode_for_row"):
                 seg = _ast.get_source_segment(seam_src, node) or ""
-                seam_wired = "embed_gate.embedding_verdict" in seg
+                # The ONE flag-gated predicate is `embed_gate.admit` (#16529
+                # moved both encode_for_row and embed_gate_allows onto it);
+                # accept either spelling so the row tracks the wiring, not a
+                # call-site rename.
+                seam_wired = ("embed_gate.embedding_verdict" in seg
+                              or "embed_gate.admit(" in seg)
                 break
     except (OSError, SyntaxError):
         seam_wired = False

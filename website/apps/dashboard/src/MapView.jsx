@@ -8,7 +8,16 @@ import {
   statusBadgeForNode,
 } from './sense-making-ui/index.js'
 import { createWorkspaceApi } from './workspaceApi.js'
+import { graphLabel, selectorGraphs } from './packs.js'
 import { buildMapHash } from './workspaceRoute.js'
+
+function isDefaultGraphRow(graph) {
+  return Boolean(graph && (graph.kind === 'default' || graph.is_default === true))
+}
+
+function targetKey(orgId, graphId, mode, goalId, decisionId, entityId) {
+  return `${orgId || ''}|${graphId || ''}|${mode || ''}|${goalId || ''}|${decisionId || ''}|${entityId || ''}`
+}
 
 function connectedIdsForSource(sourceId, edges = []) {
   const out = new Set([sourceId])
@@ -22,12 +31,23 @@ function connectedIdsForSource(sourceId, edges = []) {
 export function MapView({
   orgId,
   graphs = [],
+  graphsStatus = 'ok',
+  onRetryGraphs = null,
   initialRoute = null,
   fetchImpl = null,
   onNavigateHash = null,
   onOpenDataSources = null,
 }) {
+  const orderedGraphs = useMemo(() => {
+    const sorted = selectorGraphs(graphs)
+    return sorted.slice().sort((a, b) => {
+      const da = isDefaultGraphRow(a) ? 0 : 1
+      const db = isDefaultGraphRow(b) ? 0 : 1
+      return da - db
+    })
+  }, [graphs])
   const [graphId, setGraphId] = useState(initialRoute?.graphId || 'default')
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [mode, setMode] = useState(
     initialRoute?.kind === 'decision' ? 'decision' : (initialRoute?.kind === 'entity' ? 'entity' : 'goal'),
   )
@@ -63,6 +83,50 @@ export function MapView({
 
   const loadSeqRef = useRef(0)
   const historySeqRef = useRef(0)
+  const autoSelectedTargetRef = useRef(null)
+  const lastSyncedHashRef = useRef(null)
+  const lastRequestedKeyRef = useRef(null)
+
+  // Registry mode assigns the default graph a generated `g_…` id rather than
+  // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
+  // not fetch once with 'default' and then again after the reconcile sets the
+  // state — the effective id is what the api/reload deps key on.
+  const resolvedGraphId = useMemo(() => {
+    if (
+      graphId === 'default' &&
+      orderedGraphs.length > 0 &&
+      !orderedGraphs.some((g) => g.graph_id === 'default')
+    ) {
+      const defaultRow = orderedGraphs.find(isDefaultGraphRow) || orderedGraphs[0]
+      if (defaultRow?.graph_id) return defaultRow.graph_id
+    }
+    return graphId
+  }, [orderedGraphs, graphId])
+  // The dashboard loads /v1/graphs asynchronously after MapView mounts. While
+  // the default graph id is still unresolved (graphs loading, list empty), do
+  // not issue an unscoped workspace read that a registry g_… resolution would
+  // immediately have to discard and repeat.
+  const graphsPending =
+    graphsStatus === 'loading' && orderedGraphs.length === 0 && resolvedGraphId === 'default'
+
+  const activeGraphObj = useMemo(
+    () => orderedGraphs.find((g) => g.graph_id === resolvedGraphId) || null,
+    [orderedGraphs, resolvedGraphId],
+  )
+  const activeGraphName = activeGraphObj
+    ? graphLabel(activeGraphObj)
+    : (resolvedGraphId === 'default' ? 'Default graph' : resolvedGraphId)
+  const otherGraphs = useMemo(
+    () => orderedGraphs.filter((g) => g.graph_id !== resolvedGraphId),
+    [orderedGraphs, resolvedGraphId],
+  )
+
+  useEffect(() => {
+    if (resolvedGraphId !== graphId) {
+      autoSelectedTargetRef.current = null
+      setGraphId(resolvedGraphId)
+    }
+  }, [resolvedGraphId, graphId])
 
   useEffect(() => {
     historySeqRef.current += 1
@@ -71,7 +135,7 @@ export function MapView({
         ? { data: null, loading: false, error: '' }
         : prev
     ))
-  }, [graphId])
+  }, [resolvedGraphId])
 
   useEffect(() => {
     if (!connectState || connectState.targetEdge) {
@@ -79,22 +143,40 @@ export function MapView({
     }
   }, [connectState])
 
+  const initialKind = initialRoute?.kind || null
+  const initialId = initialRoute?.id || null
+  const initialGraphId = initialRoute?.graphId || null
+
   useEffect(() => {
-    if (!initialRoute) return
-    setGraphId(initialRoute.graphId || 'default')
-    if (initialRoute.kind === 'decision' && initialRoute.id) {
+    if (!initialKind) return
+    const routeHash = buildMapHash({ kind: initialKind, id: initialId, graphId: initialGraphId })
+    if (lastSyncedHashRef.current === routeHash) {
+      lastSyncedHashRef.current = null
+      return
+    }
+    lastSyncedHashRef.current = null
+    const nextGraphId = initialGraphId || 'default'
+    if (nextGraphId !== graphId) {
+      clearGraphView()
+      setLoading(true)
+      setReloadNonce((n) => n + 1)
+    }
+    setGraphId(nextGraphId)
+    if (initialKind === 'decision' && initialId) {
       setMode('decision')
-      setSelectedDecisionId(initialRoute.id)
+      setSelectedDecisionId(initialId)
+      setSelectedGoalId(null)
       setSelectedEntityId(null)
-    } else if (initialRoute.kind === 'goal' && initialRoute.id) {
+    } else if (initialKind === 'goal' && initialId) {
       setMode('goal')
-      setSelectedGoalId(initialRoute.id)
+      setSelectedGoalId(initialId)
+      setSelectedDecisionId(null)
       setSelectedEntityId(null)
-    } else if (initialRoute.kind === 'entity' && initialRoute.id) {
+    } else if (initialKind === 'entity' && initialId) {
       // `#/map/entity/<id>` is a non-goal entity deep link (claims, items): render
       // the item view, not the Goal Cascade Map focal-goal view.
       setMode('entity')
-      setSelectedEntityId(initialRoute.id)
+      setSelectedEntityId(initialId)
       setSelectedGoalId(null)
       setSelectedDecisionId(null)
     } else {
@@ -103,18 +185,78 @@ export function MapView({
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
     }
-  }, [initialRoute])
+  }, [initialKind, initialId, initialGraphId])
 
   const api = useMemo(
-    () => createWorkspaceApi({ orgId, graphId, fetchImpl }),
-    [orgId, graphId, fetchImpl],
+    () => createWorkspaceApi({ orgId, graphId: resolvedGraphId, fetchImpl }),
+    [orgId, resolvedGraphId, fetchImpl],
   )
 
   const reloadWorkspace = useCallback(async () => {
     if (!orgId) return
+    lastRequestedKeyRef.current = targetKey(
+      orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId,
+    )
     const seq = ++loadSeqRef.current
     setLoading(true)
     setUnavailableError('')
+
+    async function loadDecisionDetail(targetDid, { autoSelected = false } = {}) {
+      try {
+        const dGraph = await api.getDecisionGraph(targetDid)
+        if (loadSeqRef.current !== seq) return
+        setDecisionGraph(dGraph)
+        setCascade(null)
+        if (typeof dGraph?.capabilities?.can_write === 'boolean') {
+          setCanWrite(dGraph.capabilities.can_write)
+        }
+        if (autoSelected) {
+          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'decision', null, targetDid, null)
+          lastRequestedKeyRef.current = autoSelectedTargetRef.current
+          setMode('decision')
+          setSelectedDecisionId(targetDid)
+          setSelectedGoalId(null)
+          setSelectedEntityId(null)
+        }
+      } catch (err) {
+        if (loadSeqRef.current !== seq) return
+        if (err?.status === 403 || err?.status === 404) {
+          setUnavailableError('Requested decision is not found or unavailable in this graph.')
+          setDecisionGraph(null)
+        } else {
+          setActionError(err?.message || 'Could not load decision graph.')
+        }
+      }
+    }
+
+    async function loadGoalDetail(targetGid, { autoSelected = false } = {}) {
+      try {
+        const cRes = await api.getGoalCascade(targetGid, 2)
+        if (loadSeqRef.current !== seq) return
+        setCascade(cRes)
+        setDecisionGraph(null)
+        if (typeof cRes?.capabilities?.can_write === 'boolean') {
+          setCanWrite(cRes.capabilities.can_write)
+        }
+        if (autoSelected) {
+          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'goal', targetGid, null, null)
+          lastRequestedKeyRef.current = autoSelectedTargetRef.current
+          setMode('goal')
+          setSelectedGoalId(targetGid)
+          setSelectedDecisionId(null)
+          setSelectedEntityId(null)
+        }
+      } catch (err) {
+        if (loadSeqRef.current !== seq) return
+        if (err?.status === 403 || err?.status === 404) {
+          setUnavailableError('Requested item is not found or unavailable in this graph.')
+          setCascade(null)
+        } else {
+          setActionError(err?.message || 'Could not load goal cascade.')
+        }
+      }
+    }
+
     try {
       const [gRes, dRes, fRes] = await Promise.all([
         api.listGoals(),
@@ -136,24 +278,9 @@ export function MapView({
       if (mode === 'decision') {
         const targetDid = selectedDecisionId || dList[0]?.decision_id || dList[0]?.id || null
         if (targetDid) {
-          try {
-            const dGraph = await api.getDecisionGraph(targetDid)
-            if (loadSeqRef.current !== seq) return
-            setDecisionGraph(dGraph)
-            setCascade(null)
-            if (typeof dGraph?.capabilities?.can_write === 'boolean') {
-              setCanWrite(dGraph.capabilities.can_write)
-            }
-            if (!selectedDecisionId) setSelectedDecisionId(targetDid)
-          } catch (err) {
-            if (loadSeqRef.current !== seq) return
-            if (err?.status === 403 || err?.status === 404) {
-              setUnavailableError('Requested decision is not found or unavailable in this graph.')
-              setDecisionGraph(null)
-            } else {
-              setActionError(err?.message || 'Could not load decision graph.')
-            }
-          }
+          await loadDecisionDetail(targetDid, { autoSelected: !selectedDecisionId })
+        } else if (!selectedDecisionId && gList.length > 0 && gList[0]?.id) {
+          await loadGoalDetail(gList[0].id, { autoSelected: true })
         } else {
           setDecisionGraph(null)
         }
@@ -179,26 +306,18 @@ export function MapView({
       } else {
         const targetGid = selectedGoalId || gList[0]?.id || null
         if (targetGid) {
-          try {
-            const cRes = await api.getGoalCascade(targetGid, 2)
-            if (loadSeqRef.current !== seq) return
-            setCascade(cRes)
+          await loadGoalDetail(targetGid, { autoSelected: !selectedGoalId })
+        } else if (!selectedGoalId && dList.length > 0) {
+          const fallbackDid = dList[0]?.decision_id || dList[0]?.id || null
+          if (fallbackDid) {
+            await loadDecisionDetail(fallbackDid, { autoSelected: true })
+          } else {
+            setCascade(null)
             setDecisionGraph(null)
-            if (typeof cRes?.capabilities?.can_write === 'boolean') {
-              setCanWrite(cRes.capabilities.can_write)
-            }
-            if (!selectedGoalId) setSelectedGoalId(targetGid)
-          } catch (err) {
-            if (loadSeqRef.current !== seq) return
-            if (err?.status === 403 || err?.status === 404) {
-              setUnavailableError('Requested item is not found or unavailable in this graph.')
-              setCascade(null)
-            } else {
-              setActionError(err?.message || 'Could not load goal cascade.')
-            }
           }
         } else {
           setCascade(null)
+          setDecisionGraph(null)
         }
       }
     } catch (err) {
@@ -210,26 +329,83 @@ export function MapView({
         setLoadedOnce(true)
       }
     }
-  }, [api, orgId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
+  }, [api, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
 
   useEffect(() => {
+    if (graphsPending) return
+    const currentKey = targetKey(orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId)
+    if (autoSelectedTargetRef.current && autoSelectedTargetRef.current === currentKey) {
+      autoSelectedTargetRef.current = null
+      return
+    }
+    // A graphsStatus transition (e.g. a retry finishing) only changes
+    // graphsPending — do not refetch a workspace key that was already read.
+    if (lastRequestedKeyRef.current === currentKey) return
     setCascade(null)
     setDecisionGraph(null)
     setConnectState(null)
     setPickModeActive(false)
     setHistoryState({ data: null, loading: false, error: '' })
     reloadWorkspace()
-  }, [reloadWorkspace])
+  }, [reloadWorkspace, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId, graphsPending, reloadNonce])
 
   // A different org or graph means different capabilities — do not carry the
   // previous role's write permission across until the new read answers.
   useEffect(() => {
     setCanWrite(false)
-  }, [orgId, graphId])
+  }, [orgId, resolvedGraphId])
 
-  function syncRoute(nextKind, nextId, nextGraph = graphId) {
+  // A different org or graph also means different workspace lists — clear the
+  // previous graph's goals/decisions so its options are not selectable while
+  // the new graph is loading (picking one would request a foreign id under
+  // the new graph and 404), and drop graph-scoped errors from the old one.
+  useEffect(() => {
+    setGoals([])
+    setDecisions([])
+    setFeeds(null)
+    setActionError('')
+    setUnavailableError('')
+    setCreateGoalOpen(false)
+    setFirstGoalTitle('')
+  }, [orgId, resolvedGraphId])
+
+  function syncRoute(nextKind, nextId, nextGraph = resolvedGraphId) {
     if (typeof onNavigateHash !== 'function') return
-    onNavigateHash(buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph }))
+    const nextHash = buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph })
+    lastSyncedHashRef.current = nextHash
+    onNavigateHash(nextHash)
+  }
+
+  function clearGraphView() {
+    autoSelectedTargetRef.current = null
+    lastRequestedKeyRef.current = null
+    // Clear the previous graph's data/errors synchronously so the next paint
+    // never shows its empty state/selectors/canvas (or error banner) under the
+    // newly selected graph's name.
+    setGoals([])
+    setDecisions([])
+    setFeeds(null)
+    setCascade(null)
+    setDecisionGraph(null)
+    setConnectState(null)
+    setPickModeActive(false)
+    setCanWrite(false)
+    setHistoryState({ data: null, loading: false, error: '' })
+    setActionError('')
+    setUnavailableError('')
+    setCreateGoalOpen(false)
+    setFirstGoalTitle('')
+  }
+
+  function handleSelectGraph(nextGraphId) {
+    setGraphId(nextGraphId)
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    setMode('goal')
+    clearGraphView()
+    setLoading(true)
+    syncRoute('index', null, nextGraphId)
   }
 
   const runWrite = useCallback(async (fn) => {
@@ -283,7 +459,7 @@ export function MapView({
   async function handleCopyShareLink() {
     const activeKind = mode === 'decision' ? 'decision' : (mode === 'entity' ? 'entity' : (cascade ? 'goal' : 'index'))
     const activeId = mode === 'decision' ? selectedDecisionId : (mode === 'entity' ? selectedEntityId : selectedGoalId)
-    const hash = buildMapHash({ kind: activeKind, id: activeId, graphId })
+    const hash = buildMapHash({ kind: activeKind, id: activeId, graphId: resolvedGraphId })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
       typeof window !== 'undefined'
@@ -318,9 +494,11 @@ export function MapView({
   // The Day-1 CTA belongs only to a SUCCESSFUL empty read: not before the first
   // load, not while loading, and not beside an error banner.
   const isEmptyGraph =
-    loadedOnce && !loading && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
+    loadedOnce && !loading && !graphsPending && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
 
   const hasSpatialCanvas = (mode === 'goal' && cascade) || (mode === 'decision' && decisionGraph)
+  const isLoadingCanvas =
+    (loading || graphsPending) && !hasSpatialCanvas && !unavailableError && !actionError
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
 
   const pickMode = useMemo(() => {
@@ -393,69 +571,89 @@ export function MapView({
     <section className="sm-root" aria-label="Knowledge Map">
       <div className="sm-toolbar">
         <div className="sm-pill-group">
-          <select
-            className="sm-select"
-            aria-label="Active graph"
-            value={graphId}
-            onChange={(e) => {
-              const g = e.target.value
-              setGraphId(g)
-              setSelectedGoalId(null)
-              setSelectedDecisionId(null)
-              setSelectedEntityId(null)
-              setMode('goal')
-              syncRoute('index', null, g)
-            }}
-          >
-            {graphs.length === 0 && <option value="default">Default graph</option>}
-            {graphs.map((g) => (
-              <option key={g.graph_id} value={g.graph_id}>
-                {g.name || g.graph_id}
-              </option>
-            ))}
-          </select>
-
-          {goals.length > 0 && (
+          <label className="sm-toolbar-field">
+            <span className="sm-toolbar-label">Graph</span>
             <select
-              className="sm-select"
-              aria-label="Goal selector"
-              value={mode === 'goal' ? (selectedGoalId || '') : ''}
-              onChange={(e) => {
-                const gid = e.target.value
-                if (!gid) return
-                setMode('goal')
-                setSelectedGoalId(gid)
-                setSelectedEntityId(null)
-                syncRoute('goal', gid)
-              }}
+              className="sm-select sm-select-graph"
+              aria-label="Active graph"
+              value={resolvedGraphId}
+              onChange={(e) => handleSelectGraph(e.target.value)}
             >
-              <option value="">Select a goal…</option>
-              {goals.map((g) => (
-                <option key={g.id} value={g.id}>{g.title}</option>
+              {orderedGraphs.length === 0 && (
+                <option value={resolvedGraphId}>
+                  {graphsStatus === 'loading'
+                    ? 'Loading graphs…'
+                    : (resolvedGraphId === 'default' ? 'Default graph' : resolvedGraphId)}
+                </option>
+              )}
+              {orderedGraphs.length > 0 && !orderedGraphs.some((g) => g.graph_id === resolvedGraphId) && (
+                <option value={resolvedGraphId}>{resolvedGraphId}</option>
+              )}
+              {orderedGraphs.map((g) => (
+                <option key={g.graph_id} value={g.graph_id}>
+                  {graphLabel(g)}{isDefaultGraphRow(g) ? ' (default)' : ''}
+                </option>
               ))}
             </select>
+          </label>
+
+          {graphsStatus === 'error' && typeof onRetryGraphs === 'function' && (
+            <button type="button" className="sm-chip-btn" onClick={onRetryGraphs}>
+              Retry graphs
+            </button>
+          )}
+
+          {goals.length > 0 && (
+            <label className="sm-toolbar-field">
+              <span className="sm-toolbar-label">Goal</span>
+              <select
+                className="sm-select"
+                aria-label="Goal selector"
+                value={mode === 'goal' ? (selectedGoalId || '') : ''}
+                onChange={(e) => {
+                  const gid = e.target.value
+                  if (!gid) return
+                  autoSelectedTargetRef.current = null
+                  setMode('goal')
+                  setSelectedGoalId(gid)
+                  setSelectedDecisionId(null)
+                  setSelectedEntityId(null)
+                  syncRoute('goal', gid)
+                }}
+              >
+                <option value="">Select a goal…</option>
+                {goals.map((g) => (
+                  <option key={g.id} value={g.id}>{g.title}</option>
+                ))}
+              </select>
+            </label>
           )}
 
           {decisions.length > 0 && (
-            <select
-              className="sm-select"
-              aria-label="Decision selector"
-              value={mode === 'decision' ? (selectedDecisionId || '') : ''}
-              onChange={(e) => {
-                const did = e.target.value
-                if (!did) return
-                setMode('decision')
-                setSelectedDecisionId(did)
-                setSelectedEntityId(null)
-                syncRoute('decision', did)
-              }}
-            >
-              <option value="">Select a decision…</option>
-              {decisions.map((d) => {
-                const did = d.decision_id || d.id
-                return <option key={did} value={did}>{d.title}</option>
-              })}
-            </select>
+            <label className="sm-toolbar-field">
+              <span className="sm-toolbar-label">Decision</span>
+              <select
+                className="sm-select"
+                aria-label="Decision selector"
+                value={mode === 'decision' ? (selectedDecisionId || '') : ''}
+                onChange={(e) => {
+                  const did = e.target.value
+                  if (!did) return
+                  autoSelectedTargetRef.current = null
+                  setMode('decision')
+                  setSelectedDecisionId(did)
+                  setSelectedGoalId(null)
+                  setSelectedEntityId(null)
+                  syncRoute('decision', did)
+                }}
+              >
+                <option value="">Select a decision…</option>
+                {decisions.map((d) => {
+                  const did = d.decision_id || d.id
+                  return <option key={did} value={did}>{d.title}</option>
+                })}
+              </select>
+            </label>
           )}
         </div>
 
@@ -479,10 +677,38 @@ export function MapView({
         </div>
       )}
 
+      {isLoadingCanvas && (
+        <div className="sm-card sm-loading-card" role="status" aria-live="polite">
+          <span className="sm-spinner" aria-hidden="true" />
+          <span>
+            Loading knowledge map for <strong>{activeGraphName}</strong>…
+          </span>
+        </div>
+      )}
+
       {isEmptyGraph && (
         <div className="sm-card">
           <h3 className="sm-card-title">Start mapping goals &amp; decisions</h3>
-          <p className="sm-dim">Your graph does not have any goals or decisions yet.</p>
+          <p className="sm-dim">
+            No goals or decisions found in &ldquo;{activeGraphName}&rdquo; yet.
+          </p>
+          {otherGraphs.length > 0 && (
+            <div className="sm-empty-graphs">
+              <span className="sm-empty-graphs-label">Switch to another graph</span>
+              <div className="sm-pill-group">
+                {otherGraphs.map((g) => (
+                  <button
+                    key={g.graph_id}
+                    type="button"
+                    className="sm-chip-btn"
+                    onClick={() => handleSelectGraph(g.graph_id)}
+                  >
+                    {graphLabel(g)}{isDefaultGraphRow(g) ? ' (default)' : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="sm-pill-group">
             {canWrite && (
               <button type="button" className="sm-btn primary" onClick={() => setCreateGoalOpen((v) => !v)}>
@@ -513,7 +739,7 @@ export function MapView({
         </div>
       )}
 
-      {mode === 'entity' && (
+      {mode === 'entity' && !isLoadingCanvas && (
         <section className="sm-card" aria-label="Item view">
           <div className="sm-card-header">
             <div>

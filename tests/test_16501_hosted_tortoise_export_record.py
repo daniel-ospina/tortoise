@@ -313,9 +313,7 @@ def test_hosted_tortoise_export_reads_nodes_skos_edges_and_events_from_the_recor
     summary = body["summary"]
     assert summary["events"] == 3
     assert "events_total" not in summary
-    assert summary["nodes"] == (
-        len(body["points"]) + len(body["entities"]) + len(body["events"])
-    )
+    assert summary["nodes"] == 13  # 3 points + 7 entities + 3 events
     assert poison_sdk.calls == [], "the record rung must issue ZERO Cypher reads"
 
     # The `record_read` rung and the per-graph route resolve + export the same

@@ -7111,12 +7111,19 @@ def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
     reach. The five keys are present on every state, ``None`` when no dimension
     refused, so a consumer never has to infer the arm from the prose.
 
-    Never raises and never degrades ``status``: a closed or unmeasurable quota is
-    REPORTED, not folded into ``status``. Folding it in would pin a healthy
-    deployment ``degraded`` for as long as its graph is full and let Fly restart
-    it forever — the rule ``hosted_api.health``'s docstring already states for
-    ``change_feed``, ``record``, ``build`` and ``wait_bound_breaches``, and the
-    same reason ``record``'s cumulative counters do not degrade it (#10185).
+    #13526: never raises. A **genuinely closed** write path (``state: "closed"``
+    — a reached points cap, a missing/unreadable limit, a gate fault, or a
+    ``graph_storage`` hard stop when record-first is NOT armed) degrades the
+    top-level ``status`` in ``tortoise_health`` away from a bare ``"ok"``: the
+    report exists to make a closed write path loud, and a health call that
+    answered ``ok`` while every mandated write was refused is the false PASS
+    this issue measured. The **record-first** arm (#13829 / #16385) is the
+    exception that is NOT degraded: with ``TORTOISE_RECORD_DSN`` armed,
+    ``truth_carried=True`` writes commit to the Postgres record and the
+    FalkorDB cache fold is declined, so the quota block reports ``state: "open"``
+    with the dimension's figures and a degraded ``cache_fold`` block instead of
+    claiming the write is refused. An unmeasurable (``unknown``) quota does not
+    degrade ``status`` — it is reported honestly as unmeasured.
 
     ``timeout`` (#10749) is this phase's budget, defaulting to
     ``quota.QUOTA_STATE_TIMEOUT``. ``tortoise_health`` passes what is LEFT of its
@@ -7259,8 +7266,11 @@ def tortoise_health() -> dict:
     dedicated daemon worker), so this tool's worst case becomes
     ``probe_setup_timeout() + PROBE_TIMEOUT + GRAPH_SIZE_TIMEOUT +
     QUOTA_STATE_TIMEOUT`` — still a bounded tail, never "as long as the server
-    stalls". The block never changes ``status`` (a full graph is not a degraded
-    process — see ``_org_quota_block``) and never raises.
+    stalls". #13526: a genuinely closed quota (``state == "closed"``) flips a
+    bare ``status: "ok"`` to ``"degraded"`` so a lane cannot read health as
+    green while its mandated write is refused; the record-first graph_storage
+    arm stays ``open`` because truth-carried writes are served and only the
+    derived cache fold is degraded. The block never raises.
 
     #10749 (health-honest): that 26.0 s tail is a budget this tool was never ALLOWED
     to spend. ``_await_under_mcp_wait_bound`` serves EVERY tool under
@@ -7371,6 +7381,17 @@ def tortoise_health() -> dict:
                     if err.startswith(monitoring._PROBE_SETUP_TIMEOUT_MSG):
                         monitoring.record_health_setup_clamp()
             report["quota"] = _org_quota_block(sdk, timeout=_health_quota_budget())
+            quota_block = report.get("quota")
+            # #13526 (health honesty): a bare "ok" must not describe a write
+            # path the quota gate has genuinely closed. `tortoise_health` is
+            # the surface the graph mandate tells a lane to read first; when
+            # its quota block says closed, the top-level status is degraded.
+            # "unknown" is left as unknown (unmeasured reachability/quota),
+            # and an already-degraded report stays degraded.
+            if (report.get("status") == "ok"
+                    and isinstance(quota_block, dict)
+                    and quota_block.get("state") == "closed"):
+                report["status"] = "degraded"
         return report
 
     return _safe(_report)
