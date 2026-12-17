@@ -385,7 +385,7 @@ tortoise pack validate packs/mydomain --json
 - **Inspect or update a graph's active packs via REST:**
   - `GET /v1/packs` — list active packs for the default graph
   - `GET /v1/graphs/{graph_id}/packs?org_id={org_id}` — list configured packs, available catalog packs, and current `revision`
-  - `PUT /v1/graphs/{graph_id}/packs?org_id={org_id}` — replace the desired active/disabled pack set for a graph (pass `expected_revision` to prevent concurrent overwrites; omit a namespace to remove it)
+  - `PUT /v1/graphs/{graph_id}/packs?org_id={org_id}` — replace the desired active/disabled pack set for a graph (required `expected_revision` guards against concurrent overwrites — a mismatch is `409` with the current revision; omit a namespace to remove it)
   - `POST /v1/graphs` — optionally pass `packs: [{namespace, status}]` when creating a new graph (signed-in Dashboard session, `owner` or `admin` role for `packs`; key-driven provisioning uses `POST /v1/organizations/{org_id}/graphs` with a `graphs:create` key)
 
 #### Self-hosted

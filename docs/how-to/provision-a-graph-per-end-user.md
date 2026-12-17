@@ -131,7 +131,7 @@ curl -s -X DELETE "https://api.premiselabs.co/v1/graphs/$GRAPH_ID?org_id=$ORG_ID
 
 Deleting a graph requires an account-level key with `graphs:delete`. Deletion immediately revokes every key bound to that graph, frees the graph name and quota slot, and starts the **7-day soft-delete grace window** (see [`docs/retention-and-deletion.md`](../retention-and-deletion.md)):
 
-- During the grace window, an account owner or admin can restore the graph from the Dashboard (`POST /v1/graphs/trash/{graph_id}/restore` requires a browser session). Restored graphs have no active keys—mint a fresh key before reconnecting.
+- During the grace window, an account owner or admin can restore the graph from the Dashboard (`POST /v1/graphs/trash/{graph_id}/restore?org_id={org_id}` requires a browser session). Restored graphs have no active keys—mint a fresh key before reconnecting.
 - Once the grace window expires (see [`docs/retention-and-deletion.md`](../retention-and-deletion.md)), graph data and backups are permanently purged.
 
 ## 6. Error reference

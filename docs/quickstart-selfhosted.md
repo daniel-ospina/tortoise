@@ -168,7 +168,7 @@ tortoise index directory ~/notes --db "$TORTOISE_DB_URI" --corpus-name my-notes
 | `TORTOISE_SESSION_CORPUS` | `~/.tortoise/docs/conversations` | Default session corpus directory swept by the session-end hook |
 | `TORTOISE_MAX_FILE_MB` | `50` | Maximum file size in MB; larger files are skipped before reading |
 | `TORTOISE_EMBEDDING_REPAIR_BACKOFF_HOURS` | `24` | Backoff window (hours) before retrying failed embedding repairs |
-| `TORTOISE_INDEX_NO_NETWORK` | unset | Disables network LLM/embedding calls during offline runs |
+| `TORTOISE_INDEX_NO_NETWORK` | unset | TEST-ONLY: forces the no-network omission at the new-path boundary; never honored inside the shared embedding — the legacy path still embeds |
 | `TORTOISE_INDEX_CHILD_STDERR` | unset | Optional log file path capturing background hook sweep output |
 
 #### Indexing notes
@@ -290,8 +290,10 @@ Send `Authorization: Bearer tt_<key>` on client requests. Note that HTTP tenant 
 
 ```bash
 tortoise doctor                                        # health + hook + credential check
-tortoise backup --db "$TORTOISE_DB_URI"                # snapshot → backups/<timestamp>/
+tortoise backup --db ~/.tortoise/tortoise.db           # embedded: snapshot → backups/<timestamp>/
 ```
+
+> `tortoise backup --db <path>` copies a **local** database file (plus `events.jsonl`). On Docker deployments (Option A/B) the database lives in the FalkorDB container — use the off-box backup from [Option A2](#option-a2--configure-off-box-backups-declare-or-decline). Passing a `docker://` URI triggers a server-side `BGSAVE` and records it in the manifest, but copies no snapshot.
 
 ### Restore from a rebuild journal
 

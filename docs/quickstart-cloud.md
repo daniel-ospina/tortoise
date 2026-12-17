@@ -260,7 +260,7 @@ Tortoise Cloud includes five starter expansion packs (`dev`, `marketing`, `produ
 
 - **Configure packs per graph:** Open **Settings → Configured packs** in the Dashboard (or use `GET`/`PUT /v1/graphs/{graph_id}/packs?org_id={org_id}`) to enable, disable, or remove packs per graph.
 - **Upload a custom pack:** Upload your `manifest.yaml` in the Dashboard or via `POST /v1/packs/manifests` (ontology-only custom packs; starter namespaces are reserved). See [docs/EXPANSION_PACKS.md](EXPANSION_PACKS.md) for the full authoring guide.
-- **Portable W3C SKOS export:** Export any graph together with its `ConceptScheme` and `Concept` taxonomy as JSON-LD 1.1 or RDF Turtle via `GET /v1/graphs/{graph_id}/export?org_id={org_id}&format=jsonld` or `format=turtle` (authenticated with an owner session; or `GET /v1/organizations/{org_id}/export`). All hosted exports automatically redact credential-shaped values.
+- **Portable W3C SKOS export:** Export any graph together with its `ConceptScheme` and `Concept` taxonomy as JSON-LD 1.1 or RDF Turtle via `GET /v1/graphs/{graph_id}/export?org_id={org_id}&format=jsonld` or `format=turtle` (authenticated with an owner session; `GET /v1/organizations/{org_id}/export` is an owner-session route too). All hosted exports automatically redact credential-shaped values.
 
 ## 8. Beta feedback & bug reports
 
