@@ -5574,3 +5574,374 @@ def test_16596_review_7820673951_legacy_op_sources_and_about_edges(
             hosted_api.app.dependency_overrides[_k] = _v
         sdk.close()
 
+
+def test_16596_review_7821502688_source_reliability_provenance_and_read_doors(
+    tmp_path, monkeypatch,
+):
+    """Covers review 7821502688 P1s and remaining MCP read-door audit (#16596):
+    1. `_compute_source_prior` & `_get_source_reliability` (tiered + untiered,
+       fresh-cache bypass, no cache pollution, hidden source redaction).
+    2. `_provenance`, `_raw_entry_for_point`, and `check_confidence(claim_id=...)`
+       (hidden claim refusal, hidden authoredBy/Subject/delegation/Source
+       redaction while preserving visible provenance, mixed-endpoint operator).
+    3. `poll_events`, `_calibrate_summary`, `_belief_timeline`, and
+       `_summarize_structure` under `ep_visibility_scope`.
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _current_org_id, _transport_mode
+
+    monkeypatch.setenv("TORTOISE_EP_REQUIRE_CALIBRATION", "0")
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "ep_vis_7821502688.db"),
+        event_log_path=str(events / "events.jsonl"),
+    )
+    try:
+        proj = sdk._get_proj()
+        g = proj.g
+
+        # ── 1. Source reliability: tiered & untiered + fresh-cache bypass ──
+        s_tiered = sdk._create_source(
+            "https://public.example/tiered-7821502688", "web", tier="T2",
+        )
+        u_tiered = s_tiered.get("url") or "https://public.example/tiered-7821502688"
+        s_untiered = sdk._create_source(
+            "https://public.example/untiered-7821502688", "custom_untiered",
+        )
+        u_untiered = s_untiered.get("url") or "https://public.example/untiered-7821502688"
+        s_hidden = sdk._create_source(
+            "https://classified.example/secret-source-7821502688", "web", tier="T1",
+        )
+        u_hidden = s_hidden.get("url") or "https://classified.example/secret-source-7821502688"
+        hid_src_rows = g.ro_query(
+            "MATCH (s:Source {url:$url}) RETURN s.id",
+            params={"url": u_hidden},
+        ).result_set
+        hid_src_id = hid_src_rows[0][0] if hid_src_rows else None
+
+        # Visible assessments first → record baseline before hidden assessments exist
+        a_tiered_vis = sdk._assess_source(
+            u_tiered, "assessor_public", 0.9, "Public audit confirms tiered source",
+        )["assessment_point_id"]
+        a_untiered_vis = sdk._assess_source(
+            u_untiered, "assessor_public", 0.85, "Public audit confirms untiered source",
+        )["assessment_point_id"]
+        # Give assessors real reputation (>0.5) so assessment_factor genuinely shifts
+        g._query(
+            "MATCH (p:Point {id:$id}) SET p.assessorReputation = 0.95",
+            params={"id": a_tiered_vis},
+        )
+        sdk._clear_reliability_cache(u_tiered)
+
+        vis_src_scope = frozenset({
+            u_tiered, u_untiered, a_tiered_vis, a_untiered_vis,
+        })
+        with ep_visibility_scope(vis_src_scope):
+            base_tiered = sdk._get_source_reliability(u_tiered)
+            base_untiered = sdk._get_source_reliability(u_untiered)
+        assert base_tiered["reliability"] is not None
+        assert base_tiered["components"]["assessment_count"] == 1
+        assert base_untiered["reliability"] == pytest.approx(0.85)
+        assert base_untiered["components"]["assessment_count"] == 1
+
+        # Add HIDDEN assessments that strongly shift both sources' reliability
+        a_tiered_hid = sdk._assess_source(
+            u_tiered, "assessor_secret", 0.05, "Classified negative assessment",
+        )["assessment_point_id"]
+        a_untiered_hid = sdk._assess_source(
+            u_untiered, "assessor_secret", 0.05, "Classified negative assessment",
+        )["assessment_point_id"]
+        g._query(
+            "MATCH (p:Point {id:$id}) SET p.assessorReputation = 0.95",
+            params={"id": a_tiered_hid},
+        )
+        sdk._clear_reliability_cache(u_tiered)
+        assert a_tiered_hid not in vis_src_scope
+        assert a_untiered_hid not in vis_src_scope
+
+        # Prime the global cache while UNFILTERED (recompute + verify fresh hit)
+        unfilt_tiered_1 = sdk._get_source_reliability(u_tiered)
+        unfilt_tiered_2 = sdk._get_source_reliability(u_tiered)
+        assert unfilt_tiered_1["cache"] == "recomputed"
+        assert unfilt_tiered_2["cache"] == "fresh"
+        assert unfilt_tiered_2["components"]["assessment_count"] == 2
+        assert unfilt_tiered_2["reliability"] != pytest.approx(base_tiered["reliability"])
+        assert unfilt_tiered_2["components"]["factor"] != pytest.approx(
+            base_tiered["components"]["factor"],
+        )
+
+        unfilt_untiered = sdk._get_source_reliability(u_untiered)
+        assert unfilt_untiered["cache"] == "recomputed"
+        assert unfilt_untiered["components"]["assessment_count"] == 2
+        assert unfilt_untiered["reliability"] != pytest.approx(base_untiered["reliability"])
+
+        # Under active visibility scope: MUST bypass fresh cache, ignore hidden
+        # assessments completely, agree with _compute_source_prior, and NOT
+        # pollute the global cache for subsequent unfiltered callers!
+        with ep_visibility_scope(vis_src_scope):
+            scoped_tiered = sdk._get_source_reliability(u_tiered)
+            scoped_prior = sdk._compute_source_prior(u_tiered)
+            scoped_untiered = sdk._get_source_reliability(u_untiered)
+            scoped_hidden_by_url = sdk._get_source_reliability(u_hidden)
+            scoped_hidden_by_id = (
+                sdk._get_source_reliability(hid_src_id) if hid_src_id else None
+            )
+
+        assert scoped_tiered["cache"] == "recomputed"
+        assert scoped_tiered["reliability"] == pytest.approx(base_tiered["reliability"])
+        assert scoped_tiered["components"]["factor"] == pytest.approx(
+            base_tiered["components"]["factor"],
+        )
+        assert scoped_tiered["components"]["assessment_count"] == 1
+        assert scoped_prior is not None
+        assert scoped_prior["factor"] == pytest.approx(base_tiered["components"]["factor"])
+        assert scoped_prior["assessment_count"] == 1
+        assert scoped_prior["alpha"] / (scoped_prior["alpha"] + scoped_prior["beta"]) == (
+            pytest.approx(scoped_tiered["reliability"])
+        )
+
+        assert scoped_untiered["cache"] == "recomputed"
+        assert scoped_untiered["reliability"] == pytest.approx(base_untiered["reliability"])
+        assert scoped_untiered["components"]["assessment_count"] == 1
+
+        # Hidden Source returns absent/miss and never leaks canonical URL when probed by id
+        assert scoped_hidden_by_url["reliability"] is None
+        assert scoped_hidden_by_url["cache"] == "miss"
+        assert scoped_hidden_by_url["components"]["assessment_count"] == 0
+        if scoped_hidden_by_id is not None:
+            assert scoped_hidden_by_id["reliability"] is None
+            assert scoped_hidden_by_id["cache"] == "miss"
+            assert "classified.example" not in json.dumps(scoped_hidden_by_id)
+
+        # Global cache was NOT polluted by the visibility-scoped read
+        post_unfilt_tiered = sdk._get_source_reliability(u_tiered)
+        assert post_unfilt_tiered["cache"] == "fresh"
+        assert post_unfilt_tiered["reliability"] == pytest.approx(
+            unfilt_tiered_2["reliability"],
+        )
+        assert post_unfilt_tiered["components"]["assessment_count"] == 2
+        post_unfilt_untiered = sdk._get_source_reliability(u_untiered)
+        assert post_unfilt_untiered["reliability"] == pytest.approx(
+            unfilt_untiered["reliability"],
+        )
+        assert post_unfilt_untiered["components"]["assessment_count"] == 2
+
+        # ── 2. _provenance, _raw_entry_for_point, check_confidence(claim_id=...) ──
+        sub_vis = sdk.create_entity("subject", name="PublicLead7821502688")["node"]["id"]
+        sub_hid = sdk.create_entity("subject", name="SecretDirector7821502688")["node"]["id"]
+        org_vis = sdk.create_entity("subject", name="PublicOrg7821502688")["node"]["id"]
+        org_hid = sdk.create_entity("subject", name="SecretOrg7821502688")["node"]["id"]
+
+        # Delegation edges from both Subjects (including EP props on visible neighbour)
+        g._query(
+            "MATCH (sv:Subject {id:$sv}), (sh:Subject {id:$sh}), "
+            "      (ov:Subject {id:$ov}), (oh:Subject {id:$oh}) "
+            "SET ov.ep_conflict = 0.77, ov.posterior_alpha = 9.0, ov.posterior_beta = 2.0 "
+            "CREATE (sv)-[:memberOf]->(ov) "
+            "CREATE (sv)-[:delegatesTo]->(oh) "
+            "CREATE (sh)-[:memberOf]->(oh)",
+            params={"sv": sub_vis, "sh": sub_hid, "ov": org_vis, "oh": org_hid},
+        )
+
+        # Sources where hidden source sorts lexicographically BEFORE visible source
+        s_prov_hid = sdk._create_source(
+            "https://aaa-secret.example/classified-doc-7821502688", "web", tier="T1",
+        )
+        u_prov_hid = s_prov_hid.get("url") or "https://aaa-secret.example/classified-doc-7821502688"
+        s_prov_vis = sdk._create_source(
+            "https://zzz-public.example/public-doc-7821502688", "web", tier="T2",
+        )
+        u_prov_vis = s_prov_vis.get("url") or "https://zzz-public.example/public-doc-7821502688"
+
+        c_hidden = sdk._create_point(
+            "statement",
+            "CLASSIFIED_CLAIM_BODY_7821502688",
+            props={"authoredBy": sub_hid},
+            dedup=False,
+        )["id"]
+        sdk._set_point_baseline(c_hidden, 9.0, 1.0)
+        c_vis_hid_author = sdk._create_point(
+            "statement",
+            "Visible claim authored by hidden subject with mixed sources",
+            props={"authoredBy": sub_hid},
+            dedup=False,
+        )["id"]
+        c_vis_vis_author = sdk._create_point(
+            "statement",
+            "Visible claim authored by visible subject with mixed delegation",
+            props={"authoredBy": sub_vis},
+            dedup=False,
+        )["id"]
+        # Mixed-endpoint operator Point: operator itself is in vis, one endpoint is hidden
+        op_mixed = sdk._create_operator(
+            "IMPL", c_hidden, [c_vis_vis_author], direction="->",
+        )["id"]
+        g._query(
+            "MATCH (p1:Point {id:$p1}), (p2:Point {id:$p2}), "
+            "      (sh:Source {url:$uh}), (sv:Source {url:$uv}), "
+            "      (subv:Subject {id:$subv}), (op:Point {id:$op}) "
+            "CREATE (p1)-[:extractedFrom]->(sh) "
+            "CREATE (p1)-[:extractedFrom]->(sv) "
+            "CREATE (p2)-[:extractedFrom]->(sh) "
+            "CREATE (subv)-[:references]->(op)",
+            params={
+                "p1": c_vis_hid_author,
+                "p2": c_hidden,
+                "uh": u_prov_hid,
+                "uv": u_prov_vis,
+                "subv": sub_vis,
+                "op": op_mixed,
+            },
+        )
+
+        # Unfiltered preconditions confirm all hidden links exist in the graph
+        unfilt_prov_hid_claim = sdk._provenance(c_hidden)
+        assert "CLASSIFIED_CLAIM_BODY_7821502688" in unfilt_prov_hid_claim["point"]["content"]
+        assert unfilt_prov_hid_claim["subject"]["id"] == sub_hid
+        unfilt_prov_vis_hid = sdk._provenance(c_vis_hid_author)
+        assert unfilt_prov_vis_hid["subject"]["id"] == sub_hid
+        assert unfilt_prov_vis_hid["raw"]["source_id"] == u_prov_hid
+        unfilt_prov_vis_vis = sdk._provenance(c_vis_vis_author)
+        assert any(
+            d["props"].get("id") == org_hid for d in unfilt_prov_vis_vis["delegation"]
+        )
+
+        vis_prov_scope = frozenset({
+            c_vis_hid_author, c_vis_vis_author, sub_vis, org_vis, u_prov_vis, op_mixed,
+        })
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+        t_tok = _transport_mode.set("stdio")
+        o_tok = _current_org_id.set("org_7821502688")
+        try:
+            with ep_visibility_scope(vis_prov_scope):
+                # Hidden claim: _provenance, check_confidence(include_provenance=False/True),
+                # and MCP tortoise_provenance all refuse without leaking existence/body/author!
+                prov_hid = sdk._provenance(c_hidden)
+                assert "error" in prov_hid
+                assert "CLASSIFIED_CLAIM_BODY_7821502688" not in json.dumps(prov_hid)
+                assert sub_hid not in json.dumps(prov_hid)
+                assert org_hid not in json.dumps(prov_hid)
+
+                cc_hid_no_prov = sdk.check_confidence(
+                    claim_id=c_hidden, include_provenance=False,
+                )
+                assert "error" in cc_hid_no_prov
+                assert "mean" not in cc_hid_no_prov
+
+                cc_hid_with_prov = sdk.check_confidence(
+                    claim_id=c_hidden, include_provenance=True,
+                )
+                assert "error" in cc_hid_with_prov["confidence"]
+                assert "error" in cc_hid_with_prov["provenance"]
+                cc_hid_dump = json.dumps(cc_hid_with_prov)
+                assert "CLASSIFIED_CLAIM_BODY_7821502688" not in cc_hid_dump
+                assert sub_hid not in cc_hid_dump
+                assert u_prov_hid not in cc_hid_dump
+
+                mcp_prov_hid = mcp_server.tortoise_provenance(c_hidden)
+                assert "error" in mcp_prov_hid
+                assert "CLASSIFIED_CLAIM_BODY_7821502688" not in json.dumps(mcp_prov_hid)
+
+                # Visible claim with hidden author + hidden & visible Sources:
+                # omits hidden author/subject/delegation and hidden source, keeps visible source!
+                prov_vh = sdk._provenance(c_vis_hid_author)
+                prov_vh_dump = json.dumps(prov_vh)
+                assert prov_vh["subject"] is None
+                assert "delegation" not in prov_vh
+                assert "authoredBy" not in prov_vh["point"]
+                assert sub_hid not in prov_vh_dump
+                assert "SecretDirector7821502688" not in prov_vh_dump
+                assert org_hid not in prov_vh_dump
+                assert u_prov_hid not in prov_vh_dump
+                assert prov_vh["raw"]["source_id"] == u_prov_vis
+
+                # Visible claim with visible author + mixed delegation neighbours:
+                # keeps visible org (with EP props stripped), drops hidden org + mixed-endpoint op!
+                prov_vv = sdk._provenance(c_vis_vis_author)
+                prov_vv_dump = json.dumps(prov_vv)
+                assert prov_vv["subject"]["id"] == sub_vis
+                assert [d["props"].get("id") for d in prov_vv["delegation"]] == [org_vis]
+                assert org_hid not in prov_vv_dump
+                assert "SecretOrg7821502688" not in prov_vv_dump
+                assert op_mixed not in prov_vv_dump
+                _assert_no_ep_accumulator_keys(prov_vv)
+
+                # Mixed-endpoint operator itself refuses provenance fail-closed
+                prov_op_mixed = sdk._provenance(op_mixed)
+                assert "error" in prov_op_mixed
+
+                # ── 3. Audited read doors: poll_events, calibrate, timeline, structure ──
+                # poll_events drops events naming hidden points/operators and strips EP props
+                evs_scoped = sdk.poll_events(limit=100)
+                evs_dump = json.dumps(evs_scoped)
+                assert c_hidden not in evs_dump
+                assert "CLASSIFIED_CLAIM_BODY_7821502688" not in evs_dump
+                assert op_mixed not in evs_dump
+                _assert_no_ep_accumulator_keys(evs_scoped)
+                assert any(
+                    (ev.get("payload") or {}).get("id") == c_vis_vis_author
+                    or ((ev.get("payload") or {}).get("point") or {}).get("id") == c_vis_vis_author
+                    for ev in evs_scoped["events"]
+                )
+
+                # _calibrate_summary (check_confidence default / calibrate=True)
+                cal_scoped = sdk.check_confidence(calibrate=True)
+                cal_ids = {row["id"] for row in cal_scoped}
+                assert c_vis_hid_author in cal_ids
+                assert c_vis_vis_author in cal_ids
+                assert c_hidden not in cal_ids
+                assert u_prov_hid not in json.dumps(cal_scoped)
+
+                # _summarize_structure (graph_overview(section="structure"))
+                struct_scoped = sdk.graph_overview(section="structure")
+                assert struct_scoped["total"] == 2
+                assert struct_scoped["operators"] == 0
+
+            # _belief_timeline (check_confidence(topic=...)): hidden topic, decision, and option
+            topic_vis = sdk.create_entity("object", name="PublicTopic7821502688")["node"]["id"]
+            topic_hid = sdk.create_entity("object", name="SecretTopic7821502688")["node"]["id"]
+            dec_vis_ev = sdk._create_event("Public Decision 7821502688", "decision")["eventId"]
+            dec_hid_ev = sdk._create_event("Secret Decision 7821502688", "decision")["eventId"]
+            g._query(
+                "MATCH (ov:Object {id:$ov}), (oh:Object {id:$oh}), "
+                "      (dv:Event {eventId:$dv}), (dh:Event {eventId:$dh}), "
+                "      (pv:Point {id:$pv}), (ph:Point {id:$ph}) "
+                "SET dv.endedAt = '2026-06-01T00:00:00Z', dh.endedAt = '2026-06-02T00:00:00Z' "
+                "CREATE (pv)-[:selectedIn]->(dv) "
+                "CREATE (ph)-[:selectedIn]->(dv) "
+                "CREATE (dv)-[:aboutObject]->(ov) "
+                "CREATE (ph)-[:selectedIn]->(dh) "
+                "CREATE (dh)-[:aboutObject]->(ov) "
+                "CREATE (ph)-[:selectedIn]->(dh) "
+                "CREATE (dh)-[:aboutObject]->(oh)",
+                params={
+                    "ov": topic_vis, "oh": topic_hid,
+                    "dv": dec_vis_ev, "dh": dec_hid_ev,
+                    "pv": c_vis_vis_author, "ph": c_hidden,
+                },
+            )
+            vis_tl_scope = frozenset({topic_vis, dec_vis_ev, c_vis_vis_author})
+            with ep_visibility_scope(vis_tl_scope):
+                tl_vis = sdk.check_confidence(topic=topic_vis)
+                assert len(tl_vis) == 1
+                assert tl_vis[0]["decision_id"] == dec_vis_ev
+                assert tl_vis[0]["selected"] == [c_vis_vis_author]
+                assert c_hidden not in json.dumps(tl_vis)
+                assert dec_hid_ev not in json.dumps(tl_vis)
+                assert sdk.check_confidence(topic=topic_hid) == []
+
+            # Empty visibility scope fails closed across all doors
+            with ep_visibility_scope(frozenset()):
+                assert sdk.poll_events(limit=50)["events"] == []
+                assert sdk.check_confidence(calibrate=True) == []
+                assert sdk.check_confidence(topic=topic_vis) == []
+                assert sdk.graph_overview(section="structure")["total"] == 0
+                assert sdk._get_source_reliability(u_tiered)["reliability"] is None
+        finally:
+            _transport_mode.reset(t_tok)
+            _current_org_id.reset(o_tok)
+    finally:
+        sdk.close()
+
+

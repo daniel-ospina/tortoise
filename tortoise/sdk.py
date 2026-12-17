@@ -19051,13 +19051,139 @@ class TortoiseSDK:
                 first_seq = rows[0][0] if rows and rows[0][0] is not None else None
                 if first_seq is not None and after_seq < int(first_seq):
                     raise ValueError("cursor expired — replay from tail")
-        evs = read_after(proj, after_seq, types=types, limit=limit)
-        last = evs[-1]["seq"] if evs else after_seq
-        result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
+        from .ep_visibility import (
+            is_id_visible,
+            is_operator_payload,
+            operator_visible_endpoints,
+            resolve_visible_ids,
+            strip_internal_ep_props,
+        )
+
+        _vis = resolve_visible_ids()
+        if _vis is None:
+            evs = read_after(proj, after_seq, types=types, limit=limit)
+            last = evs[-1]["seq"] if evs else after_seq
+            result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
+            if _change_feed_enabled():
+                from .change_feed import aggregate_changes
+
+                result["changes"] = aggregate_changes(evs)
+            return result
+
+        if len(_vis) == 0:
+            result = {"events": [], "next_cursor": self._encode_cursor(after_seq)}
+            if _change_feed_enabled():
+                result["changes"] = []
+            return result
+
+        _SCALAR_ID_KEYS = (
+            "id", "point_id", "old_id", "new_id", "source_id", "target_id",
+            "corrected_by_id", "corrected_by", "superseded_by", "supersededBy",
+            "entity_id", "eventId", "operator_id", "mitigates_operator_id",
+            "dedup_target_id", "member_id", "set_id", "src", "dst",
+            "from_id", "to_id", "url",
+        )
+        _LIST_ID_KEYS = ("target_ids", "operator_ids", "member_ids", "point_ids")
+        _OP_EVENT_TYPES = frozenset({
+            "OperatorAdded", "OperatorAnnotated", "OperatorPromoted",
+        })
+
+        def _extract_event_ref_ids(ev_dict: dict) -> tuple[list[str], list[str]]:
+            """Return (all_referenced_ids, operator_ids) for fail-closed visibility gating."""
+            payload = ev_dict.get("payload")
+            if not isinstance(payload, dict):
+                return [], []
+            refs: list[str] = []
+            op_ids: list[str] = []
+
+            def _collect_from_map(m: dict) -> None:
+                for k in _SCALAR_ID_KEYS:
+                    v = m.get(k)
+                    if isinstance(v, str) and v:
+                        refs.append(v)
+                for k in _LIST_ID_KEYS:
+                    vals = m.get(k)
+                    if isinstance(vals, (list, tuple)):
+                        for v in vals:
+                            if isinstance(v, str) and v:
+                                refs.append(v)
+
+            _collect_from_map(payload)
+            for nested_key in ("point", "operator"):
+                nested = payload.get(nested_key)
+                if isinstance(nested, dict):
+                    _collect_from_map(nested)
+
+            ev_type = ev_dict.get("type")
+            if ev_type in _OP_EVENT_TYPES or is_operator_payload(payload):
+                oid = payload.get("id") or payload.get("operator_id")
+                if isinstance(oid, str) and oid:
+                    op_ids.append(oid)
+            nested_pt = payload.get("point")
+            if isinstance(nested_pt, dict) and is_operator_payload(nested_pt):
+                oid = nested_pt.get("id")
+                if isinstance(oid, str) and oid:
+                    op_ids.append(oid)
+            nested_op = payload.get("operator")
+            if isinstance(nested_op, dict):
+                oid = nested_op.get("id")
+                if isinstance(oid, str) and oid:
+                    op_ids.append(oid)
+            return refs, op_ids
+
+        def _sanitize_event(ev_dict: dict) -> dict:
+            out_ev = dict(ev_dict)
+            payload = out_ev.get("payload")
+            if isinstance(payload, dict):
+                clean_payload = strip_internal_ep_props(payload, visible_ids=_vis)
+                if isinstance(clean_payload.get("point"), dict):
+                    clean_payload = dict(clean_payload)
+                    clean_payload["point"] = strip_internal_ep_props(
+                        clean_payload["point"], visible_ids=_vis,
+                    )
+                out_ev["payload"] = clean_payload
+            return out_ev
+
+        filtered_evs: list[dict] = []
+        scan_after = after_seq
+        last = after_seq
+        for _ in range(20):
+            batch = read_after(proj, scan_after, types=types, limit=limit)
+            if not batch:
+                break
+            batch_op_ids: list[str] = []
+            batch_meta: list[tuple[dict, list[str], list[str]]] = []
+            for ev in batch:
+                refs, oids = _extract_event_ref_ids(ev)
+                batch_meta.append((ev, refs, oids))
+                batch_op_ids.extend(oids)
+            ops_with_hidden: set[str] = set()
+            if batch_op_ids:
+                try:
+                    ops_with_hidden, _ = operator_visible_endpoints(
+                        proj.g, batch_op_ids, _vis,
+                    )
+                except Exception:
+                    ops_with_hidden = set(batch_op_ids)
+            for ev, refs, oids in batch_meta:
+                last = ev["seq"]
+                if not refs:
+                    continue
+                if not all(is_id_visible(rid, _vis) for rid in refs):
+                    continue
+                if any(oid in ops_with_hidden for oid in oids):
+                    continue
+                filtered_evs.append(_sanitize_event(ev))
+                if len(filtered_evs) >= limit:
+                    break
+            scan_after = last
+            if len(filtered_evs) >= limit or len(batch) < limit:
+                break
+        result = {"events": filtered_evs, "next_cursor": self._encode_cursor(last)}
         if _change_feed_enabled():
             from .change_feed import aggregate_changes
 
-            result["changes"] = aggregate_changes(evs)
+            result["changes"] = aggregate_changes(filtered_evs)
         return result
 
     _EVENT_PURGE_ATTR = "_tortoise_last_purge"
@@ -36103,6 +36229,11 @@ class TortoiseSDK:
         """
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids()
+        if _vis is not None and len(_vis) == 0:
+            return []
         proj = self._get_proj()
         # ROUTE-THEN-REFUSE (#5509, plan §B.1). The old read was
         # `... -[:aboutObject]->(o:Object) WHERE o.name = $topic OR
@@ -36128,6 +36259,10 @@ class TortoiseSDK:
             # No live holder: an absent name, or one held ONLY by terminal
             # carriers (refused and recorded by the resolver above — D2 never
             # hands a caller a terminal id). Nothing live to build a chain on.
+            return []
+        if _vis is not None and (
+            unaddressable or not is_id_visible(entity_id, _vis)
+        ):
             return []
         if unaddressable:
             # #12120 review: the resolver above admitted this holder over the
@@ -36176,16 +36311,25 @@ class TortoiseSDK:
         # graph it does not find. §17.1's census reds a read that reaches the write
         # handle with no declared lane, and it is right to — the write handle is how
         # a read becomes an undeclared write.
+        _bt_params: dict[str, Any] = {"oid": entity_id, **_space_params}
+        _bt_vis_clause = ""
+        if _vis is not None:
+            _bt_params["_ep_vis_ids"] = sorted(_vis)
+            _bt_vis_clause = (
+                "  AND (e.id IN $_ep_vis_ids OR e.eventId IN $_ep_vis_ids) "
+                "  AND (s.id IN $_ep_vis_ids OR s.eventId IN $_ep_vis_ids) "
+            )
         rows = proj.g.ro_query(
             "MATCH (s)-[:selectedIn]->(e:Event)-[:aboutObject]->(o:Object) "
             f"WHERE {entity_predicate} "
             "  AND coalesce(e.endedAt, '') <> '' "
             f"  AND toLower(coalesce(e.eventKind, '')) CONTAINS '{DECISION_EVENT_KIND}' "
+            f"{_bt_vis_clause}"
             "RETURN coalesce(e.id, e.eventId), e.name, e.eventKind, "
             "       e.endedAt, e.status, "
             "       collect(DISTINCT coalesce(s.id, s.eventId)) "
             "ORDER BY e.endedAt DESC",
-            params={"oid": entity_id, **_space_params},
+            params=_bt_params,
         ).result_set
         # Filter first, THEN take the newest-end window, THEN order oldest-first.
         entries = [list(r) for r in rows
@@ -40032,6 +40176,17 @@ class TortoiseSDK:
                                    if centrality_weight is None
                                    else centrality_weight))
         if claim_id:
+            from .ep_visibility import is_id_visible, resolve_visible_ids
+
+            _vis = resolve_visible_ids()
+            if _vis is not None and not is_id_visible(claim_id, _vis):
+                _not_found = {"error": f"Point {claim_id} not found"}
+                if not include_provenance:
+                    return _not_found
+                return {
+                    "confidence": _not_found,
+                    "provenance": _not_found,
+                }
             view = self._get_confidence(
                 claim_id, require_calibration=require_calibration)
             if not include_provenance:
@@ -40278,14 +40433,12 @@ class TortoiseSDK:
         the model (these kinds are Objects now); a caller comparing the two must
         not assume containment.
         """
-        proj = self._get_proj()
-        # `workflow` was NOT promoted (it stays in the point/object overlap until
-        # #2786's cross-layer work) and its KEY is a contract — but the widened
-        # predicate DOES change it: `known_kinds("objectKind")` contains
-        # `workflow`, so an `:Object {objectKind:'workflow'}` now counts too
-        # (measured: one Object + one Point workflow → gate3_workflows == 2,
-        # previously 1). That is the model, not a regression — it is recorded here
-        # because "exactly as before" would be false.
+        from .ep_visibility import (
+            operator_visible_endpoints,
+            resolve_visible_ids,
+        )
+
+        _vis = resolve_visible_ids()
         gates = [
             ("gate0_jtbds", "jobToBeDone"),
             ("gate1_use_cases", "useCase"),
@@ -40293,11 +40446,21 @@ class TortoiseSDK:
             ("gate3_workflows", "workflow"),
             ("gate4_requirements", "requirement"),
         ]
+        if _vis is not None and len(_vis) == 0:
+            return {
+                **{key: 0 for key, _ in gates},
+                "total": 0,
+                "operators": 0,
+                "gate_total": 0,
+            }
+        proj = self._get_proj()
         # Canonical non-operator / operator predicates (parity with ep.py
         # contested-claim scan and the #943 legacy operator detection).
         not_operator = ("(n.is_operator IS NULL OR n.is_operator = false) "
                         "AND n.op_type IS NULL")
         is_operator = "(n.is_operator = true OR n.op_type IS NOT NULL)"
+        _vis_ids_list = sorted(_vis) if _vis is not None else None
+        _vis_node_clause = "AND n.id IN $_ep_vis_ids " if _vis_ids_list is not None else ""
         result: dict[str, int] = {}
         # ⛔ BOTH LABELS, BOTH PROPERTIES, AND EVERY SPELLING OF THE KIND
         # (#15147 post-merge review P2). The first cut of this fix widened the
@@ -40321,12 +40484,16 @@ class TortoiseSDK:
             # post-merge review, cycle 2). Each leg keeps its cheap plan: the
             # Point leg is a `Node By Index Scan` on `pointKind`, the Object leg a
             # `Node By Label Scan`, both bounded by the label.
+            _gparams: dict[str, Any] = {"ks": spellings}
+            if _vis_ids_list is not None:
+                _gparams["_ep_vis_ids"] = _vis_ids_list
             point_leg = proj.g.query(
                 "MATCH (n:Point) "
                 "WHERE n.pointKind IN $ks "
                 f"AND {not_operator} "
+                f"{_vis_node_clause}"
                 "RETURN count(n)",
-                params={"ks": spellings},
+                params=_gparams,
             ).result_set[0][0]
             # ⛔ THE LEGS MUST BE DISJOINT: `AND NOT n:Point` excludes the
             # `:Point:Object` node, which is a REAL stored shape — long-lived
@@ -40355,21 +40522,40 @@ class TortoiseSDK:
             # add a property read per node).
             object_leg = proj.g.query(
                 "MATCH (n:Object) "
-                "WHERE n.objectKind IN $ks AND NOT n:Point "
+                f"WHERE n.objectKind IN $ks AND NOT n:Point {_vis_node_clause}"
                 "RETURN count(n)",
-                params={"ks": spellings},
+                params=_gparams,
             ).result_set[0][0]
             result[key] = point_leg + object_leg
+        _tot_params = {"_ep_vis_ids": _vis_ids_list} if _vis_ids_list is not None else None
         result["total"] = proj.g.query(
             "MATCH (n:Point) "
-            f"WHERE {not_operator} "
+            f"WHERE {not_operator} {_vis_node_clause}"
             "RETURN count(n)",
+            params=_tot_params,
         ).result_set[0][0]
-        result["operators"] = proj.g.query(
-            "MATCH (n:Point) "
-            f"WHERE {is_operator} "
-            "RETURN count(n)",
-        ).result_set[0][0]
+        if _vis is None:
+            result["operators"] = proj.g.query(
+                "MATCH (n:Point) "
+                f"WHERE {is_operator} "
+                "RETURN count(n)",
+            ).result_set[0][0]
+        else:
+            _op_rows = proj.g.query(
+                "MATCH (n:Point) "
+                f"WHERE {is_operator} AND n.id IN $_ep_vis_ids "
+                "RETURN n.id",
+                params={"_ep_vis_ids": _vis_ids_list},
+            ).result_set
+            _op_ids = [str(r[0]) for r in _op_rows if r and r[0]]
+            if _op_ids:
+                try:
+                    _ops_hidden, _ = operator_visible_endpoints(proj.g, _op_ids, _vis)
+                except Exception:
+                    _ops_hidden = set(_op_ids)
+                result["operators"] = sum(1 for oid in _op_ids if oid not in _ops_hidden)
+            else:
+                result["operators"] = 0
         result["gate_total"] = sum(result[key] for key, _ in gates)
         return result
 
@@ -48293,6 +48479,11 @@ class TortoiseSDK:
 
     def _raw_entry_for_point(self, point_id: str) -> dict | None:
         """Return a raw reference, or None for a sourceless or withheld point."""
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids()
+        if _vis is not None and not is_id_visible(point_id, _vis):
+            return None
         rows = self._get_proj().g.ro_query(
             # Reject a duplicate point id before its links can enter the sort.
             "MATCH (candidate:Point {id:$pid}) WITH collect(candidate) AS points "
@@ -48320,6 +48511,10 @@ class TortoiseSDK:
         links = []
         for edge in edges:
             labels, url, kind, version, digest, state, stamped, key, canonical, source_sid, event_id = edge
+            if _vis is not None and not (
+                is_id_visible(key, _vis) or is_id_visible(url, _vis)
+            ):
+                continue
             src = {"labels": labels, "url": url, "sourceKind": kind, "sourceVersion": version,
                    "contentHash": digest, "rawState": state, "rawStateAt": stamped, "id": key}
             # An opaque id can still point at a capture whose URL was lost
@@ -48340,12 +48535,39 @@ class TortoiseSDK:
             folded = set(accumulated)
         # After transfer, replay can retain only the folded chat name.
         # Like a surviving version, it signals an association but cannot prove it.
-        has_capture = (
-            sid is not None or any(src["capture"] for src in links)
-            or any(isinstance(ref, str) and ref.startswith("session:") for ref in refs)
-            or any(ref.startswith("session:") for ref, _ in versions or ())
-            or any(ref.startswith("session:") for ref in folded)
-        )
+        if _vis is not None:
+            def _is_vis_session_ref(ref: str) -> bool:
+                return (
+                    is_id_visible(ref, _vis)
+                    or is_id_visible(ref.removeprefix("session:"), _vis)
+                )
+
+            if sid is not None and not (
+                is_id_visible(f"session:{sid}", _vis) or is_id_visible(sid, _vis)
+            ):
+                sid = None
+            has_capture = (
+                sid is not None or any(src["capture"] for src in links)
+                or any(
+                    isinstance(ref, str) and ref.startswith("session:") and _is_vis_session_ref(ref)
+                    for ref in refs
+                )
+                or any(
+                    ref.startswith("session:") and _is_vis_session_ref(ref)
+                    for ref, _ in versions or ()
+                )
+                or any(
+                    ref.startswith("session:") and _is_vis_session_ref(ref)
+                    for ref in folded
+                )
+            )
+        else:
+            has_capture = (
+                sid is not None or any(src["capture"] for src in links)
+                or any(isinstance(ref, str) and ref.startswith("session:") for ref in refs)
+                or any(ref.startswith("session:") for ref, _ in versions or ())
+                or any(ref.startswith("session:") for ref in folded)
+            )
         if not has_capture:
             if not links:
                 return None
@@ -48566,6 +48788,16 @@ class TortoiseSDK:
                     candidates[ref] = other
         if not candidates:
             return None
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids()
+        if _vis is not None:
+            candidates = {
+                ref: name for ref, name in candidates.items()
+                if is_id_visible(ref, _vis) or is_id_visible(name, _vis)
+            }
+            if not candidates:
+                return None
 
         # Count matches independently. Joining duplicate or missing nodes
         # across labels can multiply rows or hide a conflicting identity.
@@ -48747,6 +48979,17 @@ class TortoiseSDK:
         byte-identical to what it published before — `content` is a Point's own
         body and stays published.
         """
+        from .ep_visibility import (
+            is_id_visible,
+            is_operator_payload,
+            operator_visible_endpoints,
+            resolve_visible_ids,
+            strip_internal_ep_props,
+        )
+
+        _vis = resolve_visible_ids()
+        if _vis is not None and not is_id_visible(point_id, _vis):
+            return {"error": f"Point {point_id} not found"}
         point = self._get_point(point_id)
         if not point:
             return {"error": f"Point {point_id} not found"}
@@ -48773,6 +49016,20 @@ class TortoiseSDK:
         # withhold. `[]` grades to not-publishable, so the arm withholds
         # instead of disclosing.
         _point_labels = (list(_labels_rows[0][0] or []) if _labels_rows else [])
+        if _vis is not None:
+            _pid_actual = point.get("id") or point_id
+            if not is_id_visible(_pid_actual, _vis):
+                return {"error": f"Point {point_id} not found"}
+            if is_operator_payload(point, _point_labels):
+                try:
+                    _ops_with_hidden, _ = operator_visible_endpoints(
+                        proj.g, [str(_pid_actual)], _vis,
+                    )
+                except Exception:
+                    return {"error": f"Point {point_id} not found"}
+                if str(_pid_actual) in _ops_with_hidden:
+                    return {"error": f"Point {point_id} not found"}
+            point = strip_internal_ep_props(point, visible_ids=_vis)
         _point_view = publishable_payload(point, _point_labels)
         _point_entry: dict = {"id": point_id,
                               "content": (_point_view.get("content") or "")[:200]}
@@ -48814,17 +49071,64 @@ class TortoiseSDK:
         # returned None for an id-valued author — AND took `rows[0]` with no
         # live filter, a silent pick over same-name carriers. Resolve id-first
         # then one live case-insensitive name (>=2 -> AmbiguousEntityName).
-        resolved = resolve_entity_id_same_entity(proj.g, "Subject", author,
-                                                case_insensitive_name=True)
-        if resolved is None:
-            return {**chain, "subject": None}
-        rows = proj.g.query(
-            "MATCH (s:Subject {id:$sid}) RETURN properties(s)",
-            params={"sid": resolved},
-        ).result_set
-        if not rows:
-            return {**chain, "subject": None}
-        sub = rows[0][0]
+        if _vis is None:
+            resolved = resolve_entity_id_same_entity(proj.g, "Subject", author,
+                                                    case_insensitive_name=True)
+            if resolved is None:
+                return {**chain, "subject": None}
+            rows = proj.g.query(
+                "MATCH (s:Subject {id:$sid}) RETURN properties(s)",
+                params={"sid": resolved},
+            ).result_set
+            if not rows:
+                return {**chain, "subject": None}
+            sub = rows[0][0]
+        else:
+            # #16596: visibility-scoped Subject resolution — never expose or
+            # traverse a hidden Subject, and never leak a hidden Subject's
+            # existence via `authoredBy` or AmbiguousEntityName.
+            _id_rows = proj.g.ro_query(
+                "MATCH (s:Subject {id:$a}) RETURN s.id, properties(s)",
+                params={"a": author},
+            ).result_set
+            sub = None
+            if _id_rows:
+                _sid, _sprops = _id_rows[0][0], _id_rows[0][1]
+                if not is_id_visible(_sid, _vis):
+                    _point_entry.pop("authoredBy", None)
+                    return {**chain, "subject": None}
+                sub = _sprops
+            else:
+                _ns_expr, _ns_params = name_key_space_same_entity("s", author)
+                _name_where = (
+                    f"({_ns_expr}) OR toLower(coalesce(s.name, '')) = toLower($a) "
+                    "OR toLower(coalesce(s.canonical_name, '')) = toLower($a)"
+                    if _ns_expr
+                    else "toLower(coalesce(s.name, '')) = toLower($a) "
+                         "OR toLower(coalesce(s.canonical_name, '')) = toLower($a)"
+                )
+                _name_rows = proj.g.ro_query(
+                    f"MATCH (s:Subject) WHERE {_name_where} "
+                    "RETURN s.id, properties(s), s.status",
+                    params={"a": author, **_ns_params},
+                ).result_set
+                _vis_live = [
+                    r for r in _name_rows
+                    if is_id_visible(r[0], _vis)
+                    and not is_terminal_status(r[2], False)
+                ]
+                if len(_vis_live) == 1:
+                    sub = _vis_live[0][1]
+                elif len(_vis_live) >= 2:
+                    from .entity_identity import AmbiguousEntityName
+
+                    raise AmbiguousEntityName(
+                        "Subject", author, [r[0] for r in _vis_live],
+                    )
+                else:
+                    if _name_rows and not any(is_id_visible(r[0], _vis) for r in _name_rows):
+                        _point_entry.pop("authoredBy", None)
+                    return {**chain, "subject": None}
         chain["subject"] = {"id": sub.get("id"), "name": sub.get("name"),
                              "kind": sub.get("subjectKind", ""),
                              # #1423: the deciding subject's own lifecycle status
@@ -48886,12 +49190,52 @@ class TortoiseSDK:
         # change owned by Daniel, and the #15707 decision relay (2026-12-09, 4C)
         # IS that owner ruling — "Callee-side `publishable_payload(props, labels)`
         # across `_provenance`, `_entity_provenance`, ...".
-        chain["delegation"] = [
-            {"via": r[0],
-             "node_type": (r[1][0] if r[1] else None),
-             "labels": list(r[1] or []),
-             "props": publishable_payload(r[2] or {}, r[1] or [])}
-            for r in rels]
+        if _vis is None:
+            chain["delegation"] = [
+                {"via": r[0],
+                 "node_type": (r[1][0] if r[1] else None),
+                 "labels": list(r[1] or []),
+                 "props": publishable_payload(r[2] or {}, r[1] or [])}
+                for r in rels]
+        else:
+            _vis_rels: list[tuple[Any, list, dict]] = []
+            _op_rel_ids: list[str] = []
+            for r in rels:
+                _rlabs = list(r[1] or [])
+                _rprops = r[2] or {}
+                _cand_ids = [
+                    v for v in (_rprops.get("id"), _rprops.get("eventId"), _rprops.get("url"))
+                    if isinstance(v, str) and v
+                ]
+                if not _cand_ids or not any(is_id_visible(cid, _vis) for cid in _cand_ids):
+                    continue
+                if is_operator_payload(_rprops, _rlabs):
+                    _oid = _rprops.get("id")
+                    if not isinstance(_oid, str) or not _oid:
+                        continue
+                    _op_rel_ids.append(_oid)
+                _vis_rels.append((r[0], _rlabs, _rprops))
+            _rel_ops_hidden: set[str] = set()
+            if _op_rel_ids:
+                try:
+                    _rel_ops_hidden, _ = operator_visible_endpoints(
+                        proj.g, _op_rel_ids, _vis,
+                    )
+                except Exception:
+                    _rel_ops_hidden = set(_op_rel_ids)
+            chain["delegation"] = [
+                {"via": _via,
+                 "node_type": (_rlabs[0] if _rlabs else None),
+                 "labels": _rlabs,
+                 "props": strip_internal_ep_props(
+                     publishable_payload(_rprops, _rlabs), visible_ids=_vis,
+                 )}
+                for _via, _rlabs, _rprops in _vis_rels
+                if not (
+                    is_operator_payload(_rprops, _rlabs)
+                    and str(_rprops.get("id") or "") in _rel_ops_hidden
+                )
+            ]
         return chain
 
     # ── #7045: about edges backfill (Ontology v2.1) ──────────
@@ -54419,8 +54763,12 @@ class TortoiseSDK:
         rows render as set-by-author (the #398 2x2 mapping — their persistence
         class is author-set: never recomputed by inheritance).
         """
+        from .ep_visibility import resolve_visible_ids
+
+        _vis = resolve_visible_ids()
+        if _vis is not None and len(_vis) == 0:
+            return []
         proj = self._get_proj()
-        # #9063: the absence-or-false HALF of the counting/claim predicates
         # (``_operator_scope_clauses``, ``summarize_structure``,
         # ``list_pointkinds``, ``ep``'s contested-claim scan) — deliberately
         # WITHOUT their ``n.op_type IS NULL`` conjunct (next paragraph) — not
@@ -54451,13 +54799,19 @@ class TortoiseSDK:
                  "         AND (n.id = '' "
                  f"              OR left(n.id, 1) IN [{_ID_WHITESPACE_SET}] "
                  f"              OR right(n.id, 1) IN [{_ID_WHITESPACE_SET}]))")
-        params = {}
+        params: dict[str, Any] = {}
+        _vis_point_clause = ""
+        _vis_source_clause = ""
+        if _vis is not None:
+            params["_ep_vis_ids"] = sorted(_vis)
+            _vis_point_clause = "AND n.id IN $_ep_vis_ids "
+            _vis_source_clause = "WHERE (s.id IN $_ep_vis_ids OR s.url IN $_ep_vis_ids) "
         
         from tortoise.source_credibility import resolve_tier
         rows = proj.g.query(
             f"MATCH (n:Point) {where} "
-            "AND (n.pointKind IS NULL OR n.pointKind <> 'assessment') "
-            "OPTIONAL MATCH (n)-[:extractedFrom]->(s:Source) "
+            f"AND (n.pointKind IS NULL OR n.pointKind <> 'assessment') {_vis_point_clause}"
+            f"OPTIONAL MATCH (n)-[:extractedFrom]->(s:Source) {_vis_source_clause}"
             "RETURN n.id, n.content, n.pointKind, "
             # #9063: the SAME predicate the gate demands and
             # ``_hydrate_evidence`` loads — ``baseline_set = true`` AND an
@@ -79804,7 +80158,12 @@ class TortoiseSDK:
 
     # ── Source reliability (issue #398 Task 4) ──────────────────────
 
-    def _compute_source_prior(self, url: str) -> dict | None:
+    def _compute_source_prior(
+        self,
+        url: str,
+        *,
+        visible_ids: set[str] | frozenset[str] | None = None,
+    ) -> dict | None:
         """Compute a Source's effective Beta prior + components (single source of truth).
 
         Used by BOTH the inheritance adapter (per-point base weight) and the
@@ -79813,6 +80172,11 @@ class TortoiseSDK:
         from `pointKind='assessment'` Points (latest per assessor wins by
         createdAt; outdated filtered); until Task 5 lands, factor = 1.0.
         """
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids(visible_ids)
+        if _vis is not None and len(_vis) == 0:
+            return None
         url = self._resolve_source_url(url)
         import os  # noqa: I001
         from datetime import datetime, timezone  # noqa: F401
@@ -79824,12 +80188,14 @@ class TortoiseSDK:
         proj = self._get_proj()
         rows = proj.g.query(
             "MATCH (s:Source {url:$url}) "
-            "RETURN s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.kindConceptId",
+            "RETURN s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.kindConceptId, s.id",
             params={"url": url},
         ).result_set
         if not rows:
             return None
-        ctier, skind, sdate, ingested, skcid = rows[0]
+        ctier, skind, sdate, ingested, skcid, sid = rows[0]
+        if _vis is not None and not (is_id_visible(sid, _vis) or is_id_visible(url, _vis)):
+            return None
         tier = resolve_tier(
             ctier,
             skind,
@@ -79841,12 +80207,17 @@ class TortoiseSDK:
 
         # Batched assessment aggregation (latest per (targetSource, assessor),
         # outdated filtered; assessorReputation snapshotted at write time).
+        _aparams: dict[str, Any] = {"url": url}
+        _avis_clause = ""
+        if _vis is not None:
+            _aparams["_ep_vis_ids"] = sorted(_vis)
+            _avis_clause = " AND p.id IN $_ep_vis_ids"
         arows = proj.g.query(
             "MATCH (p:Point {pointKind:'assessment'}) "
-            "WHERE p.targetSource = $url AND (p.outdated IS NULL OR p.outdated = false) "
+            f"WHERE p.targetSource = $url AND (p.outdated IS NULL OR p.outdated = false){_avis_clause} "
             "RETURN p.assessor, p.score, coalesce(p.assessorReputation, 0.5), p.createdAt "
             "ORDER BY p.createdAt",
-            params={"url": url},
+            params=_aparams,
         ).result_set
         latest: dict[str, tuple[float, float]] = {}
         for assessor, score, rep, _created in arows:
@@ -79891,7 +80262,7 @@ class TortoiseSDK:
         sourceDate changed vs cached components) or after write events
         (set_source_tier/assess_source/create_source(tier=)).
         """
-        url = self._resolve_source_url(url)
+        raw_url = url
         import os  # noqa: I001
         from datetime import datetime, timezone
         from tortoise.source_credibility import resolve_tier
@@ -79900,11 +80271,12 @@ class TortoiseSDK:
         _vis = resolve_visible_ids()
         if _vis is not None and len(_vis) == 0:
             return {
-                "url": url,
+                "url": raw_url,
                 "reliability": None,
                 "components": {"tier": None, "reason": "untiered", "assessment_count": 0},
                 "cache": "miss",
             }
+        url = self._resolve_source_url(raw_url)
         proj = self._get_proj()
         now = datetime.now(timezone.utc)  # noqa: UP017
         interval = float(os.environ.get("TORTOISE_EP_REINHERIT_INTERVAL", "3600"))
@@ -79920,13 +80292,13 @@ class TortoiseSDK:
             _src_id = rows[0][8] if rows and len(rows[0]) > 8 else None
             if not rows or not (is_id_visible(_src_id, _vis) or is_id_visible(url, _vis)):
                 return {
-                    "url": url,
+                    "url": raw_url,
                     "reliability": None,
                     "components": {"tier": None, "reason": "untiered", "assessment_count": 0},
                     "cache": "miss",
                 }
         cached = None
-        if rows and rows[0][2]:
+        if _vis is None and rows and rows[0][2]:
             cached_rel, cached_comp_raw, cached_at, c_tier, c_kind, c_sdate, c_ingested, c_kcid = rows[0][:8]
             fresh = False
             try:
@@ -79959,7 +80331,7 @@ class TortoiseSDK:
             return {"url": url, "reliability": rel, "components": comp, "cache": "fresh"}
 
         # Recompute from the single source of truth
-        prior = self._compute_source_prior(url)
+        prior = self._compute_source_prior(url, visible_ids=_vis)
         if prior is None:
             # Untiered: assessment-only reliability (display — never feeds EP)
             _aparams: dict[str, Any] = {"url": url}
@@ -80010,7 +80382,8 @@ class TortoiseSDK:
             "decay": prior["decay"],
             "mean": mean,
         }
-        self._write_reliability_cache(url, mean, comp, now)
+        if _vis is None:
+            self._write_reliability_cache(url, mean, comp, now)
         return {"url": url, "reliability": mean, "components": comp, "cache": "recomputed"}
 
     def _assess_source(self, url: str, assessor: str, score: float, rationale: str) -> dict:
