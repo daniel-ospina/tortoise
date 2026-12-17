@@ -20891,6 +20891,57 @@ class FalkorProjection(
         _deferred_rebuild_links: list[tuple[int, dict]] = []
         _deferred_skos_tags: list[tuple[int, str, dict]] = []
         _pending_skos_entities: set[tuple] = set()
+        _sim_tagged_edges: set[tuple[str, str, str]] = set()
+
+        def _tag_labels_of(_ev: dict) -> list[str]:
+            _raw = (
+                _ev.get("tag_labels") or _ev.get("tagLabels")
+                or _ev.get("tag_label") or _ev.get("tagLabel")
+            )
+            if isinstance(_raw, str) and _raw.strip():
+                return [_raw.strip()]
+            if isinstance(_raw, (list, tuple)):
+                return [
+                    str(_x).strip() for _x in _raw
+                    if isinstance(_x, str) and _x.strip()
+                ]
+            return []
+
+        def _delete_orphan_placeholder(_det_cid: str) -> None:
+            self.g.query(
+                "MATCH (det:Concept {id:$cid}) "
+                "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
+                "AND coalesce(det.status, 'live') = 'live' "
+                "AND coalesce(det.supersededBy, '') = '' "
+                "AND coalesce(det.definition, '') = '' "
+                "AND coalesce(det.scopeNote, '') = '' "
+                "AND size(coalesce(det.altLabels, [])) = 0 "
+                "AND NOT (det)-[:BROADER]-() "
+                "AND NOT (det)-[:RELATED]-() "
+                "AND NOT (det)-[:EXACT_MATCH]-() "
+                "AND NOT (det)<-[:TAGGED]-() "
+                "DELETE det",
+                params={"cid": _det_cid},
+            )
+
+        def _sim_reconcile_labels(_elbl, _eid, _lbls) -> None:
+            from tortoise.concept_cache import (
+                DEFAULT_TOPIC_SCHEME_SLUG,
+            )
+            from tortoise.ids import deterministic_concept_id, normalize_tag_name
+
+            for _lbl in _lbls:
+                _n = normalize_tag_name(_lbl)
+                if not _n:
+                    continue
+                _det = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _n)
+                if not _det:
+                    continue
+                if (_elbl, _eid, _det) in _sim_tagged_edges:
+                    _sim_tagged_edges.discard((_elbl, _eid, _det))
+                    if not any(e[2] == _det for e in _sim_tagged_edges):
+                        _delete_orphan_placeholder(_det)
+
         for _seq, _ord, _kind, _tev in _skos_timeline:
             if _kind == "mint_concepts":
                 for _rec in _tev:
@@ -20947,12 +20998,27 @@ class FalkorProjection(
                         for _d in _deferred_skos_tags
                     ):
                         _pending_skos_entities.discard(_pkey)
+                _pt_pid2 = _tev["pid"]
+                _sim_tagged_edges = {
+                    _e for _e in _sim_tagged_edges
+                    if not (_e[0] == "Point" and _e[1] == _pt_pid2)
+                }
+                _phints = (self._replay_tag_concept_hints or {}).get(_pt_pid2, [])
+                for _pt_lbl in _tev["tags"]:
+                    _lbl_s = str(_pt_lbl).strip()
+                    _ms = [
+                        (_es, _rec) for _es, _rl, _rec in _phints
+                        if (_rl == _lbl_s or _rl.lower() == _lbl_s.lower())
+                        and _es <= _seq
+                    ]
+                    if _ms:
+                        _sim_tagged_edges.add(("Point", _pt_pid2, _ms[-1][1].id))
                 _prev_in_replay = getattr(self, "_in_replay_log", False)
                 _prev_replay_seq = getattr(self, "_replay_seq", -1)
                 self._in_replay_log = True
                 self._replay_seq = _seq
                 try:
-                    self._sync_tags(_tev["pid"], _tev["tags"])
+                    self._sync_tags(_pt_pid2, _tev["tags"])
                 finally:
                     self._in_replay_log = _prev_in_replay
                     self._replay_seq = _prev_replay_seq
@@ -20974,10 +21040,6 @@ class FalkorProjection(
             if _kind in ("tag", "untag"):
                 _elbl = _tev.get("entity_label") or _tev.get("entityLabel")
                 _eid = _tev.get("entity_id") or _tev.get("entityId") or _tev.get("id")
-                if isinstance(_elbl, str) and isinstance(_eid, str) and _hard_delete_suppresses(
-                    hard_delete_seqs, _eid, _elbl, _seq,
-                ):
-                    continue
                 _sk_key = (
                     (_elbl, _eid)
                     if (isinstance(_elbl, str) and isinstance(_eid, str)
@@ -20998,11 +21060,37 @@ class FalkorProjection(
                         continue
             if _kind == "tag":
                 _tm, _tr = self._fold_entity_tagged(_tev)
+                _elbl_t = _tev.get("entity_label") or _tev.get("entityLabel")
+                _eid_t = (_tev.get("entity_id") or _tev.get("entityId")
+                          or _tev.get("id"))
+                _cid_t = _tev.get("concept_id") or _tev.get("conceptId")
+                _lbls_t = _tag_labels_of(_tev)
                 if _tm == 0 and _tr == "absent":
-                    _deferred_skos_tags.append((_seq, _kind, _tev))
-                    if _sk_key is not None:
-                        _pending_skos_entities.add(_sk_key)
+                    _target_exists = False
+                    if isinstance(_cid_t, str) and _cid_t:
+                        _target_exists = bool(self.g.query(
+                            "MATCH (c:Concept {id:$cid}) RETURN count(c)",
+                            params={"cid": _cid_t},
+                        ).result_set[0][0])
+                    if (_target_exists and isinstance(_elbl_t, str)
+                            and isinstance(_eid_t, str)):
+                        _sim_reconcile_labels(_elbl_t, _eid_t, _lbls_t)
+                    else:
+                        _deferred_skos_tags.append((_seq, _kind, _tev))
+                        if _sk_key is not None:
+                            _pending_skos_entities.add(_sk_key)
+                elif (isinstance(_elbl_t, str) and isinstance(_eid_t, str)
+                        and isinstance(_cid_t, str) and _cid_t):
+                    _sim_tagged_edges.add((_elbl_t, _eid_t, _cid_t))
+                    _sim_reconcile_labels(_elbl_t, _eid_t, _lbls_t)
             elif _kind == "untag":
+                _elbl_u = _tev.get("entity_label") or _tev.get("entityLabel")
+                _eid_u = (_tev.get("entity_id") or _tev.get("entityId")
+                          or _tev.get("id"))
+                _cid_u = _tev.get("concept_id") or _tev.get("conceptId")
+                if (isinstance(_elbl_u, str) and isinstance(_eid_u, str)
+                        and isinstance(_cid_u, str)):
+                    _sim_tagged_edges.discard((_elbl_u, _eid_u, _cid_u))
                 self._fold_entity_untagged(_tev)
             elif _kind in ("supersede", "supersede-miss"):
                 if _kind == "supersede-miss":

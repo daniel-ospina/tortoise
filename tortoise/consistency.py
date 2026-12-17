@@ -3970,7 +3970,7 @@ def _fold_journal_skos(
             eid = event_id_aliases[eid]
         elif elbl == "Source" and eid in source_url_to_id:
             eid = source_url_to_id[eid]
-        if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
+        if not _is_suppressed(elbl, eid, seq) and (elbl, eid) not in modeled_entities:
             return True
         resolved_cid = _resolve_superseded_concept_id(concepts, cid)
         if resolved_cid not in concepts:
@@ -4006,13 +4006,17 @@ def _fold_journal_skos(
                     for ek in edges
                 )
             ):
-                edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", det_cid), None)
-                still_tagged = any(
-                    ek.startswith("TAGGED:") and ek.endswith(f"->Concept:{det_cid}")
-                    for ek in edges
-                )
-                if not still_tagged:
-                    concepts.pop(det_cid, None)
+                _det_edge_key = skos_edge_key(
+                    "TAGGED", elbl, eid, "Concept", det_cid)
+                if _det_edge_key in edges:
+                    edges.pop(_det_edge_key, None)
+                    still_tagged = any(
+                        ek.startswith("TAGGED:")
+                        and ek.endswith(f"->Concept:{det_cid}")
+                        for ek in edges
+                    )
+                    if not still_tagged:
+                        concepts.pop(det_cid, None)
         return True
 
     def _entity_tag_key(ev: dict) -> tuple | None:
@@ -4072,6 +4076,21 @@ def _fold_journal_skos(
                 deferred_ops.append((seq, "link", (raw, ev)))
             else:
                 _apply_skos_concept_linked(raw, ev, concepts, edges)
+        elif t == "EntityMutated":
+            if ev.get("op") == "delete":
+                _d_id = ev.get("id")
+                _d_lbl = ev.get("label")
+                if isinstance(_d_id, str) and _d_id:
+                    _d_labels = (
+                        [_d_lbl] if isinstance(_d_lbl, str)
+                        and _d_lbl in SKOS_ENTITY_LABELS
+                        else list(SKOS_ENTITY_LABELS)
+                    )
+                    for _dl in _d_labels:
+                        _d_prefix = f"TAGGED:{_dl}:{_d_id}->Concept:"
+                        for _ek in [k for k in edges
+                                    if k.startswith(_d_prefix)]:
+                            edges.pop(_ek, None)
         elif t in (
             "PointAdded", "PointRevised", "PointPromoted",
             "OperatorAdded", "OperatorPromoted",
@@ -4126,12 +4145,7 @@ def _fold_journal_skos(
                             "origin": "runtime",
                         }
                 wanted_cids.add(cid)
-                if not _p_suppressed:
-                    edges[skos_edge_key("TAGGED", "Point", pid, "Concept", cid)] = {}
-            if _p_suppressed:
-                # A snapshot later deleted still mints its Concepts (live/
-                # replay have no Concept GC) but contributes no surviving edge.
-                continue
+                edges[skos_edge_key("TAGGED", "Point", pid, "Concept", cid)] = {}
             # Remove stale TAGGED edges on this Point not in wanted_cids (no Concept GC).
             prefix = f"TAGGED:Point:{pid}->Concept:"
             for ek in list(edges):
