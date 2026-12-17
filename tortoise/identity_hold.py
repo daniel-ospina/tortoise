@@ -177,6 +177,29 @@ def hold_key(kind: str, content: str) -> str:
     return hashlib.sha256(f"{kind}\0{text}".encode()).hexdigest()
 
 
+def _extract_target(op: dict) -> tuple[dict, str]:
+    """Read target/target_edge consistently and return (target_dict, malformed_tag)."""
+    if "target" in op:
+        raw = op["target"]
+    elif "target_edge" in op:
+        raw = op["target_edge"]
+    else:
+        return {}, ""
+    if isinstance(raw, dict):
+        return raw, ""
+    return {}, f"__MALFORMED__:{type(raw).__name__}:{str(raw)[:80]}"
+
+
+def _target_kind_key(target: dict, *, case_fold: bool) -> str:
+    """Distinguish omitted vs explicit blank/invalid/mechanism target kinds (#16261)."""
+    if "op_type" not in target:
+        return "__OMITTED__"
+    raw = target["op_type"]
+    if not isinstance(raw, str):
+        return f"__NONSTR__:{type(raw).__name__}:{raw!r}"
+    return raw.strip().upper() if case_fold else raw
+
+
 def operator_identity(op: object) -> tuple[str, str, str, str]:
     """The identity of ONE operator, for deduping the edges a hold carries.
 
@@ -191,52 +214,42 @@ def operator_identity(op: object) -> tuple[str, str, str, str]:
     """
     if not isinstance(op, dict):
         return ("", "", "", "")
-    target = op.get("target") or op.get("target_edge") or {}
-    if not isinstance(target, dict):
-        target = {}
+    target, malformed = _extract_target(op)
+    target_id = malformed or (
+        f"{_WS.sub(' ', str(target.get('src', '') or '').strip())}"
+        f"\0{_WS.sub(' ', str(target.get('dst', '') or '').strip())}"
+        f"\0{_target_kind_key(target, case_fold=True)}"
+    )
     return (
         _WS.sub(" ", str(op.get("src", "") or "").strip()),
         _WS.sub(" ", str(op.get("dst", "") or "").strip()),
         str(op.get("op_type", "") or "").upper(),
-        f"{_WS.sub(' ', str(target.get('src', '') or '').strip())}"
-        f"\0{_WS.sub(' ', str(target.get('dst', '') or '').strip())}"
-        f"\0{str(target.get('op_type', '') or '').upper()}",
+        target_id,
     )
 
 
 def drain_identity(op: object) -> tuple[str, str, str, str]:
-    """The identity the DRAIN dedupes a re-emitted edge on — pass 2's own.
+    """The identity the DRAIN dedupes a re-emitted edge on — pass 2's own (#16261).
 
-    ⛔ It is NOT `operator_identity` (#10997 review round 5, P2). That one is the
-    STORE's identity: whitespace-collapsed, case preserved, and carrying the
-    target's DECLARED `op_type`. The drain compares a restored edge against the
-    operator the run re-emitted, so it has to fold exactly what pass 2 folds or
-    it fails to recognise its own twin and emits it twice:
-
-    * endpoints are case-folded (the operator pass resolves through
-      `extractor_v2._norm`), so a re-emission spelled in a different case is the
-      SAME edge — `operator_identity` keeps them apart, and both reached
-      `payload_operators` byte-identical after resolution;
-    * the target's declared `op_type` is NOT part of it, because pass 2 coerces
-      every MITIGATES target to `IMPL` — two MITIGATES differing only there are
-      the same edge in the payload.
-
-    The target's endpoint PAIR still belongs in the identity: two MITIGATES on
-    one (src, dst) that attack different edges are two edges, and collapsing them
-    dropped the second plus its materialised target IMPL with no warning.
+    Case-folds endpoints and canonical valid target mechanisms (``IMPL`` /
+    ``COHERENCE`` / ``NAND``) matching pass 2, while preserving distinctions between
+    omitted, blank, non-string, invalid, and mechanism-specific targets so a
+    refused objection can never displace a genuine one.
     """
     if not isinstance(op, dict):
         return ("", "", "", "")
-    target = op.get("target") or op.get("target_edge") or {}
-    if not isinstance(target, dict):
-        target = {}
+    target, malformed = _extract_target(op)
 
     def _fold(value: object) -> str:
         return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
+    target_id = malformed or (
+        f"{_fold(target.get('src'))}\0{_fold(target.get('dst'))}"
+        f"\0{_target_kind_key(target, case_fold=True)}"
+    )
     return (_fold(op.get("src")), _fold(op.get("dst")),
             str(op.get("op_type", "") or "").upper(),
-            f"{_fold(target.get('src'))}\0{_fold(target.get('dst'))}")
+            target_id)
 
 
 def operators_of(rec: dict[str, Any]) -> list[dict[str, Any]]:

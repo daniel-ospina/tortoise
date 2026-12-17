@@ -4398,6 +4398,7 @@ surfaces:
   - test_16500_record_serve_skos_tags.py
   - test_16504_dream_consolidate_topics_pg_denial.py
   - test_16514_capture_intake_backpressure.py
+  - test_16527_reject_source_object_id.py
   - test_16528_two_lane_embed_seam.py
   # #16529: D1 Option A Slice 2 — bounded async write-embedding queue +
   # vendor-neutral HTTP embed server. TRIPLE registration (core/api/eval):

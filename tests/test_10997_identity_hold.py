@@ -674,14 +674,17 @@ class TestAMitigatesTargetIsPartOfTheEdge:
             "the drained edge and the run's own re-emission were emitted as TWO "
             f"operators: {second['payload']['operators']}")
 
-        # ...and two MITIGATES whose targets differ only by declared op_type are
-        # ONE edge once pass 2 coerces every target to IMPL.
+        # ...and two MITIGATES whose valid targets differ only by op_type case
+        # fold to ONE edge, while an explicit NAND target is refused cleanly.
         store2 = hold.HoldStore(tmp_path / "hold2.jsonl")
         both = {"entities": [], "events": [], "chain_notes": [],
                 "link_before_create": [], "points": points, "operators": [
                     {"src": _REF, "dst": "gamma claim", "op_type": "MITIGATES",
                      "target": {"src": "gamma claim", "dst": "delta claim",
                                 "op_type": "IMPL"}},
+                    {"src": _REF, "dst": "gamma claim", "op_type": "MITIGATES",
+                     "target": {"src": "gamma claim", "dst": "delta claim",
+                                "op_type": "impl"}},
                     {"src": _REF, "dst": "gamma claim", "op_type": "MITIGATES",
                      "target": {"src": "gamma claim", "dst": "delta claim",
                                 "op_type": "NAND"}},
@@ -694,8 +697,9 @@ class TestAMitigatesTargetIsPartOfTheEdge:
         deduped = [o for o in third["payload"]["operators"]
                    if o["op_type"] == "MITIGATES"]
         assert len(deduped) == 1, (
-            "one MITIGATES was emitted twice because the declared target "
-            f"op_type was part of the drain identity: {deduped}")
+            "equivalent case-folded MITIGATES targets emitted twice or NAND "
+            f"target was not refused: {deduped}")
+        assert deduped[0]["target"]["op_type"] == "IMPL"
 
 
 class TestTheAggregateHoldSentenceIsTrue:

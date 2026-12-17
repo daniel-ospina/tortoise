@@ -1325,3 +1325,40 @@ class TestCoMentionIsNotContainment:
         assert len(drops) == 1, drops
         assert "partOfSprint" in drops[0].reason and "one_to_many" in drops[0].reason, (
             drops[0].reason)
+
+    def test_dispatch_mitigation_counts_eligible_operators_past_mitigates(self) -> None:
+        """#16261: MAX_PAIRS_PER_FAMILY (24) in mitigation dispatch counts eligible
+        non-MITIGATES operators, not preceding MITIGATES entries."""
+        mit_prefix = [
+            {
+                "src": "caveat", "dst": "conclusion", "op_type": "MITIGATES",
+                "target": {"src": "p0", "dst": "conclusion", "op_type": "IMPL"},
+            }
+            for _ in range(5)
+        ]
+        # 25 eligible IMPL operators with distinct topic words; index 23 (24th
+        # eligible) must be reached despite 5 preceding MITIGATES entries, while
+        # index 24 (25th eligible) is capped.
+        tags = [f"topic{chr(97 + i)}{chr(97 + (i % 7))}" for i in range(25)]
+        impls = [
+            {"src": f"alpha {t} claim", "dst": f"beta {t} goal", "op_type": "IMPL"}
+            for t in tags
+        ]
+        points = [
+            {"content": f"alpha {t} claim"} for t in tags
+        ] + [
+            {"content": f"partial caveat weakens {tags[23]} reasoning"},
+            {"content": f"partial caveat weakens {tags[24]} reasoning"},
+        ]
+        out = dispatch_connections({
+            "entities": [{"name": "Atlas", "kind": "product-strategy:product"}],
+            "points": points,
+            "operators": mit_prefix + impls,
+        })
+        mit_targets = {
+            op["target_edge"]["src"]
+            for op in out["operators"]
+            if op.get("op_type") == "MITIGATES"
+        }
+        assert f"alpha {tags[23]} claim" in mit_targets, mit_targets
+        assert f"alpha {tags[24]} claim" not in mit_targets, mit_targets
