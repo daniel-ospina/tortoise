@@ -3947,21 +3947,35 @@ def model_kind_instances(
     else:
         match_stmt = "MATCH (n)"
         label_pred = f"{node_match} AND "
+    eid_expr = "coalesce(n.id, n.eventId, n.url)"
+    # Match _project_node's title selection: :Source hybrids prefer `title`,
+    # other Object/Subject nodes prefer name/url/id/eventId, with truthy fallback.
+    def _first_nonempty(cols: Sequence[str]) -> str:
+        branches = " ".join(
+            f"WHEN n.{col} IS NOT NULL AND n.{col} <> '' THEN n.{col}"
+            for col in cols
+        )
+        return f"(CASE {branches} ELSE '' END)"
+
+    title_expr = (
+        f"(CASE WHEN 'Source' IN labels(n) THEN {_first_nonempty(('title', 'name', 'url', 'id', 'eventId'))} "
+        f"ELSE {_first_nonempty(('name', 'url', 'id', 'eventId'))} END)"
+    )
     where_clause = (
         f"WHERE {label_pred}{_NON_OPERATOR_CLAUSE} "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+        f"AND {eid_expr} IS NOT NULL AND {eid_expr} <> '' "
         f"AND {alive_filter}{kind_clause} "
     )
     count_rows = g.ro_query(
-        f"{match_stmt} {where_clause}RETURN count(n)",
+        f"{match_stmt} {where_clause}RETURN count(DISTINCT {eid_expr})",
         params=dict(kind_params),
     ).result_set
     reported_total = int(count_rows[0][0] or 0) if count_rows else 0
     rows_query = (
         f"{match_stmt} {where_clause}"
-        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) "
-        "ORDER BY toLower(coalesce(n.name, n.url, n.id, n.eventId, '')), "
-        "coalesce(n.id, n.eventId, n.url, '')"
+        f"RETURN {eid_expr} AS eid, labels(n), properties(n) "
+        f"ORDER BY toLower({title_expr}), {eid_expr}"
     )
     if visibility is None:
         row_params = {**kind_params, "skip": start, "limit": cap}
