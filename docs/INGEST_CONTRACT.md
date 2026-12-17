@@ -358,4 +358,5 @@ Ingest continues to work if embeddings are unavailable; retrieval falls back to 
 
 - `batch_id` is a deterministic, content-derived identifier stamped on every Point (claims, operators, relevance modifiers) and direct edge created or adopted by a bundle.
 - Entities and Sources are outside `batch_id` stamp scope (`Subject`/`Object` entities are name-keyed, `Source` nodes are URL-keyed, and `Event`/`Document` items are append-only).
-- `batch_id` stamps survive journal rebuilds (`tortoise rebuild`) and are preserved across edge transfers when a claim is superseded.
+- `batch_id` stamps are preserved across edge transfers when a claim is superseded.
+- An in-place rebuild of the same store (`tortoise rebuild`) restores `batch_id` on Points from the pre-wipe graph snapshot; a fresh-store rebuild from the journal alone does not restore `batch_id` today.

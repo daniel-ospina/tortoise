@@ -282,6 +282,8 @@ ontology:
 Declare domain edges between kinds:
 
 ```yaml
+depends_on: [product-strategy]  # top-level: required when a relation targets another pack's kind
+
 ontology:
   relations:
     - predicate: implements
@@ -292,6 +294,8 @@ ontology:
       cardinality: many_to_many
       nearMisses: [related]
 ```
+
+A `fromKind`/`toKind` in another pack's namespace requires that namespace in the top-level `depends_on` list; `core` and your own namespace always resolve.
 
 - **Writable vs declaration-only:** Declaring `mechanism: IMPL` or `NAND` binds the verb to the epistemic operator write path (`tortoise_link_entities`). Structural core predicates (such as `hasPart`, `dependsOn`, `ownedBy`, `managedBy`, `authoredBy`, `participatesIn`, `related`, `wasDerivedFrom`, `references`, `realises`, `serves`, `access`) bind to the structural edge path. If a relation is meant purely for documentation with no write mechanism, add `declarationOnly: true` to silence validation warnings.
 - **Warn-not-block:** Validation reports relation write verdicts (`writable`, `declaration-only`, or `predicate-not-in-allowlist`) as warnings rather than blocking pack load.
@@ -353,6 +357,8 @@ ontology:
 
 Supported constraint types: `sumBound`, `capacity`, `exclusive`, and `singleOwner`. Valid quantitative units are `pct`, `seat`, `person`, `hour`, `fte`, `day`, and `slot`. Valid `scope` dimensions are `[period]`.
 
+⚠️ `sumBound` and `capacity` are computed and gated today. `exclusive` and `singleOwner` are accepted and validated, but their cardinality check is not yet consulted by the capture path or evals, so declaring one changes nothing in the pipeline yet.
+
 ## Authoring, validating, and enabling packs
 
 ### 1. Scaffold and validate with the CLI
@@ -385,8 +391,8 @@ tortoise pack validate packs/mydomain --json
 - **Inspect or update a graph's active packs via REST:**
   - `GET /v1/packs` — list active packs for the default graph
   - `GET /v1/graphs/{graph_id}/packs?org_id={org_id}` — list configured packs, available catalog packs, and current `revision`
-  - `PUT /v1/graphs/{graph_id}/packs?org_id={org_id}` — replace the desired active/disabled pack set for a graph (required `expected_revision` guards against concurrent overwrites — a mismatch is `409` with the current revision; omit a namespace to remove it)
-  - `POST /v1/graphs` — optionally pass `packs: [{namespace, status}]` when creating a new graph (signed-in Dashboard session, `owner` or `admin` role for `packs`; key-driven provisioning uses `POST /v1/organizations/{org_id}/graphs` with a `graphs:create` key)
+  - `PUT /v1/graphs/{graph_id}/packs?org_id={org_id}` — replace the desired active/disabled pack set for a graph; the body requires `packs` and the current `expected_revision` (a mismatch returns `409` with the current revision; omit a namespace to remove it)
+  - `POST /v1/graphs` — requires `org_id` and `name` in the body; optionally pass `packs: [{namespace, status}]` when creating a new graph (signed-in Dashboard session, `owner` or `admin` role for `packs`; key-driven provisioning uses `POST /v1/organizations/{org_id}/graphs` with a `graphs:create` key)
 
 #### Self-hosted
 

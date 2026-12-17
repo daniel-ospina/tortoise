@@ -154,8 +154,12 @@ ontology:
   # Quantitative or exclusivity rules checked across claims:
   #   type: sumBound    — values of `on` within `scope` must not exceed `bound` in `unit`
   #   type: capacity    — capacity in `unit` against demand (optional `capacityByUnit` mapping)
-  #   type: exclusive   — instances of `on` cannot both hold
-  #   type: singleOwner — exactly one holder for `on`
+  #   type: exclusive   — instances of `on` cannot both hold (accepted, NOT yet enforced by capture/evals)
+  #   type: singleOwner — exactly one holder for `on` (accepted, NOT yet enforced by capture/evals)
+  #
+  # ⚠️ sumBound and capacity ARE computed and gated. exclusive and singleOwner are
+  # validated but their cardinality check has no pipeline caller yet, so declaring
+  # one changes nothing until that wiring lands.
   #
   # Supported units: pct, seat, person, hour, fte, day, slot.
   # Supported scope keys: [period].
