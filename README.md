@@ -91,7 +91,7 @@ Or add to `.mcp.json`:
 Once connected, your agent has **29 MCP tools** covering knowledge creation, hybrid search, confidence checks, decision ranking, ingestion, and source management. See the [MCP tool surface](docs/product/mcp-sdk-surface.md) and the [REST API reference](https://premiselabs.co/docs#api).
 
 - **Expansion packs:** Customize your graph's domain kinds and topic hierarchies via the Dashboard (**Settings → Configured packs**), `POST /v1/packs/manifests`, or local YAML manifests. See [docs/EXPANSION_PACKS.md](docs/EXPANSION_PACKS.md).
-- **Portable SKOS export:** Export graphs as W3C SKOS JSON-LD 1.1 or RDF Turtle with `tortoise export --format jsonld|turtle` or `GET /v1/graphs/{graph_id}/export?org_id={org_id}&format=jsonld|turtle`.
+- **Portable SKOS export:** Export graphs as JSON-LD 1.1 or RDF Turtle carrying W3C SKOS hierarchies with `tortoise export --format jsonld|turtle` or `GET /v1/graphs/{graph_id}/export?org_id={org_id}&format=jsonld|turtle` (owner session).
 
 ## Client & server packages
 

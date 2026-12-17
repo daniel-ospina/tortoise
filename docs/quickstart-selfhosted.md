@@ -173,7 +173,7 @@ tortoise index directory ~/notes --db "$TORTOISE_DB_URI" --corpus-name my-notes
 
 #### Indexing notes
 
-- **Embedded full-text search:** Embedded FalkorDBLite does not maintain a full-text index, so `tortoise_search_knowledge(mode="full_text")` requires server-mode FalkorDB (`docker://` / `redis://` / `rediss://`).
+- **Embedded full-text search:** Embedded FalkorDBLite does not maintain a full-text index, so the full-text search leg of `tortoise_search_knowledge(mode="hybrid", query=...)` requires server-mode FalkorDB (`docker://` / `redis://` / `rediss://`).
 - **After a journal rebuild:** Re-run `tortoise index directory <dir>` after `tortoise rebuild` to restore session and meeting provenance edges.
 - **Resume fast-skip:** Resuming with a progress file skips files with identical `(size, mtime)`. Re-run without the progress file to force a full re-read.
 

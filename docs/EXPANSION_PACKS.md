@@ -69,14 +69,14 @@ ontology:
             required: true
             cardinality: one
         pipeline:
-          defaultStage: draft
+          defaultStage: stg_draft
           stages:
-            - {id: draft, label: Draft, order: 0, slot: entry}
-            - {id: active, label: Active, order: 1, slot: active}
-            - {id: closed, label: Closed, order: 2, slot: terminal, outcome: completed}
+            - {id: stg_draft, label: Draft, order: 0, slot: entry}
+            - {id: stg_active, label: Active, order: 1, slot: active}
+            - {id: stg_closed, label: Closed, order: 2, slot: terminal, outcome: completed}
         folds:
           - event: contractSigned
-            stage: active
+            stage: stg_active
 
     # 2. Domain event kind (schemeRole: kind)
     - slug: mydomain:contractSigned
@@ -113,7 +113,7 @@ ontology:
       cardinality: many_to_many
 
   hierarchies:
-    - path: "Contract → Milestone"
+    - path: "Contract → WorkItem"
       type: hasPart
 
   chains:
@@ -293,7 +293,7 @@ ontology:
       nearMisses: [related]
 ```
 
-- **Writable vs declaration-only:** Declaring `mechanism: IMPL` or `NAND` binds the verb to the epistemic operator write path (`tortoise_link_entities`). Structural core predicates (`hasPart`, `dependsOn`, `ownedBy`, `managedBy`, `authoredBy`, `participatesIn`, `related`, `wasDerivedFrom`, `references`, `realises`, `serves`, `access`) bind to the structural edge path. If a relation is meant purely for documentation with no write mechanism, add `declarationOnly: true` to silence validation warnings.
+- **Writable vs declaration-only:** Declaring `mechanism: IMPL` or `NAND` binds the verb to the epistemic operator write path (`tortoise_link_entities`). Structural core predicates (such as `hasPart`, `dependsOn`, `ownedBy`, `managedBy`, `authoredBy`, `participatesIn`, `related`, `wasDerivedFrom`, `references`, `realises`, `serves`, `access`) bind to the structural edge path. If a relation is meant purely for documentation with no write mechanism, add `declarationOnly: true` to silence validation warnings.
 - **Warn-not-block:** Validation reports relation write verdicts (`writable`, `declaration-only`, or `predicate-not-in-allowlist`) as warnings rather than blocking pack load.
 - **Qualified `access`:** When `semantics: access`, also declare `qualifier: read | write | read-write`.
 
@@ -386,7 +386,7 @@ tortoise pack validate packs/mydomain --json
   - `GET /v1/packs` — list active packs for the default graph
   - `GET /v1/graphs/{graph_id}/packs?org_id={org_id}` — list configured packs, available catalog packs, and current `revision`
   - `PUT /v1/graphs/{graph_id}/packs?org_id={org_id}` — replace the desired active/disabled pack set for a graph (pass `expected_revision` to prevent concurrent overwrites; omit a namespace to remove it)
-  - `POST /v1/graphs` — optionally pass `packs: [{namespace, status}]` when creating a new graph
+  - `POST /v1/graphs` — optionally pass `packs: [{namespace, status}]` when creating a new graph (signed-in Dashboard session, `owner` or `admin` role for `packs`; key-driven provisioning uses `POST /v1/organizations/{org_id}/graphs` with a `graphs:create` key)
 
 #### Self-hosted
 
@@ -407,7 +407,7 @@ Both surfaces run the same shared manifest validator. Two differences apply to h
 
 1. **Validate** — `tortoise pack validate <dir>` (or `--json` for machines). Runs the same schema + cross-pack validation as the daemon and prints the relation write-path verdict table (`writable` / `declaration-only` / `predicate-not-in-allowlist`). The exit code covers both registry buckets and unresolved `depends_on` references, scoped to your pack's namespace.
 2. **Extract** — mine a representative transcript with the offline/mock model and check the minted kinds (`tortoise list-kinds`, queries on the graph).
-3. **Iterate** — fix near-misses by adding `nearMisses` and `synonyms`; tighten chains with `enforcement: warn`; declare `retry` where the classifier hesitates.
+3. **Iterate** — fix near-misses by adding `nearMisses` and `altLabels`; tighten chains with `enforcement: warn`; declare `retry` where the classifier hesitates.
 
 **The offline testing recipe:** run extraction with a deterministic model (the test suite's `MockModel` / the CLI's offline default) — no network, no cost — and assert the kinds and edges the pack requires.
 

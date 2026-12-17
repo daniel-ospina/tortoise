@@ -271,7 +271,7 @@ draft_claims = sdk.list_knowledge(kind="claim", status="draft")
 
 Equivalent MCP calls:
 
-- Recall subgraph: `tortoise_check_confidence(recall=True, seed="01J8…", depth=2, completeness="core")`
+- Recall subgraph: `tortoise_check_confidence(recall=True, mode="subgraph", seed="01J8…", depth=2, completeness="core")`
 - Full-text / kind search (paginated via `limit` and `offset`): `tortoise_search_knowledge(mode="full_text", kind="statement")`
 - List claims: `tortoise_list_knowledge(kind="claim", limit=20)`
 - Ingest a document or note directly over MCP: `tortoise_ingest_knowledge(text="Architecture note...", title="Design Spec")`
@@ -301,8 +301,8 @@ Tortoise is append-only by default so provenance stays intact:
 | Need | MCP tool | Behavior |
 |---|---|---|
 | Replace a wrong claim with a corrected one | `tortoise_supersede_knowledge(old_id="01J8…", new_id="01J9…")` | Marks the old Point superseded, links `(new)-[:CORRECTS]->(old)`, and transfers edges according to disposition rules |
-| Retract or permanently delete an item | `tortoise_delete_knowledge(id="01J8…", dry_run=True)` | Previews affected edges and returns a confirmation token; pass `confirmation="<token>"` to confirm deletion |
-| Update metadata or promote a draft claim | `tortoise_update_knowledge(id="01J8…", props={"status": "live"})` | Updates mutable properties or promotes a draft claim to `live` |
+| Permanently delete an item | `tortoise_delete_knowledge(id="01J8…", dry_run=True)` | Previews affected edges and returns a confirmation token; pass `confirmation="<token>"` to confirm permanent deletion |
+| Retract (invalidate), update metadata, or promote a draft claim | `tortoise_update_knowledge(id="01J8…", valid_until="2026-12-17")` or `props={"status": "live"}` | Retracts/invalidates a claim temporally without deleting history, updates mutable properties, or promotes a draft claim to `live` |
 
 To correct a wrongly ingested operator, create the corrected claims and operator, then supersede the incorrect claims so the old operator becomes inert.
 
@@ -346,7 +346,7 @@ If an ingest request times out or disconnects mid-flight, **resubmit the exact s
 
 Ingest continues to work if embeddings are unavailable; retrieval falls back to lexical/FTS search while graph structure and EP propagation stay intact.
 
-## 11. Promotion & Evidence Propagation (EP)
+## 11. Promotion & Expectation Propagation (EP)
 
 - Under `promotion_policy="gated"`, ingested Points and operators start as `draft` and remain excluded from EP belief propagation until promoted.
 - Promote draft claims with `tortoise_update_knowledge(id="01J8…", props={"status": "live"})` or `sdk.update_knowledge(id="01J8…", props={"status": "live"})`.
