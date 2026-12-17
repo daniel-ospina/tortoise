@@ -1095,7 +1095,19 @@ def _client(provider: _BearerProvider):
             "uses `httpx`): install the pairing the engine pins, or teach "
             "mcp_client._client() the installed shape.")
 
-    transport = StreamableHttpTransport(url=provider.url)
+    # #8547: the hosted MCP capture door runs server-side, where the client
+    # host's TORTOISE_CAPTURE is unreadable, so the thin client carries the host
+    # consent as the same client-config header the stdio bridge sends. Absent
+    # it the server refuses capture with 403.
+    from tortoise.capture_consent import (
+        CAPTURE_CONSENT_HEADER,
+        capture_consent_enabled,
+    )
+    capture_headers = (
+        {CAPTURE_CONSENT_HEADER: "1"} if capture_consent_enabled() else {}
+    )
+    transport = StreamableHttpTransport(url=provider.url,
+                                        headers=capture_headers)
     raw = Client(
         transport,
         auth=provider,

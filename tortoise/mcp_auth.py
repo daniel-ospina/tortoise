@@ -2532,7 +2532,18 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             from_oauth_client(org.get("client_id")),
             os.environ,
             transport="mcp-http"))
-        with tenant_scope, recording_scope:
+        # #8547: the server-executed MCP capture door cannot read the client
+        # host's TORTOISE_CAPTURE, so consent travels in the request's
+        # X-Tortoise-Capture header (bridge/CLI config sets it, never the
+        # model). Bind the answer for THIS request only — an absent header is
+        # a declined answer, not an inherited one.
+        from tortoise.capture_consent import (
+            capture_consent_from_headers,
+            use_request_capture_consent,
+        )
+        capture_consent_scope = use_request_capture_consent(
+            capture_consent_from_headers(request.headers))
+        with tenant_scope, recording_scope, capture_consent_scope:
             return await call_next(request)
 
 
@@ -2578,8 +2589,14 @@ class TransportModeMiddleware(BaseHTTPMiddleware):
         from tortoise.recording_context import from_headers, use_recording_context
         recording_scope = use_recording_context(
             from_headers(request.headers, transport="mcp-http"))
+        from tortoise.capture_consent import (
+            capture_consent_from_headers,
+            use_request_capture_consent,
+        )
+        capture_consent_scope = use_request_capture_consent(
+            capture_consent_from_headers(request.headers))
         try:
-            with recording_scope:
+            with recording_scope, capture_consent_scope:
                 return await call_next(request)
         finally:
             _selfhost_transport.set(False)

@@ -1360,6 +1360,17 @@ def _headers(connection: Connection, state: dict, payload: Any) -> dict[str, str
     }
     if connection.key:  # a blank resolution is absent, never `Bearer ` + nothing
         headers["Authorization"] = f"Bearer {connection.key}"
+    # #8547: the hosted MCP capture door runs SERVER-side, so the host's
+    # TORTOISE_CAPTURE must travel with the request as the client-config
+    # consent assertion. The bridge is spawned by the harness with the user's
+    # configured env, so reading it here is a HOST signal — never one the model
+    # can set. Absent/falsy sends nothing, which the server reads as declined.
+    from tortoise.capture_consent import (
+        CAPTURE_CONSENT_HEADER,
+        capture_consent_enabled,
+    )
+    if capture_consent_enabled():
+        headers[CAPTURE_CONSENT_HEADER] = "1"
     # `initialize` STARTS a session: carrying a previous id would make the server
     # answer 404 for a session we just asked to replace, so the one recovery a
     # harness can perform would be permanently impossible.

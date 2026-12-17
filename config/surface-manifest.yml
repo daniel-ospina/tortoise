@@ -301,7 +301,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: e80be94f75f8386165b01270aedcc20feea47b54
+cut_at_commit: bf82edd4b752620a43aaf31951adf53880ca40af
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2331,9 +2331,9 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=` (text/md/CSV), `content_base64=`+`filename=`
-    (CSV/TSV/XLSX/PDF/DOCX/HTML), `url=` (public doc), `conversation=` (turns), or `items=` (batch). CONSENT (#3662):
-    `conversation=` is the agreement to record — tell the user before you call.'
+  job: 'Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=`, `content_base64=`+`filename=`, `url=`,
+    `conversation=` (turns), or `items=` (batch). CONSENT (#8547): `conversation=` needs `X-Tortoise-Capture: 1`
+    from client config; tell the user before you call.'
   dependency: declares TortoiseSDK.ingest_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs

@@ -315,6 +315,8 @@ def _assert_cursor_receipt_end_to_end(tc, cp, access: str, org_id: str,
 
     mcp_tc = _mounted_test_client(create_http_app(allowed_origins=[]))
     mcp_tc.headers.update(_mcp_headers(access))
+    # #8547: the MCP capture door requires the client host's consent assertion.
+    mcp_tc.headers["X-Tortoise-Capture"] = "1"
     with mcp_tc:
         rr = mcp_tc.post("/mcp", json={
             "jsonrpc": "2.0", "method": "tools/list", "id": 1})

@@ -4,7 +4,8 @@
 # tree, overlay the client-only shim files, then build.
 #
 # Shared modules (mcp_client.py, mcp_bridge.py, config.py, exceptions.py,
-# status_vocabulary.py) are COPIED from the canonical repo tree (tortoise/)
+# status_vocabulary.py, capture_consent.py, env_truthy.py) are COPIED from the
+# canonical repo tree (tortoise/)
 # at build time — single source of truth, zero drift. The `cp` lines below
 # ARE that source: client/shared_modules.sh derives the module set from them
 # for the CI `client` path gate and the wheel allowlists (#3805), so a
@@ -40,6 +41,11 @@ cp "$REPO_ROOT/tortoise/status_vocabulary.py" "$STAGE/tortoise/status_vocabulary
 # a local command instead of a static `Authorization` header (the harness
 # `${VAR}` expansion is a capture, not a lookup — see the module docstring).
 cp "$REPO_ROOT/tortoise/mcp_bridge.py" "$STAGE/tortoise/mcp_bridge.py"
+# #8547: the client-carried MCP capture consent contract — the bridge and the
+# direct thin client both read TORTOISE_CAPTURE through this ONE predicate
+# (capture_consent -> env_truthy), so both modules ship in the thin wheel.
+cp "$REPO_ROOT/tortoise/capture_consent.py" "$STAGE/tortoise/capture_consent.py"
+cp "$REPO_ROOT/tortoise/env_truthy.py" "$STAGE/tortoise/env_truthy.py"
 
 # Client-only shim files (checked into client/ — NOT copies of the engine's
 # __init__, which imports redislite).

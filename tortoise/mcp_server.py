@@ -12424,9 +12424,12 @@ def tortoise_session_capture(conversation: list[dict],
                              model: str | None = None) -> dict:
     """File an agent session into the graph (T3 workflows prompt surface).
 
-    Server-enforced gates (identical to POST /v1/sessions — VERIFIED order,
-    #2093 S2 amendment): boundary 422 (invalid harness/shape — SessionRequest
-    construction below) -> 429 (capture capacity saturated) / 409 (duplicate
+    Server-enforced gates: 403 (missing client-carried consent assertion,
+    #8547 — the caller supplies ``conversation=``, so the client host's
+    explicit consent must arrive in the request's ``X-Tortoise-Capture``
+    header; the connection alone is not consent) -> boundary 422
+    (invalid harness/shape — SessionRequest construction below) -> 429
+    (capture capacity saturated) / 409 (duplicate
     in-flight capture of the same session_id — both raised by the admission
     reservation at ``_reserve_capture_slot`` below, #3060/#3129) -> 409
     (recording off) -> 400 (turn cap) -> 422 (empty/blank transcript) -> 402
@@ -12465,6 +12468,18 @@ def tortoise_session_capture(conversation: list[dict],
                                      "tortoise_session_capture tool files to Tortoise "
                                      "Cloud (server-enforced recording + receipts); "
                                      "self-hosted stdio capture is not available."})
+    # #8547: the caller supplies ``conversation=``, and this tool executes on
+    # the server where the client host's TORTOISE_CAPTURE is unreadable. A
+    # prompt-injected or confused agent must not be able to file arbitrary
+    # content the user never agreed to send, so consent travels as the
+    # client-config-set header bound by the MCP middleware; absent/falsy is
+    # DECLINED (fail closed).
+    from tortoise.capture_consent import mcp_capture_declined_reason
+    _consent_declined = mcp_capture_declined_reason()
+    if _consent_declined is not None:
+        return _SafeError({"error": _consent_declined,
+                           "code": "capture_consent_required",
+                           "status": 403})
     from tortoise.session_attribution import (
         derive_machine_id,
         sanitize_attribution_field,

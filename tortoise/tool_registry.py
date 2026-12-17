@@ -1045,11 +1045,12 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "session recording enabled (the dashboard 'Data sources > Agent sessions' "
                     "toggle); if the call fails, tell the user it wasn't filed and do NOT "
                     "retry. Consent: this tool runs server-side and cannot read the caller's "
-                    "TORTOISE_CAPTURE, so calling it IS the agreement to record the session "
-                    "(#3662, Option 1 — connecting the agent is the agreement); tell the user "
-                    "you are filing the session before you call, so they can decline. Requires "
-                    "hosted mode — stdio/self-hosted returns an honest error "
-                    "(no local fallback that bypasses the capture pipeline).",
+                    "TORTOISE_CAPTURE, so capture requires the client-config consent header "
+                    "X-Tortoise-Capture: 1 (the bridge forwards TORTOISE_CAPTURE=1) — "
+                    "absent/falsy returns 403 (#8547); tell the user you are filing the "
+                    "session before you call, so they can decline. Requires hosted mode — "
+                    "stdio/self-hosted returns an honest error (no local fallback that "
+                    "bypasses the capture pipeline).",
         risk="write",
         http_policy=True,
         # Custom handler in mcp_server.py — the REST /v1/sessions route stays
@@ -2129,11 +2130,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_ingest_knowledge",
         id="surface.ingest_knowledge",
         description="Ingest & extract knowledge (#15761 row 16). Pass ONE of: "
-                    "`text=` (text/md/CSV), `content_base64=`+`filename=` "
-                    "(CSV/TSV/XLSX/PDF/DOCX/HTML), `url=` (public doc), "
+                    "`text=`, `content_base64=`+`filename=`, `url=`, "
                     "`conversation=` (turns), or `items=` (batch). CONSENT "
-                    "(#3662): `conversation=` is the agreement to record — "
-                    "tell the user before you call.",
+                    "(#8547): `conversation=` needs `X-Tortoise-Capture: 1` "
+                    "from client config; tell the user before you call.",
         risk="destructive",
         http_policy=True,
         sdk_method="ingest_knowledge",
@@ -2142,9 +2142,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_mine_knowledge_from_session",
         id="surface.mine_knowledge_from_session",
         description="Retired forward into tortoise_ingest_knowledge (#15761, row 16). "
-                    "Pass `conversation=` (session turns; CONSENT #3662: calling "
-                    "with `conversation=` is the agreement to record — tell the "
-                    "user before you call) or `items=` (distilled batch).",
+                    "Pass `conversation=` (session turns; CONSENT #8547: needs "
+                    "`X-Tortoise-Capture: 1` from client config — tell the user before "
+                    "you call) or `items=` (distilled batch).",
         risk="destructive",
         http_policy=True,
         sdk_method="ingest_knowledge",

@@ -34,30 +34,35 @@ Consumers:
     transmission; that method (and its consent-first refusal) was deleted by
     #4282, so the primitive's own re-check is now the ONLY enforcement point
     on this path — kept so a future caller cannot bypass consent by calling it
-    directly. Two ENFORCEMENT points, one predicate — the verdict string comes
-    from ``capture_declined_reason`` below.
+    directly. The SDK's client-side session-CAPTURE lane
+    (``TortoiseSDK.ingest_knowledge(conversation=...)`` → the private
+    ``_capture_session``) is gated the same way (#8547): its public door refuses
+    FIRST and the primitive re-checks, because it runs where the host's switch
+    IS readable and egresses each turn to the configured BYOK extractor
+    provider (as well as writing the graph backend). Two ENFORCEMENT points
+    on each path, one predicate — the verdict string comes from
+    ``capture_declined_reason`` below.
 
-NOT gated here — the MCP door is SETTLED by owner ruling (#3662, Option 1),
-and this is NOT the complete list (the two Pi surfaces are ungated too; every
-enumeration lives in the docs' seam lists, #3662):
+NOT gated by the client env var alone — the hosted MCP door carries its own
+consent signal, and this is NOT the complete list (the two Pi surfaces are
+ungated too; every enumeration lives in the docs' seam lists, #3662 / #8547):
   * ``tortoise/mcp_server.py::tortoise_session_capture`` executes SERVER-side
     (it answers "session capture requires hosted mode" for stdio/self-host),
-    so the client host's ``TORTOISE_CAPTURE`` is unreadable there. Its gate is
-    the server policy ``session_recording`` — default-ON, ToS-covered, an
-    off-switch and explicitly NOT a consent gate (#1927). A client-side
-    predicate cannot reach it; gating it would need a CLIENT-CARRIED signal
-    (an MCP request header). That is a **decided deliberate departure, not an
-    open question** (#3662, Option 1, owner ruling 2026-10-13): the explicit
-    agent invocation IS the agreement, and the §6 disclosure obligation lives
-    in the tool description the recording agent reads, not in this comment.
-    OVERRIDES the per-session-opt-in default; the marker is on #3662.
-  * ``TortoiseSDK.capture_session`` wrote to the GRAPH (embedded, or
-    ``TORTOISE_DB_URI``) AND sent each turn to the configured BYOK extractor
-    provider. It was out of scope here because gating it would also refuse
-    pure local writes — but it was NOT egress-free: the provider leg transmits
-    regardless of which backend ``TORTOISE_DB_URI`` names. The method itself
-    was deleted by #4282; the shared capture primitive it used survives, so
-    this note still governs any future synchronous SDK capture lane.
+    so the client host's ``TORTOISE_CAPTURE`` is unreadable there. Because
+    presence of a connection is NOT consent (#8547: a confused or
+    prompt-injected agent could otherwise file arbitrary caller-supplied
+    ``conversation=`` content), the MCP door requires the client-carried
+    consent assertion ``X-Tortoise-Capture: 1`` on the request (a header is set
+    by the client's own configuration, not by the model). ``tortoise.mcp_bridge``
+    forwards it from the host's ``TORTOISE_CAPTURE``. Absent/falsy refuses the
+    capture; the server policy ``session_recording`` still applies on top.
+  * ``TortoiseSDK._capture_session`` (the private body that survives #4282's
+    removal of the public ``capture_session``, driven by the public
+    ``ingest_knowledge(conversation=...)`` arm) wrote to the GRAPH (embedded,
+    or ``TORTOISE_DB_URI``) AND sent each turn to the configured BYOK extractor
+    provider. That provider leg is a content-bearing egress, so the capture
+    now fails closed on ``capture_declined_reason()`` before any extraction or
+    egress — the client-side switch IS readable here (#8547).
   * the ambient INDEXER sweep (``tortoise index directory <corpus> --metadata``,
     which the Claude Code ``session-end.sh`` hook runs unconditionally, outside
     its ``TORTOISE_CAPTURE`` branch) sends conversation-derived text to the
@@ -66,10 +71,9 @@ enumeration lives in the docs' seam lists, #3662):
     test-only ``TORTOISE_INDEX_NO_NETWORK``, which forces metadata extraction off
     at the SDK boundary (``sdk.py`` honors it at both ``index_file`` and
     ``index_directory``).
-    All three seams can transmit, and this one egresses AMBIENTLY — with no user
-    action at all — so an absolute "no transcript leaves the machine" promise is
-    wrong for more than one surface, and only "on the consent-gated paths" is
-    true.
+    This seam egresses AMBIENTLY — with no user action at all — so an absolute
+    "no transcript leaves the machine" promise is wrong for more than one
+    surface, and only "on the consent-gated paths" is true.
 
 The truthy vocabulary is NOT declared here: it delegates to the tree's single
 declared contract, `tortoise/env_truthy.py` (#4097), so this module cannot drift
@@ -79,7 +83,9 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from tortoise.env_truthy import TRUTHY
@@ -90,6 +96,12 @@ from tortoise.env_truthy import TRUTHY
 #: `TORTOISE_CAPTURE_WORKERS` / `TORTOISE_CAPTURE_IN_FLIGHT` — the bare name is
 #: the consent switch.)
 CAPTURE_OPT_IN_ENV = "TORTOISE_CAPTURE"
+
+#: The client-carried consent assertion for the SERVER-executed MCP capture
+#: door (#8547). A header rather than the env var because the MCP tool runs on
+#: the hosted server, where the client host's environment is unreadable; a
+#: config-set header is a host signal the model cannot forge (#3662 Option C).
+CAPTURE_CONSENT_HEADER = "X-Tortoise-Capture"
 
 #: The whitespace trimmed before the truthy comparison. Deliberately the ASCII
 #: POSIX set (space/tab/CR/LF/VT/FF) and NOT `str.strip()`'s full `isspace()`
@@ -103,6 +115,16 @@ _ASCII_WS = " \t\r\n\v\f"
 CAPTURE_DECLINED_HINT = (
     "capture is off — session capture requires explicit consent; "
     f"set {CAPTURE_OPT_IN_ENV}=1 to enable it (see docs/quickstart-cloud.md)"
+)
+
+#: Shown when the server-executed MCP capture door receives no consent
+#: assertion. Names BOTH ways a real client sends it so the caller can fix the
+#: config rather than asking the model to retry.
+CAPTURE_MCP_CONSENT_HINT = (
+    "capture declined — server-side MCP session capture requires the client's "
+    f"explicit consent header {CAPTURE_CONSENT_HEADER}: 1 "
+    f"(the tortoise MCP bridge sends it when {CAPTURE_OPT_IN_ENV}=1 is set in "
+    "its environment; see docs/quickstart-cloud.md)"
 )
 
 #: The one-time migration notice is *written to disk*, not only printed: a
@@ -124,6 +146,64 @@ def capture_consent_enabled(env: Mapping[str, str] | None = None) -> bool:
     """
     source = os.environ if env is None else env
     return str(source.get(CAPTURE_OPT_IN_ENV, "")).strip(_ASCII_WS).lower() in TRUTHY
+
+
+def capture_consent_from_headers(
+    headers: Mapping[str, object] | None,
+) -> bool:
+    """Did THIS request carry the client's affirmative capture consent?
+
+    Case-insensitive header lookup, and the same truthy vocabulary as the env
+    predicate (``TRUTHY``, ASCII-whitespace-trimmed) so the two spellings of
+    the consent contract cannot disagree. Unset / blank / falsy / unknown ->
+    False (fail closed).
+    """
+    if not headers:
+        return False
+    for key, value in headers.items():
+        if str(key).strip().lower() != CAPTURE_CONSENT_HEADER.lower():
+            continue
+        if isinstance(value, (bytes, bytearray)):
+            try:
+                value = value.decode("utf-8", "replace")
+            except Exception:
+                return False
+        return str(value).strip(_ASCII_WS).lower() in TRUTHY
+    return False
+
+
+#: The per-request MCP consent answer, bound by the HTTP middleware from the
+#: request's ``X-Tortoise-Capture`` header. ``None`` means no request context
+#: was bound (e.g. a direct in-process call); the MCP door treats anything but
+#: an explicit True as declined.
+_request_capture_consent: ContextVar[bool | None] = ContextVar(
+    "tortoise_request_capture_consent", default=None)
+
+
+def set_request_capture_consent(granted: bool | None):
+    """Bind the per-request consent answer; returns the ContextVar token."""
+    return _request_capture_consent.set(granted)
+
+
+@contextmanager
+def use_request_capture_consent(granted: bool | None) -> Iterator[None]:
+    """Bind the request's consent answer for the duration of the block."""
+    token = _request_capture_consent.set(granted)
+    try:
+        yield
+    finally:
+        _request_capture_consent.reset(token)
+
+
+def mcp_capture_declined_reason() -> str | None:
+    """Refusal message for the MCP capture door when consent is absent, else None.
+
+    Only an explicit affirmative answer bound from the request header clears
+    the gate — an unbound context (``None``) is DECLINED, never a pass.
+    """
+    if _request_capture_consent.get() is True:
+        return None
+    return CAPTURE_MCP_CONSENT_HINT
 
 
 def capture_declined_reason() -> str | None:

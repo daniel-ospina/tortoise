@@ -165,7 +165,14 @@ export TORTOISE_CAPTURE=1     # truthy values: 1 | true | yes | on
 
 Notes on other surfaces:
 
-- Calling the MCP tool **`tortoise_ingest_knowledge`** directly from an agent is an explicit capture action governed by your graph's recording policy (`tortoise_graph_set_recording`), not `TORTOISE_CAPTURE`.
+- The hosted MCP capture tool (`tortoise_ingest_knowledge(conversation=...)`, also the retired
+  `tortoise_session_capture`) runs server-side, where your `TORTOISE_CAPTURE` cannot be read. It
+  requires the client-carried consent header **`X-Tortoise-Capture: 1`** (absent/falsy is refused
+  with 403) in addition to your graph's recording policy (`tortoise_graph_set_recording`). The
+  stdio bridge sends that header automatically when `TORTOISE_CAPTURE=1` is set in its own
+  environment — add `"TORTOISE_CAPTURE": "1"` to the `env` block of the bridge config above to
+  opt in. Direct HTTP MCP clients must send the header in their connection config.
+- The client-side SDK capture lane `TortoiseSDK.ingest_knowledge(conversation=...)` requires the same `TORTOISE_CAPTURE=1` opt-in: it runs where your setting is readable and sends each turn to the configured extractor provider as well as writing the graph.
 - Installing the Pi capture extension (`tortoise install pi`) acts as an explicit opt-in for Pi session shutdown capture.
 - You can check your current capture consent state anytime with `tortoise doctor`.
 

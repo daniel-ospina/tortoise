@@ -25915,6 +25915,18 @@ class TortoiseSDK:
         """
         from datetime import datetime, timezone
 
+        # #8547: the shared client-side capture primitive re-checks the #3615
+        # consent predicate. Every other gated client transmission path fails
+        # closed on `TORTOISE_CAPTURE=1`; this lane writes the graph AND sends
+        # each turn to the configured BYOK extractor provider by default, so an
+        # unconsented call must not reach `_build_session_llm_extractor` or the
+        # graph. Raised, not returned: a dict-shaped refusal could be merged into
+        # a caller's response as a successful receipt (the `_post_commit` rule).
+        from tortoise.capture_consent import capture_declined_reason
+        declined = capture_declined_reason()
+        if declined is not None:
+            raise PermissionError(declined)
+
         # #9599: the same door rule as ``commit_session``'s, in the SAME ORDER —
         # the caller's RAW argument is diagnosed first, then the mint — so the
         # two doors cannot disagree about any input shape (a review finding: an
@@ -81005,6 +81017,20 @@ class TortoiseSDK:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
             return out if isinstance(out, dict) else {"result": out}
         if conversation is not None:
+            # #8547: consent FIRST — this is the client-side SDK capture lane
+            # (`TortoiseSDK.ingest_knowledge(conversation=...)` -> the private
+            # `_capture_session`), the successor of the retired public
+            # `capture_session`/#3662 sibling. It runs where the host's
+            # `TORTOISE_CAPTURE` switch IS readable AND it egresses each turn to
+            # the configured BYOK extractor provider, so it refuses before any
+            # extraction or graph write. The private primitive re-checks, so a
+            # future caller cannot bypass the gate. One predicate
+            # (`capture_consent.capture_declined_reason`), two enforcement
+            # points (defense in depth, same as `_post_commit`/#3662).
+            from tortoise.capture_consent import capture_declined_reason
+            declined = capture_declined_reason()
+            if declined is not None:
+                raise PermissionError(declined)
             _conv_denial = _published_cache_fold_denial()
             if _conv_denial is not None:
                 _raise_cache_fold_quota_exceeded(_conv_denial)
