@@ -20924,6 +20924,40 @@ class FalkorProjection(
                 params={"cid": _det_cid},
             )
 
+        def _ensure_placeholder_concept(_det_cid: str, _label: str) -> None:
+            _row = self.g.query(
+                "MATCH (c:Concept {id:$cid}) RETURN count(c)",
+                params={"cid": _det_cid},
+            ).result_set
+            if _row and _row[0][0]:
+                return
+            from tortoise.concept_cache import (
+                DEFAULT_TOPIC_SCHEME_ID,
+                DEFAULT_TOPIC_SCHEME_SLUG,
+            )
+            from tortoise.ids import normalize_tag_name
+
+            self.g.query(
+                "MERGE (s:ConceptScheme {id:$sid}) "
+                "ON CREATE SET s.slug=$sslug, s.role='topic', "
+                "              s.governanceMode='open', s.title='Topics' "
+                "MERGE (c:Concept {id:$cid}) "
+                "ON CREATE SET c.schemeId=$sid, c.schemeRole='topic', "
+                "              c.slug=$slug, c.prefLabel=$pref, "
+                "              c.altLabels=[], c.status='live', "
+                "              c.origin='runtime'",
+                params={
+                    "sid": DEFAULT_TOPIC_SCHEME_ID,
+                    "sslug": DEFAULT_TOPIC_SCHEME_SLUG,
+                    "cid": _det_cid,
+                    "slug": normalize_tag_name(_label) or _det_cid,
+                    "pref": _label,
+                },
+            )
+            _inv = getattr(self, "_invalidate_graph_concept_cache", None)
+            if _inv is not None:
+                _inv()
+
         def _sim_reconcile_labels(_elbl, _eid, _lbls) -> None:
             from tortoise.concept_cache import (
                 DEFAULT_TOPIC_SCHEME_SLUG,
@@ -20941,6 +20975,11 @@ class FalkorProjection(
                     _sim_tagged_edges.discard((_elbl, _eid, _det))
                     if not any(e[2] == _det for e in _sim_tagged_edges):
                         _delete_orphan_placeholder(_det)
+                    else:
+                        # Another holder survives in the journal at this seq;
+                        # the graph fold's final-graph orphan delete must not
+                        # remove the Concept it is still attached to.
+                        _ensure_placeholder_concept(_det, _lbl)
 
         for _seq, _ord, _kind, _tev in _skos_timeline:
             if _kind == "mint_concepts":

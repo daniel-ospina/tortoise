@@ -4199,6 +4199,11 @@ def _fold_journal_skos(
             _lraw, _lev = _dobj
             _apply_skos_concept_linked(_lraw, _lev, concepts, edges)
         elif _dkind == "tag":
+            _d_elbl = _dobj.get("entity_label") or _dobj.get("entityLabel")
+            _d_eid = _dobj.get("entity_id") or _dobj.get("entityId")
+            if (isinstance(_d_elbl, str) and isinstance(_d_eid, str)
+                    and _is_suppressed(_d_elbl, _d_eid, _dseq)):
+                continue
             _fold_entity_tagged_ev(_dseq, _dobj)
         else:
             _fold_entity_untagged_ev(_dseq, _dobj)
