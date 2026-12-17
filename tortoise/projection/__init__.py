@@ -12816,10 +12816,17 @@ class FalkorProjection(
                 origin=meta["origin"],
             )
 
+        _alive_points: set[str] = set()
         for seq, raw_ev in enumerate(events):
             if not isinstance(raw_ev, dict):
                 continue
             _raw_t = raw_ev.get("type")
+            if _raw_t == "EntityMutated" and raw_ev.get("op") == "delete":
+                _del_lbl = raw_ev.get("label")
+                _del_id = raw_ev.get("id")
+                if _del_lbl == "Point" and isinstance(_del_id, str):
+                    _alive_points.discard(_del_id)
+                continue
             if _raw_t not in _hint_types:
                 pt = raw_ev.get("point")
                 if not isinstance(pt, dict) or pt.get("type") not in _hint_types:
@@ -13024,6 +13031,14 @@ class FalkorProjection(
                 p = ev.get("point") if isinstance(ev.get("point"), dict) else ev
                 pid = p.get("id") or ev.get("id")
                 if not isinstance(pid, str) or not pid:
+                    continue
+                if t in ("PointAdded", "OperatorAdded"):
+                    _alive_points.add(pid)
+                elif pid not in _alive_points:
+                    # A tag snapshot for a Point that does not exist at this
+                    # seq (never created, or hard-deleted): the live/recover
+                    # engines mint nothing for it, so the hint vocabulary must
+                    # not either.
                     continue
                 tag_payload = p if "tags" in p else ev
                 wrote_tags, stated_tags = _stated_tags(tag_payload)
