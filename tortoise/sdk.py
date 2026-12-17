@@ -21514,10 +21514,10 @@ class TortoiseSDK:
                 merged_state[_mk] = _mv
         return merged_state
 
-    def _lookup_entity_id_by_name_in_record(self, label: str, name: str) -> str | None:
-        """Resolve a live ``:Subject`` / ``:Object`` canonical id by name in the truth store (#16385)."""
+    def _lookup_entity_ids_by_name_in_record(self, label: str, name: str) -> list[str]:
+        """Resolve all live ``:Subject`` / ``:Object`` ids matching *name* in the truth store (#16385)."""
         if label not in ("Subject", "Object") or not isinstance(name, str) or not name.strip():
-            return None
+            return []
         from .entity_resolver import normalize_entity_name
 
         folded = normalize_entity_name(name)
@@ -21546,10 +21546,10 @@ class TortoiseSDK:
                     continue
                 if isinstance(nkey, str) and nkey:
                     live_ids.append(nkey)
-            return live_ids[0] if len(live_ids) == 1 else None
+            return live_ids
 
         if not self._has_unprojected_jsonl_writes():
-            return None
+            return []
         import json as _json
 
         create_type = "SubjectAdded" if label == "Subject" else "ObjectRegistered"
@@ -21602,6 +21602,11 @@ class TortoiseSDK:
             )
             if nm == name or (folded and cn == folded):
                 matches.append(nid)
+        return matches
+
+    def _lookup_entity_id_by_name_in_record(self, label: str, name: str) -> str | None:
+        """Resolve a live ``:Subject`` / ``:Object`` canonical id by name in the truth store (#16385)."""
+        matches = self._lookup_entity_ids_by_name_in_record(label, name)
         return matches[0] if len(matches) == 1 else None
 
     def _lookup_entity_for_update_in_record(self, id_val: str) -> list[tuple[str, str, dict]]:
@@ -71379,7 +71384,11 @@ class TortoiseSDK:
 
     def _resolve_event_about_entities(
         self, proj, raw_about, *, scope_denial=None,
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, dict]]]:
+    ) -> tuple[
+        list[tuple[str, str, str]],
+        list[tuple[str, dict]],
+        set[tuple[str, str, str]],
+    ]:
         """Resolve an Event's ``about_entities`` to topic-only ``aboutObject`` edges (#8653).
 
         Resolution is RESOLVE-ONLY: a mention is a LINK, never a creation
@@ -71391,11 +71400,13 @@ class TortoiseSDK:
         dropped, a folded-only Subject blocks a folded Object fallback, while an
         exact Object spelling (F6) still resolves.
 
-        Returns ``(resolved, idless_object_probes)`` where ``resolved`` is an
-        ordered, deduplicated list of ``("Object", target_id, "aboutObject")``
-        triples (ONTOLOGY §3.2 also forbids Event→Event), and
-        ``idless_object_probes`` are live-only ``(where_clause, params)``
-        probes for legacy id-less ``:Object`` stubs.
+        Returns ``(resolved, idless_object_probes, record_targets)`` where
+        ``resolved`` is an ordered, deduplicated list of
+        ``("Object", target_id, "aboutObject")`` triples (ONTOLOGY §3.2 also
+        forbids Event→Event), ``idless_object_probes`` are live-only
+        ``(where_clause, params)`` probes for legacy id-less ``:Object`` stubs,
+        and ``record_targets`` names the triples resolved solely from the
+        truth-store record (absent from FalkorDB).
 
         Liveness is the canonical ``live._terminal_excluded`` predicate on BOTH
         axes — the label's own status vocabulary plus the position axis
@@ -71419,7 +71430,7 @@ class TortoiseSDK:
         elif isinstance(raw_about, (list, tuple)):
             raw_items = list(raw_about)
         else:
-            return [], []
+            return [], [], set()
         entries: list[str] = []
         seen_entries: set[str] = set()
         for item in raw_items:
@@ -71432,7 +71443,7 @@ class TortoiseSDK:
             seen_entries.add(entry)
             entries.append(entry)
         if not entries:
-            return [], []
+            return [], [], set()
 
         use_record = (
             scope_denial is not None
@@ -71442,12 +71453,17 @@ class TortoiseSDK:
         resolved: list[tuple[str, str, str]] = []
         seen_resolved: set[tuple[str, str, str]] = set()
         idless_object_probes: list[tuple[str, dict]] = []
+        record_targets: set[tuple[str, str, str]] = set()
 
-        def _add_obj(tid: str) -> None:
+        def _add_obj(tid: str, *, from_record: bool = False) -> None:
             key = ("Object", tid, "aboutObject")
             if key not in seen_resolved:
                 seen_resolved.add(key)
                 resolved.append(key)
+                if from_record:
+                    record_targets.add(key)
+            elif not from_record:
+                record_targets.discard(key)
 
         def _collapse_ids(label: str, raw_ids) -> list[str]:
             try:
@@ -71477,8 +71493,10 @@ class TortoiseSDK:
 
         for entry in entries:
             # Step A — direct id lookup (Object only; Subject is skipped per
-            # #1370-D1). Liveness uses the same canonical predicate as B1-B4.
+            # #1370-D1). Liveness uses the same canonical predicate as B1-B4,
+            # and live hits collapse merged carriers onto their survivor.
             id_hits: list[dict] = []
+            from_record = False
             if scope_denial is None:
                 id_hits = [
                     h for h in proj._resolve_entity(entry, by_id=True)
@@ -71489,14 +71507,25 @@ class TortoiseSDK:
                     h for h in self._resolve_entity_in_record(entry)
                     if h.get("label") in ("Subject", "Object")
                 ]
+                if id_hits:
+                    from_record = True
             if id_hits:
+                raw_obj_ids: list[str] = []
                 for h in id_hits:
                     if h.get("label") != "Object" or not _hit_is_live(h):
                         continue
                     tid = ((h.get("properties") or {}).get("id")
                            or h.get("value"))
                     if isinstance(tid, str) and tid:
-                        _add_obj(tid)
+                        raw_obj_ids.append(tid)
+                if raw_obj_ids:
+                    collapsed = (
+                        _collapse_ids("Object", raw_obj_ids)
+                        if not from_record and scope_denial is None
+                        else raw_obj_ids
+                    )
+                    for oid in collapsed:
+                        _add_obj(oid, from_record=from_record)
                 continue
             if _is_entity_id(entry):
                 # #3586: a handle-shaped unresolvable reference never falls
@@ -71565,17 +71594,15 @@ class TortoiseSDK:
             # Step C — truth-store record fallback (only when B missed),
             # enforcing the same #1370-D1 F5/F6 Subject skip as Step B.
             if use_record:
-                rec_sid = self._lookup_entity_id_by_name_in_record(
+                rec_sids = self._lookup_entity_ids_by_name_in_record(
                     "Subject", entry)
-                rec_sub_hit = None
-                if rec_sid:
-                    for h in self._resolve_entity_in_record(rec_sid):
-                        if h.get("label") == "Subject" and _hit_is_live(h):
-                            rec_sub_hit = h
-                            break
-                if (rec_sub_hit is not None
-                        and (rec_sub_hit.get("properties") or {}).get("name")
-                        == entry):
+                rec_sub_hits = [
+                    h for sid in rec_sids
+                    for h in self._resolve_entity_in_record(sid)
+                    if h.get("label") == "Subject" and _hit_is_live(h)
+                ]
+                if any((h.get("properties") or {}).get("name") == entry
+                       for h in rec_sub_hits):
                     continue
                 rec_oid = self._lookup_entity_id_by_name_in_record(
                     "Object", entry)
@@ -71586,44 +71613,52 @@ class TortoiseSDK:
                             rec_obj_hit = h
                             break
                     if rec_obj_hit is not None:
-                        if (rec_sub_hit is not None
+                        if (rec_sub_hits
                                 and (rec_obj_hit.get("properties") or {}).get("name")
                                 != entry):
                             continue
-                        _add_obj(rec_oid)
+                        _add_obj(rec_oid, from_record=True)
                         continue
-                if rec_sub_hit is not None:
+                if rec_sub_hits:
                     continue
             # Step D — unresolved: do nothing (never mint, never raise).
-        return resolved, idless_object_probes
+        return resolved, idless_object_probes, record_targets
 
     def _wire_event_about_entities(
         self, proj, eid: str, resolved, idless_object_probes, *,
         scope_denial=None,
+        record_targets: set[tuple[str, str, str]] | None = None,
     ) -> None:
         """Write resolved Event ``about_entities`` ``aboutObject`` edges via EntityLinked (#8653).
 
         Each id-bearing ``:Object`` target goes through the shared journaled
         writer (``session_link.link_entity``, or ``emit_entity_linked`` when the
-        published cache fold is denied) so the edge is live AND durable across
-        JSONL rebuild and Postgres ``public.relation`` projection. Subject
-        targets are omitted upstream per ``#1370-D1``; the legacy id-less
-        ``:Object`` fallback writes a live-only ``MERGE`` because
-        ``EntityLinked`` requires a target id.
+        published cache fold is denied OR the target was resolved solely from
+        the truth-store record and is absent from FalkorDB) so the edge is
+        live AND durable across JSONL rebuild and Postgres ``public.relation``
+        projection. Subject targets are omitted upstream per ``#1370-D1``; the
+        legacy id-less ``:Object`` fallback writes a live-only ``MERGE``
+        because ``EntityLinked`` requires a target id.
 
         No explicit ``about*``-prop dedup is needed here: ``link_entity``'s own
         pre-probe returns 0 (and emits no record) when the edge already exists.
         """
         from .session_link import emit_entity_linked, link_entity
 
+        rec_only = record_targets or set()
         if scope_denial is None:
             # §17.1: the EventRecorded record is already journaled by
             # `_create_entity`; declare the live-edge writes that follow it.
             with _live_write_scope("create_entity"):
                 for tlabel, tid, rel in resolved:
-                    link_entity(
-                        proj, "Event", eid, tid, edge_type=rel,
-                        target_label=tlabel, sdk=self)
+                    if (tlabel, tid, rel) in rec_only:
+                        emit_entity_linked(
+                            self, source_label="Event", source_id=eid,
+                            target_id=tid, target_label=tlabel, edge_type=rel)
+                    else:
+                        link_entity(
+                            proj, "Event", eid, tid, edge_type=rel,
+                            target_label=tlabel, sdk=self)
                 for where_clause, where_params in idless_object_probes:
                     proj.g._query(
                         "MATCH (e:Event {id:$eid}), (o:Object) "
@@ -72364,11 +72399,12 @@ class TortoiseSDK:
             if not _raw_about_entities:
                 _raw_about_entities = props.get("aboutEntities")
             if _raw_about_entities:
-                (_about_entity_targets, _about_idless_probes
-                 ) = self._resolve_event_about_entities(
+                (_about_entity_targets, _about_idless_probes,
+                 _about_record_targets) = self._resolve_event_about_entities(
                     proj, _raw_about_entities, scope_denial=_scope_denial)
             else:
                 _about_entity_targets, _about_idless_probes = [], []
+                _about_record_targets = set()
             node = self._create_entity("Event", eid, {
                 "eventId": eid, "name": name, "eventKind": eventKind,
                 "eventStatus": "pending", **props}, "EventRecorded",
@@ -72393,6 +72429,7 @@ class TortoiseSDK:
                 self._wire_event_about_entities(
                     proj, eid, _about_entity_targets, _about_idless_probes,
                     scope_denial=_scope_denial,
+                    record_targets=_about_record_targets,
                 )
         elif t == "document":
             documentKind = props.pop("documentKind", None)

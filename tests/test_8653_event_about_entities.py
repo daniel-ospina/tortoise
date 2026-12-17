@@ -175,6 +175,14 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             params={"eid": mixed_id},
         ).result_set[0][0] == 0, "Event→Event aboutEvent is forbidden (§3.2)"
 
+        # Direct-id lookup (Step A) also collapses a merged carrier to survivor.
+        ev_cand_id = sdk.create_entity(
+            "event", "cand-by-id", eventKind="occurrence",
+            about_entities=[candidate_id])
+        assert _event_about_edges(g, ev_cand_id["node"]["id"]) == {
+            ("aboutObject", ("Object",), "Survivor Co", survivor_id)}, (
+            "Step A direct-id lookup attached to merged carrier vs survivor")
+
         # #1370-D1 F5 + F6 parity: Subject name skips even a legacy same-named
         # Object and blocks folded Object fallback, while exact Object wins.
         sdk.create_entity("subject", "Alpha Guild", subjectKind="core:team")
@@ -262,9 +270,9 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
 
 def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
     """Under a published cache-fold denial the topic links go through
-    ``emit_entity_linked`` only (with ``#1370-D1`` Subject skip): no live edge,
-    journal ``EntityLinked`` present for the Object only, and ``rebuild_all``
-    reproduces it."""
+    ``emit_entity_linked`` only (with ``#1370-D1`` Subject skip, including
+    multi-Subject ambiguity); once denial lifts, a target resolved only from
+    the truth-store record still receives a durable ``EntityLinked`` record."""
     events_dir = tmp_path / "events"
     events_dir.mkdir()
     journal = events_dir / "events.jsonl"
@@ -272,14 +280,26 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
     try:
         g = sdk._get_proj().g
         sdk.create_entity("subject", "Denied Co", subjectKind="core:organization")
-        sdk.create_entity("object", "Denied Obj", objectKind="core:product")
+        denied_obj = sdk.create_entity(
+            "object", "Denied Obj", objectKind="core:product")
         denial = CacheFoldDenial(
             dimension="derived_layer", used=200, limit=100, allowance=100,
             estimated=False, detail="over cap")
         with cache_fold_denial_scope(denial):
+            sdk.create_entity(
+                "subject", "Dup Subj", subjectKind="core:team",
+                _server_id="dup-subj-1")
+            sdk.create_entity(
+                "subject", "Dup Subj", subjectKind="core:team",
+                _server_id="dup-subj-2")
+            sdk.create_entity(
+                "object", "Dup Subj", objectKind="core:product")
+            rec_only_obj = sdk.create_entity(
+                "object", "Record Only Obj", objectKind="core:product")
+            rec_only_id = rec_only_obj["node"]["id"]
             ev = sdk.create_entity(
                 "event", "denied", eventKind="decision",
-                about_entities=["Denied Co", "Denied Obj"])
+                about_entities=["Denied Co", "Denied Obj", "Dup Subj"])
         eid = ev["node"]["id"]
         assert _event_about_edges(g, eid) == set(), (
             "the record-only arm wrote a live about* edge")
@@ -287,10 +307,41 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
         links = [
             r for r in records
             if r.get("type") == "EntityLinked" and r.get("source_id") == eid]
-        assert [r["edge_type"] for r in links] == ["aboutObject"], links
+        assert [(r["edge_type"], r["target_id"]) for r in links] == [
+            ("aboutObject", denied_obj["node"]["id"])], links
+
+        # Denial has lifted (scope_denial is None): a target resolved solely
+        # from the truth-store record must still emit EntityLinked.
+        ev_post_name = sdk.create_entity(
+            "event", "post-denial-name", eventKind="decision",
+            about_entities=["Record Only Obj"])
+        ev_post_id = sdk.create_entity(
+            "event", "post-denial-id", eventKind="decision",
+            about_entities=[rec_only_id])
+        post_name_eid = ev_post_name["node"]["id"]
+        post_id_eid = ev_post_id["node"]["id"]
+        post_links = {
+            (r["source_id"], r["edge_type"], r["target_id"])
+            for r in _journal_records(str(journal))
+            if r.get("type") == "EntityLinked"
+            and r.get("source_id") in (post_name_eid, post_id_eid)
+        }
+        assert post_links == {
+            (post_name_eid, "aboutObject", rec_only_id),
+            (post_id_eid, "aboutObject", rec_only_id),
+        }, (
+            "record-only target after denial lifted lost its durable "
+            f"EntityLinked record: {post_links!r}")
+
         sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
         assert _event_about_edges(g, eid) == {
-            ("aboutObject", ("Object",), "Denied Obj", links[0]["target_id"]),
+            ("aboutObject", ("Object",), "Denied Obj", denied_obj["node"]["id"]),
+        }
+        assert _event_about_edges(g, post_name_eid) == {
+            ("aboutObject", ("Object",), "Record Only Obj", rec_only_id),
+        }
+        assert _event_about_edges(g, post_id_eid) == {
+            ("aboutObject", ("Object",), "Record Only Obj", rec_only_id),
         }
     finally:
         sdk.close()
