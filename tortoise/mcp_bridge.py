@@ -912,6 +912,11 @@ def _read_body(response: httpx.Response, deadline: float | None) -> bytes:
     complete (a complete reply split across any number of transport chunks is
     delivered the same as a single-chunk one); past that wall-clock grace the
     incomplete body is a trickle and is cut.
+
+    ⛔ RESIDUAL, stated rather than claimed away: the wall clock bounds how long
+    a trickle may run, not how many bytes it may accumulate inside that window
+    (same residual as `_iter_sse_lines`); an absolute byte cap is a separate
+    change, not a claim made here.
     """
     chunks: list[bytes] = []
     for chunk in response.iter_bytes():
@@ -937,14 +942,25 @@ def _sse_decoder(response: httpx.Response) -> codecs.IncrementalDecoder:
         return codecs.getincrementaldecoder("utf-8")(errors="replace")
 
 
-def _drain_lines(buf: str, pending_cr: bool) -> tuple[list[str], str, bool]:
-    """Split complete `\\n`/`\\r\\n`/`\\r` lines from `buf`, tracking trailing `\\r`."""
+def _drain_lines(
+    buf: str, pending_cr: bool, search_from: int = 0,
+) -> tuple[list[str], str, bool]:
+    """Split complete `\\n`/`\\r\\n`/`\\r` lines from `buf`, tracking trailing `\\r`.
+
+    `search_from` skips a carried prefix already known to contain no terminator
+    (the caller's `buf` from the previous call), so a no-newline trickle scans
+    only the newly decoded text instead of rescanning the whole accumulator on
+    every chunk (#16606 review round 4).
+    """
     lines: list[str] = []
     pos = 0
     length = len(buf)
     while pos < length:
-        nl = buf.find("\n", pos)
-        cr = buf.find("\r", pos)
+        scan = pos if pos > search_from else search_from
+        if scan >= length:
+            break
+        nl = buf.find("\n", scan)
+        cr = buf.find("\r", scan)
         if cr == -1 and nl == -1:
             break
         if nl != -1 and (cr == -1 or nl < cr):
@@ -974,6 +990,12 @@ def _iter_sse_lines(
     `_LATE_COMPLETION_GRACE_S` — a reply split mid-line across transport chunks
     must behave like the same reply in one chunk — and past that wall-clock
     grace `_BudgetExpired` fires with whatever `messages` already completed.
+
+    ⛔ RESIDUAL, stated rather than claimed away: the wall clock bounds how long
+    an unterminated line may stay incomplete, not how many bytes may accumulate
+    inside that window — a fast enough no-newline trickle can still grow `buf`
+    until the clock cuts it; an absolute byte cap is a separate change, not a
+    claim made here.
     """
     decoder = _sse_decoder(response)
     buf = ""
@@ -986,9 +1008,10 @@ def _iter_sse_lines(
             if text.startswith("\n"):
                 text = text[1:]
                 consumed_cr_lf = not text
+        carried = len(buf)
         if text:
             buf += text
-        lines, buf, pending_cr = _drain_lines(buf, pending_cr)
+        lines, buf, pending_cr = _drain_lines(buf, pending_cr, carried)
         for line in lines:
             yield line
         incomplete = bool(buf or (not lines and not consumed_cr_lf))
