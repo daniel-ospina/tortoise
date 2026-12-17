@@ -1257,6 +1257,13 @@ def _indicator_object_id(slug: str) -> str:
     return f"ind:{digest}"
 
 
+def _strict_write_scope(ws: list[Any], rs: list[Any]):
+    """Enter the SDK's strict-durable ContextVar outcome scope for a write."""
+    from tortoise.sdk import _write_outcome_scope
+
+    return _write_outcome_scope(ws, rs, strict_durable=True)
+
+
 def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
     """Resolve a live indicator Object by slug, creating it durably on first use."""
     rows = sdk._get_proj().g.ro_query(
@@ -1270,15 +1277,13 @@ def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
         return str(rows[0][0])
     ws: list[Any] = []
     rs: list[Any] = []
-    created = sdk._create_object(
-        spec.indicator_name,
-        objectKind="indicator",
-        slug=spec.indicator_slug,
-        _server_id=_indicator_object_id(spec.indicator_slug),
-        _write_sink=ws,
-        _record_sink=rs,
-        _strict_durable=True,
-    )
+    with _strict_write_scope(ws, rs):
+        created = sdk._create_object(
+            spec.indicator_name,
+            objectKind="indicator",
+            slug=spec.indicator_slug,
+            _server_id=_indicator_object_id(spec.indicator_slug),
+        )
     indicator_id = created.get("id")
     if not indicator_id:
         raise IncompleteFeedProjectionError(
@@ -1297,9 +1302,8 @@ def _wire_source_node(sdk: Any, *, source_url: str, source_kind: str) -> None:
         existed_before = bool(sdk._lookup_source_by_url_in_record(source_url))
     ws: list[Any] = []
     rs: list[Any] = []
-    sdk._create_source(
-        source_url, source_kind,
-        _write_sink=ws, _record_sink=rs, _strict_durable=True)
+    with _strict_write_scope(ws, rs):
+        sdk._create_source(source_url, source_kind)
     _assert_write_landed(
         ws, rs, entity_id=source_url, operation="create_source",
         require_non_empty=(not existed_before and _has_durable_store(sdk)))
@@ -1439,8 +1443,8 @@ def _compensate_tombstoned_event(sdk: Any, event_id: str) -> dict[str, Any]:
     """Delete an Event if a concurrent R5 tombstone landed before return."""
     ws: list[Any] = []
     rs: list[Any] = []
-    sdk._delete_entity(
-        event_id, _write_sink=ws, _record_sink=rs, _strict_durable=True)
+    with _strict_write_scope(ws, rs):
+        sdk._delete_entity(event_id)
     _assert_write_landed(
         ws, rs, entity_id=event_id, operation="compensate_tombstoned_event")
     return {
@@ -1477,26 +1481,24 @@ def _project_spec_reading_event(
 
     ws: list[Any] = []
     rs: list[Any] = []
-    event = sdk._create_event(
-        f"{spec.indicator_slug} reading",
-        "measurement",
-        _server_id=event_id,
-        aboutObject=indicator_id,
-        startedAt=spec.started_at,
-        periodStart=spec.period_start,
-        periodEnd=spec.period_end,
-        definitionVersion=spec.definition_version,
-        originKey=spec.origin_key,
-        admissionScope=spec.admission_scope,
-        sourceUrl=spec.source_url,
-        sourceKind=spec.source_kind,
-        _write_sink=ws,
-        _record_sink=rs,
-        _strict_durable=True,
-        **_coordinate_prop(spec.external_coordinate),
-        **extra_scope,
-        **dict(spec.value_props),
-    )
+    with _strict_write_scope(ws, rs):
+        event = sdk._create_event(
+            f"{spec.indicator_slug} reading",
+            "measurement",
+            _server_id=event_id,
+            aboutObject=indicator_id,
+            startedAt=spec.started_at,
+            periodStart=spec.period_start,
+            periodEnd=spec.period_end,
+            definitionVersion=spec.definition_version,
+            originKey=spec.origin_key,
+            admissionScope=spec.admission_scope,
+            sourceUrl=spec.source_url,
+            sourceKind=spec.source_kind,
+            **_coordinate_prop(spec.external_coordinate),
+            **extra_scope,
+            **dict(spec.value_props),
+        )
     created_id = event.get("id") or event.get("eventId")
     if not created_id:
         raise IncompleteFeedProjectionError(
@@ -1924,11 +1926,9 @@ class AnalyticFeedConnector:
     def _retire_predecessor_reading(
         self, old_event_id: str, new_event_id: str,
     ) -> None:
-        from tortoise.sdk import _write_outcome_scope
-
         ws: list[Any] = []
         rs: list[Any] = []
-        with _write_outcome_scope(ws, rs, strict_durable=True):
+        with _strict_write_scope(ws, rs):
             self.sdk.update_knowledge(
                 old_event_id,
                 status="superseded",
@@ -2013,16 +2013,14 @@ class AnalyticFeedConnector:
 
         ws: list[Any] = []
         rs: list[Any] = []
-        event = self.sdk._create_event(
-            f"{reading.indicator_slug} reading",
-            "measurement",
-            _server_id=event_id_override or reading.snapshot_key.event_id(revision),
-            aboutObject=indicator_id,
-            _write_sink=ws,
-            _record_sink=rs,
-            _strict_durable=True,
-            **props,
-        )
+        with _strict_write_scope(ws, rs):
+            event = self.sdk._create_event(
+                f"{reading.indicator_slug} reading",
+                "measurement",
+                _server_id=event_id_override or reading.snapshot_key.event_id(revision),
+                aboutObject=indicator_id,
+                **props,
+            )
         event_id = event.get("id") or event.get("eventId")
         if not event_id:
             raise IncompleteFeedProjectionError(
@@ -2591,8 +2589,8 @@ def erase_customer_pii(
         for entity_id in sorted(validated_ids):
             ws: list[Any] = []
             rs: list[Any] = []
-            deleted = sdk._delete_entity(
-                entity_id, _write_sink=ws, _record_sink=rs, _strict_durable=True)
+            with _strict_write_scope(ws, rs):
+                deleted = sdk._delete_entity(entity_id)
             _assert_write_landed(
                 ws, rs, entity_id=entity_id, operation="erase_graph_entity")
             if deleted:
@@ -2695,9 +2693,9 @@ def reconcile_erased_after_rebuild(
                 continue
             ws: list[Any] = []
             rs: list[Any] = []
-            if sdk._delete_entity(
-                swept_id, _write_sink=ws, _record_sink=rs, _strict_durable=True
-            ):
+            with _strict_write_scope(ws, rs):
+                deleted = sdk._delete_entity(swept_id)
+            if deleted:
                 _assert_write_landed(
                     ws, rs, entity_id=swept_id, operation="reconcile_erased")
                 removed += 1

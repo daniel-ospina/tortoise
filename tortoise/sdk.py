@@ -14719,10 +14719,9 @@ def _cache_fold_denial_scoped(fn):
 
 
 #: #16575: per-call ContextVar sinks that observe every ``_emit_event`` outcome
-#: inside internal private write hooks (``_create_event``, ``_create_object``,
-#: ``_create_source``, ``_journal_entity_mutation``, ``_delete_entity``,
-#: ``_link_source_to_entity``) and public doors such as ``update_knowledge``
-#: WITHOUT changing any public ``TortoiseSDK`` method signature.
+#: when entered via ``_write_outcome_scope(write_sink, record_sink,
+#: strict_durable=...)`` WITHOUT exposing splat-bindable kwargs on any write
+#: door and WITHOUT changing any public ``TortoiseSDK`` method signature.
 _active_write_outcome_sinks: contextvars.ContextVar[
     tuple[list | None, list | None] | None
 ] = contextvars.ContextVar("_active_write_outcome_sinks", default=None)
@@ -67992,8 +67991,7 @@ class TortoiseSDK:
                                  provenance: dict | None = None,
                                  cache_tier: str | None = None,
                                  _record_sink: list | None = None,
-                                 _write_sink: list | None = None,
-                                 _strict_durable: bool = False) -> bool | None:
+                                 _write_sink: list | None = None) -> bool | None:
         # NOTE ON ``name``: RESERVED AND CURRENTLY UNREAD — and it is now
         # PERMANENTLY the wrong field for a rename, not merely an unused one.
         # #4769's producer half LANDED with #3590: a name-bearing write is
@@ -68128,19 +68126,6 @@ class TortoiseSDK:
         # a live door can treat it as the COMMIT POINT (see the docstring); the
         # `_emit_event` call itself, its payload and its best-effort failure
         # handling are unchanged.
-        if _strict_durable:
-            _jem_ws: list = [] if _write_sink is None else _write_sink
-            _jem_rs: list = [] if _record_sink is None else _record_sink
-            _jem_ok = self._emit_event(
-                _ENTITY_MUTATION_RECORD_TYPE,
-                record_sink=_jem_rs,
-                write_sink=_jem_ws,
-                **record,
-            )
-            self._verify_strict_durable_outcome(
-                f"entity_mutation:{op}", id_val, _jem_ws, _jem_rs, emitted=_jem_ok,
-            )
-            return _jem_ok
         return self._emit_event(
             _ENTITY_MUTATION_RECORD_TYPE,
             record_sink=_record_sink,
@@ -68942,7 +68927,7 @@ class TortoiseSDK:
     @_declares_apply_first_write_lane("_update_entity")
     @_cache_fold_denial_scoped
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
-                       _strict_durable: bool = False, **props) -> dict:
+                       **props) -> dict:
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
             # a silent `{}` no-op (or an `unhashable` TypeError from the lock).
@@ -71874,7 +71859,7 @@ class TortoiseSDK:
                                 label_props["genreConceptId"] = _dg_cid
                     keys = list(label_props)
                     _sd_update_pre_emitted = False
-                    if (_strict_durable or _strict_durable_write_mode.get()) and keys:
+                    if _strict_durable_write_mode.get() and keys:
                         _sd_update_pre_emitted = self._strict_durable_pre_emit_entity_update(
                             proj, label, id_keys, id_val, props, label_props, keys,
                         )
@@ -72249,68 +72234,58 @@ class TortoiseSDK:
         return self._get_entity(post_write_id)
 
     @_declares_apply_first_write_lane("_delete_entity")
-    def _delete_entity(self, id_val: str, *,
-                       _record_sink: list | None = None,
-                       _write_sink: list | None = None,
-                       _strict_durable: bool = False) -> bool:
-        with _write_outcome_scope(
-            _write_sink, _record_sink, strict_durable=_strict_durable
-        ):
-            proj = self._get_proj()
-            # NOTE (issue #327): deletion covers only canonical entity labels —
-            # Session/APIKey/Org/Tag nodes are intentionally NOT deleted (legacy
-            # matched them by id/eventId; no caller relies on it).
-            # #3860: the ONE label→id-property table, shared with the replay fold
-            # (``projection._delete_entity_by_id``) so the producer and the fold
-            # cannot drift. #4649: the identity is an OR-SET — the primary key
-            # first, the label's ``secondary_entity_id_props`` only on a miss, so a
-            # url-keyed :Source (no `id`) is FOUND instead of `delete()` returning
-            # False for a node `get_entity` can address.
-            from tortoise.projection import (
-                _CANONICAL_ENTITY_ID_PROPS,
-                secondary_entity_id_props,
-            )
-            total = 0
-            for label, prop in _CANONICAL_ENTITY_ID_PROPS:
-                deleted = 0
-                journal_id = id_val
-                _sd_del_pre_emitted = False
-                for match_prop in (prop, *secondary_entity_id_props(label)):
-                    # ⛔ #15702 slice 2 — the RECORD must carry the node's CANONICAL
-                    # id, not the spelling the caller happened to use. A `:Source`
-                    # is reachable by its `url` (a secondary key) while its id is an
-                    # opaque `src_…`, so `_delete(url)` would otherwise journal
-                    # `id=<url>` and the replay fold's `MATCH {id:$id}` would delete
-                    # NOTHING — a delete that silently un-happens on every rebuild,
-                    # and an about-link staleness filter that no longer matches the
-                    # endpoint the descriptor carries. Only the secondary arms need
-                    # the extra read: on the primary arm the matched value IS the id.
-                    if match_prop != prop:
-                        rows = proj.g.query(
-                            f"MATCH (n:{label} {{{match_prop}:$id}}) "
-                            "RETURN n.id LIMIT 1",
-                            params={"id": id_val},
-                        ).result_set
-                        if not rows or not rows[0]:
-                            continue
-                        journal_id = rows[0][0] or id_val
-                    if _strict_durable or _strict_durable_write_mode.get():
-                        _sd_del_pre_emitted = self._strict_durable_pre_emit_entity_delete(
-                            proj, label, match_prop, id_val,
-                        )
-                    r = proj._delete_typed_entity(label, match_prop, id_val)
-                    deleted = (r.result_set[0][0] or 0) if r.result_set else 0
-                    if deleted:
-                        break
+    def _delete_entity(self, id_val: str) -> bool:
+        proj = self._get_proj()
+        # NOTE (issue #327): deletion covers only canonical entity labels —
+        # Session/APIKey/Org/Tag nodes are intentionally NOT deleted (legacy
+        # matched them by id/eventId; no caller relies on it).
+        # #3860: the ONE label→id-property table, shared with the replay fold
+        # (``projection._delete_entity_by_id``) so the producer and the fold
+        # cannot drift. #4649: the identity is an OR-SET — the primary key
+        # first, the label's ``secondary_entity_id_props`` only on a miss, so a
+        # url-keyed :Source (no `id`) is FOUND instead of `delete()` returning
+        # False for a node `get_entity` can address.
+        from tortoise.projection import (
+            _CANONICAL_ENTITY_ID_PROPS,
+            secondary_entity_id_props,
+        )
+        total = 0
+        for label, prop in _CANONICAL_ENTITY_ID_PROPS:
+            deleted = 0
+            journal_id = id_val
+            _sd_del_pre_emitted = False
+            for match_prop in (prop, *secondary_entity_id_props(label)):
+                # ⛔ #15702 slice 2 — the RECORD must carry the node's CANONICAL
+                # id, not the spelling the caller happened to use. A `:Source`
+                # is reachable by its `url` (a secondary key) while its id is an
+                # opaque `src_…`, so `_delete(url)` would otherwise journal
+                # `id=<url>` and the replay fold's `MATCH {id:$id}` would delete
+                # NOTHING — a delete that silently un-happens on every rebuild,
+                # and an about-link staleness filter that no longer matches the
+                # endpoint the descriptor carries. Only the secondary arms need
+                # the extra read: on the primary arm the matched value IS the id.
+                if match_prop != prop:
+                    rows = proj.g.query(
+                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                        "RETURN n.id LIMIT 1",
+                        params={"id": id_val},
+                    ).result_set
+                    if not rows or not rows[0]:
+                        continue
+                    journal_id = rows[0][0] or id_val
+                if _strict_durable_write_mode.get():
+                    _sd_del_pre_emitted = self._strict_durable_pre_emit_entity_delete(
+                        proj, label, match_prop, id_val,
+                    )
+                r = proj._delete_typed_entity(label, match_prop, id_val)
+                deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
-                    total += deleted
-                    if not _sd_del_pre_emitted:
-                        self._journal_entity_mutation(
-                            label, journal_id, "delete",
-                            _record_sink=_record_sink,
-                            _write_sink=_write_sink,
-                        )
-            return bool(total)
+                    break
+            if deleted:
+                total += deleted
+                if not _sd_del_pre_emitted:
+                    self._journal_entity_mutation(label, journal_id, "delete")
+        return bool(total)
 
     def _resolve_event_about_entities(
         self, proj, raw_about, *, scope_denial=None,
@@ -74796,11 +74771,8 @@ class TortoiseSDK:
             self.create_entity("subject", name, **_kw))
 
     def _create_object(self, name: str, objectKind: str | None = None,
-                      *, intent: str | None = None,
-                      _server_id: str | None = None,
-                      _record_sink: list | None = None,
-                      _write_sink: list | None = None,
-                      _strict_durable: bool = False, **props) -> dict:
+                       *, intent: str | None = None,
+                       _server_id: str | None = None, **props) -> dict:
         """Thin alias for create_entity(type='object') — epic #888 W2.
 
         #9964: the KIND decides the layer. ``create_object(name,
@@ -74824,23 +74796,21 @@ class TortoiseSDK:
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
             raise ValueError(
                 "'is_episodic' is a server-managed field and cannot be set via props.")
+        if "_server_id" in props:
+            raise ValueError(
+                "'_server_id' is a server-managed field and cannot be set "
+                "via props.")
         objectKind = named_kind(objectKind)
         if objectKind is not None:
             props["objectKind"] = objectKind
         _kw = dict(props)  # the same relay-collision guard as create_subject
         if intent is not None:
             _kw["intent"] = intent
-        with _write_outcome_scope(
-            _write_sink, _record_sink, strict_durable=_strict_durable
-        ):
-            return self._flat_entity_result(
-                self.create_entity("object", name, _server_id=_server_id, **_kw))
+        return self._flat_entity_result(
+            self.create_entity("object", name, _server_id=_server_id, **_kw))
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
-                      _server_id: str | None = None,
-                      _record_sink: list | None = None,
-                      _write_sink: list | None = None,
-                      _strict_durable: bool = False, **props) -> dict:
+                      _server_id: str | None = None, **props) -> dict:
         """Create an Event node (alias for create_entity(type='event')).
 
         If aboutSubject, aboutObject, aboutPoint, or aboutDocument are provided
@@ -74871,13 +74841,10 @@ class TortoiseSDK:
                 "via props.")
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
-        with _write_outcome_scope(
-            _write_sink, _record_sink, strict_durable=_strict_durable
-        ):
-            return self._flat_entity_result(
-                self.create_entity("event", name,
-                                   eventKind=eventKind, _server_id=_server_id,
-                                   **props))
+        return self._flat_entity_result(
+            self.create_entity("event", name,
+                               eventKind=eventKind, _server_id=_server_id,
+                               **props))
 
 
     # ── Session Indexing (AgentSession) ─────────────────────────
@@ -77292,9 +77259,6 @@ class TortoiseSDK:
                       raw_state: str | None = None,
                       is_episodic: bool | None = None,
                       _merge_run_id: str | None = None,
-                      _record_sink: list | None = None,
-                      _write_sink: list | None = None,
-                      _strict_durable: bool = False,
                       **props) -> dict:
         """Create (or merge) a Source node (issue #398 Task 6).
 
@@ -77796,9 +77760,7 @@ class TortoiseSDK:
         # `src_<ulid>`s, and create duplicate `:Source` nodes + `public.source`
         # rows. `RLock` lets `_index_source_merge` hold the same lock around its
         # call here without deadlocking.
-        with _write_outcome_scope(
-            _write_sink, _record_sink, strict_durable=_strict_durable
-        ), _cache_fold_denial_scope() as _src_denial:
+        with _cache_fold_denial_scope() as _src_denial:
             with self._locked_source(url, registration=True) as source:
                 result = self._create_source_locked(
                     url,
@@ -79503,8 +79465,7 @@ class TortoiseSDK:
         return {**_decode_entity_json_record_props(dict(answer.props)),
                 **answer.as_wire()}
 
-    def _update_entity_any(self, id_val: str, *, _strict_durable: bool = False,
-                           **props) -> dict:
+    def _update_entity_any(self, id_val: str, **props) -> dict:
         """Update any entity's properties. Implementation behind
         update(id, ...) — the consolidated Point/entity update (epic #888 W2).
 
@@ -79529,7 +79490,6 @@ class TortoiseSDK:
         _reserved = sorted(
             set(_drop_reserved_emit_props(props)) - _RESERVED_ACTOR_PROPS)
         return self._update_entity(id_val, _reserved_supplied=_reserved,
-                                   _strict_durable=_strict_durable,
                                    **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
@@ -80267,9 +80227,7 @@ class TortoiseSDK:
         return [{**dict(row[0]), "direction": row[1]}
                 for row in r.result_set]
     def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str,
-                               source_kind: str = "document", *,
-                               _record_sink: list | None = None,
-                               _write_sink: list | None = None) -> None:
+                               source_kind: str = "document") -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 
         Auto-creates the Source node if it doesn't exist (MERGE + ON CREATE SET)
@@ -80331,8 +80289,7 @@ class TortoiseSDK:
         # read-then-write decision here would be a race, and the value is only
         # honoured ON CREATE, so existence is not ours to predict.
         self._refuse_unapproved_kind("sourceKind", source_kind)
-        with _write_outcome_scope(_write_sink, _record_sink):
-            proj.link_source_to_entity(source_url, entity_id, entity_label, source_kind)
+        proj.link_source_to_entity(source_url, entity_id, entity_label, source_kind)
     def _ulid(self) -> str:
         from .ids import ulid as _ulid
         return _ulid()

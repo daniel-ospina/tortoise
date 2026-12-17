@@ -1914,6 +1914,36 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
         again = feed.project_reading_event(reading=r2_reading, snapshot_run_id="run-post-rebuild")
         assert again["created"] is False and again["event_id"] == converged["event_id"]
 
+    # R4 regression: caller-supplied _write_sink / _record_sink / _strict_durable must
+    # never splat-bind internal SDK outcome hooks or abort mid-write before edges land,
+    # and nested props={"_server_id": ...} on _create_object must raise ValueError.
+    caller_bag: list = []
+    fail_before = sdk._journal_write_failures
+    sdk.register_source(
+        "https://example.com/splat-guard", "document",
+        _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+    )
+    splat_obj = sdk._create_object(
+        "splat_guard_obj", objectKind="indicator",
+        _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+    )
+    splat_ev = sdk._create_event(
+        "splat_guard_ev", "measurement", aboutObject=splat_obj["id"],
+        _write_sink="forged", _record_sink="forged", _strict_durable=True,
+    )
+    sdk.update_knowledge(
+        splat_ev["id"], notes="updated-safely",
+        _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+    )
+    assert caller_bag == []
+    assert sdk._journal_write_failures == fail_before
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {id: $eid})-[:aboutObject]->(o:Object {id: $oid}) RETURN count(o)",
+        params={"eid": splat_ev["id"], "oid": splat_obj["id"]},
+    ).result_set[0][0]) == 1
+    with pytest.raises(ValueError, match="_server_id"):
+        sdk._create_object("Forged", objectKind="product", props={"_server_id": "forged-id"})
+
     sdk.close()
 
 
