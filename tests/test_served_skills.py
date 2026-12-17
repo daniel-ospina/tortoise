@@ -56,7 +56,7 @@ SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding
 # ratchet working); a new stale name REDs it too. The #1652 skills
 # (`analyse-for-contradictions`, `research-domain`) and the three MIRRORS have
 # all shrunk out; only the `tortoise-onboarding` ChatGPT-disclosure row remains
-# (`tortoise_health`, tracked by #5439). See #16642.
+# (`tortoise_health`, tracked by #16653). See #16642.
 KNOWN_STALE_TOOL_NAMES = {
     # #16642: `analyse-for-contradictions` and `research-domain` (authored in this repo)
     # were updated to use only live advertised MCP tools, shrinking both entries out of

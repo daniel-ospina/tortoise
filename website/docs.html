@@ -409,8 +409,8 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
         <tr><td><code>/v1/topics/{topic}/summary</code></td><td><span class="method get">GET</span></td><td>Topic summary across claims and entities</td></tr>
         <tr><td><code>/v1/packs</code></td><td><span class="method get">GET</span></td><td>List available and active expansion packs</td></tr>
         <tr><td><code>/v1/packs/manifests</code></td><td><span class="method post">POST</span></td><td>Upload a custom YAML expansion pack manifest</td></tr>
-        <tr><td><code>/v1/graphs</code></td><td><span class="method get">GET</span></td><td>List graphs in your organization (query param <code>org_id</code>; owner session — API keys are refused)</td></tr>
-        <tr><td><code>/v1/graphs</code></td><td><span class="method post">POST</span></td><td>Create a graph (owner session — API keys are refused; key-driven provisioning uses <code>POST /v1/organizations/{org_id}/graphs</code> with a <code>graphs:create</code> key)</td></tr>
+        <tr><td><code>/v1/graphs</code></td><td><span class="method get">GET</span></td><td>List graphs in your organization (query param <code>org_id</code>; signed-in session — API keys are refused)</td></tr>
+        <tr><td><code>/v1/graphs</code></td><td><span class="method post">POST</span></td><td>Create a graph (signed-in session — API keys are refused; key-driven provisioning uses <code>POST /v1/organizations/{org_id}/graphs</code> with a <code>graphs:create</code> key)</td></tr>
         <tr><td><code>/v1/graphs/{id}/packs</code></td><td><span class="method get">GET</span></td><td>Read a graph's configured expansion packs (query param <code>org_id</code>)</td></tr>
         <tr><td><code>/v1/graphs/{id}/packs</code></td><td><span class="method put">PUT</span></td><td>Replace a graph's configured expansion packs (query param <code>org_id</code>)</td></tr>
         <tr><td><code>/v1/graphs/{id}/ingest</code></td><td><span class="method post">POST</span></td><td>Ingest a structured knowledge bundle into a graph</td></tr>

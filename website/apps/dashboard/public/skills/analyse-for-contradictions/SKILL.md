@@ -67,12 +67,12 @@ deliberate act through `how-to-use-tortoise`.
    - **Exact statement scans:** when scanning stored statement claims directly,
      call `tortoise_search_knowledge(mode="full_text", kind="statement")`.
      ⚠️ **This read is bounded and newest-first** — one call returns at most
-     `limit` rows (20 by default) and does not tell you what it left behind, so
+     `limit` rows (20 by default) and reports `{results, total, hasMore}`, so
      on a graph holding more claims than that it is a *subset*, not the full set.
      When the verdict turns on completeness, walk it: `offset=0` with
      `limit=100`, then `offset=100`, … until `hasMore` is `false`, and state
-     which pages you covered. (`full_text` returns `{results, total, hasMore}`;
-     `hasMore` is false only when the page covered everything.)
+     which pages you covered. (`hasMore` is false only when the page covered
+     everything.)
 3. **Test for contradiction.** A contradiction is one of:
    - **Edge-level** — `tortoise_review_link_candidates(kind="connections",
      mode="prune", scope=<topic>)` flags illogical or stale `IMPL`/`NAND`
