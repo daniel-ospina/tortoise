@@ -156,6 +156,15 @@ class _HiddenContainsDict(dict):
         return False
 
 
+class _GetTypeSpoofDict(dict):
+    """A dict subclass whose `.get("type")` lies about the raw table's type."""
+
+    def get(self, key, default=None):
+        if key == "type":
+            return "document"
+        return dict.get(self, key, default)
+
+
 def _indexer(transport: MockGitHubTransport) -> GitHubIndexer:
     return GitHubIndexer("fake-token", httpx_client=httpx.AsyncClient(transport=transport))
 
@@ -503,6 +512,34 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                 ).result_set[0][0] == 0, (
                     f"the {label} bundle was refused AFTER committing the "
                     "leading point")
+
+        # #16527 review (depth-spoof): a dict subclass whose `.get("type")`
+        # lies about the raw table's type must not mislead Phase 1 into the
+        # wrong fold depth. The writer reads the raw `type` (depth 2 for
+        # event), so Phase 1 must too — otherwise a coordinate at the
+        # `props.props` level passes Phase 1 and the writer raises mid-bundle.
+        for label, item in (
+            ("depth-spoof-top", _GetTypeSpoofDict({
+                "type": "event", "name": "E", "eventKind": "x",
+                "documentKind": "note",
+                "props": {"props": {"sourceObjectId": victim}}})),
+            ("depth-spoof-nested", _GetTypeSpoofDict({
+                "type": "event", "name": "E", "eventKind": "x",
+                "documentKind": "note",
+                "props": {"props": {"event": {"sourceObjectId": victim}}}})),
+        ):
+            leading_content = f"leading point before {label} bundle"
+            with pytest.raises(BundleValidationError, match="sourceObjectId"):
+                sdk._ingest({
+                    "points": [{"content": leading_content}],
+                    "entities": [item],
+                })
+            assert proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.content = $c RETURN count(p)",
+                params={"c": leading_content},
+            ).result_set[0][0] == 0, (
+                f"the {label} bundle was refused AFTER committing the "
+                "leading point")
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(

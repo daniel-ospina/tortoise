@@ -12042,7 +12042,14 @@ def _item_type_text(item: dict) -> str:
     `__str__` differs passed Phase 1 and step 3 then raised with the point items
     already committed — the #2422/#7925 partial-mutation class, review 10.
     """
-    return _type_text(item.get("type"))
+    # ⛔ Read the RAW table, not ``item.get("type")``: a dict subclass can
+    # override ``get`` to report a different type than its underlying table,
+    # which the writer (``dict(_raw_items(item))`` then ``item.pop("type")``)
+    # reads. A Phase-1 arm that derives the fold DEPTH from the overridable
+    # ``get`` reads depth 1 while the writer folds 2 (or vice versa), so a
+    # coordinate at the unread level passes Phase 1 and the writer raises
+    # mid-bundle after earlier items committed (#16527 review, depth-spoof).
+    return _type_text(dict.get(item, "type"))
 
 
 #: The label each ENTITY-ITEM `type=` writes — and, load-bearing, ingest's
