@@ -36,9 +36,9 @@ this document classifies **statements**.
 |---|---|
 | product surface (`tortoise/**/*.py`, test modules excluded) | **365** files scanned |
 | files carrying at least one statement site | **114** |
-| **statement sites (this census)** | **1512** |
-| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **974** (674 read, 300 write) |
-| **`plain` READS — the migration candidates** | **674** |
+| **statement sites (this census)** | **1524** |
+| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **986** (679 read, 307 write) |
+| **`plain` READS — the migration candidates** | **679** |
 | `adjacency` (edge pattern, fixed length) | 373 |
 | `ep` (the epistemic scalars) | 31 |
 | `traversal` (variable length) | 6 |
@@ -48,10 +48,10 @@ this document classifies **statements**.
 | non-Cypher door calls (excluded from every shape total) | 340 |
 | **AST door calls** = census + non-Cypher | **1864** |
 
-> **The finding, with its count: 674 of 1512 product statements (44.6 %) need none of the
+> **The finding, with its count: 679 of 1524 product statements (44.6 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
-> not an adjective; it is 674 statements.
+> not an adjective; it is 679 statements.
 
 ---
 
@@ -247,13 +247,13 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 
 | shape | total | roles |
 |---|---|---|
-| `plain` | **922** | read=635, write=287 |
-| `adjacency` | **306** | read=207, write=99 |
+| `plain` | **986** | read=679, write=307 |
+| `adjacency` | **373** | read=250, write=123 |
 | `ep` | **31** | read=20, write=11 |
 | `ddl` | **17** | ddl=17 |
-| `traversal` | **3** | read=3 |
+| `traversal` | **6** | read=6 |
 | `fulltext` | **2** | read=2 |
-| `unresolved` | **106** | unresolved=106 |
+| `unresolved` | **109** | unresolved=109 |
 
 ⛔ **RE-CUT AT THIS HEAD, because the row had drifted TWICE: it read `875` / `read=589`
 at an earlier base (a table summing to 1,327 against that base's `sites` pin of `1,332`),

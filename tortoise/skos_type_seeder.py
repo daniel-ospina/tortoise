@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import logging
+import sys
 import threading
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
@@ -1412,10 +1413,19 @@ def _has_driver_identity(conn: Any) -> bool:
     # seed statements inside a plan-equality test). An unrecognised production
     # wrapper/driver is seeded; if it cannot answer the statements the failure
     # is surfaced as a warning, not silently swallowed as "not a driver".
-    return not (
-        module == "tests"
-        or module.startswith(("tests.", "test_", "tests_"))
-    )
+    if (module == "tests"
+            or module.startswith(("tests.", "test_", "tests_"))):
+        return False
+    # A test helper imported under another name (e.g. ``tests/conftest.py``
+    # loaded as ``conftest``) is still a test module: its source file lives
+    # under a ``tests`` directory.
+    mod = sys.modules.get(module)
+    mod_file = getattr(mod, "__file__", None) or ""
+    if mod_file:
+        parts = Path(mod_file).parts
+        if "tests" in parts or "test" in parts:
+            return False
+    return True
 
 _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("object", "Object", "HAS_KIND", "kind_concept_id"),

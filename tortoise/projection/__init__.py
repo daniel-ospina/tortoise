@@ -15748,11 +15748,11 @@ class FalkorProjection(
                     if any(live == selection_marker for live in live_markers):
                         # ⛔ The MARKER is what this engine restores, so the claim
                         # is bounded to the fields the marker carries.
-                        # This path captures `capture_watermark`, `_capture_team_meta`
-                        # and `_capture_pack_selection` — never `_capture_config_snapshot`:
-                        # the `:PackInstall` registry a resolved pack set draws from
-                        # is `rebuild_all`'s (its `_rebuild_all_replay` leg), never
-                        # this path's. Names, not line numbers, on purpose: this
+                        # This path captures `capture_watermark`, `_capture_team_meta`,
+                        # `_capture_pack_selection` and (since #16537) `_capture_config_snapshot`
+                        # for `:PackManifest` only: the `:PackInstall` registry a resolved
+                        # pack set draws from is `rebuild_all`'s (its `_rebuild_all_replay`
+                        # leg), never this path's. Names, not line numbers, on purpose: this
                         # block sits BELOW the constructs it names, so an edit
                         # here moves the cites below it, not theirs.
                         # With the marker present, `resolved_pack_set_for_graph`
@@ -15975,8 +15975,7 @@ class FalkorProjection(
                 "rebuild: %d config restore(s) FAILED — the pre-wipe "
                 "configuration of those identities was NOT restored. "
                 "Re-provision it (see the rebuild runbook) and check the "
-                "per-entry warnings above; see the config_reset marker for "
-                "what is known missing (#2814)",
+                "per-entry warnings above (#2814)",
                 config_restore_failures,
             )
         return config_restore_failures
