@@ -451,21 +451,23 @@ _probe() {
   # RESOLVED FROM THE HOOK'S OWN PATH, never from the payload. The `.agents`
   # name is checked on that path BEFORE any `cd`, so a seam dir that vanished
   # cannot fall through and claim the machine-wide `global` scope over a
-  # workspace seam; when it cannot be classified the run keeps the legacy
-  # UNSCOPED probe rather than asserting `global`.
+  # workspace seam; and `global` is claimed ONLY for the layout's own home
+  # root (`$HOME/.gemini/config`). Any other / unclassifiable path keeps the
+  # legacy UNSCOPED probe — it never asserts a machine-wide scope it cannot
+  # prove.
   _HOOK_PATH="${BASH_SOURCE[0]}"
   _SEAM_NAME="$(basename "$(dirname "$(dirname "$_HOOK_PATH")")" 2>/dev/null || true)"
   _SEAM_ROOT="$(cd "$(dirname "$_HOOK_PATH")/.." 2>/dev/null && pwd || true)"
   [ "$_SEAM_NAME" = ".agents" ] \
     || _SEAM_NAME="$(basename "$_SEAM_ROOT" 2>/dev/null || true)"
-  if [ "$_SEAM_NAME" = ".agents" ]; then
-    if [ -n "$_SEAM_ROOT" ]; then
-      ARGS=(session probe --harness antigravity --scope workspace --dir "$_SEAM_ROOT")
-    else
-      ARGS=(session probe --harness antigravity)
-    fi
-  else
+  _GLOBAL_SEAM="$(cd "${HOME:-/nonexistent}/.gemini/config" 2>/dev/null && pwd || true)"
+  if [ "$_SEAM_NAME" = ".agents" ] && [ -n "$_SEAM_ROOT" ]; then
+    ARGS=(session probe --harness antigravity --scope workspace --dir "$_SEAM_ROOT")
+  elif [ -n "$_SEAM_ROOT" ] && [ -n "$_GLOBAL_SEAM" ] \
+    && [ "$_SEAM_ROOT" = "$_GLOBAL_SEAM" ]; then
     ARGS=(session probe --harness antigravity --scope global)
+  else
+    ARGS=(session probe --harness antigravity)
   fi
   if [ -n "$TORTOISE_BIN" ]; then
     "$TORTOISE_BIN" "${ARGS[@]}" >/dev/null 2>&1 || true

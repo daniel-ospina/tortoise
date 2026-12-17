@@ -721,8 +721,10 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
         "cwd": str(tmp_path),
     })
 
-    # GLOBAL: the checkout's hook resolves a non-`.agents` seam root
-    # (`<repo>/tortoise`), so it probes `--scope global` and no `--dir`.
+    # UNCLASSIFIABLE: the checkout's own copy (`tortoise/antigravity-hooks/`)
+    # is neither a `.agents` seam nor `$HOME/.gemini/config`, so it keeps the
+    # legacy UNSCOPED probe — never claims a machine-wide `global` scope it
+    # cannot prove.
     proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "g")
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == {"injectSteps": []}, (
@@ -732,8 +734,24 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     argv = log.read_text().split()
     assert argv[:2] == ["session", "probe"], argv
     assert argv[argv.index("--harness") + 1] == "antigravity"
-    assert "--scope" in argv and argv[argv.index("--scope") + 1] == "global", argv
+    assert "--scope" not in argv, argv
     assert "--dir" not in argv, argv
+
+    # GLOBAL: an installed global seam (`$HOME/.gemini/config/hooks/`) probes
+    # `--scope global` and no `--dir`.
+    g_hook = home / ".gemini" / "config" / "hooks" / "session-start.sh"
+    g_hook.parent.mkdir(parents=True)
+    shutil.copy(START_HOOK, g_hook)
+    proc_g, log_g = _run(g_hook, payload, home=home, tmp_path=tmp_path / "g2")
+    assert proc_g.returncode == 0, proc_g.stderr
+    assert json.loads(proc_g.stdout) == {"injectSteps": []}, (
+        f"SessionStart must emit the empty injection list and nothing else: "
+        f"{proc_g.stdout!r}")
+    _wait_for(log_g, "DONE")
+    argv_g = log_g.read_text().split()
+    assert argv_g[:2] == ["session", "probe"], argv_g
+    assert argv_g[argv_g.index("--scope") + 1] == "global", argv_g
+    assert "--dir" not in argv_g, argv_g
 
     # WORKSPACE: an installed seam under `<repo>/.agents/hooks/` resolves a
     # `.agents` root, so it probes `--scope workspace --dir <repo>/.agents`.
@@ -1717,6 +1735,15 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
     assert sent_probes[2] == {"harness": "antigravity", "scope": "global"}, sent_probes
     assert len(sent_probes) == 3, sent_probes
 
+    # `session probe --scope workspace --dir <global config root>` is REFUSED
+    # (the writers refuse that dir): a row stamped for it could never be cleared.
+    (home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+    assert cli._cmd_session_probe(
+        SimpleNamespace(harness="antigravity", scope="workspace",
+                        dir=str(home / ".gemini" / "config")),
+        api_key="k", api_url="https://api.example") == 1
+    assert len(sent_probes) == 3, sent_probes
+
     # `--uninstall --scope both` emits ONE probe per scope that ACTUALLY
     # removed hooks: global carries no workspace_id, workspace carries the id.
     assert cli.main(["install", "antigravity", "--scope", "workspace",
@@ -1745,6 +1772,18 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
     assert len(calls) == before + 1, calls
     assert calls[-1][:3] == ("antigravity", False, "workspace"), calls
     assert ws_id.match(calls[-1][3]), calls
+
+    # A seam that is ALREADY GONE still posts the scoped stop: an earlier
+    # session's hook stamped `probe_scopes.workspaces[wid]`, and a deleted seam
+    # sends no probe of its own — without this the orphan row blocks
+    # `record_off_<h>` forever.
+    before = len(calls)
+    assert cli.main(["record", "off", "--harness", "antigravity",
+                     "--scope", "workspace", "--dir", str(repo)]) == 0
+    assert len(calls) == before + 1, calls
+    assert calls[-1][:3] == ("antigravity", False, "workspace"), calls
+    assert ws_id.match(calls[-1][3]), calls
+
 
 def test_the_hook_and_cli_derive_one_workspace_id_for_a_repo(tmp_path):
     """#16076 (Slice 2b): the hook passes its seam root (`<repo>/.agents`) and

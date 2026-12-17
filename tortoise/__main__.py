@@ -8741,8 +8741,6 @@ def _cmd_record(args) -> int:
         still_loading = [a for a in result.actions if a.startswith("⚠️")]
         if result.changed and not still_loading:
             print(f"{harness} no longer records Tortoise sessions{off_phrase}.")
-            _post_install_probe(harness, active=False, scope=probe_scope,
-                                workspace_id=probe_workspace_id)
         elif result.changed:
             print(f"Removed the {harness} recorder this verb owns, but this "
                   "machine may STILL record — see the warning above.")
@@ -8820,6 +8818,18 @@ def _cmd_record(args) -> int:
                 scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
                   f"here ({hint}).")
+        # #16076 (Slice 2b): a WORKSPACE-scoped antigravity `off` asserts the
+        # scoped stop even when the seam was already gone (`changed=False`): an
+        # earlier session's hook stamped `probe_scopes[antigravity].workspaces`
+        # for that workspace, and a removed seam sends no further probe of its
+        # own — without this the orphan row blocks `record_off_<h>` forever.
+        # Every other `off` keeps the gate: it claims a stop only for a run
+        # that actually removed the seam.
+        if not still_loading and (
+                result.changed
+                or (harness == "antigravity" and probe_scope == "workspace")):
+            _post_install_probe(harness, active=False, scope=probe_scope,
+                                workspace_id=probe_workspace_id)
         # The copied sentence in Settings promises the MCP line, so the verb that
         # carries it must keep the promise (and be seen to).
         # ⛔ AND IT MUST NOT PROMISE WHAT THIS RUN JUST REMOVED (#14907 stage 5
@@ -12332,6 +12342,16 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
             if not _dir:
                 print("session probe: --scope workspace requires --dir "
                       "<workspace>", file=_sys.stderr)
+                return 1
+            # ⛔ The same refusal the writers apply: a probe for the GLOBAL
+            # config root (or `<global>/.agents`) would stamp a workspace row
+            # that `record on|off --scope workspace` and `install antigravity`
+            # all refuse to touch — an uncleareable row (#16076 review).
+            from tortoise.capture_install import _workspace_dir_refusal
+            _refusal = _workspace_dir_refusal(
+                harness, "workspace", _dir, None)
+            if _refusal:
+                print(f"session probe: {_refusal}", file=_sys.stderr)
                 return 1
             payload["workspace_id"] = _antigravity_workspace_id(_dir)
     try:
