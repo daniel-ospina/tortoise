@@ -1260,7 +1260,11 @@ setting, even after an earlier decline (see the re-enable pin below).
    `POST /v1/sessions/install-probe` route — no new endpoint). Without this the
    dashboard reads **install-pending** ("not installed yet") about a harness
    you installed a moment ago. The probe is harness + timestamp, no content, and
-   it is not gated on the recording setting.
+   it is not gated on the recording setting. For a **workspace-scoped Antigravity
+   install** (`--scope workspace --dir <repo>`), pass the scope too —
+   `tortoise session probe --harness antigravity --scope workspace --dir <repo>`
+   — because an unscoped probe is recorded as `global` (the installed
+   SessionStart hook fires the correctly scoped probe on its first session).
 5. **Print the disclosure, verbatim, from the renderer.**
    `tortoise session disclosure --harness <harness>` prints what is recorded,
    where it goes, and where the off-switch is, from this organization's live

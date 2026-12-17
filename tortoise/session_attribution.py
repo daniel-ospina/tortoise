@@ -15,10 +15,16 @@ from __future__ import annotations
 import functools
 import getpass
 import hashlib
+import os
 import re
 import socket
+from pathlib import Path
 
-__all__ = ["derive_machine_id", "sanitize_attribution_field"]
+__all__ = [
+    "derive_machine_id",
+    "derive_workspace_id",
+    "sanitize_attribution_field",
+]
 
 
 @functools.lru_cache(maxsize=1)
@@ -48,6 +54,26 @@ def derive_machine_id() -> str | None:
 
     raw = f"{hostname}\0{username}"
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
+def derive_workspace_id(seam_root: str | Path) -> str:
+    """Derive the OPAQUE workspace identifier for a capture seam root (#16076 / W-7).
+
+    ``ws_<16-hex>`` = ``sha256(f"{machine_id}\0{realpath(seam_root)}")``
+    truncated to its first 16 hex chars. The raw repository path never leaves
+    the machine: the server stores this id opaquely, keyed per harness, so a
+    workspace seam and a global seam stamp different rows without leaking a
+    filesystem path over the wire.
+
+    Never-throw: ``os.path.realpath`` returns its input unchanged on failure
+    (it raises no ``OSError``), and ``derive_machine_id`` already degrades to
+    deterministic placeholders — so a caller can always build a stable id.
+    """
+    machine_id = derive_machine_id() or "unknown-machine"
+    root = os.path.realpath(os.fspath(seam_root))
+    raw = f"{machine_id}\0{root}"
+    digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+    return f"ws_{digest[:16]}"
 
 
 # Control-character pattern for sanitisation (covers null byte through US).
