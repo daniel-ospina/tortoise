@@ -4053,9 +4053,12 @@ class _EntityHandlers:
             if p.get("label") is not None:
                 set_clauses.append("n.label=$label")
                 params["label"] = p["label"]
-            if p.get("semantics") is not None:
-                set_clauses.append("n.semantics=$sem")
-                params["sem"] = p["semantics"]
+        # #16665: `semantics` is a Point-level property the live writers store
+        # (`create_point` may carry it too, not only operators), so restore it
+        # from any Point snapshot rather than only the `if op:` branch.
+        if p.get("semantics") is not None:
+            set_clauses.append("n.semantics=$sem")
+            params["sem"] = p["semantics"]
         # #3947: `is_episodic` is a SERVER-MANAGED node property — the
         # points-quota discriminator (#1486, quota.py counts only
         # `is_episodic IS NULL OR = false` Points). `create_point` writes it

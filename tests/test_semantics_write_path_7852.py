@@ -265,3 +265,31 @@ def test_direction_basis_survives_rebuild(tmp_path):
         assert _stored(sdk, op["id"]) == live
     finally:
         sdk.close()
+
+
+def test_declared_semantics_survives_rebuild(tmp_path):
+    """#16665: the declared Layer-2 `semantics` persisted on an operator AND on
+    a plain Point survives journal replay (not dropped by a replay clause that
+    only runs for operators)."""
+    db = os.path.join(str(tmp_path), "semantics_replay.db")
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(db, event_log_path=str(events / "events.jsonl"))
+    try:
+        a, b = _point(sdk, "a"), _point(sdk, "b")
+        op = sdk._create_operator("NAND", a["id"], [b["id"]], semantics="refutes")
+        pt = sdk._create_point(
+            "statement", "semantics carrier", dedup=False, semantics="hasPart")
+
+        def _sem(node_id: str) -> str | None:
+            return sdk._get_proj().g.query(
+                "MATCH (n {id:$id}) RETURN n.semantics", params={"id": node_id}
+            ).result_set[0][0]
+
+        assert _sem(op["id"]) == "refutes"
+        assert _sem(pt["id"]) == "hasPart"
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        assert _sem(op["id"]) == "refutes"
+        assert _sem(pt["id"]) == "hasPart"
+    finally:
+        sdk.close()

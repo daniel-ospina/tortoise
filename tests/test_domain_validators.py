@@ -678,6 +678,30 @@ class TestGraphValidators:
         orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
         assert not any(v["ref"] == uc["id"] for v in orphans), orphans
 
+    def test_an_inverted_haspart_link_does_not_parent_a_use_case(self, graph_sdk):
+        """The parent link is DIRECTED (Whole → Part): a useCase --hasPart--> JTBD
+        edge or operator is inverted and must not satisfy orphan_use_case."""
+        jtbd = graph_sdk.create_entity(
+            "object", "inverted JTBD", objectKind="product-strategy:jobToBeDone",
+            jtbd_id="JTBD-INV-405",
+        )["node"]
+        uc_edge = graph_sdk.create_entity(
+            "object", "inverted edge use case",
+            objectKind="product-strategy:useCase", uc_id="UC-INV-EDGE-405",
+        )["node"]
+        graph_sdk._create_edge("hasPart", uc_edge["id"], jtbd["id"])
+        uc_op = graph_sdk.create_entity(
+            "object", "inverted operator use case",
+            objectKind="product-strategy:useCase", uc_id="UC-INV-OP-405",
+        )["node"]
+        graph_sdk._create_operator(
+            "coherence", uc_op["id"], [jtbd["id"]], semantics="hasPart")
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        orphans = {v["ref"] for v in res["violations"]
+                   if v["rule"] == "orphan_use_case"}
+        assert uc_edge["id"] in orphans, res["violations"]
+        assert uc_op["id"] in orphans, res["violations"]
+
     def test_operator_declared_semantics_parents_a_use_case(self, graph_sdk):
         """A coherence operator created with ``semantics='hasPart'`` and no
         label is a parent link: the meaning is persisted on the operator node and
