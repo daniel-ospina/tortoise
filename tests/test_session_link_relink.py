@@ -107,23 +107,31 @@ def record_only_relink(monkeypatch):
 
 
 def _record_only_session(org: str, *, mark: int = 0,
-                         graph_turn_text: str | None = None):
+                         graph_turn0: str | None = None,
+                         graph_turn2: str | None = None):
     """A fresh graph holding ONE ``record_only`` session: a ``:Session`` node
     with ``turn_max_index=mark`` (inclusive end) and, by default, NO turn
     ``:Point`` — plus the WorkItem Object the index minted.
 
-    With ``graph_turn_text`` the session ALSO carries a graph turn ``:Point``
-    (id ``s-rec-only_t0``, content that text): the SPLIT-store shape — some
-    turns in the graph, the rest in the record."""
+    With ``graph_turn0`` / ``graph_turn2`` the session ALSO carries a graph turn
+    ``:Point`` ``s-rec-only_t0`` / ``s-rec-only_t2`` holding that text: the
+    SPLIT-store shape (some turns in the graph, the rest in the record) and,
+    for ``t2`` above the mark, a GRAPH-SIDE residue row.
+
+    ONE query site on purpose: the `sdk_privatise` untyped-receiver ratchet
+    counts every `.query(` receiver (baseline `74f8c908e7d9`)."""
     sdk = ha._make_sdk(namespace=org)
     proj = sdk._get_proj()
     proj.g.query(
         "MERGE (s:Session {id: 's-rec-only'}) "
         "SET s.turn_max_index = $mark "
-        "FOREACH (_ IN CASE WHEN $text IS NULL THEN [] ELSE [1] END | "
-        "  MERGE (s)-[:CONTAINS]->(t:Point {id: 's-rec-only_t0'}) "
-        "  SET t.pointKind = 'event', t.content = $text)",
-        params={"mark": mark, "text": graph_turn_text})
+        "FOREACH (_ IN CASE WHEN $t0 IS NULL THEN [] ELSE [1] END | "
+        "  MERGE (s)-[:CONTAINS]->(p0:Point {id: 's-rec-only_t0'}) "
+        "  SET p0.pointKind = 'event', p0.content = $t0) "
+        "FOREACH (_ IN CASE WHEN $t2 IS NULL THEN [] ELSE [1] END | "
+        "  MERGE (s)-[:CONTAINS]->(p2:Point {id: 's-rec-only_t2'}) "
+        "  SET p2.pointKind = 'event', p2.content = $t2)",
+        params={"mark": mark, "t0": graph_turn0, "t2": graph_turn2})
     # The index lands → the WorkItem Object materializes.
     sdk._create_object("test/repo#42", objectKind="pm:issue")
     return sdk, proj
@@ -260,13 +268,21 @@ def test_split_store_session_links_from_both_stores(record_only_relink):
     ZERO graph turn Points (`if tids: ... elif _record_armed:`) — the
     record-side Object (test/repo#77) then never links."""
     org, state = record_only_relink
+    # The record's answer for this state is the realistic PARTIAL one: turn 1
+    # is held, turn 0 is missing (it lives in the graph), plus a residue row
+    # above the mark.
+    state["answered"] = False
     state["mark"] = 1
     state["text"] = "[user] also github.com/test/repo/issues/77 today"
     sdk, proj = _record_only_session(
         org, mark=1,
-        graph_turn_text="[user] ship github.com/test/repo/issues/42 today")
+        graph_turn0="[user] ship github.com/test/repo/issues/42 today",
+        # ABOVE the session's live end (mark 1): a residue graph turn the
+        # shorter re-capture no longer owns — it must NOT be linked from.
+        graph_turn2="[user] github.com/test/repo/issues/99 yesterday")
     try:
         sdk._create_object("test/repo#77", objectKind="pm:issue")
+        sdk._create_object("test/repo#99", objectKind="pm:issue")
 
         ha._relink_sessions_after_index(org)
 

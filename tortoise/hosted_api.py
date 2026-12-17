@@ -56823,6 +56823,35 @@ def _prior_stored_turn_count(proj, session_id: str) -> int:
         return 0
 
 
+_TURN_ID_INDEX_RE = re.compile(r"_t([0-9]+)$")
+
+
+def _turn_id_above(turn_id: object, mark: int) -> bool:
+    """Is this graph turn Point ABOVE the session's inclusive live id-space
+    end? A turn id that does not carry an index (`{session}_t{i}`) cannot be
+    compared to the mark, so it is KEPT (the same degradation
+    ``record_read.merge_turn_payloads`` applies)."""
+    match = _TURN_ID_INDEX_RE.search(str(turn_id))
+    return match is not None and int(match.group(1)) > mark
+
+
+def _graph_covers_id_space(tids: list[str], mark: object) -> bool:
+    """Do these graph turn Points already cover every index ``0..mark``?
+
+    True ⇒ there is nothing a record read could add for this session (the
+    pre-arming population), so the pass skips the per-session record connect.
+    A mark that is not an int (a legacy session) abstains: False ⇒ read.
+    """
+    if not isinstance(mark, int) or mark < 0 or len(tids) < mark + 1:
+        return False
+    have = set()
+    for tid in tids:
+        match = _TURN_ID_INDEX_RE.search(str(tid))
+        if match is not None:
+            have.add(int(match.group(1)))
+    return all(i in have for i in range(mark + 1))
+
+
 def _relink_sessions_after_index(org_id: str) -> None:
     """#1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking pass for
     the org's captured sessions after an index completes.
@@ -56922,20 +56951,38 @@ def _relink_sessions_after_index(org_id: str) -> None:
 
         for sid, mark in all_sessions:
             texts, tids = by_session.get(sid, ([], []))
+            # ⛔ RESIDUE ON THE GRAPH SIDE TOO. `turn_max_index` is the
+            # session's inclusive live id-space end, and `merge_turn_payloads`
+            # drops a row above it from EITHER store — where the residue sits is
+            # not what makes it residue (the failed sweep leaves it in both,
+            # #10021 review P3). A graph turn id carries its index as the `_tN`
+            # suffix, the same contract the record filter reads.
+            _mark = mark if isinstance(mark, int) else None
+            if _mark is not None:
+                kept = [(t, x) for t, x in zip(texts, tids, strict=True)
+                        if not _turn_id_above(x, _mark)]
+                texts = [t for t, _ in kept]
+                tids = [x for _, x in kept]
+            # ⛔ THE TWO STORES ARE UNIONED FOR THE SESSION LINK. The writer's
+            # store decision is per TURN while this pass's is per session: a
+            # session whose earlier turns landed in the graph and whose later
+            # turns landed in the record (a refused per-turn record write, or an
+            # append after arming) is SPLIT — the serving read door serves the
+            # UNION of the two for the same session (#10000 review P0). The
+            # graph turn Points already hold the whole id-space when every
+            # index 0..mark is present, so the record is read only when they
+            # do NOT — a fully graph-resident (pre-arming) session costs no
+            # record connect, and a record-only session (zero graph Points)
+            # always reads.
             record_texts = (
                 _relink_record_turn_texts(*_record_tenant_pair, sid, mark)
-                if _record_armed else [])
+                if _record_armed and not _graph_covers_id_space(tids, mark)
+                else [])
             if tids:
-                # ⛔ THE TWO STORES ARE UNIONED FOR THE SESSION LINK. The
-                # writer's store decision is per TURN while this pass's is per
-                # session: a session whose earlier turns landed in the graph
-                # and whose later turns landed in the record (a refused
-                # per-turn record write, or an append after arming) is SPLIT —
-                # the serving read door serves the UNION of the two for the
-                # same session (#10000 review P0). The per-Point loop still
-                # walks the graph turn ids only: a record-only turn has no
-                # Point endpoint to link, and `link_session_entities` zips the
-                # ids against the leading graph texts.
+                # The per-Point loop still walks the graph turn ids only: a
+                # record-only turn has no Point endpoint to link, and
+                # `link_session_entities` zips the ids against the leading
+                # graph texts.
                 result = link_session_entities(
                     proj, sid, texts + record_texts, turn_ids=tids,
                     sdk=_link_sdk)
@@ -56957,7 +57004,7 @@ def _relink_sessions_after_index(org_id: str) -> None:
 
 def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
                               turn_max_index: object) -> list[str]:
-    """One record_only session's turn texts, read from the record — fail-soft.
+    """One session's turn texts, read from the record — fail-soft.
 
     #1843 Slice 1a(ii): a record-only session's turns live in Postgres, so the
     graph walk cannot supply the texts the entity linker extracts refs from.
@@ -56968,15 +57015,20 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
     feeds the linker from ``t.content`` — so ``extract_refs`` sees identical
     input on both lanes.
 
+    Called for a session with ZERO graph turn ``:Point``s (a ``record_only``
+    session, where the record rows are the ONLY evidence) and for a SPLIT
+    session whose graph turn Points do not cover every index ``0..turn_max_index``
+    (where the CALLER merges these rows with the graph-side texts, the union the
+    serving read door serves — ``record_read.merge_turn_payloads``).
+
     A PARTIAL answer (``answered=False``, ``kind=PARTIAL``) still CARRIES the
-    turn rows the record holds, and on this lane they are the only evidence
-    there is: the session reached this helper precisely because it has ZERO
-    graph turn Points, so there is no other store to merge with. Dropping them
-    would make the split-store session a silent relink no-op — the very defect
-    this slice removes — so those rows ARE linked from, with a WARNING naming
-    the divergence. A record holding no rows at all answers nothing for the
-    session: ``NO_ACCOUNT`` is the ordinary pre-arming state (debug), anything
-    else is a divergence (warning).
+    turn rows the record holds: on a ``record_only`` session they are the only
+    evidence there is, and on a split session they are the record's half of the
+    union. Dropping them would make either a silent relink no-op — the very
+    defect this slice removes — so those rows ARE linked from, with a WARNING
+    naming the divergence. A record holding no rows at all answers nothing for
+    the session: ``NO_ACCOUNT`` is the ordinary pre-arming state (debug),
+    anything else is a divergence (warning).
 
     ⛔ A ROW ABOVE the session's inclusive ``turn_max_index`` is RESIDUE (a
     shorter re-capture whose record delete was refused): it is DROPPED, never
@@ -57016,8 +57068,8 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
                 _logger.warning(
                     "record turn read for relink is PARTIAL (session=%s, "
                     "team=%s, kind=%s: %s) — linking from the %d turn(s) the "
-                    "record holds; this session has no graph turn points to "
-                    "merge with", session_id, org_id, kind, reason, len(turns))
+                    "record holds (merged with any graph-side turns)",
+                    session_id, org_id, kind, reason, len(turns))
             elif kind == _record_read.TurnAnswer.NO_ACCOUNT:
                 _logger.debug(
                     "record holds no account of session %s (team=%s: %s) — "
@@ -57031,8 +57083,8 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
     except Exception:
         _logger.warning(
             "record turn read for relink failed (session=%s, team=%s) — "
-            "skipping this session's Session link", session_id, org_id,
-            exc_info=True)
+            "skipping the record half of this session's link", session_id,
+            org_id, exc_info=True)
         return []
 
 
