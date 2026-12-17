@@ -889,15 +889,14 @@ def _partial_reply(
 _MAX_LATE_EVENT_LINES = 32
 
 
-#: How many transport chunks may arrive past the deadline while an SSE line or a
-#: non-SSE body is still incomplete before the clock cuts it. The transport-chunk
-#: analogue of `_MAX_LATE_EVENT_LINES`: without it a reply's fate depended on how
-#: TCP/HTTP happened to split its bytes — the same bytes in one chunk were relayed,
-#: split across two became a fabricated timeout (#16606 review). Bounded in BOTH
-#: ways so a trickle cannot stretch it: at most this many chunks AND no later than
-#: `_LATE_COMPLETION_GRACE_S` after the deadline (a slow drip of one byte per read
-#: interval would otherwise push the diagnosis past the client's 60 s ceiling).
-_MAX_LATE_CHUNKS = 16
+#: How long past the deadline an SSE line or non-SSE body may remain incomplete
+#: while still receiving bytes, before the clock cuts it. Bounded in WALL TIME
+#: rather than in chunks so a reply's fate never depends on how TCP/HTTP split its
+#: bytes — the same bytes in one chunk were relayed, split across 17 became a
+#: fabricated timeout (#16606 review rounds 1-3) — and so a slow drip of one byte
+#: per read interval cannot stretch the grace past the client's 60 s ceiling
+#: (#16606 review round 2). A chunk-bound cap is deliberately absent: the wall
+#: clock alone bounds the window.
 _LATE_COMPLETION_GRACE_S = 0.5
 
 
@@ -909,29 +908,22 @@ def _read_body(response: httpx.Response, deadline: float | None) -> bytes:
     bridge budget indefinitely (#15593). Partial bytes are discarded rather than
     relayed: a partial JSON or HTTP error body is never a complete reply.
 
-    Up to `_MAX_LATE_CHUNKS` chunks arriving `<= _LATE_COMPLETION_GRACE_S` past
-    `deadline` may still complete a late body (a complete reply split across
-    transport chunks is delivered the same as a single-chunk one); past those
-    bounds the stream is a trickle and is cut.
+    A body arriving within `_LATE_COMPLETION_GRACE_S` past `deadline` may still
+    complete (a complete reply split across any number of transport chunks is
+    delivered the same as a single-chunk one); past that wall-clock grace the
+    incomplete body is a trickle and is cut.
     """
     chunks: list[bytes] = []
-    late_chunks = 0
     for chunk in response.iter_bytes():
-        if deadline is not None:
-            now = time.monotonic()
-            if now > deadline:
-                late_chunks += 1
-                if (
-                    late_chunks > _MAX_LATE_CHUNKS
-                    or now > deadline + _LATE_COMPLETION_GRACE_S
-                ):
-                    raise _BudgetExpired(
-                        [],
-                        "the response body was still arriving after the budget "
-                        f"({sum(len(part) for part in chunks) + len(chunk)} bytes read)",
-                    )
-            else:
-                late_chunks = 0
+        if (
+            deadline is not None
+            and time.monotonic() > deadline + _LATE_COMPLETION_GRACE_S
+        ):
+            raise _BudgetExpired(
+                [],
+                "the response body was still arriving after the budget "
+                f"({sum(len(part) for part in chunks) + len(chunk)} bytes read)",
+            )
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -978,15 +970,14 @@ def _iter_sse_lines(
     unbounded while re-arming httpx's per-read timeout (#15593). Complete lines
     extracted from a chunk are yielded first so an event completing right on
     arrival can still satisfy `pending`. If bytes remain unterminated (or a chunk
-    produces no line) after the deadline passes, up to `_MAX_LATE_CHUNKS` such
-    chunks are allowed to complete the line — a reply split mid-line across
-    transport chunks must behave like the same reply in one chunk — and then
-    `_BudgetExpired` fires with whatever `messages` already completed.
+    produces no line) past the deadline, the line may still complete within
+    `_LATE_COMPLETION_GRACE_S` — a reply split mid-line across transport chunks
+    must behave like the same reply in one chunk — and past that wall-clock
+    grace `_BudgetExpired` fires with whatever `messages` already completed.
     """
     decoder = _sse_decoder(response)
     buf = ""
     pending_cr = False
-    late_chunks = 0
     for chunk in response.iter_bytes():
         text = decoder.decode(chunk, final=False)
         consumed_cr_lf = False
@@ -1003,20 +994,15 @@ def _iter_sse_lines(
         incomplete = bool(buf or (not lines and not consumed_cr_lf))
         # A chunk that yielded complete line(s) is PROGRESS even if it also ends
         # mid-line; the consumer already bounds late data lines (`late_lines`).
-        # Count only consecutive chunks that produced NO complete line.
-        if not incomplete or lines:
-            late_chunks = 0
-        elif deadline is not None:
-            now = time.monotonic()
-            if now > deadline:
-                late_chunks += 1
-                if (
-                    late_chunks > _MAX_LATE_CHUNKS
-                    or now > deadline + _LATE_COMPLETION_GRACE_S
-                ):
-                    raise _BudgetExpired(messages, _BYTES_WITHOUT_NEWLINE_PAST_DEADLINE)
-            else:
-                late_chunks = 0
+        # The wall-clock grace alone bounds how long a line may stay incomplete
+        # past the deadline (no chunk-count cap — segmentation must not decide).
+        if (
+            incomplete
+            and not lines
+            and deadline is not None
+            and time.monotonic() > deadline + _LATE_COMPLETION_GRACE_S
+        ):
+            raise _BudgetExpired(messages, _BYTES_WITHOUT_NEWLINE_PAST_DEADLINE)
     tail = decoder.decode(b"", final=True)
     if tail and pending_cr and tail.startswith("\n"):
         tail = tail[1:]
