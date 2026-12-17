@@ -12938,8 +12938,28 @@ class FalkorProjection(
                         if isinstance(x, (str, int, float, bool)) and str(x).strip()
                     ]
                 if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
+                    # Resolve through the supersede chain using the vocabulary
+                    # AS OF this seq (mirroring `_fold_entity_tagged`), and
+                    # snapshot the meta here so a later ConceptUpdated /
+                    # supersession cannot leak backwards into this hint.
+                    _rt_cid = cid
+                    _rt_seen = {_rt_cid}
+                    for _ in range(10):
+                        _rt_meta = concepts_meta.get(_rt_cid)
+                        if not _rt_meta:
+                            break
+                        _rt_sup = _rt_meta.get("superseded_by")
+                        if (_rt_meta.get("status") == "superseded"
+                                and isinstance(_rt_sup, str) and _rt_sup
+                                and _rt_sup in concepts_meta
+                                and _rt_sup not in _rt_seen):
+                            _rt_seen.add(_rt_sup)
+                            _rt_cid = _rt_sup
+                        else:
+                            break
+                    _rt_meta_snap = dict(concepts_meta.get(_rt_cid) or {})
                     for lbl in lbls:
-                        raw_tagged.append((seq, eid, cid, lbl))
+                        raw_tagged.append((seq, eid, _rt_cid, lbl, _rt_meta_snap))
                 _ent_key = (
                     (elbl, eid)
                     if isinstance(elbl, str) and isinstance(eid, str)
@@ -12960,8 +12980,6 @@ class FalkorProjection(
                             continue
                         _det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _nlbl)
                         if not _det_cid or _det_cid == cid:
-                            continue
-                        if _det_cid not in _speculative_placeholders:
                             continue
                         _det_meta = concepts_meta.get(_det_cid)
                         if _det_meta is None:
@@ -13063,9 +13081,9 @@ class FalkorProjection(
                 _point_tag_cids[pid] = _resolved_point_cids
 
         hints: dict[str, list[tuple[int, str, Any]]] = {}
-        for seq, eid, cid, lbl in raw_tagged:
-            meta = concepts_meta.get(cid)
-            if meta is not None:
+        for seq, eid, cid, lbl, _rt_meta in raw_tagged:
+            meta = _rt_meta or concepts_meta.get(cid)
+            if meta:
                 rec = _rec_from_meta(meta)
             else:
                 rec = ConceptRecord(
@@ -20630,7 +20648,8 @@ class FalkorProjection(
                 # payload reaches here would still ride the replay permit.
                 with _fold_lane_for_event(seq, event_source):
                     self._upsert_point_edges(
-                        p, contains_session=raw_contains_session, deferred_refs=deferred_refs.get(seq))
+                        p, contains_session=raw_contains_session,
+                        deferred_refs=deferred_refs.get(seq))
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*
