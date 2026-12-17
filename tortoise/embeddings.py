@@ -2138,6 +2138,19 @@ def compute_embeddings(
     """
     if not texts:
         return []
+    return _encode_truncated_batch(texts, max_tokens)
+
+
+def _encode_truncated_batch(
+        texts: list[str], max_tokens: int,
+) -> list[list[float] | None]:
+    """Shared body of :func:`compute_embeddings` and the deferred write queue.
+
+    Truncates every text to ``max_tokens``, encodes through the seam, meters
+    the call, and keeps the #5275 armed refusal on a non-inprocess backing.
+    Shared so the synchronous fold and the opt-in async queue encode the SAME
+    text with the SAME metering/refusal contract (#16529).
+    """
     # ⛔ #14186: only the IN-PROCESS backing needs the local model resolved here.
     # It is the same singleton the seam's in-process backing will use, and the
     # unavailability check below must keep the exact pre-#14186 shape (one
@@ -2205,6 +2218,25 @@ def compute_embeddings(
         return [embed_seam.vector_to_list(vec) for vec in vecs]
     except Exception:
         return [None] * len(texts)
+
+
+def encode_deferred_texts(
+        texts: list[str], max_tokens: int = EMBED_WORD_BUDGET,
+) -> list[list[float]] | None:
+    """Encode one deferred write-queue batch with the sync path's contract.
+
+    Shares :func:`_encode_truncated_batch` with :func:`compute_embeddings`:
+    the same word-budget truncation, the same metering, and the same #5275
+    armed refusal on a worker/external write backing. Returns ``None`` when
+    any row produced no vector (the queue's "encode declined" arm) rather than
+    a partially-``None`` batch.
+    """
+    if not texts:
+        return []
+    rows = _encode_truncated_batch(list(texts), max_tokens)
+    if any(row is None for row in rows):
+        return None
+    return [row for row in rows if row is not None]
 
 
 def _note_embed_encode(texts: list[str], elapsed_s: float) -> None:
@@ -2424,6 +2456,21 @@ BOUNDED_SCOPE_GRAPH_FOLD = "graph_fold"
 BOUNDED_SCOPE_RECORD_DERIVATION = "record_derivation"
 
 
+def embed_gate_allows(content: object) -> bool:
+    """#16529: would ``encode_for_row`` admit this text past the `#5008` EMBED gate?
+
+    The gate's ONE enforcement point stays `encode_for_row` (pinned by
+    `tests/test_embed_gate_5008.py::test_the_EMBED_flag_is_read_at_the_submission_seam_only`),
+    and the flag itself is read at ONE site, :func:`embed_gate.admit`, which both
+    `encode_for_row` and this pre-submission question call — so the deferred
+    write-embedding path never defers an encode the synchronous seam would
+    refuse, and does not open a second flag read.
+    """
+    if not (isinstance(content, str) and content):
+        return False
+    return embed_gate.admit(content) is None
+
+
 def encode_for_row(
     content: str,
     expected_dim: int | None,
@@ -2520,14 +2567,15 @@ def encode_for_row(
     `graph-scripts/backfill_embeddings.py` (the re-encode tool, whose job is to
     RESTORE vectors — gating it would make it unable to restore one).
     """
-    if embed_gate.embed_gate_enabled():
-        verdict = embed_gate.embedding_verdict(content)
-        if verdict is not None:
-            logger.info(
-                "embed gate: no vector for this row — %s [%s]",
-                verdict["reason"], verdict["rule_id"],
-            )
-            return None
+    verdict = embed_gate.admit(content)
+    if verdict is not None:
+        # Log ONLY the shared rule id: verdict["reason"] embeds a snippet of the
+        # row text, which CodeQL reports as clear-text logging of sensitive data.
+        logger.info(
+            "embed gate: no vector for this row — [%s]",
+            verdict["rule_id"],
+        )
+        return None
     # ⛔ #13224: BOUND the wait for a cold embedder — ONLY for a caller that
     # opted in AND only on a LIVE door. `get()` (reached through
     # `encode_for_store`) blocks up to `_LOAD_TIMEOUT_S` for the load and, during

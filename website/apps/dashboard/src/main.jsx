@@ -2906,6 +2906,8 @@ function claimIntentInFlight() {
   })()
   const [tab, setTab] = React.useState(initialTab)
   const [mapRoute, setMapRoute] = React.useState(initialMapRoute)
+  const mapRouteRef = React.useRef(initialMapRoute)
+  React.useEffect(() => { mapRouteRef.current = mapRoute }, [mapRoute])
   // #3890: the section a deep link is waiting to focus, seeded from the
   // landing hash so a new-tab deep link focuses too (the effect below runs
   // once the section's tab has rendered).
@@ -3321,6 +3323,7 @@ function claimIntentInFlight() {
   // Panel-request sequence — a slow open must not clobber a NEWER open's
   // panel (panelGraphId in the handler closure is stale by design).
   const graphPanelReqRef = React.useRef(0)
+  const graphsLoadSeqRef = React.useRef(0)
   // ── #2728: Configured packs (Settings home 5 + the modal) ──
   // ONE state object for the whole surface: the Settings home and the
   // Graphs-tab row both open the SAME dialog, and two entry points may never
@@ -7226,6 +7229,9 @@ function claimIntentInFlight() {
     // new team's header.
     setKeyModalCapNotice('')
     const prevOrgId = currentOrgId
+    const prevMapRoute = mapRoute
+    const prevMapHash = window.location.hash
+    const rewroteMapHash = tab === 'map' && window.location.hash !== '#/map'
     const tok = sessionTokenRef.current
     if (!tok) return // Round-3: guard BEFORE wiping state — logout→apikey
                      // login must not blank the dashboard on a stale pick
@@ -7276,6 +7282,11 @@ function claimIntentInFlight() {
     setPacksHomeGraphId(null)
     setPacksHomeStatus('idle')
     setPacksHomeBody(null)
+    setMapRoute(null)
+    mapRouteRef.current = null
+    if (rewroteMapHash) {
+      window.history.replaceState({ tab: 'map' }, '', '#/map')
+    }
     setPacksHomeError(null)
     setRevealKey(null)
     setTeam(null)          // Fix B: clear key-scoped overview state too
@@ -7442,6 +7453,31 @@ function claimIntentInFlight() {
         if (prevOrgId) {
           setCurrentOrgId(prevOrgId)
           orgIdRef.current = prevOrgId
+          // A failed switch restores the PREVIOUS team — restore its map route
+          // and hash too, but only while the switch-top rewrite is still the
+          // live URL (a user navigation during the awaits owns the URL now).
+          const ownsMapRewrite =
+            rewroteMapHash && window.location.hash === '#/map' && mapRouteRef.current === null
+          if (ownsMapRewrite) {
+            setMapRoute(prevMapRoute)
+            mapRouteRef.current = prevMapRoute
+            if (prevMapHash && window.location.hash !== prevMapHash) {
+              window.history.replaceState({ tab: 'map' }, '', prevMapHash)
+            }
+          } else if (
+            !rewroteMapHash &&
+            window.location.hash === prevMapHash &&
+            mapRouteRef.current === null
+          ) {
+            setMapRoute(prevMapRoute)
+            mapRouteRef.current = prevMapRoute
+          }
+          // The failed org's loadGraphs may have landed before the revert —
+          // reset the graphs surface exactly as the switch top does so its
+          // rows/ids are not rendered under the restored org.
+          setGraphs([])
+          setGraphsLoaded(false)
+          setGraphsStatus('loading')
           // #14686 (review finding, P2): the switch-top reset is NOT enough here.
           // The failed Organization's feed read is fired at the switch top and
           // runs CONCURRENTLY with the `refreshTeam` call that is about to fail,
@@ -7505,17 +7541,27 @@ function claimIntentInFlight() {
   async function loadGraphs(orgId) {
     const tok = sessionTokenRef.current
     if (!tok || !orgId) return
+    // Drop a stale call before touching the shared sequence: a late call for
+    // the PREVIOUS org must not invalidate the new org's in-flight load.
+    if (orgIdRef.current !== orgId) return
+    const seq = ++graphsLoadSeqRef.current
+    // Background refreshes (key mint/revoke, graph create/delete, restore) keep
+    // the loaded list visible; only an initial load or an error retry shows the
+    // loading state.
+    if (!graphsLoaded || graphsStatus === 'error') setGraphsStatus('loading')
     try {
       // #3501: same-origin proxy; the `__Host-session` cookie authenticates.
       const res = await fetch(`${API_BASE}/v1/graphs?org_id=${orgId}`)
       // #1842 P2-1: terminal state on failure — a non-200 (or a transport
       // error below) must not leave graphsStatus 'loading' forever.
+      if (orgIdRef.current !== orgId || graphsLoadSeqRef.current !== seq) return
       if (!res.ok) {
-        if (orgIdRef.current === orgId) setGraphsStatus('error')
+        setGraphsStatus('error')
         return
       }
       const list = await res.json()
       if (orgIdRef.current === orgId) {
+        if (graphsLoadSeqRef.current !== seq) return
         setGraphs(list)
         setGraphsLoaded(true) // Round-26
         setGraphsStatus('ok')
@@ -7532,7 +7578,7 @@ function claimIntentInFlight() {
       }
     } catch {
       // #1842 P2-1: transport/parse failure → terminal 'error', never eternal shimmer
-      if (orgIdRef.current === orgId) setGraphsStatus('error')
+      if (orgIdRef.current === orgId && graphsLoadSeqRef.current === seq) setGraphsStatus('error')
     }
   }
 
@@ -14253,6 +14299,8 @@ function claimIntentInFlight() {
             key={currentOrgId || orgIdRef.current || team.org_id || team.id || 'no-org'}
             orgId={currentOrgId || orgIdRef.current || team.org_id || team.id || ''}
             graphs={graphs}
+            graphsStatus={graphsStatus}
+            onRetryGraphs={() => loadGraphs(currentOrgId || orgIdRef.current || team.org_id || team.id || '')}
             initialRoute={mapRoute}
             onNavigateHash={(nextHash) => {
               const parsed = parseMapHash(nextHash)
