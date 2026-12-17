@@ -1977,6 +1977,62 @@ class TestRecordOnlySelectedHit:
         assert "no prior knowledge" in empty["insight"]
         assert _jsonl_events(ledger, "read") == []
 
+    def test_incomplete_zero_object_read_does_not_claim_no_prior_knowledge(
+            self, sdk, tmp_path, monkeypatch):
+        from tortoise.truncation import TRUNCATED_FIELD
+
+        ledger, _ = self._isolate_read_streams(monkeypatch, tmp_path)
+
+        # (a) A TRUNCATED read that saw zero Objects and zero hits may not claim
+        # no prior knowledge — with or without a named repository — and it exits
+        # before the served-hit accounting, so it must credit nothing.
+        self._install_candidates(monkeypatch, sdk, [],
+                                 incomplete=True, exact=False)
+        bare = sdk._issue_insight(title=self.QUERY, limit=1)
+        assert set(bare) == RESPONSE_KEYS, sorted(set(bare) ^ RESPONSE_KEYS)
+        assert bare["no_prior_knowledge"] is False, bare
+        assert bare["repo_not_indexed"] is False, bare
+        assert bare["has_prior"] is False, bare
+        assert bare[TRUNCATED_FIELD] is True, bare
+        assert bare["data_points"] == [], bare
+        assert "TRUNCATED" in bare["insight"], bare
+        assert "no prior knowledge" not in bare["insight"], bare
+        assert "tortoise_manage_sources" not in bare["insight"], bare
+
+        named = sdk._issue_insight(title=self.QUERY, repo=self.REPO, limit=1)
+        assert named["no_prior_knowledge"] is False, named
+        assert named["repo_not_indexed"] is False, named
+        assert named["has_prior"] is False, named
+        assert named[TRUNCATED_FIELD] is True, named
+        assert "TRUNCATED" in named["insight"], named
+        assert "tortoise_manage_sources" not in named["insight"], named
+        assert _jsonl_events(ledger, "read") == [], (
+            "a truncated empty read must credit no delivered Point")
+        assert _jsonl_events(ledger, "query") == [], (
+            "a truncated empty read must add no ledger event — it exits "
+            "before the served-hit accounting")
+
+        # (b) A COMPLETE read that saw zero Objects keeps the existing answer.
+        self._install_candidates(monkeypatch, sdk, [],
+                                 incomplete=False, exact=True)
+        complete = sdk._issue_insight(title=self.QUERY, repo=self.REPO, limit=1)
+        assert complete["no_prior_knowledge"] is True, complete
+        assert complete[TRUNCATED_FIELD] is False, complete
+        assert "no prior knowledge" in complete["insight"], complete
+
+        # (c) One unrelated Object + a named repository keeps the existing
+        # repo_not_indexed reply, even on a truncated read.
+        sdk.create_entity("object", name="unrelated local object")
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) RETURN count(o)").result_set[0][0] == 1
+        self._install_candidates(monkeypatch, sdk, [],
+                                 incomplete=True, exact=False)
+        unrelated = sdk._issue_insight(title=self.QUERY, repo=self.REPO, limit=1)
+        assert unrelated["repo_not_indexed"] is True, unrelated
+        assert unrelated["no_prior_knowledge"] is False, unrelated
+        assert "no indexed issues" in unrelated["insight"], unrelated
+        assert unrelated[TRUNCATED_FIELD] is True, unrelated
+
     def test_record_only_hit_scope_current_excludes_retracted_and_credits_once(
             self, sdk, tmp_path, monkeypatch, force_sparse_tfidf):
         import json
