@@ -1486,3 +1486,141 @@ def test_consistency_skos_forward_link_absorbed_alias_scheme_and_invalid_edge(tm
             raise AssertionError("invalid-shape SKOS edge was silently ignored")
     finally:
         proj.close()
+
+
+def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tmp_path):
+    """#16580 review: replay/consistency parity for id-less deterministic
+    `origin: core` creates and for a ConceptLinked whose endpoint is already
+    materialised at its seq (a tag placeholder superseded before the
+    placeholder's own ConceptCreated re-emits).
+
+    Both rules decide deferral from VOCABULARY PRESENCE at the link's seq:
+    an id-less `origin: core` create materialises the derived deterministic id
+    (so a link naming it is deferred and folded, not dropped), and a link whose
+    endpoints are both present folds ONCE chronologically (so a supersede
+    between the link and a later create repoints it instead of leaving a stale
+    edge on the superseded concept)."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "r3b")
+
+    scheme_id = deterministic_scheme_id("custom:r3b")
+    child = deterministic_concept_id("custom:r3b", "child")
+    parent = deterministic_concept_id("custom:r3b", "parent")
+    placeholder = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "stale-tag")
+    survivor = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "fresh-tag")
+
+    events = [
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "custom:r3b",
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "R3b",
+        },
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Topics",
+        },
+        # Forward reference: the link precedes the id-less creates it names.
+        {
+            "type": "ConceptLinked",
+            "src_id": child,
+            "tgt_id": parent,
+            "rel_type": "BROADER",
+        },
+        # An id-less `origin: core` create materialises the derived deterministic id.
+        {
+            "type": "ConceptCreated",
+            "scheme_id": scheme_id,
+            "scheme_slug": "custom:r3b",
+            "slug": "child",
+            "pref_label": "Child",
+            "origin": "core",
+        },
+        {
+            "type": "ConceptCreated",
+            "scheme_id": scheme_id,
+            "scheme_slug": "custom:r3b",
+            "slug": "parent",
+            "pref_label": "Parent",
+            "origin": "core",
+        },
+        {
+            "type": "ConceptCreated",
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "slug": "fresh-tag",
+            "pref_label": "Fresh Tag",
+            "origin": "core",
+        },
+        # A tag mints the deterministic placeholder.
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "p-tag",
+                "content": "Tagged",
+                "pointKind": "statement",
+                "status": "live",
+                "tags": ["stale-tag"],
+            },
+        },
+        # Both endpoints of this link are present at its seq (placeholder +
+        # child): it must fold ONCE, chronologically.
+        {
+            "type": "ConceptLinked",
+            "src_id": placeholder,
+            "tgt_id": child,
+            "rel_type": "RELATED",
+        },
+        {
+            "type": "ConceptSuperseded",
+            "id": placeholder,
+            "merged_into": survivor,
+        },
+        # The placeholder's own ConceptCreated re-emits AFTER the link.
+        {
+            "type": "ConceptCreated",
+            "id": placeholder,
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "slug": "stale-tag",
+            "pref_label": "Stale Tag",
+            "origin": "core",
+        },
+    ]
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        _rec = consistency.recover_from_log(str(events_dir), proj)
+        assert _rec["recovered"] is True, _rec
+        rec = consistency.check_consistency(log_path, proj)
+        assert rec["ok"] is True, rec
+        assert rec["skos_ok"] is True, rec
+        # The id-less creates took their derived ids and the forward link folded.
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": child, "b": parent},
+        ).result_set == [[1]]
+        # The superseded placeholder's link was repointed to the survivor and
+        # NOT re-created afterwards (no stale edge on the superseded concept).
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": placeholder, "b": child},
+        ).result_set == [[0]]
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": survivor, "b": child},
+        ).result_set == [[1]]
+    finally:
+        proj.close()
