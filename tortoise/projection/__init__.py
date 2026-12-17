@@ -12756,6 +12756,7 @@ class FalkorProjection(
 
         concepts_meta: dict[str, dict] = {}
         _speculative_placeholders: set[str] = set()
+        _dropped_placeholder_seqs: dict[str, int] = {}
         _concept_has_catalogue_edge: set[str] = set()
         _point_tag_cids: dict[str, set[str]] = {}
         _entity_tag_cids: dict[tuple, set[str]] = {}
@@ -12988,6 +12989,7 @@ class FalkorProjection(
                             if not _still_held:
                                 concepts_meta.pop(_det_cid, None)
                                 _speculative_placeholders.discard(_det_cid)
+                                _dropped_placeholder_seqs.setdefault(_det_cid, seq)
             elif t == "EntityUntagged":
                 elbl = ev.get("entity_label") or ev.get("entityLabel")
                 eid = ev.get("entity_id") or ev.get("entityId")
@@ -13082,6 +13084,10 @@ class FalkorProjection(
             hints.setdefault(pid, []).append((seq, lbl, rec))
         for entries in hints.values():
             entries.sort(key=lambda item: item[0])
+        # The seq each reconciled-away placeholder was DELETED at: the graph
+        # `rebuild_all` builds must treat it as absent from that seq until a
+        # later snapshot re-mints it (a supersede in between must not mark it).
+        self._replay_dropped_placeholder_seqs = _dropped_placeholder_seqs
         return hints
 
     def __init__(self, path: str | None = None, *,
@@ -20719,6 +20725,25 @@ class FalkorProjection(
                     continue
                 _note_concept_present(getattr(_hrec, "id", None), _hseq)
         _CONCEPT_ABSENT_AT = len(events) + 1
+        # Reconciliation-deleted placeholders are ABSENT from their drop seq
+        # until a later tag hint re-mints them: a supersede landing in that
+        # window must no-op (the journal fold and the chronological engines see
+        # no such Concept), or it would mark a node that does not exist yet.
+        _dropped_ph_seqs = getattr(self, "_replay_dropped_placeholder_seqs", None) or {}
+        _dropped_windows: dict[str, tuple[int, int]] = {}
+        for _dph_cid, _dph_seq in _dropped_ph_seqs.items():
+            _dph_remint = _CONCEPT_ABSENT_AT
+            for _hlist2 in (self._replay_tag_concept_hints or {}).values():
+                for _h2seq, _h2lbl, _h2rec in _hlist2:
+                    if (getattr(_h2rec, "id", None) == _dph_cid
+                            and _h2seq > _dph_seq and _h2seq < _dph_remint):
+                        _dph_remint = _h2seq
+            _dropped_windows[_dph_cid] = (_dph_seq, _dph_remint)
+
+        def _placeholder_deleted_at(_cid, _seq) -> bool:
+            _win = _dropped_windows.get(_cid)
+            return bool(_win and _win[0] < _seq < _win[1])
+
         # ONE seq-ordered SKOS sweep: `ConceptLinked`, `EntityTagged`,
         # `EntityUntagged` and the `ConceptSuperseded` repoint land in journal
         # order (a link after a supersede must NOT be repointed by it); a link
@@ -20785,7 +20810,7 @@ class FalkorProjection(
             for _pt_seq, _pt_payload in _point_tag_timeline
         )
         _skos_timeline.sort(key=lambda item: (item[0], item[1]))
-        _deferred_rebuild_links: list[dict] = []
+        _deferred_rebuild_links: list[tuple[int, dict]] = []
         _deferred_skos_tags: list[tuple[int, str, dict]] = []
         _pending_skos_entities: set[tuple] = set()
         for _seq, _ord, _kind, _tev in _skos_timeline:
@@ -20808,11 +20833,11 @@ class FalkorProjection(
                     or _concept_present_from.get(_x, _CONCEPT_ABSENT_AT) > _seq
                     for _x in (_lsrc, _ltgt)
                 ):
-                    _deferred_rebuild_links.append(_tev)
+                    _deferred_rebuild_links.append((_seq, _tev))
                     continue
                 _lm, _lr = self._fold_concept_linked(_tev)
                 if _lm == 0 and _lr == "absent":
-                    _deferred_rebuild_links.append(_tev)
+                    _deferred_rebuild_links.append((_seq, _tev))
                 continue
             if _kind in ("tag", "untag"):
                 _elbl = _tev.get("entity_label") or _tev.get("entityLabel")
@@ -20860,7 +20885,7 @@ class FalkorProjection(
                     if not isinstance(_sup_cid, str) or not _sup_cid:
                         continue
                     if (_concept_present_from.get(_sup_cid, _CONCEPT_ABSENT_AT)
-                            > _seq):
+                            > _seq) or _placeholder_deleted_at(_sup_cid, _seq):
                         continue
                     # A ConceptCreated ordering AFTER this supersede wins
                     # (journal order): keep the created status, but the
@@ -20898,24 +20923,29 @@ class FalkorProjection(
                             "absorbed_alt_labels", _tev.get("absorbedAltLabels")
                         ),
                     )
-        # Forward-referenced links (endpoint absent at their seq) fold ONCE,
-        # after every tag/untag/supersede in seq order — the same contract as
-        # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos`.
-        for _lcev_retry in _deferred_rebuild_links:
-            try:
-                self._fold_concept_linked(_lcev_retry)
-            except Exception:
-                logger.exception(
-                    "rebuild_all: deferred ConceptLinked fold failed")
+        # Forward-referenced links and deferred tag/untag ops fold ONCE after
+        # the sweep, in ONE seq-ordered list — the same retry order
+        # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos` use (a
+        # link and a tag at different seqs must retry in seq order, or a tag
+        # that reconciles a placeholder away lands after the link that needed
+        # it, or vice versa).
+        _deferred_ops: list[tuple[int, int, str, object]] = []
+        for _dlseq, _dlev in _deferred_rebuild_links:
+            _deferred_ops.append((_dlseq, 0, "link", _dlev))
         for _dtseq, _dtkind, _dtev in _deferred_skos_tags:
+            _deferred_ops.append((_dtseq, 1, _dtkind, _dtev))
+        for _dseq, _dord, _dkind, _dob in sorted(
+                _deferred_ops, key=lambda item: (item[0], item[1])):
             try:
-                if _dtkind == "tag":
-                    self._fold_entity_tagged(_dtev)
+                if _dkind == "link":
+                    self._fold_concept_linked(_dob)
+                elif _dkind == "tag":
+                    self._fold_entity_tagged(_dob)
                 else:
-                    self._fold_entity_untagged(_dtev)
+                    self._fold_entity_untagged(_dob)
             except Exception:
                 logger.exception(
-                    "rebuild_all: deferred %s fold failed", _dtkind)
+                    "rebuild_all: deferred %s fold failed", _dkind)
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator

@@ -4045,8 +4045,11 @@ def _fold_journal_skos(
             return
         edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", cid), None)
 
-    deferred_concept_links: list[tuple[dict, dict]] = []
-    deferred_entity_tag_ops: list[tuple[int, str, dict]] = []
+    # ONE seq-ordered deferred-op list for ConceptLinked + EntityTagged +
+    # EntityUntagged, retried after the pass — the same single sorted list
+    # recover_from_log / rebuild(log) use, so retry order cannot differ
+    # across the replay engines.
+    deferred_ops: list[tuple[int, str, object]] = []
     pending_tag_entities: set[tuple] = set()
     for seq, raw in enumerate(events):
         if not isinstance(raw, dict):
@@ -4066,7 +4069,7 @@ def _fold_journal_skos(
                 not isinstance(_lsrc, str) or _lsrc not in concepts
                 or not isinstance(_ltgt, str) or _ltgt not in concepts
             ):
-                deferred_concept_links.append((raw, ev))
+                deferred_ops.append((seq, "link", (raw, ev)))
             else:
                 _apply_skos_concept_linked(raw, ev, concepts, edges)
         elif t in (
@@ -4136,9 +4139,9 @@ def _fold_journal_skos(
         elif t == "EntityTagged":
             _tag_key = _entity_tag_key(ev)
             if _tag_key is not None and _tag_key in pending_tag_entities:
-                deferred_entity_tag_ops.append((seq, "tag", ev))
+                deferred_ops.append((seq, "tag", ev))
             elif not _fold_entity_tagged_ev(seq, ev):
-                deferred_entity_tag_ops.append((seq, "tag", ev))
+                deferred_ops.append((seq, "tag", ev))
                 if _tag_key is not None:
                     pending_tag_entities.add(_tag_key)
         elif t == "EntityUntagged":
@@ -4153,23 +4156,22 @@ def _fold_journal_skos(
                 continue
             _tag_key = _entity_tag_key(ev)
             if _tag_key is not None and _tag_key in pending_tag_entities:
-                deferred_entity_tag_ops.append((seq, "untag", ev))
+                deferred_ops.append((seq, "untag", ev))
                 continue
             _fold_entity_untagged_ev(seq, ev)
 
-    # Forward-referenced ConceptLinked (target concepts created later in the
-    # journal) are retried after the chronological pass, matching
-    # recover_from_log / rebuild_all's forward-reference contract (#16499).
-    for _lraw, _lev in deferred_concept_links:
-        _apply_skos_concept_linked(_lraw, _lev, concepts, edges)
-    # Forward-referenced / order-coupled EntityTagged+EntityUntagged ops retry
-    # in their original journal order so a later inline event cannot be
-    # inverted by an earlier deferred one.
-    for _dseq, _dkind, _dev in deferred_entity_tag_ops:
-        if _dkind == "tag":
-            _fold_entity_tagged_ev(_dseq, _dev)
+    # Forward-referenced / order-coupled ConceptLinked + EntityTagged +
+    # EntityUntagged ops retry in ONE seq-ordered pass (matching
+    # recover_from_log / rebuild(log) / rebuild_all's forward-reference
+    # contract, #16499/#16580).
+    for _dseq, _dkind, _dobj in sorted(deferred_ops, key=lambda item: item[0]):
+        if _dkind == "link":
+            _lraw, _lev = _dobj
+            _apply_skos_concept_linked(_lraw, _lev, concepts, edges)
+        elif _dkind == "tag":
+            _fold_entity_tagged_ev(_dseq, _dobj)
         else:
-            _fold_entity_untagged_ev(_dseq, _dev)
+            _fold_entity_untagged_ev(_dseq, _dobj)
 
     # Materialize HAS_KIND and HAS_GENRE for surviving modeled entities whose
     # target Concept exists in the final folded vocabulary.
