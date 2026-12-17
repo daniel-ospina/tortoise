@@ -39,7 +39,7 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 
 /* Layout */
 .app { max-width: 960px; margin: 0 auto; padding: 0 20px 60px; }
-.app:has(.sm-workspace) { max-width: 1440px; }
+.app:has(.sm-root), .app:has(.sm-workspace) { max-width: 1440px; }
 header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px 0; border-bottom: 1px solid rgba(255,255,255,0.06); margin-bottom: 24px; }
 header.dash-header { gap: 12px 16px; }
 header .logo { font-weight: 700; font-size: 18px; }

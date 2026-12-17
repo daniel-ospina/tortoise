@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { describe, test, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { MapView } from './MapView.jsx'
@@ -242,6 +243,7 @@ describe('MapView', () => {
     // Unknown capability is not write access: the write controls stay hidden.
     expect(screen.getByText(/Read-only view/i)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull()
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/goals/g-1'))).toHaveLength(1)
   })
 
   test('a failed initial load shows the error banner without the Day-1 empty panel', async () => {
@@ -520,5 +522,248 @@ describe('MapView', () => {
     expect(screen.queryByRole('region', { name: 'Focal goal' })).toBeNull()
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/entities/claim-9/history'))).toBe(true)
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals/claim-9'))).toBe(false)
+  })
+
+  test('auto-opens first decision when a graph has zero goals and >= 1 decisions without double-fetching', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [
+            { decision_id: 'dec-only-1', id: 'dec-only-1', title: 'Adopt Cloud Run for workers', status: 'live' },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/dec-only-1')) {
+        return jsonResponse({
+          decision: { id: 'dec-only-1', decision_id: 'dec-only-1', title: 'Adopt Cloud Run for workers', status: 'live', selected: [] },
+          options: [
+            { id: 'opt-1', option_id: 'opt-1', title: 'Cloud Run', rank: 1, confidence: 0.72, ep_state: 'measured', belief_label: '72% confidence' },
+          ],
+          nodes: [],
+          edges: [],
+          affected_goals: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-dec"
+        graphs={[{ graph_id: 'default', name: 'Main', kind: 'default' }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Cloud Run for workers' })).toBeTruthy())
+    expect(screen.getByRole('heading', { name: 'Cloud Run' })).toBeTruthy()
+    expect(screen.queryByText(/Start mapping goals/i)).toBeNull()
+    const decSelect = screen.getByLabelText('Decision selector')
+    expect(decSelect.value).toBe('dec-only-1')
+
+    const decDetailCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/decisions/dec-only-1'))
+    expect(decDetailCalls).toHaveLength(1)
+  })
+
+  test('shows labeled Graph switcher, empty-graph switch shortcuts, loading state, and avoids initialRoute echo loops', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('graph_id=eng')) {
+        if (s.includes('/sense-making/goals?')) {
+          return jsonResponse({ goals: [{ id: 'g-eng', title: 'Cut p99 latency', kind_label: 'Goal' }], capabilities: { can_write: true } })
+        }
+        if (s.includes('/sense-making/decisions?')) {
+          return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+        }
+        if (s.includes('/sense-making/goals/g-eng')) {
+          return jsonResponse({
+            root: { id: 'g-eng', title: 'Cut p99 latency', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+            measurement_status: 'no_target',
+            indicators: [],
+            targets: [],
+            nodes: [],
+            edges: [],
+            related_neighbors: [],
+            parent_contexts: [],
+            related_decisions: [],
+            topics: [],
+            capabilities: { can_write: true },
+          })
+        }
+      }
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    function Harness() {
+      const [route, setRoute] = useState({ kind: 'index', id: null, graphId: null })
+      return (
+        <MapView
+          orgId="org-multi"
+          graphs={[
+            { graph_id: 'eng', name: 'Engineering', kind: 'custom' },
+            { graph_id: 'default', name: 'Default', kind: 'default' },
+          ]}
+          initialRoute={route}
+          fetchImpl={fetchMock}
+          onNavigateHash={(nextHash) => {
+            const qIdx = nextHash.indexOf('?graph=')
+            const g = qIdx >= 0 ? decodeURIComponent(nextHash.slice(qIdx + 7)) : null
+            setRoute({ kind: 'index', id: null, graphId: g })
+          }}
+        />
+      )
+    }
+
+    render(<Harness />)
+
+    expect(screen.getByLabelText('Active graph')).toBeTruthy()
+    // The empty-state card offers a one-click switch to the other graph.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Engineering/ })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /Engineering/ }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Cut p99 latency' })).toBeTruthy())
+
+    const goalDetailCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/goals/g-eng'))
+    expect(goalDetailCalls).toHaveLength(1)
+  })
+
+  test('renders honest loading status while fetching, Retry graphs button on graphsStatus=error, and reconciles registry default graph IDs', async () => {
+    let releaseGoals
+    const pendingGoals = new Promise((res) => { releaseGoals = res })
+    const onRetryGraphs = vi.fn()
+    const fetchMock = vi.fn((url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        // Fresh Response per call: a Response body can be consumed only once.
+        return pendingGoals.then(() => jsonResponse({ goals: [], capabilities: { can_write: false } }))
+      }
+      if (s.includes('/sense-making/decisions?')) return Promise.resolve(jsonResponse({ decisions: [] }))
+      if (s.includes('/sense-making/indicators/feeds?')) return Promise.resolve(jsonResponse({ connected: [], catalog: [] }))
+      return Promise.resolve(jsonResponse({}))
+    })
+
+    const { rerender } = render(
+      <MapView
+        orgId="org-load"
+        graphs={[]}
+        graphsStatus="loading"
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    expect(screen.getByRole('status')).toBeTruthy()
+    // No workspace read is issued while the default graph id is still loading.
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?'))).toBe(false)
+
+    rerender(
+      <MapView
+        orgId="org-load"
+        graphs={[]}
+        graphsStatus="ok"
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?'))).toBe(true),
+    )
+    expect(screen.getByRole('status')).toBeTruthy()
+
+    releaseGoals()
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    expect(screen.queryByLabelText('Goal selector')).toBeNull()
+
+    rerender(
+      <MapView
+        orgId="org-load"
+        graphs={[]}
+        graphsStatus="error"
+        onRetryGraphs={onRetryGraphs}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+    expect(onRetryGraphs).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <MapView
+        orgId="org-load"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Primary Graph', kind: 'default' }]}
+        graphsStatus="ok"
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByLabelText('Active graph').value).toBe('g_reg_default'))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u]) =>
+          String(u).includes('/sense-making/goals?') && String(u).includes('graph_id=g_reg_default'),
+        ),
+      ).toBe(true),
+    )
+  })
+
+  test('reconciles a registry-mode default graph id before the first workspace read (no double-fetch)', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Visible Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-reg"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Primary Graph', kind: 'default' }]}
+        graphsStatus="ok"
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
+    expect(screen.getByLabelText('Active graph').value).toBe('g_reg_default')
+    const goalListCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/goals?'))
+    expect(goalListCalls).toHaveLength(1)
+    expect(String(goalListCalls[0][0])).toContain('graph_id=g_reg_default')
   })
 })
