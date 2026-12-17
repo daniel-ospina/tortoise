@@ -56899,8 +56899,9 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # ONE declaration (record_holds_turns), asked the way the READ doors
         # ask it (consult_breaker=False), so this pass cannot decide "the
         # record holds the turns" where the capture write put them in the
-        # graph. A journal-less SDK, an unarmed record DSN, or an unnamed
-        # default graph all make a record read pointless and are skipped.
+        # graph. A journal-less SDK, an unarmed record DSN, or an
+        # unpronounceable tenant (no control-plane row and no env/scope pair)
+        # all make a record read pointless and are skipped.
         from tortoise.record_writer import record_holds_turns, record_tenant
         # The tenant pair the record read is scoped to. `_org_default_graph`
         # answers from `public.graphs` (a multi-tenant control plane); on a
@@ -56955,8 +56956,13 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # one read with each session's unbounded graph linking leaves the handle
         # idle in transaction while the linker runs, so a slow session would let
         # the server terminate the backend and turn every remaining session's
-        # record read into an empty answer. Finishing the reads first releases
-        # the transaction (and its table locks) before any graph work.
+        # record read into an empty answer. Finishing the reads first means no
+        # later read in this pass uses the handle, so a slow session can no
+        # longer poison the remaining record reads. ⛔ `close()` on the pooled
+        # handle PARKS the transaction rather than rolling it back
+        # (`_park_connection` deliberately does not roll back — `#9558`), so
+        # the parked transaction's locks end at the server's 60 s idle timeout
+        # or the next borrower's `_reset_parked_transaction`, not at `close()`.
         _record_turns_by_session: dict[str, list[tuple[str, str]]] = {}
         _record_conn = None
         if _record_armed:
