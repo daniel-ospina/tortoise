@@ -457,8 +457,10 @@ class WriteEmbedQueue:
     def _embed(self, texts: Sequence[str]) -> list[list[float]] | None:
         if self._embed_fn is not None:
             return self._embed_fn(texts)
-        from . import embed_seam
-        return embed_seam.encode_texts(list(texts))
+        # Route through embeddings' shared truncation/metering/armed-refusal
+        # contract (compute_embeddings' body) rather than raw encode_texts.
+        from . import embeddings
+        return embeddings.encode_deferred_texts(list(texts))
 
     def _drain_item(self, item: PendingWriteEmbed) -> None:
         try:

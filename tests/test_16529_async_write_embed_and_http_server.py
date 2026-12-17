@@ -1128,6 +1128,85 @@ def test_deferred_fold_clears_stale_vector_when_text_moves(monkeypatch):
         embed_seam.shutdown_write_async(drain=True)
 
 
+def test_deferred_encode_matches_sync_truncation_and_metering(monkeypatch):
+    """The async queue encodes the SAME truncated text as compute_embeddings
+    and records the same metering call (not raw untruncated encode_texts)."""
+    from tortoise import embed_seam, embeddings
+
+    # compute_embeddings' in-process precheck must see a resolved local model.
+    monkeypatch.setattr(embeddings.EmbeddingModel, "get",
+                        classmethod(lambda cls: object()))
+    seen: list[list[str]] = []
+    noted: list[list[str]] = []
+
+    def _enc(texts):
+        seen.append(list(texts))
+        return [[float(len(t))] for t in texts]
+
+    monkeypatch.setattr(embed_seam, "encode_texts", _enc)
+    monkeypatch.setattr(
+        embeddings, "_note_embed_encode",
+        lambda texts, elapsed: noted.append(list(texts)))
+    long_text = " ".join(f"w{i}" for i in range(700))
+    sync_vecs = embeddings.compute_embeddings([long_text])
+    deferred_vecs = embeddings.encode_deferred_texts([long_text])
+    assert deferred_vecs == sync_vecs
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert len(seen[0][0].split()) == embeddings.EMBED_WORD_BUDGET
+    assert len(noted) == 2 and noted[0] == noted[1]
+
+
+def test_deferred_encode_surfaces_armed_refusal_on_dead_backing(monkeypatch):
+    """On a worker/external write backing an encode failure reaches the #5275
+    armed-refusal exit instead of silently returning no vectors."""
+    from tortoise import embed_seam, embeddings
+
+    monkeypatch.setattr(embed_seam, "resolve_write_backing",
+                        lambda: embed_seam.BACKING_EXTERNAL)
+
+    def _boom(texts, **kw):
+        raise RuntimeError("external endpoint dead")
+
+    monkeypatch.setattr(embed_seam, "encode_texts", _boom)
+    armed: list[str] = []
+
+    class _ArmedRefusal(RuntimeError):
+        pass
+
+    def _unavailable(cls, *, context, kind):
+        armed.append(kind)
+        raise _ArmedRefusal(context)
+
+    monkeypatch.setattr(embeddings.EmbeddingModel, "_unavailable",
+                        classmethod(_unavailable))
+    with pytest.raises(_ArmedRefusal):
+        embeddings.encode_deferred_texts(["hello"])
+    assert armed, "the armed refusal exit was not reached"
+
+
+def test_queue_default_encoder_uses_shared_deferred_helper(monkeypatch):
+    """A queue without an injected encoder routes through
+    embeddings.encode_deferred_texts (truncation/metering/armed refusal)."""
+    from tortoise import embeddings
+
+    calls: list[list[str]] = []
+
+    def _helper(texts, **kw):
+        calls.append(list(texts))
+        return [[1.0] for _ in texts]
+
+    monkeypatch.setattr(embeddings, "encode_deferred_texts", _helper)
+    q = WriteEmbedQueue(max_queue=4)
+    got: list[list[list[float]]] = []
+    try:
+        assert q.submit(["hello"], on_vectors=got.append, label="helper")
+        assert q.wait_for_drain(10.0)
+        assert got == [[[1.0]]]
+        assert calls == [["hello"]]
+    finally:
+        q.stop(drain=False, timeout=2.0)
+
+
 def test_sync_fallback_failure_is_not_silent(monkeypatch, caplog):
     """A queue decline answered by a synchronous encode that RAISES must log
     the repair hint instead of leaving the node vectorless in silence."""

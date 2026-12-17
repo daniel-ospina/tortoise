@@ -2149,6 +2149,19 @@ def compute_embeddings(
             and EmbeddingModel.get() is None):
         _note_embed_skip(len(texts))
         return [None] * len(texts)
+    return _encode_truncated_batch(texts, max_tokens)
+
+
+def _encode_truncated_batch(
+        texts: list[str], max_tokens: int,
+) -> list[list[float] | None]:
+    """Shared body of :func:`compute_embeddings` and the deferred write queue.
+
+    Truncates every text to ``max_tokens``, encodes through the seam, meters
+    the call, and keeps the #5275 armed refusal on a non-inprocess backing.
+    Shared so the synchronous fold and the opt-in async queue encode the SAME
+    text with the SAME metering/refusal contract (#16529).
+    """
     try:
         truncated = [_truncate_for_embedding(t, max_tokens) for t in texts]
     except Exception:
@@ -2205,6 +2218,25 @@ def compute_embeddings(
         return [embed_seam.vector_to_list(vec) for vec in vecs]
     except Exception:
         return [None] * len(texts)
+
+
+def encode_deferred_texts(
+        texts: list[str], max_tokens: int = EMBED_WORD_BUDGET,
+) -> list[list[float]] | None:
+    """Encode one deferred write-queue batch with the sync path's contract.
+
+    Shares :func:`_encode_truncated_batch` with :func:`compute_embeddings`:
+    the same word-budget truncation, the same metering, and the same #5275
+    armed refusal on a worker/external write backing. Returns ``None`` when
+    any row produced no vector (the queue's "encode declined" arm) rather than
+    a partially-``None`` batch.
+    """
+    if not texts:
+        return []
+    rows = _encode_truncated_batch(list(texts), max_tokens)
+    if any(row is None for row in rows):
+        return None
+    return [row for row in rows if row is not None]
 
 
 def _note_embed_encode(texts: list[str], elapsed_s: float) -> None:
