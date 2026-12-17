@@ -15619,6 +15619,7 @@ class FalkorProjection(
         # deferral `recover_from_log` uses, so the four replay engines agree
         # without folding a link that already matched a second time.
         deferred_concept_links: list[tuple[int, str, dict]] = []
+        pending_skos_entities: set[tuple] = set()
         # #3585 re-review (cycle 2, FIX A): the whole-journal surviving Object
         # keys + the ids it hard-deletes, so ``apply()`` can refuse a supersede
         # whose target the journal never leaves in place while NOT refusing a
@@ -15682,15 +15683,28 @@ class FalkorProjection(
                     continue
                 if isinstance(ev, dict) and ev.get("type") in (
                         "ConceptLinked", "EntityTagged", "EntityUntagged"):
+                    _sk_kind = ev["type"]
+                    _sk_entity_key = None
+                    if _sk_kind in ("EntityTagged", "EntityUntagged"):
+                        _sk_entity_key = (
+                            ev.get("entity_label") or ev.get("entityLabel"),
+                            ev.get("entity_id") or ev.get("entityId"),
+                        )
+                        if _sk_entity_key in pending_skos_entities:
+                            deferred_concept_links.append((seq, _sk_kind, ev))
+                            continue
                     _sk_fold = getattr(self, {
                         "ConceptLinked": "_fold_concept_linked",
                         "EntityTagged": "_fold_entity_tagged",
                         "EntityUntagged": "_fold_entity_untagged",
-                    }[ev["type"]], None)
+                    }[_sk_kind], None)
                     if callable(_sk_fold):
                         _cl_matched, _cl_reason = _sk_fold(self._norm(ev))
-                        if _cl_matched == 0 and _cl_reason == "absent":
-                            deferred_concept_links.append((seq, ev["type"], ev))
+                        if (_sk_kind != "EntityUntagged"
+                                and _cl_matched == 0 and _cl_reason == "absent"):
+                            deferred_concept_links.append((seq, _sk_kind, ev))
+                            if _sk_entity_key is not None:
+                                pending_skos_entities.add(_sk_entity_key)
                         continue
                 # Key the dispatch on the PLAN, not the raw envelope type: the plan
                 # selects by the NORMALIZED type (``_norm`` splices a nested
@@ -20577,10 +20591,17 @@ class FalkorProjection(
                 self._fold_entity_untagged(_tev)
             elif _kind in ("supersede", "supersede-miss"):
                 if _kind == "supersede-miss":
-                    # The node mark too (`status`/`supersededBy`): pass 1b's
-                    # fold matched 0 rows because the node did not exist yet
-                    # (a tag-minted placeholder is minted in pass 2), while the
-                    # repoint below still ran.
+                    # The mark AND the repoint apply ONLY when the Concept
+                    # existed at this supersede's own seq in the journal
+                    # vocabulary (a tag-minted placeholder minted in pass 2 from
+                    # an earlier tag). A ConceptCreated that orders AFTER this
+                    # supersede keeps `live` (journal order: create wins), and a
+                    # tag that mints the placeholder later must not be marked or
+                    # repointed by an earlier supersede.
+                    _sup_cid = _tev.get("id")
+                    if (_concept_present_from.get(_sup_cid, _CONCEPT_ABSENT_AT)
+                            > _seq):
+                        continue
                     self._fold_concept_superseded(_tev, repoint_edges=False)
                 _merged_into = _tev.get("merged_into") or _tev.get("mergedInto")
                 _sup_by = _tev.get("superseded_by", _tev.get("supersededBy")) or _merged_into

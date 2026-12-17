@@ -1641,3 +1641,180 @@ def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tm
         ).result_set == [[1]]
     finally:
         proj.close()
+
+
+def test_consistency_skos_supersede_before_later_creation_stays_live(tmp_path):
+    """#16580 re-review: a ConceptSuperseded that precedes its Concept's own
+    creation (or tag-minted placeholder) is a no-op in journal order; the later
+    creation wins and the concept stays ``live`` in every replay engine."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "sup-before-create")
+
+    scheme_id = deterministic_scheme_id("custom:sbc")
+    placeholder = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "stale-tag")
+    survivor = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "fresh-tag")
+    events = [
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "custom:sbc",
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "SBC",
+        },
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Topics",
+        },
+        {
+            "type": "ConceptSuperseded",
+            "id": placeholder,
+            "merged_into": survivor,
+        },
+        {
+            "type": "ConceptCreated",
+            "id": survivor,
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "slug": "fresh-tag",
+            "pref_label": "Fresh Tag",
+            "origin": "core",
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "p-tag",
+                "content": "Tagged later",
+                "pointKind": "statement",
+                "status": "live",
+                "tags": ["stale-tag"],
+            },
+        },
+    ]
+
+    def _assert_live_placeholder(label: str) -> None:
+        row = proj.g.query(
+            "MATCH (c:Concept {id:$cid}) RETURN c.status, c.supersededBy",
+            params={"cid": placeholder},
+        ).result_set
+        assert row and row[0][0] == "live", (label, row)
+        assert proj.g.query(
+            "MATCH (:Point {id:'p-tag'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
+            params={"cid": placeholder},
+        ).result_set == [[1]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_live_placeholder("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_live_placeholder("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_live_placeholder("rebuild")
+    finally:
+        proj.close()
+
+
+def test_consistency_skos_tag_untag_deferral_preserves_journal_order(tmp_path):
+    """#16580 re-review: deferring a tag/untag whose Concept is created later
+    must not reorder it against later inline events for the same entity."""
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "tag-order")
+
+    scheme_id = deterministic_scheme_id("custom:tagorder")
+    c1 = deterministic_concept_id("custom:tagorder", "one")
+    c2 = deterministic_concept_id("custom:tagorder", "two")
+    events = [
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "custom:tagorder",
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "TagOrder",
+        },
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "one", "pointKind": "statement", "status": "live",
+        }},
+        {"type": "PointAdded", "point": {
+            "id": "p2", "content": "two", "pointKind": "statement", "status": "live",
+        }},
+        {
+            "type": "EntityTagged", "entity_label": "Point", "entity_id": "p1",
+            "concept_id": c1,
+        },
+        {
+            "type": "EntityUntagged", "entity_label": "Point", "entity_id": "p1",
+            "concept_id": c1,
+        },
+        {
+            "type": "EntityTagged", "entity_label": "Point", "entity_id": "p2",
+            "concept_id": c2,
+        },
+        {
+            "type": "EntityUntagged", "entity_label": "Point", "entity_id": "p2",
+            "concept_id": c2,
+        },
+        {
+            "type": "ConceptCreated", "id": c1, "scheme_id": scheme_id,
+            "slug": "one", "pref_label": "One", "origin": "runtime",
+        },
+        {
+            "type": "ConceptCreated", "id": c2, "scheme_id": scheme_id,
+            "slug": "two", "pref_label": "Two", "origin": "runtime",
+        },
+        {
+            "type": "EntityTagged", "entity_label": "Point", "entity_id": "p2",
+            "concept_id": c2,
+        },
+    ]
+
+    def _assert_parity(label: str) -> None:
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
+            params={"cid": c1},
+        ).result_set == [[0]], label
+        assert proj.g.query(
+            "MATCH (:Point {id:'p2'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
+            params={"cid": c2},
+        ).result_set == [[1]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()
