@@ -8824,16 +8824,15 @@ def _cmd_record(args) -> int:
                 scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
                   f"here ({hint}).")
-        # #16076 (Slice 2b): a WORKSPACE-scoped antigravity `off` asserts the
+        # #16076 (Slice 2b): an antigravity `off` (either scope) asserts the
         # scoped stop even when the seam was already gone (`changed=False`): an
-        # earlier session's hook stamped `probe_scopes[antigravity].workspaces`
-        # for that workspace, and a removed seam sends no further probe of its
-        # own — without this the orphan row blocks `record_off_<h>` forever.
-        # Every other `off` keeps the gate: it claims a stop only for a run
-        # that actually removed the seam.
+        # earlier session's hook stamped `probe_scopes[antigravity]` for that
+        # root, and a removed seam sends no further probe of its own — without
+        # this the orphan row blocks `record_off_<h>` forever. The server is
+        # idempotent (clearing an absent row is a no-op). Every other `off`
+        # keeps the gate: it claims a stop only for a run that removed the seam.
         if not still_loading and (
-                result.changed
-                or (harness == "antigravity" and probe_scope == "workspace")):
+                result.changed or harness == "antigravity"):
             _post_install_probe(harness, active=False, scope=probe_scope,
                                 workspace_id=probe_workspace_id)
         # The copied sentence in Settings promises the MCP line, so the verb that
@@ -12337,6 +12336,16 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
     # one-field body (`{"harness": harness}`) and keeps the legacy global
     # behaviour.
     if scope is not None:
+        # ⛔ The SAME scope refusal the writers apply: `--harness` defaults to
+        # `claude`, and a workspace-scoped probe for a non-Antigravity harness
+        # would stamp `probe_scopes[<h>].workspaces[wid]` that no verb can ever
+        # clear (`record off` sends an unscoped, treated-global probe) — an
+        # orphan row that blocks `record_off_<h>` forever (#16076 review).
+        from tortoise.capture_install import _scope_refusal
+        _scope_ref = _scope_refusal(harness, scope)
+        if _scope_ref:
+            print(f"session probe: {_scope_ref}", file=_sys.stderr)
+            return 1
         payload["scope"] = scope
         if scope == "workspace":
             # ⛔ REFUSE an unscoped workspace probe instead of silently deriving

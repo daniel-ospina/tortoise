@@ -1744,6 +1744,17 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
         api_key="k", api_url="https://api.example") == 1
     assert len(sent_probes) == 3, sent_probes
 
+    # A NON-Antigravity harness cannot carry a scope (the writers refuse it).
+    # `--harness` defaults to `claude`, and a workspace row stamped for it could
+    # never be cleared by `record off --harness claude` (#16076 review).
+    assert cli._cmd_session_probe(
+        SimpleNamespace(harness="claude", scope="workspace", dir=str(repo)),
+        api_key="k", api_url="https://api.example") == 1
+    assert cli._cmd_session_probe(
+        SimpleNamespace(harness="claude", scope="global", dir=None),
+        api_key="k", api_url="https://api.example") == 1
+    assert len(sent_probes) == 3, sent_probes
+
     # `--uninstall --scope both` emits ONE probe per scope that ACTUALLY
     # removed hooks: global carries no workspace_id, workspace carries the id.
     assert cli.main(["install", "antigravity", "--scope", "workspace",
@@ -1783,6 +1794,14 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
     assert len(calls) == before + 1, calls
     assert calls[-1][:3] == ("antigravity", False, "workspace"), calls
     assert ws_id.match(calls[-1][3]), calls
+
+    # The GLOBAL scope gets the same gone-seam stop: an orphan
+    # `probe_scopes.antigravity.global` row would otherwise block
+    # `record_off_antigravity` forever.
+    before = len(calls)
+    assert cli.main(["record", "off", "--harness", "antigravity"]) == 0
+    assert len(calls) == before + 1, calls
+    assert calls[-1] == ("antigravity", False, "global", None), calls
 
 
 def test_the_hook_and_cli_derive_one_workspace_id_for_a_repo(tmp_path):
