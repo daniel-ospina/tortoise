@@ -165,6 +165,25 @@ class _GetTypeSpoofDict(dict):
         return dict.get(self, key, default)
 
 
+class _CoordKey:
+    """A NON-`str` key whose hash/eq make Python's dict lookup match a name."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __hash__(self):
+        return hash(self.name)
+
+    def __eq__(self, other):
+        return other == self.name
+
+    def __repr__(self):
+        return f"<_CoordKey {self.name!r}>"
+
+    def __str__(self):
+        return f"<_CoordKey {self.name!r}>"
+
+
 def _indexer(transport: MockGitHubTransport) -> GitHubIndexer:
     return GitHubIndexer("fake-token", httpx_client=httpx.AsyncClient(transport=transport))
 
@@ -540,6 +559,28 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             ).result_set[0][0] == 0, (
                 f"the {label} bundle was refused AFTER committing the "
                 "leading point")
+
+        # #16527 review (non-str key): a hashable non-`str` key whose hash/eq
+        # collide with a coordinate name is read AS that name by the fold's
+        # dict lookup, so every guard must match it too — otherwise it forges
+        # the connector edge live while str-only guards skip it.
+        for coord in ("sourceObjectId", "targetObjectId"):
+            with pytest.raises(ValueError, match=coord):
+                _sanitize_props({_CoordKey(coord): "github-issue-acme/repo1-7"})
+            with pytest.raises(ValueError, match=coord):
+                _sanitize_props({_CoordKey("event"): {_CoordKey(coord):
+                                                       "github-issue-acme/repo1-7"}})
+        with pytest.raises(BundleValidationError, match="sourceObjectId"):
+            sdk._ingest({
+                "points": [{"content": "leading point before non-str-key"}],
+                "entities": [{"type": "event", "name": "E", "eventKind": "x",
+                              "props": {_CoordKey("sourceObjectId"): victim}}],
+            })
+        assert proj.g.ro_query(
+            "MATCH (p:Point) WHERE p.content = $c RETURN count(p)",
+            params={"c": "leading point before non-str-key"},
+        ).result_set[0][0] == 0, (
+            "the non-str-key bundle was refused AFTER committing the leading point")
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(

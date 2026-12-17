@@ -9912,13 +9912,21 @@ def _key_matches(key, name: str) -> bool:
     ``hash(k) == hash(name) and (k == name or name == k)`` is the exact
     condition a dict lookup uses; the content arm catches the `__eq__`-False
     spoof (`_EqKey`) too. A raising `__eq__` fails closed.
+
+    ⛔ The hash/eq arm is TYPE-AGNOSTIC on purpose: a dict lookup does NOT
+    require the key to be a `str`, so a NON-``str`` hashable key whose hash
+    equals ``hash(name)`` and whose ``__eq__(name)`` is True is read as
+    ``name`` by ``inner.get("sourceObjectId")`` / ``inner.get("targetObjectId")``
+    — measured (#16527 review, non-str key forged both connector edges live
+    while every guard skipped it). Only the CONTENT arm is str-only; the
+    hash/eq arm runs for any hashable key and fails closed on a raising
+    ``__hash__``/``__eq__``.
     """
-    if not isinstance(key, str):
-        return False
-    if str.__str__(key) == name:
-        return True
-    if type(key) is str:
-        return False
+    if isinstance(key, str):
+        if str.__str__(key) == name:
+            return True
+        if type(key) is str:
+            return False
     try:
         return hash(key) == hash(name) and (key == name or name == key)
     except Exception:
