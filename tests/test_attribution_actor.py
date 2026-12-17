@@ -110,6 +110,12 @@ class TestOauthResolverRawActor:
         user_uuid = str(_uuid.uuid4())
         cp = FakeControlPlane({
             "organizations": [{"id": "team-oat", "name": "oat-team", "tier": "free"}],
+            "org_memberships": [{
+                "user_id": user_uuid,
+                "org_id": "team-oat",
+                "role": "member",
+                "status": "active",
+            }],
             "oauth_access_tokens": [{
                 "token_hash": "x" * 64,
                 "client_id": "client-1",
@@ -142,6 +148,12 @@ class TestOauthResolverRawActor:
 
         cp = FakeControlPlane({
             "organizations": [{"id": "team-oat", "name": "oat-team", "tier": "free"}],
+            "org_memberships": [{
+                "user_id": "550e8400-e29b-41d4-a716-446655440000",
+                "org_id": "team-oat",
+                "role": "member",
+                "status": "active",
+            }],
             "oauth_access_tokens": [{
                 "token_hash": _sha256("oat_revokedtoken"),
                 "client_id": "client-1",

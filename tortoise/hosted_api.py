@@ -25274,6 +25274,14 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     }
 
 
+def _invalidate_mcp_auth_cache(**kwargs) -> None:
+    """Evict matching warm entries from OrgResolutionMiddleware if loaded (#16444)."""
+    import sys
+    ma = sys.modules.get("tortoise.mcp_auth")
+    if ma is not None:
+        ma.invalidate_auth_cache(**kwargs)
+
+
 def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
     """#4355: conditionally revoke a LIVE row and report whether THIS call
     claimed it — the single-statement guard that admits exactly one concurrent
@@ -25315,14 +25323,20 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
         # a row this call just revoked, and the endpoint would roll back its
         # replacement and 409, leaving the caller with no usable key.
         from tortoise.sdk import _registry_revoke_key_descendants
+        cascaded: list[str] | None = None
         try:
-            _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+            cascaded = _registry_revoke_key_descendants(
+                sdk._get_registry(), key_id, now)
         except Exception:
             _logger.exception(
                 "#8694: the registry revoke cascade for %s failed AFTER the "
                 "claim — the row is revoked and the claim stands; the "
                 "descendants' stamp is stale (resolution still refuses them)",
                 key_id)
+        if cascaded is None:
+            _invalidate_mcp_auth_cache(org_id=org_id)
+        else:
+            _invalidate_mcp_auth_cache(key_id=key_id, key_ids=cascaded)
     return bool(rows)
 
 
@@ -25349,6 +25363,7 @@ def _force_revoke_key_row(org_id: str, key_id: str, now: str) -> None:
     # spellings of the same write.
     from tortoise.sdk import _registry_stamp_revoked
     _registry_stamp_revoked(sdk._get_registry(), key_id, now, org_id=org_id)
+    _invalidate_mcp_auth_cache(key_id=key_id)
 
 
 @app.post("/v1/team/keys")
@@ -26277,8 +26292,9 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
                 # sweep inside `revoke_api_key` itself. This arm IS the retry
                 # path, so an escape here is STABLE: every retry re-enters it and
                 # 500s about a key that is already revoked.
+                cascaded_already: list[str] | None = None
                 try:
-                    await _cp_offload(
+                    cascaded_already = await _cp_offload(
                         lambda: revoke_key_descendants(get_control_plane(),
                                                       key_id, now),
                         op="revoke_key_descendants")
@@ -26288,10 +26304,17 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
                         "failed — the key IS revoked and the revoke stands; "
                         "descendant stamps may be stale (resolution still "
                         "refuses them)", key_id)
+                if cascaded_already is None:
+                    _invalidate_mcp_auth_cache(org_id=org["org_id"])
+                else:
+                    _invalidate_mcp_auth_cache(
+                        key_id=key_id, key_ids=cascaded_already)
                 return {"revoked": True, "already": True, "key_id": key_id}
             cascaded = await _cp_offload(
                 lambda: _sb_revoke(get_control_plane(), key_id, now),
                 op="revoke_api_key")
+            if cascaded is None:
+                _invalidate_mcp_auth_cache(org_id=org["org_id"])
         except HTTPException:
             raise
         except Exception:
@@ -26342,13 +26365,20 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
             # #8694: same inventory convergence as the Supabase lane above —
             # BEST-EFFORT, same reason (the row is already revoked, so there is
             # nothing left to fail: a stale child stamp must not become a 500).
+            cascaded_already_reg: list[str] | None = None
             try:
-                _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+                cascaded_already_reg = _registry_revoke_key_descendants(
+                    sdk._get_registry(), key_id, now)
             except Exception:
                 logging.getLogger("tortoise.api").exception(
                     "#8694: registry inventory convergence for %s failed — the "
                     "row is ALREADY revoked; descendant stamps may be stale "
                     "(resolution still refuses them)", key_id)
+            if cascaded_already_reg is None:
+                _invalidate_mcp_auth_cache(org_id=org["org_id"])
+            else:
+                _invalidate_mcp_auth_cache(
+                    key_id=key_id, key_ids=cascaded_already_reg)
             return {"revoked": True, "already": True, "key_id": key_id}
         _registry_stamp_revoked(sdk._get_registry(), key_id, now)
         # #8694: revocation CASCADES to the delegated descendants (the same
@@ -26366,6 +26396,10 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
                 "descendants' inventory stamp is stale (resolution still "
                 "refuses them)", key_id)
             cascaded = None
+        if cascaded is None:
+            _invalidate_mcp_auth_cache(org_id=org["org_id"])
+        else:
+            _invalidate_mcp_auth_cache(key_id=key_id, key_ids=cascaded)
     except HTTPException:
         raise
     except Exception:
@@ -26716,6 +26750,7 @@ async def toggle_api_key_enabled(
             "MATCH (k:APIKey {id: $id}) SET k.scopes = $sc",
             params={"id": key_id, "sc": list(body.scopes or [])},
         )
+        _invalidate_mcp_auth_cache(key_id=key_id)
         result["scopes"] = body.scopes or []
     return result
 
@@ -42869,6 +42904,24 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
                 lambda: set_membership(
                     get_control_plane(), org_id, user_id, status="removed"),
                 op="set_membership")
+            # #16444: revoke outstanding org-scoped OAuth access & refresh
+            # tokens for the removed member and evict warm MCP auth cache
+            # entries immediately (best-effort on the OAuth table PATCH so an
+            # already-removed seat never reports 500; resolve_oauth_access_token
+            # also fails closed on org_memberships).
+            try:
+                from tortoise.oauth import revoke_user_org_tokens
+                await _cp_offload(
+                    lambda: revoke_user_org_tokens(
+                        get_control_plane(), user_id, org_id),
+                    op="oauth.revoke_user_org_tokens")
+            except Exception:
+                _logger.exception(
+                    "#16444: failed to revoke OAuth tokens for removed member "
+                    "%s in org %s (membership is removed; resolution fails "
+                    "closed on org_memberships)", user_id, org_id)
+            finally:
+                _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
         except HTTPException:
             raise
         except Exception:
@@ -42887,6 +42940,7 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
         "MATCH (m:Membership {org_id:$tid, user_id:$uid}) SET m.status='removed'",
         params={"tid": org_id, "uid": user_id},
     )
+    _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
     return {"status": "removed"}
 
 
@@ -42938,6 +42992,7 @@ async def change_member_role(org_id: str, user_id: str, body: dict, user: dict =
         "MATCH (m:Membership {org_id:$tid, user_id:$uid}) SET m.role=$role",
         params={"tid": org_id, "uid": user_id, "role": new_role},
     )
+    _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
     return {"user_id": user_id, "role": new_role}
 
 
@@ -45444,10 +45499,20 @@ def _cascade_soft_delete_org_sync(org_id: str, now: str,
         cp = get_control_plane()
         revoke_org_api_keys(cp, org_id, now)
         remove_org_memberships(cp, org_id, now)
+        try:
+            from tortoise.oauth import revoke_org_oauth_tokens
+            revoke_org_oauth_tokens(cp, org_id, now)
+        except Exception:
+            _logger.exception(
+                "#16444: failed to revoke org OAuth tokens during soft-delete "
+                "of org %s (memberships are removed; resolution fails closed)",
+                org_id)
         revoke_org_invitations(cp, org_id, now)
         soft_delete_org(cp, org_id, now, grace_hours=grace_hours)
+        _invalidate_mcp_auth_cache(org_id=org_id)
     else:
         _soft_delete_registry_org(org_id, now, grace_hours)
+        _invalidate_mcp_auth_cache(org_id=org_id)
 
 
 async def _cascade_soft_delete_org(org_id: str, now: str,
@@ -48720,6 +48785,10 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
                         "SET k.revoked_at = $now RETURN k.id",
                         params={"id": oldest[0][0], "now": now},
                     ).result_set)
+                    # #16444: the revoked key may hold a warm MCP auth cache
+                    # entry — evict it immediately (also covers a lost claim:
+                    # whichever writer revoked it, the entry must not serve).
+                    _invalidate_mcp_auth_cache(key_id=oldest[0][0])
                     # #1879: FAIL-CLOSED RE-CHECK (parity with the rotation
                     # branch below). The revoke above frees a slot ONLY if the
                     # count did not move underneath it: this lane's lock is
@@ -48838,6 +48907,10 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
                             "MATCH (k:APIKey {id:$id}) SET k.revoked_at = $now",
                             params={"id": rotate_id, "now": now},
                         )
+                        # #16444: evict the rotated key's warm MCP auth cache
+                        # entry immediately (before the re-check so a 402
+                        # refusal still leaves the revoke evicted).
+                        _invalidate_mcp_auth_cache(key_id=rotate_id)
                         # P2-1: only mint when a persistent slot actually opened
                         # (legacy rotation frees one; a modern bootstrap never
                         # counted against max_api_keys). #2426: the recheck
@@ -49065,6 +49138,12 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
                 status_code=402, detail=_key_limit_refusal()) from None
         rotated = bool(minted.get("rotated"))
         rotated_key_prefix = minted.get("rotated_key_prefix")
+        if purpose == "recovery":
+            # #16444: the recovery branch of `session_key_mint` may have
+            # revoked another key (oldest-OTHER at cap, or a rotation) inside
+            # the RPC and does not return the victim id — evict the org's
+            # warm MCP auth entries so the revoked key cannot ride the cache.
+            _invalidate_mcp_auth_cache(org_id=tid)
 
     # #2446: the destructive leg runs AFTER the mint lock — its claim is a
     # separate request/transaction by design (the rotate lane's ordering,
