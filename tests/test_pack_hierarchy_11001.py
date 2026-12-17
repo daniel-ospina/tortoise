@@ -340,10 +340,13 @@ class TestTheShippedPacks:
     # declarations live in `dev` — the pack that owns `epic`/`indicator`/`theme`
     # and already points relations at core kinds (`deploysTo` →
     # `core:deployment`).
+    # #16665: `dev:doraMetric --addresses--> core:goal` was retired — it
+    # duplicated and inverted `core:goal --measuredBy--> core:indicator`
+    # (`dev:doraMetric` is the `core:indicator` subclass, so the goal-measurement
+    # spine already reaches it through the declared `measuredBy` row).
     _KIN2_PAIRS = (
         ("core:goal", "ownedBy", "Subject"),
         ("dev:epic", "addresses", "core:goal"),
-        ("dev:doraMetric", "addresses", "core:goal"),
     )
 
     def test_the_kin2_goal_connections_are_declared_and_writable(self):

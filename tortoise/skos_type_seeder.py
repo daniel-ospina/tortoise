@@ -180,7 +180,11 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     "marketing:campaign": (CORE_OBJECT_TYPES_SCHEME, "core:Project"),
     "dev:issue": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
     "dev:pullRequest": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
-    "pm:issue": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    # #16665: `pm:card` is the declared supertype of `pm:issue` (see the pack's
+    # `card` definition), so `issue` sits under `card`, which sits under
+    # `core:WorkItem`. `dev:issue` is EXACT_MATCH with `pm:issue`, so a WorkItem
+    # read still reaches both spellings through the chain.
+    "pm:issue": (CORE_OBJECT_TYPES_SCHEME, "pm:card"),
     "pm:card": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
     "marketing:content": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
     "venture:actionItem": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
@@ -211,7 +215,10 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     # Preserved pack-declared subtypes in core:objectTypes
     "dev:doraMetric": (CORE_OBJECT_TYPES_SCHEME, "core:indicator"),
     "portfolio:allocationTarget": (CORE_OBJECT_TYPES_SCHEME, "core:target"),
-    "product-strategy:capability": (CORE_OBJECT_TYPES_SCHEME, "core:other"),  # #15684 (packs/product-strategy/manifest.yaml:59) pins capability -> other
+    # #16665: `capability` is a core business-spine Object kind. #15684 picked
+    # `other` only as an honest placeholder while no better parent existed;
+    # `core:Object` is the declared parent now (never the nil fallback bucket).
+    "product-strategy:capability": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
 }
 
 _SHIPPED_RELATED_LINKS: tuple[tuple[str, str, str], ...] = (

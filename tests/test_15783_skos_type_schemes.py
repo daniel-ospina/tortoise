@@ -137,14 +137,23 @@ def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
     for ch in (
         "dev:issue",
         "dev:pullRequest",
-        "pm:issue",
         "pm:card",
         "marketing:content",
         "venture:actionItem",
     ):
         assert _cid(obj, ch) in wi_narrower
+    # #16665: `pm:card` is the declared supertype of `pm:issue`, so `pm:issue`
+    # is a direct narrower of `pm:card` (not a WorkItem sibling) and still
+    # reaches WorkItem transitively through `expand_kind`.
+    assert _cid(obj, "pm:issue") in _narrower_ids(cache, obj, "pm:card")
+    assert _cid(obj, "pm:issue") not in wi_narrower
     exact_ids = cache._exact_match_closure({_cid(obj, "dev:issue")})
     assert _cid(obj, "pm:issue") in exact_ids
+    # #16665: capability is under core:Object, not the nil fallback bucket.
+    assert _cid(obj, "core:Object") in _broader_ids(
+        cache, obj, "product-strategy:capability")
+    assert _cid(obj, "core:other") not in _broader_ids(
+        cache, obj, "product-strategy:capability")
     assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "pm:sprint")
 
     # Ruling 5: api -> interface; software -> component; database -> infrastructure; code -> Object

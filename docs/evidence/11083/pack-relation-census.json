@@ -12,28 +12,28 @@
   },
   "population": {
     "packs": 7,
-    "relations": 45,
+    "relations": 44,
     "hierarchies": 6,
-    "declared": 51,
-    "restated_hierarchy_rows": 4,
-    "distinct_connections": 47,
+    "declared": 50,
+    "restated_hierarchy_rows": 5,
+    "distinct_connections": 45,
     "note": "the join is ORDERED (pack_hierarchy._matching_row: the same (fromKind, toKind) in that order, plus the same predicate or the same semantics). An inverse-spelling row \u2014 the same pair declared the other way round \u2014 is NOT counted by that join; counting it would need a predicate-inversion table, a second parser this artifact deliberately does not have"
   },
   "probe": {
     "store": "a throwaway embedded store (`TORTOISE_DB_URI` is deliberately NOT read)",
     "endpoints": "one node per declared KIND, cached and reused; a row whose from_kind and to_kind are the same kind mints its destination its own node",
-    "minted": 81,
-    "deleted": 81,
+    "minted": 78,
+    "deleted": 78,
     "leftovers": []
   },
   "verdicts": {
-    "writable": 43,
+    "writable": 42,
     "declaration-only": 2,
     "predicate-not-in-allowlist": 0
   },
   "written_counts": {
-    "mediated": 37,
-    "direct": 12,
+    "mediated": 35,
+    "direct": 13,
     "none": 2
   },
   "load_errors": {},
@@ -181,7 +181,7 @@
           "to_kind": "dev:database",
           "cardinality": null,
           "mechanism": "IMPL",
-          "semantics": "addresses",
+          "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
             "operator",
@@ -189,7 +189,7 @@
           ],
           "write_path": "structural",
           "declared_direction": null,
-          "effective_direction": "->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "dependsOn",
@@ -207,7 +207,7 @@
           "to_kind": "dev:incident",
           "cardinality": null,
           "mechanism": "IMPL",
-          "semantics": "supports",
+          "semantics": "causes",
           "verdict": "writable",
           "write_paths": [
             "operator"
@@ -332,31 +332,6 @@
           "from_kind": "dev:epic",
           "to_kind": "core:goal",
           "cardinality": "many_to_many",
-          "mechanism": "IMPL",
-          "semantics": "addresses",
-          "verdict": "writable",
-          "write_paths": [
-            "operator"
-          ],
-          "write_path": "operator",
-          "declared_direction": null,
-          "effective_direction": "->",
-          "declaration_only": false,
-          "declaration_only_reason": null,
-          "written_label": "addresses",
-          "written_edge_type": "IMPL",
-          "structural_writer_accepts": null,
-          "path_disagreement": false,
-          "written": "mediated",
-          "written_direction": "->"
-        },
-        {
-          "surface": "relations",
-          "pack": "dev",
-          "predicate": "addresses",
-          "from_kind": "dev:doraMetric",
-          "to_kind": "core:goal",
-          "cardinality": "many_to_one",
           "mechanism": "IMPL",
           "semantics": "addresses",
           "verdict": "writable",
@@ -505,7 +480,7 @@
           "written_direction": "n/a: direct edge (the predicate carries the sense)"
         }
       ],
-      "declared": 17
+      "declared": 16
     },
     "marketing": {
       "relations": [
@@ -1144,7 +1119,7 @@
           "to_kind": "venture:program",
           "cardinality": "one_to_many",
           "mechanism": "IMPL",
-          "semantics": "funds",
+          "semantics": "transacts",
           "verdict": "writable",
           "write_paths": [
             "operator"
@@ -1264,27 +1239,28 @@
         {
           "surface": "relations",
           "pack": "venture",
-          "predicate": "partOf",
-          "from_kind": "venture:program",
-          "to_kind": "venture:investment",
-          "cardinality": "many_to_one",
+          "predicate": "hasPart",
+          "from_kind": "venture:investment",
+          "to_kind": "venture:program",
+          "cardinality": "one_to_many",
           "mechanism": "IMPL",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
-            "operator"
+            "operator",
+            "structural"
           ],
-          "write_path": "operator",
+          "write_path": "structural",
           "declared_direction": null,
           "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
-          "written_label": "partOf",
-          "written_edge_type": "IMPL",
-          "structural_writer_accepts": null,
+          "written_label": "hasPart",
+          "written_edge_type": "hasPart",
+          "structural_writer_accepts": true,
           "path_disagreement": false,
-          "written": "mediated",
-          "written_direction": "<-"
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
         },
         {
           "surface": "relations",
@@ -1294,7 +1270,7 @@
           "to_kind": "Subject",
           "cardinality": "many_to_one",
           "mechanism": "IMPL",
-          "semantics": "holds",
+          "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
             "operator"
@@ -1320,7 +1296,7 @@
           "path": "Investment \u2192 Program",
           "from_kind": "venture:investment",
           "to_kind": "venture:program",
-          "mechanism": null,
+          "mechanism": "IMPL",
           "semantics": null,
           "verdict": "writable",
           "write_paths": [
@@ -1332,7 +1308,7 @@
           "structural_writer_accepts": true,
           "declared_direction": null,
           "effective_direction": "<-",
-          "restates_relation": false,
+          "restates_relation": true,
           "declaration_only": false,
           "declaration_only_reason": null,
           "path_disagreement": false,
@@ -1385,6 +1361,12 @@
     {
       "kind": "competitorContent",
       "namespace": "marketing",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
+    },
+    {
+      "kind": "doraMetric",
+      "namespace": "dev",
       "owner": null,
       "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
     },

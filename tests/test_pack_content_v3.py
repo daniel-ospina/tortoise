@@ -114,9 +114,11 @@ class TestProductDeliveryChain:
         # is a core ENTITY type rather than an Object child; it went with the
         # kind, and neither replacement declares one (no core kind is their
         # genus).
+        # #16665: `capability` now broadens to `core:Object` — the SKOS root,
+        # which `normalize_concepts_ontology` keeps in `ontology.concepts` rather
+        # than in the legacy `subclassOf` map (same as feature/requirement).
         assert ps.kind_subclasses == {
             "customerProblem": "Problem",
-            "capability": "other",  # #15684 — the honest default parent
         }
         assert "customerProblem" in ps.kind_defs
 
@@ -279,15 +281,15 @@ class TestCapabilityIsNotAFeature:
 
     def test_capability_declares_a_parent_without_reclaiming_a_core_name(self, registry):
         ps = registry.get_pack("product-strategy")
-        # The concrete parent is pinned ONCE, in `test_new_kinds_declared`'s
-        # dict: the manifest declares it REVERSIBLE ("re-point it when a
-        # better parent is named"), so a second exact-value pin here would red
-        # two tests for acting on that invitation. This half keeps what
-        # discriminates — that a parent IS declared — and the #2786 free-name
-        # check below.
-        assert ps.kind_subclasses.get("capability"), (
-            "capability must declare a parent kind, got "
-            f"{ps.kind_subclasses.get('capability')!r}"
+        # #16665: the parent is `core:Object` (not the `core:other` nil
+        # fallback #15684 left while no better parent was named). It is a SKOS
+        # broader link to the root, so it lives in `ontology.concepts` and in
+        # `expand_kind("Object")`, not in the legacy `subclassOf` map.
+        assert "product-strategy:capability" in registry.expand_kind("Object"), (
+            "capability must sit under core:Object"
+        )
+        assert "core:other" not in registry.expand_kind("product-strategy:capability"), (
+            "capability is still squeezed under the nil fallback bucket"
         )
         # #2786: a manifest that re-declares a name CORE already owns is refused
         # and THE WHOLE PACK IS DROPPED, so the name must stay free. The pack

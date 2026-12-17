@@ -225,12 +225,12 @@ class TestTheDeclaredVocabulary:
         assert admissible_predicates("core:team", "core:role") == []
         assert admissible_predicates("core:team", "core:project") == []
 
-    def test_the_reverse_orientation_is_reported_and_swapped(self) -> None:
-        """`venture: investment ⊃ program` is declared as `partOf` written
-        PART-first; asking it container-first must say `reversed`, so the caller
-        swaps the ends instead of storing the relation backwards."""
+    def test_venture_investment_haspart_program_is_whole_to_part(self) -> None:
+        """`venture: investment ⊃ program` is declared as `hasPart` written
+        CONTAINER-first (#16665: the old `partOf` row was the inverse direction
+        and a separate predicate; ONTOLOGY §3.7 has one `hasPart` edge)."""
         rows = admissible_predicates("venture:investment", "venture:program")
-        assert {"predicate": "partOf", "orientation": "reversed"} in rows
+        assert {"predicate": "hasPart", "orientation": "forward"} in rows
 
 
 # ── the tiers ─────────────────────────────────────────────────────────────
