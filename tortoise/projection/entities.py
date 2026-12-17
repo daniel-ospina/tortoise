@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import math
+import threading
 from datetime import datetime, timezone
 from operator import methodcaller
 from typing import Any, NamedTuple
@@ -152,10 +153,13 @@ def _submit_deferred_entity_embedding(
         return False
     scope_reason = _CACHE_WRITE_AUTHORIZED.get() or "derived-entity-fold"
     # The generation ref is released exactly once: when the accepted deferred
-    # landing runs, or when an accepted item is later declined. A submit-time
-    # decline is answered by the fold's synchronous fallback, which owns it.
+    # landing runs, or when an accepted item is declined (possibly before the
+    # submitter observes acceptance). A submit-time decline is answered by the
+    # fold's synchronous fallback, which owns the release; the accept/decline
+    # handoff is checked under a lock so a fast worker decline cannot leak it.
     released: list[bool] = [False]
-    state: dict[str, bool | None] = {"accepted": None}
+    state: dict[str, object] = {"accepted": None, "early_decline": False}
+    state_lock = threading.Lock()
 
     def _release_once() -> None:
         if released[0]:
@@ -180,15 +184,28 @@ def _submit_deferred_entity_embedding(
             _release_once()
 
     def _on_decline(_reason: str) -> None:
-        # A decline raised DURING submit is answered by the fold fallback; only
-        # an accepted item's later decline owns the release.
-        if state["accepted"] is True:
+        with state_lock:
+            accepted_now = state["accepted"]
+            if accepted_now is None:
+                state["early_decline"] = True
+                release_now = False
+            elif accepted_now is True:
+                release_now = True
+            else:      # submit-time decline: the fold fallback owns the ref
+                release_now = False
+        if release_now:
             _release_once()
 
     accepted = embed_seam.submit_write_async(
         [text], on_vectors=_on_vectors, on_decline=_on_decline,
         label=label_kind)
-    state["accepted"] = accepted
+    with state_lock:
+        state["accepted"] = accepted
+        # A worker that declined the accepted item before we observed the
+        # acceptance must release now; the fold will treat it as accepted.
+        release_now = bool(accepted) and bool(state["early_decline"])
+    if release_now:
+        _release_once()
     return accepted
 
 
@@ -6023,180 +6040,171 @@ class _EntityHandlers:
         merge_key = "id"
         merge_value = sid
         _embed_generation: int | None = None
-        if _encode_attempted:
-            # Claim the write token BEFORE the clear/MERGE: any older deferred
-            # landing then sees a newer token and skips, and the claim and the
-            # landing's check+write are serialized on the same per-key lock.
-            from tortoise.embed_write_queue import deferred_generation
+        _embed_token_transferred = False
+        try:
+            if _encode_attempted:
+                # Claim the write token BEFORE the clear/MERGE: any older
+                # deferred landing then sees a newer token and skips, and the
+                # claim and landing's check+write share the per-key lock.
+                from tortoise.embed_write_queue import deferred_generation
 
-            _embed_generation = deferred_generation("Subject", sid)
-        clear_embedding(self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
-                        {"key": merge_value}, embedding)
-        if _encode_attempted:
-            # #16529/#13451: if this write moves the encoded text (or the encode
-            # declines/is deferred), clear the old vector now so a
-            # failed/abandoned deferred item leaves the node at NULL (the
-            # population the shipped repair reads) instead of holding a stale
-            # vector for the old text.
-            clear_stale_embedding(
-                self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
-                {"key": merge_value, "name": name}, embedding,
-                moved="coalesce(s.name, $name, '') "
-                      "<> coalesce(s.name, '')")
-        _set_emb = set_embedding_clause("s")
-        _sk = ev.get("subject_kind") or ev.get("subjectKind")
-        _sk_cid = self._resolve_live_kind_concept_id(
-            _sk,
-            table="subject",
-            explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
-            fallback_to_other=False,
-        )
-        _subj_res = self.g.query(
-            f"MERGE (s:Subject {{{merge_key}:$key}}) "
-            "ON CREATE SET s.id=$id, s.name=$name, "
-            # #9572: the discriminator is written ON MATCH as
-            # ``coalesce($sk, s.subjectKind)`` — which preserves a stored kind
-            # ONLY if "the caller named none" arrives as NULL. So the DEFAULT
-            # is applied here, on CREATE, and never at the door: this arm used
-            # to read ``s.subjectKind=$sk`` with ``ev.get("subject_kind",
-            # "other")``, so a fabricated door default and a caller value were
-            # indistinguishable and a bare re-create reset a stored `team` to
-            # `other` (the Object arm already coalesced here — the Subject twin
-            # was the gap).
-            "s.subjectKind=coalesce($sk, 'other'), "
-            "s.kindConceptId=$kcid, "
-            "s.createdAt=coalesce($ca, $now), "
-            # #1423: status ON CREATE only — the Subject twin of the #1350
-            # Object clause. Before this, `status` rode the extra-props lane
-            # (`_SUBJECT_HANDLED` lacked it, #2295), which applies on MATCH as
-            # well — so ANY SubjectAdded replayed over a superseded node reset
-            # it to 'live' (measured), and a re-mention clobbered the live node
-            # while replay kept the supersession: the #2193 live≠replay class.
-            # With status projection-owned, this clause SEEDS a fresh/
-            # re-created Subject and ON MATCH never touches it.
-            #
-            # #9974 R1: the seed is DERIVED-OR-ABSENT, never defaulted. It used
-            # to read ``coalesce($st, 'live')``, which FABRICATED the one value
-            # §2.6 says this projection must COMPUTE: the record-sourced route
-            # (``cache_projection``) derives ``status`` from the carriers and
-            # leaves it ABSENT where they are silent (#10189's no-fabrication
-            # rule, pinned there by mutation), so the fold's fabricated `live`
-            # made the two rebuild routes materialise two different graphs for
-            # the same record — the §2.0 divergence. ``$st`` is the creation
-            # record's own payload (the caller's status, or nothing); a NULL
-            # write leaves the property ABSENT, which ``live._terminal_excluded``
-            # reads as LIVE by its documented legacy rule — so no read surface
-            # changes meaning, and the fabricated claim is gone.
-            "            s.status=$st, "
-            # #12047 review F-A & round-4 finding 2: `canonical_name` is the
-            # FOLD of `name`, so it follows `name`'s discipline — written ON
-            # CREATE, filled ON MATCH only when absent (`coalesce(s.canonical_name,
-            # $cn)` alongside `coalesce(s.name, $name)`), never overwriting an
-            # existing survivor on a later mention or alias re-registration.
-            # Only an explicit RENAME moves them, through `EntityMutated`.
-            "            s.canonical_name=$cn, "
-            "            " + _set_emb + " "
-            "ON MATCH SET s.id=coalesce($id, s.id), "
-            "            s.name=coalesce(s.name, $name), "
-            "            s.canonical_name=coalesce(s.canonical_name, $cn), "
-            # #7936: adoption CLEARS the event-stub discriminator the
-            # first-registration probe excludes. `SET ... = NULL` REMOVES the
-            # property (not `false`), so an adopted live node's property set
-            # stays byte-identical to the one replay's ON CREATE builds (which
-            # never writes `_stub`). A legacy random-ulid stub carries no
-            # `_stub`, so this is a no-op there.
-            "            s._stub=NULL, "
-            "            s.subjectKind=coalesce($sk, s.subjectKind), "
-            "            s.kindConceptId=coalesce($kcid, s.kindConceptId), "
-            # #2295: ON MATCH createdAt ADOPTS only when absent
-            # (coalesce(s.createdAt, $ca) — existing value wins): mirrors the
-            # #2194 Object clause (_upsert_object) for the Subject stub-
-            # adoption path. A name-stub minted by a raw/connector producer
-            # (no createdAt) adopted by a journaled SDK create (or any
-            # EventAPI add_subject mention) must carry the journaled/mention
-            # createdAt so live == journal == replay (the #2164-P4 drift
-            # class). Byte-identity is guaranteed only for createdAt-LESS
-            # stubs — a createdAt-CARRYING EventAPI-first node keeps its own
-            # value under existing-wins (accepted divergence, #2295 plan).
-            "            s.createdAt=coalesce(s.createdAt, $ca), "
-            "            " + _set_emb + " RETURN s.kindConceptId",
-            params={"key": merge_value, "id": sid, "name": name,
-                    # #9572: NULL default — see the ON CREATE clause above. A
-                    # fabricated default here is the defect, not the fix.
-                    "sk": ev.get("subject_kind"),
-                    "kcid": _sk_cid,
-                    "ca": ev.get("createdAt"), "now": _now_iso(),
-                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
-                    "st": ev.get("status"),  # #1423: status ON CREATE only
-                    "embedding": embedding},
-        )
-        if _deferred_text is not None:
-            _deferred_accepted = False
-            try:
-                from tortoise import derived_embedding
-                from tortoise.embed_write_queue import (
-                    apply_deferred_embedding,
-                    note_repair_hint,
-                )
-                from tortoise.embeddings import _degrade_to_width
-                from tortoise.projection import _CACHE_WRITE_AUTHORIZED
+                _embed_generation = deferred_generation("Subject", sid)
+            clear_embedding(self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
+                            {"key": merge_value}, embedding)
+            if _encode_attempted:
+                # #16529/#13451: if this write moves the encoded text (or the encode
+                # declines/is deferred), clear the old vector now so a
+                # failed/abandoned deferred item leaves the node at NULL (the
+                # population the shipped repair reads) instead of holding a stale
+                # vector for the old text.
+                clear_stale_embedding(
+                    self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
+                    {"key": merge_value, "name": name}, embedding,
+                    moved="coalesce(s.name, $name, '') "
+                          "<> coalesce(s.name, '')")
+            _set_emb = set_embedding_clause("s")
+            _sk = ev.get("subject_kind") or ev.get("subjectKind")
+            _sk_cid = self._resolve_live_kind_concept_id(
+                _sk,
+                table="subject",
+                explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
+                fallback_to_other=False,
+            )
+            _subj_res = self.g.query(
+                f"MERGE (s:Subject {{{merge_key}:$key}}) "
+                "ON CREATE SET s.id=$id, s.name=$name, "
+                # #9572: the discriminator is written ON MATCH as
+                # ``coalesce($sk, s.subjectKind)`` — which preserves a stored kind
+                # ONLY if "the caller named none" arrives as NULL. So the DEFAULT
+                # is applied here, on CREATE, and never at the door: this arm used
+                # to read ``s.subjectKind=$sk`` with ``ev.get("subject_kind",
+                # "other")``, so a fabricated door default and a caller value were
+                # indistinguishable and a bare re-create reset a stored `team` to
+                # `other` (the Object arm already coalesced here — the Subject twin
+                # was the gap).
+                "s.subjectKind=coalesce($sk, 'other'), "
+                "s.kindConceptId=$kcid, "
+                "s.createdAt=coalesce($ca, $now), "
+                # #1423: status ON CREATE only — the Subject twin of the #1350
+                # Object clause. Before this, `status` rode the extra-props lane
+                # (`_SUBJECT_HANDLED` lacked it, #2295), which applies on MATCH as
+                # well — so ANY SubjectAdded replayed over a superseded node reset
+                # it to 'live' (measured), and a re-mention clobbered the live node
+                # while replay kept the supersession: the #2193 live≠replay class.
+                # With status projection-owned, this clause SEEDS a fresh/
+                # re-created Subject and ON MATCH never touches it.
+                #
+                # #9974 R1: the seed is DERIVED-OR-ABSENT, never defaulted. It used
+                # to read ``coalesce($st, 'live')``, which FABRICATED the one value
+                # §2.6 says this projection must COMPUTE: the record-sourced route
+                # (``cache_projection``) derives ``status`` from the carriers and
+                # leaves it ABSENT where they are silent (#10189's no-fabrication
+                # rule, pinned there by mutation), so the fold's fabricated `live`
+                # made the two rebuild routes materialise two different graphs for
+                # the same record — the §2.0 divergence. ``$st`` is the creation
+                # record's own payload (the caller's status, or nothing); a NULL
+                # write leaves the property ABSENT, which ``live._terminal_excluded``
+                # reads as LIVE by its documented legacy rule — so no read surface
+                # changes meaning, and the fabricated claim is gone.
+                "            s.status=$st, "
+                # #12047 review F-A & round-4 finding 2: `canonical_name` is the
+                # FOLD of `name`, so it follows `name`'s discipline — written ON
+                # CREATE, filled ON MATCH only when absent (`coalesce(s.canonical_name,
+                # $cn)` alongside `coalesce(s.name, $name)`), never overwriting an
+                # existing survivor on a later mention or alias re-registration.
+                # Only an explicit RENAME moves them, through `EntityMutated`.
+                "            s.canonical_name=$cn, "
+                "            " + _set_emb + " "
+                "ON MATCH SET s.id=coalesce($id, s.id), "
+                "            s.name=coalesce(s.name, $name), "
+                "            s.canonical_name=coalesce(s.canonical_name, $cn), "
+                # #7936: adoption CLEARS the event-stub discriminator the
+                # first-registration probe excludes. `SET ... = NULL` REMOVES the
+                # property (not `false`), so an adopted live node's property set
+                # stays byte-identical to the one replay's ON CREATE builds (which
+                # never writes `_stub`). A legacy random-ulid stub carries no
+                # `_stub`, so this is a no-op there.
+                "            s._stub=NULL, "
+                "            s.subjectKind=coalesce($sk, s.subjectKind), "
+                "            s.kindConceptId=coalesce($kcid, s.kindConceptId), "
+                # #2295: ON MATCH createdAt ADOPTS only when absent
+                # (coalesce(s.createdAt, $ca) — existing value wins): mirrors the
+                # #2194 Object clause (_upsert_object) for the Subject stub-
+                # adoption path. A name-stub minted by a raw/connector producer
+                # (no createdAt) adopted by a journaled SDK create (or any
+                # EventAPI add_subject mention) must carry the journaled/mention
+                # createdAt so live == journal == replay (the #2164-P4 drift
+                # class). Byte-identity is guaranteed only for createdAt-LESS
+                # stubs — a createdAt-CARRYING EventAPI-first node keeps its own
+                # value under existing-wins (accepted divergence, #2295 plan).
+                "            s.createdAt=coalesce(s.createdAt, $ca), "
+                "            " + _set_emb + " RETURN s.kindConceptId",
+                params={"key": merge_value, "id": sid, "name": name,
+                        # #9572: NULL default — see the ON CREATE clause above. A
+                        # fabricated default here is the defect, not the fix.
+                        "sk": ev.get("subject_kind"),
+                        "kcid": _sk_cid,
+                        "ca": ev.get("createdAt"), "now": _now_iso(),
+                        "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
+                        "st": ev.get("status"),  # #1423: status ON CREATE only
+                        "embedding": embedding},
+            )
+            if _deferred_text is not None:
+                try:
+                    from tortoise import derived_embedding
+                    from tortoise.embed_write_queue import (
+                        apply_deferred_embedding,
+                        note_repair_hint,
+                    )
+                    from tortoise.embeddings import _degrade_to_width
+                    from tortoise.projection import _CACHE_WRITE_AUTHORIZED
 
-                if not _submit_deferred_entity_embedding(
-                        self, label="Subject", key_value=sid,
-                        text=_deferred_text,
-                        width=self.required_embedding_dim,
-                        label_kind="subject",
-                        generation=_embed_generation):
-                    # Queue declined (full/stopped): fall back to the synchronous
-                    # encode now that the node exists — never leave it unembedded.
-                    _vec = derived_embedding.encode(
-                        _deferred_text, self.required_embedding_dim,
-                        bounded=True)
-                    if _vec is not None:
-                        _vec = _degrade_to_width(
-                            [list(_vec)], self.required_embedding_dim)[0]
-                    if _vec:
-                        apply_deferred_embedding(
-                            self.g, label="Subject", key_value=sid,
-                            vector=list(_vec),
-                            generation=_embed_generation,
-                            scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
-                                          or "derived-entity-fold"))
+                    if not _submit_deferred_entity_embedding(
+                            self, label="Subject", key_value=sid,
+                            text=_deferred_text,
+                            width=self.required_embedding_dim,
+                            label_kind="subject",
+                            generation=_embed_generation):
+                        # Queue declined (full/stopped): fall back to the synchronous
+                        # encode now that the node exists — never leave it unembedded.
+                        _vec = derived_embedding.encode(
+                            _deferred_text, self.required_embedding_dim,
+                            bounded=True)
+                        if _vec is not None:
+                            _vec = _degrade_to_width(
+                                [list(_vec)], self.required_embedding_dim)[0]
+                        if _vec:
+                            apply_deferred_embedding(
+                                self.g, label="Subject", key_value=sid,
+                                vector=list(_vec),
+                                generation=_embed_generation,
+                                scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
+                                              or "derived-entity-fold"))
+                        else:
+                            note_repair_hint(
+                                "Subject",
+                                "synchronous fallback encode produced no vector",
+                                hint_key="sync_fallback_empty")
                     else:
+                        _embed_token_transferred = True
+                except Exception as exc:
+                    logger.warning(
+                        "#16529: async Subject embedding deferral failed for %s "
+                        "(%s: %s) — the node may remain without a vector",
+                        sid, type(exc).__name__, exc, exc_info=True)
+                    with contextlib.suppress(Exception):
+                        from tortoise.embed_write_queue import note_repair_hint
+
                         note_repair_hint(
                             "Subject",
-                            "synchronous fallback encode produced no vector",
-                            hint_key="sync_fallback_empty")
-                else:
-                    _deferred_accepted = True
-            except Exception as exc:
-                logger.warning(
-                    "#16529: async Subject embedding deferral failed for %s "
-                    "(%s: %s) — the node may remain without a vector",
-                    sid, type(exc).__name__, exc, exc_info=True)
+                            f"synchronous fallback raised {type(exc).__name__}",
+                            hint_key="sync_fallback_failed")
+        finally:
+            if _embed_generation is not None and not _embed_token_transferred:
                 with contextlib.suppress(Exception):
-                    from tortoise.embed_write_queue import note_repair_hint
+                    from tortoise.embed_write_queue import release_deferred_generation
 
-                    note_repair_hint(
-                        "Subject",
-                        f"synchronous fallback raised {type(exc).__name__}",
-                        hint_key="sync_fallback_failed")
-            finally:
-                if not _deferred_accepted and _embed_generation is not None:
-                    with contextlib.suppress(Exception):
-                        from tortoise.embed_write_queue import (
-                            release_deferred_generation,
-                        )
-
-                        release_deferred_generation("Subject", sid)
-        elif _embed_generation is not None:
-            # A synchronous fold write claimed the token; once its MERGE is done
-            # its ref can be released (the entry survives while any older
-            # deferred item still holds a ref).
-            with contextlib.suppress(Exception):
-                from tortoise.embed_write_queue import release_deferred_generation
-
-                release_deferred_generation("Subject", sid)
+                    release_deferred_generation("Subject", sid)
         _subj_rows = getattr(_subj_res, "result_set", None) or ()
         _eff_sk_cid = _subj_rows[0][0] if _subj_rows and _subj_rows[0] else _sk_cid
         self._sync_entity_kind_concept_edges(
@@ -6333,141 +6341,135 @@ class _EntityHandlers:
         merge_key = "id"
         merge_value = oid
         _embed_generation: int | None = None
-        if _encode_attempted:
-            from tortoise.embed_write_queue import deferred_generation
+        _embed_token_transferred = False
+        try:
+            if _encode_attempted:
+                from tortoise.embed_write_queue import deferred_generation
 
-            _embed_generation = deferred_generation("Object", oid)
-        clear_embedding(self.g, f"(o:Object {{{merge_key}:$key}})", "o",
-                        {"key": merge_value}, embedding)
-        if _encode_attempted:
-            # #16529/#13451: the Object twin of the Subject move-clear — a
-            # re-write can move `title` (`o.title=coalesce($title, o.title)`),
-            # so clear the old vector before the deferred item is queued.
-            clear_stale_embedding(
-                self.g, f"(o:Object {{{merge_key}:$key}})", "o",
-                {"key": merge_value, "name": name, "title": title},
-                embedding,
-                moved="(coalesce($title, o.title, '') "
-                      "<> coalesce(o.title, '')) "
-                      "OR (coalesce(o.name, $name, '') "
-                      "<> coalesce(o.name, ''))")
-        _set_emb = set_embedding_clause("o")
-        _ok_eff = ok if ok is not None else ev.get("objectKind")
-        _ok_cid = self._resolve_live_kind_concept_id(
-            _ok_eff,
-            table="object",
-            explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
-            fallback_to_other=False,
-        )
-        _obj_res = self.g.query(
-            f"MERGE (o:Object {{{merge_key}:$key}}) "
-            "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.kindConceptId=$kcid, o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
-            # #9974 R1: DERIVED-OR-ABSENT, never defaulted — the Object twin of
-            # the Subject clause above (``$st`` is the creation record's own
-            # payload; NULL leaves the property absent, which reads LIVE).
-            "            o.status=$st, "
-            # #12047 review F-A & round-4 finding 2: the Object twin of the Subject
-            # clause above — ON CREATE, and fill-only ON MATCH (`coalesce(o.name,
-            # $name)` / `coalesce(o.canonical_name, $cn)`), so a re-mention or
-            # alias registration cannot overwrite a survivor's name or fold.
-            "            o.canonical_name=$cn, "
-            "            " + _set_emb + " "
-            "ON MATCH SET o.id=coalesce($id, o.id), "
-            "            o.name=coalesce(o.name, $name), "
-            "            o.canonical_name=coalesce(o.canonical_name, $cn), "
-            # #7936: adoption CLEARS the event-stub discriminator the
-            # first-registration probe excludes (see _upsert_subject).
-            "            o._stub=NULL, "
-            "            o.objectKind=coalesce($ok, o.objectKind), "
-            "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
-            "            o.createdAt=coalesce(o.createdAt, $ca), "
-            "            o.title=coalesce($title, o.title), "
-            "            " + _set_emb + " RETURN o.kindConceptId",
-            params={"key": merge_value, "id": oid, "name": name,
-                    "ok": ok,
-                    "kcid": _ok_cid,
-                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
-                    "st": ev.get("status"),  # #1350: status ON CREATE only —
-                    # ON MATCH never touches it (the clobber guard: a
-                    # re-mention cannot reset superseded→live).
-                    # #2194: ON MATCH createdAt ADOPTS only when absent
-                    # (coalesce(o.createdAt, $ca) — existing value wins, so a
-                    # canonical re-mention's fresh $ca is a no-op; the clause
-                    # exists for the stub-adoption path, where the SDK
-                    # journals a synthesized createdAt that must land on the
-                    # adopted live node so live == journal == replay — the
-                    # #2164-P4 drift class). Shared with the EventAPI lane:
-                    # api.add_object always sends a fresh createdAt →
-                    # canonical re-mentions keep their existing value
-                    # (idempotent); a createdAt-less stub adopted by an
-                    # EventAPI mention now gets stamped (previously stayed
-                    # absent) — benign, more consistent.
-                    "ca": ev.get("createdAt"), "now": _now_iso(),
-                    "title": title,
-                    "embedding": embedding},
-        )
-        if _deferred_text_obj is not None:
-            _deferred_accepted = False
-            try:
-                from tortoise import derived_embedding
-                from tortoise.embed_write_queue import (
-                    apply_deferred_embedding,
-                    note_repair_hint,
-                )
-                from tortoise.embeddings import _degrade_to_width
-                from tortoise.projection import _CACHE_WRITE_AUTHORIZED
+                _embed_generation = deferred_generation("Object", oid)
+            clear_embedding(self.g, f"(o:Object {{{merge_key}:$key}})", "o",
+                            {"key": merge_value}, embedding)
+            if _encode_attempted:
+                # #16529/#13451: the Object twin of the Subject move-clear — a
+                # re-write can move `title` (`o.title=coalesce($title, o.title)`),
+                # so clear the old vector before the deferred item is queued.
+                clear_stale_embedding(
+                    self.g, f"(o:Object {{{merge_key}:$key}})", "o",
+                    {"key": merge_value, "name": name, "title": title},
+                    embedding,
+                    moved="(coalesce($title, o.title, '') "
+                          "<> coalesce(o.title, '')) "
+                          "OR (coalesce(o.name, $name, '') "
+                          "<> coalesce(o.name, ''))")
+            _set_emb = set_embedding_clause("o")
+            _ok_eff = ok if ok is not None else ev.get("objectKind")
+            _ok_cid = self._resolve_live_kind_concept_id(
+                _ok_eff,
+                table="object",
+                explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
+                fallback_to_other=False,
+            )
+            _obj_res = self.g.query(
+                f"MERGE (o:Object {{{merge_key}:$key}}) "
+                "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.kindConceptId=$kcid, o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
+                # #9974 R1: DERIVED-OR-ABSENT, never defaulted — the Object twin of
+                # the Subject clause above (``$st`` is the creation record's own
+                # payload; NULL leaves the property absent, which reads LIVE).
+                "            o.status=$st, "
+                # #12047 review F-A & round-4 finding 2: the Object twin of the Subject
+                # clause above — ON CREATE, and fill-only ON MATCH (`coalesce(o.name,
+                # $name)` / `coalesce(o.canonical_name, $cn)`), so a re-mention or
+                # alias registration cannot overwrite a survivor's name or fold.
+                "            o.canonical_name=$cn, "
+                "            " + _set_emb + " "
+                "ON MATCH SET o.id=coalesce($id, o.id), "
+                "            o.name=coalesce(o.name, $name), "
+                "            o.canonical_name=coalesce(o.canonical_name, $cn), "
+                # #7936: adoption CLEARS the event-stub discriminator the
+                # first-registration probe excludes (see _upsert_subject).
+                "            o._stub=NULL, "
+                "            o.objectKind=coalesce($ok, o.objectKind), "
+                "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
+                "            o.createdAt=coalesce(o.createdAt, $ca), "
+                "            o.title=coalesce($title, o.title), "
+                "            " + _set_emb + " RETURN o.kindConceptId",
+                params={"key": merge_value, "id": oid, "name": name,
+                        "ok": ok,
+                        "kcid": _ok_cid,
+                        "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
+                        "st": ev.get("status"),  # #1350: status ON CREATE only —
+                        # ON MATCH never touches it (the clobber guard: a
+                        # re-mention cannot reset superseded→live).
+                        # #2194: ON MATCH createdAt ADOPTS only when absent
+                        # (coalesce(o.createdAt, $ca) — existing value wins, so a
+                        # canonical re-mention's fresh $ca is a no-op; the clause
+                        # exists for the stub-adoption path, where the SDK
+                        # journals a synthesized createdAt that must land on the
+                        # adopted live node so live == journal == replay — the
+                        # #2164-P4 drift class). Shared with the EventAPI lane:
+                        # api.add_object always sends a fresh createdAt →
+                        # canonical re-mentions keep their existing value
+                        # (idempotent); a createdAt-less stub adopted by an
+                        # EventAPI mention now gets stamped (previously stayed
+                        # absent) — benign, more consistent.
+                        "ca": ev.get("createdAt"), "now": _now_iso(),
+                        "title": title,
+                        "embedding": embedding},
+            )
+            if _deferred_text_obj is not None:
+                try:
+                    from tortoise import derived_embedding
+                    from tortoise.embed_write_queue import (
+                        apply_deferred_embedding,
+                        note_repair_hint,
+                    )
+                    from tortoise.embeddings import _degrade_to_width
+                    from tortoise.projection import _CACHE_WRITE_AUTHORIZED
 
-                if not _submit_deferred_entity_embedding(
-                        self, label="Object", key_value=oid,
-                        text=_deferred_text_obj,
-                        width=self.required_embedding_dim,
-                        label_kind="object",
-                        generation=_embed_generation):
-                    _vec = derived_embedding.encode(
-                        _deferred_text_obj, self.required_embedding_dim,
-                        bounded=True)
-                    if _vec is not None:
-                        _vec = _degrade_to_width(
-                            [list(_vec)], self.required_embedding_dim)[0]
-                    if _vec:
-                        apply_deferred_embedding(
-                            self.g, label="Object", key_value=oid,
-                            vector=list(_vec),
-                            generation=_embed_generation,
-                            scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
-                                          or "derived-entity-fold"))
+                    if not _submit_deferred_entity_embedding(
+                            self, label="Object", key_value=oid,
+                            text=_deferred_text_obj,
+                            width=self.required_embedding_dim,
+                            label_kind="object",
+                            generation=_embed_generation):
+                        _vec = derived_embedding.encode(
+                            _deferred_text_obj, self.required_embedding_dim,
+                            bounded=True)
+                        if _vec is not None:
+                            _vec = _degrade_to_width(
+                                [list(_vec)], self.required_embedding_dim)[0]
+                        if _vec:
+                            apply_deferred_embedding(
+                                self.g, label="Object", key_value=oid,
+                                vector=list(_vec),
+                                generation=_embed_generation,
+                                scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
+                                              or "derived-entity-fold"))
+                        else:
+                            note_repair_hint(
+                                "Object",
+                                "synchronous fallback encode produced no vector",
+                                hint_key="sync_fallback_empty")
                     else:
+                        _embed_token_transferred = True
+                except Exception as exc:
+                    logger.warning(
+                        "#16529: async Object embedding deferral failed for %s "
+                        "(%s: %s) — the node may remain without a vector",
+                        oid, type(exc).__name__, exc, exc_info=True)
+                    with contextlib.suppress(Exception):
+                        from tortoise.embed_write_queue import note_repair_hint
+
                         note_repair_hint(
                             "Object",
-                            "synchronous fallback encode produced no vector",
-                            hint_key="sync_fallback_empty")
-                else:
-                    _deferred_accepted = True
-            except Exception as exc:
-                logger.warning(
-                    "#16529: async Object embedding deferral failed for %s "
-                    "(%s: %s) — the node may remain without a vector",
-                    oid, type(exc).__name__, exc, exc_info=True)
+                            f"synchronous fallback raised {type(exc).__name__}",
+                            hint_key="sync_fallback_failed")
+        finally:
+            if _embed_generation is not None and not _embed_token_transferred:
                 with contextlib.suppress(Exception):
-                    from tortoise.embed_write_queue import note_repair_hint
+                    from tortoise.embed_write_queue import release_deferred_generation
 
-                    note_repair_hint(
-                        "Object",
-                        f"synchronous fallback raised {type(exc).__name__}",
-                        hint_key="sync_fallback_failed")
-            finally:
-                if not _deferred_accepted and _embed_generation is not None:
-                    with contextlib.suppress(Exception):
-                        from tortoise.embed_write_queue import (
-                            release_deferred_generation,
-                        )
-
-                        release_deferred_generation("Object", oid)
-        elif _embed_generation is not None:
-            with contextlib.suppress(Exception):
-                from tortoise.embed_write_queue import release_deferred_generation
-
-                release_deferred_generation("Object", oid)
+                    release_deferred_generation("Object", oid)
         _obj_rows = getattr(_obj_res, "result_set", None) or ()
         _eff_ok_cid = _obj_rows[0][0] if _obj_rows and _obj_rows[0] else _ok_cid
         self._sync_entity_kind_concept_edges(

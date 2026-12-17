@@ -398,6 +398,54 @@ def test_newer_deferred_submission_invalidates_older_deferred_landing():
         release_deferred_generation("Object", "obj-gen-order")
 
 
+def test_early_decline_of_accepted_item_releases_generation_ref(monkeypatch):
+    """A worker that declines an item before submit() returns True must still
+    release the claimed generation ref (no entry left in _WRITE_GEN)."""
+    from tortoise import embed_write_queue as ewq
+    from tortoise.projection import entities
+
+    token = ewq.deferred_generation("Subject", "sub-early-decline")
+
+    def _submit_fast_decline(texts, *, on_vectors, on_decline=None,
+                             label=None):
+        assert on_decline is not None
+        on_decline("backing cold")
+        return True
+
+    monkeypatch.setattr(embed_seam, "submit_write_async", _submit_fast_decline)
+    proj = _fold_proj(_fold_store())
+    try:
+        assert entities._submit_deferred_entity_embedding(
+            proj, label="Subject", key_value="sub-early-decline",
+            text="x", width=None, label_kind="subject",
+            generation=token) is True
+        assert ("Subject", "sub-early-decline") not in ewq._WRITE_GEN
+    finally:
+        ewq.release_deferred_generation("Subject", "sub-early-decline")
+
+
+def test_fold_exception_after_claim_releases_generation_ref(monkeypatch):
+    """An exception between the token claim and the MERGE must not leak the
+    _WRITE_GEN entry."""
+    from tortoise import embed_write_queue as ewq
+    from tortoise.projection import entities
+
+    class _BoomStore:
+        def query(self, *a, **k):
+            raise RuntimeError("boom")
+
+    monkeypatch.delenv(embed_seam.ENV_WRITE_ASYNC, raising=False)
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(embeddings, "encode_for_row",
+                        lambda *a, **k: [0.5, 0.5], raising=True)
+    proj = _fold_proj(_BoomStore())
+    with pytest.raises(RuntimeError):
+        entities._EntityHandlers._upsert_subject(
+            proj, {"id": "sub-boom-claim", "name": "n"})
+    assert ("Subject", "sub-boom-claim") not in ewq._WRITE_GEN
+
+
 def test_sync_fold_write_invalidates_older_deferred_token(monkeypatch):
     """A synchronous fold claims a newer token BEFORE its clear/MERGE, so an
     older in-flight deferred item skips instead of overwriting the sync vector."""
