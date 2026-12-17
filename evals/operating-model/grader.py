@@ -499,7 +499,10 @@ def grade_positive(
         and coverage >= 0.80
         and noise_purity >= 0.90
         and declared_relations >= 0.90
+        and not undeclared_edges
         and walkability >= 0.80
+        and (not workspace_url_measured or workspace_url_score >= 0.80)
+        and projection["score"] >= 0.80
         and not kind_errors
     )
     return {

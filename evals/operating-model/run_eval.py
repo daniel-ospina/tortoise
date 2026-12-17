@@ -49,6 +49,16 @@ _MANAGED_KEYS = (
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
 )
+# The extractor only routes to these three providers (resolve_extractor_provider).
+_EXTRACTOR_KEYS = ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "VENICE_API_KEY")
+# Ambient credential names that would turn the local stdio MCP path into an
+# auth-gated / hosted call instead of the in-process dev-mode graph.
+_HOSTED_CREDENTIAL_VARS = (
+    "TORTOISE_API_KEY",
+    "TORTOISE_MCP_API_KEY",
+    "TORTOISE_MCP_URL",
+    "TORTOISE_API_URL",
+)
 
 
 def make_sdk_factory():
@@ -110,8 +120,24 @@ def collect_mcp_observations(
     spec: dict[str, Any],
     matched: dict[str, dict[str, Any] | None],
 ) -> list[dict[str, Any]]:
-    """Call the real MCP enrichment path for the configured fixture entities."""
-    from tortoise import mcp_auth, mcp_server
+    """Call the real MCP enrichment path for the configured fixture entities.
+
+    The local stdio path must run in dev mode: an ambient hosted credential
+    makes `tortoise.auth.is_dev_mode()` false and every stdio call is refused
+    (or `tortoise.auth` refuses at import). Save/pop those variables around the
+    call and restore them afterwards.
+    """
+    saved_env = {
+        name: os.environ.pop(name)
+        for name in _HOSTED_CREDENTIAL_VARS
+        if name in os.environ
+    }
+    try:
+        from tortoise import mcp_auth, mcp_server
+    except Exception:
+        for name, value in saved_env.items():
+            os.environ[name] = value
+        raise
 
     saved_sdk = getattr(mcp_server, "sdk", None)
     saved_cached = getattr(mcp_server, "_sdk", None)
@@ -171,6 +197,8 @@ def collect_mcp_observations(
             os.environ.pop("TORTOISE_DASHBOARD_URL", None)
         else:
             os.environ["TORTOISE_DASHBOARD_URL"] = saved_dashboard
+        for name, value in saved_env.items():
+            os.environ[name] = value
     return observations
 
 
@@ -214,12 +242,12 @@ def run_tier0(
     }
 
 
-def _provider_key_present() -> bool:
-    return any(os.environ.get(key, "").strip() for key in _MANAGED_KEYS)
+def _provider_key_present(keys: tuple[str, ...] = _MANAGED_KEYS) -> bool:
+    return any(os.environ.get(key, "").strip() for key in keys)
 
 
-def _refuse_unkeyed_tier2() -> None:
-    if _provider_key_present():
+def _refuse_unkeyed_tier2(keys: tuple[str, ...]) -> None:
+    if _provider_key_present(keys):
         return
     print(
         "Tier-2 live eval refused: no provider key in the environment. "
@@ -277,7 +305,7 @@ def run_tier2_extractor(
     k: int = 3,
     sdk_factory: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    _refuse_unkeyed_tier2()
+    _refuse_unkeyed_tier2(_EXTRACTOR_KEYS)
     factory = sdk_factory or make_sdk_factory()
     positive_narrative = (FIXTURES / "positive_narrative.txt").read_text()
     negative_narrative = (FIXTURES / "negative_control.txt").read_text()
@@ -328,8 +356,12 @@ def run_tier2_mcp_agent(
     ``TORTOISE_DB_URI`` stripped so it cannot route the child elsewhere) and the
     parent opens the same path for grading. ``--db`` is used as a per-run stem
     (a unique suffix is appended) so runs never contaminate each other.
+    The live agent is pointed at its own local stdio tortoise MCP server (a
+    per-run `.mcp.json` in the run directory) bound to that same DB path, with
+    every ambient hosted credential/URL stripped from the child environment so
+    it cannot write to a hosted tenant.
     """
-    _refuse_unkeyed_tier2()
+    _refuse_unkeyed_tier2(_MANAGED_KEYS)
     cmd = agent_cmd or os.environ.get("OPERATING_MODEL_MCP_AGENT_CMD") or "pi -p --no-session"
     positive_narrative = (FIXTURES / "positive_narrative.txt").read_text()
     negative_narrative = (FIXTURES / "negative_control.txt").read_text()
@@ -355,16 +387,40 @@ def run_tier2_mcp_agent(
                 )
             prompt = (
                 "You are graded on the GRAPH you leave behind. Use ONLY the Tortoise MCP "
-                "tools (tortoise_*); do not use any skill or external notes. Write the business "
-                "entities as typed Objects/Events and connect them with declared relations.\n\n"
+                "tools (tortoise_*); do not use any skill or external notes. Record only "
+                "what the narrative below actually states, as typed Objects/Events connected "
+                "with declared relations; if it describes no business operating model (for "
+                "example only engineering standup/PR/CI chatter), leave the graph empty.\n\n"
                 + narrative
+            )
+            rundir = os.path.join(
+                tmpdir, f"run-{label}-{rep}-{uuid.uuid4().hex[:8]}"
+            )
+            os.makedirs(rundir, exist_ok=True)
+            (Path(rundir) / ".mcp.json").write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "tortoise": {
+                                "type": "stdio",
+                                "command": sys.executable,
+                                "args": ["-m", "tortoise.mcp_server"],
+                                "env": {"TORTOISE_DB_PATH": target_path},
+                            }
+                        }
+                    }
+                )
             )
             env = dict(os.environ)
             env.pop("TORTOISE_DB_URI", None)
+            for name in _HOSTED_CREDENTIAL_VARS:
+                env.pop(name, None)
             env["TORTOISE_DB_PATH"] = target_path
+            env["PI_MCP_SERVERS"] = "tortoise"
             try:
                 proc = subprocess.run(
                     [*shlex.split(cmd), prompt],
+                    cwd=rundir,
                     env=env,
                     capture_output=True,
                     text=True,
@@ -379,7 +435,7 @@ def run_tier2_mcp_agent(
                     "error": "agent timed out after 1800s",
                 }
                 continue
-            sdk = TortoiseSDK(target_path, namespace=os.environ.get("OPERATING_MODEL_AGENT_NAMESPACE"))
+            sdk = TortoiseSDK(target_path)
             try:
                 if proc.returncode != 0:
                     result = {

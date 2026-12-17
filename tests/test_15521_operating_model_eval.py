@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -130,6 +131,62 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert prose_only["details"]["prose_edges"]
     assert prose_only["scores"]["declared_relations"] < 0.90
 
+    # (c) only defect = an undeclared edge predicate.
+    undec = sdk_factory()
+    try:
+        run_eval.seed_scripted(undec, positive_script)
+        graph = grader.read_graph(undec)
+        matched = grader.match_entities(graph["nodes"], spec)
+        graph["edges"].append({
+            "from_id": matched["goal_revenue"]["id"],
+            "to_id": matched["pain_setup"]["id"],
+            "type": "MYSTERY_REL",
+            "predicate": "mysteryRelation",
+            "direction": None,
+        })
+        undeclared_only = grader.grade_positive(undec, spec, graph=graph)
+    finally:
+        undec.close()
+    assert undeclared_only["passed"] is False
+    assert undeclared_only["details"]["undeclared_edges"]
+
+    # (d) only defect = every MCP workspace_url invalid.
+    bad_url = sdk_factory()
+    try:
+        run_eval.seed_scripted(bad_url, positive_script)
+        url_only = grader.grade_positive(
+            bad_url,
+            spec,
+            mcp_observations=[{
+                "tool": "tortoise_get_entity",
+                "expected_entity": "goal_revenue",
+                "expected_route": "goal",
+                "expected_entity_id": grader.match_entities(
+                    grader.read_graph(bad_url)["nodes"], spec
+                )["goal_revenue"]["id"],
+                "workspace_url": "not-a-valid-deep-link",
+            }],
+        )
+    finally:
+        bad_url.close()
+    assert url_only["passed"] is False
+    assert url_only["scores"]["workspace_url"] == 0.0
+
+    # (e) only defect = the shipped sense_making projections score below the floor.
+    proj = sdk_factory()
+    try:
+        run_eval.seed_scripted(proj, positive_script)
+        real_projections = grader._grade_projections
+        grader._grade_projections = lambda *a, **k: {"score": 0.0}
+        try:
+            projection_only = grader.grade_positive(proj, spec)
+        finally:
+            grader._grade_projections = real_projections
+    finally:
+        proj.close()
+    assert projection_only["passed"] is False
+    assert projection_only["scores"]["projections"] == 0.0
+
 
 def test_tier2_refuses_without_a_provider_key(monkeypatch):
     for key in run_eval._MANAGED_KEYS:
@@ -138,7 +195,50 @@ def test_tier2_refuses_without_a_provider_key(monkeypatch):
         run_eval.run_tier2_extractor(grader.load_spec(), k=1)
     assert exc.value.code == 2
 
-    # With a managed key present the refusal gate stands down; no model is called here.
-    monkeypatch.setenv(run_eval._MANAGED_KEYS[0], "sk-fixture-not-a-real-key")
-    assert run_eval._provider_key_present() is True
-    run_eval._refuse_unkeyed_tier2()
+    # A non-extractor provider key (OPENAI) does not satisfy the extractor gate.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fixture-not-a-real-key")
+    with pytest.raises(SystemExit) as exc:
+        run_eval._refuse_unkeyed_tier2(run_eval._EXTRACTOR_KEYS)
+    assert exc.value.code == 2
+    # ...but it does satisfy the mcp-agent gate (any managed provider key).
+    run_eval._refuse_unkeyed_tier2(run_eval._MANAGED_KEYS)
+
+    # An extractor provider key stands the extractor gate down; no model is called here.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-fixture-not-a-real-key")
+    assert run_eval._provider_key_present(run_eval._EXTRACTOR_KEYS) is True
+    run_eval._refuse_unkeyed_tier2(run_eval._EXTRACTOR_KEYS)
+
+
+def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_path):
+    """The child agent must write the same isolated DB the parent grades."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-fixture-not-a-real-key")
+    script_path = EVAL_DIR / "fixtures" / "scripted_positive.json"
+    fake_agent = tmp_path / "fake_agent.py"
+    fake_agent.write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(REPO)!r})\n"
+        f"sys.path.insert(0, {str(EVAL_DIR)!r})\n"
+        "import run_eval\n"
+        "from tortoise.sdk import TortoiseSDK\n"
+        "prompt = sys.argv[-1]\n"
+        "db = os.environ['TORTOISE_DB_PATH']\n"
+        "assert 'TORTOISE_DB_URI' not in os.environ\n"
+        "assert 'TORTOISE_API_KEY' not in os.environ\n"
+        "cfg = json.loads(Path('.mcp.json').read_text())['mcpServers']['tortoise']\n"
+        "assert cfg['command'] == sys.executable\n"
+        "assert cfg['args'] == ['-m', 'tortoise.mcp_server']\n"
+        "assert cfg['env']['TORTOISE_DB_PATH'] == db\n"
+        "if 'Northwind' in prompt:\n"
+        f"    sdk = TortoiseSDK(db)\n"
+        f"    run_eval.seed_scripted(sdk, json.loads(Path({str(script_path)!r}).read_text()))\n"
+        "    sdk.close()\n"
+    )
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    report = run_eval.run_tier2_mcp_agent(
+        grader.load_spec(),
+        k=1,
+        agent_cmd=f"{sys.executable} {fake_agent}",
+    )
+    assert report["summary"]["passes"] == 1
+    assert report["summary"]["pass_rate"] == 1.0

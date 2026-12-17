@@ -59,7 +59,7 @@ direction and cardinality, business-logic constraints, and argument weakening).
 `operating-model/` is the behavioural graph-level eval: it grades a populated
 Tortoise graph plus the shipped `sense_making.py` read projections and MCP
 `workspace_url` enrichment, with deterministic Tier 0 (0 LLM calls) and live
-Tier 2 (`run-with-eval-keys.sh`) modes. It is no longer the only
+Tier 2 (`run-with-eval-keys.sh`) modes. `claim-relations/` is no longer the only
 one whose runner exercises the **shipped** legs rather than a prototype —
 `mcp-surface/`'s runner drives the real `TOOL_REGISTRY` through the authenticated
 tenant transport, over the same seed the capstone suite uses, and
