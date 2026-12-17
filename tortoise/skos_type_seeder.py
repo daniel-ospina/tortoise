@@ -23,8 +23,9 @@ from __future__ import annotations
 import contextlib
 import copy
 import logging
+import sys
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -1152,7 +1153,11 @@ def build_custom_manifest_seed_events(
     concepts (e.g. ``broader: [dev:issue]`` or ``related: [product-strategy:customer]``)
     and to another installed tenant pack's concepts, then diffs against that
     base so ONLY the scheme/concept/link events the custom manifest introduces
-    or customizes are emitted (other packs' concepts are never re-emitted).
+    or customizes are emitted. Shipped-pack concepts are never re-emitted (the
+    core pass already seeds them); a concept from ANOTHER installed tenant pack
+    that this manifest links to IS emitted as its own target concept (with its
+    links) so the link cannot be dropped when that sibling pack has not been
+    seeded yet.
     The shipped-pack rulings are NOT applied to the custom manifest itself —
     tenant manifests are tenant-authored and must not inherit the shipped
     catalog's owner-approved overrides.
@@ -1379,11 +1384,18 @@ class _SeedConnectionUnsupported(RuntimeError):
 
 
 def _has_driver_identity(conn: Any) -> bool:
+    module = getattr(type(conn), "__module__", "") or ""
+    # A Mock/MagicMock auto-creates a non-None `.info`, so reject unittest.mock
+    # BEFORE any attribute probe or it is misread as a real driver.
+    if module == "unittest.mock" or module.startswith("unittest.mock."):
+        return False
     try:
         if getattr(conn, "info", None) is not None:
             return True
     except Exception:  # noqa: BLE001, RUF100
-        return False
+        # A raising `.info` is not evidence of a test double; fall through to
+        # the remaining checks / module test below.
+        pass
     # A pool/proxy wrapper may not forward `.info`; follow the common wrapped
     # handle attributes before refusing, so a legitimate wrapper is not
     # silently skipped as if it were a unit-test double.
@@ -1395,7 +1407,31 @@ def _has_driver_identity(conn: Any) -> bool:
                 return True
         except Exception:  # noqa: BLE001, RUF100
             continue
-    return False
+    # Production connections are NEVER skipped for lacking a shape we know:
+    # only an object DEFINED IN A TEST MODULE is treated as a unit-test double
+    # (the reason this guard exists — a fake conn must not execute hundreds of
+    # seed statements inside a plan-equality test). An unrecognised production
+    # wrapper/driver is seeded; if it cannot answer the statements the failure
+    # is surfaced as a warning, not silently swallowed as "not a driver".
+    if (module == "tests"
+            or module.startswith(("tests.", "test_", "tests_"))):
+        return False
+    # A test helper imported under another name (e.g. ``tests/conftest.py``
+    # loaded as ``conftest``) is still a test module: its source file lives in
+    # THIS repo's ``tests`` directory. (Not just any ancestor named ``test`` —
+    # a production driver installed under e.g. ``/tmp/test/.venv`` is not a
+    # test double.)
+    mod = sys.modules.get(module)
+    mod_file = getattr(mod, "__file__", None) or ""
+    if mod_file:
+        try:
+            rel = Path(mod_file).resolve().relative_to(
+                Path(__file__).resolve().parents[1])
+        except ValueError:
+            rel = None
+        if rel is not None and rel.parts and rel.parts[0] == "tests":
+            return False
+    return True
 
 _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("object", "Object", "HAS_KIND", "kind_concept_id"),
@@ -1517,7 +1553,6 @@ def seed_custom_manifest_to_store(
     record_conn: Any = None,
     org_id: str = "",
     graph_id: str = "",
-    journal: Any = None,
     backfill_relations: bool = True,
     available_manifests: Mapping[str, str] | None = None,
 ) -> dict[str, int]:
@@ -1540,9 +1575,6 @@ def seed_custom_manifest_to_store(
         return summary
     applied = 0
     backfilled_relations = 0
-    if journal is not None:
-        for ev in events:
-            journal.append(ev)
     if projection is not None:
         from tortoise.projection import _live_write_scope
 
@@ -1582,8 +1614,7 @@ def seed_quiet_record_tenants(
     conn: Any,
     *,
     org_id: str | None = None,
-    tenants: Sequence[tuple[str, str]] | None = None,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Idempotently seed SKOS Type Schemes for quiet Postgres tenant graphs (#16502).
 
     A tenant that has only ever been read (or never written) has no
@@ -1595,16 +1626,10 @@ def seed_quiet_record_tenants(
     grant on ``public.graphs`` and reads ``public.record_cursor`` /
     ``public.concept_scheme`` under ``FORCE ROW LEVEL SECURITY``:
 
-    * When ``tenants`` is supplied explicitly (for multi-org control-plane
-      sweeps where ``org_id`` may be ``None``), each ``(row_org, row_graph)``
-      is scoped via :func:`tortoise.record_projection.scope_connection` before
-      checking ``public.concept_scheme`` and seeded when
-      ``cs_core:objectTypes`` is absent.
-    * When ``tenants`` is ``None``, ``org_id`` is required (``ValueError`` if
-      omitted, because ``tortoise_record_app`` cannot enumerate across orgs
-      under RLS), the connection is scoped to ``org_id``, and provisioned
-      graphs missing ``cs_core:objectTypes`` are read from
-      ``public.record_cursor``.
+    * ``org_id`` is required (``ValueError`` if omitted, because
+      ``tortoise_record_app`` cannot enumerate across orgs under RLS), the
+      connection is scoped to ``org_id``, and provisioned graphs missing
+      ``cs_core:objectTypes`` are read from ``public.record_cursor``.
     """
     from tortoise.record_projection import scope_connection
 
@@ -1618,6 +1643,7 @@ def seed_quiet_record_tenants(
         "backfilled_relations": 0,
         "graphs": 0,
         "seeded_graphs": 0,
+        "seeded": [],
     }
 
     def _seed_one(row_org: str, row_graph: str) -> None:
@@ -1632,42 +1658,12 @@ def seed_quiet_record_tenants(
             summary[key] += int(result.get(key, 0) or 0)
         summary["graphs"] += 1
         summary["seeded_graphs"] += 1
-
-    if tenants is not None:
-        seen_tenants: set[tuple[str, str]] = set()
-        for entry in tenants:
-            if not entry or len(entry) < 2:
-                continue
-            row_org, row_graph = str(entry[0]), str(entry[1])
-            if not row_org or not row_graph:
-                continue
-            if org_id is not None and row_org != org_id:
-                continue
-            pair = (row_org, row_graph)
-            if pair in seen_tenants:
-                continue
-            seen_tenants.add(pair)
-            cur = scope_connection(conn, row_org)
-            try:
-                cur.execute(
-                    "SELECT 1 FROM public.concept_scheme "
-                    "WHERE org_id = %s AND graph_id = %s AND id = %s LIMIT 1",
-                    (row_org, row_graph, scheme_id),
-                )
-                already_seeded = cur.fetchone() is not None
-            finally:
-                close = getattr(cur, "close", None)
-                if callable(close):
-                    close()
-            if not already_seeded:
-                _seed_one(row_org, row_graph)
-        return summary
+        summary["seeded"].append((row_org, row_graph))
 
     if not org_id:
         raise ValueError(
-            "seed_quiet_record_tenants requires org_id when tenants is not "
-            "explicitly supplied (tortoise_record_app cannot enumerate "
-            "across orgs under RLS)"
+            "seed_quiet_record_tenants requires org_id "
+            "(tortoise_record_app cannot enumerate across orgs under RLS)"
         )
 
     sql = (
@@ -1740,6 +1736,67 @@ def ensure_graph_type_schemes_seeded(
     with contextlib.suppress(Exception):
         projection._type_schemes_seeded = True
     return int(summary.get("applied", 0))
+
+
+def seed_tenant_manifest_type_schemes(projection: Any) -> int:
+    """Re-seed uploaded tenant-pack SKOS into *projection* (#16537).
+
+    A journal rebuild wipes ``:Concept``/``:ConceptScheme`` and replays only
+    journal records, while ``:PackManifest`` nodes are restored from the
+    config snapshot. Tenant pack SKOS is not journaled, so without this hook a
+    rebuild silently drops uploaded vocabulary and skips ``HAS_KIND`` edges
+    whose ``kindConceptId`` is a custom concept. Idempotent; best-effort.
+    """
+    if projection is None:
+        return 0
+    try:
+        from tortoise.pack_manifest_store import _get_tenant_manifest_yamls
+
+        class _ProjectionView:
+            def _get_proj(self_inner):
+                return projection
+
+        manifests = _get_tenant_manifest_yamls(_ProjectionView())
+    except Exception as exc:  # noqa: BLE001, RUF100
+        log.warning(
+            "tenant-pack SKOS re-seed could not read :PackManifest nodes (%s: %s)",
+            type(exc).__name__, exc,
+        )
+        return 0
+    if not manifests:
+        return 0
+    # Links from a custom manifest may target SHIPPED concepts (core / starter
+    # packs). Ensure those exist even when the journal carried no kind-carrying
+    # entity and the caller's `only_if_entities` gate skipped core seeding.
+    with contextlib.suppress(Exception):
+        ensure_graph_type_schemes_seeded(projection)
+    import yaml
+
+    applied = 0
+    for _ns, yaml_text in sorted(manifests.items()):
+        try:
+            data = yaml.safe_load(yaml_text)
+        except Exception:  # noqa: BLE001, RUF100
+            continue
+        if not isinstance(data, Mapping):
+            continue
+        try:
+            events = build_custom_manifest_seed_events(
+                data, available_manifests=manifests,
+            )
+            for ev in events:
+                projection.apply(ev)
+                applied += 1
+        except Exception as exc:  # noqa: BLE001, RUF100
+            log.warning(
+                "tenant-pack SKOS re-seed skipped %s (%s: %s)",
+                _ns, type(exc).__name__, exc,
+            )
+    if applied:
+        invalidate = getattr(projection, "_invalidate_graph_concept_cache", None)
+        if callable(invalidate):
+            invalidate()
+    return applied
 
 
 def mark_record_type_schemes_seeded(

@@ -159,15 +159,15 @@ def test_edge_mitigation_mode_uses_weights_ladder_and_visibility_fails_closed(sd
 
         edge_res = legal_relation_candidates(sdk, claim, opt, target_operator_id=op["id"])
         assert edge_res["mode"] == "edge_mitigation"
-        assert edge_res["prompt"] == "Add claim to mitigate / boost relevance of Option A cuts p99 latency by 40% on Option A"
+        assert edge_res["prompt"] == "Add relevance modifier for Option A cuts p99 latency by 40% on Option A"
         assert len(edge_res["candidates"]) == expected_ladder_count
         assert "increase:decisive" not in edge_res["legal_ids"]
         assert edge_res["active_mitigation"] is None
 
-        # Adding mitigation flips prompt to "Update relevance adjustment"
+        # Adding relevance modifier flips prompt to "Update relevance modifier"
         sdk._mitigate_operator(op["id"], "Only tested synthetic load", charge="decrease", magnitude="moderate")
         updated_edge = legal_relation_candidates(sdk, claim, opt, target_operator_id=op["id"])
-        assert updated_edge["prompt"] == "Update relevance adjustment"
+        assert updated_edge["prompt"] == "Update relevance modifier"
         assert updated_edge["active_mitigation"] is not None
 
         # Visibility fails closed BEFORE inspecting edges or touching Jev/LLM

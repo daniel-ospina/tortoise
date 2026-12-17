@@ -359,9 +359,9 @@ def _edge_mitigation_candidates(
     )
     active_mit = mits[0] if mits else None
     prompt = (
-        "Update relevance adjustment"
+        "Update relevance modifier"
         if active_mit is not None
-        else f"Add claim to mitigate / boost relevance of {x_title} on {y_title}"
+        else f"Add relevance modifier for {x_title} on {y_title}"
     )
 
     candidates: list[dict[str, Any]] = []
@@ -371,7 +371,7 @@ def _edge_mitigation_candidates(
             if charge not in charges:
                 continue
             mult = mitigation_multiplier(charge, mag)
-            verb_word = "Boosts relevance" if charge == "increase" else "Mitigates relevance"
+            verb_word = "Raises relevance" if charge == "increase" else "Lowers relevance"
             candidates.append({
                 "id": f"{charge}:{mag}",
                 "predicate": "mitigated_by",

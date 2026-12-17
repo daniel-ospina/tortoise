@@ -98,7 +98,7 @@ TURNS = [
 POLICY_409_BODY = json.dumps({
     "code": CAPTURE_RECORDING_DISABLED_CODE,
     "message": ("Session recording is disabled for this team. Enable it in the "
-                "dashboard (Memory sources > Agent sessions) or via "
+                "dashboard (Data sources > Agent sessions) or via "
                 'tortoise_manage_sources(action="enable", '
                 'source="agent_sessions") to capture sessions.'),
 })
