@@ -4359,6 +4359,7 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
   - test_15664_kind_identity.py
   - test_15674_legacy_uses.py
@@ -4397,6 +4398,7 @@ surfaces:
   # #16502 — custom tenant pack manifest + explicit-conn/quiet Postgres SKOS seeding.
   - test_16502_custom_pack_and_record_skos_seeding.py
   - test_16545_v347_ep_rollout.py
+  - test_8653_event_about_entities.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
   - test_epistemic_properties.py
@@ -4665,6 +4667,7 @@ surfaces:
   - test_14342_capture_intake_door.py
   - test_capture_intake.py
   - test_scratch_tenant.py
+  - test_session_link_relink.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
