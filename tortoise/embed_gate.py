@@ -150,6 +150,19 @@ def embed_gate_enabled() -> bool:
     return resolve_enabled(os.environ.get(ENV_FLAG))
 
 
+def admit(content: object) -> dict | None:
+    """The ONE flag-gated EMBED predicate: the NO-EMBED verdict, or ``None``.
+
+    Both the enforcement seam (:func:`tortoise.embeddings.encode_for_row`) and
+    the pre-submission question (:func:`tortoise.embeddings.embed_gate_allows`,
+    used by the deferred write-embedding queue) read the flag through here, so
+    there is one flag-read site rather than one per caller.
+    """
+    if not embed_gate_enabled():
+        return None
+    return embedding_verdict(content)
+
+
 #: The question this gate asks of the shared rule set. Recorded on every
 #: verdict so a `NO-EMBED` in a log or a test can never be read as a `DISCARD`
 #: — the two gates act on the same text and would otherwise be indistinguishable

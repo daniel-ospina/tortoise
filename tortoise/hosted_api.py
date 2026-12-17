@@ -6318,9 +6318,17 @@ async def _lifespan(app):
         # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
         # must not hold shutdown open, and neither drain may become a shutdown
         # FAILURE — hence the suppression, matching the step above.
+        _shutdown_deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
         with suppress(Exception):
             _loop = asyncio.get_running_loop()
-            await _drain_shutdown_work(_loop)
+            await _drain_shutdown_work(_loop, deadline=_shutdown_deadline)
+        # #16529: drain the bounded async write-embedding queue before the
+        # process exits. The wait is off-loop (it blocks a worker thread, not
+        # the event loop) and spends the SAME bounded shutdown deadline rather
+        # than buying a second five seconds; a wedged backing must not hold
+        # shutdown open.
+        with suppress(Exception):
+            await _drain_write_embed_queue(_shutdown_deadline)
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -16878,17 +16886,50 @@ _DETACHED_TELEMETRY: set[asyncio.Task] = set()
 _telemetry_logger = logging.getLogger("tortoise.api")
 
 
-async def _drain_shutdown_work(loop) -> None:
+async def _drain_write_embed_queue(deadline: float) -> None:
+    """Drain the bounded async write-embedding queue OFF the event loop (#16529).
+
+    The wait blocks a worker thread, never the loop, and spends the caller's
+    shared shutdown deadline rather than buying a second five seconds. A
+    failure here is suppressed: a wedged backing must not hold shutdown open.
+    """
+    with suppress(Exception):
+        from tortoise.embed_seam import shutdown_write_async
+
+        remaining = max(0.0, deadline - time.monotonic())
+
+        def _drain() -> None:
+            # Compute the drain budget INSIDE the worker so time spent queued
+            # behind a starved shared default executor does not eat the
+            # backing's own timeout (or hand it a stale, already-expired one).
+            shutdown_write_async(
+                drain=True,
+                timeout=max(0.0, deadline - time.monotonic()))
+
+        # Bound BOTH halves: the drain's own timeout AND the await for a
+        # default-executor worker (`asyncio.to_thread` submits to the shared
+        # pool documented above as a starvation point). A starved pool must not
+        # hold shutdown open past the shared deadline.
+        await asyncio.wait_for(
+            asyncio.to_thread(_drain), timeout=remaining + 0.25)
+
+
+async def _drain_shutdown_work(loop, *,
+                                deadline: float | None = None) -> None:
     """Wait for this loop's capture work and detached telemetry (#14280).
 
     ONE monotonic deadline (at most five seconds) is shared from the start, so
     a slow telemetry write cannot starve capture work or buy a second five
-    seconds. Only work owned by ``loop`` is waited on; foreign live loops are
-    never driven, and closed-loop residue is pruned. Capture work is NEVER
-    cancelled to enforce the wait — the deadline only bounds how long shutdown
-    waits; telemetry keeps its own cancellation/warning policy.
+    seconds. A caller may pass the deadline it already started so later
+    shutdown steps (#16529's async write-embedding queue drain) spend the SAME
+    budget rather than adding a second one. Only work owned by ``loop`` is
+    waited on; foreign live loops are never driven, and closed-loop residue is
+    pruned. Capture work is NEVER cancelled to enforce the wait — the deadline
+    only bounds how long shutdown waits; telemetry keeps its own
+    cancellation/warning policy.
     """
-    deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
+    if deadline is None:
+        deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
 
     def _telemetry_pending() -> list:
         # Drop only unfinishable entries: a task on a closed loop can never

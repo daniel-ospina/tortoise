@@ -1709,6 +1709,10 @@ surfaces:
   # `tortoise/embeddings.py` -> `['eval']` (the `eval` row). `tortoise/sdk.py` is
   # a SHARED_MODULES entry, so its own diff already forces the full matrix.
   - test_14186_embedder_seam_batching.py
+  # #16529: api arm — `tortoise/hosted_api.py` owns the lifespan shutdown that
+  # drains the async write-embedding queue and the `/health` `embed_seam`
+  # shape this suite pins.
+  - test_16529_async_write_embed_and_http_server.py
   # #7809: DUAL-REGISTERED with `core` AND `eval` — without this `api` arm the
   # guard is SKIPPED on the exact change it exists to guard. The pre-warm it
   # pins lives in `tortoise/hosted_api.py`, an EXACT `api` SOURCE_PATTERNS match
@@ -4363,6 +4367,11 @@ surfaces:
   - test_16504_dream_consolidate_topics_pg_denial.py
   - test_16514_capture_intake_backpressure.py
   - test_16528_two_lane_embed_seam.py
+  # #16529: D1 Option A Slice 2 — bounded async write-embedding queue +
+  # vendor-neutral HTTP embed server. TRIPLE registration (core/api/eval):
+  # `embed_seam.py`/`embed_write_queue.py` select core, `hosted_api.py` selects
+  # api, and `embeddings.py`/derived-entity fold hooks select eval.
+  - test_16529_async_write_embed_and_http_server.py
   # #16502 — custom tenant pack manifest + explicit-conn/quiet Postgres SKOS seeding.
   - test_16502_custom_pack_and_record_skos_seeding.py
   - test_16545_v347_ep_rollout.py
@@ -13924,6 +13933,10 @@ surfaces:
   # so an `embeddings.py`-only diff (the `compute_embeddings` / read-embed wiring
   # this suite pins) is reached through this row and nowhere else.
   - test_14186_embedder_seam_batching.py
+  # #16529: eval arm — `tortoise/embeddings.py` selects `eval`, and the
+  # deferred embedding hook's default-off/inline fallback runs through that
+  # module's encode path.
+  - test_16529_async_write_embed_and_http_server.py
   # #2517 (C4): the source-session re-injection rules + E2E — dual-registered
   # because a change to tools/longmem_eval/ selects `eval`, and the arm is
   # wired there (the hermetic rules leg also passes in the eval lane).

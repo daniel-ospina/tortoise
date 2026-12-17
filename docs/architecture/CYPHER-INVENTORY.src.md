@@ -34,17 +34,17 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **363** files scanned |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **365** files scanned |
 | files carrying at least one statement site | **114** |
 | **statement sites (this census)** | **1511** |
-| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **974** (673 read, 301 write) |
+| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **973** (673 read, 300 write) |
 | **`plain` READS — the migration candidates** | **673** |
 | `adjacency` (edge pattern, fixed length) | 373 |
 | `ep` (the epistemic scalars) | 31 |
 | `traversal` (variable length) | 6 |
 | `fulltext` | 2 |
 | `ddl` | 17 |
-| `unresolved` (statement not statically resolvable) | 108 |
+| `unresolved` (statement not statically resolvable) | 109 |
 | non-Cypher door calls (excluded from every shape total) | 329 |
 | **AST door calls** = census + non-Cypher | **1840** |
 
@@ -1289,18 +1289,18 @@ remain outside the static count, as tracked in #16039.
 
 <!-- cypher-inventory:sites = 1511 -->
 <!-- cypher-inventory:files = 114 -->
-<!-- cypher-inventory:files_scanned = 363 -->
-<!-- cypher-inventory:unresolved = 108 -->
+<!-- cypher-inventory:files_scanned = 365 -->
+<!-- cypher-inventory:unresolved = 109 -->
 <!-- cypher-inventory:candidates = 673 -->
 <!-- cypher-inventory:shape_adjacency = 373 -->
 <!-- cypher-inventory:shape_ddl = 17 -->
 <!-- cypher-inventory:shape_ep = 31 -->
 <!-- cypher-inventory:shape_fulltext = 2 -->
-<!-- cypher-inventory:shape_plain = 974 -->
+<!-- cypher-inventory:shape_plain = 973 -->
 <!-- cypher-inventory:shape_traversal = 6 -->
-<!-- cypher-inventory:shape_unresolved = 108 -->
+<!-- cypher-inventory:shape_unresolved = 109 -->
 <!-- cypher-inventory:shape_plain_read = 673 -->
-<!-- cypher-inventory:shape_plain_write = 301 -->
+<!-- cypher-inventory:shape_plain_write = 300 -->
 <!-- cypher-inventory:shape_adjacency_read = 250 -->
 <!-- cypher-inventory:shape_adjacency_write = 123 -->
 <!-- cypher-inventory:shape_ep_read = 20 -->
@@ -1308,10 +1308,12 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_ddl_ddl = 17 -->
 <!-- cypher-inventory:shape_traversal_read = 6 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
-<!-- cypher-inventory:shape_unresolved_unresolved = 108 -->
+<!-- cypher-inventory:shape_unresolved_unresolved = 109 -->
 <!-- cypher-inventory:non_cypher_door_calls = 329 -->
 <!-- cypher-inventory:ast_door_calls = 1840 -->
-<!-- cypher-inventory:partial = 380 -->
+<!-- cypher-inventory:partial = 379 -->
+
+**Re-cut by PR #16565 (#16529, bounded async write-embedding queue + HTTP embed server) — TWO scanned product modules, no new statement site.** `files_scanned` 363→**365**; the deferred landing's statement is built in `tortoise/embed_write_queue.py::apply_deferred_embedding` and issued through `tortoise/vector_write.py::_embedding_door` (the module's single `store.query(` door, which keeps the `sdk_privatise` untyped-receiver ratchet flat at 12074), so the one door site's statement is now built by the caller and re-classifies ONE `plain` WRITE → `unresolved`: `sites` **1511**, `files` **114**, `shape_plain` 974→**973** (read **673**, write 301→**300**), `unresolved` / `shape_unresolved` / `shape_unresolved_unresolved` 108→**109**, `partial` 380→**379**, `ast_door_calls` **1840** (= 1511 + 329 non-Cypher). Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).
 
 **Re-cut by PR #16552's review-P2 fix — TWO `adjacency` WRITEs, no other shape moves.** The retraction half of the journaled about* link carrier adds `session_link.unlink_entity` (the live DELETE) and `FalkorProjection._fold_entity_linked_reason`'s `op="unlink"` DELETE leg, both edge-pattern statements (`shape_adjacency` 371→**373**, `shape_adjacency_write` 121→**123**), so `sites` 1509→**1511**, `ast_door_calls` 1838→**1840** (= 1511 + unchanged 329 non-Cypher) and `partial` 378→**380** (both statements interpolate a label/type); `plain` **974**, `candidates` **673**, `unresolved` **108**, `files` **114**, `files_scanned` **363** and `non_cypher_door_calls` **329** are unchanged. Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).
 
