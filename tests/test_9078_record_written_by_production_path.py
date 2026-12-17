@@ -4626,6 +4626,29 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
             assert b"skos:SessionState:" not in scoped
             assert b"skos:SessionDelivery:" not in scoped
 
+        # Restored markers use the latest application order: two identified
+        # deliveries sharing payload+ts share the journal alias token.
+        sid_n = "sess-alias-latest"
+        same_ts = "2026-12-15T09:00:00Z"
+        n1 = {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+              "ts": same_ts, "event_id": "evt-n1"}
+        n2 = {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+              "ts": same_ts, "event_id": "evt-n2"}
+        apply_events([n1], start=2)
+        apply_events([n2], start=3)
+        assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        alias_digest = session_edit_identity(
+            {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+             "ts": same_ts}).digest
+        marker = next(p for p in view.session_delivery_pins
+                      if p["key"] == "skos:SessionDelivery:" + alias_digest)
+        assert marker["seq"] == 2, marker
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        proj._delete_typed_entity("Session", "id", sid_n, delete_missing=True)
+        apply_events([dict(n2)], start=3)
+        assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""

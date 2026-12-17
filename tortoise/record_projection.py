@@ -5614,8 +5614,9 @@ def _bind_allocated_sessions(
         "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
         "SELECT %s, %s, 'seq:' || issued.seq || ':alias:' || alias_row.digest, "
         "alias_row.digest, alias_row.session_id, alias_row.kind, "
-        "issued.seq, alias_row.applied "
-        "FROM unnest(%s::text[], %s::bigint[]) AS issued(digest, seq) "
+        "issued.seq, issued.applied "
+        "FROM unnest(%s::text[], %s::bigint[], %s::boolean[]) "
+        "AS issued(digest, seq, applied) "
         "JOIN public.session_delivery_binding alias_row "
         "ON alias_row.org_id = %s AND alias_row.graph_id = %s "
         "AND alias_row.seq IS NULL "
@@ -5624,7 +5625,8 @@ def _bind_allocated_sessions(
         "issued.digest || ':' || alias_row.digest || ':refused') "
         "ON CONFLICT DO NOTHING",
         (org_id, graph_id, digests,
-         [first + int(row[0]) for row in rows], org_id, graph_id),
+         [first + int(row[0]) for row in rows], applied,
+         org_id, graph_id),
     )
 
 

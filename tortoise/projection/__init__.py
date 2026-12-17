@@ -18679,8 +18679,7 @@ class FalkorProjection(
                 # #3664: the :Session node must exist before any deferred
                 # EntityLinked fold FROM it runs (the sweep below).
                 _allowed, _q = self._session_delivery_decide(ev, "recorded")
-                if _allowed:
-                    self._fold_session_recorded(ev)
+                if _allowed and self._fold_session_recorded(ev):
                     self._session_delivery_mark(ev, "recorded", _q)
             elif t == "SessionDeleted":
                 # #7951: replay the :Session hard delete (see

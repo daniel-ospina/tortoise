@@ -4258,21 +4258,26 @@ def _session_binding_pins(
     has_binding_latest: set[str] = set()
     max_seq: dict[str, int] = {}
 
+    pin_order: dict[str, tuple[int, int]] = {}
+
     def _prefer_pin(
-        existing: Mapping[str, Any] | None, candidate: Mapping[str, Any],
-    ) -> Mapping[str, Any]:
+        token: str, candidate: Mapping[str, Any], order: tuple[int, int],
+    ) -> None:
+        existing = delivery_pins.get(token)
         if existing is None:
-            return candidate
+            delivery_pins[token] = candidate
+            pin_order[token] = order
+            return
         existing_applied, candidate_applied = (
             bool(existing.get("applied")), bool(candidate.get("applied")))
         if candidate_applied != existing_applied:
-            return candidate if candidate_applied else existing
-        existing_seq, candidate_seq = existing.get("seq"), candidate.get("seq")
-        if existing_seq is None:
-            return candidate
-        if candidate_seq is not None and candidate_seq < existing_seq:
-            return candidate
-        return existing
+            if candidate_applied:
+                delivery_pins[token] = candidate
+                pin_order[token] = order
+            return
+        if order > pin_order[token]:
+            delivery_pins[token] = candidate
+            pin_order[token] = order
 
     conn = getattr(cur, "connection", None)
     use_savepoint = conn is not None and not getattr(conn, "autocommit", False)
@@ -4307,6 +4312,7 @@ def _session_binding_pins(
     }
     bound_seqs: set[int] = set()
     main_digests: dict[tuple[str, int], str] = {}
+    main_orders: dict[tuple[str, int], int] = {}
     for row in rows:
         if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
             continue
@@ -4317,9 +4323,12 @@ def _session_binding_pins(
             refused_seqs.add(int(seq))
         is_main_positioned = (
             seq is not None and row.get("edit_key") == f"seq:{int(seq)}")
+        ordinal_value = row.get("ordinal")
+        ordinal_value = int(ordinal_value) if ordinal_value is not None else 0
         if is_main_positioned:
             bound_seqs.add(int(seq))
             main_digests[(sid, int(seq))] = row["digest"]
+            main_orders[(sid, int(seq))] = ordinal_value
         # An allocated delivery also writes a seq-NULL receipt row
         # (``edit_key == digest``) beside its positioned copy; only a genuine
         # unpositioned delivery has no positioned binding for that digest.
@@ -4333,8 +4342,6 @@ def _session_binding_pins(
         # because it carries no journal seq, and two unpositioned deliveries
         # of one session are not ordered by their hash-shaped edit_key.
         if applied and (is_main_positioned or is_unpositioned):
-            ordinal_value = row.get("ordinal")
-            ordinal_value = int(ordinal_value) if ordinal_value is not None else 0
             current = latest_applied.get(sid)
             if current is None or ordinal_value >= current["ordinal"]:
                 latest_applied[sid] = {
@@ -4353,8 +4360,7 @@ def _session_binding_pins(
                 "applied": row.get("applied"),
                 "journal_only": False,
             }
-            delivery_pins[token] = _prefer_pin(
-                delivery_pins.get(token), candidate)
+            _prefer_pin(token, candidate, (1, ordinal_value))
         if applied and (is_main_positioned or is_unpositioned):
             has_binding_latest.add(sid)
         if applied and is_main_positioned:
@@ -4422,7 +4428,14 @@ def _session_binding_pins(
                 "seq": None if seq is None else int(seq) - 1, "applied": True,
                 "journal_only": journal_only,
             }
-            delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
+            if seq is None:
+                journal_order = (0, 0)
+            elif int(seq) in bound_seqs:
+                journal_order = (1, main_orders.get(
+                    (sid, int(seq)), 0))
+            else:
+                journal_order = (0, int(seq))
+            _prefer_pin(token, candidate, journal_order)
         if seq is not None:
             # The numbered watermark survives an unpositioned fold in the live
             # graph, so restore it from accepted journal rows even when a
