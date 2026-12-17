@@ -409,29 +409,45 @@ def run_tier2_mcp_agent(
                 tmpdir, f"run-{label}-{rep}-{uuid.uuid4().hex[:8]}"
             )
             os.makedirs(rundir, exist_ok=True)
-            (Path(rundir) / ".mcp.json").write_text(
-                json.dumps(
-                    {
-                        "mcpServers": {
-                            "tortoise": {
-                                "type": "stdio",
-                                "command": sys.executable,
-                                "args": ["-m", "tortoise.mcp_server"],
-                                "env": {
-                                    "TORTOISE_DB_PATH": target_path,
-                                    "TORTOISE_DB_URI": "",
-                                    **{name: "" for name in _HOSTED_CREDENTIAL_VARS},
-                                },
-                            }
+            # Isolate pi's agent dir for this run: symlink the box's config
+            # (settings/models/extensions) but replace its MCP config with a
+            # LOCAL stdio tortoise server bound to this run's DB, so neither the
+            # built-in loader nor the mcp-client extension can reach a hosted
+            # or other-graph tortoise entry.
+            agent_dir = Path(rundir) / "agent"
+            agent_dir.mkdir(exist_ok=True)
+            home_agent = Path.home() / ".pi" / "agent"
+            if home_agent.is_dir():
+                for entry in home_agent.iterdir():
+                    if entry.name in {"sessions", "mcp.json", ".mcp.json"}:
+                        continue
+                    with contextlib.suppress(OSError):
+                        os.symlink(entry, agent_dir / entry.name)
+            mcp_config = json.dumps(
+                {
+                    "mcpServers": {
+                        "tortoise": {
+                            "type": "stdio",
+                            "command": sys.executable,
+                            "args": ["-m", "tortoise.mcp_server"],
+                            "env": {
+                                "TORTOISE_DB_PATH": target_path,
+                                "TORTOISE_DB_URI": "",
+                                **{name: "" for name in _HOSTED_CREDENTIAL_VARS},
+                            },
                         }
                     }
-                )
+                }
             )
+            (agent_dir / "mcp.json").write_text(mcp_config)
+            (agent_dir / ".mcp.json").write_text(mcp_config)
+            (Path(rundir) / ".mcp.json").write_text(mcp_config)
             env = dict(os.environ)
             env["TORTOISE_DB_URI"] = ""
             for name in _HOSTED_CREDENTIAL_VARS:
                 env[name] = ""
             env["TORTOISE_DB_PATH"] = target_path
+            env["PI_CODING_AGENT_DIR"] = str(agent_dir)
             env["PI_MCP_SERVERS"] = "tortoise"
             try:
                 proc = subprocess.Popen(

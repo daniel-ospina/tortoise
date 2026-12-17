@@ -107,14 +107,17 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     try:
         run_eval.seed_scripted(noisy, positive_script)
         for i in range(4):
-            noisy.create_entity(
-                "object", f"Flaky CI runner retry {i}", objectKind="core:goal"
-            )
+            kind = "product-strategy:competitor" if i == 0 else "core:goal"
+            noisy.create_entity("object", f"Flaky CI runner retry {i}", objectKind=kind)
         noise_only = run_eval._evaluate_positive(noisy, spec)
     finally:
         noisy.close()
     assert noise_only["passed"] is False
     assert noise_only["scores"]["noise_purity"] < 0.90
+    assert any(
+        "competitor" in str(node["kind"])
+        for node in noise_only["details"]["extra_spine_nodes"]
+    )
 
     # (b) only defect = a prose relation sentence in a property instead of a declared edge.
     prose = sdk_factory()
@@ -173,6 +176,19 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert url_only["passed"] is False
     assert url_only["scores"]["workspace_url"] == 0.0
 
+    # Half the expected MCP calls observed scores 0.5 against the expected count.
+    partial = sdk_factory()
+    try:
+        run_eval.seed_scripted(partial, positive_script)
+        matched = grader.match_entities(grader.read_graph(partial)["nodes"], spec)
+        observations = run_eval.collect_mcp_observations(partial, spec, matched)
+        assert len(observations) == len(spec["mcp_calls"]) == 2
+        partial_url = grader.grade_positive(partial, spec, mcp_observations=observations[:1])
+    finally:
+        partial.close()
+    assert partial_url["scores"]["workspace_url"] == 0.5
+    assert partial_url["passed"] is False
+
     # A graph written through the extractor path stores the declared hierarchy
     # predicate (contains/decomposesInto -> hasPart) and must still pass.
     extracted_script = json.loads(json.dumps(positive_script))
@@ -228,6 +244,11 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "assert os.environ['TORTOISE_DB_URI'] == ''\n"
         "assert os.environ['TORTOISE_API_KEY'] == ''\n"
         "raw = Path('.mcp.json').read_text()\n"
+        "agent_dir = os.environ['PI_CODING_AGENT_DIR']\n"
+        "assert agent_dir != str(Path.home() / '.pi' / 'agent')\n"
+        "agent_cfg = json.loads((Path(agent_dir) / 'mcp.json').read_text())\n"
+        "assert 'mcp_bridge' not in json.dumps(agent_cfg)\n"
+        "assert agent_cfg['mcpServers']['tortoise']['env']['TORTOISE_DB_PATH'] == db\n"
         "assert 'mcp_bridge' not in raw\n"
         "cfg = json.loads(raw)['mcpServers']['tortoise']\n"
         "assert cfg['env']['TORTOISE_DB_PATH'] == db\n"

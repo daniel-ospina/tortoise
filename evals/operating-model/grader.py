@@ -231,11 +231,30 @@ def _components(nodes: dict[str, dict[str, Any]], edges: list[dict[str, Any]]) -
 
 
 def _spine_kinds(spec: dict[str, Any]) -> set[str]:
-    return {
-        _bare_kind(entity["kind"])
+    raw_kinds = {
+        str(entity["kind"])
         for entity in spec["entities"]
         if entity.get("spine")
     }
+    kinds = {_bare_kind(k) for k in raw_kinds}
+    # Every declared product-strategy:* kind is a Business Spine kind (README:
+    # "no promoted core:goal/dev:epic/product-strategy:* nodes"), so a chatter
+    # node promoted to a sibling kind (product-strategy:competitor) is still a
+    # purity violation. Other namespaces keep the fixture's own kinds — their
+    # non-spine siblings (dev:bug, dev:pullRequest, ...) are Daily Ops noise.
+    namespaces = {"product-strategy"}
+    try:
+        from tortoise.domain_loader import _get_registry
+
+        registry = _get_registry()
+        for layer_kinds in (registry.list_all_kinds() or {}).values():
+            for kind in layer_kinds or []:
+                text = str(kind)
+                if ":" in text and text.split(":", 1)[0] in namespaces:
+                    kinds.add(text.split(":", 1)[1].casefold())
+    except Exception:
+        pass
+    return kinds
 
 
 def _is_spine_kind(kind: str, spine_kinds: set[str]) -> bool:
@@ -260,6 +279,22 @@ def _relation_declarations() -> tuple[list[dict[str, Any]], set[str]]:
     return rows, allowed
 
 
+def _kind_variants(registry: Any, kind: str) -> set[str]:
+    text = str(kind or "")
+    if ":" in text:
+        return {text}
+    variants = {text}
+    try:
+        for layer_kinds in (registry.list_all_kinds() or {}).values():
+            for declared in layer_kinds or []:
+                d = str(declared)
+                if d.split(":")[-1].casefold() == text.casefold():
+                    variants.add(d)
+    except Exception:
+        pass
+    return variants
+
+
 def _candidate_predicates(from_kind: str, to_kind: str, stated: str) -> set[str]:
     """Predicates that legitimately satisfy a stated bridge relation.
 
@@ -273,11 +308,14 @@ def _candidate_predicates(from_kind: str, to_kind: str, stated: str) -> set[str]
         from tortoise.domain_loader import _get_registry
         from tortoise.pack_hierarchy import HIERARCHY_STRUCTURAL, plan_hierarchy_edges
 
-        for edge in plan_hierarchy_edges(
-            [(from_kind, "a", to_kind, "b")], _get_registry()
-        ):
-            if edge.write_path == HIERARCHY_STRUCTURAL and edge.predicate:
-                candidates.add(str(edge.predicate).casefold())
+        registry = _get_registry()
+        for fk in _kind_variants(registry, from_kind):
+            for tk in _kind_variants(registry, to_kind):
+                for edge in plan_hierarchy_edges(
+                    [(fk, "a", tk, "b")], registry
+                ):
+                    if edge.write_path == HIERARCHY_STRUCTURAL and edge.predicate:
+                        candidates.add(str(edge.predicate).casefold())
     except Exception:
         pass
     return candidates
