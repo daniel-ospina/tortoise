@@ -195,9 +195,9 @@ def test_two_sources_higher_than_one():
     w_a = compute_operator_weight(proj, op_a["id"])
     w_b = compute_operator_weight(proj, op_b["id"])
     print(f"  Operator weights: op_a={w_a:.4f}, op_b={w_b:.4f}")
-    print(f"  Edge density penalty check: both should be ~1.0 (removed)")  # noqa: F541
-    assert abs(w_a - 1.0) < 0.01, f"op_a weight {w_a:.4f} — density penalty should be removed!"
-    assert abs(w_b - 1.0) < 0.01, f"op_b weight {w_b:.4f} — density penalty should be removed!"
+    print(f"  Edge density penalty check: both should be ~4.0 (removed)")  # noqa: F541
+    assert abs(w_a - 4.0) < 0.01, f"op_a weight {w_a:.4f} — density penalty should be removed!"
+    assert abs(w_b - 4.0) < 0.01, f"op_b weight {w_b:.4f} — density penalty should be removed!"
 
     # Run EP with both sources (directed)
     result_both = run_ep_directed(sdk)
@@ -318,10 +318,10 @@ def test_chain_propagation():
         print(f"  op1 (src→mid) weight: {w1:.4f}")
         print(f"  op2 (mid→con) weight: {w2:.4f}")
 
-        # Both weights should be ~1.0 — no edge density penalty
-        assert abs(w1 - 1.0) < 0.01, \
+        # Both weights should be ~4.0 (unified OPERATOR_BASE_WEIGHT) — no edge density penalty
+        assert abs(w1 - 4.0) < 0.01, \
             f"op1 weight {w1:.4f} — density penalty wrongly applied!"
-        assert abs(w2 - 1.0) < 0.01, \
+        assert abs(w2 - 4.0) < 0.01, \
             f"op2 weight {w2:.4f} — density penalty wrongly applied!"
 
         result = run_ep_directed(sdk)
@@ -395,15 +395,12 @@ def test_nand_bidirectional():
         print(f"  Claim:     mean={cc['mean']:.4f}  α={cc['alpha']:.2f}  β={cc['beta']:.2f}")
 
         # Claim should be contested away from the strong-support fixed point.
-        # Post-#855/#871 the engine does NOT boost NAND messages to
-        # weakly-evidenced claims, so a T0 NAND on an unevidenced claim
-        # dominates regardless of IMPL support: measured 0.1955 in both modes
-        # (pure-support reference 0.6533, pure-contradiction 0.1955). Assert
-        # the claim is refuted well below pure-support but not degenerate
-        # (#86, #1382).
-        assert 0.05 < cc["mean"] < 0.50, \
+        # Under ONTOLOGY v3.47 (P4: symmetric support & attack, unified base
+        # weight 4.0), equal T0 IMPL and T0 NAND on a 50% claim balance near
+        # 0.50 (well below pure-support ~0.83 and above degeneracy).
+        assert 0.05 < cc["mean"] <= 0.55, \
             f"❌ Claim outside contested range: {cc['mean']:.4f}"
-        print(f"  ✅ Claim contested by NAND: {cc['mean']:.4f} (in 0.05-0.50)")
+        print(f"  ✅ Claim contested by NAND: {cc['mean']:.4f} (in 0.05-0.55)")
 
         # Source should remain high (IMPL is directional, not affected by claim's low confidence)
         assert sc["mean"] > 0.85, \
@@ -530,12 +527,12 @@ def test_edge_density_penalty_removed():
               f"{'✅' if total > n_sources * 0.90 else '⚠️'}")
 
         for i, w in enumerate(weights):
-            assert abs(w - 1.0) < 0.02, \
+            assert abs(w - 4.0) < 0.02, \
                 f"❌ Source {i+1} weight {w:.4f} — penalty still active!"
 
         sdk.close()
 
-    print(f"\n  ✅ All operator weights are ~1.0 — edge density penalty confirmed removed")  # noqa: F541
+    print(f"\n  ✅ All operator weights are ~4.0 — edge density penalty confirmed removed")  # noqa: F541
 
 
 # ═══════════════════════════════════════════════════════════════════

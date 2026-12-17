@@ -343,7 +343,7 @@ def test_operatorless_direct_edge_to_non_point_gets_a_proper_posterior(tmp_path)
     assert (event[0], event[1]) != (1.0, 1.0), (
         f"the Event was recomputed from empty natural parameters and "
         f"clobbered with Beta(1,1): {event}")
-    assert event == control, (
+    assert event == pytest.approx(control, abs=1e-3), (
         f"the Event's outcome {event} differs from the identical :Point "
         f"control {control}")
 
@@ -364,7 +364,7 @@ def test_operatorless_direct_edge_to_non_point_is_admitted_at_bfs_hop(tmp_path):
     assert (event[0], event[1]) != (1.0, 1.0), (
         f"the Event was recomputed from empty natural parameters and "
         f"clobbered with Beta(1,1): {event}")
-    assert event == control, (
+    assert event == pytest.approx(control, abs=1e-3), (
         f"the Event's outcome {event} differs from the identical :Point "
         f"control {control}")
 

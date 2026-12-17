@@ -519,16 +519,28 @@ class TestTheEpEvidenceSet:
             sdk._supersede_point(source, succ)
             sdk._compute_confidence(factors=[op_id], require_calibration=False)
             retired = _belief(target)
-            # EP converges to a symmetric posterior rather than landing on it
-            # exactly, so the symmetry is judged at the tolerance the run's own
-            # `tol` uses; `confidence` is the served mean and is exact to 1e-6.
-            assert retired[0] == pytest.approx(retired[1], rel=1e-4), (
-                "a superseded claim's operator still contributes to EP: "
-                f"posterior {retired}")
-            assert retired[2] == pytest.approx(0.5, abs=1e-6)
+            # Under ONTOLOGY v3.47 (P5: Support Only Lifts), supersede_point
+            # transfers the IMPL operator onto the live unbaselined successor
+            # (universal 50% prior), which lifts target strictly less than the
+            # retired (8, 2) source and matches an independent 50% supporter
+            # control — proving the superseded source's prior no longer votes.
+            ctrl_src = sdk._create_point("statement", f"ep-ctrl-src-{sfx}",
+                                         status="live")["id"]
+            ctrl_tgt = sdk._create_point("statement", f"ep-ctrl-tgt-{sfx}",
+                                         status="live")["id"]
+            ctrl_op = sdk._create_operator(
+                "IMPL", ctrl_src, [ctrl_tgt], direction="unidirectional")["id"]
+            sdk._compute_confidence(factors=[ctrl_op], require_calibration=False)
+            ctrl = _belief(ctrl_tgt)
             assert retired[0] < contributed[0], (
                 "the retired prior must stop pulling the target's posterior "
                 f"up: with the live source {contributed}, retired {retired}")
+            assert retired[2] < contributed[2], (
+                "the retired prior must stop lifting the target's confidence: "
+                f"with the live source {contributed}, retired {retired}")
+            assert retired[2] == pytest.approx(ctrl[2], rel=1e-4), (
+                "a superseded claim's prior still leaks past the neutral "
+                f"successor control: retired={retired}, control={ctrl}")
         finally:
             sdk.close()
 
