@@ -268,6 +268,7 @@ class _SessionDelivery:
     position: int | None = None
     applied: bool | None = None
     persisted: bool | None = None
+    alias_digests: tuple[str, ...] = ()
     projection: object | None = None
 
 

@@ -1287,7 +1287,7 @@ remain outside the static count, as tracked in #16039.
 
 ⛔ **MERGE RESOLUTION (`#16503` × `origin/main` `1972e6e5b9`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree.** Composes `#16503`'s six static SKOS read sites (`tortoise/consistency.py::_graph_skos_view` two `plain` + one `adjacency`, `tortoise/record_reconcile.py` three `adjacency`) onto `origin/main`'s `#16456` / `#16538` / `#16534` baseline.
 
-⛔ **CUT (`#16378` Slice 2, `feat/16378-session-retry-durability`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this tree.** The Session retry durability fold adds nine `_exec_skos_cypher` lookups/writes: seven in `tortoise/projection/entities.py` (delivery markers, refusal markers and session state) and two in `tortoise/projection/__init__.py` (restored Session delivery/state pins); `tortoise/record_projection.py` adds no Cypher: `sites` 1511→**1520**, `candidates`/`shape_plain_read` 673→**676**, `shape_plain` 974→**983** (read **676** + write **307**), `non_cypher_door_calls` 329→**336** (the two Postgres reads plus savepoint/release/rollback statements in `cache_projection._session_binding_pins` and the allocated alias-binding copy in `record_projection._bind_allocated_sessions`), `ast_door_calls` 1840→**1856** (= 1520 + 336); `files`, `files_scanned`, `unresolved`, `partial`, `adjacency` and `ep`/`ddl`/`traversal`/`fulltext` hold. Re-measured by the tool at this head.
+⛔ **CUT (`#16378` Slice 2, `feat/16378-session-retry-durability`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this tree.** The Session retry durability fold adds nine `_exec_skos_cypher` lookups/writes: seven in `tortoise/projection/entities.py` (delivery markers, refusal markers and session state) and two in `tortoise/projection/__init__.py` (restored Session delivery/state pins); `tortoise/record_projection.py` adds no Cypher: `sites` 1511→**1520**, `candidates`/`shape_plain_read` 673→**676**, `shape_plain` 974→**983** (read **676** + write **307**), `non_cypher_door_calls` 329→**337** (the two Postgres reads plus savepoint/release/rollback statements in `cache_projection._session_binding_pins`, the allocated alias-binding copy in `record_projection._bind_allocated_sessions`, and the journal-alias digest read in `record_projection.replay`), `ast_door_calls` 1840→**1857** (= 1520 + 337); `files`, `files_scanned`, `unresolved`, `partial`, `adjacency` and `ep`/`ddl`/`traversal`/`fulltext` hold. Re-measured by the tool at this head.
 
 <!-- cypher-inventory:sites = 1520 -->
 <!-- cypher-inventory:files = 114 -->
@@ -1311,8 +1311,8 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_traversal_read = 6 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
 <!-- cypher-inventory:shape_unresolved_unresolved = 108 -->
-<!-- cypher-inventory:non_cypher_door_calls = 336 -->
-<!-- cypher-inventory:ast_door_calls = 1856 -->
+<!-- cypher-inventory:non_cypher_door_calls = 337 -->
+<!-- cypher-inventory:ast_door_calls = 1857 -->
 <!-- cypher-inventory:partial = 380 -->
 
 **Re-cut by PR #16552's review-P2 fix — TWO `adjacency` WRITEs, no other shape moves.** The retraction half of the journaled about* link carrier adds `session_link.unlink_entity` (the live DELETE) and `FalkorProjection._fold_entity_linked_reason`'s `op="unlink"` DELETE leg, both edge-pattern statements (`shape_adjacency` 371→**373**, `shape_adjacency_write` 121→**123**), so `sites` 1509→**1511**, `ast_door_calls` 1838→**1840** (= 1511 + unchanged 329 non-Cypher) and `partial` 378→**380** (both statements interpolate a label/type); `plain` **974**, `candidates` **673**, `unresolved` **108**, `files` **114**, `files_scanned` **363** and `non_cypher_door_calls` **329** are unchanged. Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).

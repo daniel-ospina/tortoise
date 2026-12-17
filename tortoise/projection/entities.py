@@ -4655,6 +4655,21 @@ class _EntityHandlers:
             info.append((seq, applied))
         return info
 
+    def _session_marker_keys(self, identity: Any) -> list[str]:
+        """Delivery marker keys for this event plus any receipt alias spelling."""
+        from tortoise.source_identity import _session_delivery
+
+        tokens = session_delivery_tokens(identity)
+        keys = ["skos:SessionDelivery:" + t for t in tokens]
+        receipt = _session_delivery.get()
+        if (receipt is not None and receipt.projection is self
+                and receipt.digest == identity.digest):
+            for alias in getattr(receipt, "alias_digests", ()):
+                key = "skos:SessionDelivery:" + alias
+                if key not in keys:
+                    keys.append(key)
+        return keys
+
     def _session_delivery_refuse(self, ev: dict, kind: str, seq: int | None) -> None:
         """Persist refusal evidence without overwriting an applied marker."""
         if not isinstance(ev, dict):
@@ -4674,7 +4689,7 @@ class _EntityHandlers:
             # persisting a graph refusal would poison a later successful retry
             # that the record did not refuse.
             return
-        tokens = session_delivery_tokens(identity)
+        keys = self._session_marker_keys(identity)
         self._exec_skos_cypher(
             self.g,
             "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
@@ -4683,8 +4698,7 @@ class _EntityHandlers:
             "d.kind = coalesce(d.kind, $kind), "
             "d.seq = coalesce(d.seq, $seq), "
             "d.journal_only = coalesce(d.journal_only, false)",
-            {"keys": ["skos:SessionDelivery:" + t for t in tokens],
-             "sid": sid, "kind": kind, "seq": seq},
+            {"keys": keys, "sid": sid, "kind": kind, "seq": seq},
         )
 
     def _session_delivery_mark(self, ev: dict, kind: str, seq: int | None) -> None:
@@ -4695,14 +4709,13 @@ class _EntityHandlers:
         if not isinstance(sid, str) or not sid:
             return
         identity = session_edit_identity(ev)
-        tokens = session_delivery_tokens(identity)
+        keys = self._session_marker_keys(identity)
         self._exec_skos_cypher(
             self.g,
             "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
             "SET d.applied=true, d.session=$sid, d.kind=$kind, d.seq=$seq, "
             "d.journal_only=false",
-            {"keys": ["skos:SessionDelivery:" + t for t in tokens],
-             "sid": sid, "kind": kind, "seq": seq},
+            {"keys": keys, "sid": sid, "kind": kind, "seq": seq},
         )
         if seq is None:
             self._exec_skos_cypher(

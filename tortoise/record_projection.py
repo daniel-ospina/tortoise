@@ -11813,6 +11813,19 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                     session.position = seq - 1
                     session.applied = bool(row[0])
                     session.persisted = True
+                # A ts-less delivery's journal-read-back spelling uses the
+                # capture time in its alias digest; the graph needs that token
+                # so a later journal-spelling retry matches the live marker.
+                cursor.execute(
+                    "SELECT DISTINCT a.digest FROM public.session_delivery_binding a "
+                    "WHERE a.org_id = %s AND a.graph_id = %s AND a.seq = %s "
+                    "AND a.session_id = %s AND a.digest <> %s "
+                    "AND a.edit_key LIKE 'seq:' || %s || ':%%'",
+                    (org_id, graph_id, seq, session.session_id,
+                     session.digest, seq),
+                )
+                session.alias_digests = tuple(
+                    str(r[0]) for r in cursor.fetchall() if r and r[0])
             else:
                 # Unpositioned writes have no journal seq to read back; the
                 # decision row this transaction computed carries the verdict.

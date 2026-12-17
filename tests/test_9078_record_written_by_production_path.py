@@ -4680,6 +4680,78 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
         proj.apply(dict(qold), journal_seq=9)
         assert state(sid_q) == ([[sid_q, 5]], [[sid_q, 5]])
 
+        # A persisted record refusal writes a refusal marker even with an
+        # applied=False receipt; a transient unpersisted refusal does not.
+        from tortoise.source_identity import (
+            _session_delivery,
+            _SessionDelivery,
+        )
+
+        sid_r = "sess-persist-refusal"
+        r_event = {"type": "SessionRecorded", "id": sid_r, "turn_count": 2,
+                   "ts": "2026-12-15T12:00:00Z"}
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(r_event).digest, session_id=sid_r,
+            kind="recorded", position=0, applied=False, persisted=True,
+            projection=proj)
+        token = _session_delivery.set(receipt)
+        try:
+            proj.apply(dict(r_event), journal_seq=0)
+        finally:
+            _session_delivery.reset(token)
+        marker_rows = proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN d.applied, d.seq",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(r_event).digest},
+        ).result_set
+        assert marker_rows == [[False, 0]], marker_rows
+
+        sid_s = "sess-transient-refusal"
+        s_event = {"type": "SessionRecorded", "id": sid_s, "turn_count": 2,
+                   "ts": "2026-12-15T12:00:01Z"}
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(s_event).digest, session_id=sid_s,
+            kind="recorded", position=0, applied=False, persisted=False,
+            projection=proj)
+        token = _session_delivery.set(receipt)
+        try:
+            proj.apply(dict(s_event), journal_seq=0)
+        finally:
+            _session_delivery.reset(token)
+        assert proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN count(d)",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(s_event).digest},
+        ).result_set == [[0]]
+
+
+def test_session_delivery_folds_on_non_durable_journal_lane(tenant, tmp_path,
+                                                            monkeypatch):
+    """A healthy no_durable_journal decline leaves the cache as the store."""
+    from tortoise import live_write, record_writer
+    from tortoise.projection import FalkorProjection
+
+    class _ScratchLog:
+        durable = False
+
+        def append(self, event):
+            return None
+
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV,
+                       "postgresql://record:record@127.0.0.1:1/record")
+    monkeypatch.setattr(
+        record_writer, "_default_connect",
+        lambda dsn: pytest.fail("a declined non-journal write opened a record connection"))
+    with contextlib.closing(FalkorProjection(str(tmp_path / "scratch.db"))) as proj:
+        result = live_write.write(
+            {"type": "SessionRecorded", "id": "sess-scratch", "turn_count": 3},
+            log=_ScratchLog(), projection=proj, durable=False, tenant=tenant)
+        assert result.refusal == "no_durable_journal"
+        assert result.appended is True
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-scratch"}).result_set == [[3]]
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
@@ -4794,6 +4866,22 @@ def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, mo
         proj.rebuild_from_record(view_undated, confirm_destructive=True)
         proj._delete_typed_entity("Session", "id", "sess-cutover-undated",
                                   delete_missing=True)
+        # A renumbered journal-spelling retry is refused in both stores: the
+        # live graph carries the journal-alias marker too.
+        retry_report = record_projection.replay(
+            [dict(journal_rec)], app, org_id=org, graph_id=graph,
+            allocate=True)
+        app.commit()
+        retry_seq = retry_report.first_seq
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT applied FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND edit_key=%s",
+                        (org, graph, f"seq:{retry_seq}"))
+            assert cur.fetchone() == (False,)
+        proj.apply(dict(journal_rec), journal_seq=retry_seq - 1)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN count(s)",
+            params={"id": "sess-cutover-undated"}).result_set == [[0]]
         proj.apply(journal_rec, journal_seq=undated_seq - 1)
         assert proj.g.ro_query(
             "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
