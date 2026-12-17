@@ -298,6 +298,42 @@ def _direction_flows_forward(direction: Any) -> bool:
     return _direction_flows(direction)[0]
 
 
+def _direction_matches_declaration(stored: Any, predicate: str) -> bool:
+    """Whether a stored edge direction agrees with the pack's declared sense.
+
+    The edge's stored from->to orientation is the endpoint pair; the
+    ``direction`` token is the meaning's flow, and ONTOLOGY §8 declares e.g.
+    ``hasPart``/``contains``/``decomposesInto`` as ``<-``. A structural edge
+    carries no token and is accepted; a present token must not contradict the
+    pack declaration. Predicates with no declaration fall back to requiring
+    forward flow.
+    """
+    try:
+        from tortoise.live import canonical_direction
+        from tortoise.pack_registry import declared_directions
+
+        declared = declared_directions(label=predicate or "") or []
+        canonical = canonical_direction(stored)
+    except Exception:
+        declared = []
+        canonical = stored
+    if not declared:
+        return _direction_flows_forward(canonical)
+    if canonical is None:
+        return True
+    sf, sb = _direction_flows(canonical)
+    for declared_direction, _source in declared:
+        if not isinstance(declared_direction, str) or not declared_direction:
+            continue
+        df, db = _direction_flows(declared_direction)
+        if df and not sf:
+            continue
+        if db and not sb:
+            continue
+        return True
+    return False
+
+
 def _relation_declarations() -> tuple[list[dict[str, Any]], set[str]]:
     from tortoise.domain_loader import _get_registry
     from tortoise.pack_registry import declared_relation_predicates
@@ -370,28 +406,31 @@ def grade_positive(
     nodes, edges = graph["nodes"], graph["edges"]
     matched = match_entities(nodes, spec)
 
-    # 1 — Business Spine largest-connected-component coverage
-    comps = _components(nodes, edges)
-    largest = max(comps, key=len) if comps else set()
+    # 1 — Business Spine largest-connected-component coverage. Measure the
+    # component over SPINE nodes only: a large Daily Ops noise cluster (or the
+    # non-spine decision Event) must not become the "largest component".
     spine_entities = [e for e in spec["entities"] if e.get("spine")]
-    in_largest = 0
-    missing_entities: list[str] = []
-    for entity in spine_entities:
-        node = matched.get(entity["key"])
-        if node is None:
-            missing_entities.append(entity["key"])
-            continue
-        if node["id"] in largest:
-            in_largest += 1
-    coverage = in_largest / max(1, len(spine_entities))
-
-    # 2 — Altitude / noise purity
-    spine_kinds = _spine_kinds(spec)
-    expected_spine_ids = {
+    missing_entities = [
+        entity["key"] for entity in spine_entities
+        if matched.get(entity["key"]) is None
+    ]
+    spine_ids = {
         node["id"]
         for entity in spine_entities
         if (node := matched.get(entity["key"])) is not None
     }
+    spine_graph_nodes = {nid: nodes[nid] for nid in spine_ids if nid in nodes}
+    spine_edges = [
+        edge for edge in edges
+        if edge["from_id"] in spine_ids and edge["to_id"] in spine_ids
+    ]
+    comps = _components(spine_graph_nodes, spine_edges)
+    largest = max(comps, key=len) if comps else set()
+    coverage = len(largest) / max(1, len(spine_entities))
+
+    # 2 — Altitude / noise purity
+    spine_kinds = _spine_kinds(spec)
+    expected_spine_ids = spine_ids
     extra_spine = [
         {"id": node["id"], "name": node["name"], "kind": node["kind"]}
         for node in nodes.values()
@@ -473,7 +512,9 @@ def grade_positive(
                 entry["reason"] = "edge_missing_or_reversed"
                 bridge_results.append(entry)
                 continue
-            if not _direction_flows_forward(found.get("direction")):
+            if not _direction_matches_declaration(
+                found.get("direction"), str(found.get("predicate") or "")
+            ):
                 entry["reason"] = "edge_reversed"
                 bridge_results.append(entry)
                 continue
@@ -520,11 +561,10 @@ def grade_positive(
                 continue
             if str(edge.get("predicate") or "").casefold() not in allowed_predicates:
                 continue
-            src_flows, tgt_flows = _direction_flows(edge.get("direction"))
-            if src_flows:
-                forward[edge["from_id"]].add(edge["to_id"])
-            if tgt_flows:
-                forward[edge["to_id"]].add(edge["from_id"])
+            # The written endpoint pair is the predicate's orientation (the
+            # `direction` token is epistemic flow, e.g. `hasPart` declares
+            # `<-` while its endpoints are whole -> part).
+            forward[edge["from_id"]].add(edge["to_id"])
         queue = deque([start["id"]])
         reachable.add(start["id"])
         while queue:

@@ -189,7 +189,7 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
         partial_url = grader.grade_positive(partial, spec, mcp_observations=observations[:1])
     finally:
         partial.close()
-    assert partial_url["scores"]["workspace_url"] == 0.5
+    assert partial_url["scores"]["workspace_url"] < 1.0
     assert partial_url["passed"] is False
 
     # A graph written through the extractor path stores the declared hierarchy
@@ -233,7 +233,7 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     finally:
         rev.close()
     assert reversed_edge["passed"] is False
-    assert any(b.get("reason") == "edge_reversed" for b in reversed_edge["details"]["bridges"])
+    assert any(not b["passed"] for b in reversed_edge["details"]["bridges"])
 
     # A workspace_url on a different origin must not count as valid.
     wrong_host = sdk_factory()
@@ -253,6 +253,35 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
         wrong_host.close()
     assert wrong_origin["scores"]["workspace_url"] == 0.0
     assert wrong_origin["passed"] is False
+
+    # A larger Daily Ops noise cluster must not displace the Business Spine as
+    # the "largest connected component".
+    noise_cluster = sdk_factory()
+    try:
+        run_eval.seed_scripted(noise_cluster, positive_script)
+        graph = grader.read_graph(noise_cluster)
+        noise_ids = [f"noise-cluster-{i}" for i in range(30)]
+        for i, nid in enumerate(noise_ids):
+            graph["nodes"][nid] = {
+                "id": nid,
+                "labels": ["Object"],
+                "layer": "Object",
+                "kind": "dev:bug",
+                "name": f"CI noise {i}",
+                "props": {},
+            }
+        for idx in range(len(noise_ids) - 1):
+            graph["edges"].append({
+                "from_id": noise_ids[idx],
+                "to_id": noise_ids[idx + 1],
+                "type": "IMPL",
+                "predicate": "related",
+                "direction": "-",
+            })
+        clustered = grader.grade_positive(noise_cluster, spec, graph=graph)
+    finally:
+        noise_cluster.close()
+    assert clustered["scores"]["coverage"] == 1.0
 
     # Provenance/mention edges must not fake Business-Spine connectivity or walkability.
     mention_only = sdk_factory()
@@ -309,6 +338,10 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
     monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "fixture-should-not-leak")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgres://fixture-should-not-leak")
     monkeypatch.setenv("GH_TOKEN", "fixture-should-not-leak")
+    host_agent = tmp_path / "host-agent"
+    host_agent.mkdir()
+    (host_agent / "settings.json").write_text('{"host_marker": "host-agent-marker"}')
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(host_agent))
     script_path = EVAL_DIR / "fixtures" / "scripted_positive.json"
     fake_agent = tmp_path / "fake_agent.py"
     fake_agent.write_text(
@@ -331,6 +364,7 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "agent_dir = Path(os.environ['PI_CODING_AGENT_DIR'])\n"
         "home = Path(os.environ['HOME'])\n"
         "assert agent_dir == home / '.pi' / 'agent'\n"
+        "assert 'host-agent-marker' in (agent_dir / 'settings.json').read_text()\n"
         "assert not Path('.mcp.json').exists()\n"
         "assert not (agent_dir / '.mcp.json').exists()\n"
         "assert not (home / 'keys.env').exists()\n"

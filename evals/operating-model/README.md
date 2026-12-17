@@ -56,7 +56,7 @@ tools/run-with-eval-keys.sh uv run python evals/operating-model/run_eval.py \
 ```
 
 Tier 2 requires a provider key in the environment; without one it refuses before
-making any model call. It reports per-run scores plus `mean`, `variance`,
-`stdev`, `pass_rate` and `pass@k` over `--k` repeats. Tier-0 baseline (recorded
+making any model call. It reports per-run scores plus `mean_score`, `variance`,
+`stdev`, `pass_rate` and `pass_at_k` over `--k` repeats. Tier-0 baseline (recorded
 on `#15521`): positive `overall=1.0` (all seven components `1.0`), negative
 `abstention=1.0`; a disconnected/noisy/wrong-kind graph scores `<0.50` and fails.

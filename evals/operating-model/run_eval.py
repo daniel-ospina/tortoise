@@ -343,6 +343,19 @@ def _summarise_runs(runs: list[dict[str, Any]], k: int) -> dict[str, Any]:
     }
 
 
+def _host_agent_dir() -> Path:
+    """Resolve the host pi agent dir (env override, cell home, then ~/.pi/agent)."""
+    env_dir = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    cell_home = os.environ.get("CELL_HOME", "").strip()
+    if cell_home:
+        candidate = Path(cell_home).expanduser() / ".pi" / "agent"
+        if candidate.is_dir():
+            return candidate
+    return Path.home() / ".pi" / "agent"
+
+
 def _run_extractor_once(sdk: Any, narrative: str, label: str) -> Any:
     now = datetime.now(UTC).isoformat()
     extracted, meta = sdk._extract_session_v2(
@@ -473,7 +486,7 @@ def run_tier2_mcp_agent(
             run_home = Path(rundir) / "home"
             agent_dir = run_home / ".pi" / "agent"
             agent_dir.mkdir(parents=True, exist_ok=True)
-            home_agent = Path.home() / ".pi" / "agent"
+            home_agent = _host_agent_dir()
             for name in ("settings.json", "models.json", "auth.json"):
                 src = home_agent / name
                 if src.is_file():
