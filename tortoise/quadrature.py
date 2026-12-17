@@ -21,6 +21,7 @@ For Beta(α,β) weight x^(α-1)*(1-x)^(β-1) on [0,1]:
   Mapping: scipy a = β-1, scipy b = α-1 (swapped convention)
 """
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -35,10 +36,29 @@ from tortoise.heavy_imports import import_scipy_special
 roots_jacobi = import_scipy_special().roots_jacobi
 
 
+@lru_cache(maxsize=4096)
+def _gauss_jacobi_01_cached(
+    n: int, alpha: float, beta: float
+) -> tuple[np.ndarray, np.ndarray, tuple[float, ...], tuple[float, ...]]:
+    """Cached Gauss-Jacobi nodes/weights on [0, 1] as read-only arrays + float tuples.
+
+    EP iterations evaluate ``tilted_beta_moments`` thousands of times against
+    the same claim priors ``(alpha_0, beta_0)`` (overwhelmingly ``(1.0, 1.0)``);
+    caching the tridiagonal eigenvalue solve removes ~95% of quadrature CPU
+    (#16586).
+    """
+    x_jac, w_jac = roots_jacobi(n, beta - 1.0, alpha - 1.0)
+    x = (x_jac + 1.0) / 2.0
+    w = w_jac / 2.0
+    x.setflags(write=False)
+    w.setflags(write=False)
+    return x, w, tuple(float(v) for v in x), tuple(float(v) for v in w)
+
+
 def gauss_jacobi_01(n: int, alpha: float, beta: float):
     """Gauss-Jacobi nodes and weights on [0,1] for weight x^(alpha-1)*(1-x)^(beta-1)."""
-    x_jac, w_jac = roots_jacobi(n, beta - 1, alpha - 1)
-    return (x_jac + 1) / 2, w_jac / 2
+    x, w, _, _ = _gauss_jacobi_01_cached(int(n), float(alpha), float(beta))
+    return x, w
 
 
 def tilted_moments(alpha_a, beta_a, alpha_b, beta_b, w, phi_fn, n_quad=8):
@@ -129,20 +149,67 @@ def tilted_beta_moments(alpha_0: float, beta_0: float, lam: float, n_quad: int =
         n_q = max(n_q, 64)
     elif abs_lam > 25.0:
         n_q = max(n_q, 32)
-    x, w = gauss_jacobi_01(n_q, a0, b0)
-    ex = lam_f * x
-    ex = ex - np.max(ex)
-    wt = w * np.exp(ex)
-    Z = float(np.sum(wt))
+    _, _, xt, wt_base = _gauss_jacobi_01_cached(n_q, a0, b0)
+    max_ex = lam_f * (xt[-1] if lam_f >= 0.0 else xt[0])
+    _exp = math.exp
+    Z = 0.0
+    s1 = 0.0
+    ws: list[float] = []
+    for xi, wi in zip(xt, wt_base, strict=True):
+        w_i = wi * _exp(lam_f * xi - max_ex)
+        ws.append(w_i)
+        Z += w_i
+        s1 += w_i * xi
     if not math.isfinite(Z) or Z < 1e-300:
         total = a0 + b0
         m1 = a0 / total
         m2 = m1 * (a0 + 1.0) / (total + 1.0)
         return (m1, m2)
-    m1 = float(np.sum(wt * x) / Z)
-    var = float(np.sum(wt * (x - m1) ** 2) / Z)
+    m1 = s1 / Z
+    v_sum = 0.0
+    for xi, w_i in zip(xt, ws, strict=True):
+        d = xi - m1
+        v_sum += w_i * d * d
+    var = v_sum / Z
     m2 = m1 * m1 + max(var, 0.0)
     return (m1, m2)
+
+
+def tilted_beta_mean(alpha_0: float, beta_0: float, lam: float, n_quad: int = 12) -> float:
+    """Compute E[c] under the 1D Tilted-Beta distribution on [0, 1].
+
+    Fast single-pass companion to :func:`tilted_beta_moments` for cavity-mean
+    callers that do not need the second moment (#16586).
+    """
+    _a_raw = float(alpha_0)
+    _b_raw = float(beta_0)
+    a0 = max(_a_raw, 0.01) if math.isfinite(_a_raw) else 1.0
+    b0 = max(_b_raw, 0.01) if math.isfinite(_b_raw) else 1.0
+    lam_f = float(lam)
+    if not math.isfinite(lam_f) or abs(lam_f) < 1e-12:
+        return a0 / (a0 + b0)
+    abs_lam = abs(lam_f)
+    if abs_lam > max(200.0, 10.0 * (a0 + b0)):
+        denom = abs_lam + a0 + b0
+        m1 = (1.0 - b0 / denom) if lam_f > 0.0 else (a0 / denom)
+        return min(max(m1, 1e-9), 1.0 - 1e-9)
+    n_q = max(int(n_quad), 8)
+    if abs_lam > 80.0:
+        n_q = max(n_q, 64)
+    elif abs_lam > 25.0:
+        n_q = max(n_q, 32)
+    _, _, xt, wt_base = _gauss_jacobi_01_cached(n_q, a0, b0)
+    max_ex = lam_f * (xt[-1] if lam_f >= 0.0 else xt[0])
+    _exp = math.exp
+    Z = 0.0
+    s1 = 0.0
+    for xi, wi in zip(xt, wt_base, strict=True):
+        w_i = wi * _exp(lam_f * xi - max_ex)
+        Z += w_i
+        s1 += w_i * xi
+    if not math.isfinite(Z) or Z < 1e-300:
+        return a0 / (a0 + b0)
+    return s1 / Z
 
 
 def phi_nand(ca, cb, w=4.0):

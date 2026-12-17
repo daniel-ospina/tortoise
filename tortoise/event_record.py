@@ -1067,7 +1067,8 @@ def record_latest_for_node(conn: Any, *, org_id: str, graph_id: str,
 
 def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
                         types: Sequence[str],
-                        page: int = MAX_PAGE) -> list[dict[str, Any]]:
+                        page: int = MAX_PAGE,
+                        cur: Any = None) -> list[dict[str, Any]]:
     """EVERY row of ``types`` in journal order — `choice_sets.read_journal`'s twin.
 
     ⛔ KEYSET-PAGED BY ``(seq, event_id)``, NOT OFFSET-PAGED. ``seq`` is an
@@ -1106,16 +1107,21 @@ def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
     out: list[dict[str, Any]] = []
     last_seq = -1
     last_id = ""
+    sql = (
+        f"SELECT seq, event_id, type, payload FROM public.{GRAPH_EVENT_TABLE} "
+        "WHERE org_id = %s AND graph_id = %s AND type = ANY(%s) "
+        "AND (seq, event_id) > (%s, %s) "
+        "ORDER BY seq ASC, event_id ASC LIMIT %s"
+    )
     while True:
-        with _scoped_read(conn, org_id), conn.cursor() as cur:
-            cur.execute(
-                f"SELECT seq, event_id, type, payload FROM public.{GRAPH_EVENT_TABLE} "
-                "WHERE org_id = %s AND graph_id = %s AND type = ANY(%s) "
-                "AND (seq, event_id) > (%s, %s) "
-                "ORDER BY seq ASC, event_id ASC LIMIT %s",
-                (org_id, graph_id, wanted, last_seq, last_id, page),
-            )
+        params = (org_id, graph_id, wanted, last_seq, last_id, page)
+        if cur is not None:
+            cur.execute(sql, params)
             batch = cur.fetchall()
+        else:
+            with _scoped_read(conn, org_id), conn.cursor() as _cur:
+                _cur.execute(sql, params)
+                batch = _cur.fetchall()
         if not batch:
             return out
         for seq, event_id, row_type, payload in batch:

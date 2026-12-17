@@ -17,6 +17,7 @@ import time
 from .exceptions import UnaddressableClaimError
 from .projection import _declares_apply_first_write_lane
 from .quadrature import (
+    tilted_beta_mean,
     tilted_beta_moments,
     moments_to_beta,
     phi_nand,
@@ -571,12 +572,16 @@ class TortoiseEP:
 
     # ── Batch I/O cache (#6761) ──────────────────────────────────
 
-    def _load_cache(self, affected_claims: set[str]):
+    def _load_cache(self, affected_claims: set[str], *,
+                    skip_ep_version: bool = False,
+                    prune_labels: bool = False):
         """Load all node params and edge messages into Python dicts."""
         # #1163: the flush guard's load-side snapshot — the epoch as this
         # run SAW the graph. A concurrent _mark_dirty after this point
         # advances the graph epoch; the flush then self-rejects.
-        self._run_ep_version = self._graph_ep_version()
+        self._run_ep_version = (
+            -1 if skip_ep_version else self._graph_ep_version()
+        )
         self._flush_skipped = False
         self._node_cache: dict[str, tuple[float, float]] = {}
         self._msg_cache: dict[tuple[str, str, str], tuple[float, float]] = {}
@@ -588,42 +593,72 @@ class TortoiseEP:
         self._tilt_cache: dict[str, tuple[float, float]] = {}
         self._conflict_cache: dict[str, tuple[float, float, float]] = {}
         self._clamped_boundary: set[str] = set()
+        # #16586: O(deg) incoming-edge adjacency indexes + scenario-reusable
+        # committed/draft/boundary-cavity caches.
+        self._in_msgs_by_claim: dict[str, set[tuple[str, str, str]]] = {}
+        self._in_backs_by_claim: dict[str, set[tuple[str, str, str]]] = {}
+        self._clamped_cavity_cache: dict[tuple[str, float], float] = {}
+        self._committed_cache: dict[str, tuple[float, float]] = {}
+        self._draft_cache: set[str] = set()
 
         self._immutable_priors: set[str] = set()
-        if affected_claims:
-            rows: list = []
-            # #7853: id-anchored read — keep the label and sweep the four
-            # epistemic labels so the per-(label, property) id index anchors
-            # each probe (a bare `MATCH (n) WHERE n.id IN $ids` full-scans).
-            for _q in epistemic_label_queries(
-                "MATCH (n:{label}) WHERE n.id IN $ids "
-                "RETURN n.id, coalesce(n.ep_alpha,1.0), coalesce(n.ep_beta,1.0), "
-                "       coalesce(n.baseline_set, false)"
-            ):
-                rows.extend(self._hop_query(
-                    _q, {"ids": list(affected_claims)}, hop=None,
-                    phase="cache_load", frontier_size=len(affected_claims),
-                ))
-            for cid, a, b, is_baseline in rows:
-                self._node_cache[cid] = (float(a), float(b))
-                # #844: explicit baselines (baseline_set=true) are IMMUTABLE
-                # evidence priors per sdk.py 'NEVER recomputed' contract — EP
-                # must not persist posteriors over them or re-runs drift
-                # (each run re-hydrates the previous posterior as the new
-                # prior → confidence erodes monotonically).
-                if is_baseline:
-                    self._immutable_priors.add(cid)
-                    self._prior_cache[cid] = (float(a), float(b))
+        present_labels: list[str] = []
+        affected_list = list(affected_claims) if affected_claims else []
+        if affected_list:
+            # #7853 / #16586: id-anchored read — sweep epistemic labels stopping
+            # once every id resolves, and record which labels actually matched
+            # in FalkorDB so downstream message/back-message sweeps skip empty
+            # labels. Piggyback posterior + status so scenario() needs no second
+            # 4-label sweep for _read_committed_beliefs / _filter_draft_ids.
+            remaining_ids = list(dict.fromkeys(affected_list))
+            for _label in EPISTEMIC_LABELS:
+                if prune_labels and not remaining_ids:
+                    break
+                _probe_ids = remaining_ids if prune_labels else affected_list
+                _q = (
+                    f"MATCH (n:{_label}) WHERE n.id IN $ids "
+                    "RETURN n.id, coalesce(n.ep_alpha,1.0), coalesce(n.ep_beta,1.0), "
+                    "       coalesce(n.baseline_set, false), "
+                    "       coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
+                    "       coalesce(n.posterior_beta, n.ep_beta, 1.0), "
+                    "       n.status"
+                )
+                label_rows = self._hop_query(
+                    _q, {"ids": _probe_ids}, hop=None,
+                    phase="cache_load", frontier_size=len(_probe_ids),
+                )
+                if not label_rows:
+                    continue
+                present_labels.append(_label)
+                for cid, a, b, is_baseline, post_a, post_b, status in label_rows:
+                    self._node_cache[cid] = (float(a), float(b))
+                    self._committed_cache[cid] = (float(post_a), float(post_b))
+                    if status == "draft":
+                        self._draft_cache.add(cid)
+                    # #844: explicit baselines (baseline_set=true) are IMMUTABLE
+                    # evidence priors per sdk.py 'NEVER recomputed' contract — EP
+                    # must not persist posteriors over them or re-runs drift
+                    # (each run re-hydrates the previous posterior as the new
+                    # prior → confidence erodes monotonically).
+                    if is_baseline:
+                        self._immutable_priors.add(cid)
+                        self._prior_cache[cid] = (float(a), float(b))
+                if prune_labels:
+                    remaining_ids = [
+                        cid for cid in remaining_ids if cid not in self._node_cache
+                    ]
             overlay = getattr(self, "_scenario_overlay", None)
             if isinstance(overlay, dict):
                 ov_nodes = overlay.get("nodes") or {}
                 ov_labels = overlay.get("labels") or {}
                 from .weights import point_prior_from_record_props
 
-                for cid in affected_claims:
+                for cid in affected_list:
+                    props = ov_nodes.get(cid)
+                    if isinstance(props, dict) and props.get("status") == "draft":
+                        self._draft_cache.add(cid)
                     if cid in self._node_cache:
                         continue
-                    props = ov_nodes.get(cid)
                     if not isinstance(props, dict):
                         continue
                     if ((ov_labels.get(cid) or "Point")
@@ -631,26 +666,33 @@ class TortoiseEP:
                         continue
                     _a, _b, _immutable = point_prior_from_record_props(props)
                     self._node_cache[cid] = (float(_a), float(_b))
+                    self._committed_cache[cid] = (float(_a), float(_b))
                     if _immutable:
                         self._immutable_priors.add(cid)
                         self._prior_cache[cid] = (float(_a), float(_b))
 
-        for rel in ("IMPL", "NAND"):
-            rows = []
-            # #7853: c is the id-anchored side (c.id IN $ids) — sweep labels.
-            for _q in epistemic_label_queries(
-                f"MATCH (o:Point)-[r:{rel}]->(c:{{label}}) "
-                "WHERE c.id IN $ids "
-                "RETURN o.id, c.id, coalesce(r.msg_alpha,0.0), coalesce(r.msg_beta,0.0)"
-            ):
-                rows.extend(self._hop_query(
-                    _q, {"ids": list(affected_claims)}, hop=None,
-                    phase="cache_load", frontier_size=len(affected_claims),
-                ))
-            for oid, cid, ma, mb in rows:
-                self._msg_cache[(oid, cid, rel)] = (float(ma), float(mb))
+        _edge_labels = (
+            tuple(present_labels) if prune_labels else EPISTEMIC_LABELS
+        )
+        if affected_list and _edge_labels:
+            # #7853 / #16586: c is the id-anchored side (c.id IN $ids) — sweep
+            # only labels present in FalkorDB (when prune_labels=True) and read
+            # IMPL|NAND in one query per label instead of 2 × 4 = 8 queries.
+            for _label in _edge_labels:
+                _q = (
+                    f"MATCH (c:{_label}) WHERE c.id IN $ids "
+                    "WITH * "
+                    "MATCH (o:Point)-[r:IMPL|NAND]->(c) "
+                    "RETURN o.id, c.id, type(r), "
+                    "       coalesce(r.msg_alpha,0.0), coalesce(r.msg_beta,0.0)"
+                )
+                for oid, cid, rel, ma, mb in self._hop_query(
+                    _q, {"ids": affected_list}, hop=None,
+                    phase="cache_load", frontier_size=len(affected_list),
+                ):
+                    self._msg_cache[(oid, cid, rel)] = (float(ma), float(mb))
 
-        if affected_claims:
+        if affected_list:
             # #7853/#7902: back-messages live on DIRECT edges
             # (a)-[:IMPL|NAND]->(b). Both endpoints are id-anchored by the
             # write path (#7902 widened create_direct_edge to the four
@@ -665,35 +707,38 @@ class TortoiseEP:
             # endpoint-anchored halves — the union is the OR's row set, and a
             # row both halves see is the same edge, so the (src, tgt, rel) key
             # is written identically either way.
-            back_rows: list = []
-            for _anchor in ("b", "a"):
-                _conds = [
-                    "coalesce(r.direction, 'bidirectional') IN "
-                    "['bidirectional', '<->', '<-']",
-                ]
-                if _anchor == "b":
-                    # b carries the sweep label, so only the SOURCE needs the
-                    # disjunction (the pre-#6211 shape).
-                    _conds.insert(0, epistemic_disjunction("a"))
-                else:
-                    # a is anchored by its own label; b is the widened end.
-                    _conds.insert(0, epistemic_disjunction("b"))
-                for _q in epistemic_label_queries(
-                    f"MATCH ({_anchor}:{{label}}) WHERE {_anchor}.id IN $ids "
-                    + _EP_ANCHOR_BARRIER +
-                    "MATCH (a)-[r:IMPL|NAND]->(b) "
-                    "WHERE " + " AND ".join(_conds) + " "
-                    "RETURN a.id, b.id, type(r), "
-                    "       coalesce(r.back_msg_alpha,0.0), "
-                    "       coalesce(r.back_msg_beta,0.0)"
-                ):
-                    back_rows.extend(self._hop_query(
-                        _q, {"ids": list(affected_claims)}, hop=None,
-                        phase="cache_load",
-                        frontier_size=len(affected_claims),
-                    ))
-            for src, tgt, rel, ma, mb in back_rows:
-                self._back_cache[(src, tgt, rel)] = (float(ma), float(mb))
+            if _edge_labels:
+                back_rows: list = []
+                for _anchor in ("b", "a"):
+                    _conds = [
+                        "coalesce(r.direction, 'bidirectional') IN "
+                        "['bidirectional', '<->', '<-']",
+                    ]
+                    if _anchor == "b":
+                        # b carries the sweep label, so only the SOURCE needs the
+                        # disjunction (the pre-#6211 shape).
+                        _conds.insert(0, epistemic_disjunction("a"))
+                    else:
+                        # a is anchored by its own label; b is the widened end.
+                        _conds.insert(0, epistemic_disjunction("b"))
+                    _cond_str = " AND ".join(_conds)
+                    for _label in _edge_labels:
+                        _q = (
+                            f"MATCH ({_anchor}:{_label}) WHERE {_anchor}.id IN $ids "
+                            + _EP_ANCHOR_BARRIER +
+                            "MATCH (a)-[r:IMPL|NAND]->(b) "
+                            f"WHERE {_cond_str} "
+                            "RETURN a.id, b.id, type(r), "
+                            "       coalesce(r.back_msg_alpha,0.0), "
+                            "       coalesce(r.back_msg_beta,0.0)"
+                        )
+                        back_rows.extend(self._hop_query(
+                            _q, {"ids": affected_list}, hop=None,
+                            phase="cache_load",
+                            frontier_size=len(affected_list),
+                        ))
+                for src, tgt, rel, ma, mb in back_rows:
+                    self._back_cache[(src, tgt, rel)] = (float(ma), float(mb))
             overlay = getattr(self, "_scenario_overlay", None)
             if isinstance(overlay, dict):
                 ov_ops = overlay.get("operators") or {}
@@ -720,9 +765,13 @@ class TortoiseEP:
                             (_src, _tgt, _rel), (0.0, 0.0))
                         self._back_cache.setdefault(
                             (_src, _tgt, _rel), (0.0, 0.0))
-        # Seed running tilt totals from any loaded persisted messages so
-        # iteration-0 cavity subtraction matches the stored graph state.
-        for (_oid, _cid, _rel), (_ma, _mb) in self._msg_cache.items():
+        # Seed running tilt totals and per-claim incoming-edge indexes so
+        # iteration-0 cavities and posterior rebuilds are O(deg), never O(|E|).
+        for _cid in affected_list:
+            self._tilt_cache[_cid] = (0.0, 0.0)
+        for _key, (_ma, _mb) in self._msg_cache.items():
+            _cid = _key[1]
+            self._in_msgs_by_claim.setdefault(_cid, set()).add(_key)
             _lam = float(_ma) - float(_mb)
             if _lam != 0.0:
                 _p, _n = self._tilt_cache.get(_cid, (0.0, 0.0))
@@ -730,7 +779,9 @@ class TortoiseEP:
                     self._tilt_cache[_cid] = (_p + _lam, _n)
                 else:
                     self._tilt_cache[_cid] = (_p, _n - _lam)
-        for (_src, _tgt, _rel), (_ma, _mb) in self._back_cache.items():
+        for _key, (_ma, _mb) in self._back_cache.items():
+            _src = _key[0]
+            self._in_backs_by_claim.setdefault(_src, set()).add(_key)
             _lam = float(_ma) - float(_mb)
             if _lam != 0.0:
                 _p, _n = self._tilt_cache.get(_src, (0.0, 0.0))
@@ -890,7 +941,10 @@ class TortoiseEP:
         """Remove the batch caches so post-run reads hit the graph (#330)."""
         for _attr in ("_node_cache", "_msg_cache", "_back_cache",
                       "_prior_cache", "_tilt_cache", "_conflict_cache",
-                      "_clamped_boundary", "_active_evidence"):
+                      "_clamped_boundary", "_active_evidence",
+                      "_in_msgs_by_claim", "_in_backs_by_claim",
+                      "_clamped_cavity_cache", "_committed_cache",
+                      "_draft_cache", "_participant_labels"):
             if hasattr(self, _attr):
                 delattr(self, _attr)
 
@@ -1170,10 +1224,15 @@ class TortoiseEP:
                 _touched.add(claim_id)
         _validate_ep_rel(rel_type)
         if _cache is not None:
+            _is_new = key not in _cache
             _cache[key] = (msg_alpha, msg_beta)
+            if _is_new:
+                _im = getattr(self, "_in_msgs_by_claim", None)
+                if _im is not None:
+                    _im.setdefault(claim_id, set()).add(key)
             _tc = getattr(self, "_tilt_cache", None)
-            if _tc is not None and claim_id in _tc:
-                _p_tot, _n_tot = _tc[claim_id]
+            if _tc is not None:
+                _p_tot, _n_tot = _tc.get(claim_id, (0.0, 0.0))
                 _old_l = float(_prev_msg[0]) - float(_prev_msg[1])
                 _new_l = float(msg_alpha) - float(msg_beta)
                 if _old_l >= 0.0:
@@ -1259,10 +1318,15 @@ class TortoiseEP:
             if self._message_informs(src_id, *_raw_pair, scale=scale) or _clears_nonzero:
                 _touched.add(src_id)
         if _cache is not None:
+            _is_new = key not in _cache
             _cache[key] = (msg_alpha, msg_beta)
+            if _is_new:
+                _ib = getattr(self, "_in_backs_by_claim", None)
+                if _ib is not None:
+                    _ib.setdefault(src_id, set()).add(key)
             _tc = getattr(self, "_tilt_cache", None)
-            if _tc is not None and src_id in _tc:
-                _p_tot, _n_tot = _tc[src_id]
+            if _tc is not None:
+                _p_tot, _n_tot = _tc.get(src_id, (0.0, 0.0))
                 _old_l = float(_prev_msg[0]) - float(_prev_msg[1])
                 _new_l = float(msg_alpha) - float(msg_beta)
                 if _old_l >= 0.0:
@@ -1370,21 +1434,42 @@ class TortoiseEP:
         pos_tilt = 0.0
         neg_tilt = 0.0
         if hasattr(self, "_msg_cache"):
-            for (_oid, cid, _rel), (ma, mb) in self._msg_cache.items():
-                if cid == claim_id:
+            _in_msgs = getattr(self, "_in_msgs_by_claim", None)
+            if _in_msgs is not None:
+                _mc = self._msg_cache
+                for _k in _in_msgs.get(claim_id, ()):
+                    ma, mb = _mc[_k]
                     lam_e = float(ma) - float(mb)
                     if lam_e >= 0.0:
                         pos_tilt += lam_e
                     else:
                         neg_tilt += -lam_e
-            if hasattr(self, "_back_cache"):
-                for (src, _tgt, _rel), (ma, mb) in self._back_cache.items():
-                    if src == claim_id:
+                _in_backs = getattr(self, "_in_backs_by_claim", None)
+                if _in_backs is not None and hasattr(self, "_back_cache"):
+                    _bc = self._back_cache
+                    for _k in _in_backs.get(claim_id, ()):
+                        ma, mb = _bc[_k]
                         lam_e = float(ma) - float(mb)
                         if lam_e >= 0.0:
                             pos_tilt += lam_e
                         else:
                             neg_tilt += -lam_e
+            else:
+                for (_oid, cid, _rel), (ma, mb) in self._msg_cache.items():
+                    if cid == claim_id:
+                        lam_e = float(ma) - float(mb)
+                        if lam_e >= 0.0:
+                            pos_tilt += lam_e
+                        else:
+                            neg_tilt += -lam_e
+                if hasattr(self, "_back_cache"):
+                    for (src, _tgt, _rel), (ma, mb) in self._back_cache.items():
+                        if src == claim_id:
+                            lam_e = float(ma) - float(mb)
+                            if lam_e >= 0.0:
+                                pos_tilt += lam_e
+                            else:
+                                neg_tilt += -lam_e
         return (pos_tilt, neg_tilt)
 
     def _cavity_mean(self, claim_id: str, own_msg: tuple[float, float],
@@ -1394,24 +1479,32 @@ class TortoiseEP:
         nc = getattr(self, "_node_cache", None)
         own_lam = float(own_msg[0]) - float(own_msg[1])
         if clamped and claim_id in clamped and nc is not None and claim_id in nc:
+            cc = getattr(self, "_clamped_cavity_cache", None)
+            cc_key = (claim_id, own_lam)
+            if cc is not None and cc_key in cc:
+                return cc[cc_key]
             a_c, b_c = nc[claim_id]
             mean_c = a_c / (a_c + b_c) if (a_c + b_c) > 0 else 0.5
             if abs(own_lam) < 1e-12:
+                if cc is not None:
+                    cc[cc_key] = mean_c
                 return mean_c
             # Remove this cut edge's own tilt from the clamped boundary marginal
             # so bidirectional cut edges in scenario() match run() without echo.
             pos_tot, neg_tot = self._claim_incoming_tilts(claim_id)
+            n_q = max(self.n_quad, 12)
             if pos_tot > 0.0 or neg_tot > 0.0:
                 a0, b0 = self._claim_prior(claim_id, run_evidence)
-                m_full, _ = tilted_beta_moments(
-                    a0, b0, pos_tot - neg_tot, n_quad=max(self.n_quad, 12))
+                m_full = tilted_beta_mean(a0, b0, pos_tot - neg_tot, n_quad=n_q)
                 if abs(m_full - mean_c) < 1e-3:
-                    m_cav, _ = tilted_beta_moments(
-                        a0, b0, (pos_tot - neg_tot) - own_lam,
-                        n_quad=max(self.n_quad, 12))
+                    m_cav = tilted_beta_mean(
+                        a0, b0, (pos_tot - neg_tot) - own_lam, n_quad=n_q)
+                    if cc is not None:
+                        cc[cc_key] = m_cav
                     return m_cav
-            m_cav, _ = tilted_beta_moments(
-                a_c, b_c, -own_lam, n_quad=max(self.n_quad, 12))
+            m_cav = tilted_beta_mean(a_c, b_c, -own_lam, n_quad=n_q)
+            if cc is not None:
+                cc[cc_key] = m_cav
             return m_cav
         pos_tot, neg_tot = self._claim_incoming_tilts(claim_id)
         # Untouched node with pinned committed belief (e.g. scenario fallback),
@@ -1436,9 +1529,7 @@ class TortoiseEP:
             return a / (a + b) if (a + b) > 0 else 0.5
         cav_lam = (pos_tot - neg_tot) - own_lam
         a0, b0 = self._claim_prior(claim_id, run_evidence)
-        m1, _m2 = tilted_beta_moments(
-            a0, b0, cav_lam, n_quad=max(self.n_quad, 12))
-        return m1
+        return tilted_beta_mean(a0, b0, cav_lam, n_quad=max(self.n_quad, 12))
 
     @staticmethod
     def _is_me_clique_factor(factor: tuple) -> bool:
@@ -1736,21 +1827,42 @@ class TortoiseEP:
         pos_tilt = 0.0
         neg_tilt = 0.0
         if hasattr(self, "_msg_cache"):
-            for (_oid, cid, _rel), (ma, mb) in self._msg_cache.items():
-                if cid == claim_id:
+            _in_msgs = getattr(self, "_in_msgs_by_claim", None)
+            if _in_msgs is not None:
+                _mc = self._msg_cache
+                for _k in _in_msgs.get(claim_id, ()):
+                    ma, mb = _mc[_k]
                     lam_e = float(ma) - float(mb)
                     if lam_e >= 0.0:
                         pos_tilt += lam_e
                     else:
                         neg_tilt += -lam_e
-            if hasattr(self, "_back_cache"):
-                for (src, _tgt, _rel), (ma, mb) in self._back_cache.items():
-                    if src == claim_id:
+                _in_backs = getattr(self, "_in_backs_by_claim", None)
+                if _in_backs is not None and hasattr(self, "_back_cache"):
+                    _bc = self._back_cache
+                    for _k in _in_backs.get(claim_id, ()):
+                        ma, mb = _bc[_k]
                         lam_e = float(ma) - float(mb)
                         if lam_e >= 0.0:
                             pos_tilt += lam_e
                         else:
                             neg_tilt += -lam_e
+            else:
+                for (_oid, cid, _rel), (ma, mb) in self._msg_cache.items():
+                    if cid == claim_id:
+                        lam_e = float(ma) - float(mb)
+                        if lam_e >= 0.0:
+                            pos_tilt += lam_e
+                        else:
+                            neg_tilt += -lam_e
+                if hasattr(self, "_back_cache"):
+                    for (src, _tgt, _rel), (ma, mb) in self._back_cache.items():
+                        if src == claim_id:
+                            lam_e = float(ma) - float(mb)
+                            if lam_e >= 0.0:
+                                pos_tilt += lam_e
+                            else:
+                                neg_tilt += -lam_e
         else:
             for rel in ("IMPL", "NAND"):
                 rows = self.g.ro_query(
@@ -2434,7 +2546,8 @@ class TortoiseEP:
 
     def _affected_factors(self, affected_claims: set[str],
                           include_draft: bool = False,
-                          skipped: list[dict] | None = None
+                          skipped: list[dict] | None = None,
+                          present_labels: list[str] | None = None
                           ) -> list[tuple[str, str, list[str], float, str | None, str]]:
         """Extract EP factors from the affected claims subgraph.
 
@@ -2500,18 +2613,27 @@ class TortoiseEP:
         # #7853: c is the affected claim (id-filtered) — id-anchored sweep.
         # #6211: the anchor needs the barrier, or the plan scans o:Point and
         # filters every edge (see _EP_ANCHOR_BARRIER).
-        for _q in epistemic_label_queries(
-            "MATCH (c:{label}) WHERE c.id IN $ids "
-            # Literal, not the constant: the rail cannot resolve a
-            # module-level Name (#6976).
-            "WITH * "
-            "MATCH (o:Point)-[r:IMPL|NAND]->(c) "
-            f"WHERE {where_b1} "
-            "RETURN DISTINCT o.id, o.op_type, o.label, o.direction"
-        ):
+        # #16586: when caller already resolved which epistemic labels exist in
+        # FalkorDB for affected_claims, skip labels with 0 matching nodes.
+        _sweep_labels = (
+            tuple(present_labels)
+            if present_labels is not None
+            else EPISTEMIC_LABELS
+        )
+        _affected_list = list(affected_claims)
+        for _label in _sweep_labels:
+            _q = (
+                f"MATCH (c:{_label}) WHERE c.id IN $ids "
+                # Literal, not the constant: the rail cannot resolve a
+                # module-level Name (#6976).
+                "WITH * "
+                "MATCH (o:Point)-[r:IMPL|NAND]->(c) "
+                f"WHERE {where_b1} "
+                "RETURN DISTINCT o.id, o.op_type, o.label, o.direction"
+            )
             rows.extend(self._hop_query(
-                _q, {"ids": list(affected_claims)}, hop=None,
-                phase="factor_extraction", frontier_size=len(affected_claims),
+                _q, {"ids": _affected_list}, hop=None,
+                phase="factor_extraction", frontier_size=len(_affected_list),
             ))
         for op_id, op_type, label, direction in rows:
             resident_op_ids.add(op_id)
@@ -2603,32 +2725,34 @@ class TortoiseEP:
             # epistemic labels (the write path was widened with the same
             # helper). Traversal positions — the label disjunction goes in the
             # WHERE clause (FalkorDB rejects pattern-position disjunction).
-            for _q in epistemic_label_queries(
-                f"MATCH ({_anchor}:{{label}}) WHERE {_anchor}.id IN $ids "
-                + _EP_ANCHOR_BARRIER +
-                "MATCH (a)-[r:IMPL|NAND]->(b) "
-                "WHERE " + " AND ".join(_conds) + " "
-                "RETURN id(r), a.id, b.id, type(r), "
-                "       coalesce(r.direction, 'bidirectional'), r.weight, "
-                # #2351 (epic #2349 E-derived): the endpoints' claim classes
-                # AND their labels ride the SAME statement, so the override
-                # guard below adds no query (mirrors the #7902 label fan-out:
-                # every hop query carries the columns its consumers need).
-                # ⛔ The LABEL is not optional: ``claimClass`` is a :Point-only
-                # property, so ``coalesce(a.claimClass, 'asserted')`` on a
-                # :Subject/:Object/:Event endpoint yields 'asserted' for a node
-                # that is not a CLAIM at all — the exact conflation the write
-                # doors exclude (#2351 review). The guard fires only when BOTH
-                # endpoints are claims, which is what the door does.
-                "       a.status, b.status, "
-                "       coalesce(a.claimClass, 'asserted'), "
-                "       coalesce(b.claimClass, 'asserted'), "
-                "       labels(a), labels(b)"
-            ):
+            _cond_str = " AND ".join(_conds)
+            for _label in _sweep_labels:
+                _q = (
+                    f"MATCH ({_anchor}:{_label}) WHERE {_anchor}.id IN $ids "
+                    + _EP_ANCHOR_BARRIER +
+                    "MATCH (a)-[r:IMPL|NAND]->(b) "
+                    f"WHERE {_cond_str} "
+                    "RETURN id(r), a.id, b.id, type(r), "
+                    "       coalesce(r.direction, 'bidirectional'), r.weight, "
+                    # #2351 (epic #2349 E-derived): the endpoints' claim classes
+                    # AND their labels ride the SAME statement, so the override
+                    # guard below adds no query (mirrors the #7902 label fan-out:
+                    # every hop query carries the columns its consumers need).
+                    # ⛔ The LABEL is not optional: ``claimClass`` is a :Point-only
+                    # property, so ``coalesce(a.claimClass, 'asserted')`` on a
+                    # :Subject/:Object/:Event endpoint yields 'asserted' for a node
+                    # that is not a CLAIM at all — the exact conflation the write
+                    # doors exclude (#2351 review). The guard fires only when BOTH
+                    # endpoints are claims, which is what the door does.
+                    "       a.status, b.status, "
+                    "       coalesce(a.claimClass, 'asserted'), "
+                    "       coalesce(b.claimClass, 'asserted'), "
+                    "       labels(a), labels(b)"
+                )
                 for _row in self._hop_query(
-                    _q, {"ids": list(affected_claims)}, hop=None,
+                    _q, {"ids": _affected_list}, hop=None,
                     phase="factor_extraction",
-                    frontier_size=len(affected_claims),
+                    frontier_size=len(_affected_list),
                 ):
                     if _row[0] in _seen_dir:
                         continue
@@ -3840,8 +3964,10 @@ class TortoiseEP:
         # not touch `self._last_skipped_factors`; a local list is still honest
         # about what the assembly dropped.
         skipped: list[dict] = []
-        factors = self._affected_factors(interior_set, include_draft=True,
-                                         skipped=skipped)
+        factors = self._affected_factors(
+            interior_set, include_draft=True, skipped=skipped,
+            present_labels=getattr(self, "_participant_labels", None),
+        )
         participants: set[str] = set()
         for _op_id, _op_type, inputs, *_rest in factors:
             # `|=` rather than `participants.update(inputs)`: `tools/sdk_privatise.py
@@ -3875,7 +4001,11 @@ class TortoiseEP:
             # the message that lives on the cut edge, and a missing message
             # would be read as zero (an un-evidenced edge) rather than as the
             # last calculation's value.
-            self._load_cache(interior_set | set(boundary))
+            self._load_cache(
+                interior_set | set(boundary),
+                skip_ep_version=True,
+                prune_labels=True,
+            )
             # Defensive only: `interior` is already `participating` and every
             # participating id resolved, so this adds nothing on a healthy graph —
             # it keeps the fail-closed path if a node vanishes between the reads.
@@ -3884,15 +4014,14 @@ class TortoiseEP:
                            and cid not in unresolved]
             live_interior = [cid for cid in interior if cid in self._node_cache]
             # Clamp: the boundary keeps the belief the graph already commits.
-            # `_load_cache` hydrates `ep_alpha/ep_beta`, which for an explicit
-            # baseline claim is the immutable PRIOR rather than the belief
-            # readers serve, so the clamp re-reads posterior-first — the same
-            # preference `_read_node`/`compute_confidence` use.
+            # `_load_cache` hydrates `ep_alpha/ep_beta` AND piggybacks the
+            # posterior-first committed belief into `_committed_cache`, saving
+            # two redundant 4-label sweeps (#16586).
             if boundary:
-                committed = self._read_committed_beliefs(boundary)
                 self._clamped_boundary = set(boundary)
-                for _nid, (_a, _b) in committed.items():
-                    self._node_cache[_nid] = (_a, _b)
+                for _nid in boundary:
+                    if _nid in self._committed_cache:
+                        self._node_cache[_nid] = self._committed_cache[_nid]
             # Explicit baselines are IMMUTABLE evidence priors (the SDK
             # hydrates them as `run(evidence=…)` on every canonical pass). This
             # arm applies the same rule in memory: without it a baseline'd
@@ -3954,7 +4083,7 @@ class TortoiseEP:
             # — i.e. the published option and the propagation that produced the
             # outcome disagreed, and adding the option to the scope moved its own
             # outcome by 0.15.
-            _fallback_src = self._read_committed_beliefs(live_interior)
+            _fallback_src = self._committed_cache
             fallback = {
                 cid: constructor_priors.get(
                     cid,
@@ -4073,7 +4202,7 @@ class TortoiseEP:
                 if cid not in touched:
                     self._node_cache[cid] = fallback[cid]
 
-            draft_ids = self._filter_draft_ids(set(live_interior))
+            draft_ids = self._draft_cache & set(live_interior)
             nodes = {}
             for cid in live_interior:
                 # Python floats, not whatever the cache holds. `tilted_moments`
@@ -4210,8 +4339,10 @@ class TortoiseEP:
         """
         resolved: set[str] = set()
         participating: set[str] = set()
+        participant_labels: list[str] = []
         remaining = list(dict.fromkeys(ids))
         if not remaining:
+            self._participant_labels = participant_labels
             return participating, resolved
         # A node carries exactly one epistemic label, so stopping at the first
         # label that resolves matches the per-seed sweep's stop-at-first result.
@@ -4225,11 +4356,16 @@ class TortoiseEP:
                 {"ids": remaining}, hop=None,
                 phase="scenario_participants", frontier_size=len(remaining),
             )
+            label_had_participant = False
             for cid, participates in rows:
                 resolved.add(cid)
                 if participates:
                     participating.add(cid)
+                    label_had_participant = True
+            if label_had_participant:
+                participant_labels.append(_label)
             remaining = [cid for cid in remaining if cid not in resolved]
+        self._participant_labels = participant_labels
         # #16404: hydrate any scope id missing from the FalkorDB cache from the
         # read-only truth-store overlay (record-first / evicted nodes).
         overlay = getattr(self, "_scenario_overlay", None)
