@@ -3187,7 +3187,7 @@ def clear_github_credentials(cp, org_id: str) -> None:
 _CONNECTOR_PUBLIC_SELECT = [
     "id", "org_id", "source_type", "config", "sync_status",
     "sync_cursor", "last_sync_at", "last_error",
-    # #16575 (migration 20261217000001): provider-neutral analytic-feed columns.
+    # #16575 (migration 20261217020000): provider-neutral analytic-feed columns.
     # `graph_id` pins the target graph, `admission_scope` feeds the security
     # binding, `config_generation` is the fencing token a stale sync worker is
     # refused on, and `logical_source_key` stabilizes identity/tombstones across
@@ -3460,7 +3460,7 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
     return rows
 
 
-# ── Analytic-feed staging (migration 20261217000001, #16575) ───────────────
+# ── Analytic-feed staging (migration 20261217020000, #16575) ───────────────
 #
 # Shared Postgres staging bridge for provider-neutral analytic feeds. Strictly
 # UPSTREAM of ``live_write`` and NEVER a ``rebuild_all`` / ``rebuild_from_record``

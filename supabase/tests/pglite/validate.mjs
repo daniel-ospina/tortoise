@@ -4386,11 +4386,68 @@ try {
     throw new Error(`expected contiguous frontier cursor window=2 and cleared error, got ${JSON.stringify(connAfterClose)}`);
   }
 
-  // 4. Tombstone trigger + cursor check + disconnect/reconnect survival + OAuth atomic RPC
+  // Pending 'running' earlier window blocks cursor advance, and late fail_run on it
+  // does NOT clobber connector sync_status/last_error when a newer window already committed.
+  const rRunEarly = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-03T00:00:00Z', '2026-12-04T00:00:00Z', 'hash-re', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+  const rRunLater = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-04T00:00:00Z', '2026-12-05T00:00:00Z', 'hash-rl', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+
+  const runningGapRes = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 4}'::jsonb) AS res`,
+    [rRunLater, conn1],
+  )).rows[0].res;
+  if (runningGapRes.committed !== true || runningGapRes.cursor_advanced !== false || runningGapRes.reason !== 'earlier_incomplete_run') {
+    throw new Error(`expected earlier_incomplete_run across running rRunEarly, got ${JSON.stringify(runningGapRes)}`);
+  }
+  const lateFailEarlyRes = (await db.query(
+    `SELECT public.fail_connector_snapshot_run('16575-org', $1, $2, 1, 'late-fail-after-later-commit') AS res`,
+    [conn1, rRunEarly],
+  )).rows[0].res;
+  if (lateFailEarlyRes.failed !== true || lateFailEarlyRes.connector_marked_error !== false) {
+    throw new Error(`expected failed=true, connector_marked_error=false, got ${JSON.stringify(lateFailEarlyRes)}`);
+  }
+  const connAfterLateFail = (await db.query(
+    `SELECT sync_status, last_error, sync_cursor FROM public.connectors WHERE id = $1`,
+    [conn1],
+  )).rows[0];
+  if (connAfterLateFail.sync_status === 'error' || connAfterLateFail.last_error !== null || connAfterLateFail.sync_cursor?.window !== 2) {
+    throw new Error(`late fail_run clobbered connector state: ${JSON.stringify(connAfterLateFail)}`);
+  }
+  const rRunEarlyRetry = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-03T00:00:00Z', '2026-12-04T00:00:00Z', 'hash-rer', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+  const closeRunningGap = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 3}'::jsonb) AS res`,
+    [rRunEarlyRetry, conn1],
+  )).rows[0].res;
+  if (closeRunningGap.committed !== true || closeRunningGap.cursor_advanced !== true || closeRunningGap.sync_cursor?.window !== 4) {
+    throw new Error(`expected frontier advance to window=4, got ${JSON.stringify(closeRunningGap)}`);
+  }
+
+  // 4. Tombstone trigger + cursor suffix/frontier checks + disconnect/reconnect survival + OAuth atomic RPC
   await db.query(`
     INSERT INTO public.connector_erasure_tombstones
       (org_id, connector_id, logical_source_key, external_coordinate, reason)
-    VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_1', 'gdpr_erasure')
+    VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_1', 'gdpr_erasure'),
+           ('16575-org', $1, 'synthetic_feed:acct_1', 'synthetic_feed:acct_1:cust_suf1', 'gdpr_erasure')
   `, [conn1]);
 
   // Trigger rejects staging row for 'cust_1' (P0001) while allowing 'cust_10'
@@ -4413,13 +4470,13 @@ try {
     VALUES ($1, '16575-org', $2, 'synthetic_feed', 'customer', 'cust_10', now())
   `, [r1Retry, conn1]);
 
-  // Checkpoint boundary rejects tombstoned token 'cust_1' in cursor, allows 'cust_10'
+  // Checkpoint boundary rejects tombstoned token 'cust_1' and ':'-suffix 'cust_suf1' in cursor, allows 'cust_10'/'cust_suf10'
   const r3 = (await db.query(`
     INSERT INTO public.connector_snapshot_runs
       (org_id, graph_id, connector_id, config_generation, provider,
        period_start, period_end, payload_hash, status)
     VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
-            '2026-12-03T00:00:00Z', '2026-12-04T00:00:00Z', 'hash-3', 'running')
+            '2026-12-05T00:00:00Z', '2026-12-06T00:00:00Z', 'hash-3', 'running')
     RETURNING run_id
   `, [conn1])).rows[0].run_id;
   const badCursorCommit = (await db.query(
@@ -4429,12 +4486,64 @@ try {
   if (badCursorCommit.committed !== false || badCursorCommit.reason !== 'erased_cursor_tombstoned') {
     throw new Error(`expected erased_cursor_tombstoned, got ${JSON.stringify(badCursorCommit)}`);
   }
-  const okCursorCommit = (await db.query(
-    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"last": "cust_10"}'::jsonb) AS res`,
+  const badSuffixCommit = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"starting_after": "cust_suf1"}'::jsonb) AS res`,
     [r3, conn1],
   )).rows[0].res;
-  if (okCursorCommit.committed !== true || okCursorCommit.cursor_advanced !== true) {
-    throw new Error(`cust_1 tombstone false-matched cust_10 cursor: ${JSON.stringify(okCursorCommit)}`);
+  if (badSuffixCommit.committed !== false || badSuffixCommit.reason !== 'erased_cursor_tombstoned') {
+    throw new Error(`expected erased_cursor_tombstoned on ':' suffix, got ${JSON.stringify(badSuffixCommit)}`);
+  }
+  const okSuffixCommit = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"starting_after": "cust_suf10"}'::jsonb) AS res`,
+    [r3, conn1],
+  )).rows[0].res;
+  if (okSuffixCommit.committed !== true || okSuffixCommit.cursor_advanced !== true) {
+    throw new Error(`cust_suf1 tombstone false-matched cust_suf10 cursor: ${JSON.stringify(okSuffixCommit)}`);
+  }
+
+  // Frontier cursor tombstone check: previously-committed later window carrying newly-tombstoned suffix
+  // blocks advancing earlier window into connectors.sync_cursor and restores earlier run status to 'running'.
+  const r4Early = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-06T00:00:00Z', '2026-12-07T00:00:00Z', 'hash-4e', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+  const r4Later = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-07T00:00:00Z', '2026-12-08T00:00:00Z', 'hash-4l', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+  const laterPreTombstone = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"starting_after": "cust_frontier1"}'::jsonb) AS res`,
+    [r4Later, conn1],
+  )).rows[0].res;
+  if (laterPreTombstone.committed !== true || laterPreTombstone.cursor_advanced !== false) {
+    throw new Error(`expected laterPreTombstone blocked behind r4Early, got ${JSON.stringify(laterPreTombstone)}`);
+  }
+  await db.query(`
+    INSERT INTO public.connector_erasure_tombstones
+      (org_id, connector_id, logical_source_key, external_coordinate, reason)
+    VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'synthetic_feed:acct_1:cust_frontier1', 'gdpr_erasure')
+  `, [conn1]);
+  const blockedFrontier = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"starting_after": "cust_clean"}'::jsonb) AS res`,
+    [r4Early, conn1],
+  )).rows[0].res;
+  if (blockedFrontier.committed !== false || blockedFrontier.reason !== 'erased_cursor_tombstoned') {
+    throw new Error(`expected v_frontier_cursor tombstone refusal, got ${JSON.stringify(blockedFrontier)}`);
+  }
+  const r4EarlyRow = (await db.query(
+    `SELECT status FROM public.connector_snapshot_runs WHERE run_id = $1`,
+    [r4Early],
+  )).rows[0];
+  if (r4EarlyRow.status !== 'running') {
+    throw new Error(`expected r4Early status restored to running, got ${JSON.stringify(r4EarlyRow)}`);
   }
 
   // OAuth atomic RPC CAS conflict leaves BOTH organizations and connectors unchanged
@@ -4473,9 +4582,16 @@ try {
     SELECT connector_id, logical_source_key, external_coordinate
       FROM public.connector_erasure_tombstones
      WHERE org_id = '16575-org' AND logical_source_key = 'synthetic_feed:acct_1'
+     ORDER BY external_coordinate
   `)).rows;
-  if (surviving.length !== 1 || surviving[0].connector_id !== null || surviving[0].external_coordinate !== 'cust_1') {
-    throw new Error(`tombstone did not survive connector delete cleanly: ${JSON.stringify(surviving)}`);
+  const survivingCoords = surviving.map((r) => r.external_coordinate);
+  if (
+    surviving.length !== 3
+    || surviving.some((r) => r.connector_id !== null)
+    || !survivingCoords.includes('cust_1')
+    || !survivingCoords.includes('synthetic_feed:acct_1:cust_suf1')
+  ) {
+    throw new Error(`tombstones did not survive connector delete cleanly: ${JSON.stringify(surviving)}`);
   }
 
   // Reconnect under new connector_id with same logical_source_key; duplicate tombstone still raises 23505

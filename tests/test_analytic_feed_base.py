@@ -29,13 +29,13 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import subprocess
 import threading
 import uuid
+from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -56,6 +56,7 @@ from tortoise import goal_judgement as gj
 from tortoise import record_projection as rp
 from tortoise import sense_making_routes as smr
 from tortoise import supabase_control as sc
+from tortoise.api import EventAPI
 from tortoise.connectors.analytic_base import (
     ERASED_MARKER,
     AnalyticFeedConnector,
@@ -85,11 +86,32 @@ from tortoise.money import money_props
 from tortoise.percent import percent_props
 from tortoise.quantity import quantity_props
 from tortoise.record_writer import RecordWrite, RecordWriteOutcome
+from tortoise.sense_making import ReadVisibilityPolicy
 from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
+
+pytestmark = pytest.mark.usefixtures("force_sparse_tfidf")
 
 ORG_A = "org-analytic-a"
 GRAPH_A = "graph-analytic-a"
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _make_journaled_sdk(sdk_factory, journal_path: Path):
+    """Build a fast embedded SDK bound to ``journal_path`` before graph boot."""
+    sdk = sdk_factory()
+    assert sdk._proj is None
+    sdk._event_log_path = str(journal_path)
+    return sdk
+
+
+class _AllowSetVisibility:
+    """Real ``ReadVisibilityPolicy`` admitting an explicit set of entity IDs."""
+
+    def __init__(self, allowed_ids: Iterable[str]) -> None:
+        self.allowed_ids: frozenset[str] = frozenset(allowed_ids)
+
+    def allows_node(self, entity_id: str) -> bool:
+        return entity_id in self.allowed_ids
 
 
 class _SyntheticConnector(AnalyticFeedConnector):
@@ -643,6 +665,49 @@ def test_whole_batch_pii_refusal_payloads_coordinates_and_cursors() -> None:
     ]
     assert store.write_rows(run_id, ORG_A, conn["id"], "synthetic_feed", ok_rows) == 2
 
+    # FakeControlPlane enforces idx_snapshot_rows_run_coord (23505),
+    # trg_snapshot_rows_refuse_tombstoned (P0001), and logical_source_key <> '' (23514).
+    with pytest.raises(RuntimeError) as dup_exc:
+        sc.snapshot_row_insert(
+            cp,
+            run_id=run_id,
+            org_id=ORG_A,
+            connector_id=conn["id"],
+            provider="synthetic_feed",
+            entity_kind="daily_rollup",
+            external_coordinate="2026-12-17",
+            effective_at="2026-12-17T00:00:00Z",
+            normalized_payload_jsonb={"count": 99},
+        )
+    assert getattr(dup_exc.value, "pg_code", None) == "23505"
+
+    with pytest.raises(RuntimeError, match="erased_coordinate_tombstoned") as trig_exc:
+        sc.snapshot_row_insert(
+            cp,
+            run_id=run_id,
+            org_id=ORG_A,
+            connector_id=conn["id"],
+            provider="synthetic_feed",
+            entity_kind="account",
+            external_coordinate="acct_tomb_dirty",
+            effective_at="2026-12-17T00:00:00Z",
+            normalized_payload_jsonb={"count": 1},
+        )
+    assert getattr(trig_exc.value, "pg_code", None) == "P0001"
+
+    with pytest.raises(RuntimeError) as chk_exc:
+        cp.query_with_total(
+            "connector_erasure_tombstones",
+            method="POST",
+            json_body={
+                "org_id": ORG_A,
+                "connector_id": conn["id"],
+                "logical_source_key": "",
+                "external_coordinate": "acct_bad_empty_lsk",
+            },
+        )
+    assert getattr(chk_exc.value, "pg_code", None) == "23514"
+
     for bad_commit_cursor in (
         {"customer_shipping": "123 Main"},
         {"last": "bob@example.com"},
@@ -732,24 +797,70 @@ def test_atomic_prefix_generation_commit_and_late_fail_non_clobber() -> None:
     assert c_after_r1["sync_cursor"] == {"window": 2}
     assert c_after_r1["last_error"] is None
 
-    # Generation bump fences stale workers on BOTH commit_run and fail_run
-    assert sc.connector_update(cp, ORG_A, conn["id"], config_generation=2, expected_config_generation=1)
-    r3_gen1 = store.begin_run(SnapshotRunSpec(
-        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=2,
+    # Generation bump mid-run fences stale workers on BOTH commit_run and fail_run
+    # for BOTH old (1) and new (2) expected_config_generation!
+    # Also test a pending 'running' earlier window blocking cursor advance, late fail_run
+    # non-clobber after newer commit, and mixed 'Z' / '+00:00' _ts(...) normalization.
+    r_run_early = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
         provider="synthetic_feed",
         period_start="2026-12-03T00:00:00Z", period_end="2026-12-04T00:00:00Z",
-        payload_hash="h3",
+        payload_hash="h3-run-early",
     ))
-    with pytest.raises(StaleConfigGenerationError):
-        store.commit_run(
-            r3_gen1, org_id=ORG_A, connector_id=conn["id"],
-            expected_config_generation=1, new_cursor={"window": 3},
-        )
-    with pytest.raises(StaleConfigGenerationError):
-        store.fail_run(
-            r3_gen1, org_id=ORG_A, connector_id=conn["id"],
-            error_msg="stale", expected_config_generation=1,
-        )
+    r_run_later = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-04T00:00:00Z", period_end="2026-12-05T00:00:00Z",
+        payload_hash="h4-run-later",
+    ))
+    res_run_gap = store.commit_run(
+        r_run_later, org_id=ORG_A, connector_id=conn["id"],
+        expected_config_generation=1, new_cursor={"window": 4},
+    )
+    assert res_run_gap["committed"] is True and res_run_gap["cursor_advanced"] is False
+    assert res_run_gap["reason"] == "earlier_incomplete_run"
+    assert sc.connector_by_id(cp, ORG_A, conn["id"])["sync_cursor"] == {"window": 2}
+
+    late_fail_early = store.fail_run(
+        r_run_early, org_id=ORG_A, connector_id=conn["id"],
+        error_msg="late error after window 4 committed", expected_config_generation=1,
+    )
+    assert late_fail_early["failed"] is True and late_fail_early["connector_marked_error"] is False
+    c_after_late_fail = sc.connector_by_id(cp, ORG_A, conn["id"])
+    assert c_after_late_fail["sync_status"] != "error" and c_after_late_fail["last_error"] is None
+
+    # Mixed Z vs +00:00 period timestamps match the same window and close the gap
+    r_run_early_retry = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-03T00:00:00+00:00", period_end="2026-12-04T00:00:00+00:00",
+        payload_hash="h3-run-early-retry",
+    ))
+    res_mixed_tz = store.commit_run(
+        r_run_early_retry, org_id=ORG_A, connector_id=conn["id"],
+        expected_config_generation=1, new_cursor={"window": 3},
+    )
+    assert res_mixed_tz["committed"] is True and res_mixed_tz["cursor_advanced"] is True
+    assert res_mixed_tz["sync_cursor"] == {"window": 4}
+
+    r3_gen1 = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-05T00:00:00Z", period_end="2026-12-06T00:00:00Z",
+        payload_hash="h5-gen1",
+    ))
+    assert sc.connector_update(cp, ORG_A, conn["id"], config_generation=2, expected_config_generation=1)
+    for bad_gen in (1, 2):
+        with pytest.raises(StaleConfigGenerationError):
+            store.commit_run(
+                r3_gen1, org_id=ORG_A, connector_id=conn["id"],
+                expected_config_generation=bad_gen, new_cursor={"window": 5},
+            )
+        with pytest.raises(StaleConfigGenerationError):
+            store.fail_run(
+                r3_gen1, org_id=ORG_A, connector_id=conn["id"],
+                error_msg="stale", expected_config_generation=bad_gen,
+            )
 
 
 def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, monkeypatch) -> None:
@@ -864,17 +975,27 @@ def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, m
                     logical_source_key="slack:other",
                 )
 
-                # Restricted member cannot see or mutate non-default admission_scope connectors
+                # Restricted member (via real JWT session key `membership_role="member"`)
+                # cannot see, mutate, create, or escalate into non-default admission_scope connectors.
                 caller_org.clear()
                 caller_org["org_id"] = ORG_A
-                caller_org["role"] = "member"
+                caller_org["membership_role"] = "member"
                 mem_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
                 assert c_default["id"] in mem_ids and cid not in mem_ids
                 assert tc.get(f"/v1/connectors/{cid}").status_code == 404
                 assert tc.patch(f"/v1/connectors/{cid}", json={"config": {"x": 1}}).status_code == 404
                 assert tc.request("DELETE", f"/v1/connectors/{cid}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "notion",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "org:restricted",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_default['id']}",
+                    json={"admission_scope": "org:restricted"},
+                ).status_code == 403
 
-                # Graph-bound key (bound to graph-other) cannot see GRAPH_A connectors
+                # Graph-bound key (bound to graph-other) cannot see, create, or retarget GRAPH_A connectors
                 caller_org.clear()
                 caller_org["org_id"] = ORG_A
                 caller_org["graph_id"] = "graph-other"
@@ -882,6 +1003,15 @@ def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, m
                 assert gb_ids == {c_other_graph["id"]}
                 assert tc.get(f"/v1/connectors/{cid}").status_code == 404
                 assert tc.get(f"/v1/connectors/{c_default['id']}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "asana",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "org:default",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_other_graph['id']}",
+                    json={"graph_id": GRAPH_A},
+                ).status_code == 403
 
                 # Entitled admin sees all org connectors
                 caller_org.clear()
@@ -908,6 +1038,12 @@ def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, m
     async def _fake_exchange(_code: str) -> str:
         return "gho-new-token"
 
+    from tortoise.indexer.github_indexer import GitHubIndexer
+
+    async def _fake_login(self) -> str | None:
+        return None
+
+    monkeypatch.setattr(GitHubIndexer, "current_login", _fake_login)
     monkeypatch.setattr(ha, "_exchange_github_token", _fake_exchange)
     monkeypatch.setattr(ha, "_update_onboarding_state", lambda *a, **k: None)
     monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github": ("job-1", False))
@@ -954,17 +1090,49 @@ def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, m
     after_ok = sc.connector_by_id_with_secret(cp_oauth, ORG_A, gh_conn["id"])
     assert after_ok["config_generation"] == 2 and after_ok["credential_enc"] != "old-conn-enc"
 
+    # 4. Onboarding OAuth WITHOUT connector_source_type updates org without creating any connector
+    conn_count_before = len(cp_oauth.tables["connectors"])
+    ha._GITHUB_STATES["st-onboard"] = {"org_id": ORG_A, "org": "onboard-gh", "created_at": 10**12}
+    resp_onboard = asyncio.run(ha.github_callback(code="abc", state="st-onboard"))
+    assert resp_onboard.status_code == 302
+    assert cp_oauth.tables["organizations"][0]["github_org"] == "onboard-gh"
+    assert len(cp_oauth.tables["connectors"]) == conn_count_before
+
+    # 5. Mid-RPC failure on created path (org with NO pre-existing connector) leaves zero partial commit
+    org_create = "org-oauth-create"
+    cp_oauth.tables["organizations"].append({
+        "id": org_create, "name": "Org Create", "graph_name": "org_create",
+        "github_token_enc": None, "github_org": None,
+    })
+    monkeypatch.setattr(cp_oauth, "rpc_value", _boom_rpc)
+    ha._GITHUB_STATES["st-create-fail"] = {
+        "org_id": org_create, "org": "create-gh", "created_at": 10**12, "connector_source_type": "github",
+    }
+    with pytest.raises(RuntimeError, match="transient rpc outage"):
+        asyncio.run(ha.github_callback(code="abc", state="st-create-fail"))
+    org_create_row = next(r for r in cp_oauth.tables["organizations"] if r["id"] == org_create)
+    assert org_create_row["github_token_enc"] is None and org_create_row["github_org"] is None
+    assert sc.connector_by_org_source(cp_oauth, org_create, "github") is None
+
+    monkeypatch.setattr(cp_oauth, "rpc_value", real_rpc_value)
+    ha._GITHUB_STATES["st-create-ok"] = {
+        "org_id": org_create, "org": "create-gh", "created_at": 10**12, "connector_source_type": "github",
+    }
+    resp_create = asyncio.run(ha.github_callback(code="abc", state="st-create-ok"))
+    assert resp_create.status_code == 302
+    assert org_create_row["github_token_enc"] is not None and org_create_row["github_org"] == "create-gh"
+    created_conn = sc.connector_by_org_source(cp_oauth, org_create, "github")
+    assert created_conn is not None and created_conn["config_generation"] == 1
+
 
 # ── 4. Ontology §3.2, shapes, chains, Decimal >2**53, No False Freshness ────
 
 
-def test_ontology_supersession_rotation_precision_and_dwell_invalidation(tmp_path, monkeypatch) -> None:
+def test_ontology_supersession_rotation_precision_and_dwell_invalidation(sdk_factory, tmp_path, monkeypatch) -> None:
     """Money/Percent/Scalar, shape conflicts, 3-rev + tamper non-resurrection, 2**53->2**53+1 e2e, and No False Freshness on ALL readers."""
-    from tortoise.sdk import TortoiseSDK
-
     events_dir = tmp_path / "events_ontology"
     events_dir.mkdir()
-    sdk = TortoiseSDK(str(tmp_path / "ont.db"), event_log_path=str(events_dir / "events.jsonl"))
+    sdk = _make_journaled_sdk(sdk_factory, events_dir / "events.jsonl")
     try:
         cp = FakeControlPlane(tables={"connectors": []})
         conn = _seed_connector(cp)
@@ -1045,7 +1213,7 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(tmp_pat
                     snapshot_run_id="run-bad-existing",
                 )
 
-        # 3-revision chain r1 -> r2 -> r3 + status="live" tampering + successor r2 withdrawal non-resurrection
+        # 3-revision chain r1 -> r2 -> r3 + status='live' / supersededBy=None tampering + EventAPI EntityMutated + tip withdrawal
         c1 = feed.project_reading_event(
             reading=_make_reading(conn["id"], metric_key="chain_m", indicator_slug="chain_m",
                                   indicator_name="Chain", value_props=quantity_props(10, unit="u"), payload_hash="c1"),
@@ -1061,16 +1229,71 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(tmp_pat
                                   indicator_name="Chain", value_props=quantity_props(30, unit="u"), payload_hash="c3"),
             snapshot_run_id="r-c3",
         )
-        sdk.update_knowledge(c1["event_id"], status="live")
+        # Clear supersededBy on c1 and retract c2 -> c1 MUST stay excluded via c2.supersedesEventId
+        sdk.update_knowledge(c1["event_id"], status="live", supersededBy=None)
+        c1_tampered = sdk.get_entity(c1["event_id"], cache_only=True)
+        assert c1_tampered.get("status") == "live" and not c1_tampered.get("supersededBy")
         sdk.update_knowledge(c2["event_id"], status="retracted")
         live_chain_ids = [rd.reading_id for rd in gj.latest_readings(sdk, c1["indicator_id"])]
         assert live_chain_ids == [c3["event_id"]]
+
+        # EventAPI EntityMutated restoring c2 to status='live' + supersededBy=None MUST STILL keep c2 excluded via c3.supersedesEventId
+        ev_api = EventAPI(sdk._get_event_log(), initiated_by="user", projection=sdk._get_proj())
+        ev_api._emit(
+            "EntityMutated",
+            id=c2["event_id"],
+            label="Event",
+            op="restatus",
+            state={"status": "live", "supersededBy": None},
+        )
+        c2_tampered = sdk.get_entity(c2["event_id"], cache_only=True)
+        assert c2_tampered.get("status") == "live" and not c2_tampered.get("supersededBy")
+        assert [rd.reading_id for rd in gj.latest_readings(sdk, c1["indicator_id"])] == [c3["event_id"]]
+
+        # Supersession sweep truncation guard (RESULTSET_SIZE < _READINGS_PAGE_SIZE):
+        # 1) Server returning 1 row per page (< batch=2) still pages cleanly to [c3]
+        # 2) Server dropping supersession rows short of count(s) raises RuntimeError
+        real_g = sdk._get_proj().g
+        with monkeypatch.context() as mp:
+            mp.setattr(gj, "_READINGS_PAGE_SIZE", 2)
+
+            class _FakeResult:
+                def __init__(self, rows: list) -> None:
+                    self.result_set = rows
+
+            class _CapSweepGraph:
+                def ro_query(self, cypher, **kwargs):
+                    res = real_g.ro_query(cypher, **kwargs)
+                    if "$sup_batch" in cypher:
+                        return _FakeResult(list(res.result_set[:1]))
+                    return res
+
+            mp.setattr(sdk._get_proj(), "g", _CapSweepGraph(), raising=False)
+            assert [rd.reading_id for rd in gj.latest_readings(sdk, c1["indicator_id"])] == [c3["event_id"]]
+
+            sup_calls = {"n": 0}
+
+            class _DropSweepGraph:
+                def ro_query(self, cypher, **kwargs):
+                    res = real_g.ro_query(cypher, **kwargs)
+                    if "$sup_batch" in cypher:
+                        sup_calls["n"] += 1
+                        return _FakeResult(list(res.result_set[:1]) if sup_calls["n"] == 1 else [])
+                    return res
+
+            mp.setattr(sdk._get_proj(), "g", _DropSweepGraph(), raising=False)
+            with pytest.raises(RuntimeError, match="supersession sweep read"):
+                gj.latest_readings(sdk, c1["indicator_id"])
 
         # Single observation against dwell=2 MUST NOT flip goal to met
         g_single = sdk._create_object("Dwell 2 Single", objectKind="goal")
         t_single = gj.Target(comparator=">=", threshold=20, dwell=2, target_id="tgt-s")
         j_single = gj.judge(sdk, indicator_id=c1["indicator_id"], goal_id=g_single["id"], target=t_single)
         assert j_single.state == "unknown" and j_single.reason == "dwell-holding"
+
+        # Withdrawing TIP c3 must leave ZERO live readings (neither tampered c1 nor c2 resurrects!)
+        sdk.update_knowledge(c3["event_id"], status="retracted")
+        assert gj.latest_readings(sdk, c1["indicator_id"]) == []
 
         # Dwell=2 + No False Freshness across BOTH gj.judge AND sense_making_routes._prepare_visible_judgement
         ind_key = "active_workspaces"
@@ -1128,10 +1351,15 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(tmp_pat
         sdk.update_knowledge(r1["event_id"], status=None)
         assert r1["event_id"] not in {rd.reading_id for rd in gj.latest_readings(sdk, indicator_id)}
 
-        # Check BOTH direct gj.judge AND sense_making_routes._prepare_visible_judgement agree on dwell-window-invalidated
+        # Check BOTH direct gj.judge AND sense_making_routes._prepare_visible_judgement (with REAL non-None ReadVisibilityPolicy!) agree on dwell-window-invalidated
         j_direct = gj.judge(sdk, indicator_id=indicator_id, goal_id=goal["id"], target=target)
+        vis_1 = _AllowSetVisibility(
+            [goal["id"], indicator_id, j1["point_id"]]
+            + [rd.reading_id for rd in gj.latest_readings(sdk, indicator_id) if rd.reading_id]
+        )
+        assert isinstance(vis_1, ReadVisibilityPolicy)
         j_route = smr._prepare_visible_judgement(
-            sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target, visibility=None,
+            sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target, visibility=vis_1,
         )
         assert j_direct.state == "unknown" and j_direct.reason == "dwell-window-invalidated"
         assert j_route is not None and j_route.state == "unknown" and j_route.reason == "dwell-window-invalidated"
@@ -1202,8 +1430,13 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(tmp_pat
             snapshot_run_id="run-w4-corr-85",
         )
         j_later_corr = gj.judge(sdk, indicator_id=indicator_id, goal_id=goal["id"], target=target)
+        vis_2 = _AllowSetVisibility(
+            [goal["id"], indicator_id, j_restored["point_id"]]
+            + [rd.reading_id for rd in gj.latest_readings(sdk, indicator_id) if rd.reading_id]
+        )
+        assert isinstance(vis_2, ReadVisibilityPolicy)
         j_later_route = smr._prepare_visible_judgement(
-            sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target, visibility=None,
+            sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target, visibility=vis_2,
         )
         assert j_later_corr.state == "unknown" and j_later_corr.reason == "dwell-window-invalidated"
         assert j_later_route is not None and j_later_route.reason == "dwell-window-invalidated"
@@ -1262,7 +1495,7 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(tmp_pat
                 sdk, indicator_id=ind_id_k, goal_id=gid_k,
                 target=gj.Target(comparator=">=", threshold=threshold_k, dwell=1, target_id=f"tgt-{kind_slug}"),
             ).state == "met"
-        assert [rd.reading_id for rd in gj.latest_readings(sdk, c1["indicator_id"])] == [c3["event_id"]]
+        assert gj.latest_readings(sdk, c1["indicator_id"]) == []
         for ret_id in (j1["point_id"], j_restored["point_id"]):
             ret_ent = sdk.get_entity(ret_id, cache_only=True)
             assert ret_ent.get("status") == "retracted" and ret_ent.get("validTo")
@@ -1277,14 +1510,13 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(tmp_pat
 
 
 def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, tmp_path, monkeypatch) -> None:
-    """REFUSED (dual & record-only) and deferred=True fail closed per-operation with ZERO partial FalkorDB visibility and clean retry convergence."""
+    """REFUSED (dual & record-only) and deferred=True fail closed per-operation with ZERO partial visibility, edge repair, structural chain head, and rebuild convergence."""
     import tortoise.live_write as lw_mod
-    from tortoise.sdk import TortoiseSDK
 
     events_dir = tmp_path / "events_checked"
     events_dir.mkdir()
     journal = events_dir / "events.jsonl"
-    sdk = TortoiseSDK(str(tmp_path / "checked.db"), event_log_path=str(journal))
+    sdk = _make_journaled_sdk(sdk_factory, journal)
     cp = FakeControlPlane(tables={"connectors": []})
     conn = _seed_connector(cp)
     feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
@@ -1322,6 +1554,7 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
 
     monkeypatch.setattr(lw_mod, "write", _faulting_write)
 
+    converged_creates: list[tuple[AnalyticReading, dict]] = []
     for ev_type, metric in (
         ("ObjectRegistered", "m_ind"),
         ("SourceCreated", "m_src"),
@@ -1361,34 +1594,159 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
                     params={"c": reading.snapshot_key.coordinate()},
                 ).result_set[0][0]) == 0
 
-        # Restore healthy write and retry -> converges to 1 complete revision with both edges!
-        target_event_type["name"] = None
-        slug_retry = f"{metric}_refused_1"
-        ok_reading = _make_reading(
-            conn["id"],
-            metric_key=slug_retry,
-            indicator_slug=slug_retry,
-            indicator_name=slug_retry,
-            source_uri=f"https://feed.example.test/{slug_retry}",
-            payload_hash=f"h-{slug_retry}",
-        )
-        ok_res = feed.project_reading_event(reading=ok_reading, snapshot_run_id="run-ok")
-        assert ok_res["created"] is True
-        assert int(sdk._get_proj().g.ro_query(
-            "MATCH (s:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
-            params={"eid": ok_res["event_id"]},
-        ).result_set[0][0]) == 1
+            # Restore healthy write and retry EVERY failed slug -> converges to 1 complete revision!
+            target_event_type["name"] = None
+            ok_res = feed.project_reading_event(reading=reading, snapshot_run_id=f"run-ok-{slug}")
+            assert ok_res["created"] is True
+            assert int(sdk._get_proj().g.ro_query(
+                "MATCH (s:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+                params={"eid": ok_res["event_id"]},
+            ).result_set[0][0]) == 1
+            converged_creates.append((reading, ok_res))
 
-    # 5. Interrupted predecessor retirement (EntityMutated) -> both REFUSED & deferred fail BEFORE retiring r1, then retry converges!
-    first = feed.project_reading_event(
-        reading=_make_reading(conn["id"], metric_key="m_retire", indicator_slug="m_retire",
-                              value_props=quantity_props(10, unit="orgs"), payload_hash="h1"),
-        snapshot_run_id="run-ret-1",
+    # Existing-reading retry repairs missing aboutObject OR missing (Source)-[:references]->(Event)
+    # on both AnalyticFeedConnector.project_reading_event and project_indicator_reading.
+    repair_reading, repair_res = converged_creates[0]
+    sdk._get_proj().g._query(
+        "MATCH (e:Event {id: $eid})-[r:aboutObject]->(o:Object) DELETE r",
+        params={"eid": repair_res["event_id"]},
     )
-    old_id = first["event_id"]
+    repaired_about = feed.project_reading_event(reading=repair_reading, snapshot_run_id="run-repair-about")
+    assert repaired_about["created"] is False and repaired_about["event_id"] == repair_res["event_id"]
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+        params={"eid": repair_res["event_id"]},
+    ).result_set[0][0]) == 1
 
-    # First check failure on successor EventRecorded leaves predecessor untouched
+    repair_ref_reading, repair_ref_res = converged_creates[1]
+    sdk._get_proj().g._query(
+        "MATCH (s:Source)-[r:references]->(e:Event {id: $eid}) DELETE r",
+        params={"eid": repair_ref_res["event_id"]},
+    )
+    repaired_ref = feed.project_reading_event(reading=repair_ref_reading, snapshot_run_id="run-repair-ref")
+    assert repaired_ref["created"] is False and repaired_ref["event_id"] == repair_ref_res["event_id"]
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+        params={"eid": repair_ref_res["event_id"]},
+    ).result_set[0][0]) == 1
+
+    spec_repair = ReadingSpec(
+        indicator_slug="spec_repair_ind",
+        indicator_name="Spec Repair",
+        value_props=quantity_props(33, unit="items", quantity_exponent=0),
+        started_at="2026-12-01T00:00:00Z",
+        period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-02T00:00:00Z",
+        definition_version="v1",
+        source_url="https://feed.example.test/spec_repair",
+        source_kind="analytic_snapshot",
+        origin_key="spec_repair:origin_1",
+        connector_id=conn["id"],
+        logical_source_key="synthetic_feed:acct_1",
+    )
+    sr1 = project_indicator_reading(sdk, spec_repair)
+    assert sr1["created"] is True
+    sdk._get_proj().g._query(
+        "MATCH (e:Event {id: $eid})-[r:aboutObject|references]-() DELETE r",
+        params={"eid": sr1["event_id"]},
+    )
+    sr2 = project_indicator_reading(sdk, spec_repair)
+    assert sr2["created"] is False and sr2["event_id"] == sr1["event_id"]
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+        params={"eid": sr1["event_id"]},
+    ).result_set[0][0]) == 1
+
+    # Structural chain head in _live_reading_props ignores recycled FalkorDB id(e):
+    # force r_head to reuse a lower node id than r_pred and confirm reconcile_chain picks r_head.
+    placeholder = sdk._create_object("Placeholder Reuse", objectKind="concept")
+    chain_ind = sdk._create_object("Structural Chain Ind", objectKind="indicator", slug="struct_chain_ind")
+    chain_key = SnapshotKey(
+        connector_id=conn["id"],
+        metric_key="struct_chain_m",
+        window_start="2026-12-01T00:00:00Z",
+        window_end="2026-12-02T00:00:00Z",
+        logical_source_key="synthetic_feed:acct_1",
+    )
+    chain_coord = chain_key.coordinate()
+    r_pred = sdk._create_event(
+        "struct_chain_m reading", "measurement",
+        _server_id=chain_key.event_id(1),
+        aboutObject=chain_ind["id"],
+        snapshotCoordinate=chain_coord,
+        originKey=chain_coord,
+        revision=1,
+        payloadHash="h-sc-1",
+        admissionScope="org:default",
+        definitionVersion="v1",
+        orgId=ORG_A,
+        connectorId=conn["id"],
+        logicalSourceKey="synthetic_feed:acct_1",
+        sourceUrl="https://feed.example.test/struct_chain",
+        sourceKind="analytic_snapshot",
+        **quantity_props(10, unit="u", quantity_exponent=0),
+    )
+    sdk._delete_entity(placeholder["id"])
+    r_head = sdk._create_event(
+        "struct_chain_m reading", "measurement",
+        _server_id=chain_key.event_id(2),
+        aboutObject=chain_ind["id"],
+        snapshotCoordinate=chain_coord,
+        originKey=chain_coord,
+        supersedesEventId=r_pred["id"],
+        revision=2,
+        payloadHash="h-sc-2",
+        admissionScope="org:default",
+        definitionVersion="v1",
+        orgId=ORG_A,
+        connectorId=conn["id"],
+        logicalSourceKey="synthetic_feed:acct_1",
+        sourceUrl="https://feed.example.test/struct_chain",
+        sourceKind="analytic_snapshot",
+        **quantity_props(20, unit="u", quantity_exponent=0),
+    )
+    id_rows = dict(sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {snapshotCoordinate: $c}) RETURN e.id, id(e)",
+        params={"c": chain_coord},
+    ).result_set)
+    assert id_rows[r_head["id"]] < id_rows[r_pred["id"]]
+    resolved_head = feed._live_reading_props(chain_coord, reconcile_chain=True)
+    assert resolved_head is not None and resolved_head["id"] == r_head["id"]
+    assert sdk.get_entity(r_pred["id"], cache_only=True).get("status") == "superseded"
+
+    # Two unlinked live readings on the same coordinate refuse with ambiguous_live_readings
+    unlinked_coord = "synthetic_feed:acct_1:unlinked_m:v1:2026-12-01T00:00:00Z:2026-12-02T00:00:00Z"
+    for idx in (1, 2):
+        sdk._create_event(
+            "unlinked reading", "measurement",
+            _server_id=f"{unlinked_coord}:rev{idx}",
+            aboutObject=chain_ind["id"],
+            snapshotCoordinate=unlinked_coord,
+            originKey=unlinked_coord,
+            revision=idx,
+            payloadHash=f"h-unlinked-{idx}",
+            **quantity_props(idx, unit="u", quantity_exponent=0),
+        )
+    with pytest.raises(IncompleteFeedProjectionError, match="ambiguous live readings"):
+        feed._live_reading_props(unlinked_coord)
+
+    # 5. Interrupted predecessor retirement (EntityMutated) across ALL THREE modes:
+    #    ("refused", True), ("refused", False), AND ("deferred", True)!
+    converged_retires: list[tuple[AnalyticReading, str, dict]] = []
     for mode, appended in (("refused", True), ("refused", False), ("deferred", True)):
+        retire_slug = f"m_retire_{mode}_{int(appended)}"
+        first = feed.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=retire_slug, indicator_slug=retire_slug,
+                indicator_name=retire_slug,
+                source_uri=f"https://feed.example.test/{retire_slug}",
+                value_props=quantity_props(10, unit="orgs"), payload_hash=f"h1-{retire_slug}",
+            ),
+            snapshot_run_id=f"run-{retire_slug}-1",
+        )
+        old_id = first["event_id"]
+
+        # Failure on successor EventRecorded leaves predecessor untouched
         target_event_type["name"] = "EventRecorded"
         target_event_type["mode"] = mode
         target_event_type["appended"] = appended
@@ -1396,30 +1754,58 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
             feed.supersede_reading_event(
                 old_event_id=old_id,
                 old_revision=1,
-                reading=_make_reading(conn["id"], metric_key="m_retire", indicator_slug="m_retire",
-                                      value_props=quantity_props(20, unit="orgs"), payload_hash="h2"),
-                snapshot_run_id="run-ret-2",
+                reading=_make_reading(
+                    conn["id"], metric_key=retire_slug, indicator_slug=retire_slug,
+                    indicator_name=retire_slug,
+                    source_uri=f"https://feed.example.test/{retire_slug}",
+                    value_props=quantity_props(20, unit="orgs"), payload_hash=f"h2-{retire_slug}",
+                ),
+                snapshot_run_id=f"run-{retire_slug}-2",
             )
         old_node = sdk.get_entity(old_id, cache_only=True)
         assert old_node.get("status") != "superseded" and not old_node.get("supersededBy")
 
-    # Next check failure specifically on EntityMutated retirement (r2 landed, r1 not retired) -> retry converges to ONE live rev 2!
-    target_event_type["name"] = "EntityMutated"
-    target_event_type["mode"] = "refused"
-    target_event_type["appended"] = False
-    r2_reading = _make_reading(
-        conn["id"], metric_key="m_retire", indicator_slug="m_retire",
-        value_props=quantity_props(20, unit="orgs"), payload_hash="h2",
-    )
-    with pytest.raises(IncompleteFeedProjectionError):
-        feed.project_reading_event(reading=r2_reading, snapshot_run_id="run-ret-2")
+        # Failure specifically on EntityMutated retirement leaves r2 landed & old_id NOT retired!
+        target_event_type["name"] = "EntityMutated"
+        target_event_type["mode"] = mode
+        target_event_type["appended"] = appended
+        r2_reading = _make_reading(
+            conn["id"], metric_key=retire_slug, indicator_slug=retire_slug,
+            indicator_name=retire_slug,
+            source_uri=f"https://feed.example.test/{retire_slug}",
+            value_props=quantity_props(20, unit="orgs"), payload_hash=f"h2-{retire_slug}",
+        )
+        with pytest.raises(IncompleteFeedProjectionError):
+            feed.project_reading_event(reading=r2_reading, snapshot_run_id=f"run-{retire_slug}-2")
+        old_after_fail = sdk.get_entity(old_id, cache_only=True)
+        assert old_after_fail.get("status") != "superseded" and not old_after_fail.get("supersededBy")
 
-    target_event_type["name"] = None
-    converged = feed.project_reading_event(reading=r2_reading, snapshot_run_id="run-ret-2")
-    assert converged["created"] is False and converged["revision"] == 2
-    assert sdk.get_entity(old_id, cache_only=True).get("status") == "superseded"
-    assert sdk.get_entity(old_id, cache_only=True).get("supersededBy") == converged["event_id"]
-    assert [r.reading_id for r in gj.latest_readings(sdk, first["indicator_id"])] == [converged["event_id"]]
+        target_event_type["name"] = None
+        converged = feed.project_reading_event(reading=r2_reading, snapshot_run_id=f"run-{retire_slug}-2")
+        assert converged["created"] is False and converged["revision"] == 2
+        assert sdk.get_entity(old_id, cache_only=True).get("status") == "superseded"
+        assert sdk.get_entity(old_id, cache_only=True).get("supersededBy") == converged["event_id"]
+        assert [r.reading_id for r in gj.latest_readings(sdk, first["indicator_id"])] == [converged["event_id"]]
+        converged_retires.append((r2_reading, old_id, converged))
+
+    # Full rebuild_all convergence check after ALL create + DirectEdgeCreated + EntityMutated retries:
+    # zero duplicate Event IDs, len(latest_readings) == 1 per coordinate, and idempotent subsequent project_reading_event!
+    sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+    for reading, ok_res in converged_creates:
+        readings = gj.latest_readings(sdk, ok_res["indicator_id"])
+        assert [r.reading_id for r in readings] == [ok_res["event_id"]]
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+            params={"eid": ok_res["event_id"]},
+        ).result_set[0][0]) >= 1
+        again = feed.project_reading_event(reading=reading, snapshot_run_id="run-post-rebuild")
+        assert again["created"] is False and again["event_id"] == ok_res["event_id"]
+    for r2_reading, old_id, converged in converged_retires:
+        readings = gj.latest_readings(sdk, converged["indicator_id"])
+        assert [r.reading_id for r in readings] == [converged["event_id"]]
+        assert sdk.get_entity(old_id, cache_only=True).get("status") == "superseded"
+        again = feed.project_reading_event(reading=r2_reading, snapshot_run_id="run-post-rebuild")
+        assert again["created"] is False and again["event_id"] == converged["event_id"]
 
     sdk.close()
 
@@ -1429,12 +1815,10 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
 
 def test_rebuild_all_and_record_projection_rebuild_parity(sdk_factory, tmp_path) -> None:
     """Replay journal -> REAL Postgres record -> read_record_view (JSONL absent) -> rebuild_from_record parity + mutation proof."""
-    from tortoise.sdk import TortoiseSDK
-
     events_dir = tmp_path / "events"
     events_dir.mkdir()
     journal = events_dir / "events.jsonl"
-    sdk = TortoiseSDK(str(tmp_path / "rebuild.db"), event_log_path=str(journal))
+    sdk = _make_journaled_sdk(sdk_factory, journal)
     cp = FakeControlPlane(tables={"connectors": []})
     conn = _seed_connector(cp)
     feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
@@ -1469,13 +1853,17 @@ def test_rebuild_all_and_record_projection_rebuild_parity(sdk_factory, tmp_path)
     rebuilt_r1 = sdk.get_entity(r1["event_id"], cache_only=True)
     assert rebuilt_r2["supersedesEventId"] == r1["event_id"]
     assert rebuilt_r1["status"] == "superseded" and rebuilt_r1["supersededBy"] == r2["event_id"]
+    assert rebuilt_r1["quantityMinor"] == 50
     assert int(sdk._get_proj().g.ro_query(
         "MATCH (:Event)-[r:aboutEvent]->(:Event) RETURN count(r)"
     ).result_set[0][0]) == 0
     assert int(sdk._get_proj().g.ro_query(
-        "MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(e)",
+        "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
         params={"eid": r2["event_id"]},
     ).result_set[0][0]) >= 1
+    readings_rebuilt = gj.latest_readings(sdk, r1["indicator_id"])
+    assert [rd.reading_id for rd in readings_rebuilt] == [r2["event_id"]]
+    assert readings_rebuilt[0].value == 75.0
 
     # 2. Replay JSONL into REAL Postgres/PGlite SQL tables & read RecordView from real SQL rows (JSONL absent!)
     assert journal.exists()
@@ -1580,15 +1968,20 @@ def test_rebuild_all_and_record_projection_rebuild_parity(sdk_factory, tmp_path)
 # ── 7. Five-surface erasure: scope, boundary scrub, >1k paging, barriers ────
 
 
-def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_factory, monkeypatch) -> None:
-    """Fail-closed scope guard, cust_1 vs cust_10 + dict-key scrub, >1k/partial-cap paging, empty connector_id, unrelated source, & bidirectional Barrier races."""
-    sdk = sdk_factory()
+def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_factory, tmp_path, monkeypatch) -> None:
+    """Fail-closed scope guard (alone & paired), cust_1 vs cust_10 + dict-key scrub, >1k/partial-cap paging, interrupted erasure across disconnect/reconnect + rebuild, & genuinely overlapping races."""
+    events_dir = tmp_path / "events_erasure"
+    events_dir.mkdir()
+    journal = events_dir / "events.jsonl"
+    sdk = _make_journaled_sdk(sdk_factory, journal)
     cp = FakeControlPlane(tables={"connectors": []})
     conn = _seed_connector(cp, logical_source_key="synthetic_feed:acct_erasure")
     other_conn = _seed_connector(cp, source_type="other_feed", logical_source_key="other_feed:acct_99")
     feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
     coord_1 = "synthetic_feed:acct_erasure:cust_1"
     coord_10 = "synthetic_feed:acct_erasure:cust_10"
+    coord_interrupted = "synthetic_feed:acct_erasure:cust_interrupted"
+    coord_post_disconn = "synthetic_feed:acct_erasure:cust_post_disconn"
 
     owned = feed.project_reading_event(
         reading=_make_reading(
@@ -1609,6 +2002,16 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
             payload_hash="h-owned-10",
         ),
         snapshot_run_id="run-owned-10",
+    )
+    interrupted_res = feed.project_reading_event(
+        reading=_make_reading(
+            conn["id"],
+            metric_key="cust_mrr_interrupted",
+            logical_source_key="synthetic_feed:acct_erasure",
+            external_coordinate=coord_interrupted,
+            payload_hash="h-interrupted-1",
+        ),
+        snapshot_run_id="run-interrupted-1",
     )
     # Unrelated source sharing the same coordinate string must stay untouched
     unrelated_src_res = project_indicator_reading(
@@ -1643,18 +2046,19 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
     dlq = [{"payload": coord_1}, {"by_key": {"cust_1": "drop"}}, {"payload": coord_10}]
     callbacks_called: list[str] = []
     for bad_id in (unrelated["id"], bad_bind["id"], bad_no_owner["id"]):
-        with pytest.raises(ValueError, match="outside authorized scope"):
-            erase_customer_pii(
-                cp,
-                sdk=sdk,
-                org_id=ORG_A,
-                connector_id=conn["id"],
-                external_coordinate=coord_1,
-                graph_entity_ids=[owned["event_id"], bad_id],
-                dead_letter_buffer=dlq,
-                record_redact_cb=lambda c: callbacks_called.append(f"redact:{c}"),
-                vector_purge_cb=lambda c: callbacks_called.append(f"vector:{c}"),
-            )
+        for requested in ([owned["event_id"], bad_id], [bad_id]):
+            with pytest.raises(ValueError, match="outside authorized scope"):
+                erase_customer_pii(
+                    cp,
+                    sdk=sdk,
+                    org_id=ORG_A,
+                    connector_id=conn["id"],
+                    external_coordinate=coord_1,
+                    graph_entity_ids=requested,
+                    dead_letter_buffer=dlq,
+                    record_redact_cb=lambda c: callbacks_called.append(f"redact:{c}"),
+                    vector_purge_cb=lambda c: callbacks_called.append(f"vector:{c}"),
+                )
     assert cp.tables.get("connector_erasure_tombstones", []) == []
     assert sdk.get_entity(owned["event_id"], cache_only=True).get("id") == owned["event_id"]
     assert len(dlq) == 3 and callbacks_called == []
@@ -1749,17 +2153,40 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
     assert sdk.get_entity(unrelated_src_res["event_id"], cache_only=True).get("id") == unrelated_src_res["event_id"]
     assert any(r["connector_id"] == other_conn["id"] for r in rows_table)
 
+    # Interrupted erasure BEFORE staging/graph cleanup -> tombstone persists across disconnect/reconnect!
+    real_del_rows = sc.snapshot_rows_delete_by_coordinate
+    with monkeypatch.context() as mp:
+        def _abort_after_tombstone(*_a, **_kw):
+            raise RuntimeError("simulated crash after tombstone write")
+
+        mp.setattr(sc, "snapshot_rows_delete_by_coordinate", _abort_after_tombstone)
+        with pytest.raises(RuntimeError, match="simulated crash after tombstone"):
+            erase_customer_pii(
+                cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"],
+                external_coordinate=coord_interrupted,
+            )
+    # Tombstone IS already persisted despite crash; event still on graph prior to reconcile
+    assert any(
+        t["external_coordinate"] == coord_interrupted
+        for t in cp.tables["connector_erasure_tombstones"]
+    )
+    # Clean up remaining live graph entity via reconcile_erased_after_rebuild before disconnect
+    assert reconcile_erased_after_rebuild(
+        cp, sdk, org_id=ORG_A, connector_id=conn["id"],
+    ) == 1
+    assert sdk.get_entity(interrupted_res["event_id"], cache_only=True) == {}
+
     # Disconnect, test post-disconnect empty connector_id erasure, reconnect, and verify late delivery stays blocked
     assert sc.connector_delete(cp, ORG_A, conn["id"]) is True
-    assert len(cp.tables["connector_erasure_tombstones"]) == 1
-    assert cp.tables["connector_erasure_tombstones"][0]["connector_id"] is None
+    assert len(cp.tables["connector_erasure_tombstones"]) == 2
+    assert all(t["connector_id"] is None for t in cp.tables["connector_erasure_tombstones"])
     post_disconn = erase_customer_pii(
         cp,
         sdk=sdk,
         org_id=ORG_A,
         connector_id="",
         logical_source_key="synthetic_feed:acct_erasure",
-        external_coordinate="synthetic_feed:acct_erasure:cust_post_disconn",
+        external_coordinate=coord_post_disconn,
     )
     assert post_disconn.tombstone_recorded is True
 
@@ -1767,7 +2194,6 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
     feed_new = _SyntheticConnector(
         cp=cp, sdk=sdk, org_id=ORG_A, connector_id=reconnected["id"], expected_generation=1
     )
-    assert feed_new.admit_coordinate(coord_1) is False
     run_after = feed_new.begin_snapshot_run(
         provider="synthetic_feed",
         period_start="2026-12-05T00:00:00Z",
@@ -1775,10 +2201,23 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
         observed_at="2026-12-06T00:01:00Z",
         payload_hash="h-reconn",
     )
-    assert feed_new.persist_snapshot_rows(
-        run_id=run_after["run_id"],
-        rows=[AnalyticSnapshotRow("customer", coord_1, "2026-12-05T00:00:00Z", {"tier": "pro"})],
-    ) == 0
+    for late_coord in (coord_1, coord_interrupted, coord_post_disconn):
+        assert feed_new.admit_coordinate(late_coord) is False
+        assert feed_new.persist_snapshot_rows(
+            run_id=run_after["run_id"],
+            rows=[AnalyticSnapshotRow("customer", late_coord, "2026-12-05T00:00:00Z", {"tier": "pro"})],
+        ) == 0
+        late_pub = feed_new.project_reading_event(
+            reading=_make_reading(
+                reconnected["id"],
+                metric_key=f"late_{late_coord.rsplit(':', 1)[-1]}",
+                logical_source_key="synthetic_feed:acct_erasure",
+                external_coordinate=late_coord,
+                payload_hash=f"h-late-{late_coord}",
+            ),
+            snapshot_run_id=run_after["run_id"],
+        )
+        assert late_pub["created"] is False and late_pub["tombstoned"] is True and late_pub["event_id"] is None
 
     # 23503 FK error propagates (never swallowed as 23505 duplicate)
     with pytest.raises(RuntimeError, match="HTTP 409"):
@@ -1787,16 +2226,20 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
             logical_source_key="synthetic_feed:missing", external_coordinate="cust_x",
         )
 
-    # Bidirectional Barrier races WITHOUT a masking second erase_customer_pii call!
-    for surface, order in (
-        ("staging", "erase_first"),
-        ("staging", "writer_first"),
-        ("publication", "erase_first"),
-        ("publication", "writer_first"),
-        ("checkpoint", "erase_first"),
-        ("checkpoint", "writer_first"),
-    ):
-        race_coord = f"synthetic_feed:acct_erasure:race_{surface}_{order}"
+    # Genuinely overlapping deterministic concurrency races across staging (P0001),
+    # publication (_compensate_tombstoned_event), and checkpoint (erased_cursor_tombstoned
+    # with ':'-delimited suffix) WITHOUT a masking second erase_customer_pii call!
+    import tortoise.connectors.analytic_base as ab_mod
+
+    real_row_insert = sc.snapshot_row_insert
+    real_run_complete = sc.snapshot_run_complete
+    real_coord_tomb = ab_mod.is_coordinate_tombstoned
+    real_comp_fn = ab_mod._compensate_tombstoned_event
+    real_create_ev = sdk._create_event
+
+    def _run_overlapping_race(surface: str, order: str) -> None:
+        suffix = f"cust_race_{surface[:3]}_{order[:2]}"
+        race_coord = f"synthetic_feed:acct_erasure:{suffix}"
         run_race = feed_new.begin_snapshot_run(
             provider="synthetic_feed",
             period_start="2026-12-06T00:00:00Z",
@@ -1804,68 +2247,150 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
             observed_at="2026-12-07T00:01:00Z",
             payload_hash=f"h-{surface}-{order}",
         )
-        start_barrier = threading.Barrier(2)
-        order_barrier = threading.Barrier(2)
+        ready_for_peer = threading.Event()
+        peer_finished = threading.Event()
+        observed = {"p0001": False, "compensated": False, "ckpt_refused": False}
+        thread_errors: list[BaseException] = []
 
-        def _erase(
-            _sb: threading.Barrier = start_barrier,
-            _ob: threading.Barrier = order_barrier,
-            _order: str = order,
-            _coord: str = race_coord,
-        ) -> None:
-            _sb.wait()
-            if _order == "writer_first":
-                _ob.wait()
-            erase_customer_pii(
-                cp, sdk=sdk, org_id=ORG_A, connector_id=reconnected["id"],
-                external_coordinate=_coord,
-            )
-            if _order == "erase_first":
-                _ob.wait()
+        with monkeypatch.context() as mp:
+            if surface == "staging" and order == "erase_first":
+                def _hook_row_insert(*a, **kw):
+                    if kw.get("external_coordinate") == race_coord:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    try:
+                        return real_row_insert(*a, **kw)
+                    except Exception as exc:
+                        if getattr(exc, "pg_code", None) == "P0001":
+                            observed["p0001"] = True
+                        raise
 
-        def _work(
-            _sb: threading.Barrier = start_barrier,
-            _ob: threading.Barrier = order_barrier,
-            _order: str = order,
-            _surface: str = surface,
-            _run: dict = run_race,
-            _coord: str = race_coord,
-        ) -> None:
-            _sb.wait()
-            if _order == "erase_first":
-                _ob.wait()
-            if _surface == "staging":
-                feed_new.persist_snapshot_rows(
-                    run_id=_run["run_id"],
-                    rows=[AnalyticSnapshotRow("customer", _coord, "2026-12-06T00:00:00Z", {"n": 1})],
-                )
-            elif _surface == "publication":
-                feed_new.project_reading_event(
-                    reading=_make_reading(
-                        reconnected["id"],
-                        metric_key=f"race_m_{_order}",
-                        logical_source_key="synthetic_feed:acct_erasure",
-                        external_coordinate=_coord,
-                        payload_hash=f"h-pub-{_order}",
-                    ),
-                    snapshot_run_id=_run["run_id"],
-                )
-            elif _surface == "checkpoint":
-                with contextlib.suppress(RuntimeError):
-                    sc.snapshot_run_complete(
-                        cp, run_id=_run["run_id"], org_id=ORG_A,
-                        connector_id=reconnected["id"], expected_config_generation=1,
-                        new_cursor={"last": _coord},
+                mp.setattr(sc, "snapshot_row_insert", _hook_row_insert)
+            elif surface == "staging" and order == "writer_first":
+                def _hook_row_insert_wf(*a, **kw):
+                    res = real_row_insert(*a, **kw)
+                    if kw.get("external_coordinate") == race_coord:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return res
+
+                mp.setattr(sc, "snapshot_row_insert", _hook_row_insert_wf)
+            elif surface == "publication" and order == "erase_first":
+                def _hook_create_ev(*a, **kw):
+                    if kw.get("externalCoordinate") == race_coord:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return real_create_ev(*a, **kw)
+
+                def _hook_comp(s, eid):
+                    observed["compensated"] = True
+                    return real_comp_fn(s, eid)
+
+                mp.setattr(sdk, "_create_event", _hook_create_ev)
+                mp.setattr(ab_mod, "_compensate_tombstoned_event", _hook_comp)
+            elif surface == "publication" and order == "writer_first":
+                def _hook_tomb(*a, **kw):
+                    # Call #1 is pre-create admission check (let writer proceed);
+                    # Call #2 is post-create tombstone check inside _create_reading_event!
+                    if kw.get("external_coordinate") == race_coord and ready_for_peer.is_set():
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return real_coord_tomb(*a, **kw)
+
+                def _hook_create_ev_wf(*a, **kw):
+                    res = real_create_ev(*a, **kw)
+                    if kw.get("externalCoordinate") == race_coord:
+                        ready_for_peer.set()
+                    return res
+
+                def _hook_comp_wf(s, eid):
+                    observed["compensated"] = True
+                    return real_comp_fn(s, eid)
+
+                mp.setattr(ab_mod, "is_coordinate_tombstoned", _hook_tomb)
+                mp.setattr(sdk, "_create_event", _hook_create_ev_wf)
+                mp.setattr(ab_mod, "_compensate_tombstoned_event", _hook_comp_wf)
+            elif surface == "checkpoint" and order == "erase_first":
+                def _hook_complete_ef(*a, **kw):
+                    if kw.get("new_cursor") == {"starting_after": suffix}:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return real_run_complete(*a, **kw)
+
+                mp.setattr(sc, "snapshot_run_complete", _hook_complete_ef)
+            elif surface == "checkpoint" and order == "writer_first":
+                def _hook_complete_wf(*a, **kw):
+                    res = real_run_complete(*a, **kw)
+                    if kw.get("new_cursor") == {"starting_after": suffix}:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return res
+
+                mp.setattr(sc, "snapshot_run_complete", _hook_complete_wf)
+
+            def _erase() -> None:
+                try:
+                    assert ready_for_peer.wait(timeout=15), "writer did not reach race hook"
+                    erase_customer_pii(
+                        cp, sdk=sdk, org_id=ORG_A, connector_id=reconnected["id"],
+                        external_coordinate=race_coord,
                     )
-            if _order == "writer_first":
-                _ob.wait()
+                except BaseException as exc:
+                    thread_errors.append(exc)
+                finally:
+                    peer_finished.set()
 
-        te = threading.Thread(target=_erase)
-        tw = threading.Thread(target=_work)
-        te.start()
-        tw.start()
-        te.join()
-        tw.join()
+            def _work() -> None:
+                try:
+                    if surface == "staging":
+                        written = feed_new.persist_snapshot_rows(
+                            run_id=run_race["run_id"],
+                            rows=[AnalyticSnapshotRow("customer", race_coord, "2026-12-06T00:00:00Z", {"n": 1})],
+                        )
+                        if order == "erase_first":
+                            assert written == 0
+                    elif surface == "publication":
+                        res_pub = feed_new.project_reading_event(
+                            reading=_make_reading(
+                                reconnected["id"],
+                                metric_key=f"race_m_{order}",
+                                logical_source_key="synthetic_feed:acct_erasure",
+                                external_coordinate=race_coord,
+                                payload_hash=f"h-pub-{order}",
+                            ),
+                            snapshot_run_id=run_race["run_id"],
+                        )
+                        assert res_pub["tombstoned"] is True and res_pub["created"] is False
+                    elif surface == "checkpoint":
+                        try:
+                            feed_new.complete_snapshot_run(
+                                run_id=run_race["run_id"],
+                                sync_cursor={"starting_after": suffix},
+                            )
+                        except RuntimeError as ck_exc:
+                            if "erased_cursor_tombstoned" in str(ck_exc):
+                                observed["ckpt_refused"] = True
+                            else:
+                                raise
+                except BaseException as exc:
+                    thread_errors.append(exc)
+                    ready_for_peer.set()
+                    peer_finished.set()
+
+            te = threading.Thread(target=_erase)
+            tw = threading.Thread(target=_work)
+            te.start()
+            tw.start()
+            te.join(timeout=15)
+            tw.join(timeout=15)
+            assert not te.is_alive() and not tw.is_alive()
+            assert thread_errors == [], f"race thread error(s): {thread_errors!r}"
+
+        if surface == "staging" and order == "erase_first":
+            assert observed["p0001"] is True
+        elif surface == "publication":
+            assert observed["compensated"] is True
+        elif surface == "checkpoint" and order == "erase_first":
+            assert observed["ckpt_refused"] is True
 
         # NO masking second erase_customer_pii call!
         surviving_rows = [
@@ -1880,6 +2405,61 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
         assert int(surviving_events) == 0
         if surface == "checkpoint":
             conn_chk = sc.connector_by_id(cp, ORG_A, reconnected["id"])
-            assert not (isinstance(conn_chk.get("sync_cursor"), dict) and conn_chk["sync_cursor"].get("last") == race_coord)
+            assert not (isinstance(conn_chk.get("sync_cursor"), dict) and conn_chk["sync_cursor"].get("starting_after") == suffix)
 
+    for surface, order in (
+        ("staging", "erase_first"),
+        ("staging", "writer_first"),
+        ("publication", "erase_first"),
+        ("publication", "writer_first"),
+        ("checkpoint", "erase_first"),
+        ("checkpoint", "writer_first"),
+    ):
+        _run_overlapping_race(surface, order)
+
+    # Full rebuild_all + PGlite rebuild_from_record + reconcile_erased_after_rebuild prove ZERO resurrection
+    # across coord_1, coord_interrupted, coord_post_disconn, and all race coordinates while preserving sibling/unrelated!
+    sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+    with open(journal, encoding="utf-8") as fh:
+        erasure_journal = [json.loads(line) for line in fh if line.strip()]
+    pg_conn, is_psycopg = _open_real_record_conn(ORG_A, GRAPH_A)
+    try:
+        if is_psycopg:
+            cur = pg_conn.cursor()
+            cur.execute("SET LOCAL ROLE tortoise_record_app")
+            rp.replay(erasure_journal, pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.commit()
+            cur = pg_conn.cursor()
+            cur.execute("SET LOCAL ROLE tortoise_record_app")
+            erasure_view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.commit()
+        else:
+            pg_conn.exec_raw("BEGIN; SET LOCAL ROLE tortoise_record_app;")
+            rp.replay(erasure_journal, pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.exec_raw("COMMIT;")
+            pg_conn.exec_raw("BEGIN; SET LOCAL ROLE tortoise_record_app;")
+            erasure_view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.exec_raw("COMMIT;")
+
+        fresh_rec = sdk_factory()
+        fresh_rec._get_proj().rebuild_from_record(erasure_view, confirm_destructive=True)
+        for check_sdk in (sdk, fresh_rec):
+            assert reconcile_erased_after_rebuild(
+                cp, check_sdk, org_id=ORG_A, connector_id=reconnected["id"],
+            ) == 0
+            assert check_sdk.get_entity(owned["event_id"], cache_only=True) == {}
+            assert check_sdk.get_entity(interrupted_res["event_id"], cache_only=True) == {}
+            for erased_c in (coord_1, coord_interrupted, coord_post_disconn):
+                in_scope_cnt = int(check_sdk._get_proj().g.ro_query(
+                    "MATCH (e:Event {externalCoordinate: $c, logicalSourceKey: $lsk}) RETURN count(e)",
+                    params={"c": erased_c, "lsk": "synthetic_feed:acct_erasure"},
+                ).result_set[0][0])
+                assert in_scope_cnt == 0
+            assert check_sdk.get_entity(sibling_10["event_id"], cache_only=True).get("id") == sibling_10["event_id"]
+            assert check_sdk.get_entity(unrelated_src_res["event_id"], cache_only=True).get("id") == unrelated_src_res["event_id"]
+        fresh_rec.close()
+    finally:
+        pg_conn.close()
+
+    _ = real_del_rows  # keep reference clarity
     sdk.close()

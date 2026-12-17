@@ -24,6 +24,7 @@ Provider-neutral base contract for analytic connectors:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import math
 import re
@@ -82,7 +83,7 @@ __all__ = [
 
 _logger = logging.getLogger(__name__)
 
-#: Provider slug syntax matching migration 20261217000001.
+#: Provider slug syntax matching migration 20261217020000.
 _PROVIDER_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 
 #: Marker written where an erased token used to be in cursors/watermarks/errors.
@@ -1297,14 +1298,19 @@ def _wire_source_node(sdk: Any, *, source_url: str, source_kind: str) -> None:
         require_non_empty=(not existed_before and _has_durable_store(sdk)))
 
 
-def _verify_reading_edges(
+def _origin_reading_event_id(origin_key: str) -> str:
+    """Deterministic Event ID for :func:`project_indicator_reading` retries."""
+    digest = hashlib.sha256(origin_key.encode("utf-8")).hexdigest()[:32]
+    return f"reading:{digest}:rev1"
+
+
+def _has_source_references_edge(
     sdk: Any,
     *,
     source_url: str,
     event_id: str,
-    indicator_id: str | None = None,
-) -> None:
-    """Verify both durable edges ``(Source)-[:references]->(Event)`` and ``(Event)-[:aboutObject]->(Object)``."""
+) -> bool:
+    """Return True iff ``(Source)-[:references]->(Event)`` exists in FalkorDB."""
     g = sdk._get_proj().g
     rows = g.ro_query(
         "MATCH (s:Source)-[:references]->(e:Event) "
@@ -1324,14 +1330,17 @@ def _verify_reading_edges(
             if rows_any and rows_any[0] and rows_any[0][0] is not None
             else 0
         )
-    if linked < 1:
-        raise IncompleteFeedProjectionError(
-            f"provenance edge (Source {source_url!r})-[:references]->(Event "
-            f"{event_id!r}) did not land",
-            operation="verify_source_references_edge",
-            target_id=event_id,
-            reason="missing_references_edge",
-        )
+    return linked >= 1
+
+
+def _has_about_object_edge(
+    sdk: Any,
+    *,
+    event_id: str,
+    indicator_id: str | None = None,
+) -> bool:
+    """Return True iff ``(Event)-[:aboutObject]->(Object)`` exists in FalkorDB."""
+    g = sdk._get_proj().g
     if indicator_id:
         about_rows = g.ro_query(
             "MATCH (e:Event)-[:aboutObject]->(o:Object) "
@@ -1349,7 +1358,67 @@ def _verify_reading_edges(
         if about_rows and about_rows[0] and about_rows[0][0] is not None
         else 0
     )
-    if about_cnt < 1:
+    return about_cnt >= 1
+
+
+def _repair_about_object_edge(
+    sdk: Any,
+    *,
+    event_id: str,
+    indicator_id: str,
+) -> None:
+    """Durably emit ``DirectEdgeCreated`` and apply ``aboutObject`` to FalkorDB."""
+    from tortoise.live import reading_event_lock_for
+    from tortoise.projection import _live_write_scope
+
+    edge_ws: list[Any] = []
+    edge_rs: list[Any] = []
+    edge_ok = sdk._emit_event(
+        "DirectEdgeCreated",
+        id=f"{event_id}->{indicator_id}:aboutObject",
+        src=event_id,
+        tgt=indicator_id,
+        edge_type="aboutObject",
+        source_label="Event",
+        target_label="Object",
+        write_sink=edge_ws,
+        record_sink=edge_rs,
+    )
+    sdk._verify_strict_durable_outcome(
+        "about_edge:aboutObject",
+        f"{event_id}->{indicator_id}",
+        edge_ws,
+        edge_rs,
+        emitted=edge_ok,
+    )
+    proj = sdk._get_proj()
+    with reading_event_lock_for(event_id), _live_write_scope("create_entity"):
+        proj.create_about_edge(
+            event_id,
+            indicator_id,
+            "aboutObject",
+            target_label="Object",
+            emit_record=False,
+        )
+
+
+def _verify_reading_edges(
+    sdk: Any,
+    *,
+    source_url: str,
+    event_id: str,
+    indicator_id: str | None = None,
+) -> None:
+    """Verify both durable edges ``(Source)-[:references]->(Event)`` and ``(Event)-[:aboutObject]->(Object)``."""
+    if not _has_source_references_edge(sdk, source_url=source_url, event_id=event_id):
+        raise IncompleteFeedProjectionError(
+            f"provenance edge (Source {source_url!r})-[:references]->(Event "
+            f"{event_id!r}) did not land",
+            operation="verify_source_references_edge",
+            target_id=event_id,
+            reason="missing_references_edge",
+        )
+    if not _has_about_object_edge(sdk, event_id=event_id, indicator_id=indicator_id):
         raise IncompleteFeedProjectionError(
             f"aboutObject edge (Event {event_id!r})-[:aboutObject]->"
             f"(Object {indicator_id or '?'!r}) did not land",
@@ -1374,6 +1443,62 @@ def _compensate_tombstoned_event(sdk: Any, event_id: str) -> dict[str, Any]:
         "event_id": None,
         "indicator_id": None,
     }
+
+
+def _project_spec_reading_event(
+    sdk: Any,
+    spec: ReadingSpec,
+    *,
+    indicator_id: str,
+    event_id: str,
+    connector_id: str | None,
+    logical_source_key: str | None,
+    org_id: str | None,
+    operation: str,
+) -> str:
+    """Upsert Source + Event durably with deterministic ``_server_id``."""
+    _wire_source_node(sdk, source_url=spec.source_url, source_kind=spec.source_kind)
+
+    extra_scope: dict[str, Any] = {}
+    if connector_id or spec.connector_id:
+        extra_scope["connectorId"] = str(connector_id or spec.connector_id)
+    if logical_source_key or spec.logical_source_key:
+        extra_scope["logicalSourceKey"] = str(
+            logical_source_key or spec.logical_source_key)
+    if org_id:
+        extra_scope["orgId"] = str(org_id)
+
+    ws: list[Any] = []
+    rs: list[Any] = []
+    event = sdk._create_event(
+        f"{spec.indicator_slug} reading",
+        "measurement",
+        _server_id=event_id,
+        aboutObject=indicator_id,
+        startedAt=spec.started_at,
+        periodStart=spec.period_start,
+        periodEnd=spec.period_end,
+        definitionVersion=spec.definition_version,
+        originKey=spec.origin_key,
+        admissionScope=spec.admission_scope,
+        sourceUrl=spec.source_url,
+        sourceKind=spec.source_kind,
+        _write_sink=ws,
+        _record_sink=rs,
+        _strict_durable=True,
+        **_coordinate_prop(spec.external_coordinate),
+        **extra_scope,
+        **dict(spec.value_props),
+    )
+    created_id = event.get("id") or event.get("eventId")
+    if not created_id:
+        raise IncompleteFeedProjectionError(
+            f"failed to mint a reading Event for {spec.indicator_slug!r}")
+    created_id = str(created_id)
+    _assert_write_landed(
+        ws, rs, entity_id=created_id, operation=operation,
+        require_non_empty=_has_durable_store(sdk))
+    return created_id
 
 
 def project_indicator_reading(
@@ -1415,6 +1540,23 @@ def project_indicator_reading(
     indicator_id = _ensure_indicator(sdk, spec)
     existing = _find_live_event_by_origin_key(sdk, spec.origin_key)
     if existing is not None:
+        has_ref = _has_source_references_edge(
+            sdk, source_url=spec.source_url, event_id=existing)
+        has_about = _has_about_object_edge(
+            sdk, event_id=existing, indicator_id=indicator_id)
+        if not has_ref:
+            _project_spec_reading_event(
+                sdk, spec,
+                indicator_id=indicator_id,
+                event_id=existing,
+                connector_id=connector_id,
+                logical_source_key=logical_source_key,
+                org_id=org_id,
+                operation="repair_reading_event",
+            )
+        elif not has_about:
+            _repair_about_object_edge(
+                sdk, event_id=existing, indicator_id=indicator_id)
         _verify_reading_edges(
             sdk, source_url=spec.source_url, event_id=existing,
             indicator_id=indicator_id)
@@ -1425,46 +1567,15 @@ def project_indicator_reading(
         }
 
     # Upsert Source first so a Source write failure never leaves an orphan Event.
-    _wire_source_node(sdk, source_url=spec.source_url, source_kind=spec.source_kind)
-
-    extra_scope: dict[str, Any] = {}
-    if connector_id or spec.connector_id:
-        extra_scope["connectorId"] = str(connector_id or spec.connector_id)
-    if logical_source_key or spec.logical_source_key:
-        extra_scope["logicalSourceKey"] = str(
-            logical_source_key or spec.logical_source_key)
-    if org_id:
-        extra_scope["orgId"] = str(org_id)
-
-    ws: list[Any] = []
-    rs: list[Any] = []
-    event = sdk._create_event(
-        f"{spec.indicator_slug} reading",
-        "measurement",
-        aboutObject=indicator_id,
-        startedAt=spec.started_at,
-        periodStart=spec.period_start,
-        periodEnd=spec.period_end,
-        definitionVersion=spec.definition_version,
-        originKey=spec.origin_key,
-        admissionScope=spec.admission_scope,
-        sourceUrl=spec.source_url,
-        sourceKind=spec.source_kind,
-        _write_sink=ws,
-        _record_sink=rs,
-        _strict_durable=True,
-        **_coordinate_prop(spec.external_coordinate),
-        **extra_scope,
-        **dict(spec.value_props),
+    event_id = _project_spec_reading_event(
+        sdk, spec,
+        indicator_id=indicator_id,
+        event_id=_origin_reading_event_id(spec.origin_key),
+        connector_id=connector_id,
+        logical_source_key=logical_source_key,
+        org_id=org_id,
+        operation="create_reading_event",
     )
-    event_id = event.get("id") or event.get("eventId")
-    if not event_id:
-        raise IncompleteFeedProjectionError(
-            f"failed to mint a reading Event for {spec.indicator_slug!r}")
-    event_id = str(event_id)
-    _assert_write_landed(
-        ws, rs, entity_id=event_id, operation="create_reading_event",
-        require_non_empty=_has_durable_store(sdk))
     if (
         spec.external_coordinate
         and cp is not None
@@ -1703,10 +1814,23 @@ class AnalyticFeedConnector:
             return single
 
         by_id = {str(p["id"]): p for p in live_list if p.get("id")}
-        newest = live_list[0]
-        newest_id = str(newest.get("id") or "")
+        pointed_to = {
+            str(p["supersedesEventId"])
+            for p in live_list
+            if isinstance(p.get("supersedesEventId"), str) and p["supersedesEventId"]
+        }
+        heads = [p for p in live_list if str(p.get("id") or "") not in pointed_to]
+        if len(heads) != 1 or not heads[0].get("id"):
+            raise IncompleteFeedProjectionError(
+                f"ambiguous live readings ({len(live_list)}) for coordinate {coordinate!r}",
+                operation="resolve_live_reading",
+                target_id=coordinate,
+                reason="ambiguous_live_readings",
+            )
+        newest = heads[0]
+        newest_id = str(newest["id"])
         chain_pairs: list[tuple[str, str]] = []
-        visited_ids: set[str] = {newest_id} if newest_id else set()
+        visited_ids: set[str] = {newest_id}
         cur = newest
         while cur is not None:
             cur_id = str(cur.get("id") or "")
@@ -1812,6 +1936,24 @@ class AnalyticFeedConnector:
         ).result_set
         return str(rows[0][0]) if rows and rows[0] and rows[0][0] else None
 
+    def _reading_to_spec(self, reading: AnalyticReading) -> ReadingSpec:
+        return ReadingSpec(
+            indicator_slug=reading.indicator_slug,
+            indicator_name=reading.indicator_name,
+            value_props=reading.value_props,
+            started_at=reading.started_at,
+            period_start=reading.window_start,
+            period_end=reading.window_end,
+            definition_version=reading.definition_version,
+            source_url=reading.source_uri,
+            source_kind=reading.source_kind,
+            origin_key=reading.snapshot_key.coordinate(),
+            admission_scope=reading.admission_scope,
+            external_coordinate=reading.external_coordinate,
+            connector_id=self.connector_id,
+            logical_source_key=self.logical_source_key,
+        )
+
     def _create_reading_event(
         self,
         *,
@@ -1820,6 +1962,7 @@ class AnalyticFeedConnector:
         revision: int,
         supersedes_event_id: str | None,
         indicator_id: str,
+        event_id_override: str | None = None,
     ) -> str:
         """Mint the ``:Event`` for one reading revision and verify all writes."""
         _validate_reading_value_props(reading.value_props)
@@ -1863,6 +2006,7 @@ class AnalyticFeedConnector:
         event = self.sdk._create_event(
             f"{reading.indicator_slug} reading",
             "measurement",
+            _server_id=event_id_override or reading.snapshot_key.event_id(revision),
             aboutObject=indicator_id,
             _write_sink=ws,
             _record_sink=rs,
@@ -1936,6 +2080,36 @@ class AnalyticFeedConnector:
             )
             if same_content:
                 indicator_id = self._indicator_of(old_event_id)
+                if indicator_id is None:
+                    indicator_id = _ensure_indicator(
+                        self.sdk, self._reading_to_spec(reading))
+                has_ref = _has_source_references_edge(
+                    self.sdk, source_url=reading.source_uri, event_id=old_event_id)
+                has_about = _has_about_object_edge(
+                    self.sdk, event_id=old_event_id, indicator_id=indicator_id)
+                existing_rev = int(existing.get("revision") or 1)
+                if not has_ref:
+                    sup_id = existing.get("supersedesEventId")
+                    repaired = self._create_reading_event(
+                        reading=reading,
+                        snapshot_run_id=str(existing.get("snapshotRunId") or snapshot_run_id),
+                        revision=existing_rev,
+                        supersedes_event_id=sup_id if isinstance(sup_id, str) and sup_id else None,
+                        indicator_id=indicator_id,
+                        event_id_override=old_event_id,
+                    )
+                    if not repaired:
+                        return {
+                            "erased": True,
+                            "event_id": None,
+                            "indicator_id": None,
+                            "revision": 0,
+                            "created": False,
+                            "tombstoned": True,
+                        }
+                elif not has_about:
+                    _repair_about_object_edge(
+                        self.sdk, event_id=old_event_id, indicator_id=indicator_id)
                 _verify_reading_edges(
                     self.sdk,
                     source_url=reading.source_uri,
@@ -1945,7 +2119,7 @@ class AnalyticFeedConnector:
                 return {
                     "event_id": old_event_id,
                     "indicator_id": indicator_id,
-                    "revision": int(existing.get("revision") or 1),
+                    "revision": existing_rev,
                     "created": False,
                 }
             return self.supersede_reading_event(
@@ -1955,22 +2129,7 @@ class AnalyticFeedConnector:
                 snapshot_run_id=snapshot_run_id,
             )
 
-        indicator_id = _ensure_indicator(self.sdk, ReadingSpec(
-            indicator_slug=reading.indicator_slug,
-            indicator_name=reading.indicator_name,
-            value_props=reading.value_props,
-            started_at=reading.started_at,
-            period_start=reading.window_start,
-            period_end=reading.window_end,
-            definition_version=reading.definition_version,
-            source_url=reading.source_uri,
-            source_kind=reading.source_kind,
-            origin_key=coord,
-            admission_scope=reading.admission_scope,
-            external_coordinate=reading.external_coordinate,
-            connector_id=self.connector_id,
-            logical_source_key=self.logical_source_key,
-        ))
+        indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
         event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,

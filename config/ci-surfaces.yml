@@ -17298,7 +17298,7 @@ durations:
   # Refresh from the
   # first post-merge run that includes it.
   test_connector_oauth_flow.py: 0.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
-  test_analytic_feed_base.py: 21.0  # #16575: measured coarse behavioral analytic-feed suite; refresh from CI junit after merge
+  test_analytic_feed_base.py: 23.8  # #16575: measured coarse behavioral analytic-feed suite (23.80s standalone); refresh from CI junit after merge
   test_cypher_regex_guard_3595.py: 0.3  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_definite_description_backfill_5059.py: 1.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.9
   test_document_source_gold.py: 0.2  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1

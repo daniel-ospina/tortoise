@@ -63,7 +63,7 @@ UUID_FILTER_COLUMNS: set[tuple[str, str]] = {
     # literal exactly as PostgREST does, or it stays green against the
     # production 500 (#2642 re-review P2).
     ("connectors", "id"),
-    # #16575 (migration 20261217000001): analytic-feed staging & tombstone UUIDs.
+    # #16575 (migration 20261217020000): analytic-feed staging & tombstone UUIDs.
     ("connector_snapshot_runs", "run_id"),
     ("connector_snapshot_runs", "connector_id"),
     ("connector_snapshot_rows", "row_id"),
@@ -155,7 +155,7 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("concept_scheme", "created_at"),
     ("concept_scheme", "updated_at"),
     ("connectors", "updated_at"),
-    # #16575 (migration 20261217000001): analytic-feed staging & tombstone timestamptz columns.
+    # #16575 (migration 20261217020000): analytic-feed staging & tombstone timestamptz columns.
     ("connector_snapshot_runs", "period_start"),
     ("connector_snapshot_runs", "period_end"),
     ("connector_snapshot_runs", "observed_at"),
@@ -414,6 +414,33 @@ def _as_dt(value):
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _tombstone_tokens(coords: set[str]) -> set[str]:
+    """Expand tombstoned coordinates into boundary-matched tokens (full + ``:`` suffix >= 4)."""
+    tokens: set[str] = set()
+    for raw in coords:
+        coord = str(raw or "")
+        if not coord:
+            continue
+        tokens.add(coord)
+        _, sep, suffix = coord.rpartition(":")
+        if sep and len(suffix) >= 4:
+            tokens.add(suffix)
+    return tokens
+
+
+def _cursor_matches_tombstone(cursor: object, tokens: set[str]) -> bool:
+    if cursor is None or not tokens:
+        return False
+    cursor_text = json.dumps(cursor, sort_keys=True)
+    for tok in tokens:
+        pat = re.compile(
+            rf"(?<![A-Za-z0-9_-]){re.escape(tok)}(?![A-Za-z0-9_-])"
+        )
+        if pat.search(cursor_text):
+            return True
+    return False
 
 
 class FakeControlPlane:
@@ -791,6 +818,7 @@ class FakeControlPlane:
                     and t.get("logical_source_key") == logical_key
                     and t.get("external_coordinate")
                 }
+                tombstone_tokens = _tombstone_tokens(tombstoned_coords)
                 if tombstoned_coords:
                     for sr in self.tables.get("connector_snapshot_rows", []):
                         if (
@@ -809,20 +837,17 @@ class FakeControlPlane:
                         if new_cursor is not None
                         else run.get("watermark_cursor_snapshot")
                     )
-                    if effective_cursor is not None:
-                        cursor_text = json.dumps(effective_cursor, sort_keys=True)
-                        for coord in tombstoned_coords:
-                            pat = re.compile(
-                                rf"(?<![A-Za-z0-9_-]){re.escape(str(coord))}(?![A-Za-z0-9_-])"
-                            )
-                            if pat.search(cursor_text):
-                                return {
-                                    "committed": False,
-                                    "cursor_advanced": False,
-                                    "reason": "erased_cursor_tombstoned",
-                                    "config_generation": actual_gen,
-                                }
+                    if _cursor_matches_tombstone(effective_cursor, tombstone_tokens):
+                        return {
+                            "committed": False,
+                            "cursor_advanced": False,
+                            "reason": "erased_cursor_tombstoned",
+                            "config_generation": actual_gen,
+                        }
 
+                prev_status = run.get("status")
+                prev_completed_at = run.get("completed_at")
+                prev_watermark = run.get("watermark_cursor_snapshot")
                 now_iso = _utcnow().isoformat()
                 run["status"] = "committed"
                 run["completed_at"] = now_iso
@@ -885,6 +910,16 @@ class FakeControlPlane:
                     if cursor_carrier is not None
                     else None
                 )
+                if _cursor_matches_tombstone(frontier_cursor, tombstone_tokens):
+                    run["status"] = prev_status
+                    run["completed_at"] = prev_completed_at
+                    run["watermark_cursor_snapshot"] = prev_watermark
+                    return {
+                        "committed": False,
+                        "cursor_advanced": False,
+                        "reason": "erased_cursor_tombstoned",
+                        "config_generation": actual_gen,
+                    }
                 if frontier_cursor is not None:
                     conn["sync_cursor"] = dict(frontier_cursor)
                 if earliest_incomplete is None:
@@ -2765,7 +2800,7 @@ class FakeControlPlane:
             ]
             if table == "connectors" and removed_rows:
                 removed_ids = {str(r.get("id")) for r in removed_rows if r.get("id")}
-                # Migration 20261217000001 FK parity:
+                # Migration 20261217020000 FK parity:
                 # - connector_erasure_tombstones.connector_id ON DELETE SET NULL
                 # - connector_snapshot_runs / connector_snapshot_rows ON DELETE CASCADE
                 for tb in self.tables.get("connector_erasure_tombstones", []):

@@ -1,8 +1,8 @@
 -- ============================================================================
--- Migration 20261217000001: Provider-neutral analytic-feed Postgres staging,
+-- Migration 20261217020000: Provider-neutral analytic-feed Postgres staging,
 -- durable erasure tombstones, and atomic fenced snapshot commit RPC (#16575)
 -- ----------------------------------------------------------------------------
--- Idempotent forward migration sorting strictly after 20261216235959.
+-- Idempotent forward migration sorting strictly after 20261217010000.
 --
 -- 1. Widens public.connectors:
 --    - replaces the static source_type CHECK with a provider-neutral slug
@@ -255,6 +255,7 @@ DECLARE
     v_earliest_incomplete timestamptz;
     v_frontier_run_id UUID;
     v_frontier_cursor JSONB;
+    v_frontier_cursor_text TEXT;
 BEGIN
     IF p_expected_config_generation IS NULL THEN
         RETURN jsonb_build_object(
@@ -289,7 +290,7 @@ BEGIN
         );
     END IF;
 
-    SELECT run_id, period_start, period_end, config_generation, status, watermark_cursor_snapshot
+    SELECT run_id, period_start, period_end, config_generation, status, completed_at, watermark_cursor_snapshot
       INTO v_run
       FROM public.connector_snapshot_runs
      WHERE run_id = p_run_id
@@ -349,10 +350,24 @@ BEGIN
          WHERE t.org_id = p_org_id
            AND t.logical_source_key = v_logical_key
            AND t.external_coordinate <> ''
-           AND v_cursor_text ~ (
-               '(^|[^A-Za-z0-9_-])'
-               || regexp_replace(t.external_coordinate, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
-               || '($|[^A-Za-z0-9_-])'
+           AND (
+               v_cursor_text ~ (
+                   '(^|[^A-Za-z0-9_-])'
+                   || regexp_replace(t.external_coordinate, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
+                   || '($|[^A-Za-z0-9_-])'
+               )
+               OR (
+                   position(':' in t.external_coordinate) > 0
+                   AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
+                   AND v_cursor_text ~ (
+                       '(^|[^A-Za-z0-9_-])'
+                       || regexp_replace(
+                           reverse(split_part(reverse(t.external_coordinate), ':', 1)),
+                           '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
+                       )
+                       || '($|[^A-Za-z0-9_-])'
+                   )
+               )
            )
     ) THEN
         RETURN jsonb_build_object(
@@ -429,6 +444,48 @@ BEGIN
      ORDER BY r.period_end DESC, r.period_start DESC, r.completed_at DESC NULLS LAST,
               r.observed_at DESC, r.created_at DESC
      LIMIT 1;
+
+    v_frontier_cursor_text := v_frontier_cursor::text;
+    IF v_frontier_cursor_text IS NOT NULL AND v_frontier_cursor_text <> '' AND EXISTS (
+        SELECT 1
+          FROM public.connector_erasure_tombstones t
+         WHERE t.org_id = p_org_id
+           AND t.logical_source_key = v_logical_key
+           AND t.external_coordinate <> ''
+           AND (
+               v_frontier_cursor_text ~ (
+                   '(^|[^A-Za-z0-9_-])'
+                   || regexp_replace(t.external_coordinate, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
+                   || '($|[^A-Za-z0-9_-])'
+               )
+               OR (
+                   position(':' in t.external_coordinate) > 0
+                   AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
+                   AND v_frontier_cursor_text ~ (
+                       '(^|[^A-Za-z0-9_-])'
+                       || regexp_replace(
+                           reverse(split_part(reverse(t.external_coordinate), ':', 1)),
+                           '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
+                       )
+                       || '($|[^A-Za-z0-9_-])'
+                   )
+               )
+           )
+    ) THEN
+        UPDATE public.connector_snapshot_runs
+           SET status = v_run.status,
+               completed_at = v_run.completed_at,
+               watermark_cursor_snapshot = v_run.watermark_cursor_snapshot
+         WHERE run_id = p_run_id
+           AND org_id = p_org_id
+           AND connector_id = p_connector_id;
+        RETURN jsonb_build_object(
+            'committed', false,
+            'cursor_advanced', false,
+            'reason', 'erased_cursor_tombstoned',
+            'config_generation', v_actual_gen
+        );
+    END IF;
 
     UPDATE public.connectors
        SET sync_status = CASE

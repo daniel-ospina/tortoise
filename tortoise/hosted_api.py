@@ -55818,8 +55818,13 @@ def _connector_visible_to_caller(org: dict, row: dict) -> bool:
     if allowed_scopes is not None:
         if row_scope not in set(allowed_scopes):
             return False
-    elif org.get("role") == "member" and row_scope != "org:default":
-        return False
+    elif row_scope != "org:default":
+        caller_scope = org.get("admission_scope")
+        caller_role = org.get("membership_role") or org.get("role")
+        if isinstance(caller_scope, str) and caller_scope == row_scope:
+            pass
+        elif caller_role not in (None, "owner", "admin"):
+            return False
     return True
 
 
@@ -56073,6 +56078,17 @@ async def create_connector(
     )
     org_id = org["org_id"]
     if is_supabase_enabled():
+        if not _connector_visible_to_caller(
+            org,
+            {
+                "graph_id": body.graph_id,
+                "admission_scope": body.admission_scope or "org:default",
+            },
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Caller is not authorized for the requested connector graph_id or admission_scope",
+            )
         try:
             # #4350/#3498: the seam blocks on HTTP; run it off the loop. Domain
             # errors propagate unchanged, so the 409 mapping below still holds.
@@ -56161,6 +56177,15 @@ async def update_connector(
             op="connector_by_id")
         if not current or not _connector_visible_to_caller(org, current):
             raise HTTPException(status_code=404, detail="Connector not found")
+        proposed = {
+            **current,
+            **{k: updates[k] for k in ("graph_id", "admission_scope") if k in updates},
+        }
+        if not _connector_visible_to_caller(org, proposed):
+            raise HTTPException(
+                status_code=403,
+                detail="Caller is not authorized for the target connector graph_id or admission_scope",
+            )
         await _cp_offload(
             lambda: _verify_analytic_connector_progress_patch(
                 control,

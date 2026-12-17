@@ -78180,11 +78180,14 @@ class TortoiseSDK:
                 ev, surface="create_source")
         source_id = _resolved_src.id if _resolved_src.exists else mint_source_id()
         ev["id"] = source_id
-        _strict_src_pre_emitted = False
+        _strict_src_handled = False
         if _strict_durable_write_mode.get():
             _sd_stored_src = self._get_entity(source_id) or None if _resolved_src.exists else None
             if _sd_stored_src is None and not _resolved_src.exists:
                 _sd_stored_src = self._lookup_source_by_url_in_record(url)
+                if _sd_stored_src and _sd_stored_src.get("id"):
+                    source_id = str(_sd_stored_src["id"])
+                    ev["id"] = source_id
             _sd_payload = {k: v for k, v in ev.items() if k not in ("_merge_run_id", "__runId")}
             if _sd_stored_src and _sd_stored_src.get("sourceKind"):
                 _sd_payload["sourceKind"] = _sd_stored_src["sourceKind"]
@@ -78199,6 +78202,24 @@ class TortoiseSDK:
             from .projection.entities import _ordinary_source
             if _ordinary_source(_sd_stored_src, _sd_payload):
                 _sd_payload.setdefault("title", _sd_payload.get("url"))
+            _sd_prev_pins: dict = {}
+            if _sd_stored_src is not None:
+                _pin_rows = self._get_proj().g.ro_query(
+                    "MATCH (p:Meta {key: $pinKey}) RETURN properties(p) LIMIT 1",
+                    params={"pinKey": f"skos:Source:{source_id}"},
+                ).result_set
+                if _pin_rows and isinstance(_pin_rows[0][0], dict):
+                    _sd_prev_pins = _pin_rows[0][0]
+            _sd_needs_adoption = bool(
+                _sd_stored_src is not None
+                and not _sd_prev_pins.get("sourceUrl")
+                and _sd_stored_src.get("sourceKind") in _CONNECTOR_SOURCE_KINDS
+            )
+            _sd_pins_match = all(
+                _sd_prev_pins.get(axis) == ev[f"{axis}ConceptId"]
+                for axis in ("kind", "genre")
+                if f"{axis}ConceptId" in ev
+            )
             _sd_new_hash = _sd_payload.get("contentHash")
             _sd_old_hash = (_sd_stored_src or {}).get("contentHash")
             _sd_src_ws: list = []
@@ -78219,7 +78240,10 @@ class TortoiseSDK:
                     previousValidTo=_sd_payload["validFrom"],
                 )
                 _sd_src_emitted = True
-            elif not self._source_payload_is_noop(_sd_payload, _sd_stored_src):
+            elif _sd_needs_adoption or not (
+                self._source_payload_is_noop(_sd_payload, _sd_stored_src)
+                and _sd_pins_match
+            ):
                 _sd_src_ok = self._emit_event(
                     "SourceCreated", write_sink=_sd_src_ws, record_sink=_sd_src_rs,
                     **_sd_payload,
@@ -78230,7 +78254,7 @@ class TortoiseSDK:
                     "create_source", source_id, _sd_src_ws, _sd_src_rs,
                     emitted=_sd_src_ok,
                 )
-                _strict_src_pre_emitted = True
+            _strict_src_handled = True
         # #5024 P2-2: the pre-state rides THIS CALL's own return value, not a
         # projection-level slot. A slot is shared by every call on the SDK, so
         # two threads sharing one SDK on DIFFERENT urls (different per-url
@@ -78259,7 +78283,7 @@ class TortoiseSDK:
             _stored_before = row[0]
             if len(row) > 3 and isinstance(row[3], dict):
                 previous_pins = row[3]
-        if _strict_src_pre_emitted:
+        if _strict_src_handled:
             if (ev.get("_merge_run_id") and _stored_before
                     and _stored_before.get("version") is None
                     and _stored_before.get("contentHash")

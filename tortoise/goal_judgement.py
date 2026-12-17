@@ -1483,31 +1483,61 @@ def latest_readings(
         if len(row) > 12 and isinstance(row[12], str) and row[12]
     }
     if rows:
-        supersedes_cypher = (
-            "MATCH (s:Event)-[:aboutObject]->(o) "
-            "WHERE o.id = $indicator "
-            "AND s.supersedesEventId IS NOT NULL "
-            "AND s.supersedesEventId <> '' "
-            "AND id(s) >= $cursor "
-            "RETURN id(s), s.supersedesEventId "
-            "ORDER BY id(s) LIMIT $sup_batch"
+        expected_sup = int(
+            g.ro_query(
+                "MATCH (s:Event)-[:aboutObject]->(o) "
+                "WHERE o.id = $indicator "
+                "AND s.supersedesEventId IS NOT NULL "
+                "AND s.supersedesEventId <> '' "
+                "RETURN count(s)",
+                params={"indicator": indicator_id},
+            ).result_set[0][0]
         )
-        sup_cursor = 0
-        while True:
-            s_page = g.ro_query(
-                supersedes_cypher,
-                params={
-                    "indicator": indicator_id,
-                    "cursor": sup_cursor,
-                    "sup_batch": batch,
-                },
-            ).result_set
-            for s_row in s_page:
-                if len(s_row) > 1 and isinstance(s_row[1], str) and s_row[1]:
-                    superseded_by_successor.add(s_row[1])
-            if not s_page or len(s_page) < batch:
-                break
-            sup_cursor = int(s_page[-1][0]) + 1
+        if expected_sup > 0:
+            supersedes_cypher = (
+                "MATCH (s:Event)-[:aboutObject]->(o) "
+                "WHERE o.id = $indicator "
+                "AND s.supersedesEventId IS NOT NULL "
+                "AND s.supersedesEventId <> '' "
+                "AND id(s) >= $cursor "
+                "RETURN id(s), s.supersedesEventId "
+                "ORDER BY id(s) LIMIT $sup_batch"
+            )
+            sup_seen = 0
+            sup_cursor = 0
+            while True:
+                s_page = g.ro_query(
+                    supersedes_cypher,
+                    params={
+                        "indicator": indicator_id,
+                        "cursor": sup_cursor,
+                        "sup_batch": batch,
+                    },
+                ).result_set
+                if not s_page:
+                    break
+                sup_seen += len(s_page)
+                for s_row in s_page:
+                    if len(s_row) > 1 and isinstance(s_row[1], str) and s_row[1]:
+                        superseded_by_successor.add(s_row[1])
+                next_cursor = int(s_page[-1][0]) + 1
+                if next_cursor <= sup_cursor:
+                    raise RuntimeError(
+                        f"latest_readings supersession sweep cursor failed to advance "
+                        f"for indicator {indicator_id!r} "
+                        f"(cursor={sup_cursor}, next={next_cursor})"
+                    )
+                sup_cursor = next_cursor
+                if len(s_page) < batch and sup_seen >= expected_sup:
+                    break
+            if sup_seen < expected_sup:
+                raise RuntimeError(
+                    f"latest_readings supersession sweep read {sup_seen} of "
+                    f"{expected_sup} rows for indicator {indicator_id!r} at a page "
+                    f"size of {batch} — {expected_sup - sup_seen} supersession "
+                    "row(s) never arrived (RESULTSET_SIZE below _READINGS_PAGE_SIZE "
+                    "or concurrent delete)"
+                )
     out: list[Reading] = []
     for row in rows:
         reading_id = row[1] if len(row) > 1 else None
