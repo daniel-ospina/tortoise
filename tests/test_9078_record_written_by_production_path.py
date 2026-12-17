@@ -4724,6 +4724,44 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
                     + session_edit_identity(s_event).digest},
         ).result_set == [[0]]
 
+        # An unpositioned retry of an already-positioned delivery must not
+        # downgrade its marker/state, so own-position replay still works.
+        sid_u = "sess-unpos-idempotent"
+        u_rec = {"type": "SessionRecorded", "id": sid_u, "turn_count": 6,
+                 "ts": "2026-12-15T14:00:00Z"}
+        apply_events([u_rec], start=13)
+        apply_events([dict(u_rec)], position=False)
+        marker_rows = proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN d.seq, d.applied",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(u_rec).digest},
+        ).result_set
+        assert marker_rows == [[12, True]], marker_rows
+        proj._delete_typed_entity("Session", "id", sid_u, delete_missing=True)
+        apply_events([dict(u_rec)], start=13)
+        assert state(sid_u) == ([[sid_u, 6]], [[sid_u, 6]])
+
+        # The receipt reports THIS replay's effective decision, not the
+        # historical binding row's applied value.
+        sid_t = "sess-replay-effective"
+        t_told = {"type": "SessionRecorded", "id": sid_t, "turn_count": 1,
+                  "ts": "2026-12-15T15:00:00Z"}
+        t_new = {"type": "SessionRecorded", "id": sid_t, "turn_count": 5,
+                 "ts": "2026-12-15T15:00:01Z"}
+        apply_events([t_told], start=11)
+        apply_events([t_new], start=12)
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(t_told).digest, session_id=sid_t,
+            kind="recorded")
+        token = _session_delivery.set(receipt)
+        try:
+            record_projection.replay([dict(t_told)], app, org_id=org,
+                                     graph_id=graph, position=True, start_seq=11)
+            app.commit()
+        finally:
+            _session_delivery.reset(token)
+        assert receipt.applied is False and receipt.persisted is True
+
 
 def test_session_delivery_folds_on_non_durable_journal_lane(tenant, tmp_path,
                                                             monkeypatch):

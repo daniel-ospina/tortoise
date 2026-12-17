@@ -11803,7 +11803,9 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
             if position:
                 seq = report.first_seq if allocate else start_seq
                 cursor.execute(
-                    "SELECT b.applied FROM public.session_delivery_binding b "
+                    "SELECT b.applied, "
+                    "current_setting('app.session_apply', true) "
+                    "FROM public.session_delivery_binding b "
                     "WHERE b.org_id=%s AND b.graph_id=%s "
                     "AND b.edit_key='seq:' || %s AND b.digest=%s",
                     (org_id, graph_id, seq, session.digest),
@@ -11811,7 +11813,11 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 row = cursor.fetchone()
                 if row:
                     session.position = seq - 1
-                    session.applied = bool(row[0])
+                    # The transaction-local setting is THIS replay's effective
+                    # decision; b.applied is the historical binding row.
+                    effective = row[1] if len(row) > 1 else None
+                    session.applied = (bool(row[0]) if effective is None
+                                       else str(effective) == "1")
                     session.persisted = True
                 # A ts-less delivery's journal-read-back spelling uses the
                 # capture time in its alias digest; the graph needs that token

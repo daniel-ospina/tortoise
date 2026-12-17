@@ -4710,6 +4710,17 @@ class _EntityHandlers:
             return
         identity = session_edit_identity(ev)
         keys = self._session_marker_keys(identity)
+        if seq is None:
+            positioned_already = self._exec_skos_cypher(
+                self.g,
+                "MATCH (d:Meta) WHERE d.key IN $keys "
+                "AND d.seq IS NOT NULL AND d.applied = true RETURN d.key LIMIT 1",
+                {"keys": keys},
+            ).result_set
+            if positioned_already:
+                # An idempotent unpositioned replay of an already-positioned
+                # delivery must not erase its seq or downgrade the state pin.
+                return
         self._exec_skos_cypher(
             self.g,
             "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
