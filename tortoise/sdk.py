@@ -37645,12 +37645,12 @@ class TortoiseSDK:
                           credibility: str | int | float | None = None,
                           *, charge: str | None = None,
                           magnitude: str | None = None) -> dict:
-        """Create a mitigation Point that modulates an operator's edge strength.
+        """Attach a relevance modifier Point adjusting an operator's edge strength.
 
-        MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
-        module docstring (#2315 as AMENDED by the #14936 owner ruling of
-        2026-12-09: a mitigation is a signed MODULATOR of the link's RELEVANCE,
-        neutral exactly 1.0 — not a one-way dampener).
+        RELEVANCE MODIFIER SEMANTICS — single source of truth is the
+        tortoise/weights.py module docstring (ONTOLOGY v3.47 §3.9: a relevance
+        modifier is a signed modifier of the link's RELEVANCE, neutral exactly
+        1.0 — not a one-way dampener).
 
         ``charge``/``magnitude`` (the preferred spelling, and the only one the
         MCP door accepts) declare the effect directly on the geometric ladder:

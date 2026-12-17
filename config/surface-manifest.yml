@@ -301,7 +301,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: a8b49a13e4641ad40bb557b8104b7baad781f884
+cut_at_commit: d25b117c62e798a886c2397374f73622a6bb0e13
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2117,7 +2117,7 @@ rows:
   class: agent-reachable
   cluster_canonical: tortoise_create_entity
 - name: tortoise_adjust_relationship
-  served_from: tortoise/mcp_server.py:59b2a290de3ef3d4
+  served_from: tortoise/mcp_server.py:d73c0be06efad4c5
   served_attributes: d2b6e0030e52e638
   family: graph
   family_rank: 2
@@ -2129,12 +2129,11 @@ rows:
   cluster: null
   canonical: null
   job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/magnitude=/charge=/credibility=
-    → MODULATE how much the connection bears on the matter (relevance, signed: decrease x0.80/0.625/0.50/0.10, increase
-    x1.25/1.60/2.00, neutral exactly 1.0; no numeric magnitude); bias/precision/consistency/directness → annotate
-    its four epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link is `update_knowledge`
-    on it — this verb is the one for RELEVANCE. ⛔ The mitigation arm is idempotent only for a CURRENT mitigation;
-    once it has been withdrawn (retracted/superseded/outdated/archived) a re-assertion mints a NEW mitigation Point
-    and returns its id — so a refused retry does NOT converge by repeating the call.'
+    → add a RELEVANCE MODIFIER on how much the link bears on the matter (decrease x0.80/0.625/0.50/0.10, increase
+    x1.25/1.60/2.00, neutral 1.0; no numeric magnitude); bias/precision/consistency/directness → annotate its four
+    dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link is `update_knowledge` — this
+    verb is for RELEVANCE. ⛔ Idempotent only for a CURRENT relevance modifier; once withdrawn (retracted/superseded/outdated/archived)
+    re-assertion mints a NEW Point and returns its id, so a refused retry does NOT converge by repeating.'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs
@@ -2159,12 +2158,11 @@ rows:
   keyword_rank: 9
   cluster: null
   canonical: null
-  job: 'Connect two nodes — the relation decides HOW: `wasDerivedFrom` -> derivation; `IMPL`/`NAND` without
-    operator=true -> bare direct edge; `supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` or operator=true
-    -> carrying operator Point; a LIST of targets -> one operator fan-out with `semantics`; `references` +
-    entity_label -> provenance (sourceVersion anchored); else plain typed edge. Keywords an arm cannot record are
-    refused, never dropped. Optional idempotency_key (#13173) replays the original result; omitted keeps existing
-    behavior.'
+  job: 'Connect two nodes — the relation decides HOW: `wasDerivedFrom` -> derivation; `IMPL`/`NAND` without operator=true
+    -> bare direct edge; `supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` or operator=true -> carrying
+    operator Point; a LIST of targets -> one operator fan-out with `semantics`; `references` + entity_label -> provenance
+    (sourceVersion anchored); else plain typed edge. Keywords an arm cannot record are refused, never dropped. Optional
+    idempotency_key (#13173) replays the original result; omitted keeps existing behavior.'
   dependency: declares TortoiseSDK.link_entities (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs
