@@ -2213,6 +2213,8 @@ class RecordView:
     # Explicit type assignments survive a cold reload, outside the public node map.
     skos_pins: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     source_edits: Mapping[str, str | None] = field(default_factory=dict)
+    session_delivery_pins: tuple[Mapping[str, Any], ...] = ()
+    session_state_pins: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -4232,6 +4234,255 @@ def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _session_binding_pins(
+    cur: Any, org_id: str, graph_id: str, present_sessions: set[str],
+) -> tuple[tuple[Mapping[str, Any], ...], tuple[Mapping[str, Any], ...]]:
+    """Build graph retry markers from Session bindings and journal history.
+
+    A restored graph must still know which Session deliveries were already
+    applied, which Sessions were deleted, and how far their delivery order got,
+    so a later retry cannot revive a deleted Session or mutate a replacement.
+    """
+    from tortoise.source_identity import (
+        session_delivery_binding_tokens,
+        session_delivery_tokens,
+        session_digest_is_undated,
+        session_edit_identity,
+    )
+
+    delivery_pins: dict[str, Mapping[str, Any]] = {}
+    latest: dict[str, dict[str, Any]] = {}
+    latest_applied: dict[str, dict[str, Any]] = {}
+    refused_seqs: set[int] = set()
+    unpositioned_applied: set[str] = set()
+    has_binding_latest: set[str] = set()
+    max_seq: dict[str, int] = {}
+
+    pin_order: dict[str, tuple[int, int]] = {}
+
+    def _prefer_pin(
+        token: str, candidate: Mapping[str, Any], order: tuple[int, int],
+    ) -> None:
+        existing = delivery_pins.get(token)
+        if existing is None:
+            delivery_pins[token] = candidate
+            pin_order[token] = order
+            return
+        existing_applied, candidate_applied = (
+            bool(existing.get("applied")), bool(candidate.get("applied")))
+        if candidate_applied != existing_applied:
+            if candidate_applied:
+                delivery_pins[token] = candidate
+                pin_order[token] = order
+            return
+        if order > pin_order[token]:
+            delivery_pins[token] = candidate
+            pin_order[token] = order
+
+    conn = getattr(cur, "connection", None)
+    use_savepoint = conn is not None and not getattr(conn, "autocommit", False)
+    if use_savepoint:
+        cur.execute("SAVEPOINT session_binding_pins")
+    try:
+        rows = _rows(
+            cur,
+            # `ordinal` records insertion order across positioned and
+            # unpositioned deliveries (see the binding migration), so a later
+            # unpositioned/numbered fold determines the restored state.
+            "SELECT edit_key, digest, session_id, kind, seq, applied, ordinal "
+            "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s "
+            "ORDER BY ordinal",
+            (org_id, graph_id),
+        )
+    except Exception as exc:  # noqa: BLE001, RUF100
+        # A pre-migration container may not carry the Slice 2 table yet; the
+        # reader must still serve a record view built before it existed.
+        if getattr(exc, "pgcode", None) != "42P01" and type(exc).__name__ != "UndefinedTable":
+            raise
+        if use_savepoint:
+            cur.execute("ROLLBACK TO SAVEPOINT session_binding_pins")
+            cur.execute("RELEASE SAVEPOINT session_binding_pins")
+        return (), ()
+    if use_savepoint:
+        cur.execute("RELEASE SAVEPOINT session_binding_pins")
+    positioned_digests = {
+        row["digest"] for row in rows
+        if isinstance(row, Mapping) and row.get("digest")
+        and row.get("applied") and row.get("seq") is not None
+    }
+    bound_seqs: set[int] = set()
+    main_digests: dict[tuple[str, int], str] = {}
+    main_orders: dict[tuple[str, int], int] = {}
+    for row in rows:
+        if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
+            continue
+        sid = row["session_id"]
+        seq = row.get("seq")
+        applied = bool(row.get("applied"))
+        if seq is not None and not applied:
+            refused_seqs.add(int(seq))
+        is_main_positioned = (
+            seq is not None and row.get("edit_key") == f"seq:{int(seq)}")
+        ordinal_value = row.get("ordinal")
+        ordinal_value = int(ordinal_value) if ordinal_value is not None else 0
+        if is_main_positioned:
+            bound_seqs.add(int(seq))
+            main_digests[(sid, int(seq))] = row["digest"]
+            main_orders[(sid, int(seq))] = ordinal_value
+        # An allocated delivery also writes a seq-NULL receipt row
+        # (``edit_key == digest``) beside its positioned copy; only a genuine
+        # unpositioned delivery has no positioned binding for that digest.
+        is_unpositioned = (
+            applied and seq is None and row.get("edit_key") == row["digest"]
+            and row["digest"] not in positioned_digests)
+        if is_unpositioned:
+            unpositioned_applied.add(sid)
+        # `ordinal` records application order across positioned and
+        # unpositioned deliveries: an unpositioned delivery is NOT older just
+        # because it carries no journal seq, and two unpositioned deliveries
+        # of one session are not ordered by their hash-shaped edit_key.
+        if applied and (is_main_positioned or is_unpositioned):
+            current = latest_applied.get(sid)
+            if current is None or ordinal_value >= current["ordinal"]:
+                latest_applied[sid] = {
+                    "ordinal": ordinal_value,
+                    "seq": int(seq) if is_main_positioned else None,
+                    "digest": row["digest"],
+                    "unpositioned": is_unpositioned,
+                }
+        for token_digest in session_delivery_binding_tokens(row["digest"]):
+            token = "skos:SessionDelivery:" + token_digest
+            candidate = {
+                "key": token,
+                "session": sid,
+                "kind": row.get("kind"),
+                "seq": None if seq is None else int(seq) - 1,
+                "applied": row.get("applied"),
+                "journal_only": False,
+            }
+            _prefer_pin(token, candidate, (1, ordinal_value))
+        if applied and (is_main_positioned or is_unpositioned):
+            has_binding_latest.add(sid)
+        if applied and is_main_positioned:
+            seq_value = int(seq)
+            if sid not in latest or seq_value >= latest[sid]["seq"]:
+                latest[sid] = {"seq": seq_value, "digest": row["digest"],
+                               "kind": row.get("kind"), "positioned": True}
+            max_seq[sid] = max(max_seq.get(sid, 0), seq_value)
+    history = _rows(
+        cur,
+        "SELECT seq, event_type, recorded_at, payload FROM public.journal_event "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND event_type IN ('SessionRecorded', 'SessionDeleted') ORDER BY seq",
+        (org_id, graph_id),
+    )
+    seen_deliveries: set[tuple[Any, ...]] = set()
+    for row in history:
+        if not isinstance(row, Mapping) or not row.get("payload"):
+            continue
+        sid = (row["payload"] or {}).get("id")
+        if not isinstance(sid, str) or not sid:
+            continue
+        seq = row.get("seq")
+        delivery_key = (
+            row.get("event_type"),
+            json.dumps(row.get("payload"), sort_keys=True, separators=(",", ":")),
+            row.get("recorded_at"),
+        )
+        if seq is not None and int(seq) in refused_seqs:
+            # A refused delivery's journal row is evidence of the refusal,
+            # not a state watermark: advancing the restored pin to it would
+            # make the graph skip the delivery that DID apply. Remember its
+            # identity so a later repeat of the same refused row is skipped.
+            seen_deliveries.add(delivery_key)
+            continue
+        if delivery_key in seen_deliveries:
+            # A repeated journal delivery is a retry, not newer state; when
+            # bindings are absent it must not inflate the restored watermark.
+            continue
+        seen_deliveries.add(delivery_key)
+        event = dict(row["payload"], type=row.get("event_type"))
+        recorded_at = row.get("recorded_at")
+        if recorded_at is not None:
+            event.setdefault("ts", recorded_at.isoformat())
+        identity = session_edit_identity(event)
+        tokens = session_delivery_tokens(identity)
+        bound_digest = (main_digests.get((sid, int(seq)))
+                        if seq is not None else None)
+        if (identity.undated_alias not in tokens
+                and (bound_digest is None
+                     or session_digest_is_undated(bound_digest))):
+            # The live mark records the payload-only alias only for undated
+            # deliveries; mirror that on restore (an unbound upgrade row is
+            # ambiguous, so keep the alias there).
+            tokens.append(identity.undated_alias)
+        kind = "recorded" if row.get("event_type") == "SessionRecorded" else "deleted"
+        # A journal row with no binding at its position is a pre-binding
+        # (upgrade) delivery: its markers carry only the journal spelling, so
+        # an identified lookup may consult them as retry evidence.
+        journal_only = not (seq is not None and int(seq) in bound_seqs)
+        for token_digest in tokens:
+            token = "skos:SessionDelivery:" + token_digest
+            candidate = {
+                "key": token, "session": sid, "kind": kind,
+                "seq": None if seq is None else int(seq) - 1, "applied": True,
+                "journal_only": journal_only,
+            }
+            if seq is None:
+                journal_order = (0, 0)
+            elif int(seq) in bound_seqs:
+                journal_order = (1, main_orders.get(
+                    (sid, int(seq)), 0))
+            else:
+                journal_order = (0, int(seq))
+            _prefer_pin(token, candidate, journal_order)
+        if seq is not None:
+            # The numbered watermark survives an unpositioned fold in the live
+            # graph, so restore it from accepted journal rows even when a
+            # binding exists for the session.
+            max_seq[sid] = max(max_seq.get(sid, 0), int(seq))
+        if (seq is not None and sid not in has_binding_latest
+                and (sid not in latest
+                     or int(seq) > int(latest[sid].get("seq") or 0))):
+            hist_digest = main_digests.get((sid, int(seq)), identity.digest)
+            latest[sid] = {"seq": int(seq), "digest": hist_digest,
+                           "kind": kind, "positioned": True}
+    states: dict[str, Mapping[str, Any]] = {}
+    for sid in (set(latest) | set(latest_applied) | set(unpositioned_applied)
+                | present_sessions):
+        info = latest.get(sid, {})
+        state_kind = "recorded" if sid in present_sessions else "deleted"
+        token = "skos:SessionState:" + sid
+        props: dict[str, Any] = {
+            "key": token,
+            "state": state_kind,
+        }
+        if info.get("seq") is not None:
+            props["seq"] = int(info["seq"]) - 1
+        elif sid in max_seq:
+            # An unpositioned fold is the latest state but the live graph
+            # retains the last numbered seq watermark across it.
+            props["seq"] = int(max_seq[sid]) - 1
+        digest_val = info.get("digest")
+        positioned: bool | None = None
+        best = latest_applied.get(sid)
+        if best is not None:
+            digest_val = best["digest"]
+            positioned = not best["unpositioned"]
+        elif sid in unpositioned_applied:
+            positioned = False
+        elif info.get("seq") is not None:
+            positioned = True
+        if digest_val:
+            props["digest"] = digest_val
+        if positioned is not None:
+            props["positioned"] = positioned
+        if sid in unpositioned_applied:
+            props["unpositioned_seen"] = True
+        states[token] = props
+    return tuple(delivery_pins.values()), tuple(states.values())
+
+
 def _source_edit_bindings(rows: Iterable[Mapping[str, Any]]) -> dict[str, str | None]:
     """Project numbered edits into the graph's unnumbered retry namespace.
 
@@ -4412,8 +4663,17 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
             (org_id, graph_id),
         ))
         _restore_source_history(cur, org_id, graph_id, source_edits)
+    session_delivery_pins: tuple[Mapping[str, Any], ...] = ()
+    session_state_pins: tuple[Mapping[str, Any], ...] = ()
+    if "Session" in labels_t:
+        present_sessions = {node.key for node in nodes if node.label == "Session"}
+        session_delivery_pins, session_state_pins = _session_binding_pins(
+            cur, org_id, graph_id, present_sessions,
+        )
     return RecordView(
         source_edits=source_edits,
+        session_delivery_pins=session_delivery_pins,
+        session_state_pins=session_state_pins,
         nodes=apply_event_stream_folds(nodes, events),
         relations=tuple(relations),
         lifecycle_events=events,
