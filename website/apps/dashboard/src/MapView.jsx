@@ -15,6 +15,12 @@ function isDefaultGraphRow(graph) {
   return Boolean(graph && (graph.kind === 'default' || graph.is_default === true))
 }
 
+function truncateLabel(text, maxLen = 48) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!clean || clean.length <= maxLen) return clean
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`
+}
+
 function targetKey(orgId, graphId, mode, goalId, decisionId, entityId) {
   return `${orgId || ''}|${graphId || ''}|${mode || ''}|${goalId || ''}|${decisionId || ''}|${entityId || ''}`
 }
@@ -62,6 +68,7 @@ export function MapView({
   )
 
   const [goals, setGoals] = useState([])
+  const [goalEdges, setGoalEdges] = useState([])
   const [decisions, setDecisions] = useState([])
   const [feeds, setFeeds] = useState(null)
   const [cascade, setCascade] = useState(null)
@@ -267,6 +274,7 @@ export function MapView({
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
       const dList = Array.isArray(dRes?.decisions) ? dRes.decisions : []
       setGoals(gList)
+      setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
       setDecisions(dList)
       setFeeds(fRes)
 
@@ -279,6 +287,15 @@ export function MapView({
         const targetDid = selectedDecisionId || dList[0]?.decision_id || dList[0]?.id || null
         if (targetDid) {
           await loadDecisionDetail(targetDid, { autoSelected: !selectedDecisionId })
+        } else if (!selectedDecisionId && gList.length > 1) {
+          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'goal', null, null, null)
+          lastRequestedKeyRef.current = autoSelectedTargetRef.current
+          setMode('goal')
+          setSelectedGoalId(null)
+          setSelectedDecisionId(null)
+          setSelectedEntityId(null)
+          setCascade(null)
+          setDecisionGraph(null)
         } else if (!selectedDecisionId && gList.length > 0 && gList[0]?.id) {
           await loadGoalDetail(gList[0].id, { autoSelected: true })
         } else {
@@ -303,22 +320,25 @@ export function MapView({
             }
           }
         }
-      } else {
-        const targetGid = selectedGoalId || gList[0]?.id || null
-        if (targetGid) {
-          await loadGoalDetail(targetGid, { autoSelected: !selectedGoalId })
-        } else if (!selectedGoalId && dList.length > 0) {
-          const fallbackDid = dList[0]?.decision_id || dList[0]?.id || null
-          if (fallbackDid) {
-            await loadDecisionDetail(fallbackDid, { autoSelected: true })
-          } else {
-            setCascade(null)
-            setDecisionGraph(null)
-          }
+      } else if (selectedGoalId) {
+        await loadGoalDetail(selectedGoalId, { autoSelected: false })
+      } else if (gList.length > 1) {
+        // Multi-goal graphs land on the All-Goals overview rather than forcing a single goal first
+        setCascade(null)
+        setDecisionGraph(null)
+      } else if (gList.length === 1 && gList[0]?.id) {
+        await loadGoalDetail(gList[0].id, { autoSelected: true })
+      } else if (dList.length > 0) {
+        const fallbackDid = dList[0]?.decision_id || dList[0]?.id || null
+        if (fallbackDid) {
+          await loadDecisionDetail(fallbackDid, { autoSelected: true })
         } else {
           setCascade(null)
           setDecisionGraph(null)
         }
+      } else {
+        setCascade(null)
+        setDecisionGraph(null)
       }
     } catch (err) {
       if (loadSeqRef.current !== seq) return
@@ -361,6 +381,7 @@ export function MapView({
   // the new graph and 404), and drop graph-scoped errors from the old one.
   useEffect(() => {
     setGoals([])
+    setGoalEdges([])
     setDecisions([])
     setFeeds(null)
     setActionError('')
@@ -383,6 +404,7 @@ export function MapView({
     // never shows its empty state/selectors/canvas (or error banner) under the
     // newly selected graph's name.
     setGoals([])
+    setGoalEdges([])
     setDecisions([])
     setFeeds(null)
     setCascade(null)
@@ -395,6 +417,18 @@ export function MapView({
     setUnavailableError('')
     setCreateGoalOpen(false)
     setFirstGoalTitle('')
+  }
+
+  function handleShowAllGoals() {
+    autoSelectedTargetRef.current = null
+    lastRequestedKeyRef.current = null
+    setMode('goal')
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    setCascade(null)
+    setDecisionGraph(null)
+    syncRoute('index', null)
   }
 
   function handleSelectGraph(nextGraphId) {
@@ -496,7 +530,8 @@ export function MapView({
   const isEmptyGraph =
     loadedOnce && !loading && !graphsPending && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
 
-  const hasSpatialCanvas = (mode === 'goal' && cascade) || (mode === 'decision' && decisionGraph)
+  const isAllGoalsOverview = mode === 'goal' && !selectedGoalId && !cascade && goals.length > 1 && !unavailableError
+  const hasSpatialCanvas = (mode === 'goal' && (Boolean(cascade) || isAllGoalsOverview)) || (mode === 'decision' && Boolean(decisionGraph))
   const isLoadingCanvas =
     (loading || graphsPending) && !hasSpatialCanvas && !unavailableError && !actionError
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
@@ -505,7 +540,9 @@ export function MapView({
     if (!pickModeActive || !connectState?.fromEntity || connectState.targetEdge || !hasSpatialCanvas) {
       return null
     }
-    const activeEdges = mode === 'decision' ? (decisionGraph?.edges || []) : (cascade?.edges || [])
+    const activeEdges = mode === 'decision'
+      ? (decisionGraph?.edges || [])
+      : (cascade?.edges || (isAllGoalsOverview ? goalEdges : []))
     return {
       active: true,
       sourceId: connectState.fromEntity.id,
@@ -517,7 +554,7 @@ export function MapView({
       },
       onCancel: () => setPickModeActive(false),
     }
-  }, [pickModeActive, connectState, hasSpatialCanvas, mode, decisionGraph?.edges, cascade?.edges])
+  }, [pickModeActive, connectState, hasSpatialCanvas, mode, decisionGraph?.edges, cascade?.edges, isAllGoalsOverview, goalEdges])
 
   const externalInspector = useMemo(() => {
     if (!hasSpatialCanvas) return null
@@ -567,15 +604,19 @@ export function MapView({
     historyState.error,
   ])
 
+  const selectedGoalObj = goals.find((g) => g.id === selectedGoalId) || null
+  const selectedDecisionObj = decisions.find((d) => (d.decision_id || d.id) === selectedDecisionId) || null
+
   return (
     <section className="sm-root" aria-label="Knowledge Map">
-      <div className="sm-toolbar">
-        <div className="sm-pill-group">
+      <div className="sm-toolbar sm-map-toolbar">
+        <div className="sm-toolbar-controls">
           <label className="sm-toolbar-field">
             <span className="sm-toolbar-label">Graph</span>
             <select
               className="sm-select sm-select-graph"
               aria-label="Active graph"
+              title={activeGraphName}
               value={resolvedGraphId}
               onChange={(e) => handleSelectGraph(e.target.value)}
             >
@@ -587,13 +628,16 @@ export function MapView({
                 </option>
               )}
               {orderedGraphs.length > 0 && !orderedGraphs.some((g) => g.graph_id === resolvedGraphId) && (
-                <option value={resolvedGraphId}>{resolvedGraphId}</option>
+                <option value={resolvedGraphId}>{truncateLabel(resolvedGraphId, 32)}</option>
               )}
-              {orderedGraphs.map((g) => (
-                <option key={g.graph_id} value={g.graph_id}>
-                  {graphLabel(g)}{isDefaultGraphRow(g) ? ' (default)' : ''}
-                </option>
-              ))}
+              {orderedGraphs.map((g) => {
+                const full = `${graphLabel(g)}${isDefaultGraphRow(g) ? ' (default)' : ''}`
+                return (
+                  <option key={g.graph_id} value={g.graph_id} title={full}>
+                    {truncateLabel(full, 32)}
+                  </option>
+                )
+              })}
             </select>
           </label>
 
@@ -603,16 +647,61 @@ export function MapView({
             </button>
           )}
 
+          {(goals.length > 0 || decisions.length > 0) && (
+            <div className="sm-seg" role="group" aria-label="Map view">
+              <button
+                type="button"
+                className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
+                disabled={goals.length === 0}
+                onClick={() => {
+                  if (goals.length === 1 && goals[0]?.id) {
+                    autoSelectedTargetRef.current = null
+                    setMode('goal')
+                    setSelectedGoalId(goals[0].id)
+                    setSelectedDecisionId(null)
+                    setSelectedEntityId(null)
+                    syncRoute('goal', goals[0].id)
+                  } else if (goals.length > 1) {
+                    handleShowAllGoals()
+                  }
+                }}
+              >
+                Goals ({goals.length})
+              </button>
+              <button
+                type="button"
+                className={`sm-seg-btn ${mode === 'decision' ? 'active' : ''}`}
+                disabled={decisions.length === 0}
+                onClick={() => {
+                  const targetDid = selectedDecisionId || decisions[0]?.decision_id || decisions[0]?.id
+                  if (!targetDid) return
+                  autoSelectedTargetRef.current = null
+                  setMode('decision')
+                  setSelectedDecisionId(targetDid)
+                  setSelectedGoalId(null)
+                  setSelectedEntityId(null)
+                  syncRoute('decision', targetDid)
+                }}
+              >
+                Decisions ({decisions.length})
+              </button>
+            </div>
+          )}
+
           {goals.length > 0 && (
             <label className="sm-toolbar-field">
               <span className="sm-toolbar-label">Goal</span>
               <select
-                className="sm-select"
+                className="sm-select sm-select-goal"
                 aria-label="Goal selector"
+                title={selectedGoalObj?.title || (goals.length > 1 ? `All goals (${goals.length})` : 'Select a goal…')}
                 value={mode === 'goal' ? (selectedGoalId || '') : ''}
                 onChange={(e) => {
                   const gid = e.target.value
-                  if (!gid) return
+                  if (!gid) {
+                    if (goals.length > 1) handleShowAllGoals()
+                    return
+                  }
                   autoSelectedTargetRef.current = null
                   setMode('goal')
                   setSelectedGoalId(gid)
@@ -621,9 +710,11 @@ export function MapView({
                   syncRoute('goal', gid)
                 }}
               >
-                <option value="">Select a goal…</option>
+                <option value="">{goals.length > 1 ? `All goals (${goals.length})` : 'Select a goal…'}</option>
                 {goals.map((g) => (
-                  <option key={g.id} value={g.id}>{g.title}</option>
+                  <option key={g.id} value={g.id} title={g.title}>
+                    {truncateLabel(g.title, 48)}
+                  </option>
                 ))}
               </select>
             </label>
@@ -633,8 +724,9 @@ export function MapView({
             <label className="sm-toolbar-field">
               <span className="sm-toolbar-label">Decision</span>
               <select
-                className="sm-select"
+                className="sm-select sm-select-decision"
                 aria-label="Decision selector"
+                title={selectedDecisionObj?.title || 'Select a decision…'}
                 value={mode === 'decision' ? (selectedDecisionId || '') : ''}
                 onChange={(e) => {
                   const did = e.target.value
@@ -650,14 +742,19 @@ export function MapView({
                 <option value="">Select a decision…</option>
                 {decisions.map((d) => {
                   const did = d.decision_id || d.id
-                  return <option key={did} value={did}>{d.title}</option>
+                  const optTag = d.option_count > 0 ? ` (${d.option_count} opt)` : ''
+                  return (
+                    <option key={did} value={did} title={d.title}>
+                      {truncateLabel(d.title, 46)}{optTag}
+                    </option>
+                  )
                 })}
               </select>
             </label>
           )}
         </div>
 
-        <div className="sm-pill-group">
+        <div className="sm-toolbar-actions">
           <button type="button" className="sm-chip-btn" onClick={handleCopyShareLink}>
             {copiedNotice || 'Copy link'}
           </button>
@@ -774,18 +871,24 @@ export function MapView({
         />
       )}
 
-      {mode === 'goal' && cascade && (
+      {mode === 'goal' && (cascade || isAllGoalsOverview) && (
         <GoalCascadeMap
           cascade={cascade}
+          overview={isAllGoalsOverview ? { goals, edges: goalEdges } : null}
+          totalGoalCount={goals.length}
           canWrite={canWrite}
           feeds={feeds}
           externalInspector={externalInspector}
           pickMode={pickMode}
           onZoom={(id) => {
+            autoSelectedTargetRef.current = null
             setMode('goal')
             setSelectedGoalId(id)
+            setSelectedDecisionId(null)
+            setSelectedEntityId(null)
             syncRoute('goal', id)
           }}
+          onShowAllGoals={goals.length > 1 ? handleShowAllGoals : null}
           onOpenDecision={(did) => {
             setMode('decision')
             setSelectedDecisionId(did)

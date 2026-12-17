@@ -766,4 +766,141 @@ describe('MapView', () => {
     expect(goalListCalls).toHaveLength(1)
     expect(String(goalListCalls[0][0])).toContain('graph_id=g_reg_default')
   })
+
+  test('lands on All-Goals overview for multi-goal graphs and supports Zoom in, All goals back button, and mode toggle', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'measured', belief: 0.8 },
+            { id: 'g-2', title: '5-minute onboarding goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          ],
+          edges: [
+            { id: 'e-g12', from_id: 'g-1', to_id: 'g-2', predicate: 'hasPart', display_label: 'Contains', epistemic: false },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [
+            { decision_id: 'd-0', id: 'd-0', title: 'Short Recorded Decision Without Options Compared', option_count: 0, status: 'live' },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'measured', belief: 0.8 },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-0')) {
+        return jsonResponse({
+          decision: {
+            id: 'd-0',
+            decision_id: 'd-0',
+            title: 'Short Recorded Decision Without Options Compared',
+            description: 'Details explain why the guard was kept minimal.',
+            status: 'live',
+            selected: [],
+          },
+          options: [],
+          nodes: [
+            { id: 'cl-direct', title: 'Downstream tests need explicit null check', ep_state: 'measured', belief: 0.75, belief_label: '75% confidence' },
+          ],
+          edges: [
+            { id: 'ed-direct', from_id: 'cl-direct', to_id: 'd-0', mechanism: 'NAND', display_label: 'Refutes', mitigations: [] },
+          ],
+          affected_goals: [],
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-overview"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    // Multi-goal graphs land directly on All Goals overview without fetching a single cascade
+    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+    expect(screen.getByRole('article', { name: 'Reliability 2027' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: '5-minute onboarding goal' })).toBeTruthy()
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals/g-1'))).toBe(false)
+
+    // Drill into g-1 cascade via Zoom ↗, then return via ← All goals (2)
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom into Reliability 2027' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '← All goals (2)' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: '← All goals (2)' }))
+    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+
+    // Switch via Decisions (1) to a 0-option recorded decision -> renders Decision card + direct claim (never empty canvas)
+    fireEvent.click(screen.getByRole('button', { name: 'Decisions (1)' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Decision overview node' })).toBeTruthy())
+    expect(screen.getByText('Details explain why the guard was kept minimal.')).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Downstream tests need explicit null check' })).toBeTruthy()
+    expect(screen.getByText(/No compared options linked yet — showing 1 claim/i)).toBeTruthy()
+  })
+
+  test('truncates long Goal and Decision labels inside selector options while preserving full tooltip text', async () => {
+    const longGoalTitle = 'Achieve sub-150ms p99 API latency across every regional PoP before Q4 general availability'
+    const longDecTitle = 'The lane job prefix name repair was applied across workers and orchestrators to prevent collisions'
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-long', title: longGoalTitle, kind_label: 'Goal' },
+            { id: 'g-2', title: 'Second Goal', kind_label: 'Goal' },
+          ],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-long', id: 'd-long', title: longDecTitle, option_count: 0 }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-trunc"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+    const goalOption = screen.getByLabelText('Goal selector').querySelector('option[value="g-long"]')
+    const decOption = screen.getByLabelText('Decision selector').querySelector('option[value="d-long"]')
+    expect(goalOption.textContent.endsWith('…')).toBe(true)
+    expect(goalOption.textContent.length).toBeLessThanOrEqual(48)
+    expect(goalOption.getAttribute('title')).toBe(longGoalTitle)
+    expect(decOption.textContent.endsWith('…')).toBe(true)
+    expect(decOption.textContent.length).toBeLessThanOrEqual(46)
+    expect(decOption.getAttribute('title')).toBe(longDecTitle)
+  })
 })
