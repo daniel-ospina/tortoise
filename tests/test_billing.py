@@ -1785,9 +1785,10 @@ class TestBillingSupabaseStore:
         authoritative, so an old subscription's delete is acked, not applied."""
         tc, fake = sb
         row = fake.tables["organizations"][0]
-        row.update({"tier": "team", "subscription_status": "active",
-                    "subscription_id": "sub_new",
-                    "stripe_customer_id": "cus_1"})
+        row["stripe_customer_id"] = "cus_1"
+        billing.mirror_subscription(None, self.ORG_ID, {
+            "id": "sub_new", "status": "active",
+            "items": {"data": [{"price": {"id": "price_300teamM"}}]}})
         monkeypatch.setattr(
             billing.StripeClient, "verify_webhook_signature",
             lambda self, raw, sig: {
@@ -2657,10 +2658,12 @@ class TestWebhook:
         """
         from tortoise import billing as bl
         org_id = billing_client["org_id"]
-        billing_client["sdk"]._get_registry().query(
-            "MATCH (t:Team {id:$id}) SET t.tier='team', "
-            "t.subscription_status='active', t.subscription_id='sub_new'",
-            params={"id": org_id})
+        sdk = billing_client["sdk"]
+        # Land the org on a NEW paid subscription through the real mirror
+        # writer (no raw graph write): team tier, sub_new, active.
+        bl.mirror_subscription(sdk, org_id, {
+            "id": "sub_new", "status": "active",
+            "items": {"data": [{"price": {"id": "price_300teamM"}}]}})
         self._bind_customer(billing_client, "cus_1")
         stale_events = (
             ("evt_old_del", "customer.subscription.deleted",
@@ -2684,10 +2687,12 @@ class TestWebhook:
                                               "data": {"object": obj}}))
             r = self._post(billing_client["client"], {})
             assert r.status_code == 200
-            tier, status, _, sub_id, grace = self._mirror(billing_client)
-            assert tier == "team" and status == "active" and grace is None
-            assert sub_id == "sub_new", (
+            row = bl.org_billing_identity(sdk, org_id)
+            assert row["tier"] == "team", "a stale event must not change the tier"
+            assert row["subscription_id"] == "sub_new", (
                 "a superseded subscription's event must not move the pointer")
+            _, status, _, _, grace = self._mirror(billing_client)
+            assert status == "active" and grace is None
         # …and the CURRENT subscription's delete still demotes as before.
         monkeypatch.setattr(bl.StripeClient, "verify_webhook_signature",
                             self._verify({

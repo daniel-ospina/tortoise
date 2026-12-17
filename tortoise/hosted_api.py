@@ -61365,12 +61365,12 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
         StripeClient,
         _subscription_items,
         apply_limits,
+        org_billing_identity,
         subscription_period_bounds,
     )
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
-        org_billing_state,
         update_org_billing,
     )
 
@@ -61398,15 +61398,12 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
         ``customer.subscription.deleted`` for the old sub at period end).
         The stored id is what ``billing.reconcile_org`` already treats as
         authoritative (#8904); this is the same rule at the webhook writer.
+        Read through ``billing.org_billing_identity`` so both stores (the
+        Supabase ``organizations`` row and the registry ``:Team`` node) keep
+        one reader. Raises on a store failure — the route 500s and Stripe
+        redelivers, rather than an unreadable store passing as "no stored id".
         """
-        if supabase_mode:
-            return (org_billing_state(get_control_plane(), org_id)
-                    or {}).get("subscription_id")
-        rows = sdk._get_registry().query(
-            "MATCH (t:Team {id:$id}) RETURN t.subscription_id",
-            params={"id": org_id},
-        ).result_set
-        return rows[0][0] if rows else None
+        return (org_billing_identity(sdk, org_id) or {}).get("subscription_id")
 
     def _event_subscription_id() -> str | None:
         """The subscription id a subscription-scoped event names, if any.
