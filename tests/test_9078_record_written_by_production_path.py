@@ -4649,6 +4649,23 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
         apply_events([dict(n2)], start=3)
         assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
 
+        # A new unpositioned identified delivery sharing the journal alias
+        # with an earlier positioned one must still be marked as itself.
+        n3u = {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+               "ts": same_ts, "event_id": "evt-n3"}
+        apply_events([n3u], position=False)
+        assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
+        state_pin = proj.g.ro_query(
+            "MATCH (s:Meta {key:$k}) RETURN s.digest, s.positioned",
+            params={"k": "skos:SessionState:" + sid_n},
+        ).result_set
+        assert state_pin == [[session_edit_identity(n3u).digest, False]], state_pin
+        assert proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN count(d)",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(n3u).digest},
+        ).result_set == [[1]]
+
         # A numbered retry of an old unpositioned delivery is refused once a
         # newer numbered fold exists (its None-seq marker counts as seen).
         sid_p = "sess-unpos-retry-numbered"

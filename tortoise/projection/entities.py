@@ -4711,11 +4711,14 @@ class _EntityHandlers:
         identity = session_edit_identity(ev)
         keys = self._session_marker_keys(identity)
         if seq is None:
+            # Only THIS delivery's precise digest may establish that it is an
+            # already-positioned replay: the journal-alias token is shared by
+            # distinct event_ids with the same payload and timestamp.
             positioned_already = self._exec_skos_cypher(
                 self.g,
-                "MATCH (d:Meta) WHERE d.key IN $keys "
-                "AND d.seq IS NOT NULL AND d.applied = true RETURN d.key LIMIT 1",
-                {"keys": keys},
+                "MATCH (d:Meta {key:$key}) "
+                "WHERE d.seq IS NOT NULL AND d.applied = true RETURN d.key",
+                {"key": "skos:SessionDelivery:" + identity.digest},
             ).result_set
             if positioned_already:
                 # An idempotent unpositioned replay of an already-positioned
