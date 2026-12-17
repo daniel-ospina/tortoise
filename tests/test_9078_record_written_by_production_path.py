@@ -4293,6 +4293,7 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
     incarnations apply; restored pins keep the anonymous undated alias."""
     from tortoise.cache_projection import read_record_view
     from tortoise.projection import FalkorProjection
+    from tortoise.source_identity import session_edit_identity
 
     org, graph = tenant
     sid_a, sid_b, sid_c, sid_d = "sess-u-a", "sess-u-b", "sess-id-c", "sess-und-d"
@@ -4412,6 +4413,57 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
         apply([fd], position=False)
         assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+
+        # Undated deliveries: restored state pin digest must be the original
+        # delivery digest, so an idempotent repeat still runs its cleanup.
+        sid_g = "sess-und-pin"
+        g1 = {"type": "SessionRecorded", "id": sid_g, "turn_count": 1}
+        gd = {"type": "SessionDeleted", "id": sid_g}
+        apply([g1, gd], start=16)
+        assert rows(sid_g) == ([], [])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_g)
+        assert pin["digest"] == session_edit_identity(gd).digest, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        proj.g.query("MERGE (s:Source {url:$u})", params={"u": "session:" + sid_g})
+        proj.apply(dict(gd))
+        assert proj.g.ro_query(
+            "MATCH (s:Source {url:$u}) RETURN count(s)",
+            params={"u": "session:" + sid_g}).result_set == [[0]]
+
+        # Unpositioned-only lifecycle still produces a state tombstone pin, so
+        # a numbered retry of the old record cannot revive it after restore.
+        sid_h = "sess-unpos-only"
+        h1 = {"type": "SessionRecorded", "id": sid_h, "turn_count": 2}
+        hd = {"type": "SessionDeleted", "id": sid_h}
+        apply([h1], position=False)
+        apply([hd], position=False)
+        assert rows(sid_h) == ([], [])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_h)
+        assert pin["state"] == "deleted" and pin["positioned"] is False, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply([h1], start=18)
+        assert rows(sid_h) == ([], [])
+
+        # Upgrade (bindings absent) with an undated bare re-capture: replaying
+        # the old delete at its own position must not remove the later one.
+        sid_i = "sess-bare-upgrade"
+        ri = {"type": "SessionRecorded", "id": sid_i, "turn_count": 4}
+        di = {"type": "SessionDeleted", "id": sid_i}
+        apply([ri, di], start=19)
+        apply([dict(ri)], start=21)
+        assert rows(sid_i) == ([[sid_i, 4]], [[sid_i, 4]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s", tenant)
+        record_projection.replay([dict(di)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=20)
+        app.commit()
+        proj.apply(dict(di), journal_seq=19)
+        assert rows(sid_i) == ([[sid_i, 4]], [[sid_i, 4]])
 
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):

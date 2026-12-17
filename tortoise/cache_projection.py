@@ -4251,6 +4251,7 @@ def _session_binding_pins(
 
     delivery_pins: dict[str, Mapping[str, Any]] = {}
     latest: dict[str, dict[str, Any]] = {}
+    unpositioned_digests: dict[str, dict[str, str]] = {}
     refused_seqs: set[int] = set()
     unpositioned_applied: set[str] = set()
 
@@ -4274,7 +4275,8 @@ def _session_binding_pins(
         rows = _rows(
             cur,
             "SELECT edit_key, digest, session_id, kind, seq, applied "
-            "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s",
+            "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s "
+            "ORDER BY edit_key",
             (org_id, graph_id),
         )
     except Exception as exc:  # noqa: BLE001, RUF100
@@ -4291,11 +4293,8 @@ def _session_binding_pins(
         if isinstance(row, Mapping) and row.get("digest")
         and row.get("applied") and row.get("seq") is not None
     }
-    bound_seqs = {
-        int(row["seq"]) for row in rows
-        if isinstance(row, Mapping) and row.get("seq") is not None
-        and row.get("edit_key") == f"seq:{int(row['seq'])}"
-    }
+    bound_seqs: set[int] = set()
+    main_digests: dict[tuple[str, int], str] = {}
     for row in rows:
         if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
             continue
@@ -4304,12 +4303,20 @@ def _session_binding_pins(
         applied = bool(row.get("applied"))
         if seq is not None and not applied:
             refused_seqs.add(int(seq))
+        is_main_positioned = (
+            seq is not None and row.get("edit_key") == f"seq:{int(seq)}")
+        if is_main_positioned:
+            bound_seqs.add(int(seq))
+            main_digests[(sid, int(seq))] = row["digest"]
         # An allocated delivery also writes a seq-NULL receipt row
         # (``edit_key == digest``) beside its positioned copy; only a genuine
         # unpositioned delivery has no positioned binding for that digest.
         if (applied and seq is None and row.get("edit_key") == row["digest"]
                 and row["digest"] not in positioned_digests):
             unpositioned_applied.add(sid)
+            kind_val = row.get("kind")
+            if isinstance(kind_val, str):
+                unpositioned_digests.setdefault(sid, {})[kind_val] = row["digest"]
         for token_digest in session_delivery_binding_tokens(row["digest"]):
             token = "skos:SessionDelivery:" + token_digest
             candidate = {
@@ -4322,7 +4329,7 @@ def _session_binding_pins(
             }
             delivery_pins[token] = _prefer_pin(
                 delivery_pins.get(token), candidate)
-        if applied and seq is not None:
+        if applied and seq is not None and is_main_positioned:
             seq = int(seq)
             if sid not in latest or seq >= latest[sid]["seq"]:
                 latest[sid] = {"seq": seq, "digest": row["digest"],
@@ -4382,20 +4389,28 @@ def _session_binding_pins(
                 "journal_only": journal_only,
             }
             delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
-        if seq is not None and (sid not in latest or int(seq) >= latest[sid]["seq"]):
-            latest[sid] = {"seq": int(seq), "digest": identity.digest, "kind": kind}
+        if seq is not None and (sid not in latest or int(seq) > latest[sid]["seq"]):
+            hist_digest = identity.digest
+            if seq is not None:
+                hist_digest = main_digests.get((sid, int(seq)), hist_digest)
+            latest[sid] = {"seq": int(seq), "digest": hist_digest, "kind": kind}
     states: dict[str, Mapping[str, Any]] = {}
-    for sid in set(latest) | set(present_sessions):
+    for sid in set(latest) | set(unpositioned_applied) | present_sessions:
         info = latest.get(sid, {})
+        state_kind = "recorded" if sid in present_sessions else "deleted"
         token = "skos:SessionState:" + sid
         props: dict[str, Any] = {
             "key": token,
-            "state": "recorded" if sid in present_sessions else "deleted",
+            "state": state_kind,
         }
         if info.get("seq") is not None:
             props["seq"] = int(info["seq"]) - 1
-        if info.get("digest"):
-            props["digest"] = info["digest"]
+        digest_val = info.get("digest")
+        if sid in unpositioned_applied:
+            by_kind = unpositioned_digests.get(sid, {})
+            digest_val = by_kind.get(state_kind) or digest_val
+        if digest_val:
+            props["digest"] = digest_val
         if sid in unpositioned_applied:
             props["positioned"] = False
         elif info.get("seq") is not None:

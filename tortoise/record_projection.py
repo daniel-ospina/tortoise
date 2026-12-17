@@ -5299,18 +5299,27 @@ def _session_allow_new_sql(
         "AND b.seq IS NOT NULL AND b.seq > %s AND b.applied)",
         org_id, graph_id, session_id, position,
     )
-    add(
-        "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
-        "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
-        "AND (j.payload->>'id') = %s "
-        "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
-        "WHERE k.org_id = %s AND k.graph_id = %s "
-        "AND k.seq < j.seq AND k.event_type = j.event_type "
-        "AND k.payload = j.payload "
-        "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-        org_id, graph_id, position, session_id, org_id, graph_id, instant,
-    )
+    if positional_only:
+        add(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+            "AND (j.payload->>'id') = %s)",
+            org_id, graph_id, position, session_id,
+        )
+    else:
+        add(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+            "AND (j.payload->>'id') = %s "
+            "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
+            "WHERE k.org_id = %s AND k.graph_id = %s "
+            "AND k.seq < j.seq AND k.event_type = j.event_type "
+            "AND k.payload = j.payload "
+            "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
+            org_id, graph_id, position, session_id, org_id, graph_id, instant,
+        )
     if not positional_only:
         if not identified:
             add(
@@ -5344,12 +5353,29 @@ def _session_allow_new_sql(
             "AND b.edit_key <> %s)",
             org_id, graph_id, digest, f"seq:{position}",
         )
+    else:
+        # Anonymous undated re-capture keeps positional identity (#7951),
+        # except when an applied UNPOSITIONED delivery exists: then a
+        # same-digest numbered retry must not resurrect old state.
+        add(
+            "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+            "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s "
+            "AND b.edit_key <> %s "
+            "AND EXISTS (SELECT 1 FROM public.session_delivery_binding u "
+            "WHERE u.org_id = %s AND u.graph_id = %s AND u.session_id = %s "
+            "AND u.seq IS NULL AND u.applied AND u.edit_key = u.digest "
+            "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
+            "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
+            "AND c.seq IS NOT NULL AND c.applied)))",
+            org_id, graph_id, digest, f"seq:{position}",
+            org_id, graph_id, session_id, org_id, graph_id,
+        )
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
 
 def _session_replay_ok_sql(
     org_id: str, graph_id: str, session_id: str, position: int,
-    instant: str | None,
+    instant: str | None, *, positional_only: bool = False,
 ) -> _SqlExpr:
     """SQL predicate: re-applying the latest numbered delivery is idempotent."""
     clauses: list[str] = []
@@ -5378,18 +5404,27 @@ def _session_replay_ok_sql(
         "AND c.digest = b.digest AND c.seq IS NOT NULL AND c.applied))",
         org_id, graph_id, session_id, org_id, graph_id,
     )
-    add(
-        "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
-        "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
-        "AND (j.payload->>'id') = %s "
-        "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
-        "WHERE k.org_id = %s AND k.graph_id = %s "
-        "AND k.seq < j.seq AND k.event_type = j.event_type "
-        "AND k.payload = j.payload "
-        "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-        org_id, graph_id, position, session_id, org_id, graph_id, instant,
-    )
+    if positional_only:
+        add(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+            "AND (j.payload->>'id') = %s)",
+            org_id, graph_id, position, session_id,
+        )
+    else:
+        add(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+            "AND (j.payload->>'id') = %s "
+            "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
+            "WHERE k.org_id = %s AND k.graph_id = %s "
+            "AND k.seq < j.seq AND k.event_type = j.event_type "
+            "AND k.payload = j.payload "
+            "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
+            org_id, graph_id, position, session_id, org_id, graph_id, instant,
+        )
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
 
@@ -5451,6 +5486,8 @@ def _session_binding_plan(
     if numbered:
         replay_ok = _session_replay_ok_sql(
             org_id, graph_id, session_id, position, identity.instant,
+            positional_only=(identity.instant is None
+                             and not bool(record.get("event_id"))),
         )
         # One plain INSERT (idempotent via ON CONFLICT DO NOTHING) also
         # publishes the final decision in the transaction-local GUC that the
