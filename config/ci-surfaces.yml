@@ -12312,7 +12312,7 @@ surfaces:
   - test_pointinvalidated_rebuild.py
   - test_lifecycle_guards.py        # #2498: shared supersede/retract/invalidate terminal+operator guard (status x transition matrix)
   - test_provenance_extractedfrom_3263.py  # #3263: extractedFrom inferred from the write context + live==rebuild parity (docker-lane)
-  # #3815: a mitigation must MOVE the resolved EP weight (w_eff = w*(1-strength)),
+  # #3815: a mitigation must MOVE the resolved EP weight (w_eff = w * prod(M ** eps) per v3.47 P14),
   # not merely exist — asserts the weight the propagation path actually consumes.
   - test_3815_mitigation_moves_weight.py
   # #6151: the four operator rating dimensions (bias/precision/consistency/
