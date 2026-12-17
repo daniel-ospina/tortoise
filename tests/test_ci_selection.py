@@ -15633,6 +15633,9 @@ ROWED_BY_THIS_FOLD = (
     # row in the same commit. Listed here because the ENTRY-RULE pin iterates
     # this EXPLICIT tuple, so a file nobody lists is invisible to it.
     "test_15905_compare_and_query_caps.py",
+    # #16631 — goal-reading unit/freshness/rebuild hardening + D3-D EphemeralCache.
+    # Registered on `core` with its flat-default `durations:` row in the same commit.
+    "test_16631_readings_and_ephemeral_cache.py",
     # #16586 — rank_options perf regression suite. A file this PR ADDS on `core`
     # with its flat-default `durations:` row in the same commit; listed here so
     # the entry-rule pin sees it and a later edit cannot drop its row silently.

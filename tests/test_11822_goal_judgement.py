@@ -100,13 +100,18 @@ def _r(value, at=None):
 
 def test_decision_table_is_total_over_its_declared_input_space():
     """Exactly ONE row matches every cell of (comparable × candidate × previous
-    × dwell). This is the completeness property §5 chose a table for: a missing
-    case in a hand-written ``if`` chain is invisible, and here it is a red test."""
+    × dwell × unit_ok × fresh). This is the completeness property §5 chose a
+    table for: a missing case in a hand-written ``if`` chain is invisible, and
+    here it is a red test. #16631 added the two fail-closed gates
+    (``unit_mismatch`` before ``stale_reading``) as declared rows, so the proof
+    covers them and their precedence."""
     cells = 0
-    for comparable, candidate, previous, dwell in itertools.product(
-        (True, False), (None, "met", "unmet"), JUDGEMENT_STATES, (True, False)
+    for comparable, candidate, previous, dwell, unit_ok, fresh in itertools.product(
+        (True, False), (None, "met", "unmet"), JUDGEMENT_STATES, (True, False),
+        (True, False), (True, False),
     ):
-        inputs = _inputs(comparable, candidate, previous, dwell)
+        inputs = _inputs(comparable, candidate, previous, dwell,
+                         unit_ok=unit_ok, fresh=fresh)
         matches = [row for row in DECISION_TABLE if row.applies(inputs)]
         assert len(matches) == 1, (
             f"{len(matches)} rows matched {inputs!r} — the table is not total "
@@ -115,17 +120,24 @@ def test_decision_table_is_total_over_its_declared_input_space():
         state, flipped = matches[0].outcome(inputs)
         assert state in JUDGEMENT_STATES
         assert isinstance(flipped, bool)
+        if not unit_ok:
+            assert (state, matches[0].reason) == ("unknown", "unit_mismatch")
+        elif not fresh:
+            assert (state, matches[0].reason) == ("unknown", "stale_reading")
+        else:
+            assert matches[0].reason not in ("unit_mismatch", "stale_reading")
         cells += 1
-    # The FULL product — 2 × 3 × 3 × 2 — including the malformed cells (a reading
-    # with a candidate it cannot have). No subset, no "declared space" caveat.
-    assert cells == 2 * 3 * 3 * 2
+    # The FULL product — 2 × 3 × 3 × 2 × 2 × 2 — including the malformed cells (a
+    # reading with a candidate it cannot have). No subset, no caveat.
+    assert cells == 2 * 3 * 3 * 2 * 2 * 2
 
 
-def _inputs(comparable, candidate, previous, dwell):
+def _inputs(comparable, candidate, previous, dwell, *, unit_ok=True, fresh=True):
     from tortoise.goal_judgement import _Inputs
 
     return _Inputs(comparable=comparable, candidate=candidate,
-                   previous=previous, dwell_satisfied=dwell)
+                   previous=previous, dwell_satisfied=dwell,
+                   unit_compatible=unit_ok, fresh=fresh)
 
 
 def test_every_declared_comparator_has_exactly_one_meaning():

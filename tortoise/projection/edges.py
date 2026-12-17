@@ -2843,7 +2843,8 @@ class _EdgeHandlers:
         return wrote
 
     def create_about_edge(self, source_id: str, target_id: str, edge_type: str, *,
-                          target_label: str | None = None) -> bool:
+                          target_label: str | None = None,
+                          emit_record: bool = True) -> bool:
         """Create a specific about* edge by source/target IDs. Validates edge type.
         
         Args:
@@ -2906,7 +2907,7 @@ class _EdgeHandlers:
         # `create_direct_edge` discipline — a crash between the write and the
         # emission is recovered by the retry's idempotent MERGE + emission, so
         # there is no created-only gate).
-        if created:
+        if created and emit_record:
             self._record_structural_edges(edge_type, sources, targets)
         return created
 

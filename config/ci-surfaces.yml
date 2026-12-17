@@ -2757,6 +2757,10 @@ surfaces:
   # #1349/#2938 silent-drop class), and the file would red
   # `tools/ci_selection.py --integrity` as unclassified.
   - test_connector_oauth_flow.py
+  # #16575: provider-neutral analytic-feed base (registration, staging, atomic
+  # prefix/generation commit RPC, Ontology §3.2 append-and-retire, checked write
+  # outcomes, and five-surface non-resurrecting erasure).
+  - test_analytic_feed_base.py
   # #1370: dual-registered with `core` — the same test file covers the hosted
   # commit seam (tortoise/hosted_api.py), so a hosted-only change must run it too.
   - test_subject_binding_1370.py
@@ -4410,6 +4414,9 @@ surfaces:
   - test_16545_v347_ep_rollout.py
   - test_16586_rank_options_perf.py
   - test_8653_event_about_entities.py
+  # #16575: dual-registered with `api` so changes in analytic_base/goal_judgement/
+  # record_projection/sdk run the suite under `core` selection as well.
+  - test_analytic_feed_base.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
   - test_epistemic_properties.py
@@ -11831,6 +11838,10 @@ surfaces:
   # (the shared `sdk_factory` fixture is URI-aware), so it needs no `carve_out:` row and
   # no `TEST_NO_REDIRECT_STEMS` entry.
   - test_11822_goal_judgement.py
+  # #16631: goal-reading unit compatibility, freshness/staleness guard,
+  # reading CommitEvent value/unit + rebuild_all Source provenance parity,
+  # and D3-D policy-agnostic EphemeralCache (byte-bounded LRU + singleflight).
+  - test_16631_readings_and_ephemeral_cache.py
   # #11928: the why-layer widening (`tortoise/why.py`) — a goal written as an
   # `:Object` and a reading written as an `:Event` are explainable, and the
   # `assessment` dimension names the reading, the target and the comparison that
@@ -17295,6 +17306,7 @@ durations:
   # Refresh from the
   # first post-merge run that includes it.
   test_connector_oauth_flow.py: 0.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
+  test_analytic_feed_base.py: 23.8  # #16575: measured coarse behavioral analytic-feed suite (23.80s standalone); refresh from CI junit after merge
   test_cypher_regex_guard_3595.py: 0.3  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_definite_description_backfill_5059.py: 1.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.9
   test_document_source_gold.py: 0.2  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
@@ -17785,6 +17797,7 @@ durations:
   test_rebuild_team_meta_marker_5353.py: 8.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.6
   test_reconciliation.py: 0.4  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
   test_15905_compare_and_query_caps.py: 2.0  # new in #15905 (Slice 2, PR #16483); flat DEFAULT_FAST_WEIGHT until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading — a file this PR ADDS cannot carry a CI reading yet (#3400/#4348), and a local wall clock is not a shard-layout input (#2818/#3419). Registered on `core` above and listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. What the weight covers, hermetic (no DB, no graph, no network, no model call): compare_by_kind parity + exact drift coordinates, vacuous-map refusal, frozen/JSON-safe result, digest order independence, cap-error formatting + QueryCapExceededError raising from the SDK limit doors, and the corpus-cap/timeout warning text via caplog.
+  test_16631_readings_and_ephemeral_cache.py: 2.0  # new in #16631; flat DEFAULT_FAST_WEIGHT until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading. Registered on `core` above and listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Covers goal_judgement unit-mismatch & freshness guards, CommitEvent typed value/unit + reading->Source rebuild_all parity, and D3-D EphemeralCache byte-cap/TTL/zero-TTL-bypass/policy_epoch/singleflight invariants.
   test_record_projection.py: 10.8  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.7
   test_record_runner.py: 1.2  # #7879: an unregistered new test file reds `integrity_problems` on the DURATIONS map too. DB-free. ⛔ No local timing and no CASE COUNT are quoted on purpose — the same rule the rows below state: any figure beside a weight re-stales against the run it came from — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.4
   test_7879_record_chain.py: 5.9  # new in #7879 (the epic's acceptance-line guard); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`. ⚠️ MEASURED LOCALLY as context, NOT as the weight: the armed run (`TEST_RECORD_DB_URI` on `pgvector/pgvector:pg16`) measured **8 passed in 129.55 s**, and the unarmed fast-matrix run measures **1 passed, 7 skipped** in ~2 s (the DB-free `ast` import-graph leg runs; the 7 DB-gated legs skip on `TEST_RECORD_DB_URI` before any work), so 2.0 is right for the shard it is packed in and the armed cost belongs to `test-record-postgres`, not here. ⛔ No local figure is quoted as the weight and no CASE COUNT is quoted on purpose — the same rule the rows above state. `tools/ci_selection.py --integrity` is the authority — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.5

@@ -545,7 +545,9 @@ def _prepare_visible_judgement(
     visible = [r for r in raw if r.reading_id and _admit_node(visibility, r.reading_id)]
     if not visible:
         return None
-    return goal_judgement.compare(visible, target, previous_state=prev_state)
+    return goal_judgement._evaluate_readings_against_previous(
+        visible, target, previous=previous
+    )
 
 
 def _record_visible_judgement(

@@ -4252,8 +4252,8 @@ def _fold_journal_skos(
     # contract, #16499/#16580).
     for _dseq, _dkind, _dobj in sorted(deferred_ops, key=lambda item: item[0]):
         if _dkind == "link":
-            _lraw, _lev = _dobj
-            _apply_skos_concept_linked(_lraw, _lev, concepts, edges)
+            _lpair: tuple[Any, Any] = _dobj
+            _apply_skos_concept_linked(_lpair[0], _lpair[1], concepts, edges)
         elif _dkind == "tag":
             _d_key = _entity_tag_key(_dobj)
             if _d_key is not None and _d_key not in modeled_entities:
