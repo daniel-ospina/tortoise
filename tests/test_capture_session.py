@@ -6719,9 +6719,11 @@ def test_session_capture_tool_refuses_without_client_consent(tmp_path, monkeypat
 
 
 def test_session_capture_tool_fresh_team_captures(tmp_path, monkeypatch):
-    """#1927: the MCP tool has NO consent gate — a fresh (default-on,
-    provision-only — NO explicit flag seed) team captures through the MCP
-    surface (Session + receipt), proving the read-time default merge."""
+    """#1927: a fresh (default-on, provision-only — NO explicit flag seed) team
+    captures through the MCP surface (Session + receipt), proving the read-time
+    recording-default merge. The #8547 client consent assertion is supplied by
+    the suite-wide `_mcp_capture_consent_default_on` fixture (its refusal is
+    pinned by `test_session_capture_tool_refuses_without_client_consent`)."""
     from tortoise.mcp_server import tortoise_session_capture
     with _mcp_team_context(tmp_path, monkeypatch, seed_recording=False):
         result = tortoise_session_capture(
