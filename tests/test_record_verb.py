@@ -575,7 +575,7 @@ def test_cli_off_then_on_round_trip(cli):
     # it cannot know whether the harness reaches Tortoise (final review, P2).
     assert "still reaches Tortoise memory" not in off.stdout
     # The Organization switch is a DIFFERENT action and must be named as such.
-    assert "Settings → Memory sources" in off.stdout
+    assert "Settings → Data sources" in off.stdout
 
 
 def test_cli_off_is_a_no_op_the_second_time(cli, root):
