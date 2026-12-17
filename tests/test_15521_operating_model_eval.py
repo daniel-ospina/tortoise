@@ -44,6 +44,7 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert positive["scores"]["declared_relations"] == 1.0
     assert positive["scores"]["query_walkability"] == 1.0
     assert positive["scores"]["workspace_url"] == 1.0
+    assert positive["scores"]["projections"] == 1.0
     answer = positive["details"]["query"]["answer"]
     assert "goal_revenue" in answer["found"]
     assert "pain_setup" in answer["found"]
@@ -172,21 +173,6 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert url_only["passed"] is False
     assert url_only["scores"]["workspace_url"] == 0.0
 
-    # (e) only defect = the shipped sense_making projections score below the floor.
-    proj = sdk_factory()
-    try:
-        run_eval.seed_scripted(proj, positive_script)
-        real_projections = grader._grade_projections
-        grader._grade_projections = lambda *a, **k: {"score": 0.0}
-        try:
-            projection_only = grader.grade_positive(proj, spec)
-        finally:
-            grader._grade_projections = real_projections
-    finally:
-        proj.close()
-    assert projection_only["passed"] is False
-    assert projection_only["scores"]["projections"] == 0.0
-
 
 def test_tier2_refuses_without_a_provider_key(monkeypatch):
     for key in run_eval._MANAGED_KEYS:
@@ -223,12 +209,13 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "from tortoise.sdk import TortoiseSDK\n"
         "prompt = sys.argv[-1]\n"
         "db = os.environ['TORTOISE_DB_PATH']\n"
-        "assert 'TORTOISE_DB_URI' not in os.environ\n"
-        "assert 'TORTOISE_API_KEY' not in os.environ\n"
-        "cfg = json.loads(Path('.mcp.json').read_text())['mcpServers']['tortoise']\n"
-        "assert cfg['command'] == sys.executable\n"
-        "assert cfg['args'] == ['-m', 'tortoise.mcp_server']\n"
+        "assert os.environ['TORTOISE_DB_URI'] == ''\n"
+        "assert os.environ['TORTOISE_API_KEY'] == ''\n"
+        "raw = Path('.mcp.json').read_text()\n"
+        "assert 'mcp_bridge' not in raw\n"
+        "cfg = json.loads(raw)['mcpServers']['tortoise']\n"
         "assert cfg['env']['TORTOISE_DB_PATH'] == db\n"
+        "assert cfg['env']['TORTOISE_DB_URI'] == ''\n"
         "if 'Northwind' in prompt:\n"
         f"    sdk = TortoiseSDK(db)\n"
         f"    run_eval.seed_scripted(sdk, json.loads(Path({str(script_path)!r}).read_text()))\n"

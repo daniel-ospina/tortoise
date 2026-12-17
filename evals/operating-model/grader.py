@@ -244,20 +244,20 @@ def _is_spine_kind(kind: str, spine_kinds: set[str]) -> bool:
 
 
 def _relation_declarations() -> tuple[list[dict[str, Any]], set[str]]:
-    from tortoise.pack_registry import PackRegistry, declared_relation_predicates
+    from tortoise.domain_loader import _get_registry
+    from tortoise.pack_registry import declared_relation_predicates
+    from tortoise.projection.edges import STRUCTURAL_WRITE_PREDICATES
 
-    registry = PackRegistry(REPO_ROOT / "packs")
-    registry.load_all()
-    rows = list(registry.list_relations())
-    allowed = {str(p).casefold() for p in (declared_relation_predicates() or set())}
-    # Structural core predicates the graph writes for session/about wiring are
-    # not pack relations but are declared product edges; never charge them as
-    # undeclared.
-    allowed |= {p.casefold() for p in (
-        "consideredIn", "consideredBy", "aboutObject", "aboutSubject",
-        "aboutPoint", "aboutDocument", "extractedFrom", "references",
-        "wasDerivedFrom", "HAS_KIND",
-    )}
+    # One home for the declared vocabulary: the product's own predicate set
+    # (CORE_OPERATOR_LABELS union every loaded pack relation) plus every
+    # structural predicate a writer accepts. Rows come from the same registry.
+    registry = _get_registry()
+    rows = list(registry.list_relations()) if registry is not None else []
+    declared = declared_relation_predicates() or frozenset()
+    allowed = {
+        str(p).casefold()
+        for p in (set(declared) | set(STRUCTURAL_WRITE_PREDICATES))
+    }
     return rows, allowed
 
 
@@ -412,6 +412,10 @@ def grade_positive(
     if start is not None:
         forward: dict[str, set[str]] = defaultdict(set)
         for edge in edges:
+            # Only declared/structural relations can satisfy the walk: an
+            # undeclared edge must not stand in for the semantic chain.
+            if str(edge.get("predicate") or "").casefold() not in allowed_predicates:
+                continue
             if edge.get("direction") == "<-":
                 forward[edge["to_id"]].add(edge["from_id"])
             else:
@@ -498,8 +502,10 @@ def grade_positive(
         overall >= 0.80
         and coverage >= 0.80
         and noise_purity >= 0.90
+        and not extra_spine
         and declared_relations >= 0.90
         and not undeclared_edges
+        and bridge_passed == bridge_total
         and walkability >= 0.80
         and (not workspace_url_measured or workspace_url_score >= 0.80)
         and projection["score"] >= 0.80

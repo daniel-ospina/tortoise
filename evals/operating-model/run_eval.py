@@ -22,6 +22,7 @@ import math
 import os
 import shlex
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -124,19 +125,22 @@ def collect_mcp_observations(
 
     The local stdio path must run in dev mode: an ambient hosted credential
     makes `tortoise.auth.is_dev_mode()` false and every stdio call is refused
-    (or `tortoise.auth` refuses at import). Save/pop those variables around the
-    call and restore them afterwards.
+    (or `tortoise.auth` refuses at import). Blank (not pop) those variables for
+    the call: `tortoise.mcp_server` loads the repo `.env` at import, whose
+    fill-absent rule would re-populate a removed key but never overrides an
+    explicitly empty one. Restore the previous values in `finally`.
     """
-    saved_env = {
-        name: os.environ.pop(name)
-        for name in _HOSTED_CREDENTIAL_VARS
-        if name in os.environ
-    }
+    saved_env = {name: os.environ.get(name) for name in _HOSTED_CREDENTIAL_VARS}
+    for name in _HOSTED_CREDENTIAL_VARS:
+        os.environ[name] = ""
     try:
         from tortoise import mcp_auth, mcp_server
     except Exception:
         for name, value in saved_env.items():
-            os.environ[name] = value
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         raise
 
     saved_sdk = getattr(mcp_server, "sdk", None)
@@ -198,7 +202,10 @@ def collect_mcp_observations(
         else:
             os.environ["TORTOISE_DASHBOARD_URL"] = saved_dashboard
         for name, value in saved_env.items():
-            os.environ[name] = value
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
     return observations
 
 
@@ -376,7 +383,7 @@ def run_tier2_mcp_agent(
         run_rows = {}
         for label, narrative in (("pos", positive_narrative), ("neg", negative_narrative)):
             if db_path:
-                base = Path(db_path)
+                base = Path(db_path).expanduser().resolve()
                 stem = base.stem if base.suffix else base.name
                 target_path = str(
                     base.with_name(f"{stem}-{label}-{rep}-{uuid.uuid4().hex[:8]}.db")
@@ -405,28 +412,49 @@ def run_tier2_mcp_agent(
                                 "type": "stdio",
                                 "command": sys.executable,
                                 "args": ["-m", "tortoise.mcp_server"],
-                                "env": {"TORTOISE_DB_PATH": target_path},
+                                "env": {
+                                    "TORTOISE_DB_PATH": target_path,
+                                    "TORTOISE_DB_URI": "",
+                                    **{name: "" for name in _HOSTED_CREDENTIAL_VARS},
+                                },
                             }
                         }
                     }
                 )
             )
             env = dict(os.environ)
-            env.pop("TORTOISE_DB_URI", None)
+            env["TORTOISE_DB_URI"] = ""
             for name in _HOSTED_CREDENTIAL_VARS:
-                env.pop(name, None)
+                env[name] = ""
             env["TORTOISE_DB_PATH"] = target_path
             env["PI_MCP_SERVERS"] = "tortoise"
             try:
-                proc = subprocess.run(
+                proc = subprocess.Popen(
                     [*shlex.split(cmd), prompt],
                     cwd=rundir,
                     env=env,
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                     text=True,
-                    timeout=1800,
+                    start_new_session=True,
                 )
+            except OSError as exc:
+                run_rows[label] = {
+                    "mode": "positive" if label == "pos" else "negative_control",
+                    "overall": 0.0,
+                    "abstention": 0.0 if label == "neg" else None,
+                    "passed": False,
+                    "error": f"agent launch failed: {type(exc).__name__}: {exc}",
+                }
+                continue
+            try:
+                _stdout, stderr = proc.communicate(timeout=1800)
+                returncode = proc.returncode
             except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(Exception):
+                    proc.communicate(timeout=30)
                 run_rows[label] = {
                     "mode": "positive" if label == "pos" else "negative_control",
                     "overall": 0.0,
@@ -437,12 +465,12 @@ def run_tier2_mcp_agent(
                 continue
             sdk = TortoiseSDK(target_path)
             try:
-                if proc.returncode != 0:
+                if returncode != 0:
                     result = {
                         "mode": "positive" if label == "pos" else "negative_control",
                         "overall": 0.0,
                         "passed": False,
-                        "error": f"agent exit {proc.returncode}: {proc.stderr[-400:]}",
+                        "error": f"agent exit {returncode}: {stderr[-400:]}",
                     }
                 elif label == "pos":
                     result = _evaluate_positive(sdk, spec)
