@@ -1956,13 +1956,61 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
     return {k: v for k, v in out.items() if not k.startswith("_")}
 
 
+def _invalidate_mcp_auth_cache(**kwargs) -> None:
+    """Evict matching warm entries from OrgResolutionMiddleware if loaded (#16444)."""
+    import sys
+    ma = sys.modules.get("tortoise.mcp_auth")
+    if ma is not None:
+        ma.invalidate_auth_cache(**kwargs)
+
+
+def _stamp_oauth_revoked(cp, table: str, filters: list[tuple[str, str, object]],
+                         stamp: str | None = None) -> None:
+    """Stamp ``revoked_at`` on matching rows of an OAuth token table."""
+    cp.query(table, method="PATCH", filters=filters,
+             json_body={"revoked_at": stamp or _now_iso()})
+
+
+def revoke_user_org_tokens(cp, user_id: str, org_id: str,
+                           now: str | None = None) -> None:
+    """Revoke all active OAuth access and refresh tokens for ``(user_id, org_id)`` (#16444).
+
+    Called when a member is removed from an organization so neither their live
+    ``oat_`` access tokens nor their rotating ``ort_`` refresh tokens survive
+    seat removal. Also evicts matching warm entries from the MCP auth cache.
+    """
+    stamp = now or _now_iso()
+    for table in ("oauth_access_tokens", "oauth_refresh_tokens"):
+        _stamp_oauth_revoked(
+            cp, table,
+            [("user_id", "eq", user_id), ("org_id", "eq", org_id),
+             ("revoked_at", "is", None)],
+            stamp,
+        )
+    _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
+
+
+def revoke_org_oauth_tokens(cp, org_id: str, now: str | None = None) -> None:
+    """Revoke all active OAuth access and refresh tokens for an org (#16444)."""
+    stamp = now or _now_iso()
+    for table in ("oauth_access_tokens", "oauth_refresh_tokens"):
+        _stamp_oauth_revoked(
+            cp, table,
+            [("org_id", "eq", org_id), ("revoked_at", "is", None)],
+            stamp,
+        )
+    _invalidate_mcp_auth_cache(org_id=org_id)
+
+
 def _revoke_org_family(cp, user_id: str, org_id: str) -> None:
     """D5: revoke the user's ENTIRE refresh-token family for an org (called
     on org suspension). Mirrors durable revocation semantics of api_keys."""
-    cp.query("oauth_refresh_tokens", method="PATCH",
-             filters=[("user_id", "eq", user_id), ("org_id", "eq", org_id),
-                      ("revoked_at", "is", None)],
-             json_body={"revoked_at": _now_iso()})
+    _stamp_oauth_revoked(
+        cp, "oauth_refresh_tokens",
+        [("user_id", "eq", user_id), ("org_id", "eq", org_id),
+         ("revoked_at", "is", None)],
+    )
+    _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
 
 
 def refresh_grant(cp, body: dict, base: str) -> dict:
@@ -2022,6 +2070,7 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
                          json_body={"revoked_at": _now_iso()})
             except Exception as exc:  # correction #8: the single capture for this path
                 _log_and_capture(exc, where="membership revoke")
+            _invalidate_mcp_auth_cache(org_id=row["org_id"], user_id=row["user_id"])
             raise OAuthError(403, "invalid_grant",
                              "Membership in the team has ended — the grant was revoked.")
     except OAuthError:
@@ -2081,13 +2130,16 @@ def revoke_token(cp, body: dict) -> None:
     hint = body.get("token_type_hint")
     hashed = _sha256(token)
     if hint in (None, "refresh_token"):
-        cp.query("oauth_refresh_tokens", method="PATCH",
-                 filters=[("token_hash", "eq", hashed), ("revoked_at", "is", None)],
-                 json_body={"revoked_at": _now_iso()})
+        _stamp_oauth_revoked(
+            cp, "oauth_refresh_tokens",
+            [("token_hash", "eq", hashed), ("revoked_at", "is", None)],
+        )
     if hint in (None, "access_token"):
-        cp.query("oauth_access_tokens", method="PATCH",
-                 filters=[("token_hash", "eq", hashed), ("revoked_at", "is", None)],
-                 json_body={"revoked_at": _now_iso()})
+        _stamp_oauth_revoked(
+            cp, "oauth_access_tokens",
+            [("token_hash", "eq", hashed), ("revoked_at", "is", None)],
+        )
+        _invalidate_mcp_auth_cache(token_hash=hashed)
 
 
 # ── MCP-boundary introspection (D6) ─────────────────────────────────────────
@@ -2098,6 +2150,7 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
     boundary — no tt_ key is minted (D6).
 
     Checks, in order: prefix, token row (revoked_at authoritative, expiry),
+    active org membership for ``(row['user_id'], row['org_id'])`` (#16444),
     org existence + durable suspension (the suspended_at check rides the
     returned dict so OrgResolutionMiddleware's existing #308 gate applies
     identically to OAuth and tt_ credentials).
@@ -2115,6 +2168,14 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
         return None
     exp = _parse_ts(row.get("expires_at"))
     if exp is None or exp < _now():
+        return None
+    # #16444: verify active org membership for (user_id, org_id). Without this
+    # check an offboarded member's existing oat_ access token survived until
+    # natural 1h expiry even after their org_memberships row became removed.
+    user_id = row.get("user_id")
+    from tortoise.supabase_control import _is_uuid, membership_for_user_org
+    if not _is_uuid(user_id) or membership_for_user_org(
+            cp, user_id, row["org_id"]) is None:
         return None
     org = _org_row(cp, row["org_id"])
     if org is None:

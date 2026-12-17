@@ -65247,6 +65247,19 @@ class TortoiseSDK:
                     "who can re-add one. Transfer ownership first. Nothing was written."
                 )
             set_membership(cp, org_id, user_id, status="removed")
+            try:
+                from .oauth import revoke_user_org_tokens
+                revoke_user_org_tokens(cp, user_id, org_id)
+            except Exception:
+                logging.getLogger("tortoise.sdk").exception(
+                    "#16444: failed to revoke OAuth tokens for removed member "
+                    "%s in org %s (membership is removed; resolution fails "
+                    "closed on org_memberships)", user_id, org_id)
+            finally:
+                import sys
+                _ma = sys.modules.get("tortoise.mcp_auth")
+                if _ma is not None:
+                    _ma.invalidate_auth_cache(org_id=org_id, user_id=user_id)
             return True
         reg = self._get_registry()
         target = reg.query(
@@ -65265,6 +65278,10 @@ class TortoiseSDK:
             "SET m.status='removed'",
             params={"tid": org_id, "uid": user_id},
         )
+        import sys
+        _ma = sys.modules.get("tortoise.mcp_auth")
+        if _ma is not None:
+            _ma.invalidate_auth_cache(org_id=org_id, user_id=user_id)
         return True
 
     def remove_member(self, user_id: str) -> dict:
@@ -65517,6 +65534,13 @@ class TortoiseSDK:
                              "cascaded": (None if cascaded is None
                                           else len(cascaded)),
                              "cascade_failed": cascaded is None})
+        import sys
+        _ma = sys.modules.get("tortoise.mcp_auth")
+        if _ma is not None:
+            if cascaded is None:
+                _ma.invalidate_auth_cache(org_id=row["org_id"])
+            else:
+                _ma.invalidate_auth_cache(key_id=key_id, key_ids=cascaded)
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
 
     def _apikey_verify(self, key_plaintext: str) -> dict | None:

@@ -1710,6 +1710,14 @@ def key_lineage_live(cp, parent_key_id: str | None) -> bool:
     return True
 
 
+def _invalidate_mcp_auth_cache(**kwargs) -> None:
+    """Evict matching warm entries from OrgResolutionMiddleware if loaded (#16444)."""
+    import sys
+    ma = sys.modules.get("tortoise.mcp_auth")
+    if ma is not None:
+        ma.invalidate_auth_cache(**kwargs)
+
+
 def _stamp_key_revoked(cp, key_id: str, stamp: str) -> None:
     """#8694: the ONE unconditional ``revoked_at`` stamp on a single row.
 
@@ -1842,14 +1850,17 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
     # "unknown", and a caller writing an audit trail must not record the first
     # when it means the second.
     try:
-        return revoke_key_descendants(cp, key_id, stamp)
+        cascaded = revoke_key_descendants(cp, key_id, stamp)
     except Exception:
         _logger.exception(
             "#8694: the revoke cascade for %s failed AFTER the stamp — the row "
             "is revoked and the revoke stands; the descendants' inventory stamp "
             "is stale (resolution still refuses them)",
             key_id)
+        _invalidate_mcp_auth_cache(key_id=key_id)
         return None
+    _invalidate_mcp_auth_cache(key_id=key_id, key_ids=cascaded)
+    return cascaded
 
 
 def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
@@ -1901,14 +1912,16 @@ def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
         # with NO usable credential, the one thing the create-first contract
         # forbids. A transient read failure on the cascade must not be able to
         # do that.
+        cascaded: list[str] = []
         try:
-            revoke_key_descendants(cp, key_id, stamp)
+            cascaded = revoke_key_descendants(cp, key_id, stamp)
         except Exception:
             _logger.exception(
                 "#8694: the revoke cascade for %s failed AFTER the claim — the "
                 "row is revoked and the claim stands; the descendants' "
                 "inventory stamp is stale (resolution still refuses them)",
                 key_id)
+        _invalidate_mcp_auth_cache(key_id=key_id, key_ids=cascaded)
     return bool(updated)
 
 # ── #1879: durable multi-worker mint serialization ────────────────────────
@@ -2069,6 +2082,7 @@ def set_api_key_enabled(cp, key_id: str, enabled: bool) -> None:
         filters=[("id", "eq", key_id)],
         json_body={"enabled": bool(enabled)},
     )
+    _invalidate_mcp_auth_cache(key_id=key_id)
 
 
 def set_api_key_name(cp, key_id: str, name: str | None) -> None:
@@ -2097,6 +2111,7 @@ def set_api_key_scopes(cp, key_id: str, scopes: list[str]) -> None:
         filters=[("id", "eq", key_id)],
         json_body={"scopes": list(scopes)},
     )
+    _invalidate_mcp_auth_cache(key_id=key_id)
 
 
 def set_dashboard_key_login(cp, org_id: str, enabled: bool) -> None:
@@ -3515,6 +3530,7 @@ def revoke_org_api_keys(cp, org_id: str, now: str | None = None) -> None:
         filters=[("org_id", "eq", org_id), ("revoked_at", "is", None)],
         json_body={"revoked_at": now or _now_iso()},
     )
+    _invalidate_mcp_auth_cache(org_id=org_id)
 
 
 def remove_org_memberships(cp, org_id: str, now: str | None = None) -> None:
@@ -3534,6 +3550,7 @@ def remove_org_memberships(cp, org_id: str, now: str | None = None) -> None:
         filters=[("org_id", "eq", org_id), ("status", "eq", "active")],
         json_body={"status": "removed"},
     )
+    _invalidate_mcp_auth_cache(org_id=org_id)
 
 
 def revoke_org_invitations(cp, org_id: str, now: str | None = None) -> None:
@@ -4482,6 +4499,7 @@ def set_membership(cp, org_id: str, user_id: str, **updates: object) -> None:
             filters=[("org_id", "eq", org_id), (col, "eq", user_id)],
             json_body=dict(updates),
         )
+    _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
 
 
 def expired_bootstrap_keys(cp, now: str) -> list[dict]:
