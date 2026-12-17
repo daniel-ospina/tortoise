@@ -960,7 +960,7 @@ def test_hosted_commit_persists_reading_value_and_unit(tmp_path):
     )
     try:
         _execute_commit_writes(sdk, payload, plan)
-        rows = sdk._get_proj().g.query(
+        rows = sdk._get_proj().g.ro_query(
             "MATCH (e:Event {id:$eid}) RETURN e.value, e.unit",
             params={"eid": ev_id},
         ).result_set
