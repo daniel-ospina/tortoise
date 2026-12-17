@@ -1103,9 +1103,17 @@ def _managed_by_orientation(
 
 
 def _event_kind_folded() -> frozenset[str] | None:
-    """Case-folded declared §5 Event kinds (bare and ``core:``-prefixed) + ``event``."""
+    """Case-folded declared §5 Event kinds (bare and ``core:``-prefixed) + ``event``.
+
+    Also folds every kind the compiled kind-index spec puts in the ``events``
+    section — the PACK-declared Event kinds (e.g. ``venture:disbursement``,
+    ``pm:cardCreated``), whose bare form is accepted too, exactly as the
+    write-gate does (``extractor_v2._event_kind_forms``). Without them
+    ``participatesIn`` orientation silently abstained on every pack Event.
+    """
     try:
         from .pack_registry import CANONICAL_EVENT_KINDS
+        from .value_extractor import kind_index_sections
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
     event_folded = {"event"}
@@ -1115,6 +1123,18 @@ def _event_kind_folded() -> frozenset[str] | None:
             continue
         event_folded.add(_ek_fold)
         event_folded.add(f"core:{_ek_fold}")
+    try:
+        sections = kind_index_sections()
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        sections = {}
+    for _kind, _section in sections.items():
+        if _section != "events":
+            continue
+        _kind_fold = str(_kind).strip().casefold()
+        if not _kind_fold:
+            continue
+        event_folded.add(_kind_fold)
+        event_folded.add(_kind_fold.rsplit(":", 1)[-1])
     return frozenset(event_folded)
 
 
@@ -1655,14 +1675,12 @@ def plan_relation_edges(
         # its order. Preserves `stated_predicate` on the receipt and lets
         # `memberOf`, `hasMember`, and explicit `hasPart` on the same pair
         # fold onto ONE edge instead of double-counting.
-        _member_of_pred = _pred_fold == "memberof"
-        _has_member_pred = _pred_fold == "hasmember"
+        _member_of_pred = _pred_fold == "memberof" or _sem_fold == "memberof"
+        _has_member_pred = _pred_fold == "hasmember" or _sem_fold == "hasmember"
         if _member_of_pred or _has_member_pred:
             predicate = "hasPart"
             if semantics is None or isinstance(semantics, str):
                 semantics = "hasPart"
-        elif _sem_fold in ("memberof", "hasmember"):
-            semantics = "hasPart"
         reason = _endpoint_reason(entity_index, src) \
             or _endpoint_reason(entity_index, dst)
         if reason is not None:

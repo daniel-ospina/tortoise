@@ -14100,15 +14100,16 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # (`group -[:hasPart]-> member`). Normalised BEFORE the declared-
         # vocabulary gate so neither spelling is dropped as invented; `memberOf`
         # reverses its endpoints below while `hasMember` keeps `group -> member`.
-        _member_of_pred = _pred_fold == "memberof"
-        _has_member_pred = _pred_fold == "hasmember"
+        # A membership word in the optional `semantics` gloss drives the SAME
+        # normalisation (the `uses` alias precedent) — rewriting the gloss alone
+        # left a `memberOf`-glossed pair in the reverse direction.
+        _member_of_pred = _pred_fold == "memberof" or _sem_fold == "memberof"
+        _has_member_pred = _pred_fold == "hasmember" or _sem_fold == "hasmember"
         _membership_alias = _member_of_pred or _has_member_pred
         if _membership_alias:
             predicate = "hasPart"
             if _raw_semantics is None or isinstance(_raw_semantics, str):
                 _raw_semantics = "hasPart"
-        elif _sem_fold in ("memberof", "hasmember"):
-            _raw_semantics = "hasPart"
         r_src = _resolve_relation_endpoint(src, exact, folded)
         _src_store = None
         if r_src is None:

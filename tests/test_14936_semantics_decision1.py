@@ -119,6 +119,38 @@ def test_authored_by_and_participates_in_promoted_and_oriented_at_both_doors():
     assert direct_edges[2].orientation is None
     assert direct_edges[3].orientation is None
 
+    # `participatesIn` orientation also recognises PACK-declared Event kinds, not
+    # only the core `CANONICAL_EVENT_KINDS` set: `venture:disbursement` is an
+    # events-section kind, so an Event -> Subject emission reverses onto
+    # Subject -> Event like any core Event.
+    pack_entities = [
+        {"name": "Priya", "kind": "core:naturalPerson"},
+        {"name": "Disbursement", "kind": "venture:disbursement"},
+    ]
+    pack_index = {
+        "Priya": [("subj-priya", "core:naturalPerson")],
+        "Disbursement": [("evt-disbursement", "venture:disbursement")],
+    }
+    w_pack: list[str] = []
+    kept_pack, dropped_pack = v2._assemble_relations(
+        {"relations": [{"src": "Disbursement", "dst": "Priya",
+                        "predicate": "participatesIn"}]},
+        pack_entities,
+        w_pack,
+    )
+    assert dropped_pack == 0, w_pack
+    assert [(r["src"], r["predicate"], r["dst"]) for r in kept_pack] == [
+        ("Priya", "participatesIn", "Disbursement"),
+    ]
+    pack_edges, pack_drops = plan_relation_edges(
+        [{"src": "Disbursement", "dst": "Priya", "predicate": "participatesIn"}],
+        pack_index,
+    )
+    assert pack_drops == []
+    assert [(e.src_id, e.predicate, e.dst_id) for e in pack_edges] == [
+        ("subj-priya", "participatesIn", "evt-disbursement"),
+    ]
+
 
 def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction():
     """#14936 Decision 1: `memberOf` (`member -> group`) reverses onto
@@ -257,6 +289,42 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
         "subj-team", "hasPart", "subj-priya", "hasMember",
     )
     assert e_hm[0].orientation is None
+
+    # 7. A membership word in the optional `semantics` gloss drives the same
+    # normalisation as a stated predicate (the `uses` alias precedent) at BOTH
+    # doors: `semantics: memberOf` reverses `member -> group` onto
+    # `group -[:hasPart]-> member` rather than half-rewriting the gloss alone.
+    w_sem: list[str] = []
+    kept_sem, drop_sem = v2._assemble_relations(
+        {"relations": [{"src": "Priya", "dst": "Platform team",
+                        "predicate": "hasPart", "semantics": "memberOf"}]},
+        entities,
+        w_sem,
+    )
+    assert drop_sem == 0, w_sem
+    assert len(kept_sem) == 1
+    assert (kept_sem[0]["src"], kept_sem[0]["predicate"], kept_sem[0]["dst"]) == (
+        "Platform team", "hasPart", "Priya",
+    )
+    assert kept_sem[0]["semantics"] == "hasPart"
+    sem_edges, sem_drops = plan_relation_edges(
+        [{"src": "Priya", "dst": "Platform team",
+          "predicate": "hasPart", "semantics": "memberOf"}],
+        index,
+    )
+    assert sem_drops == [] and len(sem_edges) == 1
+    assert (sem_edges[0].src_id, sem_edges[0].predicate, sem_edges[0].dst_id) == (
+        "subj-team", "hasPart", "subj-priya",
+    )
+    sem_hm_edges, sem_hm_drops = plan_relation_edges(
+        [{"src": "Platform team", "dst": "Priya",
+          "predicate": "hasPart", "semantics": "hasMember"}],
+        index,
+    )
+    assert sem_hm_drops == [] and len(sem_hm_edges) == 1
+    assert (sem_hm_edges[0].src_id, sem_hm_edges[0].predicate, sem_hm_edges[0].dst_id) == (
+        "subj-team", "hasPart", "subj-priya",
+    )
 
 
 def test_business_mapping_runner_aligns_membership_uses_authored_and_participates():

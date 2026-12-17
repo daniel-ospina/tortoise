@@ -4647,7 +4647,6 @@ surfaces:
   - test_14342_capture_intake_door.py
   - test_capture_intake.py
   - test_scratch_tenant.py
-  - test_session_link_relink.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
