@@ -1587,16 +1587,6 @@ def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tm
             "id": placeholder,
             "merged_into": survivor,
         },
-        # The placeholder's own ConceptCreated re-emits AFTER the link.
-        {
-            "type": "ConceptCreated",
-            "id": placeholder,
-            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
-            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
-            "slug": "stale-tag",
-            "pref_label": "Stale Tag",
-            "origin": "core",
-        },
     ]
     try:
         for ev in events:
@@ -1618,6 +1608,33 @@ def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tm
             "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": placeholder, "b": child},
         ).result_set == [[0]]
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": survivor, "b": child},
+        ).result_set == [[1]]
+        # Both rebuild engines reach the same SKOS view.
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        rebuilt_all = consistency.check_consistency(log_path, proj)
+        assert rebuilt_all["ok"] is True, rebuilt_all
+        assert rebuilt_all["skos_ok"] is True, rebuilt_all
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": child, "b": parent},
+        ).result_set == [[1]]
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": survivor, "b": child},
+        ).result_set == [[1]]
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        rebuilt_log = consistency.check_consistency(log_path, proj)
+        assert rebuilt_log["ok"] is True, rebuilt_log
+        assert rebuilt_log["skos_ok"] is True, rebuilt_log
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": child, "b": parent},
+        ).result_set == [[1]]
         assert proj.g.query(
             "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": survivor, "b": child},

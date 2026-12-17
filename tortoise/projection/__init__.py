@@ -12826,6 +12826,21 @@ class FalkorProjection(
                 continue
             elif t == "ConceptCreated":
                 cid = ev.get("id")
+                if not cid:
+                    # `_upsert_concept` derives the id when the event carries
+                    # none (deterministic for `origin: core|pack`); the replay
+                    # vocabulary must index it under the same id.
+                    _cslug = ev.get("slug")
+                    _csch = ev.get("scheme_slug") or ev.get("schemeSlug") or ""
+                    _corig = ev.get("origin") or "runtime"
+                    if (
+                        str(_corig) in ("core", "pack")
+                        and isinstance(_cslug, str) and _cslug.strip()
+                        and isinstance(_csch, str) and _csch.strip()
+                    ):
+                        from tortoise.ids import concept_id_for_origin
+
+                        cid = concept_id_for_origin(str(_corig), str(_csch), _cslug)
                 if isinstance(cid, str) and cid:
                     alts = ev.get("alt_labels", ev.get("altLabels"))
                     concepts_meta[cid] = {
@@ -12928,6 +12943,13 @@ class FalkorProjection(
                     else:
                         cid_det = deterministic_concept_id(
                             DEFAULT_TOPIC_SCHEME_SLUG, norm_slug)
+                        # The writer MINTS this deterministic placeholder when no
+                        # topic Concept matches, so the replayed vocabulary must
+                        # hold it from this seq on: a later tag ranks it (slug
+                        # rank 0, as live `_sync_tags` does) and a later
+                        # ConceptSuperseded / ConceptUpdated applies to it
+                        # instead of the resolution re-minting a live placeholder
+                        # that ignores the supersede chain.
                         rec = ConceptRecord(
                             id=cid_det,
                             scheme_id=DEFAULT_TOPIC_SCHEME_ID,
@@ -12939,6 +12961,18 @@ class FalkorProjection(
                             status="live",
                             origin="runtime",
                         )
+                        concepts_meta.setdefault(cid_det, {
+                            "id": cid_det,
+                            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                            "scheme_role": "topic",
+                            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                            "slug": norm_slug,
+                            "pref_label": pref_label,
+                            "alt_labels": (),
+                            "status": "live",
+                            "origin": "runtime",
+                            "superseded_by": None,
+                        })
                     raw_point_tags.append((seq, pid, pref_label, rec))
 
         hints: dict[str, list[tuple[int, str, Any]]] = {}
@@ -15579,6 +15613,12 @@ class FalkorProjection(
         # ``EntityLinked`` below — this engine feeds ``apply()`` ONE record at a
         # time, so a link whose endpoint is created LATER would wire to nothing.
         about_link_events: list[tuple[int, dict]] = []
+        # #16499/#16580: a SKOS `ConceptLinked` whose endpoint is created LATER
+        # in the journal folds to `(0, "absent")` on this one-record-at-a-time
+        # engine. Retry ONLY those after the pass — the same observation-based
+        # deferral `recover_from_log` uses, so the four replay engines agree
+        # without folding a link that already matched a second time.
+        deferred_concept_links: list[dict] = []
         # #3585 re-review (cycle 2, FIX A): the whole-journal surviving Object
         # keys + the ids it hard-deletes, so ``apply()`` can refuse a supersede
         # whose target the journal never leaves in place while NOT refusing a
@@ -15640,6 +15680,11 @@ class FalkorProjection(
                 if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                     entity_link_events.append((seq, ev))
                     continue
+                if isinstance(ev, dict) and ev.get("type") == "ConceptLinked":
+                    _cl_matched, _cl_reason = self._fold_concept_linked(self._norm(ev))
+                    if _cl_matched == 0 and _cl_reason == "absent":
+                        deferred_concept_links.append(ev)
+                    continue
                 # Key the dispatch on the PLAN, not the raw envelope type: the plan
                 # selects by the NORMALIZED type (``_norm`` splices a nested
                 # payload), so a ``type``-in-``point`` record is planned here but
@@ -15683,6 +15728,14 @@ class FalkorProjection(
                     "rebuild: deferred CORRECTS fold failed; %d edge(s) not "
                     "replayed", len(deferred_corrects))
         self.fold_deferred_entity_links(entity_link_events, hard_delete_seqs)
+        for _cl_ev in deferred_concept_links:
+            try:
+                self._fold_concept_linked(self._norm(_cl_ev))
+            except Exception:
+                # post-wipe: a failed retry must not abort the replay
+                logger.exception(
+                    "rebuild: deferred ConceptLinked fold failed")
+
         # #8398: re-wire the journaled Event→entity about* links now that every
         # endpoint the journal can restore exists. Reported, never raised — the
         # graph was already wiped, so a failure must not abort the replay.
@@ -20429,6 +20482,11 @@ class FalkorProjection(
             elif _kind == "untag":
                 self._fold_entity_untagged(_tev)
             elif _kind == "supersede":
+                # The node mark too (`status`/`supersededBy`): pass 1b folded this
+                # supersede when a tag-minted placeholder Concept did not exist
+                # yet (it is minted in pass 2), so the 0-row fold left the mark
+                # unapplied while the repoint below still ran. Idempotent.
+                self._fold_concept_superseded(_tev, repoint_edges=False)
                 _merged_into = _tev.get("merged_into") or _tev.get("mergedInto")
                 _sup_by = _tev.get("superseded_by", _tev.get("supersededBy")) or _merged_into
                 _has_merge = (

@@ -2160,12 +2160,19 @@ class _EdgeHandlers:
                         ]
                         if not matches:
                             continue
-                        # Entries are seq-sorted; the node's tag resolution is
-                        # the LATEST one recorded for this label (rebuild pass 2
-                        # wires edges from the final snapshot, so an earlier
-                        # PointAdded hint must not overwrite a later
-                        # PointRevised resolution).
-                        chosen = matches[-1][1]
+                        # Entries are seq-sorted. In the CHRONOLOGICAL engine
+                        # (`rebuild(log)`, flagged by `_in_replay_log`) the
+                        # resolution is the LATEST hint AT OR BEFORE this
+                        # event's seq — a later snapshot must not leak
+                        # backwards. In `rebuild_all`'s pass 2 the edges are
+                        # wired from the FINAL snapshot, so the latest hint is
+                        # the right one.
+                        cur_seq = getattr(self, "_replay_seq", -1)
+                        if getattr(self, "_in_replay_log", False) and isinstance(cur_seq, int) and cur_seq >= 0:
+                            upto = [m for m in matches if m[0] <= cur_seq]
+                            chosen = upto[-1][1] if upto else matches[0][1]
+                        else:
+                            chosen = matches[-1][1]
                         derived[tag] = chosen
                         derived[lbl] = chosen
                     if derived:

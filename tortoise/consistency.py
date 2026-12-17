@@ -5639,73 +5639,23 @@ def recover_from_log(events_dir: str, projection) -> dict:
         # (matching live `apply()`), so a PointAdded/EntityTagged resolves
         # against the concepts that existed at that seq — not against the
         # journal's final vocabulary. Only shipped Type Schemes are seeded
-        # upfront (the same seed live writes perform). A ConceptLinked folds at
-        # its own seq iff BOTH endpoints are already materialised at that seq,
-        # and is folded once after the loop otherwise — the VOCABULARY-PRESENCE
-        # rule `_fold_journal_skos` applies, so the consistency view and this
-        # recovery agree, preserving #16499's forward-reference contract
+        # upfront (the same seed live writes perform). A `ConceptLinked` is
+        # folded at its own seq and retried ONCE after the loop when — and
+        # only when — that fold returned `absent` (its endpoints were not both
+        # materialised yet). Preserves #16499's forward-reference contract
         # without pre-exposing future topic aliases.
         #
-        # Presence mirrors what the replay puts in the graph at each seq: the
-        # shipped vocabulary seeded directly below, every `ConceptCreated`
-        # (deriving the id exactly like `_apply_skos_concept_node_event` when the
-        # event carries none — an id-less `origin: core|pack` create is
-        # deterministic and a link may name it), and the deterministic tag
-        # placeholders the Point/Operator tag arms mint. A link whose endpoint is
-        # NOT present is deferred; one whose endpoint is already present must
-        # fold chronologically (deferring it would let a `ConceptSuperseded`
-        # between the link and the later create be repointed here and not in the
-        # journal view).
-        from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_SLUG
-        from tortoise.ids import (
-            concept_id_for_origin,
-            deterministic_concept_id,
-            normalize_tag_name,
-        )
-
-        _fold_links_callable = callable(getattr(projection, "_fold_concept_linked", None))
-        _shipped_seeded = bool(_has_concept_events and _needs_shipped and _fold_links_callable)
-        concept_present_from: dict[str, int] = {}
-        if _shipped_seeded:
-            _base_s, _base_c, _base_e = _shipped_skos_baseline()
-            for _cid in _base_c:
-                concept_present_from[_cid] = -1
-        for _seq, _cev in enumerate(events):
-            if not isinstance(_cev, dict):
-                continue
-            _ct = _cev.get("type")
-            if _ct == "ConceptCreated":
-                _cid = _cev.get("id")
-                if not _cid:
-                    _cslug = _cev.get("slug")
-                    _csch = _cev.get("scheme_slug") or _cev.get("schemeSlug") or ""
-                    _corig = _cev.get("origin") or "runtime"
-                    if (
-                        isinstance(_cslug, str) and _cslug.strip()
-                        and isinstance(_csch, str) and _csch.strip()
-                    ):
-                        _cid = concept_id_for_origin(str(_corig), str(_csch), _cslug)
-                if isinstance(_cid, str) and _cid:
-                    concept_present_from.setdefault(_cid, _seq)
-            elif _ct in (
-                "PointAdded", "PointRevised", "PointPromoted",
-                "OperatorAdded", "OperatorPromoted",
-            ):
-                _cp = _cev.get("point") if isinstance(_cev.get("point"), Mapping) else _cev
-                _tag_payload = _cp if "tags" in _cp else _cev
-                _wrote_tags, _stated_tags = entities._stated_tags(_tag_payload)
-                if _wrote_tags and isinstance(_stated_tags, (list, tuple)):
-                    for _tag in _stated_tags:
-                        if not isinstance(_tag, (str, int, float, bool)):
-                            continue
-                        _norm_tag = normalize_tag_name(_tag)
-                        if not _norm_tag:
-                            continue
-                        _pcid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _norm_tag)
-                        concept_present_from.setdefault(_pcid, _seq)
-        _CONCEPT_ABSENT_FROM = len(events) + 1
+        # The deferral is an OBSERVATION of the fold, not a prediction of the
+        # journal's vocabulary: a timeline of "what will exist at seq N" cannot
+        # know what the replay actually materialised (a forward-referenced
+        # PointRevised mints no tag placeholder, a tag resolves to an existing
+        # Concept instead of the deterministic one, a shipped seed materialises
+        # only under `only_if_entities`), and every prediction error either
+        # dropped the edge or folded it twice (a supersede in between repoints
+        # the early edge and the retry re-creates it on the superseded node).
         deferred_concept_links: list[dict] = []
-        if _shipped_seeded:
+        _fold_concept_linked_callable = callable(getattr(projection, "_fold_concept_linked", None))
+        if _has_concept_events and _needs_shipped and _fold_concept_linked_callable:
             from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
             with _replay_write_scope():
@@ -5754,21 +5704,27 @@ def recover_from_log(events_dir: str, projection) -> dict:
             if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                 entity_link_events.append((seq, ev))
                 continue
-            if isinstance(ev, dict) and ev.get("type") == "ConceptLinked":
-                _src = ev.get("src_id") or ev.get("srcId") or ev.get("src")
-                _tgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
-                if _fold_links_callable and any(
-                    not isinstance(_x, str)
-                    or concept_present_from.get(_x, _CONCEPT_ABSENT_FROM) > seq
-                    for _x in (_src, _tgt)
-                ):
-                    # Folded ONCE, after the loop: the endpoints are not both in
-                    # the graph at this seq, so `apply()` here would be a no-op
-                    # (`absent`) and the deferred fold would double-apply the
-                    # record when one endpoint IS present (mirroring
-                    # `_fold_journal_skos`, which folds a deferred link once).
-                    deferred_concept_links.append(ev)
-                    continue
+            if (isinstance(ev, dict) and ev.get("type") == "ConceptLinked"
+                    and _fold_concept_linked_callable):
+                # Fold the link AT ITS OWN SEQ; defer it to the post-loop sweep
+                # ONLY when the fold reports `absent` (an endpoint is not
+                # materialised yet). Every other outcome — folded, malformed,
+                # cycle — is final and must not be folded a second time.
+                try:
+                    with _replay_write_scope():
+                        _lmatched, _lreason = projection._fold_concept_linked(_norm(ev))
+                except UnrepresentableNumberError as exc:
+                    refused += 1
+                    if not first_refusal:
+                        first_refusal = str(exc)
+                except Exception:
+                    torn += 1
+                else:
+                    if _lmatched == 0 and _lreason == "absent":
+                        deferred_concept_links.append(ev)
+                    else:
+                        applied += 1
+                continue
             try:
                 # Keyed on the PLAN, not the raw envelope type — the plan selects
                 # by the NORMALIZED type (``_norm`` splices a nested payload), so a
@@ -5865,14 +5821,12 @@ def recover_from_log(events_dir: str, projection) -> dict:
             with _replay_write_scope():
                 for _lev in deferred_concept_links:
                     try:
-                        projection._fold_concept_linked(_lev)
+                        projection._fold_concept_linked(_norm(_lev))
                     except Exception:
                         logger.exception(
                             "recover_from_log: deferred ConceptLinked fold failed")
                         torn += 1
                     else:
-                        # The record reached its fold (the skipped `apply()` call
-                        # was the no-op that used to supply this count).
                         applied += 1
     # #4125: re-derive the migrated session-Source identity from the journal
     # just replayed. The pre-#4005 basename node is re-materialised by the
