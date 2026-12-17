@@ -4576,6 +4576,8 @@ class _EntityHandlers:
                 # at another position), never the own-position replay.
                 if state_unpositioned and marker_seqs:
                     return False, seq
+                if any(ms is None for ms in marker_seqs):
+                    return False, seq
                 if (state_unpositioned_seen
                         and any(ms is not None and ms != seq
                                 for ms in marker_seqs)):
@@ -4587,7 +4589,7 @@ class _EntityHandlers:
             # own-position replay.
             if marker_seqs:
                 if (state_unpositioned
-                        or any(ms is not None and ms != seq
+                        or any(ms is None or ms != seq
                                for ms in marker_seqs)):
                     return False, seq
             elif (state_unpositioned and state_seq is not None

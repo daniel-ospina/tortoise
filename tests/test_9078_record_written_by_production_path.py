@@ -4649,6 +4649,20 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
         apply_events([dict(n2)], start=3)
         assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
 
+        # A numbered retry of an old unpositioned delivery is refused once a
+        # newer numbered fold exists (its None-seq marker counts as seen).
+        sid_p = "sess-unpos-retry-numbered"
+        p1 = {"type": "SessionRecorded", "id": sid_p, "turn_count": 1,
+              "ts": "2026-12-15T10:00:00Z"}
+        p2 = {"type": "SessionRecorded", "id": sid_p, "turn_count": 9,
+              "ts": "2026-12-15T10:00:01Z"}
+        apply_events([p1], position=False)
+        assert state(sid_p) == ([[sid_p, 1]], [[sid_p, 1]])
+        apply_events([p2], start=4)
+        assert state(sid_p) == ([[sid_p, 9]], [[sid_p, 9]])
+        apply_events([p1], start=5)
+        assert state(sid_p) == ([[sid_p, 9]], [[sid_p, 9]])
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
