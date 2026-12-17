@@ -234,7 +234,7 @@ def _per_graph_overhead_attributed() -> tuple[bool, str]:
     note_excludes = "EXCLUDES per-graph" in str(graph_storage.PRECISION_NOTE)
     charged = False
     try:
-        stamps = "2026-11-16T00:00:00+00:00"
+        stamps = fresh_iso()  # clock-derived: a freshness-bound field must not expire
         synthetic = [
             graph_storage.GraphStorageReading(
                 graph_name=f"probe-{i}", ok=True, total_mb=0.0,
