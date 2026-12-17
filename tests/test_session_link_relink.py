@@ -47,8 +47,9 @@ from tortoise import record_writer as _record_writer
 
 class _DummyCursor:
     """Models the one Postgres transaction fact the shared-connection code has
-    to respect: a statement failure ABORTS the transaction (25P02) until a
-    ROLLBACK TO SAVEPOINT — after which no statement is accepted on the handle."""
+    to respect: a statement failure ABORTS the transaction (25P02) — after
+    which no statement is accepted on the handle — until a ROLLBACK TO
+    SAVEPOINT."""
 
     def __init__(self, conn):
         self._conn = conn
