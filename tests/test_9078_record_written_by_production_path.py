@@ -518,6 +518,10 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # into `core:topics` Topic Concepts and `TAGGED` relations (`ON CONFLICT DO NOTHING`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261216235959_record_skos_topics_backfill.sql", None),
+    # #16378 Slice 2 — `public.session_delivery_binding` (Session anonymous
+    # retry durability). Re-apply safe like the source binding table.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261217000000_record_session_delivery_binding.sql", "public.session_delivery_binding"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -4132,6 +4136,1130 @@ def test_source_rename_survives_record_and_native_restore(tenant, tmp_path):
                 ["src_original", issue, issue, brief, brief],
                 ["src_reused", document, document, plan, plan],
             ], mode
+
+
+def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
+    """A retried Session delivery cannot revive a delete or mutate its replacement.
+
+    Covers numbered, unpositioned, upgrade (binding rows absent), cache
+    eviction + record-sourced rebuild, and native export restore.
+    """
+    from tortoise.cache_projection import read_record_view
+    from tortoise.export import export_snapshot_from_record, serialize_export
+    from tortoise.hosted_backup import restore_graph
+    from tortoise.projection import FalkorProjection
+    org, graph = tenant
+    sid = "sess-16378-retry"
+    rec1 = {"type": "SessionRecorded", "id": sid, "turn_count": 1,
+            "created_at": "2026-12-14T00:00:00Z", "ts": "2026-12-14T00:00:00Z"}
+    rec2 = {"type": "SessionRecorded", "id": sid, "turn_count": 2,
+            "capture_ok": True, "ts": "2026-12-14T00:00:01Z"}
+    delete = {"type": "SessionDeleted", "id": sid, "ts": "2026-12-14T00:00:02Z"}
+    recapture = {"type": "SessionRecorded", "id": sid, "turn_count": 5,
+                 "created_at": "2026-12-14T00:00:03Z", "ts": "2026-12-14T00:00:03Z"}
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "session-retry.db"))) as proj:
+        def apply(events, *, start=1, position=True, allocate=False):
+            receipt = record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if position and not allocate else 1,
+                allocate=allocate)
+            app.commit()
+            first = receipt.first_seq if allocate else (start if position else None)
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+            return receipt
+
+        def record_sessions():
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute(
+                    "SELECT id, turn_count FROM public.session "
+                    "WHERE org_id=%s AND graph_id=%s ORDER BY id", tenant)
+                return [list(r) for r in cur.fetchall()]
+
+        def graph_sessions(projection=proj):
+            return projection.g.ro_query(
+                "MATCH (s:Session) RETURN s.id, s.turn_count ORDER BY s.id"
+            ).result_set
+
+        apply([rec1, rec2, delete], start=1)
+        assert record_sessions() == graph_sessions() == []
+        # Old pre-delete records cannot revive a deleted session.
+        apply([rec1], start=1)
+        apply([rec1], position=False)
+        assert record_sessions() == graph_sessions() == []
+        # An unpositioned write that the record refuses must not be reported
+        # as applied to the warm graph through its delivery receipt.
+        from tortoise.source_identity import (
+            _session_delivery,
+            _SessionDelivery,
+            session_edit_identity,
+        )
+        unpositioned = _SessionDelivery(
+            tenant, session_edit_identity(rec1).digest,
+            session_id=sid, kind="recorded")
+        token = _session_delivery.set(unpositioned)
+        try:
+            record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                     position=False)
+            app.commit()
+            assert unpositioned.applied is False
+            unpositioned.projection = proj
+            proj.apply(dict(rec1))
+        finally:
+            _session_delivery.reset(token)
+        assert record_sessions() == graph_sessions() == []
+        # A fresh re-capture is a new incarnation and survives old retries.
+        apply([recapture], start=4)
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+        apply([delete], start=3)
+        apply([delete], position=False)
+        apply([rec1], start=1)
+        apply([rec1], position=False)
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+        # A retry appended at a NEW numbered position is the same anonymous
+        # delivery: it cannot revive the delete or remove/mutate the replacement.
+        apply([rec1], start=5)
+        apply([delete], start=6)
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+
+        # Eviction + record-sourced rebuild restores the retry evidence too.
+        proj._delete_typed_entity("Session", "id", sid, delete_missing=True)
+        assert graph_sessions() == []
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        # The refused retries at seq 5/6 must not advance the restored state
+        # watermark past the applied recapture at seq 4 (0-based 3).
+        assert next(pin["seq"] for pin in view.session_state_pins
+                    if pin["key"] == "skos:SessionState:" + sid) == 3
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        assert graph_sessions() == [[sid, 5]]
+        # Replaying the applied recapture at its OWN position is idempotent,
+        # not skipped as an older delivery.
+        proj.apply(dict(recapture), journal_seq=3)
+        assert graph_sessions() == [[sid, 5]]
+        for event, seq in ((rec1, 0), (delete, 2)):
+            proj.apply(dict(event), journal_seq=seq)
+        proj.apply(dict(rec1))
+        proj.apply(dict(delete))
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+
+        # Native export/restore keeps the same disconnected retry evidence.
+        snapshot = export_snapshot_from_record(app, org, graph)
+        dump, _ = serialize_export(snapshot, redact=False)
+        with contextlib.closing(FalkorProjection(str(tmp_path / "session-native.db"))) as native:
+            restore_graph(native.g, json.loads(dump))
+            assert graph_sessions(native) == [[sid, 5]]
+            for event, seq in ((rec1, 0), (delete, 2)):
+                native.apply(dict(event), journal_seq=seq)
+            native.apply(dict(rec1))
+            native.apply(dict(delete))
+            assert graph_sessions(native) == [[sid, 5]]
+
+        # Upgrade: binding rows absent, only journal_event + record state remain.
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.session_delivery_binding "
+                "WHERE org_id=%s AND graph_id=%s", tenant)
+            assert cur.rowcount > 0
+        record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                 position=False)
+        app.commit()
+        assert record_sessions() == [[sid, 5]]
+        # Upgrade numbered replay of an old record must see the later
+        # SessionRecorded incarnation, not only a later delete.
+        record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=1)
+        app.commit()
+        assert record_sessions() == [[sid, 5]]
+        # Upgrade retry at a NEW numbered position (no binding row exists) is
+        # still the same journal delivery and stays refused.
+        record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=7)
+        app.commit()
+        assert record_sessions() == [[sid, 5]]
+        proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),
+                                 confirm_destructive=True)
+        proj.apply(dict(rec1))
+        proj.apply(dict(delete))
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+
+
+def test_session_refusal_markers_preserve_prior_state_and_clear_upgrade_binding(
+        tenant, tmp_path):
+    """Refusal markers must not corrupt an applied delivery or stale upgrade evidence.
+
+    - A refused numbered retry of an older payload must not stamp its seq onto
+      an already-applied unpositioned marker; the own-position replay of that
+      refused delivery must stay refused in both record and warm graph.
+    - After an upgrade restore (bindings absent), replaying a now-bound journal
+      row at its own position clears its journal_only marker so a later fresh
+      delivery is not refused by stale unbound-upgrade evidence.
+    """
+    from tortoise.cache_projection import read_record_view
+    from tortoise.projection import FalkorProjection
+
+    org, graph = tenant
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "refuse.db"))) as proj:
+        def apply(events, *, start=None, position=True):
+            record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if start is not None else 1)
+            app.commit()
+            first = start if position and start is not None else None
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+
+        def state(sid):
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute(
+                    "SELECT id, turn_count FROM public.session "
+                    "WHERE org_id=%s AND graph_id=%s AND id=%s",
+                    (*tenant, sid))
+                record = [list(r) for r in cur.fetchall()]
+            graph_rows = proj.g.ro_query(
+                "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+                params={"id": sid}).result_set
+            return record, [list(r) for r in graph_rows]
+
+        sid_a = "sess-refuse-seq"
+        a1 = {"type": "SessionRecorded", "id": sid_a, "turn_count": 1}
+        a2 = {"type": "SessionRecorded", "id": sid_a, "turn_count": 2,
+              "ts": "2026-12-14T14:00:01Z"}
+        apply([a1], position=False)
+        apply([a2], start=2)
+        assert state(sid_a) == ([[sid_a, 2]], [[sid_a, 2]])
+        apply([a1], start=3)
+        apply([a1], start=3)
+        assert state(sid_a) == ([[sid_a, 2]], [[sid_a, 2]])
+
+        sid_b = "sess-refuse-upgrade"
+        b1 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 1}
+        bd_old = {"type": "SessionDeleted", "id": sid_b}
+        b2 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 5,
+              "ts": "2026-12-14T14:00:05Z"}
+        apply([b1, bd_old, b2], start=10)
+        assert state(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.session_delivery_binding "
+                "WHERE org_id=%s AND graph_id=%s", tenant)
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        assert state(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+        apply([bd_old], start=11)
+        # The old row is now bound in the record, so a fresh identified delete
+        # is accepted by both stores; a stale journal_only graph marker must
+        # not refuse it.
+        bd_new = {"type": "SessionDeleted", "id": sid_b, "event_id": "evt-new"}
+        apply([bd_new], start=13)
+        assert state(sid_b) == ([], [])
+
+        # The sibling (dated) journal spelling captured at restore must also
+        # stop being unbound upgrade evidence after the refusal binds its seq.
+        sid_c = "sess-refuse-upgrade-dated"
+        c1 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 1}
+        cd_old = {"type": "SessionDeleted", "id": sid_c}
+        c2 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 5,
+              "ts": "2026-12-14T14:00:09Z"}
+        apply([c1, cd_old, c2], start=20)
+        assert state(sid_c) == ([[sid_c, 5]], [[sid_c, 5]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.session_delivery_binding "
+                "WHERE org_id=%s AND graph_id=%s", tenant)
+            cur.execute(
+                "SELECT recorded_at FROM public.journal_event "
+                "WHERE org_id=%s AND graph_id=%s AND seq=%s",
+                (*tenant, 21))
+            cd_recorded_at = cur.fetchone()[0]
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        apply([cd_old], start=21)
+        cd_new = {"type": "SessionDeleted", "id": sid_c,
+                  "ts": cd_recorded_at.isoformat(), "event_id": "evt-new-c"}
+        apply([cd_new], start=23)
+        assert state(sid_c) == ([], [])
+
+
+def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
+    """Unpositioned deliveries order after numbered; fresh identified
+    incarnations apply; restored pins keep the anonymous undated alias."""
+    from tortoise.cache_projection import read_record_view
+    from tortoise.projection import FalkorProjection
+    from tortoise.source_identity import session_edit_identity
+
+    org, graph = tenant
+    sid_a, sid_b, sid_c, sid_d = "sess-u-a", "sess-u-b", "sess-id-c", "sess-und-d"
+    x1 = {"type": "SessionRecorded", "id": sid_a, "turn_count": 1,
+          "ts": "2026-12-14T08:00:00Z"}
+    xd = {"type": "SessionDeleted", "id": sid_a, "ts": "2026-12-14T08:00:01Z"}
+    y1 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 2,
+          "ts": "2026-12-14T09:00:00Z"}
+    yd = {"type": "SessionDeleted", "id": sid_b, "ts": "2026-12-14T09:00:01Z"}
+    y2 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 5,
+          "ts": "2026-12-14T09:00:02Z"}
+    same_ts = "2026-12-14T10:00:00Z"
+    i1 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 1,
+          "ts": same_ts, "event_id": "evt-1"}
+    idel = {"type": "SessionDeleted", "id": sid_c, "ts": same_ts,
+            "event_id": "evt-del"}
+    i2 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 1,
+          "ts": same_ts, "event_id": "evt-2"}
+    u1 = {"type": "SessionRecorded", "id": sid_d, "turn_count": 3,
+          "event_id": "evt-u1"}
+    ud = {"type": "SessionDeleted", "id": sid_d, "event_id": "evt-ud"}
+
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "edge.db"))) as proj:
+        def apply(events, *, start=None, position=True):
+            record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if start is not None else 1)
+            app.commit()
+            first = start if position and start is not None else None
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+
+        def rows(sid):
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute("SELECT id, turn_count FROM public.session "
+                            "WHERE org_id=%s AND graph_id=%s AND id=%s",
+                            (*tenant, sid))
+                record = [list(r) for r in cur.fetchall()]
+            graph_rows = proj.g.ro_query(
+                "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+                params={"id": sid}).result_set
+            return record, graph_rows
+
+        # An unpositioned delete is newer than every numbered position.
+        apply([x1], start=1)
+        apply([xd], position=False)
+        assert rows(sid_a) == ([], [])
+        apply([x1], start=1)
+        assert rows(sid_a) == ([], [])
+        # The record-sourced restore carries positioned=false too.
+        proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),
+                                 confirm_destructive=True)
+        apply([x1], start=1)
+        assert rows(sid_a) == ([], [])
+
+        # An unpositioned replacement survives an old numbered delete replay.
+        apply([y1, yd], start=2)
+        apply([y2], position=False)
+        assert rows(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+        apply([yd], start=3)
+        assert rows(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+
+        # A fresh event_id is a new incarnation even with identical payload+ts.
+        apply([i1, idel, i2], start=4)
+        assert rows(sid_c) == ([[sid_c, 1]], [[sid_c, 1]])
+
+        # Restored pins still refuse an anonymous undated retry.
+        apply([u1, ud], start=7)
+        assert rows(sid_d) == ([], [])
+        proj._delete_typed_entity("Session", "id", sid_d, delete_missing=True)
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply([{"type": "SessionRecorded", "id": sid_d, "turn_count": 3}],
+              position=False)
+        assert rows(sid_d) == ([], [])
+
+        # Upgrade (binding rows absent): an identified retry is still refused.
+        sid_e = "sess-idup"
+        e1 = {"type": "SessionRecorded", "id": sid_e, "turn_count": 1,
+              "ts": "2026-12-14T11:00:00Z", "event_id": "evt-e1"}
+        ed = {"type": "SessionDeleted", "id": sid_e,
+              "ts": "2026-12-14T11:00:01Z", "event_id": "evt-ed"}
+        apply([e1, ed], start=9)
+        assert rows(sid_e) == ([], [])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s", tenant)
+        apply([e1], position=False)
+        assert rows(sid_e) == ([], [])
+
+        # Upgrade + restore: identified retries must not delete/mutate the
+        # replacement in the record OR the rebuilt warm graph.
+        sid_f = "sess-idrestore"
+        f1 = {"type": "SessionRecorded", "id": sid_f, "turn_count": 1,
+              "ts": "2026-12-14T12:00:00Z", "event_id": "evt-f1"}
+        fd = {"type": "SessionDeleted", "id": sid_f,
+              "ts": "2026-12-14T12:00:01Z", "event_id": "evt-fd"}
+        f2 = {"type": "SessionRecorded", "id": sid_f, "turn_count": 5,
+              "ts": "2026-12-14T12:00:02Z", "event_id": "evt-f2"}
+        apply([f1, fd, f2], start=11)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s", tenant)
+        proj._delete_typed_entity("Session", "id", sid_f, delete_missing=True)
+        proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),
+                                 confirm_destructive=True)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        apply([fd], start=14)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        apply([f1], start=15)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+        apply([fd], position=False)
+        assert rows(sid_f) == ([[sid_f, 5]], [[sid_f, 5]])
+
+        # Undated deliveries: restored state pin digest must be the original
+        # delivery digest, so an idempotent repeat still runs its cleanup.
+        sid_g = "sess-und-pin"
+        g1 = {"type": "SessionRecorded", "id": sid_g, "turn_count": 1}
+        gd = {"type": "SessionDeleted", "id": sid_g}
+        apply([g1, gd], start=16)
+        assert rows(sid_g) == ([], [])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_g)
+        assert pin["digest"] == session_edit_identity(gd).digest, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        proj.apply({"type": "SourceCreated", "url": "session:" + sid_g})
+        proj.apply(dict(gd))
+        assert proj.g.ro_query(
+            "MATCH (s:Source {url:$u}) RETURN count(s)",
+            params={"u": "session:" + sid_g}).result_set == [[0]]
+
+        # Unpositioned-only lifecycle still produces a state tombstone pin, so
+        # a numbered retry of the old record cannot revive it after restore.
+        sid_h = "sess-unpos-only"
+        h1 = {"type": "SessionRecorded", "id": sid_h, "turn_count": 2}
+        hd = {"type": "SessionDeleted", "id": sid_h}
+        apply([h1], position=False)
+        apply([hd], position=False)
+        assert rows(sid_h) == ([], [])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_h)
+        assert pin["state"] == "deleted" and pin["positioned"] is False, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply([h1], start=18)
+        assert rows(sid_h) == ([], [])
+
+        # Upgrade (bindings absent) with an undated bare re-capture: replaying
+        # the old delete at its own position must not remove the later one.
+        sid_i = "sess-bare-upgrade"
+        ri = {"type": "SessionRecorded", "id": sid_i, "turn_count": 4}
+        di = {"type": "SessionDeleted", "id": sid_i}
+        apply([ri, di], start=19)
+        apply([dict(ri)], start=21)
+        assert rows(sid_i) == ([[sid_i, 4]], [[sid_i, 4]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s", tenant)
+        record_projection.replay([dict(di)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=20)
+        app.commit()
+        proj.apply(dict(di), journal_seq=19)
+        assert rows(sid_i) == ([[sid_i, 4]], [[sid_i, 4]])
+
+        # Pre-binding upgrade: an old numbered record replayed at its own
+        # journal position must not override a newer unpositioned delete.
+        sid_j = "sess-upgrade-unpos"
+        x1 = {"type": "SessionRecorded", "id": sid_j, "turn_count": 1,
+              "ts": "2026-12-14T13:00:00Z"}
+        xd = {"type": "SessionDeleted", "id": sid_j,
+              "ts": "2026-12-14T13:00:01Z"}
+        apply([x1], start=22)
+        assert rows(sid_j) == ([[sid_j, 1]], [[sid_j, 1]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_j))
+        apply([xd], position=False)
+        assert rows(sid_j) == ([], [])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_j)
+        assert pin["seq"] == 21 and pin["positioned"] is False, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply([x1], start=22)
+        assert rows(sid_j) == ([], [])
+
+        # Renumbered anonymous-undated retry after an unpositioned delete.
+        sid_k = "sess-und-renumber"
+        k1 = {"type": "SessionRecorded", "id": sid_k, "turn_count": 4}
+        kd = {"type": "SessionDeleted", "id": sid_k}
+        apply([k1], start=23)
+        assert rows(sid_k) == ([[sid_k, 4]], [[sid_k, 4]])
+        apply([kd], position=False)
+        assert rows(sid_k) == ([], [])
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        apply([dict(k1)], start=24)
+        assert rows(sid_k) == ([], [])
+
+        # Same in the pre-binding upgrade window (binding rows absent).
+        sid_l = "sess-und-upgrade"
+        l1 = {"type": "SessionRecorded", "id": sid_l, "turn_count": 6}
+        ld = {"type": "SessionDeleted", "id": sid_l}
+        apply([l1], start=25)
+        assert rows(sid_l) == ([[sid_l, 6]], [[sid_l, 6]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_l))
+        apply([ld], position=False)
+        assert rows(sid_l) == ([], [])
+        apply([dict(l1)], start=26)
+        assert rows(sid_l) == ([], [])
+
+        # Unpositioned-applied evidence persists across later numbered folds.
+        sid_m = "sess-unpos-persist"
+        um = {"type": "SessionRecorded", "id": sid_m, "turn_count": 1}
+        dm = {"type": "SessionDeleted", "id": sid_m}
+        rm = {"type": "SessionRecorded", "id": sid_m, "turn_count": 5}
+        mm = {"type": "SessionRecorded", "id": sid_m, "turn_count": 9}
+        apply([um], position=False)
+        apply([dm], start=27)
+        apply([rm], start=28)
+        apply([mm], start=29)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+        apply([dict(dm)], start=30)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+        apply([dict(rm)], start=31)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+
+        # An anonymous undated retry of an unpositioned identified delivery is
+        # refused in both stores (its undated alias binding/marker is seen).
+        sid_q = "sess-und-alias"
+        q1 = {"type": "SessionRecorded", "id": sid_q, "turn_count": 1,
+              "event_id": "evt-q1"}
+        qd = {"type": "SessionDeleted", "id": sid_q, "event_id": "evt-qd"}
+        q2 = {"type": "SessionRecorded", "id": sid_q, "turn_count": 1}
+        apply([q1], position=False)
+        apply([qd], start=32)
+        apply([q2], start=33)
+        assert rows(sid_q) == ([], [])
+
+        # A dated identified record + unpositioned delete, then an anonymous
+        # undated record of the same payload: the earlier journal row is bound
+        # to its own delivery, so neither store refuses the new record.
+        sid_r = "sess-dated-unpos-und"
+        r1 = {"type": "SessionRecorded", "id": sid_r, "turn_count": 1,
+              "ts": "2026-12-15T11:00:00Z", "event_id": "evt-r1"}
+        rd = {"type": "SessionDeleted", "id": sid_r,
+              "ts": "2026-12-15T11:00:02Z"}
+        r2 = {"type": "SessionRecorded", "id": sid_r, "turn_count": 1}
+        apply([r1], start=34)
+        apply([rd], position=False)
+        apply([r2], start=35)
+        # r1's journal row is BOUND to its own delivery, so it does not refuse
+        # the new anonymous undated record; both stores recreate the session.
+        assert rows(sid_r) == ([[sid_r, 1]], [[sid_r, 1]])
+
+        from tortoise.source_identity import _session_delivery, _SessionDelivery
+
+        # Upgrade with live markers (bindings deleted, warm graph not rebuilt):
+        # an undated identified retry of an old anonymous delivery is refused
+        # via the record's real receipt decision in both stores.
+        sid_y = "sess-upgrade-live-markers"
+        y1 = {"type": "SessionRecorded", "id": sid_y, "turn_count": 2}
+        ydel = {"type": "SessionDeleted", "id": sid_y}
+        y2 = {"type": "SessionRecorded", "id": sid_y, "turn_count": 2,
+              "event_id": "evt-y2"}
+        apply([y1, ydel], start=36)
+        assert rows(sid_y) == ([], [])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_y))
+        receipt_y = _SessionDelivery(
+            tenant, session_edit_identity(y2).digest, session_id=sid_y,
+            kind="recorded")
+        token_y = _session_delivery.set(receipt_y)
+        try:
+            record_projection.replay([dict(y2)], app, org_id=org,
+                                     graph_id=graph, position=False)
+            app.commit()
+            assert receipt_y.persisted is True and receipt_y.applied is False
+            receipt_y.projection = proj
+            proj.apply(dict(y2))
+        finally:
+            _session_delivery.reset(token_y)
+        assert rows(sid_y) == ([], [])
+
+        # Dated identified retry in the same binding-loss window: the bound
+        # journal row is the record's refusal evidence, and its receipt carries
+        # that refusal to the graph instead of a bound alias marker.
+        sid_y_dated = "sess-upgrade-live-dated"
+        d1 = {"type": "SessionRecorded", "id": sid_y_dated, "turn_count": 2,
+              "ts": "2026-12-15T12:00:00Z"}
+        dd = {"type": "SessionDeleted", "id": sid_y_dated,
+              "ts": "2026-12-15T12:00:01Z"}
+        d2 = {"type": "SessionRecorded", "id": sid_y_dated,
+              "turn_count": 2, "ts": "2026-12-15T12:00:00Z",
+              "event_id": "evt-yd2"}
+        apply([d1, dd], start=38)
+        assert rows(sid_y_dated) == ([], [])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_y_dated))
+        receipt_d = _SessionDelivery(
+            tenant, session_edit_identity(d2).digest, session_id=sid_y_dated,
+            kind="recorded")
+        token_d = _session_delivery.set(receipt_d)
+        try:
+            record_projection.replay([dict(d2)], app, org_id=org,
+                                     graph_id=graph, position=False)
+            app.commit()
+            assert receipt_d.persisted is True and receipt_d.applied is False
+            receipt_d.projection = proj
+            proj.apply(dict(d2))
+        finally:
+            _session_delivery.reset(token_d)
+        assert rows(sid_y_dated) == ([], [])
+
+        # Restored from the record with bindings absent, the graph markers are
+        # unbound (journal_only=true) upgrade evidence: standalone unpositioned
+        # retries of both the dated and undated deliveries are refused in both
+        # stores.
+        proj._delete_typed_entity("Session", "id", sid_y_dated,
+                                  delete_missing=True)
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        d_retry = {"type": "SessionRecorded", "id": sid_y_dated,
+                   "turn_count": 2, "ts": "2026-12-15T12:00:00Z",
+                   "event_id": "evt-yd-retry"}
+        apply([d_retry], position=False)
+        assert rows(sid_y_dated) == ([], [])
+        d_und = {"type": "SessionRecorded", "id": sid_y_dated,
+                 "turn_count": 2, "event_id": "evt-yd-und"}
+        apply([d_und], position=False)
+        assert rows(sid_y_dated) == ([], [])
+
+        # Fresh identified incarnation of an undated session: a bound undated
+        # delete followed by a record must not refuse a new identified delete
+        # via the bound alias marker. Both stores delete the session.
+        sid_und_fresh = "sess-und-fresh"
+        fdel1 = {"type": "SessionDeleted", "id": sid_und_fresh}
+        frec = {"type": "SessionRecorded", "id": sid_und_fresh,
+                "turn_count": 3}
+        fdel2 = {"type": "SessionDeleted", "id": sid_und_fresh,
+                 "event_id": "evt-und-fresh-del"}
+        apply([fdel1, frec], start=40)
+        assert rows(sid_und_fresh) == (
+            [[sid_und_fresh, 3]], [[sid_und_fresh, 3]])
+        apply([fdel2], position=False)
+        assert rows(sid_und_fresh) == ([], [])
+
+        # Fresh identified incarnation of a dated session with the same
+        # payload+ts as the deleted bound one: the record's bound journal row
+        # does not refuse it and the bound dated alias marker does not refuse
+        # it either. Both stores recreate the session.
+        sid_dated_fresh = "sess-dated-fresh"
+        grec = {"type": "SessionRecorded", "id": sid_dated_fresh,
+                "turn_count": 2, "ts": "2026-12-15T13:00:00Z"}
+        gdel = {"type": "SessionDeleted", "id": sid_dated_fresh,
+                "ts": "2026-12-15T13:00:01Z"}
+        grec2 = {"type": "SessionRecorded", "id": sid_dated_fresh,
+                 "turn_count": 2, "ts": "2026-12-15T13:00:00Z",
+                 "event_id": "evt-dated-fresh"}
+        apply([grec, gdel], start=42)
+        assert rows(sid_dated_fresh) == ([], [])
+        apply([grec2], position=False)
+        assert rows(sid_dated_fresh) == (
+            [[sid_dated_fresh, 2]], [[sid_dated_fresh, 2]])
+
+        # An applied receipt is authoritative over stale unpositioned markers.
+        sid_z = "sess-receipt-authority"
+        zu2 = {"type": "SessionDeleted", "id": sid_z}
+        zu3 = {"type": "SessionRecorded", "id": sid_z, "turn_count": 1}
+        apply([zu2], position=False)
+        apply([zu3], position=False)
+        assert rows(sid_z) == ([[sid_z, 1]], [[sid_z, 1]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_z))
+        zdel = {"type": "SessionDeleted", "id": sid_z}
+        record_projection.replay([dict(zdel)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=44)
+        app.commit()
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(zdel).digest, session_id=sid_z,
+            kind="deleted", position=43, applied=True, persisted=True,
+            projection=proj)
+        token = _session_delivery.set(receipt)
+        try:
+            proj.apply(dict(zdel), journal_seq=43)
+        finally:
+            _session_delivery.reset(token)
+        assert rows(sid_z) == ([], [])
+        # Restore keeps the latest numbered delivery's digest, so an old
+        # unpositioned retry still cannot mutate the newer incarnation.
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_m)
+        assert pin["digest"] == session_edit_identity(mm).digest, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply([um], position=False)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+
+
+def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tmp_path):
+    """Restored Session state pins follow application order, not edit_key."""
+    from tortoise.cache_projection import read_record_view
+    from tortoise.projection import FalkorProjection
+    from tortoise.source_identity import session_edit_identity
+
+    org, graph = tenant
+    sid = "sess-ord-mix"
+    u1 = {"type": "SessionRecorded", "id": sid, "turn_count": 1,
+          "ts": "2026-12-15T08:00:00Z"}
+    u2 = {"type": "SessionRecorded", "id": sid, "turn_count": 9,
+          "ts": "2026-12-15T08:00:01Z"}
+    n3 = {"type": "SessionRecorded", "id": sid, "turn_count": 7,
+          "ts": "2026-12-15T08:00:02Z"}
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "order.db"))) as proj:
+        def apply_events(events, *, start=None, position=True):
+            record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if start is not None else 1)
+            app.commit()
+            first = start if position and start is not None else None
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+
+        def state(target):
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute("SELECT id, turn_count FROM public.session "
+                            "WHERE org_id=%s AND graph_id=%s AND id=%s",
+                            (*tenant, target))
+                record = [list(r) for r in cur.fetchall()]
+            graph_rows = proj.g.ro_query(
+                "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+                params={"id": target}).result_set
+            return record, graph_rows
+
+        # Two unpositioned deliveries of one kind: the second is the state.
+        apply_events([u1], position=False)
+        apply_events([u2], position=False)
+        assert state(sid) == ([[sid, 9]], [[sid, 9]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid)
+        assert pin["digest"] == session_edit_identity(u2).digest, pin
+        assert pin["positioned"] is False, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply_events([u1], position=False)
+        assert state(sid) == ([[sid, 9]], [[sid, 9]])
+
+        # A genuinely new numbered delivery applies after an unpositioned one
+        # and becomes the restored state; neither old retry may win.
+        apply_events([n3], start=1)
+        assert state(sid) == ([[sid, 7]], [[sid, 7]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid)
+        assert pin["digest"] == session_edit_identity(n3).digest, pin
+        assert pin["positioned"] is True and pin["seq"] == 0, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply_events([u1], position=False)
+        apply_events([u2], position=False)
+        assert state(sid) == ([[sid, 7]], [[sid, 7]])
+        # An own-position replay of the newer numbered delivery is idempotent
+        # and re-materialises a lost node (it must not be refused because an
+        # earlier unpositioned delivery was seen).
+        proj._delete_typed_entity("Session", "id", sid, delete_missing=True)
+        apply_events([n3], start=1)
+        assert state(sid) == ([[sid, 7]], [[sid, 7]])
+
+        # Scoped/portable exports omit the internal Session retry pins.
+        from tortoise.export import export_snapshot_from_record, serialize_export
+
+        snapshot = export_snapshot_from_record(app, org, graph)
+        for options in ({"live_only": True}, {"exclude_episodic": True},
+                        {"fmt": "jsonld"}, {"fmt": "turtle"}):
+            scoped, _ = serialize_export(snapshot, redact=False, **options)
+            assert b"skos:SessionState:" not in scoped
+            assert b"skos:SessionDelivery:" not in scoped
+
+        # Restored markers use the latest application order: two identified
+        # deliveries sharing payload+ts share the journal alias token.
+        sid_n = "sess-alias-latest"
+        same_ts = "2026-12-15T09:00:00Z"
+        n1 = {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+              "ts": same_ts, "event_id": "evt-n1"}
+        n2 = {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+              "ts": same_ts, "event_id": "evt-n2"}
+        apply_events([n1], start=2)
+        apply_events([n2], start=3)
+        assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        alias_digest = session_edit_identity(
+            {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+             "ts": same_ts}).digest
+        marker = next(p for p in view.session_delivery_pins
+                      if p["key"] == "skos:SessionDelivery:" + alias_digest)
+        assert marker["seq"] == 2, marker
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        proj._delete_typed_entity("Session", "id", sid_n, delete_missing=True)
+        apply_events([dict(n2)], start=3)
+        assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
+
+        # A new unpositioned identified delivery sharing the journal alias
+        # with an earlier positioned one must still be marked as itself.
+        n3u = {"type": "SessionRecorded", "id": sid_n, "turn_count": 1,
+               "ts": same_ts, "event_id": "evt-n3"}
+        apply_events([n3u], position=False)
+        assert state(sid_n) == ([[sid_n, 1]], [[sid_n, 1]])
+        state_pin = proj.g.ro_query(
+            "MATCH (s:Meta {key:$k}) RETURN s.digest, s.positioned",
+            params={"k": "skos:SessionState:" + sid_n},
+        ).result_set
+        assert state_pin == [[session_edit_identity(n3u).digest, False]], state_pin
+        assert proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN count(d)",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(n3u).digest},
+        ).result_set == [[1]]
+
+        # A numbered retry of an old unpositioned delivery is refused once a
+        # newer numbered fold exists (its None-seq marker counts as seen).
+        sid_p = "sess-unpos-retry-numbered"
+        p1 = {"type": "SessionRecorded", "id": sid_p, "turn_count": 1,
+              "ts": "2026-12-15T10:00:00Z"}
+        p2 = {"type": "SessionRecorded", "id": sid_p, "turn_count": 9,
+              "ts": "2026-12-15T10:00:01Z"}
+        apply_events([p1], position=False)
+        assert state(sid_p) == ([[sid_p, 1]], [[sid_p, 1]])
+        apply_events([p2], start=4)
+        assert state(sid_p) == ([[sid_p, 9]], [[sid_p, 9]])
+        apply_events([p1], start=5)
+        assert state(sid_p) == ([[sid_p, 9]], [[sid_p, 9]])
+
+        # A refused old delivery stays refused on a retry at a new position
+        # and on its own-position replay after restore.
+        sid_q = "sess-refused-retry"
+        qnew = {"type": "SessionRecorded", "id": sid_q, "turn_count": 5,
+                "ts": "2026-12-15T11:00:00Z"}
+        qold = {"type": "SessionRecorded", "id": sid_q, "turn_count": 1,
+                "ts": "2026-12-15T10:00:00Z"}
+        apply_events([qnew], start=8)
+        apply_events([qold], start=7)
+        assert state(sid_q) == ([[sid_q, 5]], [[sid_q, 5]])
+        apply_events([qold], start=10)
+        assert state(sid_q) == ([[sid_q, 5]], [[sid_q, 5]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        proj.apply(dict(qold), journal_seq=9)
+        assert state(sid_q) == ([[sid_q, 5]], [[sid_q, 5]])
+
+        # A persisted record refusal writes a refusal marker even with an
+        # applied=False receipt; a transient unpersisted refusal does not.
+        from tortoise.source_identity import (
+            _session_delivery,
+            _SessionDelivery,
+        )
+
+        sid_r = "sess-persist-refusal"
+        r_event = {"type": "SessionRecorded", "id": sid_r, "turn_count": 2,
+                   "ts": "2026-12-15T12:00:00Z"}
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(r_event).digest, session_id=sid_r,
+            kind="recorded", position=0, applied=False, persisted=True,
+            projection=proj)
+        token = _session_delivery.set(receipt)
+        try:
+            proj.apply(dict(r_event), journal_seq=0)
+        finally:
+            _session_delivery.reset(token)
+        marker_rows = proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN d.applied, d.seq",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(r_event).digest},
+        ).result_set
+        assert marker_rows == [[False, 0]], marker_rows
+
+        sid_s = "sess-transient-refusal"
+        s_event = {"type": "SessionRecorded", "id": sid_s, "turn_count": 2,
+                   "ts": "2026-12-15T12:00:01Z"}
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(s_event).digest, session_id=sid_s,
+            kind="recorded", position=0, applied=False, persisted=False,
+            projection=proj)
+        token = _session_delivery.set(receipt)
+        try:
+            proj.apply(dict(s_event), journal_seq=0)
+        finally:
+            _session_delivery.reset(token)
+        assert proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN count(d)",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(s_event).digest},
+        ).result_set == [[0]]
+
+        # An unpositioned retry of an already-positioned delivery must not
+        # downgrade its marker/state, so own-position replay still works.
+        sid_u = "sess-unpos-idempotent"
+        u_rec = {"type": "SessionRecorded", "id": sid_u, "turn_count": 6,
+                 "ts": "2026-12-15T14:00:00Z"}
+        apply_events([u_rec], start=13)
+        apply_events([dict(u_rec)], position=False)
+        marker_rows = proj.g.ro_query(
+            "MATCH (d:Meta {key:$k}) RETURN d.seq, d.applied",
+            params={"k": "skos:SessionDelivery:"
+                    + session_edit_identity(u_rec).digest},
+        ).result_set
+        assert marker_rows == [[12, True]], marker_rows
+        proj._delete_typed_entity("Session", "id", sid_u, delete_missing=True)
+        apply_events([dict(u_rec)], start=13)
+        assert state(sid_u) == ([[sid_u, 6]], [[sid_u, 6]])
+
+        # The receipt reports THIS replay's effective decision, not the
+        # historical binding row's applied value.
+        sid_t = "sess-replay-effective"
+        t_told = {"type": "SessionRecorded", "id": sid_t, "turn_count": 1,
+                  "ts": "2026-12-15T15:00:00Z"}
+        t_new = {"type": "SessionRecorded", "id": sid_t, "turn_count": 5,
+                 "ts": "2026-12-15T15:00:01Z"}
+        apply_events([t_told], start=11)
+        apply_events([t_new], start=12)
+        receipt = _SessionDelivery(
+            tenant, session_edit_identity(t_told).digest, session_id=sid_t,
+            kind="recorded")
+        token = _session_delivery.set(receipt)
+        try:
+            record_projection.replay([dict(t_told)], app, org_id=org,
+                                     graph_id=graph, position=True, start_seq=11)
+            app.commit()
+        finally:
+            _session_delivery.reset(token)
+        assert receipt.applied is False and receipt.persisted is True
+
+        # A new anonymous undated delete is not refused by earlier bound
+        # journal rows of other deliveries (unpositioned and numbered).
+        sid_v = "sess-bound-exclude"
+        v1 = {"type": "SessionRecorded", "id": sid_v, "turn_count": 1,
+              "ts": "2026-12-15T09:00:00Z"}
+        v2 = {"type": "SessionDeleted", "id": sid_v,
+              "ts": "2026-12-15T09:00:01Z"}
+        v3 = {"type": "SessionRecorded", "id": sid_v, "turn_count": 2,
+              "ts": "2026-12-15T09:00:02Z"}
+        vd = {"type": "SessionDeleted", "id": sid_v}
+        apply_events([v1], start=20)
+        apply_events([v2], start=21)
+        apply_events([v3], start=22)
+        apply_events([vd], position=False)
+        assert state(sid_v) == ([], [])
+
+        sid_w = "sess-bound-exclude-numbered"
+        w1 = {"type": "SessionRecorded", "id": sid_w, "turn_count": 1,
+              "ts": "2026-12-15T09:00:01Z", "event_id": "e1"}
+        w2 = {"type": "SessionDeleted", "id": sid_w,
+              "ts": "2026-12-15T09:00:02Z", "event_id": "e2"}
+        w3 = {"type": "SessionRecorded", "id": sid_w, "turn_count": 5,
+              "ts": "2026-12-15T09:00:00Z"}
+        wd = {"type": "SessionDeleted", "id": sid_w}
+        apply_events([w1], start=23)
+        apply_events([w2], start=24)
+        apply_events([w3], position=False)
+        apply_events([wd], start=25)
+        assert state(sid_w) == ([], [])
+
+        # An undated identified binding's alias refuses a later anonymous
+        # undated delete in BOTH stores (graph and record agree).
+        sid_x = "sess-undated-alias-delete"
+        x1 = {"type": "SessionDeleted", "id": sid_x, "event_id": "e3"}
+        x2 = {"type": "SessionRecorded", "id": sid_x, "turn_count": 2,
+              "event_id": "e2"}
+        x3 = {"type": "SessionRecorded", "id": sid_x, "turn_count": 5,
+              "ts": "2026-12-15T09:00:02Z", "event_id": "e2"}
+        xd = {"type": "SessionDeleted", "id": sid_x}
+        apply_events([x1], position=False)
+        apply_events([x2], start=26)
+        apply_events([x3], position=False)
+        apply_events([xd], start=27)
+        assert state(sid_x) == ([[sid_x, 5]], [[sid_x, 5]])
+
+
+def test_session_delivery_folds_on_non_durable_journal_lane(tenant, tmp_path,
+                                                            monkeypatch):
+    """A healthy no_durable_journal decline leaves the cache as the store."""
+    from tortoise import live_write, record_writer
+    from tortoise.projection import FalkorProjection
+
+    class _ScratchLog:
+        durable = False
+
+        def append(self, event):
+            return None
+
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV,
+                       "postgresql://record:record@127.0.0.1:1/record")
+    monkeypatch.setattr(
+        record_writer, "_default_connect",
+        lambda dsn: pytest.fail("a declined non-journal write opened a record connection"))
+    with contextlib.closing(FalkorProjection(str(tmp_path / "scratch.db"))) as proj:
+        result = live_write.write(
+            {"type": "SessionRecorded", "id": "sess-scratch", "turn_count": 3},
+            log=_ScratchLog(), projection=proj, durable=False, tenant=tenant)
+        assert result.refusal == "no_durable_journal"
+        assert result.appended is True
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-scratch"}).result_set == [[3]]
+
+
+def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
+    """Cutover allocated retries and a transient read_cursor OSError fallback."""
+    from tortoise import live_write
+    from tortoise import record_allocator as ra
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection
+
+    org, graph = tenant
+    log = EventLog(tmp_path / "session-cutover.jsonl")
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "session-cutover.db"))) as proj:
+        from tests.test_12894_record_cursor_live import _seed_and_arm
+
+        _seed_and_arm(app, org, graph, 5)
+        monkeypatch.setenv("TORTOISE_RECORD_ALLOCATE", "1")
+        monkeypatch.setenv("TORTOISE_RECORD_DSN",
+                           _app_role_dsn(os.environ[RECORD_DB_ENV]))
+        rec = {"type": "SessionRecorded", "id": "sess-cutover", "turn_count": 2,
+               "ts": "2026-12-14T00:00:00Z"}
+        delete = {"type": "SessionDeleted", "id": "sess-cutover",
+                  "ts": "2026-12-14T00:00:01Z"}
+
+        original = ra.read_cursor
+        monkeypatch.setattr(ra, "read_cursor",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("transient")))
+        failed = live_write.write(rec, log=log, projection=proj, durable=True,
+                                  tenant=tenant)
+        monkeypatch.setattr(ra, "read_cursor", original)
+        assert (failed.appended, failed.unprojected, failed.refusal) == (
+            True, 1, "write_failed")
+        assert not getattr(failed.record, "applied", False)
+        assert proj.g.ro_query("MATCH (s:Session) RETURN count(s)").result_set == [[0]]
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT count(*) FROM public.session WHERE org_id=%s", (org,))
+            assert cur.fetchone() == (0,)
+
+        healthy = live_write.write(rec, log=log, projection=proj, durable=True,
+                                   tenant=tenant)
+        assert not healthy.appended and getattr(healthy.record, "applied", False)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-cutover"}).result_set == [[2]]
+        # Repeated delivery at a new allocated ordinal is the same anonymous retry.
+        live_write.write(rec, log=log, projection=proj, durable=True,
+                         tenant=tenant)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-cutover"}).result_set == [[2]]
+        deleted = live_write.write(delete, log=log, projection=proj, durable=True,
+                                   tenant=tenant)
+        assert deleted.record is not None and deleted.record.applied
+        assert proj.g.ro_query("MATCH (s:Session) RETURN count(s)").result_set == [[0]]
+        live_write.write(rec, log=log, projection=proj, durable=True,
+                         tenant=tenant)
+        assert proj.g.ro_query("MATCH (s:Session) RETURN count(s)").result_set == [[0]]
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT count(*) FROM public.session WHERE org_id=%s", (org,))
+            assert cur.fetchone() == (0,)
+
+        # Allocated deliveries are positioned: the restored pin keeps that,
+        # and an own-position replay of the applied delivery is idempotent.
+        from tortoise.cache_projection import read_record_view
+        restored_rec = {"type": "SessionRecorded", "id": "sess-cutover-restore",
+                        "turn_count": 7, "ts": "2026-12-14T00:00:03Z"}
+        wrote = live_write.write(restored_rec, log=log, projection=proj,
+                                 durable=True, tenant=tenant)
+        assert wrote.record is not None and wrote.record.applied
+        own_seq = wrote.record.last_seq
+        assert proj.g.ro_query(
+            "MATCH (s:Meta {key:$key}) RETURN s.positioned",
+            params={"key": "skos:SessionState:sess-cutover-restore"}).result_set == [[True]]
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:sess-cutover-restore")
+        assert pin["seq"] == own_seq - 1 and pin["positioned"] is True, pin
+        proj._delete_typed_entity(
+            "Session", "id", "sess-cutover-restore", delete_missing=True)
+        proj.apply(dict(restored_rec), journal_seq=own_seq - 1)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-cutover-restore"}).result_set == [[7]]
+
+        # An undated allocated delivery's journal-alias binding row carries
+        # the issued position too, so a restored journal-spelling replay is
+        # idempotent and not refused on a NULL-seq marker mismatch.
+        undated = {"type": "SessionRecorded", "id": "sess-cutover-undated",
+                   "turn_count": 4}
+        wrote_undated = live_write.write(undated, log=log, projection=proj,
+                                         durable=True, tenant=tenant)
+        assert wrote_undated.record is not None and wrote_undated.record.applied
+        undated_seq = wrote_undated.record.last_seq
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT payload, recorded_at FROM public.journal_event "
+                        "WHERE org_id=%s AND graph_id=%s AND seq=%s "
+                        "AND event_type='SessionRecorded'",
+                        (org, graph, undated_seq))
+            payload, recorded_at = cur.fetchone()
+        journal_rec = dict(payload, type="SessionRecorded",
+                           ts=recorded_at.isoformat())
+        from tortoise.source_identity import session_edit_identity
+        journal_digest = session_edit_identity(journal_rec).digest
+        view_undated = read_record_view(app, org_id=org, graph_id=graph)
+        alias_pin = next(p for p in view_undated.session_delivery_pins
+                         if p["key"] == "skos:SessionDelivery:" + journal_digest)
+        assert alias_pin["seq"] == undated_seq - 1, alias_pin
+        proj._delete_typed_entity("Session", "id", "sess-cutover-undated",
+                                  delete_missing=True)
+        proj.rebuild_from_record(view_undated, confirm_destructive=True)
+        proj._delete_typed_entity("Session", "id", "sess-cutover-undated",
+                                  delete_missing=True)
+        # A renumbered journal-spelling retry is refused in both stores: the
+        # live graph carries the journal-alias marker too.
+        retry_report = record_projection.replay(
+            [dict(journal_rec)], app, org_id=org, graph_id=graph,
+            allocate=True)
+        app.commit()
+        retry_seq = retry_report.first_seq
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT applied FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND edit_key=%s",
+                        (org, graph, f"seq:{retry_seq}"))
+            assert cur.fetchone() == (False,)
+        proj.apply(dict(journal_rec), journal_seq=retry_seq - 1)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN count(s)",
+            params={"id": "sess-cutover-undated"}).result_set == [[0]]
+        proj.apply(journal_rec, journal_seq=undated_seq - 1)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+            params={"id": "sess-cutover-undated"}).result_set == [
+                ["sess-cutover-undated", 4]]
 
 
 def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):

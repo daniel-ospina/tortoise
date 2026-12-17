@@ -6476,14 +6476,15 @@ def tortoise_mitigate_operator(id: str, reason: str,
                                charge: Literal["decrease", "increase"] | None = None,
                                credibility: str | int | float | None = None,
                                strength: float | None = None) -> dict:
-    """Create a mitigation Point that modulates an operator's edge strength.
+    """Attach a relevance modifier Point adjusting an operator's edge strength.
 
-    MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
-    module docstring (#2315 as AMENDED by the #14936 owner ruling 2026-12-09: a
-    mitigation is a signed MODULATOR of the link's RELEVANCE, neutral exactly
+    RELEVANCE MODIFIER SEMANTICS — single source of truth is the
+    tortoise/weights.py module docstring (ONTOLOGY v3.47 §3.9: a relevance
+    modifier is a signed modifier of the link's RELEVANCE, neutral exactly
     1.0 — not a one-way dampener). Two claims can both be true and still be
-    irrelevant to each other, so relevance is its own axis; a mitigation says
-    how much a connection BEARS on the matter, never whether it is true.
+    irrelevant to each other, so relevance is its own axis; a relevance
+    modifier says how much a connection BEARS on the matter, never whether it
+    is true.
 
     TWO CLOSED CHOICES, NEVER A FREE NUMBER. The magnitude ladder is geometric,
     so up and down are equal and opposite in log space:
@@ -6505,13 +6506,14 @@ def tortoise_mitigate_operator(id: str, reason: str,
     because any number it could return would be a down-shift handed to a caller
     who asked for up.
 
-    The declared magnitude is the FULL effect; the ACTUAL effect is scaled by
-    how strong the mitigating premise itself is (its own EP confidence, 0.5 =
-    untouched → full effect, lower → shrinks toward neutral, 0 = exactly
-    neutral). A counter-argument against the reason therefore pulls the effect
-    toward neutral from whichever side it was on — doubt means less reason to
-    modulate. The mitigation sends no confidence of its own (ONTOLOGY §2): its
-    confidence is read only as that attenuation scale.
+    The declared magnitude is the FULL effect; the ACTUAL effect scales
+    smoothly with the relevance modifier Point's own EP confidence across
+    `[0, 1]` (`0.0` disproven → exact neutral `1.0`; `0.5` unargued → half
+    log-effect; `1.0` proven → full declared effect). A counter-argument
+    against the reason therefore pulls the effect toward neutral from
+    whichever side it was on — doubt means less reason to adjust relevance.
+    The relevance modifier sends no confidence of its own (ONTOLOGY §2): its
+    confidence is read only as that scaling factor.
 
     reason: Why the edge is less (or, on `increase`, more) relevant than it
       appears.
@@ -6519,15 +6521,15 @@ def tortoise_mitigate_operator(id: str, reason: str,
       (`decisive` is `decrease`-only). Never a numeric magnitude: free 0-100
       elicitation is measurably misread.
     charge: 'decrease' (default, the tool's downward default) or 'increase'.
-    credibility: optional starting belief for the mitigation reason itself
-      (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
-      numeric 0-4) — stamped 'set-by-author'. Omit for the #2199 system
-      starting belief ('medium', provenance 'system-default') so the
-      mitigation is a calibrated live evidence point (no CalibrationError).
-    Idempotent for a CURRENT mitigation — a second call updates it in place.
-    Once it has been withdrawn (retracted/superseded/outdated/archived) the
-    call mints a NEW mitigation Point and returns its id, because a retraction
-    is terminal (#432/#2422) and is never revived by a re-assertion.
+    credibility: optional starting belief for the relevance modifier reason
+      itself (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
+      numeric 0-4) — stamped 'set-by-author'. Omit for the universal 50%
+      unsourced starting belief (ONTOLOGY v3.47 §5).
+    Idempotent for a CURRENT relevance modifier — a second call updates it in
+    place. Once it has been withdrawn (retracted/superseded/outdated/archived)
+    the call mints a NEW relevance modifier Point and returns its id, because
+    a retraction is terminal (#432/#2422) and is never revived by a
+    re-assertion.
     """
     # ⛔ THIS DOOR IS RETIRED (#4282 Phase 2) AND STILL SERVED through the #3883
     # shim, so its OLD `strength=` spelling must keep answering — that is the
@@ -7147,12 +7149,19 @@ def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
     reach. The five keys are present on every state, ``None`` when no dimension
     refused, so a consumer never has to infer the arm from the prose.
 
-    Never raises and never degrades ``status``: a closed or unmeasurable quota is
-    REPORTED, not folded into ``status``. Folding it in would pin a healthy
-    deployment ``degraded`` for as long as its graph is full and let Fly restart
-    it forever — the rule ``hosted_api.health``'s docstring already states for
-    ``change_feed``, ``record``, ``build`` and ``wait_bound_breaches``, and the
-    same reason ``record``'s cumulative counters do not degrade it (#10185).
+    #13526: never raises. A **genuinely closed** write path (``state: "closed"``
+    — a reached points cap, a missing/unreadable limit, a gate fault, or a
+    ``graph_storage`` hard stop when record-first is NOT armed) degrades the
+    top-level ``status`` in ``tortoise_health`` away from a bare ``"ok"``: the
+    report exists to make a closed write path loud, and a health call that
+    answered ``ok`` while every mandated write was refused is the false PASS
+    this issue measured. The **record-first** arm (#13829 / #16385) is the
+    exception that is NOT degraded: with ``TORTOISE_RECORD_DSN`` armed,
+    ``truth_carried=True`` writes commit to the Postgres record and the
+    FalkorDB cache fold is declined, so the quota block reports ``state: "open"``
+    with the dimension's figures and a degraded ``cache_fold`` block instead of
+    claiming the write is refused. An unmeasurable (``unknown``) quota does not
+    degrade ``status`` — it is reported honestly as unmeasured.
 
     ``timeout`` (#10749) is this phase's budget, defaulting to
     ``quota.QUOTA_STATE_TIMEOUT``. ``tortoise_health`` passes what is LEFT of its
@@ -7295,8 +7304,11 @@ def tortoise_health() -> dict:
     dedicated daemon worker), so this tool's worst case becomes
     ``probe_setup_timeout() + PROBE_TIMEOUT + GRAPH_SIZE_TIMEOUT +
     QUOTA_STATE_TIMEOUT`` — still a bounded tail, never "as long as the server
-    stalls". The block never changes ``status`` (a full graph is not a degraded
-    process — see ``_org_quota_block``) and never raises.
+    stalls". #13526: a genuinely closed quota (``state == "closed"``) flips a
+    bare ``status: "ok"`` to ``"degraded"`` so a lane cannot read health as
+    green while its mandated write is refused; the record-first graph_storage
+    arm stays ``open`` because truth-carried writes are served and only the
+    derived cache fold is degraded. The block never raises.
 
     #10749 (health-honest): that 26.0 s tail is a budget this tool was never ALLOWED
     to spend. ``_await_under_mcp_wait_bound`` serves EVERY tool under
@@ -7407,6 +7419,17 @@ def tortoise_health() -> dict:
                     if err.startswith(monitoring._PROBE_SETUP_TIMEOUT_MSG):
                         monitoring.record_health_setup_clamp()
             report["quota"] = _org_quota_block(sdk, timeout=_health_quota_budget())
+            quota_block = report.get("quota")
+            # #13526 (health honesty): a bare "ok" must not describe a write
+            # path the quota gate has genuinely closed. `tortoise_health` is
+            # the surface the graph mandate tells a lane to read first; when
+            # its quota block says closed, the top-level status is degraded.
+            # "unknown" is left as unknown (unmeasured reachability/quota),
+            # and an already-degraded report stays degraded.
+            if (report.get("status") == "ok"
+                    and isinstance(quota_block, dict)
+                    and quota_block.get("state") == "closed"):
+                report["status"] = "degraded"
         return report
 
     return _safe(_report)
@@ -10355,8 +10378,8 @@ def tortoise_adjust_relationship(id: str,
     Dispatches on the ADJUSTMENT:
 
       reason=/magnitude=/charge=/credibility=
-                                      → MODULATE the link's relevance (the
-                                        signed modulator, neutral exactly 1.0).
+                                      → attach a RELEVANCE MODIFIER on the link
+                                        (signed modifier, neutral exactly 1.0).
                                         Was `tortoise_mitigate_operator`.
       bias/precision/consistency/directness
                                       → ANNOTATE the four dimensions. Was
@@ -10459,8 +10482,8 @@ def tortoise_adjust_relationship(id: str,
                 or credibility is not None):
             return _SafeError({
                 "error": ("adjust_relationship: ONE arm per call — the annotation "
-                          "arm records the four dimensions and the modulation arm "
-                          "records a reason + magnitude/charge. Send them as two "
+                          "arm records the four dimensions and the relevance-modifier "
+                          "arm records a reason + magnitude/charge. Send them as two "
                           "calls."),
                 "code": ERR_INVALID})
         return tortoise_annotate_operator(id, bias, precision, consistency,
@@ -10470,7 +10493,7 @@ def tortoise_adjust_relationship(id: str,
             or credibility is not None):
         if not reason:
             return _SafeError({
-                "error": ("adjust_relationship: the modulation arm requires "
+                "error": ("adjust_relationship: the relevance-modifier arm requires "
                           "'reason' — magnitude=/charge= alone says how far to "
                           "move the edge without saying why."),
                 "code": ERR_INVALID})
@@ -10482,8 +10505,8 @@ def tortoise_adjust_relationship(id: str,
 
     return _SafeError({
         "error": ("adjust_relationship: nothing to adjust — pass reason=/magnitude=/"
-                  "charge= to modulate the edge, or all four of bias/precision/"
-                  "consistency/directness to annotate it."),
+                  "charge= to add a relevance modifier on the edge, or all four of "
+                  "bias/precision/consistency/directness to annotate it."),
         "code": ERR_INVALID})
 
 

@@ -697,6 +697,9 @@ def test_the_migration_covers_every_record_table() -> None:
         "journal_event": frozenset({"SELECT", "INSERT"}),
         # Retry ownership outlives deletion. The app must not rewrite it.
         "source_edit_binding": frozenset({"SELECT", "INSERT"}),
+        # Session deliveries are append-only: the decision for a retry is
+        # evidence, never rewritten by the recording role.
+        "session_delivery_binding": frozenset({"SELECT", "INSERT"}),
         "record_cursor": frozenset({"SELECT", "INSERT", "UPDATE"}),
         # #13094 — the change feed's RECORD HOME. Append-only, for the
         # `journal_event` reason one level over: this table is the feed's own
@@ -765,7 +768,11 @@ def test_every_identity_sequence_the_record_declares_is_granted() -> None:
     Derived from the CREATE-TABLE migrations, never restated: a future identity
     column arrives with its own sequence and therefore its own red.
     """
-    tenancy = _migration_text(TENANCY_MIGRATION.name)
+    # A new record table may create its identity sequence in its OWN
+    # migration (after the tenancy migration ran), so the grant is searched
+    # across every record migration and an explicit SEQUENCE NAME is honoured.
+    all_migrations = "\n".join(
+        _migration_text(name) for name in rp.RECORD_MIGRATIONS)
     declares: list[tuple[str, str]] = []          # (table, sequence)
     for name in rp.RECORD_MIGRATIONS:
         text = _migration_text(name)
@@ -773,7 +780,10 @@ def test_every_identity_sequence_the_record_declares_is_granted() -> None:
                 r"CREATE TABLE IF NOT EXISTS public\.(\w+) \((.*?)\n\);",
                 text, re.DOTALL):
             if "AS IDENTITY" in body:
-                declares.append((table, f"{table}_id_seq"))
+                named = re.search(
+                    r"SEQUENCE\s+NAME\s+public\.(\w+)", body)
+                declares.append((table, named.group(1) if named
+                                 else f"{table}_id_seq"))
 
     assert declares, (
         "no record migration declares an identity column — this pin would be "
@@ -781,8 +791,9 @@ def test_every_identity_sequence_the_record_declares_is_granted() -> None:
     missing = [
         f"public.{seq}" for _, seq in declares
         if not re.search(
-            rf"GRANT\s+USAGE\s+ON\s+SEQUENCE\s+public\.{re.escape(seq)}\s+"
-            rf"TO\s+tortoise_record_app\s*;", tenancy)
+            rf"GRANT\s+USAGE(?:\s*,\s*SELECT)?\s+ON\s+SEQUENCE\s+"
+            rf"public\.{re.escape(seq)}\s+TO\s+tortoise_record_app\s*;",
+            all_migrations)
     ]
     assert not missing, (
         f"the tenancy migration grants the app role no USAGE on {missing} — a "

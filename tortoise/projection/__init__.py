@@ -10886,6 +10886,16 @@ def _apply_one(points: dict[str, dict], ev: dict,
         # raised TypeError (unhashable) in the index op below.
         if not isinstance(p.get("id"), str):
             return
+        # #16467: a snapshot carrying a legacy snake_case kind alias must not
+        # persist it as an open-set Point property. Drop the alias without
+        # mapping it — only state patches accept the raw alias (#16191 pin) —
+        # so the journal fold matches the shared writer (`_upsert_point_props`)
+        # and a live clear cannot be resurrected on rebuild.
+        from tortoise.skos_kind_resolver import kind_alias_spellings
+
+        _kind_aliases = kind_alias_spellings()
+        if any(_ka in p for _ka in _kind_aliases):
+            p = {k: v for k, v in p.items() if k not in _kind_aliases}
         # Phase 1 stop-writes: strip context from v2+ events (#49)
         if ev.get("projection_version", 0) >= 2:
             p.pop("context", None)
@@ -14843,12 +14853,19 @@ class FalkorProjection(
             # #3664: the :Session node's journal carrier — the capture MERGE
             # is a raw write, so without this a rebuild lost the node (and
             # made any EntityLinked edge from it unreplayable).
+            # #16378 Slice 2: a retried delivery cannot revive a deleted
+            # Session or mutate its replacement.
+            _allowed, _q = self._session_delivery_decide(ev, "recorded")
+            if not _allowed:
+                self._session_delivery_refuse(ev, "recorded", _q)
+                return _skip()
             _session = self._fold_session_recorded(ev)
             # #12943 (review cycle 4, P2): 0 = a malformed record (an
             # unwritable/blank id, or a value the writer would have dropped),
             # so the MERGE never ran. Nothing landed.
             if not _session:
                 return _skip()
+            self._session_delivery_mark(ev, "recorded", _q)
             return _session
         elif t == "SessionDeleted":
             # #7951: the :Session hard-delete carrier (JSONL-only). The
@@ -14861,7 +14878,13 @@ class FalkorProjection(
             # issued. (A 0-row delete DOES issue one: the record's end state.)
             if not ev.get("id"):
                 return _skip()
-            return self._fold_session_deleted(ev)
+            _allowed, _q = self._session_delivery_decide(ev, "deleted")
+            if not _allowed:
+                self._session_delivery_refuse(ev, "deleted", _q)
+                return _skip()
+            _deleted = self._fold_session_deleted(ev)
+            self._session_delivery_mark(ev, "deleted", _q)
+            return _deleted
         elif t == "SubjectAdded":
             # #12943: NOT marked. `_upsert_subject` returns None (it early-returns
             # on an unwritable id/name), so there is no count to test — a falsy
@@ -15406,6 +15429,21 @@ class FalkorProjection(
         # effect on the normal path; `rebuild_all` carries it durably.
         captured_selections = _capture_pack_selection(self)
         selection_marker = _pack_selection_marker(captured_selections)
+        # #16537: capture uploaded :PackManifest nodes (config registry) so a
+        # single-log rebuild can restore the tenant packs and re-seed their
+        # SKOS vocabulary after the wipe. Other config classes keep #2814's
+        # rebuild_all-only scope; only tenant manifests are restored here.
+        config_snapshot: list[dict] = []
+        try:
+            config_snapshot = _capture_config_snapshot(self.g)
+        except Exception as e:
+            # Mirror rebuild_all's pre-wipe capture gate: a failed read must
+            # NEVER proceed to the destructive wipe and lose :PackManifest
+            # (and its tenant SKOS) irrecoverably.
+            raise RuntimeError(
+                "rebuild: config snapshot capture failed — refusing the "
+                f"destructive wipe ({type(e).__name__}: {e})"
+            ) from e
         self._wipe_all_nodes(confirm_destructive=confirm_destructive,
                              operation="rebuild")
         # #3664: this engine feeds ``apply()`` ONE record at a time, so an
@@ -15473,6 +15511,7 @@ class FalkorProjection(
         from tortoise.skos_type_seeder import (
             ensure_graph_type_schemes_seeded,
             journal_needs_shipped_type_schemes,
+            seed_tenant_manifest_type_schemes,
         )
 
         _needs_shipped = journal_needs_shipped_type_schemes(events)
@@ -15719,11 +15758,11 @@ class FalkorProjection(
                     if any(live == selection_marker for live in live_markers):
                         # ⛔ The MARKER is what this engine restores, so the claim
                         # is bounded to the fields the marker carries.
-                        # This path captures `capture_watermark`, `_capture_team_meta`
-                        # and `_capture_pack_selection` — never `_capture_config_snapshot`:
-                        # the `:PackInstall` registry a resolved pack set draws from
-                        # is `rebuild_all`'s (its `_rebuild_all_replay` leg), never
-                        # this path's. Names, not line numbers, on purpose: this
+                        # This path captures `capture_watermark`, `_capture_team_meta`,
+                        # `_capture_pack_selection` and (since #16537) `_capture_config_snapshot`
+                        # for `:PackManifest` only: the `:PackInstall` registry a resolved
+                        # pack set draws from is `rebuild_all`'s (its `_rebuild_all_replay`
+                        # leg), never this path's. Names, not line numbers, on purpose: this
                         # block sits BELOW the constructs it names, so an edit
                         # here moves the cites below it, not theirs.
                         # With the marker present, `resolved_pack_set_for_graph`
@@ -15769,8 +15808,17 @@ class FalkorProjection(
                             "re-pin the pack set deliberately, or run "
                             "`rebuild_all(log_dir)` which carries the marker "
                             "durably (#9752)")
+        from tortoise.pack_manifest_store import PACK_MANIFEST_LABEL
+
+        self._restore_config_snapshot_entries(
+            config_snapshot, only_labels=frozenset({PACK_MANIFEST_LABEL}),
+        )
         if _needs_shipped:
             ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+        # #16537: re-seed uploaded tenant-pack SKOS (not journaled) before
+        # materialising HAS_KIND edges, so custom vocabulary survives rebuild.
+        seed_tenant_manifest_type_schemes(self)
+        if _needs_shipped:
             self._materialize_rebuild_kind_concept_edges()
 
     def _prewipe_point_rows(self) -> Iterator[tuple[dict, str | None]]:
@@ -15890,6 +15938,57 @@ class FalkorProjection(
         prior = mints.get(key)
         if prior is None or self._replay_seq > prior:
             mints[key] = self._replay_seq
+
+    def _restore_config_snapshot_entries(
+        self, config_snapshot: list[dict], *,
+        only_labels: frozenset[str] | None = None,
+    ) -> int:
+        """Restore captured config-registry nodes (#2814).
+
+        Shared by `rebuild_all` (all classes) and single-log `rebuild`
+        (`only_labels={'PackManifest'}`, so uploaded tenant-pack SKOS can be
+        re-seeded after the wipe). Returns the failure count.
+        """
+        config_restore_failures = 0
+        _config_classes()
+        for entry in config_snapshot:
+            spec = (_CONFIG_CLASS_BY_LABEL.get(entry.get("label"))
+                    if isinstance(entry, dict) else None)
+            props = entry.get("props") if isinstance(entry, dict) else None
+            if spec is None or not isinstance(props, dict):
+                continue
+            if only_labels is not None and spec.label not in only_labels:
+                continue
+            identity = props.get(spec.identity_prop)
+            if not isinstance(identity, str):
+                continue
+            identity_prop = spec.identity_prop
+            try:
+                self._restore_write(
+                    f"MERGE (n:{spec.label} "
+                    f"{{{identity_prop}:$identity}}) SET n += $props",
+                    params={"identity": identity,
+                            "props": {k: v for k, v in props.items()
+                                      if k != identity_prop}},
+                    reason=f"config registry {spec.label} (#2814)",
+                )
+            except Exception as e:
+                config_restore_failures += 1
+                logger.warning(
+                    "rebuild: config restore for %s %s=%r failed (%s: %s) — "
+                    "the pre-wipe value was NOT restored",
+                    spec.label, identity_prop, identity, type(e).__name__, e,
+                )
+                continue
+        if config_restore_failures:
+            logger.error(
+                "rebuild: %d config restore(s) FAILED — the pre-wipe "
+                "configuration of those identities was NOT restored. "
+                "Re-provision it (see the rebuild runbook) and check the "
+                "per-entry warnings above (#2814)",
+                config_restore_failures,
+            )
+        return config_restore_failures
 
     def _restore_write(self, cypher: str, *, params=None, reason: str):
         """Issue ONE pre-wipe snapshot-restore write under its own declaration.
@@ -17862,6 +17961,7 @@ class FalkorProjection(
         from tortoise.skos_type_seeder import (
             ensure_graph_type_schemes_seeded,
             journal_needs_shipped_type_schemes,
+            seed_tenant_manifest_type_schemes,
         )
 
         _needs_shipped = journal_needs_shipped_type_schemes(events)
@@ -18667,15 +18767,24 @@ class FalkorProjection(
             elif t == "SessionRecorded":
                 # #3664: the :Session node must exist before any deferred
                 # EntityLinked fold FROM it runs (the sweep below).
-                self._fold_session_recorded(ev)
+                _allowed, _q = self._session_delivery_decide(ev, "recorded")
+                if not _allowed:
+                    self._session_delivery_refuse(ev, "recorded", _q)
+                elif self._fold_session_recorded(ev):
+                    self._session_delivery_mark(ev, "recorded", _q)
             elif t == "SessionDeleted":
                 # #7951: replay the :Session hard delete (see
                 # `_fold_session_deleted`). Idempotent — a 0-row match is
                 # the record's end state, so it is never refused. Also
                 # buffered for the post-pass-2 re-assert (pass 2 re-merges
                 # the container from the deleted Points' `_link_session`).
-                session_delete_folds.append((seq, ev))
-                self._fold_session_deleted(ev)
+                _allowed, _q = self._session_delivery_decide(ev, "deleted")
+                if _allowed:
+                    session_delete_folds.append((seq, ev))
+                    self._fold_session_deleted(ev)
+                    self._session_delivery_mark(ev, "deleted", _q)
+                else:
+                    self._session_delivery_refuse(ev, "deleted", _q)
             elif t == "SourceCreated":
                 # #330 parity with apply(): SourceCreated was dropped by rebuild.
                 self._upsert_source(ev)
@@ -20057,54 +20166,12 @@ class FalkorProjection(
         # would leave the store empty (#2943 "No loss without proof"). Every
         # failure is counted and surfaced once, and the post-restore check below
         # turns the resulting gap into the marker.
-        config_restore_failures = 0
         # Populate the label→spec map before either the restore or the T1 check
         # reads it. The capture path fills it as a side effect, but the T2 path
         # stages a marker entry WITHOUT a capture, and an empty map would make
         # both the restore loop and the verification comprehension skip every
         # entry — a vacuous pass that would also swallow the staged marker.
-        _config_classes()
-        for entry in config_snapshot:
-            spec = (_CONFIG_CLASS_BY_LABEL.get(entry.get("label"))
-                    if isinstance(entry, dict) else None)
-            props = entry.get("props") if isinstance(entry, dict) else None
-            if spec is None or not isinstance(props, dict):
-                continue
-            identity = props.get(spec.identity_prop)
-            if not isinstance(identity, str):
-                continue
-            identity_prop = spec.identity_prop
-            try:
-                self._restore_write(
-                    f"MERGE (n:{spec.label} "
-                    f"{{{identity_prop}:$identity}}) SET n += $props",
-                    params={"identity": identity,
-                            "props": {k: v for k, v in props.items()
-                                      if k != identity_prop}},
-                    reason=f"config registry {spec.label} (#2814)",
-                )
-            except Exception as e:
-                config_restore_failures += 1
-                logger.warning(
-                    "rebuild: config restore for %s %s=%r failed (%s: %s) — "
-                    "the pre-wipe value was NOT restored",
-                    spec.label, identity_prop, identity, type(e).__name__, e,
-                )
-                continue
-            # (No `restored_config` bookkeeping: "the write did not raise" is
-            # not the same claim as "the identity is present", and T1 below
-            # verifies against the GRAPH. Tracking both would leave a second,
-            # weaker source of truth that a future change could mistake for
-            # load-bearing.)
-        if config_restore_failures:
-            logger.error(
-                "rebuild: %d config restore(s) FAILED — the pre-wipe "
-                "configuration of those identities was NOT restored. "
-                "Re-provision it (see the rebuild runbook) and check the "
-                "per-entry warnings above; see the config_reset marker for "
-                "what is known missing (#2814)",
-                config_restore_failures,
-            )
+        self._restore_config_snapshot_entries(config_snapshot)
 
         # Pass 2: create edges for all operators + provenance/entity wiring
         # (shared _upsert_point_edges — single source of truth with apply, #330).
@@ -20226,6 +20293,10 @@ class FalkorProjection(
         if _needs_shipped:
             with _replay_write_scope():
                 ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+        # #16537: uploaded tenant-pack SKOS rides no journal record; re-seed it
+        # from the restored :PackManifest nodes before materialising HAS_KIND.
+        with _replay_write_scope():
+            seed_tenant_manifest_type_schemes(self)
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
         if _needs_shipped:
@@ -22020,6 +22091,27 @@ class FalkorProjection(
                         self.g,
                         "UNWIND $edits AS edit MERGE (b:Meta {key:edit.token}) SET b.owner=edit.owner",
                         {"edits": edits[start:start + 1000]},
+                    )
+            if limit is None and getattr(view, "session_delivery_pins", None):
+                deliveries = [dict(pin) for pin in view.session_delivery_pins]
+                for start in range(0, len(deliveries), 1000):
+                    self._exec_skos_cypher(
+                        self.g,
+                        "UNWIND $pins AS pin MERGE (b:Meta {key:pin.key}) "
+                        "SET b.session=pin.session, b.kind=pin.kind, b.seq=pin.seq, "
+                        "b.applied=pin.applied, b.journal_only=pin.journal_only",
+                        {"pins": deliveries[start:start + 1000]},
+                    )
+            if limit is None and getattr(view, "session_state_pins", None):
+                states = [dict(pin) for pin in view.session_state_pins]
+                for start in range(0, len(states), 1000):
+                    self._exec_skos_cypher(
+                        self.g,
+                        "UNWIND $pins AS pin MERGE (b:Meta {key:pin.key}) "
+                        "SET b.state=pin.state, b.seq=pin.seq, b.digest=pin.digest, "
+                        "b.positioned=pin.positioned, "
+                        "b.unpositioned_seen=pin.unpositioned_seen",
+                        {"pins": states[start:start + 1000]},
                     )
             # Pin only ordinary nodes selected by this restore. Concept targets
             # can be created before these entities on a compatible reader.

@@ -1902,6 +1902,14 @@ _NO_DIMENSION_FACTS: dict[str, object] = {
 }
 
 
+def _dimension_figure(value):
+    """Keep an integral figure as ``int`` (the refusal payload's own shape)."""
+    try:
+        return int(value) if float(value).is_integer() else value
+    except (TypeError, ValueError, OverflowError):
+        return value
+
+
 def _with_dimension_breakdown(payload: dict, per_graph_mb) -> dict:
     """Surface the live PER-GRAPH attribution when the meter carried one.
 
@@ -2031,6 +2039,26 @@ def run_bounded_quota_state(compute, resource: str = "points",
                       f"({type(exc).__name__}: {bounded_reason(str(exc))})")
 
 
+def _record_first_write_armed() -> bool:
+    """Whether this process can serve a ``truth_carried=True`` write (#16385).
+
+    ``TORTOISE_RECORD_DSN`` armed means the write doors that declare
+    ``truth_carried=True`` commit the truth to Postgres before touching the
+    FalkorDB derived cache; an over-cap ``graph_storage`` reading therefore
+    becomes a ``CacheFoldDenial`` (projection lag) instead of a write refusal.
+    The DSN is validated through ``record_writer.record_dsn()`` (not merely an
+    env-var presence check) so a malformed value is NOT published as a usable
+    record-first path: the door that declared truth-carried still fails closed
+    when the record refuses the write. Never raises — a report must not turn a
+    configuration fault into an exception.
+    """
+    try:
+        from .record_writer import record_dsn
+        return record_dsn() is not None
+    except Exception:  # noqa: BLE001, RUF100 — malformed/unreadable DSN is NOT armed
+        return False
+
+
 def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
                     *, timeout: float | None = None, count_runner=None) -> dict:
     """Report the ENFORCED quota boundary WITHOUT raising (#11892 option 3).
@@ -2047,6 +2075,19 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
       ruled-dimension allowance, and a count that RAISED are all refusals, so
       every one of them is ``closed``. A report that called those ``open``
       would be the same false PASS (#11153) one layer in;
+    - **record-first ``graph_storage`` overflow (#13829 / #16385):** when
+      ``TORTOISE_RECORD_DSN`` is armed, the write doors that declare
+      ``truth_carried=True`` commit to the Postgres record and degrade the
+      FalkorDB derived cache via ``CacheFoldDenial`` rather than raising
+      ``QuotaExceededError``. This report asks the gate with
+      ``truth_carried=True`` in that case, so a ``graph_storage`` overflow is
+      NOT published as ``closed`` / "raises for this write"; the write is
+      ADMITTED (``state: "open"``) and the block carries the dimension's
+      compared figures plus a ``cache_fold`` block with
+      ``state: "degraded"`` / ``outcome: "not_applied"``. Non-derived
+      refusals (points cap, a missing/unreadable limit, a gate fault, or
+      ``graph_storage`` when record-first is NOT armed) still report
+      ``closed``;
     - ``"unknown"`` — THIS REPORT could not complete its own check (its bounded
       count overran or the worker backlogged, the limits were not a mapping, the
       resource is not one it models). It is never a claim about the gate;
@@ -2166,6 +2207,7 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
         # figure from an instrument the gate no longer acts on.
         from .allowance_gate import (
             cached_graph_storage_usable,
+            discard_published_cache_fold_denial,
             enforce_allowances,
             make_cached_graph_storage_meter,
         )
@@ -2204,15 +2246,39 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     if armed_cap and not cached_graph_storage_usable(storage_reading):
         dimension_unmeasured = _GRAPH_STORAGE_DIMENSION
 
+    # #13829 / #16385: a truth-carried write on an armed record degrades the
+    # DERIVED cache instead of refusing the write. Ask the gate with the same
+    # declaration a truth_carried door makes, so this report describes the
+    # write path a lane actually has. `denial` is the gate's OWN verdict
+    # (returned as data #13134) — never a second calculation.
+    cache_fold_denial = None
+
     def _finish(payload: dict) -> dict:
         payload = _with_dimension_breakdown(payload, breakdown)
+        if cache_fold_denial is not None:
+            payload = {
+                **payload,
+                "dimension": cache_fold_denial.dimension,
+                "dimension_used": _dimension_figure(cache_fold_denial.used),
+                "dimension_limit": _dimension_figure(cache_fold_denial.limit),
+                "dimension_unit": _dimension_unit(cache_fold_denial.dimension),
+                "dimension_estimated": (True if cache_fold_denial.estimated
+                                       else None),
+                "cache_fold": {
+                    **cache_fold_denial.as_dict(),
+                    "state": "degraded",
+                },
+                "cache_fold_degraded": True,
+            }
         if dimension_unmeasured:
             payload = dict(payload)
             payload["dimension_unmeasured"] = dimension_unmeasured
         return payload
     try:
-        enforce_allowances(
+        record_first = _record_first_write_armed()
+        cache_fold_denial = enforce_allowances(
             limits, org_id=org_id, resource=resource,
+            truth_carried=record_first,
             meters={_GRAPH_STORAGE_DIMENSION: lambda _org: storage_reading},
             make_room=None,
             # ⛔ A REPORT IS NOT A SERVED WRITE (review P2). The gate is asked what
@@ -2223,6 +2289,10 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
             # this report publishes the same fact itself, as
             # `dimension_unmeasured`.
             silence_served=frozenset({_GRAPH_STORAGE_DIMENSION}))
+        if cache_fold_denial is not None:
+            # A health poll is read-only: consume the verdict it just published
+            # so the worker thread's ContextVar never keeps a stale denial.
+            discard_published_cache_fold_denial()
     except (QuotaExceededError, QuotaCheckError) as exc:
         _logger.error(
             "quota state: the allowance gate refuses (reporting closed): "

@@ -71,17 +71,17 @@ export function ConnectComposer({
     let active = true
     setErrorMsg('')
     if (!targetEdge?.operator_id || typeof onFetchCandidates !== 'function') {
-      const promptText = `Add claim to mitigate / boost relevance of ${targetEdge.from_title || targetEdge.from_id} on ${targetEdge.to_title || targetEdge.to_id}`
+      const promptText = `Add relevance modifier for ${targetEdge.from_title || targetEdge.from_id} on ${targetEdge.to_title || targetEdge.to_id}`
       const primaryCands = [
-        { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.625×)', write_path: 'mitigation' },
-        { id: 'decrease:slight', charge: 'decrease', magnitude: 'slight', display_label: 'Mitigates relevance · slight (0.8×)', write_path: 'mitigation' },
-        { id: 'decrease:strong', charge: 'decrease', magnitude: 'strong', display_label: 'Mitigates relevance · strong (0.5×)', write_path: 'mitigation' },
-        { id: 'increase:slight', charge: 'increase', magnitude: 'slight', display_label: 'Boosts relevance · slight (1.25×)', write_path: 'mitigation' },
+        { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Lowers relevance · moderate (0.625×)', write_path: 'mitigation' },
+        { id: 'decrease:slight', charge: 'decrease', magnitude: 'slight', display_label: 'Lowers relevance · slight (0.8×)', write_path: 'mitigation' },
+        { id: 'decrease:strong', charge: 'decrease', magnitude: 'strong', display_label: 'Lowers relevance · strong (0.5×)', write_path: 'mitigation' },
+        { id: 'increase:slight', charge: 'increase', magnitude: 'slight', display_label: 'Raises relevance · slight (1.25×)', write_path: 'mitigation' },
       ]
       const extraCands = [
-        { id: 'decrease:decisive', charge: 'decrease', magnitude: 'decisive', display_label: 'Mitigates relevance · decisive (0.1×)', write_path: 'mitigation' },
-        { id: 'increase:moderate', charge: 'increase', magnitude: 'moderate', display_label: 'Boosts relevance · moderate (1.6×)', write_path: 'mitigation' },
-        { id: 'increase:strong', charge: 'increase', magnitude: 'strong', display_label: 'Boosts relevance · strong (2×)', write_path: 'mitigation' },
+        { id: 'decrease:decisive', charge: 'decrease', magnitude: 'decisive', display_label: 'Lowers relevance · decisive (0.1×)', write_path: 'mitigation' },
+        { id: 'increase:moderate', charge: 'increase', magnitude: 'moderate', display_label: 'Raises relevance · moderate (1.6×)', write_path: 'mitigation' },
+        { id: 'increase:strong', charge: 'increase', magnitude: 'strong', display_label: 'Raises relevance · strong (2×)', write_path: 'mitigation' },
       ]
       setCandidatesPayload({
         mode: 'edge_mitigation',
@@ -304,7 +304,7 @@ export function ConnectComposer({
           <span className="sm-dim">{isEdgeMode ? 'Edge relevance' : `Connect from ${fromEntity?.title || 'item'}`}</span>
           <h3 className="sm-card-title">
             {isEdgeMode
-              ? (candidatesPayload?.prompt || `Add claim to mitigate / boost relevance of ${targetEdge.from_title || targetEdge.from_id} on ${targetEdge.to_title || targetEdge.to_id}`)
+              ? (candidatesPayload?.prompt || `Add relevance modifier for ${targetEdge.from_title || targetEdge.from_id} on ${targetEdge.to_title || targetEdge.to_id}`)
               : 'Find existing knowledge or create a draft'}
           </h3>
         </div>

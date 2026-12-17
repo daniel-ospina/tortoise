@@ -253,6 +253,83 @@ class _SourceDelivery:
 _source_delivery: ContextVar[_SourceDelivery | None] = ContextVar("source_delivery", default=None)
 
 
+def _is_session_delivery(event: Mapping[str, object]) -> bool:
+    return event.get("type") in ("SessionRecorded", "SessionDeleted")
+
+
+@dataclass
+class _SessionDelivery:
+    """A private receipt for one live Session lifecycle fold."""
+
+    tenant: tuple[str, str] | None
+    digest: str
+    session_id: str | None = None
+    kind: str = ""
+    position: int | None = None
+    applied: bool | None = None
+    persisted: bool | None = None
+    alias_digests: tuple[str, ...] = ()
+    projection: object | None = None
+
+
+_session_delivery: ContextVar[_SessionDelivery | None] = ContextVar(
+    "session_delivery", default=None)
+
+
+def session_edit_identity(event: Mapping[str, object]) -> SourceEditIdentity:
+    """The deterministic anonymous retry key for a Session lifecycle event.
+
+    Uses the same envelope-independent payload hash as Source edits; the
+    record type is part of the payload so SessionRecorded and SessionDeleted
+    can never collide on one digest.
+    """
+    return source_edit_identity(event)
+
+
+def session_delivery_tokens(
+    identity: SourceEditIdentity, *, identified: bool = False,
+) -> list[str]:
+    """Every digest token that identifies one Session delivery.
+
+    A journal read-back drops ``event_id`` and may add its own capture time, so
+    a delivery needs its less specific spellings when writing markers. When
+    LOOKING UP an event that still carries its own ``event_id``, only its
+    precise digest is trusted: the journal alias and the undated payload alias
+    are shared across distinct identified deliveries, so matching them would
+    refuse a genuinely new incarnation.
+    """
+    tokens = [identity.digest]
+    if not identified:
+        if identity.journal_alias and identity.journal_alias not in tokens:
+            tokens.append(identity.journal_alias)
+        if (identity.instant is None
+                and identity.undated_alias not in tokens):
+            tokens.append(identity.undated_alias)
+    return tokens
+
+
+def session_digest_is_undated(digest: str) -> bool:
+    """True when a delivery digest is the undated ``<payload>:<id>`` shape."""
+    parts = digest.split(":")
+    return len(parts) == 2 and len(parts[0]) == 64 and len(parts[1]) == 64
+
+
+def session_delivery_binding_tokens(digest: str) -> list[str]:
+    """Marker tokens a stored binding digest stands for.
+
+    An undated identification digest is ``<payload-hash>:<identifier-hash>``;
+    its journal read-back spelling (an anonymous undated event) is the
+    payload's undated alias ``<payload-hash>:sha256(b"")``.  Dated digests
+    carry a timestamp and are already precise.
+    """
+    tokens = [digest]
+    if session_digest_is_undated(digest):
+        alias = digest[:65] + hashlib.sha256(b"").hexdigest()
+        if alias not in tokens:
+            tokens.append(alias)
+    return tokens
+
+
 @dataclass(frozen=True)
 class SourceEditIdentity:
     """The caller's retry key and the less specific spelling a journal can return."""

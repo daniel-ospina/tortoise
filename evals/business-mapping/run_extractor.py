@@ -30,6 +30,35 @@ KINDS = {
 }
 
 
+# Canonical predicate/direction alignments for benchmark labels (#15674, #14936 Decision 1):
+# - `uses` aliases onto `access` with qualifier='read' (same endpoint order)
+# - `memberOf` (member -> group) aligns onto `hasPart` with reversed endpoints (group -> member)
+# - `hasMember` (group -> member) aligns onto `hasPart` with same endpoints (group -> member)
+RELATION_EXPECTATION_ALIASES: dict[str, tuple[str, bool, str | None]] = {
+    "uses": ("access", False, "read"),
+    "memberOf": ("hasPart", True, None),
+    "hasMember": ("hasPart", False, None),
+}
+
+
+def _canonical_relation_predicate(want: str) -> str:
+    alias = RELATION_EXPECTATION_ALIASES.get(want)
+    return alias[0] if alias is not None else want
+
+
+def _canonical_relation_expectation(want: str, direction: str) -> tuple[str, str, str | None]:
+    alias = RELATION_EXPECTATION_ALIASES.get(want)
+    if alias is None:
+        return want, direction, None
+    canon_want, flip, req_qualifier = alias
+    if flip:
+        if direction == "as_written":
+            direction = "reversed"
+        elif direction == "reversed":
+            direction = "as_written"
+    return canon_want, direction, req_qualifier
+
+
 def _name(value):
     return " ".join(value.casefold().split()).removeprefix("the ")
 
@@ -57,20 +86,34 @@ def _grade(case, result):
         return ("hit" if good else "miss"), kinds
     if "from" in case:
         a, b = _name(case["from"]), _name(case["to"])
-        pairs = [
-            (_name(edge["src"]), _name(edge["dst"]), edge["predicate"])
+        edges = [
+            (_name(edge["src"]), _name(edge["dst"]), edge["predicate"], edge.get("qualifier"))
             for edge in (result.get("relations") or [])
         ]
-        relevant = [(x, y, p) for x, y, p in pairs if {x, y} == {a, b}]
+        relevant_edges = [row for row in edges if {row[0], row[1]} == {a, b}]
+        relevant = [(x, y, p) for x, y, p, _ in relevant_edges]
         if want == "none":
             if case["to"] == "(no second thing)":
-                relevant = [row for row in pairs if a in row[:2]]
+                relevant = [(x, y, p) for x, y, p, _ in edges if a in (x, y)]
             good = not relevant
-        elif case["dir"] in {"na", "symmetric"}:
-            good = any(p == want for _, _, p in relevant)
         else:
-            src, dst = (b, a) if case["dir"] == "reversed" else (a, b)
-            good = (src, dst, want) in relevant
+            canon_want, canon_dir, req_qualifier = _canonical_relation_expectation(
+                want, case["dir"]
+            )
+            if canon_dir in {"na", "symmetric"}:
+                good = any(
+                    p == canon_want and (req_qualifier is None or q == req_qualifier)
+                    for _, _, p, q in relevant_edges
+                )
+            else:
+                src, dst = (b, a) if canon_dir == "reversed" else (a, b)
+                good = any(
+                    x == src
+                    and y == dst
+                    and p == canon_want
+                    and (req_qualifier is None or q == req_qualifier)
+                    for x, y, p, q in relevant_edges
+                )
         return ("hit" if good else "miss"), relevant
 
     # An exact quote fixes the point's identity. An excerpt can still have
@@ -242,9 +285,11 @@ def main():
         print("Relation registry unreadable. The predicate comparison is incomplete.")
     else:
         gaps = Counter(
-            r["want"]
+            _canonical_relation_predicate(r["want"])
             for r in rows
-            if r["id"].startswith("R-") and r["want"] != "none" and r["want"] not in allowed
+            if r["id"].startswith("R-")
+            and r["want"] != "none"
+            and _canonical_relation_predicate(r["want"]) not in allowed
         )
         print("expected predicates outside current registry", dict(gaps))
     if args.replay:

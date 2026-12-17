@@ -1299,6 +1299,9 @@ const PROJECTION_RECORD_TABLES = [
   // then deletes it, which makes the snapshot leg empty here by construction —
   // the DELETE is pinned separately below, where it can actually fail.
   'session_narrative',
+  // The retry-binding tables are written by replay_plan too; keep them in the
+  // idempotence snapshot so a second replay cannot silently diverge there.
+  'source_edit_binding', 'session_delivery_binding',
 ];
 
 async function projectionSnapshot() {

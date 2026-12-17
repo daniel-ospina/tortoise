@@ -1615,7 +1615,7 @@ connection):
    - `criterion -[NAND]-> option` — the criterion argues AGAINST the option.
    A ranking needs ≥1 IMPL edge before `tortoise_rank_options(decision=<decision_id>)` can
    produce signal.
-5. **Mitigate, don't NAND, for fit.** When a finding is true but matters
+5. **Use a relevance modifier, not NAND, for fit.** When a finding is true but matters
    less — or matters MORE — express it on the OPERATOR with
    `tortoise_adjust_relationship(action='mitigate')` with `magnitude=` and
    `charge=` (never a numeric strength), never NAND the option for a bad fit. When you can
@@ -1625,7 +1625,7 @@ connection):
 
    **Relevance-modifier semantics (single source: `tortoise/weights.py`):**
    a relevance modifier (written with `action='mitigate'`) is a signed
-   MODULATOR of the operator's RELEVANCE — neutral exactly 1.0, going down
+   modifier of the operator's RELEVANCE — neutral exactly 1.0, going down
    (`charge='decrease'`: slight ×0.80, moderate ×0.625, strong ×0.50,
    decisive ×0.10) or up (`charge='increase'`: slight ×1.25, moderate
    ×1.60, strong ×2.00; `decisive` is refused there because relevance has
@@ -1775,7 +1775,7 @@ Contract notes:
 
 ## Pointers
 
-- **Graph-write hygiene** (before ANY create/operator/mitigation write):
+- **Graph-write hygiene** (before ANY create/operator/relevance-modifier write):
   the `how-to-use-tortoise` skill — edge semantics, supersession, provenance.
 - **Research-finding ingestion:** the `tortoise-file-finding` skill
   (ingest → check related claims → surface connections).
