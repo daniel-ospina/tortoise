@@ -4273,7 +4273,7 @@ def _session_binding_pins(
     try:
         rows = _rows(
             cur,
-            "SELECT digest, session_id, kind, seq, applied "
+            "SELECT edit_key, digest, session_id, kind, seq, applied "
             "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s",
             (org_id, graph_id),
         )
@@ -4286,6 +4286,11 @@ def _session_binding_pins(
         if conn is not None:
             conn.rollback()
         return (), ()
+    positioned_digests = {
+        row["digest"] for row in rows
+        if isinstance(row, Mapping) and row.get("digest")
+        and row.get("applied") and row.get("seq") is not None
+    }
     for row in rows:
         if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
             continue
@@ -4294,7 +4299,11 @@ def _session_binding_pins(
         applied = bool(row.get("applied"))
         if seq is not None and not applied:
             refused_seqs.add(int(seq))
-        if applied and seq is None:
+        # An allocated delivery also writes a seq-NULL receipt row
+        # (``edit_key == digest``) beside its positioned copy; only a genuine
+        # unpositioned delivery has no positioned binding for that digest.
+        if (applied and seq is None and row.get("edit_key") == row["digest"]
+                and row["digest"] not in positioned_digests):
             unpositioned_applied.add(sid)
         for token_digest in session_delivery_binding_tokens(row["digest"]):
             token = "skos:SessionDelivery:" + token_digest

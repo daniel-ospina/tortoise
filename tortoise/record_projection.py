@@ -5255,6 +5255,24 @@ def _session_allow_new_sql(
             params.extend((org_id, graph_id, record.get("type"),
                            journal_payload(record), identity.instant,
                            identity.instant))
+        else:
+            # An identified retry during the pre-binding upgrade window has
+            # no binding digest yet. Only an UNBOUND journal row is evidence
+            # of that pre-binding delivery; a bound row belongs to a known
+            # event_id and must not refuse a genuinely new incarnation.
+            sql += (
+                " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
+                "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
+                "AND j.payload = %s::jsonb "
+                "AND (%s::timestamp IS NULL "
+                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
+                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+                "WHERE b.org_id = j.org_id AND b.graph_id = j.graph_id "
+                "AND b.edit_key = 'seq:' || j.seq))"
+            )
+            params.extend((org_id, graph_id, record.get("type"),
+                           journal_payload(record), identity.instant,
+                           identity.instant))
         return _SqlExpr(sql, tuple(params))
     identity = session_edit_identity(record)
     payload = journal_payload(record)
@@ -5296,6 +5314,21 @@ def _session_allow_new_sql(
             "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))")
         params.extend((org_id, graph_id, position, event_type, payload,
                        instant, instant))
+    else:
+        # Identified retry in the pre-binding upgrade window: match only an
+        # UNBOUND earlier journal row (a bound row belongs to a known
+        # event_id and must not refuse a genuinely new incarnation).
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+            "AND j.event_type = %s AND j.payload = %s::jsonb "
+            "AND (%s::timestamp IS NULL "
+            "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
+            "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+            "WHERE b.org_id = j.org_id AND b.graph_id = j.graph_id "
+            "AND b.edit_key = 'seq:' || j.seq))")
+        params.extend((org_id, graph_id, position, event_type, payload,
+                       instant, instant))
     # A repeated delivery identity at any other bound position is a retry.
     clauses.append(
         "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
@@ -5315,10 +5348,15 @@ def _session_replay_ok_sql(
         "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
         "AND b.seq IS NOT NULL AND b.seq > %s AND b.applied)",
         # An applied unpositioned delivery is newer than any numbered
-        # position: an own-position replay must not roll its state back.
+        # position: an own-position replay must not roll its state back. An
+        # allocated delivery's seq-NULL receipt has a positioned copy of the
+        # same digest and is not an unpositioned delivery.
         "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
         "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
-        "AND b.seq IS NULL AND b.applied)",
+        "AND b.seq IS NULL AND b.applied AND b.edit_key = b.digest "
+        "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
+        "WHERE c.org_id = b.org_id AND c.graph_id = b.graph_id "
+        "AND c.digest = b.digest AND c.seq IS NOT NULL AND c.applied))",
         "NOT EXISTS (SELECT 1 FROM public.journal_event j "
         "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
         "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "

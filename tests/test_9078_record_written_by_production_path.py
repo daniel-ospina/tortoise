@@ -4347,6 +4347,11 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         assert rows(sid_a) == ([], [])
         apply([x1], start=1)
         assert rows(sid_a) == ([], [])
+        # The record-sourced restore carries positioned=false too.
+        proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),
+                                 confirm_destructive=True)
+        apply([x1], start=1)
+        assert rows(sid_a) == ([], [])
 
         # An unpositioned replacement survives an old numbered delete replay.
         apply([y1, yd], start=2)
@@ -4368,6 +4373,20 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         apply([{"type": "SessionRecorded", "id": sid_d, "turn_count": 3}],
               position=False)
         assert rows(sid_d) == ([], [])
+
+        # Upgrade (binding rows absent): an identified retry is still refused.
+        sid_e = "sess-idup"
+        e1 = {"type": "SessionRecorded", "id": sid_e, "turn_count": 1,
+              "ts": "2026-12-14T11:00:00Z", "event_id": "evt-e1"}
+        ed = {"type": "SessionDeleted", "id": sid_e,
+              "ts": "2026-12-14T11:00:01Z", "event_id": "evt-ed"}
+        apply([e1, ed], start=9)
+        assert rows(sid_e) == ([], [])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s", tenant)
+        apply([e1], position=False)
+        assert rows(sid_e) == ([], [])
 
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
@@ -4431,6 +4450,29 @@ def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, mo
         with record_projection.scope_connection(app, org) as cur:
             cur.execute("SELECT count(*) FROM public.session WHERE org_id=%s", (org,))
             assert cur.fetchone() == (0,)
+
+        # Allocated deliveries are positioned: the restored pin keeps that,
+        # and an own-position replay of the applied delivery is idempotent.
+        from tortoise.cache_projection import read_record_view
+        restored_rec = {"type": "SessionRecorded", "id": "sess-cutover-restore",
+                        "turn_count": 7, "ts": "2026-12-14T00:00:03Z"}
+        wrote = live_write.write(restored_rec, log=log, projection=proj,
+                                 durable=True, tenant=tenant)
+        assert wrote.record is not None and wrote.record.applied
+        own_seq = wrote.record.last_seq
+        assert proj.g.ro_query(
+            "MATCH (s:Meta {key:$key}) RETURN s.positioned",
+            params={"key": "skos:SessionState:sess-cutover-restore"}).result_set == [[True]]
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:sess-cutover-restore")
+        assert pin["seq"] == own_seq - 1 and pin["positioned"] is True, pin
+        proj._delete_typed_entity(
+            "Session", "id", "sess-cutover-restore", delete_missing=True)
+        proj.apply(dict(restored_rec), journal_seq=own_seq - 1)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-cutover-restore"}).result_set == [[7]]
 
 
 def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):

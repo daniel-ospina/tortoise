@@ -22054,7 +22054,8 @@ class FalkorProjection(
                     self._exec_skos_cypher(
                         self.g,
                         "UNWIND $pins AS pin MERGE (b:Meta {key:pin.key}) "
-                        "SET b.state=pin.state, b.seq=pin.seq, b.digest=pin.digest",
+                        "SET b.state=pin.state, b.seq=pin.seq, b.digest=pin.digest, "
+                        "b.positioned=pin.positioned",
                         {"pins": states[start:start + 1000]},
                     )
             # Pin only ordinary nodes selected by this restore. Concept targets
