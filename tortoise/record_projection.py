@@ -5537,7 +5537,7 @@ def _session_binding_plan(
             "ELSE CASE WHEN s.ap THEN '1' ELSE '' END END, true) IS NOT NULL "
             "THEN s.ap ELSE s.ap END "
             "FROM (SELECT %s AS o, %s AS g, %s AS ek, %s AS dg, %s AS sv, "
-            "%s AS kd, %s AS sq, (" + allow.sql + ") AS ap) s "
+            "%s AS kd, %s::bigint AS sq, (" + allow.sql + ") AS ap) s "
             "ON CONFLICT DO NOTHING"
         )
         params = (
