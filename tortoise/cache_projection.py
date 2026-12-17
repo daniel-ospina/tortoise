@@ -3332,7 +3332,15 @@ _LIFECYCLE_EVENTS_SQL = (
 #: dropping it.
 _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
     _LIFECYCLE_EVENTS_SQL
-    + f" AND (({_PAYLOAD_EVENT} ->> 'object') = %s"
+    # The name/about/targetObjectId arms are `EventRecorded`-only, matching
+    # `_LIFECYCLE_EVENTS_FOR_BATCH_SQL` and the SECURITY DEFINER RPC (and their
+    # partial indexes, which are `WHERE event_type = 'EventRecorded'`). The
+    # other base event types are reached ONLY by the id coordinate below;
+    # without the event_type guard the single-row statement matched e.g. an
+    # `ObjectRegistered` by `about_entities` while the batch/RPC path did not,
+    # so a migrated and an unmigrated database answered differently.
+    + f" AND ((event_type = 'EventRecorded' AND ("
+      f"({_PAYLOAD_EVENT} ->> 'object') = %s"
       f" OR ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(%s::text)"
       f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities')  @> to_jsonb(%s::text)"
       # #16224: a connector event carries the stable Object id it targets
@@ -3341,7 +3349,7 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
       # whose display name differs from the Object's current name is admitted
       # by THIS clause or it would be dropped here while the rebuild folds it
       # by id — the two-door disagreement this widening exists to prevent.
-      f" OR (({_PAYLOAD_EVENT} ->> 'targetObjectId') = %s)"
+      f" OR (({_PAYLOAD_EVENT} ->> 'targetObjectId') = %s)))"
       # #9974: a `restatus` names its target by ID, not by name, so the
       # single-row narrowing has to look at the second coordinate as well — a
       # name-only predicate would filter out the very record this widening

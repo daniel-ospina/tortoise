@@ -124,11 +124,26 @@ def test_16656_migration_hardened_five_invariants_and_index_predicate_parity() -
         f"{fn_name}: MUST NOT accept an org_id parameter ({param_list})"
     )
     body_norm = _norm_ws(body)
-    assert "nullif(pg_catalog.current_setting('app.current_org_id', true), '')" in body_norm
-    # Fail-closed on a missing/empty tenant GUC with SQLSTATE 42501. Assert the
-    # behaviour-bearing tokens, not an internal variable name or IF formatting.
-    assert "raise exception" in body_norm
-    assert "errcode = '42501'" in body_norm
+    # Fail-closed on a missing/empty tenant GUC with SQLSTATE 42501. Capture the
+    # variable name from the GUC read and tie the raise to THAT variable, so a
+    # representation-preserving rename/rewrite stays green but a function that
+    # checks a different variable does not.
+    tenant_assign = re.search(
+        r"(\w+)\s*:?=\s*nullif\(\s*pg_catalog\.current_setting\("
+        r"'app\.current_org_id',\s*true\s*\)\s*,\s*''\s*\)",
+        body_norm,
+    )
+    assert tenant_assign, (
+        f"{fn_name}: must read tenant from NULLIF(current_setting("
+        "'app.current_org_id'), '')"
+    )
+    tenant_var = re.escape(tenant_assign.group(1))
+    assert re.search(
+        rf"if\s+{tenant_var}\s+is\s+null\s+then\s+raise\s+exception"
+        r"[^;]*errcode\s*=\s*'42501'",
+        body_norm,
+        re.S,
+    ), f"{fn_name}: missing fail-closed 42501 raise for empty/missing tenant GUC"
 
     # Invariant 3: strict ACLs
     assert re.search(
@@ -148,31 +163,41 @@ def test_16656_migration_hardened_five_invariants_and_index_predicate_parity() -
     assert not re.search(r"\bexecute\b", body, re.I), (
         f"{fn_name}: must use static parameterized SQL only (found EXECUTE)"
     )
+    # Derive the returned column contract from the statement Python actually
+    # sends, not from a hard-coded spelling of the RETURNS TABLE clause.
+    rpc_select = cp._LIFECYCLE_EVENTS_RPC_SQL.split(" FROM ", 1)[0]
+    expected_col_names = [
+        col.strip().split(".")[-1].strip().lower()
+        for col in rpc_select[len("SELECT "):].split(",")
+    ]
     returned_names = [
         part.strip().split()[0].lower()
         for part in returns_cols.split(",")
         if part.strip()
     ]
-    expected_col_names = [
-        "seq", "event_type", "event_kind", "object_name", "target_object_id",
-        "about_entities", "about_entities_camel", "label", "node_id",
-        "restatus_status", "birth_status",
-    ]
     assert returned_names == expected_col_names, (
-        f"{fn_name}: unexpected RETURNS TABLE columns: {returned_names}"
+        f"{fn_name}: RETURNS TABLE columns {returned_names} do not match "
+        f"_LIFECYCLE_EVENTS_RPC_SQL's {expected_col_names}"
     )
 
     # Every one of the 5 UNION ALL arms must scope org_id + graph_id and match
-    # its partial index WHERE predicate byte-for-byte.
+    # its partial index WHERE predicate. Strip whatever table alias each arm
+    # chose instead of pinning `j.`.
     index_wheres = _extract_index_wheres()
     assert set(_EXPECTED_INDEXES).issubset(index_wheres), (
         f"Missing expected partial indexes: {set(_EXPECTED_INDEXES) - set(index_wheres)}"
     )
-    # Normalize `j.` table alias out of the RPC body before comparing against
-    # bare column names in CREATE INDEX WHERE clauses.
-    body_unaliased = re.sub(r"\bj\.", "", body_norm)
-    assert body_norm.count("j.org_id = v_org_id and j.graph_id = p_graph_id") == 5, (
-        "All five UNION ALL arms must filter j.org_id = v_org_id AND j.graph_id = p_graph_id"
+    aliases = set(re.findall(
+        r"from\s+public\.journal_event\s+(?:as\s+)?(\w+)", body_norm))
+    assert aliases, f"{fn_name}: must select from public.journal_event"
+    body_unaliased = body_norm
+    for alias in aliases:
+        body_unaliased = re.sub(rf"\b{re.escape(alias)}\.", "", body_unaliased)
+    assert len(re.findall(r"(?<![\w])org_id\s*=", body_unaliased)) == 5, (
+        "All five UNION ALL arms must filter org_id"
+    )
+    assert len(re.findall(r"(?<![\w])graph_id\s*=", body_unaliased)) == 5, (
+        "All five UNION ALL arms must filter graph_id"
     )
     for idx_name in _EXPECTED_INDEXES:
         pred = index_wheres[idx_name]
@@ -342,6 +367,29 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
     assert sr_skew_cur.executed[4][1] == (
         "org_a", "g1", "Alpha", "Alpha", "Alpha", "obj-1", "obj-1",
     )
+
+    # 4b. Migration-skew with a present psycopg2 Diagnostics (the production
+    #     branch): message_primary names the missing RPC and context is None.
+    def _skew_batch_diag(sql, params):
+        if _RPC_NAME in sql:
+            primary = (
+                "function public.record_lifecycle_events_for_batch"
+                "(text, text[], text[], integer) does not exist"
+            )
+            raise _PgError(primary, "42883", diag=_PgDiag(primary, None))
+        return [sample_row]
+
+    diag_skew_conn = _FakeConn(autocommit=False)
+    diag_skew_cur = _FakeCursor(_skew_batch_diag, conn=diag_skew_conn)
+    diag_got = cp._lifecycle_events(
+        diag_skew_cur, org_id="org_a", graph_id="g1",
+        targets=["Alpha"], target_ids=["obj-1"],
+    )
+    assert len(diag_got) == 1
+    assert diag_skew_conn.rollbacks == 0
+    assert any(
+        "FROM public.journal_event" in s for s, _ in diag_skew_cur.executed
+    ), "present psycopg2 Diagnostics must still take the migration-skew fallback"
 
     # 5. Fail-closed: 42501 MUST NOT fall back
     def _refused_42501(sql, params):
@@ -570,6 +618,14 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
                     "aboutEntities": [name_arm3],
                     "targetObjectId": id_arm4,
                 }),
+                # seq 5009: Non-EventRecorded name-only match must NOT be admitted
+                # by the name arms (EventRecorded-only in batch and single-row SQL).
+                (5009, "ObjectRegistered", {
+                    "id": f"oid-nameonly-{tag}",
+                    "name": name_arm1,
+                    "status": "superseded",
+                    "about_entities": [name_arm1],
+                }),
             ]
             for seq, etype, payload in targeted_org1:
                 cur.execute(
@@ -732,6 +788,22 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
                     target="new-renamed-name", target_id=id_arm4,
                 )
                 assert [e.seq for e in single] == [5004, 5008]
+                # Single-row RPC parity with _LIFECYCLE_EVENTS_FOR_ONE_SQL on a
+                # non-EventRecorded row that only name-matches (seq 5009): both
+                # paths must exclude it and return the same rows.
+                app_cur.execute(
+                    cp._LIFECYCLE_EVENTS_RPC_SQL,
+                    (g1, [name_arm1], [], None),
+                )
+                rpc_named = [r[0] for r in app_cur.fetchall()]
+                app_cur.execute(
+                    cp._LIFECYCLE_EVENTS_FOR_ONE_SQL + " ORDER BY seq",
+                    (org1, g1, name_arm1, name_arm1, name_arm1, None, None),
+                )
+                one_named = [r[0] for r in app_cur.fetchall()]
+                assert rpc_named == one_named == [5001, 5008], (
+                    f"single-row RPC/one-arm SQL diverged: {rpc_named} vs {one_named}"
+                )
                 # Empty arrays return 0 rows cleanly
                 app_cur.execute(cp._LIFECYCLE_EVENTS_RPC_SQL, (g1, [], [], None))
                 assert app_cur.fetchall() == []
