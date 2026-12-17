@@ -6328,11 +6328,7 @@ async def _lifespan(app):
         # than buying a second five seconds; a wedged backing must not hold
         # shutdown open.
         with suppress(Exception):
-            from tortoise.embed_seam import shutdown_write_async
-
-            await asyncio.to_thread(
-                shutdown_write_async, drain=True,
-                timeout=max(0.0, _shutdown_deadline - time.monotonic()))
+            await _drain_write_embed_queue(_shutdown_deadline)
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -16888,6 +16884,21 @@ _DETACHED_TELEMETRY: set[asyncio.Task] = set()
 #: cuts of this note did state one (269, then 260 lines measured) and both were
 #: out of date on arrival: recorded as superseded history, never carried forward.
 _telemetry_logger = logging.getLogger("tortoise.api")
+
+
+async def _drain_write_embed_queue(deadline: float) -> None:
+    """Drain the bounded async write-embedding queue OFF the event loop (#16529).
+
+    The wait blocks a worker thread, never the loop, and spends the caller's
+    shared shutdown deadline rather than buying a second five seconds. A
+    failure here is suppressed: a wedged backing must not hold shutdown open.
+    """
+    with suppress(Exception):
+        from tortoise.embed_seam import shutdown_write_async
+
+        await asyncio.to_thread(
+            shutdown_write_async, drain=True,
+            timeout=max(0.0, deadline - time.monotonic()))
 
 
 async def _drain_shutdown_work(loop, *,

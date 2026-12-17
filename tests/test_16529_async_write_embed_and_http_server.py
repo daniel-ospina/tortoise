@@ -121,9 +121,20 @@ def _post_embed(server: EmbedHttpServer, payload, *,
 
 
 def test_queue_preserves_order_and_runs_callbacks():
-    q = WriteEmbedQueue(
-        max_queue=8,
-        embed_fn=lambda texts: [[float(len(t)), float(ord(t[0]))] for t in texts])
+    """FIFO order with MULTIPLE items actually queued behind a blocked first
+    encode (so a LIFO `pop()` mutation is observable)."""
+    started = threading.Event()
+    release = threading.Event()
+    encode_calls: list[list[str]] = []
+
+    def _embed(texts):
+        encode_calls.append(list(texts))
+        if len(encode_calls) == 1:
+            started.set()
+            assert release.wait(5.0)
+        return [[float(len(t)), float(ord(t[0]))] for t in texts]
+
+    q = WriteEmbedQueue(max_queue=8, embed_fn=_embed)
     seen: list[tuple[list[str], list[list[float]]]] = []
     lock = threading.Lock()
 
@@ -133,16 +144,23 @@ def test_queue_preserves_order_and_runs_callbacks():
                 seen.append((list(texts), rows))
         return on_vectors
 
-    assert q.submit(["a", "bb"], on_vectors=_cb(["a", "bb"]), label="t1")
-    assert q.submit(["ccc"], on_vectors=_cb(["ccc"]), label="t2")
-    assert q.submit(["dddd"], on_vectors=_cb(["dddd"]), label="t3")
-    assert q.wait_for_drain(10.0)
-    assert q.stop(drain=True)
-    stats = q.stats()
-    assert stats["completed"] == 3
-    assert stats["failed"] == 0
-    assert [texts for texts, _ in seen] == [["a", "bb"], ["ccc"], ["dddd"]]
-    assert seen[0][1] == [[1.0, 97.0], [2.0, 98.0]]
+    try:
+        assert q.submit(["a", "bb"], on_vectors=_cb(["a", "bb"]), label="t1")
+        assert started.wait(10.0)
+        assert q.submit(["ccc"], on_vectors=_cb(["ccc"]), label="t2")
+        assert q.submit(["dddd"], on_vectors=_cb(["dddd"]), label="t3")
+        assert q.stats()["queued"] == 2
+        release.set()
+        assert q.wait_for_drain(10.0)
+        assert q.stop(drain=True)
+        stats = q.stats()
+        assert stats["completed"] == 3
+        assert stats["failed"] == 0
+        assert [texts for texts, _ in seen] == [["a", "bb"], ["ccc"], ["dddd"]]
+        assert seen[0][1] == [[1.0, 97.0], [2.0, 98.0]]
+    finally:
+        release.set()
+        q.stop(drain=False, timeout=2.0)
 
 
 def test_full_queue_rejects_non_silently_and_reports_telemetry(caplog):
@@ -499,7 +517,9 @@ def test_stop_without_drain_declines_pending_and_is_prompt(caplog):
     assert stats["dropped_full"] == 0
     assert any("queue_stopped_before_encode" in d for d in declines), declines
     # An ACCEPTED item dropped by a stopped shutdown remains vectorless and
-    # DOES emit the repair hint.
+    # DOES emit the repair hint (name the pending-item reason specifically,
+    # so the in-flight warning cannot satisfy this assertion on its own).
+    assert "queue_stopped_before_encode" in caplog.text
     assert "tools/record_vector_backfill.py" in caplog.text
     assert "graph-scripts/backfill_embeddings.py" in caplog.text
     gated.release.set()
@@ -605,11 +625,24 @@ def test_deferred_hook_on_derived_subject_and_object_folds(monkeypatch):
         lambda texts, **kw: [[1.5, 2.5, 3.5, 4.5] for _ in texts])
 
     proj = _Proj()
+    _orig_submit = embed_seam.submit_write_async
+    merge_seen_before_submit: list[bool] = []
+
+    def _spy_submit(*a, **k):
+        merge_seen_before_submit.append(any(
+            "MERGE (s:Subject" in c or "MERGE (o:Object" in c
+            for c, _ in proj.g.queries))
+        return _orig_submit(*a, **k)
+
+    monkeypatch.setattr(embed_seam, "submit_write_async", _spy_submit)
     entities._EntityHandlers._upsert_subject(
         proj, {"id": "sub-16529-a", "name": "alice"})
     entities._EntityHandlers._upsert_object(
         proj, {"id": "obj-16529-a", "name": "widget", "title": ""})
     assert encode_calls == [], "the inline encode ran despite async armed"
+    assert merge_seen_before_submit == [True, True], (
+        "deferred submission raced the fold's MERGE: "
+        f"{merge_seen_before_submit}")
     assert _wait_until(
         lambda: sum("MATCH (n:Subject" in c or "MATCH (n:Object" in c
                     for c, _ in proj.g.queries) >= 2,
@@ -994,15 +1027,20 @@ def test_timed_out_shutdown_warns_about_in_flight_item(caplog):
         assert _wait_until(lambda: q.stop(drain=False, timeout=2.0))
 
 
-def test_http_server_start_then_immediate_shutdown_is_clean():
-    """A shutdown racing the serve-loop start must not hang or raise in the
-    serve thread."""
-    for _ in range(5):
-        server = EmbedHttpServer(encoder=_encoder, model="test-model", dim=2)
-        server.start(preload=False)
-        started = time.monotonic()
-        server.shutdown()
-        assert time.monotonic() - started < 6.0
+def test_http_server_serve_loop_honours_pre_entered_stop():
+    """A stop requested before the serve loop enters must return without
+    calling serve_forever(); shutdown then returns promptly instead of
+    hanging on BaseServer.shutdown() for a loop that never ran."""
+    server = EmbedHttpServer(encoder=_encoder, model="test-model", dim=2)
+    server._stop_requested.set()
+    thread = threading.Thread(target=server._serve_loop, daemon=True)
+    thread.start()
+    thread.join(timeout=2.0)
+    assert not thread.is_alive(), (
+        "_serve_loop entered serve_forever despite a pre-entered stop request")
+    started = time.monotonic()
+    server.shutdown()
+    assert time.monotonic() - started < 6.0
 
 
 def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
@@ -1060,3 +1098,36 @@ def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
     finally:
         embed_seam.shutdown_write_async(drain=True, timeout=5.0)
         proj.close()
+
+
+def test_lifespan_async_queue_drain_is_off_loop_and_shares_deadline(monkeypatch):
+    """The hosted lifespan's queue drain runs off the event-loop thread and
+    spends the shared shutdown deadline (not a second budget)."""
+    import asyncio
+
+    calls: list[tuple[bool, float]] = []
+
+    def _fake_shutdown(*, drain: bool = True, timeout: float | None = None) -> None:
+        calls.append((drain, timeout))
+        time.sleep(0.2)
+
+    monkeypatch.setattr(embed_seam, "shutdown_write_async", _fake_shutdown)
+
+    async def _run() -> float:
+        tick_at: list[float] = []
+
+        async def _tick() -> None:
+            await asyncio.sleep(0.02)
+            tick_at.append(time.monotonic())
+
+        started = time.monotonic()
+        task = asyncio.create_task(_tick())
+        await ha._drain_write_embed_queue(started + 0.5)
+        await task
+        return tick_at[0] - started
+
+    tick_latency = asyncio.run(_run())
+    assert calls and calls[0][0] is True, calls
+    assert 0.0 <= calls[0][1] <= 0.5, calls
+    assert tick_latency < 0.15, (
+        f"queue drain blocked the event loop for {tick_latency:.3f}s")
