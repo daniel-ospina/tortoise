@@ -4136,6 +4136,19 @@ def _fold_journal_skos(
                     tgt_cid = ek[len(prefix):]
                     if tgt_cid not in wanted_cids:
                         edges.pop(ek, None)
+            # A later snapshot's stated tags supersede earlier deferred
+            # EntityTagged/Untagged ops for this Point (journal order).
+            _pkey = ("Point", pid)
+            if _pkey in pending_tag_entities:
+                deferred_ops[:] = [
+                    _d for _d in deferred_ops
+                    if not (_d[1] != "link"
+                            and _entity_tag_key(_d[2]) == _pkey)
+                ]
+                if not any(_d[1] != "link"
+                           and _entity_tag_key(_d[2]) == _pkey
+                           for _d in deferred_ops):
+                    pending_tag_entities.discard(_pkey)
         elif t == "EntityTagged":
             _tag_key = _entity_tag_key(ev)
             if _tag_key is not None and _tag_key in pending_tag_entities:
@@ -5980,6 +5993,21 @@ def recover_from_log(events_dir: str, projection) -> dict:
                                 and "tags" in _npayload
                                 and not _npayload["tags"]):
                             _nsync = []
+                        if _nsync is not None:
+                            # This snapshot states the Point's tags later in the
+                            # journal; drop any still-pending earlier tag ops
+                            # for the entity instead of letting the post-loop
+                            # retry resurrect an edge it cleared.
+                            _pkey = ("Point", _npid)
+                            deferred_concept_links[:] = [
+                                _d for _d in deferred_concept_links
+                                if not (_d[0] < seq and _pending_skos_key(_d[2]) == _pkey)
+                            ]
+                            if not any(
+                                _pending_skos_key(_d[2]) == _pkey
+                                for _d in deferred_concept_links
+                            ):
+                                pending_skos_entities.discard(_pkey)
                         if (_nsync is not None
                                 and callable(getattr(projection, "_sync_tags", None))):
                             _prev_seq = getattr(projection, "_replay_seq", -1)

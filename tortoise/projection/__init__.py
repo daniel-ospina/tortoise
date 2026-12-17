@@ -15886,6 +15886,17 @@ class FalkorProjection(
                                 and not _npayload["tags"]):
                             _nsync = []
                         if _nsync is not None:
+                            _pkey = ("Point", _npid)
+                            deferred_concept_links[:] = [
+                                _d for _d in deferred_concept_links
+                                if not (_d[0] < seq
+                                        and _pending_skos_key(self._norm(_d[2])) == _pkey)
+                            ]
+                            if not any(
+                                _pending_skos_key(self._norm(_d[2])) == _pkey
+                                for _d in deferred_concept_links
+                            ):
+                                pending_skos_entities.discard(_pkey)
                             with _replay_write_scope():
                                 self._sync_tags(_npid, _nsync)
         finally:
@@ -20798,6 +20809,31 @@ class FalkorProjection(
             if _pt_rows and isinstance(_pt_rows[0][0], list):
                 _point_tag_timeline.append(
                     (_pt_seq, {"pid": _pt_pid, "tags": list(_pt_rows[0][0])}))
+        # Mint every snapshot-stated tag's Concept at its own seq (the graph
+        # has no Concept GC, so a tag later replaced/cleared still leaves its
+        # placeholder Concept in the journal fold and live/recover engines).
+        _mint_by_seq: dict[int, dict[str, Any]] = {}
+        for _hpid, _hlist in (self._replay_tag_concept_hints or {}).items():
+            for _hseq, _hlbl, _hrec in _hlist:
+                _hev = (
+                    events[_hseq]
+                    if isinstance(_hseq, int) and 0 <= _hseq < len(events)
+                    else None
+                )
+                _ht = _hev.get("type") if isinstance(_hev, dict) else None
+                if _ht not in _snapshot_tag_types and isinstance(_hev, dict):
+                    _hp = _hev.get("point")
+                    if isinstance(_hp, dict):
+                        _ht = _hp.get("type")
+                if _ht not in _snapshot_tag_types:
+                    continue
+                if (isinstance(_hseq, int)
+                        and _hard_delete_suppresses(
+                            hard_delete_seqs, str(_hpid), "Point", _hseq)):
+                    continue
+                _rid = getattr(_hrec, "id", None)
+                if isinstance(_rid, str) and _rid:
+                    _mint_by_seq.setdefault(_hseq, {})[_rid] = _hrec
         _skos_timeline: list[tuple[int, int, str, Any]] = [
             (_lseq, 0, "link", _lcev) for _lseq, _lcev in concept_link_events
         ]
@@ -20809,12 +20845,70 @@ class FalkorProjection(
             (_pt_seq, 1, "point_tags", _pt_payload)
             for _pt_seq, _pt_payload in _point_tag_timeline
         )
+        _skos_timeline.extend(
+            (_mseq, 0, "mint_concepts", list(_recs.values()))
+            for _mseq, _recs in _mint_by_seq.items()
+        )
         _skos_timeline.sort(key=lambda item: (item[0], item[1]))
         _deferred_rebuild_links: list[tuple[int, dict]] = []
         _deferred_skos_tags: list[tuple[int, str, dict]] = []
         _pending_skos_entities: set[tuple] = set()
         for _seq, _ord, _kind, _tev in _skos_timeline:
+            if _kind == "mint_concepts":
+                for _rec in _tev:
+                    self.g.query(
+                        "MERGE (s:ConceptScheme {id:$sid}) "
+                        "ON CREATE SET s.slug=$sslug, s.role=$srole, "
+                        "              s.governanceMode='open', s.title=$stitle "
+                        "MERGE (c:Concept {id:$cid}) "
+                        "ON CREATE SET c.schemeId=$sid, c.schemeRole=$srole, "
+                        "              c.slug=$slug, c.prefLabel=$pref, "
+                        "              c.altLabels=$alts, c.status=$status, "
+                        "              c.origin=$origin",
+                        params={
+                            "sid": _rec.scheme_id,
+                            "sslug": _rec.scheme_slug,
+                            "srole": getattr(_rec, "scheme_role", "topic") or "topic",
+                            "stitle": _rec.scheme_slug or "Topics",
+                            "cid": _rec.id,
+                            "slug": _rec.slug,
+                            "pref": _rec.pref_label,
+                            "alts": list(getattr(_rec, "alt_labels", ()) or ()),
+                            "status": _rec.status,
+                            "origin": _rec.origin,
+                        },
+                    )
+                _inv = getattr(self, "_invalidate_graph_concept_cache", None)
+                if _inv is not None:
+                    _inv()
+                continue
             if _kind == "point_tags":
+                _pkey = ("Point", _tev["pid"])
+                if _deferred_skos_tags:
+                    _deferred_skos_tags[:] = [
+                        _d for _d in _deferred_skos_tags
+                        if not (
+                            _d[0] < _seq
+                            and (
+                                (_d[2].get("entity_label")
+                                 or _d[2].get("entityLabel")),
+                                (_d[2].get("entity_id")
+                                 or _d[2].get("entityId")
+                                 or _d[2].get("id")),
+                            ) == _pkey
+                        )
+                    ]
+                    if not any(
+                        (
+                            (_d[2].get("entity_label")
+                             or _d[2].get("entityLabel")),
+                            (_d[2].get("entity_id")
+                             or _d[2].get("entityId")
+                             or _d[2].get("id")),
+                        ) == _pkey
+                        for _d in _deferred_skos_tags
+                    ):
+                        _pending_skos_entities.discard(_pkey)
                 _prev_in_replay = getattr(self, "_in_replay_log", False)
                 _prev_replay_seq = getattr(self, "_replay_seq", -1)
                 self._in_replay_log = True
