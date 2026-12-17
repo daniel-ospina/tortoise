@@ -18,6 +18,7 @@ Pins:
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -765,11 +766,10 @@ def test_timed_out_shutdown_clears_singleton_so_next_submit_works(monkeypatch):
 def test_http_server_ipv6_loopback_bind_url_is_bracketed():
     """`host="::1"` is an allowlisted loopback bind: it must construct on an
     AF_INET6 socket and render a bracketed URL (not raise gaierror)."""
-    try:
-        server = EmbedHttpServer(host="::1", encoder=_encoder,
-                                 model="test-model", dim=2)
-    except OSError as exc:                     # no IPv6 on this host
-        pytest.skip(f"IPv6 loopback unavailable: {exc}")
+    if not socket.has_ipv6:
+        pytest.skip("this build has no IPv6 support")
+    server = EmbedHttpServer(host="::1", encoder=_encoder,
+                             model="test-model", dim=2)
     try:
         assert server.url.startswith("http://[::1]:")
     finally:

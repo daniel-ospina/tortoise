@@ -46,6 +46,7 @@ import http.server
 import json
 import logging
 import os
+import socket
 import threading
 import urllib.parse
 from typing import Any
@@ -323,6 +324,10 @@ class _Server(http.server.ThreadingHTTPServer):
             self._slots.release()
 
 
+class _ServerV6(_Server):
+    address_family = socket.AF_INET6
+
+
 class EmbedHttpServer:
     """Owning wrapper for the threaded server (constructible in tests)."""
 
@@ -345,7 +350,8 @@ class EmbedHttpServer:
                 "token (fail-closed: a non-loopback embed endpoint requires auth)")
         self._state = _State(encoder=encoder, model=model, dim=dim,
                              token=token, max_batch=max_batch)
-        self._server = _Server((host, port), _Handler)
+        server_cls = _ServerV6 if ":" in host else _Server
+        self._server = server_cls((host, port), _Handler)
         self._server.state = self._state       # type: ignore[attr-defined]
         self._thread: threading.Thread | None = None
         self._preload_thread: threading.Thread | None = None

@@ -1433,7 +1433,9 @@ recovery tools — `tools/record_vector_backfill.py` (record rows) and
 `graph-scripts/backfill_embeddings.py` (graph nodes). A queue decline that the fold answers with a
 synchronous fallback does not emit that warning (the row is embedded); a pending item dropped by a
 stopped/timed-out shutdown does, because the row genuinely remains vectorless. `oldest_pending_s` is the queue-lag
-telemetry (null when nothing is pending); `hosted_api`'s lifespan teardown drains the queue
+telemetry — the age of the oldest OUTSTANDING item (the pending head, or the
+in-flight item when the pending queue is empty; null only when nothing is
+queued or in flight); `hosted_api`'s lifespan teardown drains the queue
 bounded, and `embed_seam.reset_seam()` drains and clears it.
 
 **Spare-capacity offload at `$0/mo` (#16529).** `tortoise/embed_http_server.py` is a
