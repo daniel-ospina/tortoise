@@ -64,6 +64,7 @@ import re
 import time
 
 from .commitments import COMMITMENT_OBJECT_KINDS
+from .ep_visibility import is_id_visible, resolve_visible_ids
 from .live import DRAFT_STATUS, TERMINAL_EXCLUDED_STATUSES, is_terminal_status
 from .recall_neighborhood import (
     MAX_INJECT_BLOCK_CHARS,
@@ -904,6 +905,7 @@ def run_volunteer_pipeline(
     turn_index: int | None = None,
     session_start_injected: bool = False,
     turn_policy: str = "balanced",
+    visible_ids: set[str] | frozenset[str] | None = None,
     _search_fn=None,
     _search_kwargs: dict | None = None,
 ) -> dict:
@@ -931,6 +933,7 @@ def run_volunteer_pipeline(
     # the graph.
     if not stage["retrieval_intent"] or not stage["query_text"]:
         return empty_response()
+    vis = resolve_visible_ids(visible_ids)
     trace: list[dict] = []
     kwargs = dict(_search_kwargs or {})
     kwargs.setdefault("leg_trace", trace)
@@ -1098,6 +1101,8 @@ def run_volunteer_pipeline(
             pid = hit.get("id")
             if not pid or pid in by_id:
                 continue
+            if vis is not None and not is_id_visible(pid, vis):
+                continue
             if (hit.get("status") or "live") == DRAFT_STATUS:
                 continue
             text = hit.get("content") or hit.get("name") or ""
@@ -1115,6 +1120,8 @@ def run_volunteer_pipeline(
             for hit in _hits:
                 pid = hit.get("id")
                 if not pid or pid in by_id:
+                    continue
+                if vis is not None and not is_id_visible(pid, vis):
                     continue
                 by_id[pid] = hit
                 entity_types[pid] = _etype
@@ -1166,6 +1173,61 @@ def run_volunteer_pipeline(
         window_tokens = _significant_tokens(stage["user_content"]) | \
             _significant_tokens(stage["query_text"])
         window_lower = (stage["user_content"] + " " + stage["query_text"]).lower()
+
+        # #16596: when caller visibility is active, re-annotate Point finalists
+        # through caller-visible incident edges before Stage-3.5 `is_cont` /
+        # `nand_count` admission so hidden counter-claims cannot promote a
+        # public claim into volunteered briefings via `hit["ep"]`. Fail closed
+        # when re-annotation fails or omits a point (returns `{}` on error).
+        if vis is not None:
+            point_cands = [
+                pid for _, pid in unsuppressed if entity_types.get(pid) == "point"
+            ]
+            if point_cands:
+                from dataclasses import asdict as _asdict
+
+                from .search_engine import annotate_ep_batch as _annotate_ep_batch
+
+                g_handle = getattr(proj, "g", None) if proj is not None else None
+                if g_handle is not None:
+                    try:
+                        vis_eps = _annotate_ep_batch(
+                            g_handle, point_cands, visible_ids=vis,
+                        )
+                    except Exception:
+                        vis_eps = {}
+                else:
+                    vis_eps = {}
+                for pid in point_cands:
+                    bd = vis_eps.get(pid)
+                    hit_copy = dict(by_id[pid])
+                    if bd is None:
+                        raw_ep = hit_copy.get("ep")
+                        if isinstance(raw_ep, dict):
+                            # Neutralize unfiltered hidden-edge signals while
+                            # keeping `ep` as a dict so Stage 3.5 does not
+                            # bypass pre-screening via `unannotated_points`.
+                            hit_copy["ep"] = {
+                                "confidence_mean": raw_ep.get("confidence_mean"),
+                                "ep_state": raw_ep.get("ep_state", "absent"),
+                                "evidence": {
+                                    "impl_count": 0,
+                                    "nand_count": 0,
+                                    "total": 0,
+                                },
+                                "contention": 0.0,
+                                "contested": False,
+                                "has_ep": bool(raw_ep.get("has_ep")),
+                                "measured": bool(raw_ep.get("measured")),
+                                "baseline": bool(raw_ep.get("baseline")),
+                            }
+                            by_id[pid] = hit_copy
+                        continue
+                    ep_d = _asdict(bd)
+                    if bd.variance is None:
+                        ep_d.pop("variance", None)
+                    hit_copy["ep"] = ep_d
+                    by_id[pid] = hit_copy
 
         # Pre-screen candidates via `hit["ep"]` (free from annotate_ep_batch)
         # while keeping un-annotated hermetic stubs (`hit.get("ep") is None`) uncapped.
@@ -1274,11 +1336,19 @@ def run_volunteer_pipeline(
         blocks: dict[str, dict] = {}
         if why_ids:
             try:
-                raw_blocks = assemble_why_blocks(
-                    proj, why_ids,
-                    labels_by_id=why_labels_by_id,
-                    compact_non_point=True,
-                )
+                if vis is not None:
+                    raw_blocks = assemble_why_blocks(
+                        proj, why_ids,
+                        labels_by_id=why_labels_by_id,
+                        compact_non_point=True,
+                        visible_ids=vis,
+                    )
+                else:
+                    raw_blocks = assemble_why_blocks(
+                        proj, why_ids,
+                        labels_by_id=why_labels_by_id,
+                        compact_non_point=True,
+                    )
             except TypeError:
                 # Hermetic test monkeypatch replacing assemble_why_blocks with
                 # the 2-positional-arg signature.
@@ -1503,6 +1573,7 @@ def decide(
     turn_index: int | None = None,
     session_start_injected: bool = False,
     turn_policy: str = "balanced",
+    visible_ids: set[str] | frozenset[str] | None = None,
     _search_fn=None,
     _search_kwargs: dict | None = None,
 ) -> dict:
@@ -1521,6 +1592,7 @@ def decide(
         min_confidence=min_confidence, max_pointers=max_pointers, why=why,
         delivered_ids=delivered_ids, turn_index=turn_index,
         session_start_injected=session_start_injected, turn_policy=turn_policy,
+        visible_ids=visible_ids,
         _search_fn=_search_fn, _search_kwargs=_search_kwargs,
     )
     if out.get("degraded_reason") or not out.get("pointers"):

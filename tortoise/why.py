@@ -86,6 +86,13 @@ import os
 import re
 
 from .env_truthy import is_truthy  # #4097: the declared truthy contract
+from .ep_visibility import (
+    INTERNAL_EP_PRESSURE_PROPS,
+    INTERNAL_EP_VISIBILITY_PROPS,
+    claims_with_hidden_incident_edges,
+    is_id_visible,
+    resolve_visible_ids,
+)
 from .live import (
     EPISTEMIC_LABELS,  # #11928: the ONE label-set declaration (four labels)
     _live_only,  # #9962: the dampener's own predicate
@@ -264,7 +271,9 @@ def _assemble_supports(rows: list, by_id: dict[str, dict], *,
                        operator_leg: bool = False,
                        seen: dict[str, dict[str, dict]] | None = None,
                        rank: dict[tuple[str, str], tuple[str, str]]
-                       | None = None) -> None:
+                       | None = None,
+                       visible_ids: frozenset[str] | None = None,
+                       hidden_ids: set[str] | None = None) -> None:
     """Fold support-chain rows into the blocks. Collect ALL candidates per
     point (dedup by the INTERNAL node id — see the ⛔ below; the emitted
     ``point_id`` is a display identity and is NOT unique), then sort by
@@ -309,11 +318,31 @@ def _assemble_supports(rows: list, by_id: dict[str, dict], *,
             op_id = op_type = op_label = mitigation = mit_id = None
         if not pid or not sup_id or sup_key is None:
             continue
+        if visible_ids is not None:
+            if not is_id_visible(sup_id, visible_ids):
+                if hidden_ids is not None:
+                    hidden_ids.add(pid)
+                continue
+            if operator_leg and mit_id is not None and not is_id_visible(mit_id, visible_ids):
+                if hidden_ids is not None:
+                    hidden_ids.add(pid)
+                mitigation = None
+                mit_id = None
         # #11702: `weight` is the supporter's PERSISTED belief, or None when it
         # has none -- never the 0.5 the `coalesce(…, 1.0)` default produced.
         weight = belief_value(confidence=sup_conf, posterior_alpha=pa,
                               posterior_beta=pb, ep_alpha=ea, ep_beta=eb,
                               round_to=4)
+        emit_op_id = op_id or None
+        emit_op_label = op_label or None
+        if (
+            visible_ids is not None
+            and operator_leg
+            and emit_op_id is not None
+            and not is_id_visible(emit_op_id, visible_ids)
+        ):
+            emit_op_id = None
+            emit_op_label = None
         entry = {
             "point_id": sup_id,
             "content_snippet": _snippet(content),
@@ -328,9 +357,9 @@ def _assemble_supports(rows: list, by_id: dict[str, dict], *,
             # (#4937: a mitigation is a separate Point attacking the
             # operator bridge), which is why the operator id had to exist
             # first — the mitigation is unreachable without it.
-            "operator_id": op_id or None,
+            "operator_id": emit_op_id,
             "operator_type": op_type or None,
-            "operator_label": op_label or None,
+            "operator_label": emit_op_label,
             "mitigation": _mitigation_text(mitigation),
         }
         # Deterministic tie-break rank for this (target, supporter): the pair
@@ -339,7 +368,7 @@ def _assemble_supports(rows: list, by_id: dict[str, dict], *,
         # by both legs (#11928) that precedence holds ACROSS legs and independent
         # of which leg ran first: an operator-mediated entry ranks below a direct
         # one whatever the call order.
-        key = (op_id or "\uffff", mit_id or "\uffff")
+        key = (emit_op_id or "\uffff", mit_id or "\uffff")
         existing = pending.get(pid, {}).get(sup_key)
         if existing is None:
             pending.setdefault(pid, {})[sup_key] = entry
@@ -387,7 +416,9 @@ def _assemble_supports(rows: list, by_id: dict[str, dict], *,
         by_id[pid]["support_chain"] = [e for _, e in chain][:W4_MAX_SUPPORT]
 
 
-def _assemble_conflicts(rows: list, by_id: dict[str, dict]) -> None:
+def _assemble_conflicts(rows: list, by_id: dict[str, dict], *,
+                        visible_ids: frozenset[str] | None = None,
+                        hidden_ids: set[str] | None = None) -> None:
     """Fold NAND rows into the blocks (dedup by the INTERNAL nander id, never
     the emitted display id — two distinct nodes can share one). Collect ALL
     candidates, then deterministic selection: highest severity first (high
@@ -416,6 +447,10 @@ def _assemble_conflicts(rows: list, by_id: dict[str, dict]) -> None:
         # column), never the display id — two distinct Events can share one.
         nkey = row[13]
         if nkey is None or nid is None:
+            continue
+        if visible_ids is not None and not is_id_visible(nid, visible_ids):
+            if hidden_ids is not None:
+                hidden_ids.add(pid)
             continue
         if nkey not in pending.setdefault(pid, {}):
             text = row[2]
@@ -446,13 +481,15 @@ def _assemble_conflicts(rows: list, by_id: dict[str, dict]) -> None:
         by_id[pid]["nands"] = [n for _, n in nands][:W4_MAX_CONFLICTS]
 
 
-def _assemble_tradeoffs(rows: list, by_id: dict[str, dict]) -> None:
+def _assemble_tradeoffs(rows: list, by_id: dict[str, dict], *,
+                        visible_ids: frozenset[str] | None = None) -> None:
     """Fold alternative rows into the blocks. A point is a DECISION point
     when it is a decision-kind point with outgoing IMPL alternatives, OR it
     carries ≥ 2 distinct outgoing alternatives with option-kind children
     (the file_decision / option structure). tradeoffs are emitted only for
     decision points (absent = dimension not computed)."""
     pending: dict[str, dict[str, dict]] = {}
+    mit_ranks: dict[tuple[str, object], str] = {}
     kinds: dict[str, str] = {}
     for row in rows:
         if not row or not row[0]:
@@ -465,7 +502,30 @@ def _assemble_tradeoffs(rows: list, by_id: dict[str, dict]) -> None:
         alt_key = row[12]
         if not alt_id or alt_key is None:
             continue
+        if visible_ids is not None and not is_id_visible(alt_id, visible_ids):
+            continue
+        # #16596 P1: mirror `_assemble_supports` — redact a restricted P14
+        # `mitigated_by` modifier Point when `visible_ids` hides `m.id`
+        # (appended at row[13], with fail-closed len guard for legacy 13-tuples).
+        mit_raw = row[6]
+        mit_id = row[13] if len(row) > 13 else None
+        if (
+            visible_ids is not None
+            and (mit_id is not None or mit_raw is not None)
+            and not is_id_visible(mit_id, visible_ids)
+        ):
+            mit_raw = None
+            mit_id = None
+        mit_text = _mitigation_text(mit_raw)
+        mit_rank = mit_id if (mit_text is not None and mit_id is not None) else "\uffff"
         alts = pending.setdefault(pid, {})
+        alt_op_id = row[5] or None
+        if (
+            visible_ids is not None
+            and alt_op_id is not None
+            and not is_id_visible(alt_op_id, visible_ids)
+        ):
+            alt_op_id = None
         if alt_key not in alts:
             alts[alt_key] = {
                 "point_id": alt_id,
@@ -475,15 +535,19 @@ def _assemble_tradeoffs(rows: list, by_id: dict[str, dict]) -> None:
                 # reach the mitigation and then discarded — the alternative's
                 # own explanation needs it. Same additive-shape rule as the
                 # support leg: present, ``None`` when the edge carries none.
-                "operator_id": row[5] or None,
+                "operator_id": alt_op_id,
                 # #11702: `None` for an alternative with no persisted belief
                 # (never the 0.5 the `coalesce(…, 1.0)` default produced).
                 "ep_weight": belief_value(
                     confidence=row[7], posterior_alpha=row[8],
                     posterior_beta=row[9], ep_alpha=row[10], ep_beta=row[11],
                     round_to=4),
-                "mitigation": _mitigation_text(row[6]),
+                "mitigation": mit_text,
             }
+            mit_ranks[(pid, alt_key)] = mit_rank
+        elif mit_text is not None and mit_rank < mit_ranks[(pid, alt_key)]:
+            alts[alt_key]["mitigation"] = mit_text
+            mit_ranks[(pid, alt_key)] = mit_rank
     for pid, alts in pending.items():
         alt_list = list(alts.values())
         # Decision points only (≥ 2 alternatives — "weigh the alternatives"
@@ -512,13 +576,22 @@ def _assemble_tradeoffs(rows: list, by_id: dict[str, dict]) -> None:
         ][:W4_MAX_TRADEOFFS]
 
 
-def _assemble_supersession(by_id: dict[str, dict],
-                           state: dict[str, dict]) -> None:
+def _assemble_supersession(
+    by_id: dict[str, dict],
+    state: dict[str, dict],
+    *,
+    visible_ids: frozenset[str] | None = None,
+) -> None:
     """Project the flat supersession state (fetch_point_epistemic_state) into
     the canonical view: full enum status + superseded_by/supersedes +
     successor_label (plan §3.1.4 — flat keys stay canonical). Only points
     present in the state fetch get a view (the fetch returns rows only for
-    existing Points — non-Point ids never get a fabricated view)."""
+    existing Points — non-Point ids never get a fabricated view).
+
+    When *visible_ids* is active (#16596), hidden successor / superseded
+    pointers (and their ``content_snippet`` / ``successor_label``) are
+    redacted.
+    """
     for pid, block in by_id.items():
         st = state.get(pid)
         if st is None:
@@ -527,7 +600,11 @@ def _assemble_supersession(by_id: dict[str, dict],
         sb = st.get("superseded_by")
         superseded_by = None
         successor_label = None
-        if sb and sb.get("id"):
+        if (
+            sb
+            and sb.get("id")
+            and (visible_ids is None or is_id_visible(sb["id"], visible_ids))
+        ):
             superseded_by = {
                 "point_id": sb["id"],
                 "content_snippet": _snippet(sb.get("content_snippet") or ""),
@@ -541,6 +618,7 @@ def _assemble_supersession(by_id: dict[str, dict],
                  "content_snippet": _snippet(s.get("content_snippet") or "")}
                 for s in (st.get("supersedes") or [])
                 if s.get("id")
+                and (visible_ids is None or is_id_visible(s["id"], visible_ids))
             ],
             "successor_label": successor_label,
         }
@@ -679,6 +757,39 @@ def _assemble_ep_rows(rows: list, by_id: dict[str, dict]) -> None:
         if ep_conflict is not None:
             ep_dict["conflict"] = round(ep_conflict, 4)
         by_id[pid]["ep"] = ep_dict
+
+
+def _apply_ep_visibility_gate(
+    by_id: dict[str, dict],
+    *,
+    visible_ids: frozenset[str] | None,
+    hidden_ids: set[str],
+) -> None:
+    """Gate conflict/contested/variance fields on caller-visible evidence (#16596).
+
+    When *visible_ids* is ``None`` (unfiltered caller), this is a complete no-op.
+    Otherwise:
+      - If a claim has zero caller-visible NAND conflicts, suppress
+        ``ep["contested"]`` (set ``False``) and omit ``ep["conflict"]``.
+      - If a claim has >= 1 hidden incident edge or relevance modifier, omit
+        raw ``variance`` / ``alpha`` / ``beta`` / ``conflict`` so neither
+        hidden opposing tilt nor closed-form ``alpha + beta`` sample size leaks.
+    """
+    if visible_ids is None:
+        return
+    for pid, block in by_id.items():
+        ep = block.get("ep")
+        if not isinstance(ep, dict):
+            continue
+        visible_nands = block.get("nands") or []
+        if not visible_nands:
+            ep["contested"] = False
+            ep.pop("conflict", None)
+        if pid in hidden_ids:
+            ep.pop("variance", None)
+            ep.pop("alpha", None)
+            ep.pop("beta", None)
+            ep.pop("conflict", None)
 
 
 def _materialize_conflicts(by_id: dict[str, dict]) -> None:
@@ -1042,7 +1153,7 @@ _TRADEOFFS_CYPHER = (
     # measured 0.4 one (the same inversion the support chain just had fixed).
     "  alt.confidence, alt.posterior_alpha, alt.posterior_beta, "
     "  alt.ep_alpha, alt.ep_beta, "
-    "  id(alt)"  # #11928 review F1: the DEDUPE key (display id above is not unique)
+    "  id(alt), m.id"  # #11928 review F1 dedupe key + #16596 P1 mitigation id
 )
 # Assessment (#11928): the DERIVED judgement that decides this belief, WITH the
 # reading, the target and the comparison that produced it. Without it a goal's
@@ -1093,7 +1204,13 @@ _ASSESSMENTS_CYPHER = (
 )
 
 
-def _assemble_assessments(rows: list, by_id: dict[str, dict]) -> None:
+def _assemble_assessments(
+    rows: list,
+    by_id: dict[str, dict],
+    *,
+    visible_ids: frozenset[str] | None = None,
+    hidden_ids: set[str] | None = None,
+) -> None:
     """Fold derived-judgement rows into the block's ``assessment`` dimension.
 
     Bounded and deterministic: ≤ ``W4_MAX_ASSESSMENTS`` per point, NEWEST first
@@ -1108,12 +1225,21 @@ def _assemble_assessments(rows: list, by_id: dict[str, dict]) -> None:
     usable reading", which ``_judgement_content`` also reports) and an
     undeclared target is ``target: null`` — never an absent key that a consumer
     would read as "not computed".
+
+    When *visible_ids* is active (#16596), hidden judgement nodes are omitted
+    (and *pid* is recorded in *hidden_ids*), and hidden ``indicator_id`` /
+    ``reading`` / ``target`` references inside a visible judgement are redacted
+    to ``None``.
     """
     pending: dict[str, dict[str, dict]] = {}
     for row in rows:
         if not row or not row[0] or not row[1]:
             continue
         pid, jid = row[0], row[1]
+        if visible_ids is not None and not is_id_visible(jid, visible_ids):
+            if hidden_ids is not None:
+                hidden_ids.add(pid)
+            continue
         if jid in pending.setdefault(pid, {}):
             continue
         (_nid, _jid, state, reason, comparator, threshold, dwell, indicator_id,
@@ -1126,19 +1252,32 @@ def _assemble_assessments(rows: list, by_id: dict[str, dict]) -> None:
         value = rd_value if rd_value is not None else reading_value
         reading = None
         if reading_id or rd_id:
-            reading = {
-                "point_id": reading_id or rd_id,
-                "content_snippet": _snippet(rd_text),
-                "value": value,
-                "unit": rd_unit,
-                "as_of": rd_started_at,
-            }
+            reading_hidden = visible_ids is not None and any(
+                x and not is_id_visible(x, visible_ids)
+                for x in (reading_id, rd_id)
+            )
+            if not reading_hidden:
+                reading = {
+                    "point_id": reading_id or rd_id,
+                    "content_snippet": _snippet(rd_text),
+                    "value": value,
+                    "unit": rd_unit,
+                    "as_of": rd_started_at,
+                }
         target = None
-        if target_id:
+        if target_id and (
+            visible_ids is None or is_id_visible(target_id, visible_ids)
+        ):
             target = {
                 "point_id": target_id,
                 "content_snippet": _snippet(tg_text),
             }
+        shown_indicator_id = (
+            indicator_id
+            if indicator_id
+            and (visible_ids is None or is_id_visible(indicator_id, visible_ids))
+            else None
+        )
         pending[pid][jid] = {
             "judgement_id": jid,
             "state": state,
@@ -1146,7 +1285,7 @@ def _assemble_assessments(rows: list, by_id: dict[str, dict]) -> None:
             "comparator": comparator,
             "threshold": threshold,
             "dwell": dwell,
-            "indicator_id": indicator_id or None,
+            "indicator_id": shown_indicator_id,
             "reading": reading,
             "target": target,
             "evaluated_at": evaluated_at,
@@ -1168,6 +1307,7 @@ def assemble_why_blocks(
     max_dig_deeper: int = W4_MAX_DIG_DEEPER,
     labels_by_id: dict[str, str] | None = None,
     compact_non_point: bool = False,
+    visible_ids: set[str] | frozenset[str] | None = None,
 ) -> dict[str, dict]:
     """Assemble canonical §3.1.4 why-blocks for a batch of epistemic ids.
 
@@ -1226,10 +1366,12 @@ def assemble_why_blocks(
     is still ``:Point``-only (#11824's gate), and absent-means-not-computed is
     honest where a fabricated ``live`` would not be.
     """
-    ids = [pid for pid in (point_ids or []) if pid]
+    vis = resolve_visible_ids(visible_ids)
+    ids = [pid for pid in (point_ids or []) if pid and is_id_visible(pid, vis)]
     if not ids:
         return {}
     blocks: dict[str, dict] = {pid: {} for pid in ids}
+    hidden_incident_ids: set[str] = set()
     try:
         g = proj.g
         # 1. Persisted ep read + existence anchor, swept per PRESENT label
@@ -1375,6 +1517,8 @@ def assemble_why_blocks(
                         operator_leg=_operator,
                         seen=_seen,
                         rank=_rank,
+                        visible_ids=vis,
+                        hidden_ids=hidden_incident_ids,
                     )
                 except Exception as e:  # noqa: BLE001, RUF100 — fail-open per leg
                     _seen.clear()
@@ -1391,6 +1535,8 @@ def assemble_why_blocks(
                     g.ro_query(_for_label(_CONFLICTS_CYPHER, _label),
                             params={"ids": _ids}).result_set,
                     blocks,
+                    visible_ids=vis,
+                    hidden_ids=hidden_incident_ids,
                 )
             except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
                 logger.warning("W4 conflict read failed for %s: %s", _label, e)
@@ -1401,7 +1547,10 @@ def assemble_why_blocks(
             try:
                 _assemble_supersession(
                     blocks,
-                    fetch_point_epistemic_state(g, resolved["Point"]),
+                    fetch_point_epistemic_state(
+                        g, resolved["Point"], visible_ids=vis,
+                    ),
+                    visible_ids=vis,
                 )
             except Exception as e:  # noqa: BLE001, RUF100
                 logger.warning("W4 supersession read failed: %s", e)
@@ -1414,6 +1563,7 @@ def assemble_why_blocks(
                     g.ro_query(_for_label(_TRADEOFFS_CYPHER, _label),
                             params={"ids": _ids}).result_set,
                     blocks,
+                    visible_ids=vis,
                 )
             except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
                 logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
@@ -1428,11 +1578,21 @@ def assemble_why_blocks(
                     g.ro_query(_for_label(_ASSESSMENTS_CYPHER, _label),
                             params={"ids": _ids}).result_set,
                     blocks,
+                    visible_ids=vis,
+                    hidden_ids=hidden_incident_ids,
                 )
             except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
                 logger.warning("W4 assessment read failed for %s: %s",
                                _label, e)
-        # 7. Pure projections (no reads): conflicts + dig_deeper.
+        # 7. Visibility gating (#16596) + pure projections (no extra reads
+        #    when unfiltered): conflicts + dig_deeper.
+        if vis is not None and existing_ids:
+            hidden_incident_ids |= claims_with_hidden_incident_edges(
+                g, list(existing_ids), vis, labels=tuple(resolved.keys()),
+            )
+            _apply_ep_visibility_gate(
+                blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,
+            )
         _materialize_conflicts(blocks)
         _assemble_dig_deeper(blocks)
     except Exception as e:  # noqa: BLE001, RUF100 — whole-assembly fail-open
@@ -1454,13 +1614,25 @@ def assemble_why_blocks(
 
 # ── Enriched-item projection (§3.1.1 / §6.1 — search/recall surfaces) ─────
 
-def _contested_from_item(item: dict, block: dict | None) -> bool:
+def _contested_from_item(
+    item: dict,
+    block: dict | None,
+    *,
+    visibility_filtered: bool = False,
+) -> bool:
     """Derive the item's contestation signal: opposing-evidence ``conflict``
     (ONTOLOGY v3.47 P16) takes precedence when present on either the item or
     its canonical block; otherwise fall back to ``item["ep"]`` / ``block["ep"]``.
     Tolerant coercion: non-numeric values never raise into the recall turn."""
     ep = item.get("ep")
     block_ep = block.get("ep") if isinstance(block, dict) else None
+    effective_vis_filtered = visibility_filtered or (
+        isinstance(block_ep, dict)
+        and bool(block_ep.get("has_ep"))
+        and "variance" not in block_ep
+    )
+    if effective_vis_filtered and isinstance(block_ep, dict):
+        return bool(block_ep.get("contested"))
     if isinstance(ep, dict):
         if ep.get("conflict") is not None:
             c = numeric_operand(ep.get("conflict"))
@@ -1479,45 +1651,184 @@ def _contested_from_item(item: dict, block: dict | None) -> bool:
     return False
 
 
-def enrich_items(proj, items: list[dict]) -> list[dict]:
+_UNFILTERED_EP_REDACT_KEYS: frozenset[str] = frozenset({
+    "variance",
+    "conflict",
+    "ep_conflict",
+    "alpha",
+    "beta",
+    "effective_n",
+    "posterior_alpha",
+    "posterior_beta",
+    "ep_alpha",
+    "ep_beta",
+    "ep_support_pressure",
+    "ep_attack_pressure",
+    "evidence",
+    "contention",
+})
+
+
+def _redact_unfiltered_item_for_visibility(
+    item: dict,
+    visible_ids: frozenset[str] | None = None,
+) -> dict:
+    """Fail-closed strip of unfiltered EP side-channel fields from *item*
+    under an active visibility scope (W4-disabled, missing-block, degraded
+    paths, AND the clean baseline for visibility-filtered ``project_item``
+    projection).
+
+    Retains the shared ``confidence_mean`` per the locked shared-EP model
+    while neutralizing ``contested`` and removing variance/conflict/evidence/
+    pressure/accumulator operands so hidden-edge-derived signals can never
+    pass through untouched (#16596).
+    """
+    drop_props = INTERNAL_EP_PRESSURE_PROPS | INTERNAL_EP_VISIBILITY_PROPS
+    out = {k: v for k, v in item.items() if k not in drop_props}
+    item_ep = out.get("ep")
+    if isinstance(item_ep, dict):
+        ep_copy = {
+            k: v for k, v in item_ep.items()
+            if k not in _UNFILTERED_EP_REDACT_KEYS
+        }
+        if "contested" in ep_copy:
+            ep_copy["contested"] = False
+        if ep_copy.get("ep_state") == "contested":
+            ep_copy.pop("ep_state", None)
+        out["ep"] = ep_copy
+    if isinstance(out.get("warnings"), list):
+        kept_warnings = [w for w in out["warnings"] if w != "contested"]
+        if kept_warnings:
+            out["warnings"] = kept_warnings
+        else:
+            out.pop("warnings", None)
+    for _w4_key in (
+        "why",
+        "conflicts",
+        "supersession",
+        "assessment",
+        "tradeoffs",
+        "dig_deeper",
+    ):
+        out.pop(_w4_key, None)
+    if visible_ids is not None:
+        if (
+            isinstance(out.get("superseded_by"), dict)
+            and not is_id_visible(out["superseded_by"].get("id"), visible_ids)
+        ) or (
+            isinstance(out.get("superseded_by"), str)
+            and not is_id_visible(out["superseded_by"], visible_ids)
+        ):
+            out.pop("superseded_by", None)
+        if isinstance(out.get("supersedes"), list):
+            out["supersedes"] = [
+                s for s in out["supersedes"]
+                if (
+                    (isinstance(s, dict) and is_id_visible(s.get("id"), visible_ids))
+                    or (isinstance(s, str) and is_id_visible(s, visible_ids))
+                )
+            ]
+    else:
+        # Fail-closed when invoked without a concrete visible_ids set (e.g.
+        # direct ``project_item(..., visibility_filtered=True)``): drop flat
+        # unfiltered supersession pointers unless the filtered block authorizes
+        # them below.
+        out.pop("superseded_by", None)
+        if "supersedes" in out:
+            out["supersedes"] = []
+    return out
+
+
+def enrich_items(
+    proj,
+    items: list[dict],
+    *,
+    visible_ids: set[str] | frozenset[str] | None = None,
+) -> list[dict]:
     """Add the W4 additive keys to SearchResult-style item dicts.
 
     The items' own ``ep`` (already computed by the search path) stays
     canonical — only the NEW keys are added. ``warnings`` is inserted
     TOP-OF-ITEM (after ``content`` — flag-first, UXD 3); the W4 keys are
     appended at the tail in contract order (why → conflicts → supersession
-    → assessment → tradeoffs → dig_deeper). Fail-open: any assembly error
-    returns the items unchanged (never breaks the recall turn).
+    → assessment → tradeoffs → dig_deeper). Fail-open when unfiltered
+    (``visible_ids is None``): any assembly error returns the items unchanged
+    (never breaks the recall turn). Fail-closed under an active visibility
+    scope: unfiltered ``ep`` side-channels are stripped on W4-disabled,
+    missing-block, and degraded paths (#16596).
     """
     if not items:
         return items
+    vis = resolve_visible_ids(visible_ids)
+    if vis is not None:
+        # #16596 F2: fail-closed drop hidden items under an active visibility
+        # scope before enrichment so hidden items can never pass through
+        # unchanged when block assembly skips them or degrades. Preserve
+        # id-less synthesized rows (e.g. assembly._assemble_connected) so only
+        # items carrying a hidden id are dropped.
+        items = [
+            i for i in items
+            if not i.get("id") or is_id_visible(i.get("id"), vis)
+        ]
+        if not items:
+            return []
     if not w4_enrichment_enabled():
+        if vis is not None:
+            return [_redact_unfiltered_item_for_visibility(i, vis) for i in items]
         return items
     try:
         ids = [i["id"] for i in items if i.get("id")]
-        blocks = assemble_why_blocks(proj, ids)
+        if not ids:
+            blocks = {}
+        else:
+            blocks = (
+                assemble_why_blocks(proj, ids, visible_ids=vis)
+                if vis is not None
+                else assemble_why_blocks(proj, ids)
+            )
     except Exception as e:  # noqa: BLE001, RUF100
         logger.warning("W4 enrichment failed: %s", e)
+        if vis is not None:
+            return [_redact_unfiltered_item_for_visibility(i, vis) for i in items]
         return items
     out: list[dict] = []
     try:
         for item in items:
             pid = item.get("id")
-            block = blocks.get(pid)
-            if block is None:
-                out.append(item)
+            if vis is not None and pid and not is_id_visible(pid, vis):
                 continue
-            out.append(project_item(item, block))
+            block = blocks.get(pid) if pid else None
+            if block is None:
+                if vis is not None:
+                    out.append(_redact_unfiltered_item_for_visibility(item, vis))
+                else:
+                    out.append(item)
+                continue
+            out.append(
+                project_item(
+                    item, block, visibility_filtered=True, visible_ids=vis,
+                )
+                if vis is not None
+                else project_item(item, block)
+            )
     except Exception as e:  # noqa: BLE001, RUF100 — projection fail-open
         # A projection error (e.g. a non-float-coercible ep.variance on a
         # rogue item) must never break the recall turn — degrade to "no
         # enrichment keys" for the whole batch, byte-identical to flag-off.
         logger.warning("W4 projection failed: %s", e)
+        if vis is not None:
+            return [_redact_unfiltered_item_for_visibility(i, vis) for i in items]
         return items
     return out
 
 
-def project_item(item: dict, block: dict) -> dict:
+def project_item(
+    item: dict,
+    block: dict,
+    *,
+    visibility_filtered: bool = False,
+    visible_ids: set[str] | frozenset[str] | None = None,
+) -> dict:
     """Project one canonical why-block onto an item dict (§3.1.1 shape).
 
     Pure dict projection (no graph reads). Emits ONLY the additive keys,
@@ -1540,20 +1851,47 @@ def project_item(item: dict, block: dict) -> dict:
       - ``tradeoffs`` — decision points only;
       - ``dig_deeper`` — when ≥ 1 pointer exists.
     """
-    out = dict(item)
-    contested = _contested_from_item(item, block)
+    vis = resolve_visible_ids(visible_ids)
+    block_ep = (block or {}).get("ep")
+    effective_vis_filtered = (
+        visibility_filtered
+        or (vis is not None)
+        or (
+            isinstance(block_ep, dict)
+            and bool(block_ep.get("has_ep"))
+            and "variance" not in block_ep
+        )
+    )
+    # #16596 F2: scrub caller-supplied unfiltered warnings/conflicts/EP
+    # accumulators/supersession BEFORE projecting the visibility-filtered
+    # block so stale unfiltered ``warnings: ["contested"]`` or ``conflicts``
+    # can never survive when the filtered block has no visible conflicts.
+    base_item = (
+        _redact_unfiltered_item_for_visibility(item, vis)
+        if effective_vis_filtered
+        else item
+    )
+    out = dict(base_item)
+    contested = _contested_from_item(
+        base_item, block, visibility_filtered=effective_vis_filtered,
+    )
     if contested:
         # TOP-OF-ITEM (flag-first, UXD 3): warnings rides directly after
         # content, before point_kind — a top-down parser sees the dispute
         # first. id/content keep their canonical leading positions.
         out = {}
-        if "id" in item:
-            out["id"] = item["id"]
-        if "content" in item:
-            out["content"] = item["content"]
-        out["warnings"] = ["contested"]
-        for k, v in item.items():
-            if k in ("id", "content"):
+        if "id" in base_item:
+            out["id"] = base_item["id"]
+        if "content" in base_item:
+            out["content"] = base_item["content"]
+        existing_warnings = (
+            [w for w in base_item["warnings"] if w != "contested"]
+            if isinstance(base_item.get("warnings"), list)
+            else []
+        )
+        out["warnings"] = ["contested", *existing_warnings]
+        for k, v in base_item.items():
+            if k in ("id", "content", "warnings"):
                 continue
             out[k] = v
     # §3.1.4 "top-level ep is canonical": the flag-ON enriched item's ep
@@ -1563,16 +1901,28 @@ def project_item(item: dict, block: dict) -> dict:
     # override is a defensive no-op when both reads agree — retained so an
     # item whose ep came from a legacy/edge-ratio source still projects the
     # canonical belief. Applied AFTER the contested rebuild (which re-copies
-    # from item). Copy-then-override — never mutate the caller's dict (out
-    # is a shallow copy, ep would alias item["ep"]). Cross-surface
+    # from base_item). Copy-then-override — never mutate the caller's dict (out
+    # is a shallow copy, ep would alias base_item["ep"]). Cross-surface
     # consistency: ask/analyze/search report the same belief number for the
     # same point.
-    item_ep = item.get("ep")
-    block_ep = (block or {}).get("ep")
-    if isinstance(item_ep, dict) and isinstance(block_ep, dict) \
-            and block_ep.get("has_ep"):
-        out["ep"] = dict(item_ep)
-        out["ep"]["confidence_mean"] = block_ep["confidence_mean"]
+    item_ep = base_item.get("ep")
+    if (
+        isinstance(item_ep, dict)
+        and isinstance(block_ep, dict)
+        and (block_ep.get("has_ep") or effective_vis_filtered)
+    ):
+        ep_copy = dict(item_ep)
+        if block_ep.get("has_ep"):
+            ep_copy["confidence_mean"] = block_ep["confidence_mean"]
+        if effective_vis_filtered:
+            ep_copy["contested"] = bool(block_ep.get("contested"))
+            if "variance" in block_ep:
+                ep_copy["variance"] = block_ep["variance"]
+            if "conflict" in block_ep:
+                ep_copy["conflict"] = block_ep["conflict"]
+        ep_copy.pop("ep_support_pressure", None)
+        ep_copy.pop("ep_attack_pressure", None)
+        out["ep"] = ep_copy
     if block.get("support_chain"):
         out["why"] = {"support_chain": block["support_chain"]}
     if (block.get("conflicts") or {}).get("nands") or contested:
@@ -1588,7 +1938,11 @@ def project_item(item: dict, block: dict) -> dict:
     # predecessor reads superseded even on a degraded read; absent = not
     # computed is honest, a false "live" is a wrong-side degradation).
     successor_label = ss.get("successor_label")
-    if successor_label is None and not ss.get("superseded_by"):
+    if (
+        successor_label is None
+        and not ss.get("superseded_by")
+        and not effective_vis_filtered
+    ):
         flat_sb = item.get("superseded_by")
         if isinstance(flat_sb, dict) and flat_sb.get("id"):
             successor_label = (
@@ -1608,6 +1962,41 @@ def project_item(item: dict, block: dict) -> dict:
             None, label=_entity_label(item)),
         "successor_label": successor_label,
     }
+    if effective_vis_filtered and "supersession" in block:
+        vis_sb_id = (
+            ss["superseded_by"].get("point_id")
+            if isinstance(ss.get("superseded_by"), dict)
+            else None
+        )
+        if vis_sb_id is None:
+            out.pop("superseded_by", None)
+        elif vis is None:
+            raw_sb = item.get("superseded_by")
+            if (
+                (isinstance(raw_sb, dict) and raw_sb.get("id") == vis_sb_id)
+                or (isinstance(raw_sb, str) and raw_sb == vis_sb_id)
+            ):
+                out["superseded_by"] = raw_sb
+        vis_pred_ids = {
+            s["point_id"] for s in (ss.get("supersedes") or [])
+            if isinstance(s, dict) and s.get("point_id")
+        }
+        if vis is None and isinstance(item.get("supersedes"), list):
+            out["supersedes"] = [
+                s for s in item["supersedes"]
+                if (
+                    (isinstance(s, dict) and s.get("id") in vis_pred_ids)
+                    or (isinstance(s, str) and s in vis_pred_ids)
+                )
+            ]
+        elif isinstance(out.get("supersedes"), list):
+            out["supersedes"] = [
+                s for s in out["supersedes"]
+                if (
+                    (isinstance(s, dict) and s.get("id") in vis_pred_ids)
+                    or (isinstance(s, str) and s in vis_pred_ids)
+                )
+            ]
     if block.get("assessment"):
         out["assessment"] = block["assessment"]
     if block.get("tradeoffs"):
@@ -1642,7 +2031,6 @@ def item_to_why_entry(item: dict) -> dict | None:
         # from an absent belief (the §6.3 contract is value + state, always).
         entry["ep"] = {
             "confidence_mean": ep.get("confidence_mean"),
-            "variance": ep.get("variance"),
             "contested": bool(ep.get("contested", False)),
             "ep_state": ep.get("ep_state"),
             "has_ep": bool(ep.get("has_ep", False)),
@@ -1652,6 +2040,10 @@ def item_to_why_entry(item: dict) -> dict | None:
             "measured": bool(ep.get("measured", ep.get("has_ep", False))),
             "baseline": bool(ep.get("baseline", False)),
         }
+        if "variance" in ep and ep.get("variance") is not None:
+            entry["ep"]["variance"] = ep.get("variance")
+        if "conflict" in ep and ep.get("conflict") is not None:
+            entry["ep"]["conflict"] = ep.get("conflict")
     if "conflicts" in item:
         entry["conflicts"] = item["conflicts"]
     # Canonical supersession from the item's flat canonical keys + view.

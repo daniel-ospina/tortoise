@@ -1839,9 +1839,19 @@ def _set_by_id(sets: dict[str, SetState], set_id: str,
 
 def _read_browse(sdk) -> dict:
     """One line per (resolvable) set: **source | word | charge | count | setId**."""
+    from .ep_visibility import is_id_visible, resolve_visible_ids
+
+    vis = resolve_visible_ids()
+    if vis is not None and len(vis) == 0:
+        return {"ok": True, "receipt": (
+            'no sets recorded · start one with '
+            'set(operation="add", source=<your product>, members=[…], '
+            'word="mutuallyExclusive")'), "lines": []}
     proj = sdk._get_proj()
     sets = fold_journal(read_journal(proj))
     resolvable = _resolvable(proj, sets.values())
+    if vis is not None:
+        resolvable = [s for s in resolvable if is_id_visible(s.source, vis)]
     if not resolvable:
         return {"ok": True, "receipt": (
             'no sets recorded · start one with '
@@ -1849,7 +1859,10 @@ def _read_browse(sdk) -> dict:
             'word="mutuallyExclusive")'), "lines": []}
     resolvable.sort(key=lambda s: (s.word, s.source, s.set_id))
     nodes = read_nodes(proj, [s.source for s in resolvable])
-    members_all = [m for s in resolvable for m in s.live]
+    members_all = [
+        m for s in resolvable for m in s.live
+        if vis is None or is_id_visible(m, vis)
+    ]
     member_nodes = read_nodes(proj, members_all)
     lines: list[str] = []
     total = 0
@@ -1860,7 +1873,8 @@ def _read_browse(sdk) -> dict:
         if not current and word_ended:
             shown = f"{shown} ({word_ended})"
         live = [m for m in state.live
-                if _currency(member_nodes.get(m))[0]]
+                if (vis is None or is_id_visible(m, vis))
+                and _currency(member_nodes.get(m))[0]]
         total += len(live)
         lines.append(f"{shown} | {state.word} | {state.charge.lower()} | "
                      f"{len(live)} {_plural(len(live), 'member')} | "
@@ -1912,7 +1926,12 @@ def _hidden_clause(hidden: dict[str, int]) -> str | None:
     return f"{total} ended ({shown})"
 
 
-def _member_buckets(proj, state: SetState) -> tuple[list[str], dict[str, int]]:
+def _member_buckets(
+    proj,
+    state: SetState,
+    *,
+    vis: frozenset[str] | None = None,
+) -> tuple[list[str], dict[str, int]]:
     """Split a set's live fold into ``(current members, hidden bucket counts)``.
 
     Reads use the SHIPPED currency predicate with ``include_draft=True``: a draft
@@ -1921,10 +1940,16 @@ def _member_buckets(proj, state: SetState) -> tuple[list[str], dict[str, int]]:
     ``retired`` — the journal's own word for an ended membership — and is counted
     rather than returned as a live member with no node.
     """
-    nodes = read_nodes(proj, list(state.live))
+    from .ep_visibility import is_id_visible
+
+    live_members = (
+        [m for m in state.live if is_id_visible(m, vis)]
+        if vis is not None else list(state.live)
+    )
+    nodes = read_nodes(proj, live_members)
     current: list[str] = []
     hidden: dict[str, int] = {}
-    for member in state.live:
+    for member in live_members:
         node = nodes.get(member)
         is_current, word = _currency(node)
         if node is None:
@@ -1941,13 +1966,20 @@ def _member_buckets(proj, state: SetState) -> tuple[list[str], dict[str, int]]:
 def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
                       set_id: str | None, word: str) -> dict:
     """``N competitors`` + one line per competitor with its shared-set count."""
+    from .ep_visibility import is_id_visible, resolve_visible_ids
+
+    vis = resolve_visible_ids()
     state, refusal = _addressed_set(proj, sets, source, set_id, word)
     if refusal:
         return {"ok": False, "receipt": refusal}
     if state is None:
         # A read whose SOURCE has no set is an EMPTY RECEIPT, not a refusal.
         return {"ok": True, "receipt": "0 competitors", "lines": []}
-    current, hidden = _member_buckets(proj, state)
+    if vis is not None and not is_id_visible(state.source, vis):
+        if set_id is not None:
+            return {"ok": False, "receipt": _unknown_set(set_id, word)}
+        return {"ok": True, "receipt": "0 competitors", "lines": []}
+    current, hidden = _member_buckets(proj, state, vis=vis)
     nodes = read_nodes(proj, current)
     lines = [f"{len(current)} {_plural(len(current), 'competitor')}"]
     for member in current:
@@ -1961,7 +1993,8 @@ def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
         # membership. Either way the member must be live in it.
         shared = [s for s in _resolvable(
             proj, (s for s in sets.values()
-                   if (s.source == state.source or state.source in s.live)
+                   if (vis is None or is_id_visible(s.source, vis))
+                   and (s.source == state.source or state.source in s.live)
                    and member in s.live))]
         shown = nodes[member].display if member in nodes else member
         if not shared:
@@ -1991,13 +2024,21 @@ def _read_participants(proj, sets: dict[str, SetState], source: str | None,
     The candidate form keeps its DISCRIMINATOR so a candidate count cannot be read
     as a competitor count; the zero form is ``0 candidates · not competitors``.
     """
+    from .ep_visibility import is_id_visible, resolve_visible_ids
+
+    vis = resolve_visible_ids()
     state, refusal = _addressed_set(proj, sets, source, set_id, "hasMember")
     if refusal:
         return {"ok": False, "receipt": refusal}
     if state is None:
         return {"ok": True, "receipt": "0 candidates · not competitors",
                 "lines": []}
-    current, hidden = _member_buckets(proj, state)
+    if vis is not None and not is_id_visible(state.source, vis):
+        if set_id is not None:
+            return {"ok": False, "receipt": _unknown_set(set_id, "hasMember")}
+        return {"ok": True, "receipt": "0 candidates · not competitors",
+                "lines": []}
+    current, hidden = _member_buckets(proj, state, vis=vis)
     nodes = read_nodes(proj, current)
     source_node = read_nodes(proj, [state.source]).get(state.source)
     shown_source = source_node.display if source_node else state.source
@@ -2024,14 +2065,21 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
     over the decision, when one exists, supplies the COUNT of alternatives; the
     selection always comes from the edges, because that is the one model of it.
     """
+    from .ep_visibility import is_id_visible, resolve_visible_ids
+
+    vis = resolve_visible_ids()
     if set_id is not None:
         state, refusal = _set_by_id(sets, set_id, "mutuallyExclusive")
         if refusal:
             return {"ok": False, "receipt": refusal}
         decision_id = state.source
+        if vis is not None and not is_id_visible(decision_id, vis):
+            return {"ok": False, "receipt": _unknown_set(set_id, "mutuallyExclusive")}
     else:
         decision_id, ambiguous = _resolve_reference(proj, decision or "")
-        if ambiguous or decision_id is None:
+        if ambiguous or decision_id is None or (
+            vis is not None and not is_id_visible(decision_id, vis)
+        ):
             return {"ok": False, "receipt": _refusal(
                 REFUSAL_SOURCE_UNRESOLVED,
                 f"the decision {decision!r} matched "
@@ -2041,7 +2089,10 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
     from .decide_wiring import participation_roles
 
     derived = participation_roles(sdk, decision_id)
-    selected_members: list[str] = list(derived["selected"])
+    selected_members: list[str] = [
+        m for m in derived["selected"]
+        if vis is None or is_id_visible(m, vis)
+    ]
     alternatives = [s for s in _resolvable(proj, _existing_sets_for(
         sets, decision_id, "mutuallyExclusive"))]
     if len(alternatives) > 1:
@@ -2051,12 +2102,15 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
     option_members: list[str] = []
     hidden: dict[str, int] = {}
     if option_state is not None:
-        option_members, hidden = _member_buckets(proj, option_state)
+        option_members, hidden = _member_buckets(proj, option_state, vis=vis)
     else:
         # ⛔ NO exclusion set: the MENU is still the alternatives. Reading only a
         # set would answer `0 alternatives` for a decision that plainly weighed
         # three, which is the flattening AX rule 2 forbids.
-        menu = [m for m in derived["roles"]]
+        menu = [
+            m for m in derived["roles"]
+            if vis is None or is_id_visible(m, vis)
+        ]
         nodes_menu = read_nodes(proj, menu)
         option_members = [m for m in menu
                           if m in nodes_menu and _priceable(nodes_menu[m])]

@@ -22,6 +22,8 @@ from operator import methodcaller
 from typing import Any, NamedTuple
 from uuid import uuid4
 
+from tortoise.ep_visibility import internal_ep_props_to_strip
+
 # #2795: cycle-free helper (tortoise/ids.py is stdlib-only). sdk.py imports
 # projection at module top, so the sdk-private `_content_hash` is NOT
 # importable here.
@@ -11217,5 +11219,6 @@ def publishable_payload(props: dict, labels) -> dict:
     resolved entry's own map through this.
     """
     if label_set_publishable(labels):
-        return dict(props)
+        drop = internal_ep_props_to_strip()
+        return {k: v for k, v in props.items() if k not in drop}
     return filter_source_props(props)[0]

@@ -1926,9 +1926,21 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
     waiting.
     """
     with contextlib.ExitStack() as stack:
+        _prev_target = (
+            _current_graph_id.get(),
+            _mcp_auth._current_graph_namespace.get(),
+        )
         await _resolve_graph_argument(graph_ref, stack)
+        _graph_switched = (
+            graph_ref is not None
+            and (
+                _current_graph_id.get(),
+                _mcp_auth._current_graph_namespace.get(),
+            )
+            != _prev_target
+        )
         return await _dispatch_with_ui_enrichment(
-            name, arguments, version=version)
+            name, arguments, version=version, _graph_switched=_graph_switched)
 
 
 async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
@@ -5828,6 +5840,43 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     return [_drop_vector_props(r) for r in page]
 
 
+def _is_entity_payload_visible(
+    sdk,
+    req_id: str,
+    out: dict,
+    vis: frozenset[str],
+) -> bool:
+    """Return True iff *out* is caller-visible under *vis* (fail-closed).
+
+    Checks canonical identity fields (``id`` / ``eventId`` / ``url``) plus
+    operator participating endpoints when the payload describes an operator
+    Point so neither hidden entities nor operators referencing hidden endpoints
+    can leak over direct-by-ID MCP doors (#16596).
+    """
+    from tortoise.ep_visibility import is_id_visible, operator_visible_endpoints
+
+    cand_ids = [
+        v for v in (out.get("id"), out.get("eventId"), out.get("url"))
+        if isinstance(v, str) and v
+    ]
+    if cand_ids:
+        if not any(is_id_visible(cid, vis) for cid in cand_ids):
+            return False
+    elif not is_id_visible(req_id, vis):
+        return False
+    if bool(out.get("is_operator") or out.get("op_type")):
+        op_id = out.get("id") or req_id
+        try:
+            ops_with_hidden, _ = operator_visible_endpoints(
+                sdk._get_proj().g, [op_id], vis,
+            )
+        except Exception:
+            return False
+        if op_id in ops_with_hidden:
+            return False
+    return True
+
+
 def _read_point_served(id: str) -> dict:
     """The ONE caller-facing point-by-id read: the seam's verdict, applied.
 
@@ -5851,16 +5900,28 @@ def _read_point_served(id: str) -> dict:
       rides beside it; on the `off` + `TORTOISE_RESIDENCY` arm `off` emits no
       attribution, so there `residency` is the only key.
     """
+    from tortoise.ep_visibility import (
+        is_id_visible,
+        resolve_visible_ids,
+        strip_internal_ep_props,
+    )
     from tortoise.residency import RESIDENCY_FIELD
 
+    vis = resolve_visible_ids()
+    if vis is not None and not is_id_visible(id, vis):
+        return {}
+
     served: dict = {}
-    out = _safe(_get_org_sdk()._get_point, id, served_out=served)
+    sdk = _get_org_sdk()
+    out = _safe(sdk._get_point, id, served_out=served)
     if not isinstance(out, dict) or isinstance(out, _SafeError):
         return out
     if not out:
         marker = served.get(RESIDENCY_FIELD)
         return {RESIDENCY_FIELD: marker, **served} if marker else {}
-    return {**out, **served}
+    if vis is not None and not _is_entity_payload_visible(sdk, id, out, vis):
+        return {}
+    return {**strip_internal_ep_props(out, visible_ids=vis), **served}
 
 
 def tortoise_get_point(id: str) -> dict:
@@ -11036,6 +11097,9 @@ def _get_auto_detect(id: str) -> dict:
     typed form (`tortoise_get(id, type="point")` → `tortoise_get_point`) honours
     the seam.
     """
+    from tortoise.ep_visibility import resolve_visible_ids, strip_internal_ep_props
+
+    vis = resolve_visible_ids()
     sdk = _get_org_sdk()
     try:
         resolved = sdk._get_proj()._resolve_entity(
@@ -11052,6 +11116,8 @@ def _get_auto_detect(id: str) -> dict:
         # and #14655 — read it there.
         entry = resolved[0]
         props = dict(entry["properties"])
+        if vis is not None and not _is_entity_payload_visible(sdk, id, props, vis):
+            return {}
         from tortoise.projection.entities import filter_source_props, label_set_publishable
 
         _labs = entry.get("labels")
@@ -11059,10 +11125,12 @@ def _get_auto_detect(id: str) -> dict:
             _labs if _labs else (entry.get("label") or None))
         if not _publishable:
             props, _denied = filter_source_props(props)
-        return props
+        return strip_internal_ep_props(props, visible_ids=vis)
     session = _safe(sdk._get_session, id)
     if isinstance(session, dict) and session:
-        return session
+        if vis is not None and not _is_entity_payload_visible(sdk, id, session, vis):
+            return {}
+        return strip_internal_ep_props(session, visible_ids=vis)
     return {}
 
 
@@ -14988,8 +15056,52 @@ async def _dispatch_with_ui_enrichment(
     arguments: dict[str, Any] | None,
     *,
     version=None,
+    _graph_switched: bool = False,
 ):
     """Run ``_original_call_tool`` and attach O(1)-gated MCP App UI / workspace links."""
+    from tortoise.ep_visibility import (
+        _switch_graph_ep_visibility,
+        bind_request_ep_visibility,
+        get_ep_visibility_resolver,
+    )
+
+    _vis_cm: contextlib.AbstractContextManager = contextlib.nullcontext()
+    if get_ep_visibility_resolver() is not None:
+        from tortoise.sdk import _current_actor_user_id
+
+        _scopes = _current_scopes.get()
+        _mcp_vis_ctx = {
+            "surface": "mcp",
+            "tool": name,
+            "authenticated": bool(_current_org_id.get()),
+            "org_id": _current_org_id.get(),
+            "user_id": _current_actor_user_id.get(),
+            "graph_id": _current_graph_id.get(),
+            "graph_namespace": _mcp_auth._current_graph_namespace.get(),
+            "scopes": tuple(_scopes) if _scopes is not None else None,
+            "legacy_full_access": _current_legacy_full_access.get(),
+            "transport": _transport_mode.get() or "stdio",
+        }
+        if _graph_switched:
+            # Per-call `graph` arg switched target graph after OrgResolutionMiddleware;
+            # rebind against the pre-request outer scope (never widening past it, and
+            # never intersecting with the pre-switch graph's disjoint ID set).
+            _vis_cm = _switch_graph_ep_visibility(_mcp_vis_ctx)
+        else:
+            _vis_cm = bind_request_ep_visibility(_mcp_vis_ctx)
+
+    with _vis_cm:
+        return await _dispatch_with_ui_enrichment_inner(
+            name, arguments, version=version,
+        )
+
+
+async def _dispatch_with_ui_enrichment_inner(
+    name: str,
+    arguments: dict[str, Any] | None,
+    *,
+    version=None,
+):
     res = await _original_call_tool(name, arguments, version=version, run_middleware=True)
     if name not in _UI_ENRICHED_TOOLS:
         return res

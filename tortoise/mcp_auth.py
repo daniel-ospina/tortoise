@@ -2543,6 +2543,36 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         )
         capture_consent_scope = use_request_capture_consent(
             capture_consent_from_headers(request.headers))
+        # #16596: bind caller EP visibility scope at the authenticated MCP HTTP
+        # request boundary via the policy-agnostic process-level resolver hook.
+        from tortoise.ep_visibility import (
+            _request_ep_visibility_frame,
+            get_ep_visibility_resolver,
+        )
+        if get_ep_visibility_resolver() is not None:
+            _scopes = org.get("scopes")
+            _ep_vis_ctx = {
+                "surface": "mcp_http",
+                "authenticated": True,
+                "org_id": org.get("org_id"),
+                "user_id": org.get("actor_user_id") or org.get("created_by"),
+                "key_id": org.get("key_id"),
+                "graph_id": org.get("graph_id"),
+                "graph_namespace": org.get("graph_namespace"),
+                "scopes": tuple(_scopes) if _scopes is not None else None,
+                "legacy_full_access": org.get("legacy_full_access"),
+                "path": request.url.path,
+                "method": request.method,
+                "headers": {k.lower(): v for k, v in request.headers.items()},
+                "state": request.state,
+            }
+            with (
+                tenant_scope,
+                recording_scope,
+                capture_consent_scope,
+                _request_ep_visibility_frame(_ep_vis_ctx),
+            ):
+                return await call_next(request)
         with tenant_scope, recording_scope, capture_consent_scope:
             return await call_next(request)
 

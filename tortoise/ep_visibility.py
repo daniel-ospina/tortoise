@@ -1,0 +1,1862 @@
+"""Policy-agnostic caller-visibility helpers for EP read surfaces (#16596).
+
+Tortoise's locked shared-EP model computes a single ``confidence_mean`` per
+claim revision while read surfaces filter caller-visible edges and suppress
+side-channel statistics whenever a claim has hidden incident evidence:
+
+- Zero authorization or policy logic lives here: callers pass an opaque
+  ``visible_ids`` set, enter :func:`ep_visibility_scope`, or register a
+  process-level :data:`VisibilityResolver` via
+  :func:`set_ep_visibility_resolver`.
+- Default single-tenant OSS graphs have no external visibility policy
+  (``get_ep_visibility_resolver() is None``), so there are no hidden nodes and
+  unfiltered callers stay 100% unchanged. Multi-tenant or visibility-scoped
+  hosts bind a resolver once at startup so every HTTP and MCP read executes
+  inside :func:`bind_request_ep_visibility` / :func:`ep_visibility_scope`
+  automatically (failing closed to ``frozenset()`` if a registered resolver
+  raises).
+- Closed-form variance inversion guard: because
+  ``alpha + beta = mean*(1-mean)/variance - 1``, raw ``alpha``, ``beta``,
+  ``variance``, and ``effective_n`` are omitted whenever a claim has >= 1
+  hidden live incident edge (direct 1-hop, 2-hop operator-mediated, or
+  ``mitigated_by`` relevance modifier).
+- Internal tilt accumulators (``ep_support_pressure``, ``ep_attack_pressure``)
+  are ALWAYS stripped unconditionally on non-admin read and export payloads,
+  regardless of whether a caller-visibility scope is active.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable, Collection, Mapping
+from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any
+
+from .live import (
+    EPISTEMIC_LABELS,
+    _live_only,
+    _terminal_excluded,
+    direction_flows,
+    epistemic_disjunction,
+    epistemic_identity,
+)
+
+
+def _exclude_status_clause(alias: str) -> str:
+    return _terminal_excluded(f"{alias}.status")
+
+logger = logging.getLogger(__name__)
+
+# Internal v3.47 Tilted-Beta EP pressure accumulators persisted on graph nodes.
+# Subtracting visible edge tilts from these would recover hidden opposing/support
+# tilt magnitude even below the 0.5 conflict threshold — never expose on
+# non-admin read or export responses (#16596).
+INTERNAL_EP_PRESSURE_PROPS: frozenset[str] = frozenset({
+    "ep_support_pressure",
+    "ep_attack_pressure",
+})
+
+# Raw EP accumulator operands that leak the hidden P16 conflict oracle
+# (``ep_conflict``) or the posterior/prior (alpha, beta) pair — whose
+# closed-form inversion recovers hidden sample size / opposing tilt. Stripped
+# from non-admin raw-property read/export payloads whenever a caller
+# visibility scope is active (#16596 F1). ``confidence`` (the shared mean) is
+# deliberately retained per the locked shared-EP model.
+INTERNAL_EP_VISIBILITY_PROPS: frozenset[str] = frozenset({
+    "ep_conflict",
+    "posterior_alpha",
+    "posterior_beta",
+    "ep_alpha",
+    "ep_beta",
+})
+
+_CURRENT_VISIBLE_IDS: ContextVar[frozenset[str] | None] = ContextVar(
+    "tortoise_ep_visible_ids",
+    default=None,
+)
+
+_REQUEST_METADATA_KEYS: frozenset[str] = frozenset({
+    "surface",
+    "path",
+    "method",
+    "headers",
+    "state",
+    "key_id",
+})
+
+
+@dataclass(frozen=True)
+class _RequestVisibilityFrame:
+    """Immutable per-request visibility frame stored in a ContextVar (#16596).
+
+    - ``outer_visible_ids``: ambient scope captured before the request entered.
+    - ``pre_auth_visible_ids``: scope bound at frame entry (e.g. pre-auth
+      fail-closed empty set); detects explicit inner ``ep_visibility_scope``
+      narrowing before authentication.
+    - ``request_context``: request-level metadata (``surface``, ``path``,
+      ``method``, ``headers``, ``state``) inherited by downstream re-binds that
+      do not carry the ``Request`` object (e.g. ``_data_sdk*``).
+    - ``authenticated_bound``: once ``True`` (at entry for pre-authenticated
+      frames or after the first authenticated rebind), every subsequent
+      resolve/rebind in this frame intersects with ``_CURRENT_VISIBLE_IDS``
+      and can never widen.
+    """
+
+    outer_visible_ids: frozenset[str] | None
+    pre_auth_visible_ids: frozenset[str] | None
+    request_context: Mapping[str, Any]
+    authenticated_bound: bool = False
+
+
+_REQUEST_VISIBILITY_FRAME: ContextVar[_RequestVisibilityFrame | None] = ContextVar(
+    "tortoise_ep_request_visibility_frame",
+    default=None,
+)
+
+VisibilityResolver = Callable[[Mapping[str, Any]], AbstractSet[str] | None]
+
+_VISIBILITY_RESOLVER_LOCK = threading.Lock()
+_VISIBILITY_RESOLVER: VisibilityResolver | None = None
+
+
+def set_ep_visibility_resolver(
+    resolver: VisibilityResolver | None,
+) -> VisibilityResolver | None:
+    """Register (or clear) the process-level caller-visibility resolver.
+
+    Returns the previously registered resolver so hosts and tests can cleanly
+    swap or restore it in a ``finally:`` block.
+
+    Passing ``None`` restores the default single-tenant unfiltered mode (no
+    hidden nodes). Multi-tenant or visibility-scoped hosts register a resolver
+    once at startup; every HTTP request and MCP tool dispatch resolves caller
+    visibility through it automatically.
+    """
+    if resolver is not None and not callable(resolver):
+        raise TypeError("ep visibility resolver must be callable or None")
+    global _VISIBILITY_RESOLVER
+    with _VISIBILITY_RESOLVER_LOCK:
+        previous = _VISIBILITY_RESOLVER
+        _VISIBILITY_RESOLVER = resolver
+        return previous
+
+
+def get_ep_visibility_resolver() -> VisibilityResolver | None:
+    """Return the currently registered caller-visibility resolver, or ``None``."""
+    return _VISIBILITY_RESOLVER
+
+
+def current_ep_visibility_scope() -> frozenset[str] | None:
+    """Return the currently bound ambient visibility scope, or ``None``."""
+    return _CURRENT_VISIBLE_IDS.get()
+
+
+def resolve_request_visible_ids(
+    context: Mapping[str, Any],
+) -> frozenset[str] | None:
+    """Invoke the registered visibility resolver for a request *context*.
+
+    - Returns ``None`` when no resolver is registered (default single-tenant
+      unfiltered mode) or when the resolver explicitly returns ``None``.
+    - Returns a ``frozenset[str]`` when the resolver returns an ID set/iterable.
+    - **Fail-closed:** if the resolver raises any exception or returns an
+      invalid non-collection value (including a bare ``str``/``bytes``), logs a
+      warning and returns ``frozenset()`` (empty visible set — never fails open
+      to ``None``).
+    """
+    resolver = _VISIBILITY_RESOLVER
+    if resolver is None:
+        return None
+    try:
+        resolved = resolver(context)
+    except Exception:
+        logger.warning(
+            "ep_visibility resolver raised; failing closed to empty visible set",
+            exc_info=True,
+        )
+        return frozenset()
+    if resolved is None:
+        return None
+    if isinstance(resolved, (str, bytes)):
+        logger.warning(
+            "ep_visibility resolver returned bare %s; failing closed to empty visible set",
+            type(resolved).__name__,
+        )
+        return frozenset()
+    try:
+        return frozenset(str(x) for x in resolved)
+    except TypeError:
+        logger.warning(
+            "ep_visibility resolver returned non-iterable %s; failing closed to empty visible set",
+            type(resolved).__name__,
+        )
+        return frozenset()
+
+
+def _narrow_visibility(
+    ceiling: frozenset[str] | None,
+    resolved: frozenset[str] | None,
+) -> frozenset[str] | None:
+    """Combine *ceiling* and *resolved* without ever widening *ceiling*."""
+    if ceiling is not None and resolved is not None:
+        return ceiling & resolved
+    if ceiling is not None:
+        return ceiling
+    return resolved
+
+
+def _extract_request_metadata(
+    context: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if not context:
+        return {}
+    meta: dict[str, Any] = {}
+    for key in _REQUEST_METADATA_KEYS:
+        if key not in context:
+            continue
+        val = context[key]
+        if val is None:
+            continue
+        if key == "headers" and isinstance(val, Mapping):
+            if val:
+                meta[key] = dict(val)
+            continue
+        meta[key] = val
+    return meta
+
+
+def _merge_request_context(
+    frame: _RequestVisibilityFrame | None,
+    context: Mapping[str, Any],
+) -> dict[str, Any]:
+    if frame is None or not frame.request_context:
+        return dict(context)
+    merged = dict(frame.request_context)
+    for key, val in context.items():
+        if key in _REQUEST_METADATA_KEYS:
+            if val is None and key in merged:
+                continue
+            if (
+                key == "headers"
+                and isinstance(val, Mapping)
+                and not val
+                and merged.get("headers")
+            ):
+                continue
+        merged[key] = val
+    return merged
+
+
+@contextmanager
+def bind_request_ep_visibility(context: Mapping[str, Any]):
+    """Bind request caller visibility from the registered resolver for a read boundary.
+
+    Never widens an already-active ambient :func:`ep_visibility_scope`:
+    - ambient active + resolver returns a set → binds ``ambient & resolved``
+    - ambient active + resolver returns ``None`` → keeps ``ambient``
+    - no ambient scope → binds ``resolve_request_visible_ids(context)``
+    """
+    ambient = current_ep_visibility_scope()
+    frame = _REQUEST_VISIBILITY_FRAME.get()
+    effective_context = _merge_request_context(frame, context)
+    resolved = resolve_request_visible_ids(effective_context)
+    bound = _narrow_visibility(ambient, resolved)
+    with ep_visibility_scope(bound):
+        yield bound
+
+
+@contextmanager
+def _request_ep_visibility_frame(
+    initial_context: Mapping[str, Any] | None = None,
+):
+    """Wrap an HTTP/MCP request so outer visibility is preserved and reset on exit.
+
+    When *initial_context* is provided, resolves and binds it immediately and
+    stores its request-level metadata (``surface``, ``path``, ``method``,
+    ``headers``, ``state``) on the frame so downstream authenticated re-binds
+    that do not carry the ``Request`` object inherit them automatically.
+    Otherwise preserves the current outer scope while installing the reset
+    boundary for downstream post-auth binding.
+    """
+    outer = current_ep_visibility_scope()
+    base_meta = _extract_request_metadata(initial_context)
+    initial_authed = bool(initial_context and initial_context.get("authenticated"))
+    if initial_context is not None:
+        with bind_request_ep_visibility(initial_context) as bound:
+            frame_token = _REQUEST_VISIBILITY_FRAME.set(
+                _RequestVisibilityFrame(
+                    outer_visible_ids=outer,
+                    pre_auth_visible_ids=bound,
+                    request_context=base_meta,
+                    authenticated_bound=initial_authed,
+                )
+            )
+            try:
+                yield bound
+            finally:
+                _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+    else:
+        with ep_visibility_scope(outer):
+            frame_token = _REQUEST_VISIBILITY_FRAME.set(
+                _RequestVisibilityFrame(
+                    outer_visible_ids=outer,
+                    pre_auth_visible_ids=outer,
+                    request_context=base_meta,
+                    authenticated_bound=False,
+                )
+            )
+            try:
+                yield outer
+            finally:
+                _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+
+
+def _resolve_authenticated_ep_visibility(
+    context: Mapping[str, Any],
+) -> frozenset[str] | None:
+    """Compute post-auth caller visibility without mutating ``_CURRENT_VISIBLE_IDS``.
+
+    Fast-path returns the current ambient scope when no resolver is registered.
+    Inside an active :func:`_request_ep_visibility_frame`:
+    - Inherits request-level metadata (``surface``, ``path``, ``method``,
+      ``headers``, ``state``) captured on the frame whenever omitted from
+      *context*.
+    - On the first authenticated transition from a pre-auth frame (when no
+      inner scope narrowed the pre-auth binding), narrows against the
+      pre-request outer scope so a fail-closed resolver that saw
+      ``org_id=None`` pre-auth can grant the authenticated caller's set
+      without ever widening an explicit outer :func:`ep_visibility_scope`.
+    - Once an authenticated scope is bound in the frame (or outside any
+      request frame), always intersects with ``current_ep_visibility_scope()``
+      so re-binds are strictly monotonic and can never widen an already-bound
+      authenticated or route-sensitive scope.
+    """
+    current = current_ep_visibility_scope()
+    if _VISIBILITY_RESOLVER is None:
+        return current
+    frame = _REQUEST_VISIBILITY_FRAME.get()
+    effective_context = _merge_request_context(frame, context)
+    resolved = resolve_request_visible_ids(effective_context)
+    if frame is not None and not frame.authenticated_bound:
+        if current == frame.pre_auth_visible_ids:
+            ceiling = frame.outer_visible_ids
+            if resolved is None and ceiling is None:
+                return current
+            return _narrow_visibility(ceiling, resolved)
+        return _narrow_visibility(
+            _narrow_visibility(frame.outer_visible_ids, current),
+            resolved,
+        )
+    return _narrow_visibility(current, resolved)
+
+
+def _rebind_authenticated_ep_visibility(
+    context: Mapping[str, Any],
+) -> frozenset[str] | None:
+    """Bind post-auth caller visibility on the active request context.
+
+    Fast-path no-op when no visibility resolver is registered. Inside an active
+    :func:`_request_ep_visibility_frame`, preserves/updates request-level
+    metadata on the frame, marks the frame authenticated so subsequent re-binds
+    can only narrow (never widen), and resets both ContextVars on request exit.
+    """
+    if _VISIBILITY_RESOLVER is None:
+        return current_ep_visibility_scope()
+    frame = _REQUEST_VISIBILITY_FRAME.get()
+    bound = _resolve_authenticated_ep_visibility(context)
+    _CURRENT_VISIBLE_IDS.set(bound)
+    if frame is not None:
+        updated_meta = {
+            **frame.request_context,
+            **_extract_request_metadata(context),
+        }
+        _REQUEST_VISIBILITY_FRAME.set(
+            _RequestVisibilityFrame(
+                outer_visible_ids=frame.outer_visible_ids,
+                pre_auth_visible_ids=frame.pre_auth_visible_ids,
+                request_context=updated_meta,
+                authenticated_bound=True,
+            )
+        )
+    return bound
+
+
+@contextmanager
+def _switch_graph_ep_visibility(context: Mapping[str, Any]):
+    """Rebind caller visibility for an authorized per-call MCP graph switch (#16596).
+
+    Unlike :func:`bind_request_ep_visibility` and
+    :func:`_rebind_authenticated_ep_visibility` — which stay strictly monotonic
+    against the active authenticated scope on the same graph — an authorized
+    graph switch targets a different graph whose visible node IDs are disjoint
+    from the pre-switch graph bound by ``OrgResolutionMiddleware``.
+
+    This context manager:
+    1. Merges the active request frame's metadata (``surface``, ``path``,
+       ``method``, ``headers``, ``state``, ``key_id``) with *context* so the
+       new authorized graph identity overrides the old graph while preserving
+       request metadata.
+    2. Resolves ``resolved = resolve_request_visible_ids(effective_context)``
+       (failing closed to ``frozenset()`` on resolver error).
+    3. Narrows against the pre-request outer ceiling
+       (``frame.outer_visible_ids`` when a request frame is active, or
+       ``current_ep_visibility_scope()`` otherwise) — never widening past any
+       pre-request outer :func:`ep_visibility_scope`, while not intersecting
+       with the pre-switch graph's disjoint ID set.
+    4. Directly binds ``_CURRENT_VISIBLE_IDS`` (not via
+       :func:`ep_visibility_scope`, which would re-intersect with the old
+       graph) and pushes a fresh authenticated child
+       :class:`_RequestVisibilityFrame` so any downstream same-graph rebinds
+       inside the switched call remain strictly monotonic, then restores both
+       ContextVars in ``finally:``.
+    """
+    if _VISIBILITY_RESOLVER is None:
+        yield current_ep_visibility_scope()
+        return
+    frame = _REQUEST_VISIBILITY_FRAME.get()
+    effective_context = _merge_request_context(frame, context)
+    resolved = resolve_request_visible_ids(effective_context)
+    if frame is not None:
+        ceiling = frame.outer_visible_ids
+        updated_meta = {
+            **frame.request_context,
+            **_extract_request_metadata(context),
+        }
+    else:
+        ceiling = current_ep_visibility_scope()
+        updated_meta = _extract_request_metadata(context)
+    effective = _narrow_visibility(ceiling, resolved)
+    vis_token = _CURRENT_VISIBLE_IDS.set(effective)
+    frame_token = _REQUEST_VISIBILITY_FRAME.set(
+        _RequestVisibilityFrame(
+            outer_visible_ids=ceiling,
+            pre_auth_visible_ids=effective,
+            request_context=updated_meta,
+            authenticated_bound=True,
+        )
+    )
+    try:
+        yield effective
+    finally:
+        _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+        _CURRENT_VISIBLE_IDS.reset(vis_token)
+
+
+def internal_ep_props_to_strip(
+    visible_ids: Collection[str] | None = None,
+) -> frozenset[str]:
+    """Properties to strip from non-admin raw read/export payloads.
+
+    Pressure accumulators are never exposed. The conflict/posterior operands are
+    also stripped whenever a caller-visibility scope is active.
+    """
+    if resolve_visible_ids(visible_ids) is not None:
+        return INTERNAL_EP_PRESSURE_PROPS | INTERNAL_EP_VISIBILITY_PROPS
+    return INTERNAL_EP_PRESSURE_PROPS
+
+
+def strip_internal_ep_props(
+    row: dict,
+    *,
+    visible_ids: Collection[str] | None = None,
+) -> dict:
+    """Return *row* without the internal EP properties for this caller scope."""
+    if not isinstance(row, dict):
+        return row
+    drop = internal_ep_props_to_strip(visible_ids)
+    if not any(k in row for k in drop):
+        return row
+    return {k: v for k, v in row.items() if k not in drop}
+
+
+def strip_internal_ep_pressure_props(
+    row: dict,
+    *,
+    visible_ids: Collection[str] | None = None,
+) -> dict:
+    """Compatibility alias for :func:`strip_internal_ep_props`."""
+    return strip_internal_ep_props(row, visible_ids=visible_ids)
+
+
+@contextmanager
+def ep_visibility_scope(visible_ids: Collection[str] | None):
+    """Bind caller-visible node IDs for nested EP reads (including MCP tools).
+
+    Strictly monotonic: nested scopes intersect any active outer scope and can
+    never widen or clear it (passing ``None`` inside an active outer scope
+    preserves the outer scope).
+    """
+    outer = _CURRENT_VISIBLE_IDS.get()
+    bound = None if visible_ids is None else frozenset(visible_ids)
+    effective = _narrow_visibility(outer, bound)
+    token = _CURRENT_VISIBLE_IDS.set(effective)
+    try:
+        yield
+    finally:
+        _CURRENT_VISIBLE_IDS.reset(token)
+
+
+def resolve_visible_ids(
+    visible_ids: Collection[str] | None = None,
+) -> frozenset[str] | None:
+    """Resolve explicit *visible_ids* or inherit the ambient visibility scope.
+
+    Returns ``None`` when no visibility filter is active (unfiltered caller).
+    An empty collection returns an empty ``frozenset()`` (active filter hiding
+    all nodes — never conflated with ``None``).
+    """
+    if visible_ids is not None:
+        return (
+            visible_ids
+            if isinstance(visible_ids, frozenset)
+            else frozenset(visible_ids)
+        )
+    return _CURRENT_VISIBLE_IDS.get()
+
+
+def is_id_visible(
+    node_id: str | None,
+    visible_ids: frozenset[str] | None,
+) -> bool:
+    """Return True when *node_id* is visible under *visible_ids* (None = all)."""
+    if visible_ids is None:
+        return True
+    return bool(node_id) and node_id in visible_ids
+
+
+def _graph_ro_query(graph, cypher: str, params: dict) -> list:
+    """Run a read-only Cypher query via ``ro_query``.
+
+    A graph handle that cannot run the read is a failure the security predicate
+    must treat as uncertain — callers fail closed rather than reading an error
+    as "no hidden evidence" (#16596 F5).
+    """
+    fn = getattr(graph, "ro_query", None)
+    if fn is None:
+        raise RuntimeError(
+            "ep_visibility: graph exposes no ro_query; caller-visibility "
+            "evidence cannot be verified (fail-closed)"
+        )
+    res = fn(cypher, params=params)
+    return list(getattr(res, "result_set", None) or [])
+
+
+def _for_label(template: str, label: str) -> str:
+    return template.replace("{label}", label)
+
+
+# ── Bounded incident-edge inspection queries (all use #6976 `WITH n` barrier) ─
+
+_DIRECT_IN_INCIDENT_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (peer)-[r:IMPL|NAND|coherence]->(n) "
+    f"WHERE id(peer) <> id(n) AND {epistemic_disjunction('peer')} "
+    "  AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "  AND peer.op_type IS NULL "
+    f"  AND {_exclude_status_clause('peer')} "
+    f"RETURN n.id, {epistemic_identity('peer')}, r.direction"
+)
+
+_DIRECT_OUT_BACKPROP_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[r:IMPL|NAND|coherence]->(peer) "
+    f"WHERE id(peer) <> id(n) AND {epistemic_disjunction('peer')} "
+    "  AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "  AND peer.op_type IS NULL "
+    f"  AND {_exclude_status_clause('peer')} "
+    f"RETURN n.id, {epistemic_identity('peer')}, r.direction"
+)
+
+_OP_INCIDENT_PEERS_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (op:Point)-[r:IMPL|NAND|coherence]->(n) "
+    "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+    f"  AND {_exclude_status_clause('op')} "
+    # #16596 P3: resolve peers through BOTH `:INPUT` mirrors AND EP's own
+    # `(op)-[:IMPL|NAND|coherence]->(peer)` outgoing edges so legacy/raw-written
+    # operators without `:INPUT` mirrors cannot hide an invisible peer; when
+    # neither matches (sourceless operator), fall back to `op.id` (fail-closed).
+    "OPTIONAL MATCH (src)-[:INPUT]->(op) "
+    f"  WHERE id(src) <> id(n) AND {epistemic_disjunction('src')} "
+    f"    AND {_exclude_status_clause('src')} "
+    "OPTIONAL MATCH (op)-[:IMPL|NAND|coherence]->(peer) "
+    f"  WHERE id(peer) <> id(n) AND {epistemic_disjunction('peer')} "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    f"    AND {_exclude_status_clause('peer')} "
+    f"RETURN n.id, {epistemic_identity('src')}, {epistemic_identity('peer')}, "
+    f"  {epistemic_identity('op')}, r.idx, op.direction"
+)
+
+_OP_MITIGATION_MODIFIERS_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (op:Point)-[r:IMPL|NAND|coherence]->(n) "
+    "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+    f"  AND {_exclude_status_clause('op')} "
+    "WITH n, op, r "
+    "MATCH (op)-[:mitigated_by]->(m:Point) "
+    f"WHERE {_live_only('m.status')} "
+    "RETURN n.id, m.id, r.idx, op.direction"
+)
+
+_TRADEOFF_INPUT_MITIGATION_MODIFIERS_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[ri:INPUT]->(op:Point) "
+    "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+    f"  AND {_exclude_status_clause('op')} "
+    "WITH n, op, ri "
+    "MATCH (op)-[:mitigated_by]->(m:Point) "
+    f"WHERE {_live_only('m.status')} "
+    "RETURN n.id, m.id, ri.idx, op.direction"
+)
+
+
+def _op_slot_receives_flow(
+    r_idx: int | None,
+    direction: str | None,
+    *,
+    default_slot: str = "any",
+) -> bool:
+    """Return True iff EP delivers a message into slot *r_idx* under *direction*.
+
+    Normalizes *direction* through :func:`tortoise.live.direction_flows`:
+    - ``"-"`` (``fwd=False, bwd=False``): False for every slot.
+    - ``r_idx == 0`` (source slot): receives iff ``bwd`` is True.
+    - ``r_idx > 0`` (target slot): receives iff ``fwd`` is True.
+    - ``r_idx is None``: uses *default_slot* (``"source"`` requires ``bwd``,
+      ``"target"`` requires ``fwd``, ``"any"`` requires ``fwd or bwd``).
+    """
+    fwd, bwd = direction_flows(direction)
+    if not (fwd or bwd):
+        return False
+    if r_idx is not None:
+        idx = int(r_idx)
+        if idx == 0:
+            return bwd
+        if idx > 0:
+            return fwd
+    if default_slot == "source":
+        return bwd
+    if default_slot == "target":
+        return fwd
+    return True
+
+
+def claims_with_hidden_incident_edges(
+    graph,
+    claim_ids: list[str],
+    visible_ids: frozenset[str] | None,
+    *,
+    labels: tuple[str, ...] = EPISTEMIC_LABELS,
+) -> set[str]:
+    """Return the subset of *claim_ids* with >= 1 hidden live EP incident edge
+    or hidden live ``mitigated_by`` relevance modifier.
+
+    Zero queries when *visible_ids* is ``None`` or *claim_ids* is empty.
+    """
+    if visible_ids is None or not claim_ids or graph is None:
+        return set()
+    ids = list(dict.fromkeys(cid for cid in claim_ids if cid))
+    if not ids:
+        return set()
+
+    # #16596 F2: a target claim that is itself outside *visible_ids* is
+    # hidden by definition — never serve its distribution just because its
+    # incident peers happen to be visible (or it has no incident edges).
+    hidden: set[str] = {
+        cid for cid in ids if not is_id_visible(cid, visible_ids)
+    }
+    params = {"ids": ids}
+
+    for label in labels:
+        # 1. Direct 1-hop incoming (requires fwd flow) and back-propagating
+        #    outgoing edges (requires bwd flow), normalized via direction_flows.
+        for tmpl, require_bwd in (
+            (_DIRECT_IN_INCIDENT_CYPHER, False),
+            (_DIRECT_OUT_BACKPROP_CYPHER, True),
+        ):
+            try:
+                rows = _graph_ro_query(graph, _for_label(tmpl, label), params)
+            except Exception as e:
+                logger.debug("ep_visibility direct check failed (%s): %s", label, e)
+                # Fail closed: an unreadable propagation probe cannot prove
+                # "no hidden edges" (#16596 F5).
+                hidden |= set(ids)
+                continue
+            for row in rows:
+                if len(row) < 2 or not row[0]:
+                    continue
+                direction = row[2] if len(row) >= 3 else None
+                fwd, bwd = direction_flows(direction)
+                if not (bwd if require_bwd else fwd):
+                    continue
+                if not is_id_visible(row[1], visible_ids):
+                    hidden.add(row[0])
+
+        # 2. 2-hop operator-mediated peers (both `:INPUT` and EP-read outgoing
+        #    edges, plus sourceless operators failing closed on op_id).
+        try:
+            rows = _graph_ro_query(
+                graph, _for_label(_OP_INCIDENT_PEERS_CYPHER, label), params,
+            )
+        except Exception as e:
+            logger.debug("ep_visibility op check failed (%s): %s", label, e)
+            hidden |= set(ids)
+            rows = []
+        for row in rows:
+            if len(row) < 4 or not row[0]:
+                continue
+            pid, src_id, peer_id, op_id = row[0], row[1], row[2], row[3]
+            r_idx = row[4] if len(row) >= 5 else None
+            direction = row[5] if len(row) >= 6 else None
+            if not _op_slot_receives_flow(r_idx, direction):
+                continue
+            resolved_any = False
+            for candidate_id in (src_id, peer_id):
+                if candidate_id is not None:
+                    resolved_any = True
+                    if not is_id_visible(candidate_id, visible_ids):
+                        hidden.add(pid)
+            if not resolved_any and not is_id_visible(op_id, visible_ids):
+                hidden.add(pid)
+
+        # 3. P14 live relevance modifiers (`mitigated_by`) on incident operators
+        #    (including bidirectional tradeoff operators connected via `:INPUT`).
+        for mit_tmpl, default_slot in (
+            (_OP_MITIGATION_MODIFIERS_CYPHER, "any"),
+            (_TRADEOFF_INPUT_MITIGATION_MODIFIERS_CYPHER, "source"),
+        ):
+            try:
+                rows = _graph_ro_query(
+                    graph, _for_label(mit_tmpl, label), params,
+                )
+            except Exception as e:
+                logger.debug("ep_visibility mitigation check failed (%s): %s", label, e)
+                hidden |= set(ids)
+                rows = []
+            for row in rows:
+                if len(row) < 2 or not row[0]:
+                    continue
+                r_idx = row[2] if len(row) >= 3 else None
+                direction = row[3] if len(row) >= 4 else None
+                if not _op_slot_receives_flow(
+                    r_idx, direction, default_slot=default_slot,
+                ):
+                    continue
+                if not is_id_visible(row[1], visible_ids):
+                    hidden.add(row[0])
+
+    return hidden
+
+
+_VISIBLE_NAND_DIRECT_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    # #16596 F3: DIRECTED into n — filtered by `direction_flows(r.direction)`
+    # (fwd flow) in Python so forward-only/bidirectional attacks count while
+    # backward-only (`<-`) and neutral (`-`) do not.
+    "MATCH (c)-[r:NAND]->(n) "
+    f"WHERE id(c) <> id(n) AND {epistemic_disjunction('c')} "
+    "  AND (c.is_operator = false OR c.is_operator IS NULL) "
+    "  AND c.op_type IS NULL "
+    f"  AND {_exclude_status_clause('c')} "
+    f"RETURN n.id, {epistemic_identity('c')}, r.direction"
+)
+
+_VISIBLE_NAND_DIRECT_BACKPROP_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    # Outgoing direct NANDs whose `direction_flows(r.direction)` has bwd=True
+    # (`<-`, `<->`, `bidirectional`, or absent): EP attacks the edge's source `n`.
+    "MATCH (n)-[r:NAND]->(c) "
+    f"WHERE id(c) <> id(n) AND {epistemic_disjunction('c')} "
+    "  AND (c.is_operator = false OR c.is_operator IS NULL) "
+    "  AND c.op_type IS NULL "
+    f"  AND {_exclude_status_clause('c')} "
+    f"RETURN n.id, {epistemic_identity('c')}, r.direction"
+)
+
+_VISIBLE_NAND_OP_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (op:Point)-[r:NAND]->(n) "
+    "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+    f"  AND {_exclude_status_clause('op')} "
+    "OPTIONAL MATCH (src)-[ri:INPUT]->(op) "
+    f"  WHERE id(src) <> id(n) AND {epistemic_disjunction('src')} "
+    f"    AND {_exclude_status_clause('src')} "
+    "OPTIONAL MATCH (op)-[rp:NAND]->(peer) "
+    f"  WHERE id(peer) <> id(n) AND {epistemic_disjunction('peer')} "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    f"    AND {_exclude_status_clause('peer')} "
+    "RETURN n.id, id(r), r.idx, op.direction, "
+    f"  {epistemic_identity('src')}, ri.idx, "
+    f"  {epistemic_identity('peer')}, rp.idx, "
+    f"  {epistemic_identity('op')}"
+)
+
+
+def _nand_op_counterargument_peers(
+    r_idx: int | None,
+    direction: str | None,
+    peers: list[tuple[str, int | None]],
+    op_id: str | None,
+) -> tuple[list[str | None], bool]:
+    """Select effective counterargument peer IDs for an operator NAND edge.
+
+    Normalizes *direction* via :func:`tortoise.live.direction_flows` so legacy
+    and canonical tokens (``"unidirectional"``/``"->"``, ``"<-"``,
+    ``"bidirectional"``/``"<->"``, ``"-"``, absent) match EP's exact flow
+    semantics:
+
+    - ``"-"`` (``fwd=False, bwd=False``): never incoming.
+    - ``r_idx == 0`` (source slot): incoming iff ``bwd`` is True; peers are
+      target slots (``pidx > 0`` or unindexed ``None``). For forward-only
+      (``"unidirectional"``, ``"->"``), ``r_idx == 0`` is strictly outgoing.
+    - ``r_idx > 0`` (target slot): incoming iff ``fwd`` is True; gated strictly
+      on source slots (``pidx == 0`` or unindexed ``None``) so a visible sibling
+      target sharing a multi-target NAND operator never masks a hidden
+      counterargument at ``idx == 0`` (#16596 F3). For backward-only (``"<-"``),
+      target slots are strictly outgoing.
+    """
+    fwd, bwd = direction_flows(direction)
+    if not (fwd or bwd):
+        return [], False
+    slot = int(r_idx) if r_idx is not None else None
+    if slot == 0:
+        if not bwd:
+            return [], False
+        if not peers:
+            return [op_id], True
+        targets = [eid for eid, pidx in peers if pidx is None or pidx > 0]
+        return targets, True
+    if slot is not None and slot > 0:
+        if not fwd:
+            return [], False
+        if not peers:
+            return [op_id], True
+        sources = [eid for eid, pidx in peers if pidx == 0 or pidx is None]
+        return sources, True
+    if not peers:
+        return [op_id], True
+    sources = [eid for eid, pidx in peers if pidx == 0]
+    if sources:
+        return sources, True
+    return [eid for eid, _ in peers], True
+
+
+def claims_with_visible_nands(
+    graph,
+    claim_ids: list[str],
+    visible_ids: frozenset[str] | None,
+    *,
+    labels: tuple[str, ...] = EPISTEMIC_LABELS,
+) -> set[str]:
+    """Return the subset of *claim_ids* with >= 1 caller-visible live NAND peer
+    (direct 1-hop or 2-hop operator-mediated)."""
+    if not claim_ids or graph is None:
+        return set()
+    ids = list(dict.fromkeys(cid for cid in claim_ids if cid))
+    if not ids:
+        return set()
+
+    visible_nands: set[str] = set()
+    params = {"ids": ids}
+
+    for label in labels:
+        for tmpl, require_bwd in (
+            (_VISIBLE_NAND_DIRECT_CYPHER, False),
+            (_VISIBLE_NAND_DIRECT_BACKPROP_CYPHER, True),
+        ):
+            try:
+                rows = _graph_ro_query(
+                    graph, _for_label(tmpl, label), params,
+                )
+            except Exception as e:
+                logger.debug("ep_visibility direct nand check failed (%s): %s", label, e)
+                rows = []
+            for row in rows:
+                if len(row) < 2 or not row[0]:
+                    continue
+                direction = row[2] if len(row) >= 3 else None
+                fwd, bwd = direction_flows(direction)
+                if not (bwd if require_bwd else fwd):
+                    continue
+                if is_id_visible(row[0], visible_ids) and is_id_visible(
+                    row[1], visible_ids
+                ):
+                    visible_nands.add(row[0])
+
+        try:
+            rows = _graph_ro_query(
+                graph, _for_label(_VISIBLE_NAND_OP_CYPHER, label), params,
+            )
+        except Exception as e:
+            logger.debug("ep_visibility op nand check failed (%s): %s", label, e)
+            rows = []
+        # Group by (pid, edge_id) so we resolve the exact counterargument slot
+        # per operator edge rather than checking `any()` across sibling targets.
+        by_op_edge: dict[
+            tuple[str, object],
+            tuple[int | None, str | None, str | None, list[tuple[str, int | None]]],
+        ] = {}
+        for row in rows:
+            if len(row) < 9 or not row[0]:
+                continue
+            pid = row[0]
+            if not is_id_visible(pid, visible_ids):
+                continue
+            edge_id = row[1]
+            r_idx = int(row[2]) if row[2] is not None else None
+            direction = row[3]
+            src_id = row[4]
+            ri_idx = int(row[5]) if row[5] is not None else None
+            peer_id = row[6]
+            rp_idx = int(row[7]) if row[7] is not None else None
+            op_id = row[8]
+            key = (pid, edge_id)
+            if key not in by_op_edge:
+                by_op_edge[key] = (r_idx, direction, op_id, [])
+            peers = by_op_edge[key][3]
+            if src_id is not None:
+                peers.append((src_id, ri_idx))
+            if peer_id is not None:
+                peers.append((peer_id, rp_idx))
+        for (pid, _edge_id), (r_idx, direction, op_id, peers) in by_op_edge.items():
+            eff_peers, is_incoming = _nand_op_counterargument_peers(
+                r_idx, direction, peers, op_id,
+            )
+            if is_incoming and any(
+                is_id_visible(eid, visible_ids) for eid in eff_peers
+            ):
+                visible_nands.add(pid)
+
+    return visible_nands
+
+
+_POINT_IMPL_EDGES_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (c)-[r:IMPL]->(n) "
+    "WHERE id(c) <> id(n) "
+    f"  AND {epistemic_disjunction('c')} "
+    "  AND NOT (coalesce(r.idx, -1) = 0 "
+    "           AND (c.is_operator = true OR c.op_type IS NOT NULL)) "
+    "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+    "  WHERE (c.is_operator = true OR c.op_type IS NOT NULL) "
+    "    AND coalesce(ri.idx, 0) = 0 "
+    f"    AND id(src) <> id(n) AND {epistemic_disjunction('src')} "
+    "OPTIONAL MATCH (c)-[rp:IMPL]->(peer) "
+    "  WHERE (c.is_operator = true OR c.op_type IS NOT NULL) "
+    "    AND coalesce(rp.idx, 0) = 0 "
+    f"    AND id(peer) <> id(n) AND {epistemic_disjunction('peer')} "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    "RETURN n.id, id(r), "
+    "  (c.is_operator = true OR c.op_type IS NOT NULL), "
+    f"  {epistemic_identity('src')}, {epistemic_identity('peer')}, "
+    f"  {epistemic_identity('c')}, "
+    "  CASE WHEN (c.is_operator = true OR c.op_type IS NOT NULL) "
+    "       THEN c.direction ELSE r.direction END"
+)
+
+_POINT_NAND_EDGES_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (c)-[r:NAND]->(n) "
+    "WHERE id(c) <> id(n) "
+    f"  AND {epistemic_disjunction('c')} "
+    "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+    "  WHERE (c.is_operator = true OR c.op_type IS NOT NULL) "
+    f"    AND id(src) <> id(n) AND {epistemic_disjunction('src')} "
+    "OPTIONAL MATCH (c)-[rp:NAND]->(peer) "
+    "  WHERE (c.is_operator = true OR c.op_type IS NOT NULL) "
+    f"    AND id(peer) <> id(n) AND {epistemic_disjunction('peer')} "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    "RETURN n.id, id(r), "
+    "  (c.is_operator = true OR c.op_type IS NOT NULL), "
+    "  r.idx, "
+    "  CASE WHEN (c.is_operator = true OR c.op_type IS NOT NULL) "
+    "       THEN c.direction ELSE r.direction END, "
+    f"  {epistemic_identity('src')}, ri.idx, "
+    f"  {epistemic_identity('peer')}, rp.idx, "
+    f"  {epistemic_identity('c')}"
+)
+
+_POINT_NAND_OUT_DIRECT_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[r:NAND]->(c) "
+    "WHERE id(c) <> id(n) "
+    f"  AND {epistemic_disjunction('c')} "
+    "  AND (c.is_operator = false OR c.is_operator IS NULL) "
+    "  AND c.op_type IS NULL "
+    f"RETURN n.id, id(r), r.direction, {epistemic_identity('c')}"
+)
+
+
+def visible_point_evidence_counts(
+    graph,
+    point_ids: list[str],
+    visible_ids: frozenset[str],
+    *,
+    labels: tuple[str, ...] = ("Point",),
+) -> tuple[dict[str, int], dict[str, int], set[str]]:
+    """Compute caller-visible ``(impl_counts, nand_counts, hidden_claim_ids)``
+    for a batch of epistemic node IDs (default ``("Point",)``).
+
+    Recognizes BOTH direct 1-hop ``(src)-[:IMPL|NAND]->(n)`` edges (including
+    backward-flowing ``direction="<-"``/bidirectional outgoing direct NANDs)
+    AND 2-hop operator-mediated
+    ``(src)-[:INPUT]->(op {is_operator:true})-[:IMPL|NAND]->(n)`` sources. Any
+    edge whose effective source is excluded from *visible_ids* is dropped from
+    counts and marks *n* in *hidden_claim_ids* (alongside any hidden
+    back-propagating direct edges, coherence peers, or live ``mitigated_by``
+    relevance modifiers).
+    """
+    impl_counts: dict[str, int] = {pid: 0 for pid in point_ids}
+    nand_counts: dict[str, int] = {pid: 0 for pid in point_ids}
+    hidden: set[str] = {
+        pid for pid in point_ids if not is_id_visible(pid, visible_ids)
+    }
+    if not point_ids or graph is None:
+        return impl_counts, nand_counts, hidden
+
+    ids = list(dict.fromkeys(pid for pid in point_ids if pid))
+    params = {"ids": ids}
+
+    def _fold_impl() -> None:
+        # Group by (n.id, edge_id) so a multi-peer operator edge (or a
+        # multi-labelled node swept across >1 label) counts at most once when
+        # >=1 source is visible, while marking hidden if ANY is hidden.
+        by_edge: dict[tuple[str, object], set[str | None]] = {}
+        for label in labels:
+            try:
+                rows = _graph_ro_query(
+                    graph, _for_label(_POINT_IMPL_EDGES_CYPHER, label), params,
+                )
+            except Exception as e:
+                logger.debug("ep_visibility impl evidence count failed (%s): %s", label, e)
+                # Fail closed: an unreadable evidence count cannot prove the claim
+                # has no hidden incident edges, so its variance must be suppressed
+                # (#16596 F5).
+                for _cid in ids:
+                    hidden.add(_cid)
+                return
+            for row in rows:
+                if len(row) < 6 or not row[0]:
+                    continue
+                pid, edge_id, is_op, src_id, peer_id, c_id = (
+                    row[0], row[1], bool(row[2]), row[3], row[4], row[5],
+                )
+                direction = row[6] if len(row) >= 7 else None
+                fwd, _bwd = direction_flows(direction)
+                if not fwd:
+                    continue
+                eff_set = by_edge.setdefault((pid, edge_id), set())
+                if is_op:
+                    resolved = [x for x in (src_id, peer_id) if x is not None]
+                    if resolved:
+                        for eid in resolved:
+                            eff_set.add(eid)
+                    else:
+                        eff_set.add(c_id)
+                else:
+                    eff_set.add(c_id)
+        for (pid, _edge_id), eff_ids in by_edge.items():
+            any_visible = False
+            for eff_id in eff_ids:
+                if is_id_visible(eff_id, visible_ids):
+                    any_visible = True
+                else:
+                    hidden.add(pid)
+            if any_visible and pid in impl_counts:
+                impl_counts[pid] += 1
+
+    def _fold_nand() -> None:
+        # Incoming edges store `(is_op, r_idx, direction, c_id, peers_set)`
+        # under `("in", edge_id)`; outgoing direct back-propagating NANDs store
+        # `c_id` under `("out", edge_id)` when `direction_flows` has `bwd=True`.
+        by_edge: dict[
+            tuple[str, object],
+            tuple[bool, int | None, str | None, str | None, set[tuple[str, int | None]]],
+        ] = {}
+        out_direct: dict[tuple[str, object], str | None] = {}
+        for label in labels:
+            try:
+                rows = _graph_ro_query(
+                    graph, _for_label(_POINT_NAND_EDGES_CYPHER, label), params,
+                )
+                out_rows = _graph_ro_query(
+                    graph, _for_label(_POINT_NAND_OUT_DIRECT_CYPHER, label), params,
+                )
+            except Exception as e:
+                logger.debug("ep_visibility nand evidence count failed (%s): %s", label, e)
+                for _cid in ids:
+                    hidden.add(_cid)
+                return
+            for row in rows:
+                if len(row) < 10 or not row[0]:
+                    continue
+                pid = row[0]
+                edge_id = row[1]
+                is_op = bool(row[2])
+                r_idx = int(row[3]) if row[3] is not None else None
+                direction = row[4]
+                src_id = row[5]
+                ri_idx = int(row[6]) if row[6] is not None else None
+                peer_id = row[7]
+                rp_idx = int(row[8]) if row[8] is not None else None
+                c_id = row[9]
+                key = (pid, ("in", edge_id))
+                if key not in by_edge:
+                    by_edge[key] = (is_op, r_idx, direction, c_id, set())
+                if is_op:
+                    peers = by_edge[key][4]
+                    if src_id is not None:
+                        peers.add((src_id, ri_idx))
+                    if peer_id is not None:
+                        peers.add((peer_id, rp_idx))
+            for row in out_rows:
+                if len(row) < 4 or not row[0]:
+                    continue
+                pid, edge_id, direction, c_id = row[0], row[1], row[2], row[3]
+                _fwd, bwd = direction_flows(direction)
+                if not bwd:
+                    continue
+                out_direct[(pid, ("out", edge_id))] = c_id
+
+        for (pid, _edge_id), (is_op, r_idx, direction, c_id, peers_set) in by_edge.items():
+            if is_op:
+                peers = list(peers_set)
+                eff_ids, is_incoming = _nand_op_counterargument_peers(
+                    r_idx, direction, peers, c_id,
+                )
+                if not is_incoming:
+                    continue
+                # Any hidden peer on an incoming operator marks `pid` hidden so
+                # raw variance/alpha/beta stay suppressed.
+                for peer_eid, _ in peers:
+                    if not is_id_visible(peer_eid, visible_ids):
+                        hidden.add(pid)
+            else:
+                fwd, _bwd = direction_flows(direction)
+                if not fwd:
+                    continue
+                eff_ids = [c_id]
+            any_visible = False
+            for eff_id in eff_ids:
+                if is_id_visible(eff_id, visible_ids):
+                    any_visible = True
+                else:
+                    hidden.add(pid)
+            if any_visible and pid in nand_counts:
+                nand_counts[pid] += 1
+
+        for (pid, _edge_id), c_id in out_direct.items():
+            if is_id_visible(c_id, visible_ids):
+                if pid in nand_counts:
+                    nand_counts[pid] += 1
+            else:
+                hidden.add(pid)
+
+    _fold_impl()
+    _fold_nand()
+    hidden |= claims_with_hidden_incident_edges(
+        graph, ids, visible_ids, labels=labels,
+    )
+    return impl_counts, nand_counts, hidden
+
+
+# ── Ranker visibility-filtered degree & outgoing-load helpers (#16596 P2) ────
+
+_DIRECT_INCIDENT_EP_EDGES_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[r:IMPL|NAND]-(peer) "
+    "WHERE (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "  AND peer.op_type IS NULL "
+    f"RETURN n.id, id(r), {epistemic_identity('peer')}"
+)
+
+_OP_INCIDENT_EP_EDGES_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[r:IMPL|NAND]-(op:Point) "
+    "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+    "OPTIONAL MATCH (src)-[ri:INPUT]->(op) "
+    f"  WHERE id(src) <> id(n) AND {epistemic_disjunction('src')} "
+    "OPTIONAL MATCH (op)-[rp:IMPL|NAND]->(peer) "
+    f"  WHERE id(peer) <> id(n) AND {epistemic_disjunction('peer')} "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    "RETURN n.id, id(r), (op.is_operator = true), r.idx, "
+    f"  {epistemic_identity('src')}, ri.idx, "
+    f"  {epistemic_identity('peer')}, rp.idx, "
+    f"  {epistemic_identity('op')}"
+)
+
+_STATE_ABOUT_EDGES_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[a:aboutSubject|aboutObject|aboutAction|aboutEvent|aboutPoint|aboutDocument]->(t) "
+    f"RETURN n.id, id(a), {epistemic_identity('t')}, t.url"
+)
+
+_OUTGOING_LOAD_OP_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (op:Point)-[r1:IMPL|NAND]->(n) "
+    "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+    "  AND coalesce(r1.idx, 1) = 0 "
+    "OPTIONAL MATCH (tgt)-[ri:INPUT]->(op) "
+    "  WHERE id(tgt) <> id(n) AND coalesce(ri.idx, 1) > 0 "
+    f"    AND {epistemic_disjunction('tgt')} "
+    "OPTIONAL MATCH (op)-[rp:IMPL|NAND]->(peer) "
+    "  WHERE id(peer) <> id(n) AND coalesce(rp.idx, 1) > 0 "
+    f"    AND {epistemic_disjunction('peer')} "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    "RETURN n.id, id(r1), type(r1), "
+    f"  {epistemic_identity('tgt')}, {epistemic_identity('peer')}, {epistemic_identity('op')}"
+)
+
+_OUTGOING_LOAD_DIRECT_CYPHER = (
+    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[r2:IMPL|NAND]->(m) "
+    "WHERE (m.is_operator IS NULL OR m.is_operator = false) "
+    "  AND m.op_type IS NULL "
+    f"  AND {epistemic_disjunction('m')} "
+    f"RETURN n.id, id(r2), type(r2), {epistemic_identity('m')}"
+)
+
+
+def _is_op_edge_visible(
+    r_idx: int | None,
+    peers: list[tuple[str, int | None]],
+    op_id: str | None,
+    visible_ids: frozenset[str],
+) -> bool:
+    """Return True iff an operator edge is backed by caller-visible peer(s).
+
+    - When ``r_idx > 0`` (target slot), prefer ``idx == 0`` (source slot) peers
+      so a hidden source is never masked by a visible sibling target.
+    - When ``r_idx == 0`` (source slot), prefer ``idx > 0`` (target slot) peers.
+    - When no peers exist (sourceless operator), fall back to ``op_id``
+      (fail-closed).
+    """
+    if not peers:
+        return is_id_visible(op_id, visible_ids)
+    if r_idx is not None and r_idx > 0:
+        sources = [pid for pid, pidx in peers if pidx == 0 or pidx is None]
+        return any(is_id_visible(pid, visible_ids) for pid in sources)
+    elif r_idx == 0:
+        targets = [pid for pid, pidx in peers if pidx is None or pidx > 0]
+        return any(is_id_visible(pid, visible_ids) for pid in targets)
+    return any(is_id_visible(pid, visible_ids) for pid, _ in peers)
+
+
+def _collect_visible_op_edges(
+    graph,
+    ids: list[str],
+    visible_ids: frozenset[str],
+    *,
+    labels: tuple[str, ...] = EPISTEMIC_LABELS,
+    explicit_operator_only: bool = False,
+) -> dict[str, int] | None:
+    """Count caller-visible incident ``(n)-[r:IMPL|NAND]-(op)`` edges per id.
+
+    Returns ``None`` on query failure so callers fail closed to 0.
+    """
+    counts: dict[str, int] = {cid: 0 for cid in ids}
+    params = {"ids": ids}
+    # (pid, edge_id) -> (r_idx, op_id, [(peer_id, peer_idx), ...])
+    by_edge: dict[tuple[str, object], tuple[int | None, str | None, list[tuple[str, int | None]]]] = {}
+    for label in labels:
+        try:
+            rows = _graph_ro_query(
+                graph, _for_label(_OP_INCIDENT_EP_EDGES_CYPHER, label), params,
+            )
+        except Exception as e:
+            logger.debug("ep_visibility op degree check failed (%s): %s", label, e)
+            return None
+        for row in rows:
+            if len(row) < 9 or not row[0]:
+                continue
+            pid = row[0]
+            if not is_id_visible(pid, visible_ids):
+                continue
+            edge_id = row[1]
+            is_explicit_op = bool(row[2])
+            if explicit_operator_only and not is_explicit_op:
+                continue
+            r_idx = int(row[3]) if row[3] is not None else None
+            src_id = row[4]
+            ri_idx = int(row[5]) if row[5] is not None else None
+            peer_id = row[6]
+            rp_idx = int(row[7]) if row[7] is not None else None
+            op_id = row[8]
+            entry = by_edge.get((pid, edge_id))
+            if entry is None:
+                entry = (r_idx, op_id, [])
+                by_edge[(pid, edge_id)] = entry
+            if src_id is not None:
+                entry[2].append((src_id, ri_idx))
+            if peer_id is not None:
+                entry[2].append((peer_id, rp_idx))
+    for (pid, _edge_id), (r_idx, op_id, peers) in by_edge.items():
+        if _is_op_edge_visible(r_idx, peers, op_id, visible_ids) and pid in counts:
+            counts[pid] += 1
+    return counts
+
+
+def visible_operator_ep_degrees(
+    graph,
+    claim_ids: list[str],
+    visible_ids: frozenset[str],
+    *,
+    labels: tuple[str, ...] = EPISTEMIC_LABELS,
+) -> dict[str, int]:
+    """Caller-visible operator-edge degree for :class:`GraphRanker` (#16596 P2).
+
+    Mirrors ``GraphRanker._fetch_point_signals``'s
+    ``(n)-[r:IMPL|NAND]-(:Point {is_operator: true})`` degree strictly over
+    edges whose peer / effective source is in *visible_ids*. Fails closed to 0.
+    """
+    out: dict[str, int] = {cid: 0 for cid in claim_ids}
+    if not claim_ids or graph is None:
+        return out
+    ids = list(dict.fromkeys(cid for cid in claim_ids if cid))
+    if not ids:
+        return out
+    op_counts = _collect_visible_op_edges(
+        graph, ids, visible_ids, labels=labels, explicit_operator_only=True,
+    )
+    if op_counts is None:
+        return out
+    for cid in out:
+        out[cid] = op_counts.get(cid, 0)
+    return out
+
+
+def visible_state_ep_degrees(
+    graph,
+    claim_ids: list[str],
+    visible_ids: frozenset[str],
+    *,
+    labels: tuple[str, ...] = EPISTEMIC_LABELS,
+) -> dict[str, int]:
+    """Caller-visible degree centrality for :class:`StateRanker` (#16596 P2).
+
+    Mirrors ``StateRanker._fetch_point_signals`` (incident ``IMPL|NAND`` edges
+    + outgoing ``about*`` edges), counting ONLY direct/operator ``IMPL|NAND``
+    edges whose peer / effective source is in *visible_ids* and outgoing
+    ``about*`` edges whose target entity (Point, Object, Subject, Event,
+    Source, etc.) is in *visible_ids*. Fails closed to 0 on query error.
+    """
+    out: dict[str, int] = {cid: 0 for cid in claim_ids}
+    if not claim_ids or graph is None:
+        return out
+    ids = list(dict.fromkeys(cid for cid in claim_ids if cid))
+    if not ids:
+        return out
+
+    op_counts = _collect_visible_op_edges(
+        graph, ids, visible_ids, labels=labels, explicit_operator_only=False,
+    )
+    if op_counts is None:
+        return out
+
+    params = {"ids": ids}
+    direct_seen: set[tuple[str, object]] = set()
+    about_seen: set[tuple[str, object]] = set()
+    for label in labels:
+        try:
+            direct_rows = _graph_ro_query(
+                graph, _for_label(_DIRECT_INCIDENT_EP_EDGES_CYPHER, label), params,
+            )
+            about_rows = _graph_ro_query(
+                graph, _for_label(_STATE_ABOUT_EDGES_CYPHER, label), params,
+            )
+        except Exception as e:
+            logger.debug("ep_visibility state degree check failed (%s): %s", label, e)
+            return out
+        for row in direct_rows:
+            if len(row) < 3 or not row[0]:
+                continue
+            pid, edge_id, peer_id = row[0], row[1], row[2]
+            if is_id_visible(pid, visible_ids) and is_id_visible(peer_id, visible_ids):
+                direct_seen.add((pid, edge_id))
+        for row in about_rows:
+            if len(row) < 3 or not row[0]:
+                continue
+            pid, edge_id, target_id = row[0], row[1], row[2]
+            target_url = row[3] if len(row) > 3 else None
+            if not is_id_visible(pid, visible_ids):
+                continue
+            if not (
+                is_id_visible(target_id, visible_ids)
+                or (target_url is not None and is_id_visible(target_url, visible_ids))
+            ):
+                continue
+            about_seen.add((pid, edge_id))
+
+    for cid in out:
+        out[cid] = op_counts.get(cid, 0)
+    for pid, _edge_id in direct_seen:
+        if pid in out:
+            out[pid] += 1
+    for pid, _edge_id in about_seen:
+        if pid in out:
+            out[pid] += 1
+    return out
+
+
+def visible_outgoing_load_counts(
+    graph,
+    claim_ids: list[str],
+    visible_ids: frozenset[str],
+    *,
+    labels: tuple[str, ...] = EPISTEMIC_LABELS,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Caller-visible ``(outgoing_impl, outgoing_nand)`` for :class:`GapsRanker`
+    (#16596 P2).
+
+    Mirrors ``GapsRanker._fetch_load_signals`` strictly over outgoing direct and
+    operator-mediated (``idx=0``) ``IMPL|NAND`` edges whose target is visible in
+    *visible_ids*. Fails closed to 0 on query error.
+    """
+    out_impl: dict[str, int] = {cid: 0 for cid in claim_ids}
+    out_nand: dict[str, int] = {cid: 0 for cid in claim_ids}
+    if not claim_ids or graph is None:
+        return out_impl, out_nand
+    ids = list(dict.fromkeys(cid for cid in claim_ids if cid))
+    if not ids:
+        return out_impl, out_nand
+
+    params = {"ids": ids}
+    # (pid, edge_id) -> (edge_type, [target_ids], op_id)
+    op_edges: dict[tuple[str, object], tuple[str, list[str], str | None]] = {}
+    direct_edges: set[tuple[str, object, str]] = set()
+
+    for label in labels:
+        try:
+            op_rows = _graph_ro_query(
+                graph, _for_label(_OUTGOING_LOAD_OP_CYPHER, label), params,
+            )
+            dir_rows = _graph_ro_query(
+                graph, _for_label(_OUTGOING_LOAD_DIRECT_CYPHER, label), params,
+            )
+        except Exception as e:
+            logger.debug("ep_visibility outgoing load check failed (%s): %s", label, e)
+            return out_impl, out_nand
+        for row in op_rows:
+            if len(row) < 6 or not row[0]:
+                continue
+            pid, edge_id, edge_type, tgt_id, peer_id, op_id = (
+                row[0], row[1], row[2], row[3], row[4], row[5],
+            )
+            if not is_id_visible(pid, visible_ids):
+                continue
+            entry = op_edges.get((pid, edge_id))
+            if entry is None:
+                entry = (edge_type, [], op_id)
+                op_edges[(pid, edge_id)] = entry
+            if tgt_id is not None:
+                entry[1].append(tgt_id)
+            if peer_id is not None:
+                entry[1].append(peer_id)
+        for row in dir_rows:
+            if len(row) < 4 or not row[0]:
+                continue
+            pid, edge_id, edge_type, target_id = row[0], row[1], row[2], row[3]
+            if is_id_visible(pid, visible_ids) and is_id_visible(target_id, visible_ids):
+                direct_edges.add((pid, edge_id, edge_type))
+
+    for (pid, _edge_id), (edge_type, target_ids, op_id) in op_edges.items():
+        if target_ids:
+            visible = any(is_id_visible(tid, visible_ids) for tid in target_ids)
+        else:
+            visible = is_id_visible(op_id, visible_ids)
+        if not visible:
+            continue
+        if edge_type == "IMPL" and pid in out_impl:
+            out_impl[pid] += 1
+        elif edge_type == "NAND" and pid in out_nand:
+            out_nand[pid] += 1
+
+    for pid, _edge_id, edge_type in direct_edges:
+        if edge_type == "IMPL" and pid in out_impl:
+            out_impl[pid] += 1
+        elif edge_type == "NAND" and pid in out_nand:
+            out_nand[pid] += 1
+
+    return out_impl, out_nand
+
+
+# ── Bounded relationship & state-recall visibility helpers (#16596 review) ───
+
+_OP_PARTICIPATING_INPUTS_CYPHER = (
+    "MATCH (op:Point) WHERE op.id IN $op_ids "
+    "  AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+    "WITH op "
+    "MATCH (src)-[:INPUT]->(op) "
+    "WHERE (src.is_operator = false OR src.is_operator IS NULL) "
+    "  AND src.op_type IS NULL "
+    f"RETURN op.id, {epistemic_identity('src')}"
+)
+
+_OP_PARTICIPATING_MEMBERS_CYPHER = (
+    "MATCH (op:Point) WHERE op.id IN $op_ids "
+    "  AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+    "WITH op "
+    "MATCH (op)-[r2:IMPL|NAND|hasPart]-(ep) "
+    "WHERE (ep.is_operator = false OR ep.is_operator IS NULL) "
+    "  AND ep.op_type IS NULL "
+    "  AND NOT (op)-[:mitigated_by]->(ep) "
+    f"RETURN op.id, type(r2), {epistemic_identity('ep')}"
+)
+
+
+def operator_visible_endpoints(
+    graph,
+    op_ids: list[str],
+    visible_ids: frozenset[str],
+) -> tuple[set[str], dict[tuple[str, str], int]]:
+    """Inspect participating endpoints of operator nodes under *visible_ids*.
+
+    Returns ``(ops_with_hidden, vis_op_family)`` where:
+    - ``ops_with_hidden`` contains every operator ID that has at least one
+      participating non-operator endpoint (via ``:INPUT`` or ``:IMPL|NAND|hasPart``)
+      excluded from *visible_ids*, or no resolved endpoints and an invisible
+      ``op.id`` (fail-closed).
+    - ``vis_op_family`` maps ``(op_id, rel_type)`` to the caller-visible
+      endpoint count strictly for operators NOT in ``ops_with_hidden``.
+
+    Raises on query error so callers (such as ``get_relationships_bounded``)
+    can fail closed and record their decoration error.
+    """
+    if not op_ids:
+        return set(), {}
+    ids = list(dict.fromkeys(oid for oid in op_ids if oid))
+    if not ids:
+        return set(), {}
+    if graph is None:
+        return set(ids), {}
+
+    params = {"op_ids": ids}
+    input_rows = _graph_ro_query(graph, _OP_PARTICIPATING_INPUTS_CYPHER, params)
+    member_rows = _graph_ro_query(graph, _OP_PARTICIPATING_MEMBERS_CYPHER, params)
+
+    ops_with_hidden: set[str] = set()
+    ops_with_resolved: set[str] = set()
+    raw_family: dict[tuple[str, str], int] = {}
+
+    for row in input_rows:
+        if len(row) < 2 or not row[0]:
+            continue
+        oid, src_id = row[0], row[1]
+        if src_id is not None:
+            ops_with_resolved.add(oid)
+            if not is_id_visible(src_id, visible_ids):
+                ops_with_hidden.add(oid)
+
+    for row in member_rows:
+        if len(row) < 3 or not row[0]:
+            continue
+        oid, rel_type, ep_id = row[0], row[1], row[2]
+        if ep_id is not None:
+            ops_with_resolved.add(oid)
+            if is_id_visible(ep_id, visible_ids):
+                raw_family[(oid, rel_type)] = raw_family.get((oid, rel_type), 0) + 1
+            else:
+                ops_with_hidden.add(oid)
+
+    for oid in ids:
+        if oid not in ops_with_resolved and not is_id_visible(oid, visible_ids):
+            ops_with_hidden.add(oid)
+
+    vis_op_family = {
+        key: count
+        for key, count in raw_family.items()
+        if key[0] not in ops_with_hidden
+    }
+    return ops_with_hidden, vis_op_family
+
+
+def is_operator_payload(props: Any, labels: Any = None) -> bool:
+    """Return True when *props* or *labels* identify an operator node (#16596)."""
+    if labels and "Operator" in labels:
+        return True
+    if not isinstance(props, dict):
+        return False
+    return bool(props.get("op_type")) or props.get("is_operator") in (True, "true")
+
+
+def filter_visible_operator_rows(
+    graph: Any,
+    rows: list[dict],
+    visible_ids: frozenset[str] | None,
+) -> list[dict]:
+    """Drop operator rows whose participating endpoints are hidden or unverifiable (#16596)."""
+    if visible_ids is None or not rows:
+        return rows
+    if not any(isinstance(r, dict) and is_operator_payload(r) for r in rows):
+        return rows
+    op_ids = list(dict.fromkeys(
+        str(r["id"])
+        for r in rows
+        if isinstance(r, dict) and is_operator_payload(r) and r.get("id")
+    ))
+    if not op_ids:
+        ops_with_hidden: set[str] = set()
+    elif graph is None:
+        ops_with_hidden = set(op_ids)
+    else:
+        try:
+            ops_with_hidden, _ = operator_visible_endpoints(graph, op_ids, visible_ids)
+        except Exception:
+            ops_with_hidden = set(op_ids)
+    return [
+        r for r in rows
+        if not (
+            isinstance(r, dict)
+            and is_operator_payload(r)
+            and (not r.get("id") or str(r["id"]) in ops_with_hidden)
+        )
+    ]
+
+
+_STATE_COUNTER_EVIDENCE_CYPHER = (
+    "MATCH (n:Point) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (c:Point)-[r:NAND]->(n) "
+    "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+    "  WHERE (c.is_operator = true OR c.op_type IS NOT NULL) "
+    "    AND id(src) <> id(n) "
+    "    AND (src.is_operator = false OR src.is_operator IS NULL) "
+    "    AND src.op_type IS NULL "
+    "OPTIONAL MATCH (c)-[rp:NAND]->(peer) "
+    "  WHERE (c.is_operator = true OR c.op_type IS NOT NULL) "
+    "    AND id(peer) <> id(n) "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    "RETURN n.id, id(r), c.id, coalesce(c.label, c.content, ''), "
+    "  coalesce(c.is_operator, false), coalesce(c.op_type, ''), "
+    "  r.idx, "
+    "  CASE WHEN (c.is_operator = true OR c.op_type IS NOT NULL) "
+    "       THEN c.direction ELSE r.direction END, "
+    f"  {epistemic_identity('src')}, ri.idx, "
+    f"  {epistemic_identity('peer')}, rp.idx"
+)
+
+_STATE_COUNTER_EVIDENCE_OUT_DIRECT_CYPHER = (
+    "MATCH (n:Point) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (n)-[r:NAND]->(c:Point) "
+    "WHERE id(c) <> id(n) "
+    "  AND (c.is_operator = false OR c.is_operator IS NULL) "
+    "  AND c.op_type IS NULL "
+    "RETURN n.id, id(r), c.id, coalesce(c.label, c.content, ''), r.direction"
+)
+
+_STATE_ARGUMENTS_CYPHER = (
+    "MATCH (n:Point) WHERE n.id IN $ids "
+    "WITH n "
+    "MATCH (op:Point)-[r:IMPL|NAND|hasPart]-(n) "
+    "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+    "OPTIONAL MATCH (src)-[ri:INPUT]->(op) "
+    "  WHERE id(src) <> id(n) "
+    "    AND (src.is_operator = false OR src.is_operator IS NULL) "
+    "    AND src.op_type IS NULL "
+    "OPTIONAL MATCH (op)-[rp:IMPL|NAND|hasPart]-(peer) "
+    "  WHERE id(peer) <> id(n) "
+    "    AND (peer.is_operator = false OR peer.is_operator IS NULL) "
+    "    AND peer.op_type IS NULL "
+    "    AND NOT (op)-[:mitigated_by]->(peer) "
+    "RETURN n.id, id(r), op.id, op.label, op.op_type, "
+    "  coalesce(op.annotator_precision, op.precision, $n), type(r), "
+    f"  {epistemic_identity('src')}, {epistemic_identity('peer')}"
+)
+
+
+def visible_state_counter_evidence(
+    graph,
+    point_ids: list[str],
+    visible_ids: frozenset[str],
+) -> dict[str, list[dict]]:
+    """Caller-visible counter-evidence (NANDing points/operators) for state recall.
+
+    Direct statement-point NANDers are dropped unless their ID is in
+    *visible_ids*. NAND operators are kept only when their effective incoming
+    counterargument peers are all in *visible_ids* (or, for sourceless
+    operators, ``op.id`` itself is in *visible_ids*). Fails closed to ``{}``.
+    """
+    if not point_ids or not visible_ids or graph is None:
+        return {}
+    query_ids = [pid for pid in point_ids if is_id_visible(pid, visible_ids)]
+    if not query_ids:
+        return {}
+    try:
+        rows = _graph_ro_query(
+            graph, _STATE_COUNTER_EVIDENCE_CYPHER, {"ids": query_ids},
+        )
+        out_rows = _graph_ro_query(
+            graph, _STATE_COUNTER_EVIDENCE_OUT_DIRECT_CYPHER, {"ids": query_ids},
+        )
+    except Exception as e:
+        logger.debug("ep_visibility state counter_evidence failed: %s", e)
+        return {}
+
+    by_edge: dict[
+        tuple[str, object],
+        tuple[str, str, bool, str, int | None, str | None, list[tuple[str, int | None]]],
+    ] = {}
+    for row in rows:
+        if len(row) < 12 or not row[0]:
+            continue
+        (
+            target_id, edge_id, cid, text, is_op, op_type,
+            r_idx, direction, src_id, ri_idx, peer_id, rp_idx,
+        ) = (
+            row[0], row[1], row[2], row[3] or "", bool(row[4]), row[5] or "",
+            int(row[6]) if row[6] is not None else None, row[7],
+            row[8], int(row[9]) if row[9] is not None else None,
+            row[10], int(row[11]) if row[11] is not None else None,
+        )
+        if not is_id_visible(target_id, visible_ids):
+            continue
+        key = (target_id, edge_id)
+        if key not in by_edge:
+            by_edge[key] = (cid, text, is_op, op_type, r_idx, direction, [])
+        peers = by_edge[key][6]
+        if src_id is not None:
+            peers.append((src_id, ri_idx))
+        if peer_id is not None:
+            peers.append((peer_id, rp_idx))
+
+    out: dict[str, list[dict]] = {}
+    for (target_id, _edge_id), (cid, text, is_op, op_type, r_idx, direction, peers) in by_edge.items():
+        if is_op or op_type:
+            eff_peers, is_incoming = _nand_op_counterargument_peers(
+                r_idx, direction, peers, cid,
+            )
+            if not is_incoming or not eff_peers:
+                continue
+            if not all(is_id_visible(eid, visible_ids) for eid in eff_peers):
+                continue
+            if is_op and not text:
+                text = f"[NAND operator{(' ' + op_type) if op_type else ''}]"
+        else:
+            fwd, _bwd = direction_flows(direction)
+            if not fwd or not is_id_visible(cid, visible_ids):
+                continue
+        out.setdefault(target_id, []).append(
+            {"id": cid, "content": text or "", "is_operator": bool(is_op)}
+        )
+    for row in out_rows:
+        if len(row) < 5 or not row[0]:
+            continue
+        target_id, _edge_id, cid, text, direction = (
+            row[0], row[1], row[2], row[3] or "", row[4],
+        )
+        _fwd, bwd = direction_flows(direction)
+        if not bwd:
+            continue
+        if not is_id_visible(target_id, visible_ids) or not is_id_visible(cid, visible_ids):
+            continue
+        out.setdefault(target_id, []).append(
+            {"id": cid, "content": text or "", "is_operator": False}
+        )
+    return out
+
+
+def visible_state_arguments(
+    graph,
+    point_ids: list[str],
+    visible_ids: frozenset[str],
+    *,
+    neutral_precision: float,
+    read_stored_number,
+) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:
+    """Caller-visible operators (arguments + NANDs) for state recall.
+
+    Drops any operator that has a participating non-operator peer outside
+    *visible_ids* (or a sourceless operator whose own ``op.id`` is outside
+    *visible_ids*). Fails closed to ``({}, {})``.
+    """
+    if not point_ids or not visible_ids or graph is None:
+        return {}, {}
+    query_ids = [pid for pid in point_ids if is_id_visible(pid, visible_ids)]
+    if not query_ids:
+        return {}, {}
+    try:
+        rows = _graph_ro_query(
+            graph,
+            _STATE_ARGUMENTS_CYPHER,
+            {"ids": query_ids, "n": neutral_precision},
+        )
+    except Exception as e:
+        logger.debug("ep_visibility state arguments failed: %s", e)
+        return {}, {}
+
+    by_edge: dict[
+        tuple[str, object],
+        tuple[str, str, str, object, str, list[str]],
+    ] = {}
+    for row in rows:
+        if len(row) < 9 or not row[0]:
+            continue
+        nid, edge_id, op_id, label, op_type, precision, rel, src_id, peer_id = (
+            row[0], row[1], row[2], row[3] or "", row[4] or "",
+            row[5], row[6], row[7], row[8],
+        )
+        if not is_id_visible(nid, visible_ids):
+            continue
+        key = (nid, edge_id)
+        if key not in by_edge:
+            by_edge[key] = (op_id, label, op_type, precision, rel, [])
+        peers = by_edge[key][5]
+        if src_id is not None:
+            peers.append(src_id)
+        if peer_id is not None:
+            peers.append(peer_id)
+
+    args: dict[str, list[dict]] = {}
+    nands: dict[str, list[dict]] = {}
+    for (nid, _edge_id), (op_id, label, op_type, precision, rel, peers) in by_edge.items():
+        if peers:
+            if not all(is_id_visible(eid, visible_ids) for eid in peers):
+                continue
+        elif not is_id_visible(op_id, visible_ids):
+            continue
+        op = {
+            "id": op_id,
+            "label": label,
+            "op_type": op_type,
+            "precision": round(read_stored_number(precision, neutral_precision), 4),
+            "mechanism": rel,
+        }
+        if rel == "NAND":
+            nands.setdefault(nid, []).append(op)
+        else:
+            args.setdefault(nid, []).append(op)
+
+    for nid in args:
+        args[nid].sort(key=lambda o: o["precision"], reverse=True)
+        args[nid] = args[nid][:3]
+    for nid in nands:
+        nands[nid].sort(key=lambda o: o["precision"], reverse=True)
+        nands[nid] = nands[nid][:5]
+    return args, nands

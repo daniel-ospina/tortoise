@@ -32,6 +32,7 @@ from urllib.parse import quote, urlsplit
 
 import yaml
 
+from tortoise.ep_visibility import internal_ep_props_to_strip
 from tortoise.live import DRAFT_STATUS, TERMINAL_EXCLUDED_STATUSES, is_position_ended
 
 # ⛔ ONE SPELLING OF THE HEAL-WATERMARK KEY. `projection` states the rule the previous
@@ -98,6 +99,8 @@ INTERNAL_STRIP_PROPS: frozenset[str] = frozenset({
     "document_bytes",
     "ep_dirty",
     "ep_dirty_at",
+    "ep_support_pressure",
+    "ep_attack_pressure",
     "__dump_id",
     "_graph_id",
     "_nid",
@@ -174,7 +177,11 @@ _LABEL_PRIORITY: tuple[str, ...] = (
 
 
 def _is_internal_prop(key: str) -> bool:
-    return key in INTERNAL_STRIP_PROPS or key.startswith("_")
+    return (
+        key in internal_ep_props_to_strip()
+        or key in INTERNAL_STRIP_PROPS
+        or key.startswith("_")
+    )
 
 
 def _strip_and_redact_value(
