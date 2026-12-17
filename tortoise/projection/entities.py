@@ -5955,11 +5955,15 @@ class _EntityHandlers:
                 # `graph-scripts/backfill_embeddings.py`; `_defer_derived_embedding_allowed`
                 # mirrors the #5008 gate and replay suppression, and a queue
                 # decline falls back to the synchronous encode.
-                if _defer_derived_embedding_allowed(name):
-                    _deferred_text = name
-                else:
-                    embedding = derived_embedding.encode(
-                        name, self.required_embedding_dim, bounded=True)
+                _deferred_text = (
+                    name if _defer_derived_embedding_allowed(name) else None)
+                # Unconditional store statement inside the #13610 mirror gate
+                # (`tools/strip_graph_entity_vectors.py::_fold_consults_gate`
+                # must see the gated branch STORE the vector).
+                embedding = (
+                    None if _deferred_text is not None
+                    else derived_embedding.encode(
+                        name, self.required_embedding_dim, bounded=True))
             except Exception:
                 pass
         # #1918: canonical id must win on MATCH too — parity with the #1155
@@ -6211,12 +6215,16 @@ class _EntityHandlers:
                     "ObjectRegistered", ev).text
                 # #16529 — the Object twin of `_upsert_subject`'s opt-in async
                 # hook (sync default untouched; submits AFTER the MERGE below).
-                if _defer_derived_embedding_allowed(_object_text):
-                    _deferred_text_obj = _object_text
-                else:
-                    embedding = derived_embedding.encode(
+                _deferred_text_obj = (
+                    _object_text
+                    if _defer_derived_embedding_allowed(_object_text) else None)
+                # Unconditional store statement inside the #13610 mirror gate
+                # (see `_upsert_subject`).
+                embedding = (
+                    None if _deferred_text_obj is not None
+                    else derived_embedding.encode(
                         _object_text, self.required_embedding_dim,
-                        bounded=True)
+                        bounded=True))
             except Exception:
                 pass
         # #1155-P1: canonical id must win on MATCH too. The produces-edge

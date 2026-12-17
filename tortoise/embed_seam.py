@@ -1864,11 +1864,14 @@ def submit_write_async(
     """Queue a batch for background write-embedding (#16529).
 
     Returns ``False`` when the lever is OFF (the caller keeps its synchronous
-    default) or when the bounded queue declined the item — in the decline case
-    ``dropped_full`` is incremented, ``on_decline`` is invoked and a latched
-    repair hint names ``tools/record_vector_backfill.py`` /
-    ``graph-scripts/backfill_embeddings.py``. ``True`` means accepted; the
-    worker drains it through :func:`encode_texts`.
+    default) or when the bounded queue declined the item at SUBMIT time — in the
+    decline case a counter is incremented and ``on_decline`` is invoked. No
+    repair hint is logged for a submit-time decline: the caller answers it with
+    its synchronous encode, so the row is embedded (runbook §4.1.1e). ``True``
+    means accepted; the worker drains it through :func:`encode_texts`, and an
+    ACCEPTED item that later fails or is dropped by a stopped/timed-out
+    shutdown does emit the latched repair hint naming
+    ``tools/record_vector_backfill.py`` / ``graph-scripts/backfill_embeddings.py``.
     """
     if not resolve_write_async_enabled():
         return False

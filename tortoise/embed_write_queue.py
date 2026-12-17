@@ -539,6 +539,7 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
             f"apply_deferred_embedding refuses an empty vector for {label} "
             f"({key_value})")
     from .projection import _live_write_scope
+    from .projection.entities import _derived_mirror_required
     from .vector_write import (
         _embedding_door,
         clear_then_set_prefix,
@@ -548,11 +549,17 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
     emb = [float(x) for x in vector]
     key = (label, key_value)
     if label == "Subject":
+        # #13610: a deferred item enqueued while the graph copy was required
+        # must not re-create the vector after coverage verification retired it.
+        if not _derived_mirror_required("subject"):
+            return False
         cypher = ("MATCH (n:Subject {id: $key}) "
                   + clear_then_set_prefix("n", "$emb")
                   + "SET " + set_embedding_clause("n", "$emb")
                   + " RETURN count(n) AS landed")
     elif label == "Object":
+        if not _derived_mirror_required("object"):
+            return False
         cypher = ("MATCH (n:Object {id: $key}) "
                   + clear_then_set_prefix("n", "$emb")
                   + "SET " + set_embedding_clause("n", "$emb")

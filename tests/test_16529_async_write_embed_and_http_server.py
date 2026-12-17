@@ -195,15 +195,17 @@ def test_backing_failure_declines_and_names_the_repair(caplog):
     q = WriteEmbedQueue(max_queue=4, embed_fn=_boom)
     declines: list[str] = []
     try:
-        assert q.submit(["x"], on_vectors=lambda rows: None,
-                        on_decline=declines.append, label="fail-test")
-        assert _wait_until(lambda: q.stats()["failed"] == 1)
+        with caplog.at_level(logging.WARNING,
+                             logger="tortoise.embed_write_queue"):
+            assert q.submit(["x"], on_vectors=lambda rows: None,
+                            on_decline=declines.append, label="fail-test")
+            assert _wait_until(lambda: q.stats()["failed"] == 1)
         stats = q.stats()
         assert stats["completed"] == 0
         assert "backing exploded" in (stats["last_error"] or "")
         assert any("backing exploded" in d for d in declines), declines
-        with caplog.at_level(logging.WARNING):
-            embed_write_queue._note_repair_hint("fail-test", "second failure")
+        # The worker's own decline emits the latched repair hint (no manual
+        # `_note_repair_hint` call): an ACCEPTED item that fails is vectorless.
         assert "tools/record_vector_backfill.py" in caplog.text
         assert "graph-scripts/backfill_embeddings.py" in caplog.text
     finally:
@@ -323,7 +325,9 @@ def test_generation_state_bounded_and_freshness_guard_holds_after_churn():
     assert ("Subject", "sub-churn") not in ewq._WRITE_GEN
 
 
-def test_stop_without_drain_declines_pending_and_is_prompt():
+def test_stop_without_drain_declines_pending_and_is_prompt(caplog):
+    import logging
+
     gated = _GatedEmbed()
     q = WriteEmbedQueue(max_queue=4, embed_fn=gated)
     declines: list[str] = []
@@ -333,7 +337,8 @@ def test_stop_without_drain_declines_pending_and_is_prompt():
     assert q.submit(["second"], on_vectors=lambda rows: None,
                     on_decline=declines.append, label="stop-test")
     started = time.monotonic()
-    gone = q.stop(drain=False, timeout=0.5)
+    with caplog.at_level(logging.WARNING, logger="tortoise.embed_write_queue"):
+        gone = q.stop(drain=False, timeout=0.5)
     elapsed = time.monotonic() - started
     assert elapsed < 2.0
     # The blocked in-flight item keeps the consumer alive, but the pending item
@@ -343,6 +348,10 @@ def test_stop_without_drain_declines_pending_and_is_prompt():
     assert stats["failed"] >= 1
     assert stats["dropped_full"] == 0
     assert any("queue_stopped_before_encode" in d for d in declines), declines
+    # An ACCEPTED item dropped by a stopped shutdown remains vectorless and
+    # DOES emit the repair hint.
+    assert "tools/record_vector_backfill.py" in caplog.text
+    assert "graph-scripts/backfill_embeddings.py" in caplog.text
     gated.release.set()
     assert _wait_until(lambda: q.stop(drain=False, timeout=2.0))
     assert gone in (True, False)
