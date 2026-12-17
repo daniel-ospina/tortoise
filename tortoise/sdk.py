@@ -56088,6 +56088,27 @@ class TortoiseSDK:
             total_objects = int(object_rows[0][0]) if object_rows else 0
             if total_objects == 0:
                 if not semantic_hits:
+                    # #16155 / #8447: a truncated read never PROVES emptiness —
+                    # the matches this read could not see are unreachable, so
+                    # the "nothing to pull / run enable" absence claim must not
+                    # be asserted from it. The marker is what tells a truncated
+                    # zero-Object zero-hit read apart from a complete one; the
+                    # complete arm below keeps its `no_prior_knowledge=True`
+                    # answer and the caller may not re-offer setup advice over
+                    # a store it could not read.
+                    if _trunc_out.get("truncated"):
+                        return _with_truncation({
+                            "has_prior": False,
+                            "no_prior_knowledge": False,
+                            "repo_not_indexed": False,
+                            "data_points": [],
+                            "insight": "No graph matches among the matches this "
+                                        "read could see — the read was TRUNCATED "
+                                        "(see `truncated`), so absence is NOT "
+                                        "proven.",
+                            "more_in_graph": None,
+                            "repo_stats": repo_stats,
+                        })
                     return _with_truncation({
                         "has_prior": False,
                         "no_prior_knowledge": True,
