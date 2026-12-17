@@ -4,8 +4,8 @@
 ``EXTRACTOR-V4-ARCHITECTURE.md`` §4.2 names as missing work — *"swapping Jev in
 requires an adapter, a prompt, and a parser … it is work, not a config flag."*
 It is the seam **between** a decision-only model and the steps that need one —
-``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v2``
-(``#15834``) for the four-way contradiction/replacement/entailment/neutral relation
+``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v3``
+(``#15834``, bumped by ``#16622``) for the four-way contradiction/replacement/entailment/neutral relation
 question the ingest seam asks. It is not a step: it holds no pipeline vocabulary
 beyond the verdict words its callers declare (``KEEP`` / ``NOOP`` / ``DISCARD``
 for ``vet_gate``) and the ``_NLI_CRITERIA`` relation legend its own prompt carries.
@@ -236,7 +236,7 @@ CLASSIFY_PROMPT = "classify-v2"
 #: :data:`CLASSIFY_PROMPT` because entity-kind classification asks "which kind is
 #: element id=…" with bare `{k: k}` criteria, which scored 0/11 replacements and
 #: 32/55 false alarms on `evals/claim-relations`.
-NLI_PROMPT = "nli-v2"
+NLI_PROMPT = "nli-v3"
 RELATION_PROMPT = "relation-choose-v1"
 
 #: Rule id on a real verdict — the seam's answers are recognisable in

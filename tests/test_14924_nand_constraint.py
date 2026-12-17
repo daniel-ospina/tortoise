@@ -7634,6 +7634,9 @@ class TestPersonUnitSpellingsAndRanges14936:
             "The Acme licence covers 25 staff members seats.",
             "The vendor billed 25 staff members hours for the Acme licence.",
             "Acme is reviewing 25 engineers reports for the Acme licence.",
+            "We need 25 staff-member seats for the Acme licence.",
+            "We need 25 head on collisions with the Acme licence.",
+            "The legal team signed 25 heads up alerts for the Acme licence.",
         ):
             assert extract_quantities(non_person) == [], non_person
 
@@ -7643,7 +7646,10 @@ class TestPersonUnitSpellingsAndRanges14936:
             ("The Acme licence covers 25 staff members.", 25),
             ("The Acme licence covers 25 engineers.", 25),
             ("The Acme licence covers 25 staff.", 25),
+            ("The Acme licence covers 25 staff-members.", 25),
             ("The Acme licence covers 25 heads.", 25),
+            ("The Acme licence covers 25 head-chefs.", 25),
+            ("The Acme licence covers 25 head-coaches.", 25),
         ):
             qs = extract_quantities(sample)
             assert len(qs) == 1, (sample, qs)
@@ -7696,6 +7702,7 @@ class TestPersonUnitSpellingsAndRanges14936:
         for repeated, expected_verbatim in (
             ("We need between 10 engineers and 30 engineers to have access.", "10 engineers"),
             ("Between 10 staff members and 25 staff members need access to the Acme licence.", "10 staff members"),
+            ("We need between 10 staff-members and 25 staff-members to use the Acme licence.", "10 staff-members"),
         ):
             assert extract_quantities(repeated) == [
                 Quantity(value=Fraction(10, 1), unit="person", verbatim=expected_verbatim)

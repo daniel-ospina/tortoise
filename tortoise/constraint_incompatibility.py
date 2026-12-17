@@ -2174,7 +2174,7 @@ _COUNT = re.compile(
     # the cap costs no recall and makes the scan linear.
     r"\b(?P<num>\d[\d,]{0,24})\s*(?P<unit>"
     + "|".join(
-        k.replace(" ", r"\s+") for k in sorted(_COUNT_UNITS, key=len, reverse=True)
+        k.replace(" ", r"[\s\-]+") for k in sorted(_COUNT_UNITS, key=len, reverse=True)
     ) + r")\b",
     re.IGNORECASE)
 
@@ -2182,8 +2182,10 @@ _COUNT = re.compile(
 #: comparison, livestock, produce, or document rather than people (#14936).
 _NON_PERSON_HEAD_AFTER = re.compile(
     r"^(?:[ \t\-\u2013\u2014]+to[ \t\-\u2013\u2014]+head\b"
-    # Any hyphenated compound (`head-on`, `head-up`, `head-office`, `head-to-head`).
-    r"|[\-\u2013\u2014][A-Za-z]"
+    r"|[ \t]+up\b"
+    r"|[\-\u2013\u2014](?:up|on)\b"
+    # `head on collisions` — keep `heads on site` (people) allowed.
+    r"|[ \t]+on[ \t]+(?:collisions?|crashes?|crash|impacts?|attacks?|approaches?|views?|competitions?|matches?|tests?|encounters?|races?)\b"
     r"|(?:[ \t]+|[\-\u2013\u2014])(?:offices?|quarters?|lights?|lines?|sets?|phones?|aches?|winds?|way|starts?|counts?|room|first)\b"
     r"|[ \t]+of[ \t]+(?:terms|agreements?|state|households?|cattle|livestock|sheep|poultry|chickens?|pork|beef|fish|grain|corn|wheat|hay|produce|fruit|flowers|trees?|lettuce|garlic|broccoli|cabbage|beer|foam)\b)",
     re.IGNORECASE,
@@ -2484,7 +2486,9 @@ def extract_quantities(text: str) -> list[Quantity]:
         val = _num(m.group("num"))
         if val is None or _imprecise(text, m):
             continue
-        unit_word = _WHITESPACE_RUN.sub(" ", m.group("unit").lower())
+        unit_word = _WHITESPACE_RUN.sub(
+            " ", m.group("unit").lower().replace("-", " ")
+        )
         if unit_word in ("employee", "engineer", "staff member") and val != 1:
             continue
         tail = text[m.end():m.end() + 48]
@@ -2512,7 +2516,7 @@ def extract_quantities(text: str) -> list[Quantity]:
 #: The exact spelling `_RANGE_BEFORE`'s docstring names ("between 10 and 25 people") did
 #: abstain, which is why the gap survived. An optional measure word is tolerated on
 #: either side of the connector, and BOTH ends are refused.
-_RANGE_UNIT = r"(?:%|percent|per\s?cent|people|person|staff(?:\s+members?)?|heads?|employees?|engineers?|seats?|slots?|hours?|days?|ftes?)?"
+_RANGE_UNIT = r"(?:%|percent|per\s?cent|people|person|staff(?:[\s\-]+members?)?|heads?|employees?|engineers?|seats?|slots?|hours?|days?|ftes?)?"
 #: ⛔ THE LEFT CONTEXT IS BOUNDED, AND THE DIGIT RUN WITH IT (#14978 review, P2). The
 #: prefix test ran `_RANGE_BEFORE.search(text[:match.start()])` over an UNBOUNDED slice of
 #: the row, and `\d[\d.,]*` followed by an anchored `$` re-scans every start position —
