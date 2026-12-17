@@ -405,6 +405,15 @@ def _compose_keys(keys: Iterable[str], payload: Mapping[str, Any]) -> ComposedTe
 #: other's entries, and a thread that was never given a scope reads `None`.
 _MEMO: contextvars.ContextVar[dict[str, list[float]] | None] = contextvars.ContextVar(
     "tortoise_derived_embedding_memo", default=None)
+#: #16675: texts whose bounded write-lane encode already exceeded
+#: `WRITE_EMBED_ENCODE_BUDGET_S` inside THIS `write_scope`. Only consulted by
+#: `bounded=True` non-replay callers so the second leg of the same create
+#: (`graph_fold` after `record_derivation`) records its own decline count in 0ms
+#: without queueing a duplicate ticket onto an already-congested write lane.
+#: Never suppresses `bounded=False` or replay callers (#5004).
+_ENCODE_BUDGET_DECLINED: contextvars.ContextVar[set[str] | None] = (
+    contextvars.ContextVar("tortoise_derived_embedding_budget_declined", default=None)
+)
 
 
 @contextlib.contextmanager
@@ -431,11 +440,14 @@ def write_scope(name: str = "live-write"):
         yield _MEMO.get()
         return
     memo: dict[str, list[float]] = {}
+    declined: set[str] = set()
     token = _MEMO.set(memo)
+    declined_token = _ENCODE_BUDGET_DECLINED.set(declined)
     try:
         yield memo
     finally:
         _MEMO.reset(token)
+        _ENCODE_BUDGET_DECLINED.reset(declined_token)
 
 
 def one_encode_scope(func):
@@ -500,6 +512,20 @@ def encode(text: str, width: int | None = None, *, bounded: bool = False,
             # the model call.
             return _degrade_to_width([list(raw)], width)[0]
     from . import embeddings
+    declined_set = _ENCODE_BUDGET_DECLINED.get()
+    if (bounded and declined_set is not None and text in declined_set
+            and not embeddings._in_replay_scope()):
+        scope_label = (
+            bounded_scope if bounded_scope is not None
+            else embeddings.BOUNDED_SCOPE_GRAPH_FOLD
+        )
+        embeddings._note_embed_skip(1)
+        embeddings._note_vectorless_write(
+            scope_label, embeddings._WRITE_DECLINE_ENCODE_BUDGET_EXPIRED)
+        embeddings._note_cold_write(
+            embeddings.WRITE_EMBED_ENCODE_BUDGET_S,
+            reason=embeddings._WRITE_DECLINE_ENCODE_BUDGET_EXPIRED)
+        return None
     extra: dict[str, Any] = {}
     if bounded_scope is not None:
         extra["bounded_scope"] = bounded_scope

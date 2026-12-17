@@ -96,7 +96,7 @@ _DIM = 384
 #: that test (review P3 at ``3cc5d88b3c66``).
 _CAUSES = (
     "not_installed", "fail_cooldown", "attempt_spent", "budget_expired",
-    "backing_cold",
+    "backing_cold", "encode_budget_expired",
 )
 
 #: ``"<leg>:<cause>"``, the counter's one label value (#13417). The two legs are
@@ -298,6 +298,7 @@ def test_the_metric_label_vocabulary_is_the_seam_s_own():
         embeddings._WRITE_DECLINE_ATTEMPT_SPENT,
         embeddings._WRITE_DECLINE_BUDGET_EXPIRED,
         embeddings._WRITE_DECLINE_BACKING_COLD,
+        embeddings._WRITE_DECLINE_ENCODE_BUDGET_EXPIRED,
     }
 
 

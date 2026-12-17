@@ -1316,6 +1316,14 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # carries 77/102/615 and the ARTIFACT
         # WINS, because two numbers for one allowance is how a cap and a price
         # drift apart.
+        # #13105: ``metering.get_graph_storage_reading`` caches usable gauge
+        # answers (measured or ``absent``) process-locally for 60 s
+        # (``metering.GRAPH_STORAGE_READING_CACHE_TTL_S``), invalidated on
+        # ``record_graph_storage_reading`` and never caching fault readings
+        # (``read_error`` / ``period_error`` / ``unreported``). A sweep update
+        # reaches the fallback ledger gate within at most 60 s (bounded against
+        # the 24 h evidence-age window) instead of paying 1-2 network reads on
+        # every gated write.
         meter=_graph_storage_mb,
         stale_after_seconds=STALE_AFTER_SECONDS,
         # ⚠️ THE ESTIMATE RULE — the reason this dimension is armable at all, and
@@ -1918,6 +1926,10 @@ def reset_signal_state_for_tests() -> None:
     # would depend on whether an earlier test in the same process happened to
     # provoke the failure first.
     _PROJECTION_ATTACH_WARNING_EMITTED = False
+    with contextlib.suppress(Exception):
+        from .metering import reset_graph_storage_reading_cache
+
+        reset_graph_storage_reading_cache()
 
 
 def _signal_allowed(org_id: str, dim: AllowanceDimension, signal: str) -> bool:
