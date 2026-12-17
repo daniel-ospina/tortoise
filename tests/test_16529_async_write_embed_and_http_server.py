@@ -464,6 +464,56 @@ def test_fold_exception_after_claim_releases_generation_ref(monkeypatch):
     assert ("Subject", "sub-boom-claim") not in ewq._WRITE_GEN
 
 
+def test_fold_claims_token_before_clear_and_merge(monkeypatch):
+    """An older deferred landing attempted DURING the fold's first clear/MERGE
+    query must be skipped: the fold already claimed its newer token before that
+    query. A claim placed after clear/MERGE would let the older vector land."""
+    from tortoise.embed_write_queue import (
+        apply_deferred_embedding,
+        deferred_generation,
+        release_deferred_generation,
+    )
+    from tortoise.projection import entities
+
+    older = deferred_generation("Subject", "sub-claim-order")
+
+    class _Store:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, dict]] = []
+            self.older_landed: bool | None = None
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, dict(params or {})))
+            if self.older_landed is None and "REMOVE s.embedding" in cypher:
+                self.older_landed = apply_deferred_embedding(
+                    self, label="Subject", key_value="sub-claim-order",
+                    vector=[9.0], generation=older)
+
+            class _R:
+                result_set = ([[1]] if "RETURN count(n) AS landed" in cypher
+                              else [])
+
+            return _R()
+
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [[1.0, 2.0] for _ in texts])
+    store = _Store()
+    proj = _fold_proj(store)
+    try:
+        entities._EntityHandlers._upsert_subject(
+            proj, {"id": "sub-claim-order", "name": "alice"})
+        assert store.older_landed is False, (
+            "an older deferred landing wrote during the fold's clear/MERGE "
+            "query — the fold claimed its token too late")
+    finally:
+        release_deferred_generation("Subject", "sub-claim-order")
+        embed_seam.shutdown_write_async(drain=True)
+
+
 def test_sync_fold_write_invalidates_older_deferred_token(monkeypatch):
     """A synchronous fold claims a newer token BEFORE its clear/MERGE, so an
     older in-flight deferred item skips instead of overwriting the sync vector."""
@@ -629,9 +679,11 @@ def test_deferred_hook_on_derived_subject_and_object_folds(monkeypatch):
     merge_seen_before_submit: list[bool] = []
 
     def _spy_submit(*a, **k):
+        label = k.get("label")
+        needle = ("MERGE (o:Object" if label == "object"
+                  else "MERGE (s:Subject")
         merge_seen_before_submit.append(any(
-            "MERGE (s:Subject" in c or "MERGE (o:Object" in c
-            for c, _ in proj.g.queries))
+            needle in c for c, _ in proj.g.queries))
         return _orig_submit(*a, **k)
 
     monkeypatch.setattr(embed_seam, "submit_write_async", _spy_submit)
@@ -976,6 +1028,20 @@ def test_deferred_fold_clears_stale_vector_when_text_moves(monkeypatch):
         cypher, params = store.queries[remove_idx]
         assert "coalesce($title, o.title, '')" in cypher
         assert params["title"] == "new"
+
+        # Subject twin: the deferred arm emits the same pre-MERGE clear.
+        entities._EntityHandlers._upsert_subject(
+            proj, {"id": "sub-move-1", "name": "alice"})
+        remove_s = next(
+            i for i, (c, _) in enumerate(store.queries)
+            if "REMOVE s.embedding" in c)
+        merge_s = next(
+            i for i, (c, _) in enumerate(store.queries)
+            if "MERGE (s:Subject" in c)
+        assert remove_s < merge_s, store.queries
+        scypher, sparams = store.queries[remove_s]
+        assert "coalesce(s.name, $name, '')" in scypher
+        assert sparams["name"] == "alice"
     finally:
         embed_seam.shutdown_write_async(drain=True)
 
@@ -1131,3 +1197,50 @@ def test_lifespan_async_queue_drain_is_off_loop_and_shares_deadline(monkeypatch)
     assert 0.0 <= calls[0][1] <= 0.5, calls
     assert tick_latency < 0.15, (
         f"queue drain blocked the event loop for {tick_latency:.3f}s")
+
+
+def test_http_server_handler_timeout_closes_stalled_connection(monkeypatch):
+    """A stalled client is closed by the handler socket timeout, not left
+    pinned to a handler thread."""
+    from tortoise import embed_http_server as ehs
+
+    monkeypatch.setattr(ehs._Handler, "timeout", 0.2)
+    with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2) as server:
+        parsed = urllib.parse.urlsplit(server.url)
+        sock = socket.create_connection((parsed.hostname, parsed.port),
+                                        timeout=2.0)
+        try:
+            sock.sendall(b"POST /embed HTTP/1.1\r\nHost: x\r\n")
+            time.sleep(0.5)
+            sock.settimeout(1.0)
+            data = sock.recv(1024)
+            assert data == b"", (
+                f"stalled connection was not closed: {data!r}")
+        finally:
+            sock.close()
+
+
+def test_http_server_bounds_concurrent_handlers(monkeypatch):
+    """The handler cap refuses a connection beyond max_connections instead of
+    spawning unbounded threads."""
+    from tortoise import embed_http_server as ehs
+
+    monkeypatch.setattr(ehs._Handler, "timeout", 0.5)
+    monkeypatch.setattr(ehs._Server, "max_connections", 1)
+    with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2) as server:
+        parsed = urllib.parse.urlsplit(server.url)
+        first = socket.create_connection((parsed.hostname, parsed.port),
+                                         timeout=2.0)
+        try:
+            first.sendall(b"POST /embed HTTP/1.1\r\nHost: x\r\n")
+            time.sleep(0.15)          # let the handler take the only slot
+            refused = False
+            try:
+                urllib.request.urlopen(server.url + "/health", timeout=2.0)
+            except (urllib.error.URLError, ConnectionError, OSError):
+                refused = True
+            assert refused, (
+                "a second concurrent connection was served despite "
+                "max_connections=1")
+        finally:
+            first.close()

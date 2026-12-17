@@ -1289,6 +1289,32 @@ def lifespan_app(tmp_path, monkeypatch):
             app.dependency_overrides.clear()
 
 
+def test_lifespan_shutdown_drains_queue_with_shared_deadline(
+        lifespan_app, monkeypatch):
+    """The hosted lifespan calls the async write-embedding queue drain on
+    shutdown and passes it the SAME deadline as _drain_shutdown_work."""
+    seen: dict[str, object] = {}
+
+    async def _fake_drain_work(loop, *, deadline=None):
+        seen["work_deadline"] = deadline
+
+    async def _fake_drain_queue(deadline):
+        seen["queue_deadline"] = deadline
+
+    monkeypatch.setattr(ha, "_drain_shutdown_work", _fake_drain_work)
+    monkeypatch.setattr(ha, "_drain_write_embed_queue", _fake_drain_queue)
+
+    async def _run() -> None:
+        async with ha._lifespan(lifespan_app):
+            pass
+
+    asyncio.run(_run())
+    assert "queue_deadline" in seen, (
+        "lifespan shutdown did not drain the async write-embedding queue")
+    assert seen["queue_deadline"] == seen["work_deadline"], seen
+    assert seen["queue_deadline"] is not None
+
+
 def test_real_lifespan_repeats_and_keeps_capture_capacity(lifespan_app,
                                                           monkeypatch):
     """Two lifespans run cleanly, accept captures and leave capacity unchanged."""
