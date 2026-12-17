@@ -5230,6 +5230,11 @@ def _session_allow_new_sql(
     yet).  Allocated/unpositioned deliveries use their deterministic digest as
     identity, so a repeated delivery is refused once any binding for that
     digest exists.
+
+    A dated (or identified) delivery has a stable identity across positions, so
+    an identical earlier delivery is a retry.  An anonymous UNDATED delivery
+    has only its payload, so numbered order is its identity: a later position
+    is a legitimate re-capture (e.g. the #7951 bare re-capture journal).
     """
     from tortoise.source_identity import session_edit_identity
 
@@ -5267,74 +5272,78 @@ def _session_allow_new_sql(
                 "AND (%s::timestamp IS NULL "
                 "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
                 "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
-                "WHERE b.org_id = j.org_id AND b.graph_id = j.graph_id "
+                "WHERE b.org_id = %s AND b.graph_id = %s "
                 "AND b.edit_key = 'seq:' || j.seq))"
             )
             params.extend((org_id, graph_id, record.get("type"),
                            journal_payload(record), identity.instant,
-                           identity.instant))
+                           identity.instant, org_id, graph_id))
         return _SqlExpr(sql, tuple(params))
+
     identity = session_edit_identity(record)
     payload = journal_payload(record)
     instant = identity.instant
     event_type = record.get("type")
-    clauses: list[str] = [
-        # A later APPLIED binding for this session supersedes this delivery.
+    identified = bool(record.get("event_id"))
+    positional_only = instant is None and not identified
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    def add(sql: str, *values: Any) -> None:
+        clauses.append(sql)
+        params.extend(values)
+
+    add(
         "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
         "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
         "AND b.seq IS NOT NULL AND b.seq > %s AND b.applied)",
-        # A later journal delivery that is not itself a repeat of an earlier
-        # row (upgrade window, before bindings exist).  Trailing refused-retry
-        # rows do not count as newer state.
+        org_id, graph_id, session_id, position,
+    )
+    add(
         "NOT EXISTS (SELECT 1 FROM public.journal_event j "
         "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
         "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
         "AND (j.payload->>'id') = %s "
         "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
-        "WHERE k.org_id = j.org_id AND k.graph_id = j.graph_id "
+        "WHERE k.org_id = %s AND k.graph_id = %s "
         "AND k.seq < j.seq AND k.event_type = j.event_type "
         "AND k.payload = j.payload "
         "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-    ]
-    params: list[Any] = [
-        org_id, graph_id, session_id, position,
-        org_id, graph_id, position, session_id, instant,
-    ]
-    if not record.get("event_id"):
-        # This exact delivery already appears earlier in the journal: a retry
-        # appended at a fresh numbered position before any binding row exists.
-        # The journal drops event_id, so this payload match is only safe for
-        # an anonymous record; an identified record's identity is its binding
-        # digest (a fresh event_id is a new incarnation, not a retry).
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
-            "AND j.event_type = %s AND j.payload = %s::jsonb "
-            "AND (%s::timestamp IS NULL "
-            "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))")
-        params.extend((org_id, graph_id, position, event_type, payload,
-                       instant, instant))
-    else:
-        # Identified retry in the pre-binding upgrade window: match only an
-        # UNBOUND earlier journal row (a bound row belongs to a known
-        # event_id and must not refuse a genuinely new incarnation).
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
-            "AND j.event_type = %s AND j.payload = %s::jsonb "
-            "AND (%s::timestamp IS NULL "
-            "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
-            "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
-            "WHERE b.org_id = j.org_id AND b.graph_id = j.graph_id "
-            "AND b.edit_key = 'seq:' || j.seq))")
-        params.extend((org_id, graph_id, position, event_type, payload,
-                       instant, instant))
-    # A repeated delivery identity at any other bound position is a retry.
-    clauses.append(
-        "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
-        "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s "
-        "AND b.edit_key <> %s)")
-    params.extend((org_id, graph_id, digest, f"seq:{position}"))
+        org_id, graph_id, position, session_id, org_id, graph_id, instant,
+    )
+    if not positional_only:
+        if not identified:
+            add(
+                "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+                "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+                "AND j.event_type = %s AND j.payload = %s::jsonb "
+                "AND (%s::timestamp IS NULL "
+                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))",
+                org_id, graph_id, position, event_type, payload,
+                instant, instant,
+            )
+        else:
+            # Identified retry in the pre-binding upgrade window: match only
+            # an UNBOUND earlier journal row (a bound row belongs to a known
+            # event_id and must not refuse a genuinely new incarnation).
+            add(
+                "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+                "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+                "AND j.event_type = %s AND j.payload = %s::jsonb "
+                "AND (%s::timestamp IS NULL "
+                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
+                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+                "WHERE b.org_id = %s AND b.graph_id = %s "
+                "AND b.edit_key = 'seq:' || j.seq))",
+                org_id, graph_id, position, event_type, payload,
+                instant, instant, org_id, graph_id,
+            )
+        add(
+            "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+            "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s "
+            "AND b.edit_key <> %s)",
+            org_id, graph_id, digest, f"seq:{position}",
+        )
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
 
@@ -5343,35 +5352,44 @@ def _session_replay_ok_sql(
     instant: str | None,
 ) -> _SqlExpr:
     """SQL predicate: re-applying the latest numbered delivery is idempotent."""
-    clauses: list[str] = [
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    def add(sql: str, *values: Any) -> None:
+        clauses.append(sql)
+        params.extend(values)
+
+    add(
         "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
         "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
         "AND b.seq IS NOT NULL AND b.seq > %s AND b.applied)",
-        # An applied unpositioned delivery is newer than any numbered
-        # position: an own-position replay must not roll its state back. An
-        # allocated delivery's seq-NULL receipt has a positioned copy of the
-        # same digest and is not an unpositioned delivery.
+        org_id, graph_id, session_id, position,
+    )
+    # An applied unpositioned delivery is newer than any numbered position:
+    # an own-position replay must not roll its state back. An allocated
+    # delivery's seq-NULL receipt has a positioned copy of the same digest
+    # and is not an unpositioned delivery.
+    add(
         "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
         "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
         "AND b.seq IS NULL AND b.applied AND b.edit_key = b.digest "
         "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
-        "WHERE c.org_id = b.org_id AND c.graph_id = b.graph_id "
+        "WHERE c.org_id = %s AND c.graph_id = %s "
         "AND c.digest = b.digest AND c.seq IS NOT NULL AND c.applied))",
+        org_id, graph_id, session_id, org_id, graph_id,
+    )
+    add(
         "NOT EXISTS (SELECT 1 FROM public.journal_event j "
         "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
         "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
         "AND (j.payload->>'id') = %s "
         "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
-        "WHERE k.org_id = j.org_id AND k.graph_id = j.graph_id "
+        "WHERE k.org_id = %s AND k.graph_id = %s "
         "AND k.seq < j.seq AND k.event_type = j.event_type "
         "AND k.payload = j.payload "
         "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-    ]
-    params: list[Any] = [
-        org_id, graph_id, session_id, position,
-        org_id, graph_id, session_id,
-        org_id, graph_id, position, session_id, instant,
-    ]
+        org_id, graph_id, position, session_id, org_id, graph_id, instant,
+    )
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
 
@@ -5397,12 +5415,12 @@ def _bind_session_journal_time(
     statements.append(Statement(
         "INSERT INTO public.session_delivery_binding "
         "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
-        "SELECT org_id, graph_id, edit_key || ':' || alias || "
+        "SELECT %s, %s, edit_key || ':' || alias || "
         "CASE WHEN applied THEN '' ELSE ':refused' END, alias, session_id, kind, seq, applied "
         "FROM (SELECT *, " + alias + " AS alias "
         "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s "
         "AND edit_key = %s) AS original ON CONFLICT DO NOTHING",
-        (*params, org_id, graph_id, edit_key),
+        (org_id, graph_id, *params, org_id, graph_id, edit_key),
     ))
 
 
@@ -5429,26 +5447,39 @@ def _session_binding_plan(
         org_id, graph_id, record, session_id, digest, position,
     )
     statements: list[Statement] = []
+    gate = _SqlExpr("current_setting('app.session_apply', true) = '1'")
     if numbered:
-        statements.append(Statement(
-            "INSERT INTO public.session_delivery_binding "
-            "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
-            "SELECT %s, %s, %s, %s, %s, %s, %s, (" + allow.sql + ") "
-            "ON CONFLICT DO NOTHING",
-            (org_id, graph_id, edit_key, digest, session_id, kind, seq_value,
-             *allow.params),
-        ))
         replay_ok = _session_replay_ok_sql(
             org_id, graph_id, session_id, position, identity.instant,
         )
-        gate = _SqlExpr(
-            "(SELECT b.applied AND (" + replay_ok.sql + ") "
-            "FROM public.session_delivery_binding b "
-            "WHERE b.org_id = %s AND b.graph_id = %s AND b.edit_key = %s)",
-            (*replay_ok.params, org_id, graph_id, edit_key),
+        # One plain INSERT (idempotent via ON CONFLICT DO NOTHING) also
+        # publishes the final decision in the transaction-local GUC that the
+        # mutation/narrative gates read, so those gates carry no journal
+        # position and the narrative statement stays order-independent.
+        sql = (
+            "INSERT INTO public.session_delivery_binding "
+            "SELECT s.o, s.g, s.ek, s.dg, s.sv, s.kd, s.sq, "
+            "CASE WHEN set_config('app.session_apply', "
+            "CASE WHEN EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+            "WHERE b.org_id = %s AND b.graph_id = %s AND b.edit_key = %s) "
+            "THEN CASE WHEN COALESCE((SELECT b.applied FROM public.session_delivery_binding b "
+            "WHERE b.org_id = %s AND b.graph_id = %s AND b.edit_key = %s), false) "
+            "AND (" + replay_ok.sql + ") THEN '1' ELSE '' END "
+            "ELSE CASE WHEN s.ap THEN '1' ELSE '' END END, true) IS NOT NULL "
+            "THEN s.ap ELSE s.ap END "
+            "FROM (SELECT %s AS o, %s AS g, %s AS ek, %s AS dg, %s AS sv, "
+            "%s AS kd, %s AS sq, (" + allow.sql + ") AS ap) s "
+            "ON CONFLICT DO NOTHING"
         )
+        params = (
+            org_id, graph_id, edit_key,
+            org_id, graph_id, edit_key,
+            *replay_ok.params,
+            org_id, graph_id, edit_key, digest, session_id, kind, seq_value,
+            *allow.params,
+        )
+        statements.append(Statement(sql, params))
     else:
-        replay_ok = _SqlExpr("false", ())
         sql = (
             "WITH allow AS (SELECT (" + allow.sql + ") AS ok), "
             "ins AS ("
@@ -5469,11 +5500,11 @@ def _session_binding_plan(
             offset, digest, session_id, kind,
         )
         statements.append(_SessionDecision(sql, params))
-        gate = _SqlExpr("current_setting('app.session_apply', true) = '1'")
     _bind_session_journal_time(
         statements, org_id, graph_id, record, position, edit_key, identity,
     )
     return statements, gate
+
 
 def _bind_allocated_sessions(
     cursor: Any, decisions: list[tuple[Any, ...]], org_id: str, graph_id: str, first: int,

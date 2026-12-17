@@ -4342,16 +4342,18 @@ def _session_binding_pins(
         if not isinstance(sid, str) or not sid:
             continue
         seq = row.get("seq")
-        if seq is not None and int(seq) in refused_seqs:
-            # A refused delivery's journal row is evidence of the refusal,
-            # not a state watermark: advancing the restored pin to it would
-            # make the graph skip the delivery that DID apply.
-            continue
         delivery_key = (
             row.get("event_type"),
             json.dumps(row.get("payload"), sort_keys=True, separators=(",", ":")),
             row.get("recorded_at"),
         )
+        if seq is not None and int(seq) in refused_seqs:
+            # A refused delivery's journal row is evidence of the refusal,
+            # not a state watermark: advancing the restored pin to it would
+            # make the graph skip the delivery that DID apply. Remember its
+            # identity so a later repeat of the same refused row is skipped.
+            seen_deliveries.add(delivery_key)
+            continue
         if delivery_key in seen_deliveries:
             # A repeated journal delivery is a retry, not newer state; when
             # bindings are absent it must not inflate the restored watermark.

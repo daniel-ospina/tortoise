@@ -4531,8 +4531,12 @@ class _EntityHandlers:
             {"key": "skos:SessionState:" + sid},
         ).result_set
         state_seq = None
+        state_kind = None
+        state_digest = None
         state_unpositioned = False
         if rows and rows[0]:
+            state_kind = rows[0][0]
+            state_digest = rows[0][2]
             if len(rows[0]) > 3 and rows[0][3] is not None and not rows[0][3]:
                 state_unpositioned = True
             if rows[0][1] is not None:
@@ -4541,6 +4545,7 @@ class _EntityHandlers:
                 except (TypeError, ValueError):
                     state_seq = None
         identified = bool(ev.get("event_id"))
+        positional_only = identity.instant is None and not identified
         tokens = session_delivery_tokens(identity, identified=identified)
         alias_tokens = session_delivery_tokens(identity, identified=False)
         precise_keys = {"skos:SessionDelivery:" + t for t in tokens}
@@ -4558,6 +4563,15 @@ class _EntityHandlers:
             ).result_set
             marker_seqs = self._session_marker_seqs(
                 marked, precise_keys, identified)
+            if positional_only:
+                # An anonymous undated payload has no identity beyond its
+                # position: a later position is a legitimate re-capture
+                # (#7951), while an own-position replay after an unpositioned
+                # state is refused.
+                if state_unpositioned and any(
+                        ms is None or ms >= seq for ms in marker_seqs):
+                    return False, seq
+                return True, seq
             # The latest fold was unpositioned: a delivery already seen is
             # older than it, never a new numbered incarnation.
             if marker_seqs and (state_unpositioned
@@ -4573,6 +4587,13 @@ class _EntityHandlers:
             {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
         ).result_set
         if self._session_marker_seqs(markers, precise_keys, identified):
+            # A repeated delivery of the operation the session already
+            # records is idempotent (and still runs its cleanup); a retry that
+            # would switch state — revive a delete or remove a replacement —
+            # is refused.
+            if ((state_kind == kind and state_digest in (None, digest))
+                    or (kind == "deleted" and state_kind is None)):
+                return True, None
             return False, None
         return True, None
 
