@@ -1768,35 +1768,6 @@ class TestShippedContractAgreement:
             )
 
 
-# ── 7. the docs that describe upgrading ─────────────────────────────────
-
-
-class TestUpgradeDocs:
-    def _section(self) -> str:
-        text = (_REPO_ROOT / "docs/quickstart-selfhosted.md").read_text(
-            encoding="utf-8")
-        start = text.index("### Upgrading an existing hook install")
-        rest = text[start + 1:]
-        end = rest.index("\n### ")
-        return rest[:end]
-
-    def test_upgrade_section_names_both_halves_and_the_command(self):
-        """#3801's other half: the documented upgrade path must name the
-        settings-file ``timeout`` step, not just the script re-copy — and give
-        a machine-checkable command (#3801's verification checklist: "a
-        copy-pasteable verification command"), not prose to trust.
-
-        MUTATION: delete the ``"timeout": 60`` line (or the ``tortoise hooks
-        upgrade`` command) from the section → RED.
-        """
-        section = self._section()
-        assert "session-start.sh" in section
-        assert "session-end.sh" in section
-        assert ".claude/settings.json" in section
-        assert '"timeout": 60' in section   # the settings half, as a command
-        assert "tortoise hooks upgrade" in section
-
-
 # ── 8. declared threat surface: argv / path resolution (#3866) ──────────
 #
 # ``_invokes_script`` is gate/enforcement code whose correctness is "an

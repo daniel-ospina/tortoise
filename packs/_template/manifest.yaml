@@ -1,72 +1,70 @@
 # Expansion Pack Manifest — Template
-# Copy this file to start a new domain extension pack.
-# All fields marked REQUIRED must be filled. Optional fields have defaults shown.
+# Copy this file (or run `tortoise pack new <namespace>`) to start a new expansion pack.
+# Fill every field marked REQUIRED. Optional fields show their defaults.
 #
-# Full example packs: packs/dev/, packs/product-strategy/, packs/pm/
+# Full example packs: packs/dev/, packs/product-strategy/, packs/project-management/, packs/venture/
 
-# REQUIRED: Short prefix for kind namespacing (e.g., "pm", "mkt", "fin")
-# All kind values registered by this pack are prefixed: {namespace}:{kind}
+# REQUIRED: Short prefix for concept namespacing (e.g., "legal", "fin", "ops")
+# Must be camelCase, with no colons or whitespace, and cannot reuse a core kind or starter namespace.
 namespace:  # REQUIRED: set this (e.g., "myapp")
 
-# REQUIRED: Human-readable name
+# REQUIRED: Human-readable display name
 name:  # REQUIRED: set this (e.g., "My Domain Pack")
 
 # REQUIRED: Semantic version
 version: "0.1.0"
 
 # REQUIRED: Licensing tier
-#   free    — full source, no gating. Templates and common integrations.
-#   premium — runtime tool gating. Ontology + connector always accessible.
+#   free    — full source, no gating
+#   premium — runtime tool gating; ontology and connectors stay accessible
 tier: free
 
-# Optional: One-paragraph description
+# Optional: Short description of what this pack covers
 description: ""
 
 # ── Layer 1: Ontology Extension ──────────────────────────────────────────
 ontology:
   extends: core
 
-  # Unified SKOS Concept declarations (#15705 / #15784): replaces legacy
-  # objectKinds / eventKinds / pointKinds / documentKinds / subclassOf /
-  # equivalentTo / kindDefs.
+  # Unified SKOS Concept declarations
   #
   # Each concept entry declares:
-  #   - slug:        "{namespace}:{kind}" (or bare camelCase kind; or "core:{kind}" to extend core)
+  #   - slug:        "{namespace}:{kind}" (or bare camelCase; use "core:{kind}" to extend core)
   #   - scheme:      "core:objectTypes" | "core:subjectTypes" | "core:pointTypes" |
   #                  "core:eventTypes" | "core:sourceTypes" | "core:documentGenres"
-  #                  (or custom topic scheme slug when schemeRole: topic)
+  #                  (or a custom topic scheme slug such as "{namespace}:topics" when schemeRole: topic)
   #   - schemeRole:  "kind" | "topic" (default: "kind")
-  #   - prefLabel:   Human-readable label (e.g. "Funding Agreement")
-  #   - altLabels:   Synonyms / aliases (classifier near-miss catch + legacy read aliases)
-  #   - definition:  One line of what the kind IS (extractor prompt material)
-  #   - scopeNote:   Optional SKOS usage boundary note (disambiguation vs siblings)
-  #   - broader:     List of parent concept slugs (e.g. [core:WorkItem], [core:Object])
-  #   - related:     List of associative SKOS links (EP-inert)
-  #   - exactMatch:  List of cross-pack equivalence concept slugs (symmetric at read)
+  #   - prefLabel:   Canonical human display label (e.g., "Funding Agreement")
+  #   - altLabels:   Synonyms / alternative labels for classification and search
+  #   - definition:  Concise definition of what the concept represents (used in extraction prompts)
+  #   - scopeNote:   Optional usage boundary distinguishing this concept from sibling concepts
+  #   - broader:     List of parent concept slugs (e.g., [core:WorkItem], [core:Object])
+  #   - related:     List of associative SKOS links (never widens read filters or EP)
+  #   - exactMatch:  List of cross-pack equivalent concept slugs (symmetric at read time)
   #   - status:      "live" | "deprecated" | "superseded" (default: "live")
-  #   - behavior:    Optional engine/extractor hooks:
-  #       examples:    Concrete instance examples for the classifier
-  #       nearMisses:  Confusable kinds (own pack, ns:kind, or core) for reranking
-  #       extractable: bool (default true; false = registered but never minted)
-  #       storeAs:     claim | decision | entity | tag | event
-  #       enforcement: warn | retry | block (overrides pack-wide default)
-  #       values:      #2818 closed value-field declarations [{name, valueKind, required, cardinality}]
-  #       pipeline:    #11824 per-kind stage lifecycle ({defaultStage, stages: [{id, label, order, slot, outcome?}]})
-  #       folds:       #2729 event-to-stage transitions ([{event, stage}])
+  #   - behavior:    Optional operational hooks:
+  #       examples:        Concrete instance examples for the classifier
+  #       nearMisses:      Confusable kinds (own pack, ns:kind, or core) for disambiguation
+  #       extractable:     bool (default true; false = registered but not auto-minted)
+  #       storeAs:         entity | claim | decision | event | tag
+  #       enforcement:     warn | retry (overrides pack-wide default)
+  #       values:          Structured value fields [{name, valueKind, required?, cardinality?}]
+  #       pipeline:        Per-kind stage lifecycle ({defaultStage, stages: [{id, label, order, slot, outcome?}]})
+  #       folds:           Event-to-stage transitions ([{event, stage}])
   #       credibilityTier: T0..T4 (valid on core:sourceTypes concepts)
   #
-  # Example:
+  # Example (a domain kind concept + a topic taxonomy concept):
   #   concepts:
   #     - slug: mydomain:concept
   #       scheme: core:objectTypes
   #       schemeRole: kind
   #       prefLabel: Concept
   #       altLabels: ["notion"]
-  #       definition: "A reusable idea the domain cares about"
-  #       scopeNote: "Use for durable domain abstractions, not ephemeral notes."
+  #       definition: "A reusable domain entity this pack tracks"
+  #       scopeNote: "Use for durable domain items, not informal notes."
   #       broader: [core:Object]
   #       behavior:
-  #         examples: ["..."]
+  #         examples: ["Example Item A"]
   #         nearMisses: [otherKind]
   #         extractable: true
   #         storeAs: entity
@@ -82,83 +80,57 @@ ontology:
   #             - {id: active, label: Active, order: 1, slot: active}
   #             - {id: retired, label: Retired, order: 2, slot: terminal, outcome: withdrawn}
   #         folds:
-  #           - event: otherKindApproved
+  #           - event: conceptApproved
   #             stage: active
+  #     - slug: mydomain:compliance
+  #       scheme: mydomain:topics
+  #       schemeRole: topic
+  #       prefLabel: Compliance
+  #       altLabels: ["regulatory compliance"]
+  #       definition: "Regulatory and policy topics for tagging entities and claims"
+  #       scopeNote: "Apply via TAGGED to group cross-cutting compliance knowledge."
   concepts: []
 
-  # ── memory_granularity (epic #1891 #1931) ──────────────────────────────
-  # REQUIRED-ish guidance: what the extractor should treat as DURABLE (keep)
-  # vs EPHEMERAL (strip) for this domain. The value-brief compiler
-  # (value_extractor.compile_value_brief) reads `ontology.memory_granularity`
-  # and puts it in the S1 story-summarizer prompt. Place it UNDER `ontology:`
-  # (NOT top-level — top-level is silently ignored).
+  # ── memory_granularity ─────────────────────────────────────────────────
+  # Guidance on what extraction should treat as DURABLE (keep) vs EPHEMERAL (skip).
+  # Place `memory_granularity` UNDER `ontology:` (a top-level key is ignored).
   # Example:
-  #   memory_granularity: 'Durable: the rule text and the reasoning behind it.
-  #     Ephemeral: mechanics, logistics, tool workarounds.'
+  #   memory_granularity: >-
+  #     Durable: key domain states, commitments, and reasoning.
+  #     Ephemeral: scheduling logistics, small talk, and temporary tool mechanics.
 
-  # ── Manifest v3 (epic #909 / research-r6 §3.2): business-logic chains ──
-  # Ordered kind sequences the extractor must respect. Steps may be this
-  # pack's kinds (bare), other packs (`ns:kind`), or core kinds (bare, e.g.
-  # `workflow`). Bare steps must resolve to a single namespace post-load.
+  # ── Business-logic chains ──────────────────────────────────────────────
+  # Ordered kind sequences the extractor should respect. Steps may name this
+  # pack's kinds (bare), other packs (`ns:kind`), or core kinds (bare).
   # Example:
   #   chains:
   #     - id: myChain
   #       name: "My Chain"
-  #       description: "What the sequence captures"
+  #       description: "How work flows across domain kinds"
   #       steps: [stepA, stepB, workflow]
-  #       enforcement: warn        # warn|retry|block
+  #       enforcement: warn        # warn | retry
   chains: []
 
-  # ── Per-kind write guards (#12060) — OPTIONAL ──────────────────────────
-  # A deterministic, token-free redirect for a write that is filed on the WRONG
-  # kind. Resolution is a dict lookup plus a name predicate: no classifier, no
-  # model, no embedding, ever.
+  # ── Per-kind write guards (optional, self-hosted) ──────────────────────
+  # Deterministic, zero-LLM redirect rules for commonly misfiled entity names.
+  # A guard never refuses a write: it redirects with structured metadata
+  # (`kind_redirect`), degrades to `fallback` or abstains (`kind_redirect_skipped`),
+  # or leaves the write untouched when no pattern matches.
   #
-  # A guard NEVER refuses a write. It has three possible effects, and one of
-  # them is "do nothing":
-  #   * REDIRECT — the node is written to the right kind/layer and the reply
-  #     carries `kind_redirect` {from, to, rule, override, undo} so a client can
-  #     branch on data, never on prose;
-  #   * ABSTAIN — if the redirect's target is not installed in this graph, the
-  #     write proceeds UNCHANGED and the reply carries `kind_redirect_skipped`
-  #     {rule, target, reason}. A write must never fail because of which packs
-  #     happen to be installed, so a guard whose target is missing degrades to
-  #     its `fallback` and, failing that, stays silent.
-  #   * nothing — no predicate matched.
+  # Fields per guard:
+  #   kind:        the guarded kind (bare = this pack's kind)
+  #   layer:       subject | object | event | point
+  #   onConfusion: list of redirect rules:
+  #     when:          nameMatches (regex) | nameStartsWith (literal)
+  #     pattern:       regex or literal prefix
+  #     redirect:      core kind, this pack's kind, or a kind from a pack in depends_on
+  #     fallback:      REQUIRED core kind used if redirect's pack is not installed
+  #     reason:        one-line explanation surfaced in the response
+  #     fromKinds:     optional list of explicit kinds this rule applies to (empty = unspecified only)
+  #     fromLayers:    optional list of layers (default: [subject, object])
+  #     linkPredicate: optional required link predicate for the target kind
   #
-  # Fields, per confusion:
-  #   kind:        the kind this guard is about (bare = this pack's kind).
-  #   layer:       the layer that kind is declared on (subject|object|event|point).
-  #   onConfusion: the declared common confusions. Each entry:
-  #     when:        nameMatches (regex, full-name) | nameStartsWith (literal)
-  #     pattern:     the regex / literal prefix
-  #     redirect:    the kind a matching name belongs at. R1/INSTALL GATE: it
-  #                  must be a CORE kind, a kind in THIS pack's namespace, or a
-  #                  kind in a pack named in `depends_on`. Never a kind you only
-  #                  happen to know exists — the catalog is a superset of what a
-  #                  graph can legally write.
-  #     fallback:    REQUIRED, and it must be a CORE kind. This is what the
-  #                  guard degrades to when `redirect`'s pack is not installed.
-  #                  `tortoise pack validate` refuses a guard without one.
-  #     reason:      required — one line the caller will read. A redirect the
-  #                  caller cannot explain is a redirect it cannot judge.
-  #     fromKinds:   optional. Empty (the default) = fire only when the write
-  #                  named NO kind, so an explicit declaration is never
-  #                  overruled by a name guess. Non-empty = fire only when the
-  #                  write DECLARED one of these kinds.
-  #     fromLayers:  optional, default [subject, object].
-  #     linkPredicate: optional. A redirect TO a kind whose linking predicate a
-  #                  name-matched redirect cannot SUPPLY (there is no holder to
-  #                  name at redirect time) ABSTAINS rather than filing an orphan
-  #                  — see `tortoise.kind_guards.LINK_PREDICATES`. Note it is not
-  #                  "unimplemented": `holdsRole` is implemented and produced by
-  #                  `create_entity(roleHolder=…)`; the abstention is about the
-  #                  redirect having no input for it, not about a missing feature.
-  #
-  # ⛔ Optional for third-party packs: a manifest with no `guards:` behaves
-  # EXACTLY as before. It is present here so every new pack starts with the
-  # shape rather than rediscovering it.
-  # Example — the worked example this template ships with:
+  # Example:
   #   guards:
   #     - kind: concept
   #       layer: object
@@ -170,70 +142,30 @@ ontology:
   #           reason: 'issue:<repo>#<n> names a tracked work item, not this pack kind'
   guards: []
 
-  # Hierarchies: visual/structural parent-child relationships for UIs
-  # Documents compositional structure declared in relations (hasPart/contains).
+  # ── Hierarchies ────────────────────────────────────────────────────────
+  # Compositional parent-child paths for UI rendering (hasPart).
   # Example:
   #   hierarchies:
   #     - path: "Epic → Issue"
   #       type: hasPart
   hierarchies: []
 
-  # ── business-logic constraints (#14924) ────────────────────────────────────
-  # A constraint says two statements CANNOT both hold *because of the business*,
-  # not because of their wording: one budget cannot be spent twice, a 20-seat
-  # licence does not admit 25 people, an account has one owner.
+  # ── Business-logic constraints (optional) ──────────────────────────────
+  # Quantitative or exclusivity rules checked across claims:
+  #   type: sumBound    — values of `on` within `scope` must not exceed `bound` in `unit`
+  #   type: capacity    — capacity in `unit` against demand (optional `capacityByUnit` mapping)
+  #   type: exclusive   — instances of `on` cannot both hold
+  #   type: singleOwner — exactly one holder for `on`
   #
-  # ⛔ The pack supplies the INSTANCE; the arithmetic lives in code. The kinds are
-  # closed on purpose — a pack that could add a kind could quietly widen what the
-  # engine computes, and a kind accepted but never computed would look enforced
-  # while nothing checked it. An unknown `type` is a LOAD error, not a skip.
-  #
-  #   type: sumBound      terms of `on` bound to one pool must not exceed `bound`
-  #                       in `unit` (needs `bound`, `unit`, optional `comparator`)
-  #   type: capacity      a capacity in `unit` against demand stated in a unit it
-  #                       maps to. Needs `bound` and `unit`; `capacityByUnit` is
-  #                       OPTIONAL — without it the rule still compares demand stated
-  #                       in the capacity's OWN unit, and with it a demand in another
-  #                       unit counts too (`{seat: person}`). An earlier cut of this
-  #                       line said it was required, which the loader has never
-  #                       enforced (#14978 re-review round 43, P2).
-  #                       `unit` and every `capacityByUnit` value must be a unit the
-  #                       arithmetic can type (`pct`, `seat`, `person`, `hour`, `fte`,
-  #                       `day`, `slot`) — anything else is a LOAD error, because a
-  #                       rule that can never fire is worse than no rule. Write
-  #                       `people` as `person`.
-  #   type: exclusive     instances of `on` cannot both hold
-  #   type: singleOwner   exactly one holder (the `exclusive` case, arity one)
-  #                       ⛔ THESE TWO ARE ANSWERED, NOT YET ENFORCED IN CAPTURE
-  #                       (#14978 review NEW-5, corrected round 42). They answer "can
-  #                       this kind hold one value?" via
-  #                       `declared_constraints.slot_cardinality`, which today has NO
-  #                       caller outside the unit tests — not the capture path and not
-  #                       `evals/claim-relations` either (an earlier wording named the
-  #                       eval as a caller; `rg` finds it only under `tests/`). So
-  #                       declaring one changes nothing in the pipeline until that
-  #                       wiring lands (#14924). `sumBound` and `capacity` ARE computed
-  #                       and gated.
-  #
-  # common keys:
-  #   id            unique inside the namespace
-  #   on            the kind the constraint ranges over (prefixed: myapp:thing). A
-  #                 `on` naming a kind in THIS pack's own namespace that the pack does
-  #                 not declare is a LOAD error — the rule could never fire.
-  #   scope         [period] — what must MATCH before two statements are comparable
-  #                 at all, on ANY kind. It is what stops "60 % in Q1" and "70 % in
-  #                 Q2" from being added together. ⛔ Closed to what the engine
-  #                 READS: `status` is not accepted (nothing computes it, review F5)
-  #                 and neither is `currency` (its branch was dead — see
-  #                 `declared_constraints._SCOPES`, review NEW-4). A declared scope no
-  #                 evaluator consults is not a constraint.
-  #   description   one line; it rides the decision record when the rule fires
+  # Supported units: pct, seat, person, hour, fte, day, slot.
+  # Supported scope keys: [period].
+  # Always quote "on" in YAML so it is parsed as the string key "on" rather than boolean true.
   #
   # Example:
   #   constraints:
   #     - id: allocation-targets
   #       type: sumBound
-  #       "on": myapp:allocationTarget   # QUOTED on purpose — see the note below
+  #       "on": myapp:allocationTarget
   #       bound: 100
   #       unit: pct
   #       comparator: "<="
@@ -246,63 +178,22 @@ ontology:
   #       unit: seat
   #       capacityByUnit: {seat: person}
   #       description: A seat licence admits one person; demand above it cannot be met.
-  #
-  # ⛔ QUOTE the `on` key. YAML 1.1 resolves an unquoted `on:` to the boolean `True`,
-  # so `on: myapp:licence` loads as `{True: 'myapp:licence'}` and the pack fails with
-  # "missing `on`" — naming a key that is right there in the file. Measured on this
-  # template's own example at #14978 review round 9: `tortoise pack validate` on a
-  # freshly scaffolded pack rejected it until the key was quoted. Both spellings are
-  # read (`declared_constraints._row_on`), so an existing manifest keeps working; the
-  # quotes are what stop a new author from depending on that fallback.
   constraints: []
 
-  # New predicates (edges between entities)
-  # New format (preferred): { predicate, fromKind, toKind, mechanism, semantics?, nearMisses?, cardinality?, declarationOnly? }
-  #   - predicate: domain verb — "addresses", "competesWith", "implements"
-  #   - fromKind/toKind: prefixed pack kinds — "myapp:concept" or core PascalCase kinds
-  #   - mechanism: IMPL (A supports B) or NAND (A contradicts B).
-  #     ⛔ `coherence` (A is a NECESSARY CONDITION for B) is a valid mechanism
-  #     since #12067, but a relation declared HERE writes an operator-LESS bare
-  #     edge, whose mechanism IS its edge type — and there are two. So declaring
-  #     `coherence` here is REFUSED when the pack loads (the manifest does not
-  #     validate), and a catalog that reaches the write leg anyway is handled by
-  #     its own arm: a verb with no other write path is DROPPED with a reason
-  #     naming this limit, rather than re-spelled IMPL; a verb that ALSO has a
-  #     structural path (`dependsOn`, `hasPart`) keeps its own bare edge — and
-  #     the `coherence` declaration is then SILENTLY not carried on it, because
-  #     that edge's mechanism slot is its rel type and nothing prices a
-  #     structural edge. Neither arm ever re-spells it IMPL (#12067's open
-  #     follow-up — carriage on the bare-edge leg). Reach necessity as an
-  #     OPERATOR (`create_operator(op_type="coherence")`) instead.
-  #     ⤷ a declared `mechanism` is what BINDS this verb to the operator write
-  #       path (#2766): it is the op_type a caller passes
-  #       (`create_operator(op_type=mechanism, label=predicate)`, the path
-  #       `sdk.ingest` uses). Without it, and without a structural predicate,
-  #       the declaration binds no write path — reported as
-  #       `predicate-not-in-allowlist`. ⛔ That is a DECLARATION gap, not a
-  #       runtime refusal: `create_operator` accepts any label (warn-not-block,
-  #       #1934); only `create_edge` is strict. See "Declaring a relation" in
-  #       docs/EXPANSION_PACKS.md.
-  #   - semantics: optional — the Layer-2 MEANING, from the closed core vocabulary
-  #     (ONTOLOGY §8): "hasPart", "addresses", "supports", "mutuallySupportive",
-  #     "mutuallyExclusive", "refutes", "causes", "dependsOn", "transacts", "related",
-  #     "ownedBy", "managedBy", "produces", "realises", "serves", "access"
-  #     ⛔ `access` also declares `qualifier:` — one of read / write / read-write
-  #     (#15642). The qualifier is REQUIRED for `access` and refused on a meaning
-  #     that takes none: an unqualified `access` says no more than `dependsOn`.
-  #   - qualifier: optional, and only legal on a meaning that declares one
-  #     (today `access`); closed vocabulary `pack_registry.RELATION_QUALIFIER_VALUES`
-  #   - nearMisses: optional — sibling predicates/semantics this relation is confused with
-  #   - cardinality: optional (one_to_one, one_to_many, many_to_one, many_to_many)
-  #   - declarationOnly: optional bool — "documentation-only, on purpose". A
-  #     relation whose declaration binds no write path is otherwise reported as
-  #     `predicate-not-in-allowlist` (#2766); set this to say the silence is intended.
-  # Old format (compat): { predicate, from, to, cardinality? }
-  #   - from/to: entity types — "Object", "Subject"
-  #     ⤷ the old format declares NO mechanism, so the declaration binds only the
-  #       structural path — and only when the predicate is a structural edge
-  #       predicate (hasPart, dependsOn, ownedBy, related, ...). Otherwise mark
-  #       it `declarationOnly: true`.
+  # ── Relations (domain edges between kinds) ─────────────────────────────
+  # Fields:
+  #   - predicate:       domain verb (e.g., "addresses", "implements", "governedBy")
+  #   - fromKind/toKind: prefixed pack kinds ("myapp:concept") or core kinds
+  #   - mechanism:       IMPL (supports) or NAND (contradicts); binds the verb to the operator write path
+  #   - semantics:       optional core Layer-2 meaning (hasPart, addresses, supports,
+  #                      mutuallySupportive, mutuallyExclusive, refutes, causes, produces,
+  #                      dependsOn, transacts, related, ownedBy, managedBy, authoredBy,
+  #                      participatesIn, realises, serves, access)
+  #   - qualifier:       required when semantics is "access" (read | write | read-write)
+  #   - nearMisses:      optional sibling predicates commonly confused with this one
+  #   - cardinality:     optional (one_to_one, one_to_many, many_to_one, many_to_many)
+  #   - declarationOnly: optional bool (true silences write-path warnings for doc-only relations)
+  #
   # Example:
   #   relations:
   #     - predicate: contains
@@ -311,40 +202,17 @@ ontology:
   #       fromKind: myapp:concept
   #       toKind: myapp:subconcept
   #       cardinality: one_to_many
-  #     - predicate: dependsOn
-  #       mechanism: IMPL
-  #       fromKind: myapp:concept
-  #       toKind: myapp:subconcept
-  #       extractable: true      # v3 (R6 §3.3): declared intent that the
-  #                              # extractor may assert this edge. bool, default
-  #                              # FALSE — opt-in only. ⚠️ DECLARATION-ONLY today:
-  #                              # no runtime consumer reads it (#2787 → #4894),
-  #                              # so it does not by itself change extraction.
   relations: []
 
-# ── Manifest v3 (epic #909 / research-r6 §3.4): extraction activation + enforcement ──
-#   active:       bool, default true — false = this pack's kinds never enter
-#                 the extraction brief
-#   sourceTypes:  list of sourceKind values (conversation, document,
-#                 github_issue, slack_message, linear_card, ...) that activate
-#                 this pack; empty = all source types
+# ── Extraction activation and enforcement ────────────────────────────────
+#   active:      bool (default true); false excludes this pack from extraction prompts
+#   sourceTypes: list of sourceKind values (conversation, document, ...); empty = all
 #   enforcement:
-#     default:    pack-wide level — warn|retry|block
-#     kinds:      per-kind override: { kind: level }
-#     relations:  per-predicate override: { predicate: level }
-#     chains:     per-chain override: { chainId: level }
-#   Resolution order (kinds): kindDefs[].enforcement → enforcement.kinds
-#   → enforcement.default → warn
-# Example:
-#   extraction:
-#     active: true
-#     sourceTypes: [conversation, document]
-#     enforcement:
-#       default: warn
-#       kinds:
-#         useCase: retry
-#       relations: {}
-#       chains: {}
+#     default:   warn | retry
+#     kinds:     per-kind override ({ kind: level })
+#     relations: per-predicate override ({ predicate: level })
+#     chains:    per-chain override ({ chainId: level })
+#   Resolution order: concept behavior.enforcement → extraction.enforcement.kinds → default → warn
 extraction:
   active: true
   sourceTypes: []
@@ -354,152 +222,17 @@ extraction:
     relations: {}
     chains: {}
 
-# ── Manifest v3.1 (epic #909 §1.4/§1.5, #1026): extraction behaviour slots ──
-# Additive and backward compatible: a v3 manifest with none of these keys
-# normalizes to the documented shape unchanged (all four default to empty).
-#
-# ⛔ These slots DECLARE; they never DROP. The design that motivated this
-# section originally included `entityPatterns`/`excludePatterns` — name-pattern
-# rules that discarded artefacts at mint. #1026 rules against them:
-#
-#     "keep the slot, as declared entity types only — the pack declares which
-#      kinds its artefacts are; no name patterns; nothing is dropped at mint."
-#
-# Declaring either key is a validation ERROR carrying that reason, so an author
-# arriving from a pattern-filtering design is told why at the point of adoption
-# rather than being left to infer it from "unknown key".
-#
-#   entityCues:        {kind: [surface cue, ...]} — the surface forms YOUR
-#                      domain writes this kind in (dev: "the .py module";
-#                      product-strategy: "our pricing page"). The key must be a
-#                      kind reference that RESOLVES: this pack's own kind, a
-#                      core kind, a kind declared by exactly ONE other pack
-#                      (bare), or `namespace:kind` of a loaded pack. That is
-#                      what makes the slot declarative rather than a filter.
-#                      A core kind is written BARE (`Project`) — that is the
-#                      manifest convention. `core:Project`, the internal
-#                      spelling the compiled brief emits, is accepted too, but
-#                      prefer the bare form.
-#                      ⚠️ NOTE — per-kind surface forms ALREADY have a home the
-#                      classifier reads: `ontology.kindDefs.<kind>.synonyms`
-#                      and `.examples`, which compile_kind_index_spec renders
-#                      into the classification surface.
-#                      ⛔ `entityCues` deliberately has NO consumer (#4894)
-#                      and is NOT waiting for one: per-kind forms already have
-#                      a READ home above, so rendering this block as well would
-#                      create the second source of truth for one value that
-#                      #4894's own review warns about. Declaring `entityCues`
-#                      alone does not reach the classifier — put the forms in
-#                      kindDefs.synonyms/examples. (The slot is kept — #1026's
-#                      ruling — so a manifest declaring it still validates and
-#                      round-trips rather than being refused as unknown.)
-#   relationTemplates: pack-typical edge shapes, so the extractor recognizes
-#                      the domain's IMPL/NAND phrasings.
-#                      ⛔ NO write-path consumer (#4894), for the same reason: a
-#                      predicate + mechanism pair is ALREADY declared and READ
-#                      in `ontology.relations` (whose write-path verdict is
-#                      enforced — #2766), so a second declared spelling of the
-#                      same pair would be a second source of truth.
-#                      ⚠️ Its `fromKind`/`toKind` endpoints ARE read, for
-#                      vocabulary only: `value_extractor._relation_endpoint_refs`
-#                      carries them on the `pack_refs` brief section so compact
-#                      mode co-selects the kinds a declared relation is spelled
-#                      with (#9733). So declaring this slot DOES reach the
-#                      rendered compact prompt vocabulary — `predicate` and
-#                      `mechanism` remain unconsumed.
-#                      ⚠️ `namespace:kind` is the spelling that always works. A
-#                      BARE endpoint IS resolved here — the validator's own
-#                      first rule (`_resolve_kind_ref`: this pack's kind), then
-#                      `CORE_KINDS` — so `fromKind: valuationMark` means
-#                      `<this namespace>:valuationMark` and is co-selected with
-#                      its partner. Two shapes still close nothing: a bare CORE
-#                      kind (rendered on every path), and a bare name that only
-#                      resolves to a SINGLE OTHER pack (`bare_index`), which this
-#                      engine-side read cannot resolve without the whole catalog.
-#                      Spell those `namespace:kind`.
-#                        predicate:        the domain verb
-#                        mechanism:        IMPL | NAND — the same pair
-#                                          `ontology.relations` accepts.
-#                                          (`coherence` is refused here: not
-#                                          carriable on a bare edge — #12067.)
-#                                          ⛔ NOT MITIGATES: it was RETIRED from
-#                                          the operator menu by the F1 ruling
-#                                          (#4937 / #2552) and
-#                                          `sdk.create_operator` refuses it.
-#                        fromKind/toKind:  kind references, resolved as above —
-#                                          bare means THIS pack's kind (or core)
-#                        description:      one line of what the shape captures
-#   valueGate:         {keep: [...], drop: [...]} — what a VALUABLE utterance
-#                      looks like in this domain. It judges utterances and never
-#                      removes an artefact.
-#                      ⚠️ This is the STRUCTURED form of a decision the pack may
-#                      already declare as `ontology.memory_granularity`
-#                      (the same policy in prose). Both are READ (§ #4894):
-#                      extractor_v2 renders `memory_granularity` into the S1
-#                      prompt and these hints into the S1/S2/S4 value-brief
-#                      slot (`_granularity_text` / `_s2s4_rules` via the brief's
-#                      reserved `pack_hints` section), so keep/drop reach the
-#                      mapper. That is their ONLY consumer by design — nothing
-#                      turns a hint into a rule (see the ⛔ above). Note
-#                      value_gate.py reads NO pack manifest — it is a
-#                      stdlib-only leaf whose identifier
-#                      rules keep their policy provenance declared elsewhere:
-#                      issue/PR numbers and commit hashes by the dev pack's
-#                      memory_granularity, paths and ids by extractor_v2's
-#                      landed #2453 clause — so a hint can never remove an
-#                      artefact at mint, and does not need to.
-#   promptFragments:   ["..."] — pack-authored instruction snippets DECLARED
-#                      for the value brief, and rendered there (§ #4894) into
-#                      the same S1/S2/S4 slot as the `valueGate` hints.
-#                      Capped on BOTH words and characters: ~120 words / 480
-#                      chars each, ~600 words / 2400 chars in total. The word
-#                      count is a proxy, not a tokenizer, which is why the
-#                      character bound exists alongside it.
-#
-# Example (the kinds are CORE, so this snippet validates as written — a pack's
-# own kinds must be declared in its *Kinds lists, and an `ns:kind` ref must
-# resolve to a loaded pack):
-#   extraction:
-#     entityCues:
-#       Project: ["the <domain> initiative", "our <domain> rollout"]
-#       Document: ["the .py module", "the migration file"]
-#     relationTemplates:
-#       - predicate: addresses
-#         mechanism: IMPL
-#         fromKind: Project
-#         toKind: Document
-#         description: "an initiative served by an artefact"
-#     valueGate:
-#       keep: ["design rationale", "a trade-off stated with its reason"]
-#       drop: ["logistics", "tool mechanics"]
-#     promptFragments:
-#       - "Prefer domain nouns over file paths when naming an entity."
-
-# ── Layer 2: Connectors ──────────────────────────────────────────────────
+# ── Layer 2: Connectors (self-hosted only) ───────────────────────────────
 connectors: []
 
-# ── Layer 3: Tools ───────────────────────────────────────────────────────
-# Tool params use JSON Schema conventions:
-#   - type: string|integer|number|boolean|array|object
-#   - Use a top-level 'required' array for required params (not per-param 'optional')
-#   - Example: params: { status: { type: string }, limit: { type: integer, default: 50 } }
-#     with: required: [status]
+# ── Layer 3: Tools (self-hosted only) ────────────────────────────────────
+# Tool params follow JSON Schema conventions (`type`, `default`, top-level `required`).
 tools: []
 
-# ── Dependencies ──────────────────────────────────────────────────────────
-# Pack-level dependencies (#2781), by namespace. CONSUMED, not decorative:
-#   * registry load — a declared pack that is not loaded is reported against
-#     THIS pack (naming the missing one) and the pack still loads. The
-#     declaration is also what explains an unresolvable BARE kind reference
-#     (one that carries no `ns:` prefix): with a declared-but-absent
-#     dependency the reference is a reported gap, without one it is treated
-#     as a typo and the pack is isolated.
-#   * hosted install (`validate_manifest`) — FAIL-CLOSED: an upload whose
-#     declared dependency or cross-pack reference cannot be satisfied by the
-#     tenant's installed set (starter catalog + the tenant's own packs) is
-#     refused, naming the missing pack.
+# ── Dependencies ─────────────────────────────────────────────────────────
+# Top-level list of other pack namespaces referenced by this pack.
 depends_on: []
-# Example — a pack whose relations/nearMisses reach into two other packs:
+# Example:
 # depends_on:
-# - product-strategy
-# - pm
+#   - product-strategy
+#   - pm
