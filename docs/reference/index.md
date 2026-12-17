@@ -22,7 +22,7 @@ New reference specifications should be added to `docs/reference/`.
 | **Canonical Ontology** | [`docs/ONTOLOGY.md`](../ONTOLOGY.md) | Entity types (`Point`, `Source`, `Subject`, `Object`, `Event`), unified SKOS taxonomy, epistemic operators, and edge predicates. |
 | **Expansion Packs Guide & Manifest Schema** | [`docs/EXPANSION_PACKS.md`](../EXPANSION_PACKS.md) | SKOS `ontology.concepts` manifest format, behavior hooks, pipelines, values, guards, constraints, and portable W3C SKOS export. |
 | **Registry Graph Schema** | [`docs/registry-graph-schema.md`](../registry-graph-schema.md) | Account layer vs. in-graph Subjects, `Graph` entity, scoped `APIKey`, and quota schema. |
-| **Ingest Contract** | [`docs/INGEST_CONTRACT.md`](../INGEST_CONTRACT.md) | Structured bundle ingest contract for `POST /v1/graphs/{graph_id}/ingest`, `sdk.ingest`, and `tortoise_ingest_knowledge`. |
+| **Ingest Contract** | [`docs/INGEST_CONTRACT.md`](../INGEST_CONTRACT.md) | Structured bundle ingest contract for `POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest_knowledge`. |
 | **Capacity & Limits** | [`docs/capacity.md`](../capacity.md) | Write concurrency by deployment mode, rate limits, `max_graph_nodes` plan caps, latency targets, and storage footprint. |
 
 ## MCP & Public SDK Surface Manifests

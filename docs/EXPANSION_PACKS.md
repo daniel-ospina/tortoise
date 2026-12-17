@@ -147,7 +147,7 @@ tools: []
 
 | Field | Requirement | Notes |
 |---|---|---|
-| `namespace` | Required | Short identifier prefix (for example `acme`, `legal`). Must be camelCase without whitespace or colons, and cannot reuse a core kind or reserved starter namespace. |
+| `namespace` | Required | Short identifier prefix (for example `acme`, `legal`). Must be camelCase without whitespace or colons. `tortoise pack new` additionally refuses a namespace that reuses a core kind or a reserved starter namespace, and the hosted upload rejects reserved starter namespaces. |
 | `name` | Required | Human-readable name displayed in the Dashboard and CLI. |
 | `version` | Required | Semantic version string (for example `"0.1.0"`). |
 | `tier` | Required | `free` or `premium`. |
@@ -254,6 +254,15 @@ behavior:
 
 Property names must be bare identifiers (no namespace prefix, colons, or spaces). Each `valueKind` refers to a standard value shape (for example `money` uses ISO 4217 minor units plus currency, and `percent` uses basis points).
 
+## The enforcement ladder (warn | retry)
+
+`warn` and `retry` are the operative levels (a hard `block` is reserved for future per-pack opt-in):
+
+- **warn** (default) — the extractor emits a structured warning and proceeds. Use for soft constraints (chain bypasses, near-misses).
+- **retry** — the kind classifier retries (bounded) on a near-miss before accepting a fallback classification. Use for kinds that are important and confusable (for example `rule` vs `standard`).
+
+Resolution order for a kind: per-concept `behavior.enforcement` → `extraction.enforcement.kinds` → `extraction.enforcement.default` → `warn`.
+
 ## Memory granularity (`ontology.memory_granularity`)
 
 Place `memory_granularity` directly under `ontology:` (not at the top level of the manifest) to tell extraction what to keep as durable memory and what to strip as ephemeral noise:
@@ -292,6 +301,10 @@ ontology:
 
 - **`ontology.hierarchies`** documents compositional parent-child paths for UIs (for example `path: "Investment → Program"`, `type: hasPart`).
 - **`ontology.chains`** declares ordered kind sequences (for example `[fundingAgreement, tranche, condition, disbursement]`) with `enforcement: warn` or `retry` so extraction wires entities in the right direction.
+
+## Chains
+
+A chain is an ordered kind path the extractor respects when connecting `about_entities`. Example: the agent-ops `ruleLifecycle` chain `[rule, rationale, ruleRevised]` — a rule must be grounded in its rationale. The chain enforcer rewires reverse-order pairs deterministically (never invents, never drops) and warns on violations. Steps resolve to your pack's kinds, core kinds, or exactly one other pack's kinds (ambiguous bare names are validation errors — use `ns:kind`).
 
 ## Write guards (`ontology.guards`)
 
@@ -371,8 +384,8 @@ tortoise pack validate packs/mydomain --json
 
 - **Inspect or update a graph's active packs via REST:**
   - `GET /v1/packs` — list active packs for the default graph
-  - `GET /v1/graphs/{graph_id}/packs` — list configured packs, available catalog packs, and current `revision`
-  - `PUT /v1/graphs/{graph_id}/packs` — replace the desired active/disabled pack set for a graph (pass `expected_revision` to prevent concurrent overwrites; omit a namespace to remove it)
+  - `GET /v1/graphs/{graph_id}/packs?org_id={org_id}` — list configured packs, available catalog packs, and current `revision`
+  - `PUT /v1/graphs/{graph_id}/packs?org_id={org_id}` — replace the desired active/disabled pack set for a graph (pass `expected_revision` to prevent concurrent overwrites; omit a namespace to remove it)
   - `POST /v1/graphs` — optionally pass `packs: [{namespace, status}]` when creating a new graph
 
 #### Self-hosted
@@ -388,7 +401,15 @@ Both surfaces run the same shared manifest validator. Two differences apply to h
 | SKOS `concepts`, `behavior.pipeline`, `behavior.values`, `relations`, `chains`, `constraints`, `memory_granularity` | Supported | Supported |
 | `connectors` and `tools` entrypoints | Supported | Not supported (ontology-only) |
 | `ontology.guards` and event-driven `folds` | Supported | Rejected at upload time (compiled from filesystem catalog only) |
-| Reserved starter namespaces (`dev`, `pm`, `marketing`, `product-strategy`, `agent-ops`) | Rejected | Rejected |
+| Reserved starter namespaces (`dev`, `pm`, `marketing`, `product-strategy`, `agent-ops`) | Rejected by `tortoise pack new` (hand-placed manifests are not rejected by the loader) | Rejected at upload time |
+
+## Testing a pack
+
+1. **Validate** — `tortoise pack validate <dir>` (or `--json` for machines). Runs the same schema + cross-pack validation as the daemon and prints the relation write-path verdict table (`writable` / `declaration-only` / `predicate-not-in-allowlist`). The exit code covers both registry buckets and unresolved `depends_on` references, scoped to your pack's namespace.
+2. **Extract** — mine a representative transcript with the offline/mock model and check the minted kinds (`tortoise list-kinds`, queries on the graph).
+3. **Iterate** — fix near-misses by adding `nearMisses` and `synonyms`; tighten chains with `enforcement: warn`; declare `retry` where the classifier hesitates.
+
+**The offline testing recipe:** run extraction with a deterministic model (the test suite's `MockModel` / the CLI's offline default) — no network, no cost — and assert the kinds and edges the pack requires.
 
 ## Portable W3C SKOS export
 

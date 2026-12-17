@@ -9,11 +9,11 @@ aboutSubjects: tortoise
 aboutObjects: tortoise-ingest, tortoise-mcp
 ---
 
-# Ingest Contract (`POST /v1/graphs/{graph_id}/ingest`, `sdk.ingest`, and `tortoise_ingest_knowledge`)
+# Ingest Contract (`POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest_knowledge`)
 
 Tortoise provides two complementary ingest surfaces:
 
-- **Structured bundle ingest** (`POST /v1/graphs/{graph_id}/ingest` over REST, or `sdk.ingest(...)` in Python) writes a complete bundle of **points, entities, sources, and connections** in a single validated call with deterministic zero-mutation Phase-1 validation and `batch_id` tracking.
+- **Structured bundle ingest** (`POST /v1/graphs/{graph_id}/ingest` over REST, or `sdk.write_knowledge_batch(...)` in Python) writes a complete bundle of **points, entities, sources, and connections** in a single validated call with deterministic zero-mutation Phase-1 validation and `batch_id` tracking.
 - **Unstructured & agent MCP ingest** (`tortoise_ingest_knowledge(...)`) extracts and ingests knowledge from plain text / Markdown (`text=`), documents or spreadsheets (`content_base64=`), URLs (`url=`), conversation turns (`conversation=`), or structured items (`items=`).
 
 This document is the customer contract for structured bundle ingest: bundle shape, worked examples with exact response payloads, warning keys, error codes and retry actions, quota semantics, promotion rules, and recovery tools.
@@ -38,6 +38,8 @@ Related docs:
 ## 2. Worked first bundle
 
 ### 2.1 Bundle shape
+
+Over REST the bundle is wrapped in the request body: `POST /v1/graphs/{graph_id}/ingest` takes `{"bundle": {...}, "granularity": "bulk", "promotion_policy": "gated"}` (the graph is the URL path segment and the tenant is the credential; `granularity` and `promotion_policy` default to `bulk` and `gated`). In Python, `sdk.write_knowledge_batch(bundle, granularity="bulk", promotion_policy="gated")` takes the bundle directly.
 
 ```json
 {
@@ -259,12 +261,12 @@ Expansion packs declare expected `(fromKind, toKind)` pairs for each relation pr
 After ingesting a bundle, verify what landed with the SDK or live MCP tools:
 
 ```python
-# Recall the subgraph around a seed node
-sub = sdk.recall_subgraph("01J8…", depth=2, completeness="core")
+# Walk outward from a seed node (include_content=True returns each neighbour's full text)
+neighbours = sdk.explore_connections("01J8…", hops=2, include_content=True)
 
-# Query points by kind or status
-live_claims = sdk.query("statement")
-draft_claims = sdk.query(kind=None, status="draft")
+# Query points by point kind or status
+live_claims = sdk.list_knowledge(kind="claim", point_kind="statement")
+draft_claims = sdk.list_knowledge(kind="claim", status="draft")
 ```
 
 Equivalent MCP calls:
@@ -347,7 +349,7 @@ Ingest continues to work if embeddings are unavailable; retrieval falls back to 
 ## 11. Promotion & Evidence Propagation (EP)
 
 - Under `promotion_policy="gated"`, ingested Points and operators start as `draft` and remain excluded from EP belief propagation until promoted.
-- Promote draft claims with `tortoise_update_knowledge(id="01J8…", props={"status": "live"})` or `sdk.promote_point(point_id)`.
+- Promote draft claims with `tortoise_update_knowledge(id="01J8…", props={"status": "live"})` or `sdk.update_knowledge(id="01J8…", props={"status": "live"})`.
 - Direct entity writes such as `tortoise_create_entity(type="point", name="Service uses TLS 1.3", props={"pointKind": "statement", "status": "live"})` and automated session captures (`POST /v1/sessions`) promote claims immediately when requested.
 - **Derived liveness:** An operator participates in EP only when at least two of its connected claims are `live` and the operator itself is `live`.
 - **Authoring guidance:** Use `kind: "statement"` for all new extracted claims, record decisions as `eventKind: "decision"` Events, keep provenance `quote` strings to ≤200 characters, and omit server-managed fields (`batch_id`, `c_cal`). When omitting `direction` on ingest connections, `NAND` defaults to unidirectional (`->`) and `IMPL` defaults to mutual (`<->`).

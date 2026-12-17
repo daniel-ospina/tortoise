@@ -166,7 +166,7 @@ export TORTOISE_CAPTURE=1     # truthy values: 1 | true | yes | on
 Notes on other surfaces:
 
 - Calling the MCP tool **`tortoise_ingest_knowledge`** directly from an agent is an explicit capture action governed by your graph's recording policy (`tortoise_graph_set_recording`), not `TORTOISE_CAPTURE`.
-- Installing the Pi capture extension (`tortoise capture install`) acts as an explicit opt-in for Pi session shutdown capture.
+- Installing the Pi capture extension (`tortoise install pi`) acts as an explicit opt-in for Pi session shutdown capture.
 - You can check your current capture consent state anytime with `tortoise doctor`.
 
 ### Processing deferred session backlogs
@@ -198,9 +198,9 @@ Header on every request: `Authorization: Bearer tt_YOUR_KEY`
 | `GET /v1/context` | Memory digest for the current team |
 | `GET /v1/packs` | List active expansion packs |
 | `POST /v1/packs/manifests` | Upload and activate a custom expansion pack |
-| `GET /v1/graphs/{graph_id}/packs` | View configured and available packs for a graph |
-| `PUT /v1/graphs/{graph_id}/packs` | Update active/disabled packs for a graph |
-| `GET /v1/graphs/{graph_id}/export?format=jsonld\|turtle` | Export graph and SKOS taxonomy in JSON-LD 1.1 or RDF Turtle |
+| `GET /v1/graphs/{graph_id}/packs?org_id={org_id}` | View configured and available packs for a graph |
+| `PUT /v1/graphs/{graph_id}/packs?org_id={org_id}` | Update active/disabled packs for a graph |
+| `GET /v1/graphs/{graph_id}/export?org_id={org_id}&format=jsonld\|turtle` | Export graph and SKOS taxonomy in JSON-LD 1.1 or RDF Turtle |
 | `POST /v1/team/keys` | Create an API key |
 | `GET /v1/team/keys` | List API keys |
 | `DELETE /v1/team/keys/{key_id}` | Revoke an API key |
@@ -259,9 +259,9 @@ tortoise create-point "The decision was approved" --kind statement
 
 Tortoise Cloud includes five starter expansion packs (`dev`, `marketing`, `product-strategy`, `pm`, `agent-ops`) plus optional catalog packs (`venture`, `portfolio`), all modeled as unified W3C SKOS concepts (`ontology.concepts`).
 
-- **Configure packs per graph:** Open **Settings → Configured packs** in the Dashboard (or use `GET`/`PUT /v1/graphs/{graph_id}/packs`) to enable, disable, or remove packs per graph.
+- **Configure packs per graph:** Open **Settings → Configured packs** in the Dashboard (or use `GET`/`PUT /v1/graphs/{graph_id}/packs?org_id={org_id}`) to enable, disable, or remove packs per graph.
 - **Upload a custom pack:** Upload your `manifest.yaml` in the Dashboard or via `POST /v1/packs/manifests` (ontology-only custom packs; starter namespaces are reserved). See [docs/EXPANSION_PACKS.md](EXPANSION_PACKS.md) for the full authoring guide.
-- **Portable W3C SKOS export:** Export any graph together with its `ConceptScheme` and `Concept` taxonomy as JSON-LD 1.1 or RDF Turtle via `GET /v1/graphs/{graph_id}/export?format=jsonld` or `format=turtle` (or `GET /v1/organizations/{org_id}/export`). All hosted exports automatically redact credential-shaped values.
+- **Portable W3C SKOS export:** Export any graph together with its `ConceptScheme` and `Concept` taxonomy as JSON-LD 1.1 or RDF Turtle via `GET /v1/graphs/{graph_id}/export?org_id={org_id}&format=jsonld` or `format=turtle` (or `GET /v1/organizations/{org_id}/export`). All hosted exports automatically redact credential-shaped values.
 
 ## 8. Beta feedback & bug reports
 

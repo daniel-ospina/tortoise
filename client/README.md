@@ -53,7 +53,7 @@ tortoise-client call tortoise_search_knowledge '{"mode": "full_text", "kind": "s
 ```python
 from tortoise_client import status, available, list_tools, call_tool
 
-status()      # {"status": "available", "url": ..., "tools": 29}
+status()      # {"status": "ok", "url": ..., "tools": 29}
 available()   # True when the server is reachable
 tools = list_tools()  # ["tortoise_create_entity", "tortoise_search_knowledge", ...]
 result = call_tool(
