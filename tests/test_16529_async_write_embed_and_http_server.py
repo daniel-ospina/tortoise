@@ -1204,6 +1204,10 @@ def test_http_server_handler_timeout_closes_stalled_connection(monkeypatch):
     pinned to a handler thread."""
     from tortoise import embed_http_server as ehs
 
+    # Pin the PRODUCTION default first, then shorten it for a fast test: deleting
+    # or unbounding the class attribute must redden this assertion.
+    assert (isinstance(ehs._Handler.timeout, (int, float))
+            and 0 < ehs._Handler.timeout <= 60), ehs._Handler.timeout
     monkeypatch.setattr(ehs._Handler, "timeout", 0.2)
     with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2) as server:
         parsed = urllib.parse.urlsplit(server.url)
