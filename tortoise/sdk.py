@@ -11384,38 +11384,35 @@ def _item_nested_event_declares(item: dict, key: str, depth: int) -> bool:
     (``dict.update`` merges by RAW key identity, not rendered string), so
     Phase 1 reading one winner could pick the benign map and miss the
     malicious one: the bundle passed Phase 1 and the writer raised mid-bundle
-    after earlier items committed (measured, #16527 review P2). Fold the
-    scopes the door flattens by RAW key identity — the same merge
-    ``_coerce_props`` performs (outer keys win, absent keys filled) — and
-    inspect every surviving `event` map.
+    after earlier items committed (measured, #16527 review P2).
+
+    Rather than re-derive the merge (a raw-key fold mis-models
+    ``_coerce_props``' DROP-IF-PRESENT semantics — an inner aliasing key the
+    writer drops could bridge two distinct outer `event` keys and collapse a
+    malicious map into a benign one), materialise the props the writer WILL
+    see by running the SAME ``_coerce_props`` the door applies ``depth``
+    times on a copy, then inspect every surviving `event` map. Phase 1 and
+    Phase 2 then read the same dict, and no key can make them disagree.
     """
     from .live import _event_state_key_names
 
-    scopes: list[object] = []
-    cur: object = item
-    for _ in range(depth + 1):
-        scopes.append(cur)
-        if not isinstance(cur, dict):
-            break
-        cur = dict.get(cur, "props")
+    # A shallow copy built from the RAW items, so a dict subclass's
+    # ``__iter__``/``keys``/``items`` overrides cannot hide entries the fold
+    # still reads.
+    flat: dict = {}
+    for raw, val in _raw_items(item):
+        flat[raw] = val
 
-    # Innermost first, so an outer scope's value for the SAME raw key (the one
-    # ``_coerce_props`` keeps — ``props.update`` fills ABSENT keys only)
-    # overwrites the inner one on collision, while distinct raw keys that both
-    # render as `event` remain distinct and all survive.
-    effective_event_maps: dict[object, object] = {}
-    for scope in reversed(scopes):
-        if not isinstance(scope, dict):
-            continue
-        for raw, val in _raw_items(scope):
-            if ("event" in _event_state_key_names(raw)
-                    or _key_matches(raw, "event")):
-                effective_event_maps[raw] = val
+    for _ in range(depth):
+        _coerce_props(flat)
 
-    for event_map in effective_event_maps.values():
-        if not isinstance(event_map, dict):
+    for _event_key, _nested in _raw_items(flat):
+        if not ("event" in _event_state_key_names(_event_key)
+                or _key_matches(_event_key, "event")):
             continue
-        found, _ = _item_rendered_prop(event_map, key)
+        if not isinstance(_nested, dict):
+            continue
+        found, _ = _item_rendered_prop(_nested, key)
         if found:
             return True
     return False

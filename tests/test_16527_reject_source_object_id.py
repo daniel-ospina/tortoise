@@ -360,6 +360,13 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                 _SneakyKey("event"): {"payload": "benign"},
                 "props": {"event": {"id": "e", "sourceObjectId": victim}},
             }),
+            ("shadowed-event-key-alias-bridge", {
+                "type": "event", "name": "E", "eventKind": "x",
+                "event": {"id": "e", "sourceObjectId": victim},
+                _EqKey("event"): {"payload": "benign"},
+                "props": {_AliasKey("harmless", "event"):
+                          {"payload": "benign"}},
+            }),
         ):
             leading_content = f"leading point before {label} bundle"
             with pytest.raises(BundleValidationError, match="sourceObjectId"):
