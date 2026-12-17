@@ -4192,6 +4192,27 @@ def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
         apply([rec1], start=1)
         apply([rec1], position=False)
         assert record_sessions() == graph_sessions() == []
+        # An unpositioned write that the record refuses must not be reported
+        # as applied to the warm graph through its delivery receipt.
+        from tortoise.source_identity import (
+            _session_delivery,
+            _SessionDelivery,
+            session_edit_identity,
+        )
+        unpositioned = _SessionDelivery(
+            tenant, session_edit_identity(rec1).digest,
+            session_id=sid, kind="recorded")
+        token = _session_delivery.set(unpositioned)
+        try:
+            record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                     position=False)
+            app.commit()
+            assert unpositioned.applied is False
+            unpositioned.projection = proj
+            proj.apply(dict(rec1))
+        finally:
+            _session_delivery.reset(token)
+        assert record_sessions() == graph_sessions() == []
         # A fresh re-capture is a new incarnation and survives old retries.
         apply([recapture], start=4)
         assert record_sessions() == graph_sessions() == [[sid, 5]]
@@ -4252,6 +4273,12 @@ def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
         # SessionRecorded incarnation, not only a later delete.
         record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
                                  position=True, start_seq=1)
+        app.commit()
+        assert record_sessions() == [[sid, 5]]
+        # Upgrade retry at a NEW numbered position (no binding row exists) is
+        # still the same journal delivery and stays refused.
+        record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=7)
         app.commit()
         assert record_sessions() == [[sid, 5]]
         proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),

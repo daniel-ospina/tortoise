@@ -4535,7 +4535,8 @@ class _EntityHandlers:
                 state_seq = int(rows[0][1])
             except (TypeError, ValueError):
                 state_seq = None
-        tokens = session_delivery_tokens(identity)
+        tokens = session_delivery_tokens(
+            identity, identified=bool(ev.get("event_id")))
         if has_seq:
             if state_seq is not None and seq < state_seq:
                 return False, seq

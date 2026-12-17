@@ -932,8 +932,9 @@ def write(event: Mapping[str, Any], *,
                     if outcome is not None:
                         if not getattr(outcome, "applied", False):
                             session_delivery.applied = False
-                        elif session_delivery.applied is None:
-                            session_delivery.applied = True
+                        # Otherwise keep replay()'s read-back decision; a None
+                        # verdict is checked against the graph markers rather
+                        # than assumed applied.
                         session_delivery.projection = projection
                     session_token = _session_delivery.set(session_delivery)
                 try:

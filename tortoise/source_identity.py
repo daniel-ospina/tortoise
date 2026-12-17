@@ -284,19 +284,23 @@ def session_edit_identity(event: Mapping[str, object]) -> SourceEditIdentity:
     return source_edit_identity(event)
 
 
-def session_delivery_tokens(identity: SourceEditIdentity) -> list[str]:
+def session_delivery_tokens(
+    identity: SourceEditIdentity, *, identified: bool = False,
+) -> list[str]:
     """Every digest token that identifies one Session delivery.
 
     A journal read-back drops ``event_id`` and may add its own capture time, so
-    an identified and/or undated delivery needs its less specific spellings
-    too. A dated event keeps only its precise digest: the undated alias is the
-    bare payload hash, shared by every timestamp of an identical payload, and
-    treating it as identity would refuse a genuinely new incarnation.
+    a delivery needs its less specific spellings when writing markers. When
+    LOOKING UP an event that still carries its own ``event_id``, the shared
+    undated alias is omitted: it is the bare payload hash, shared by every
+    distinct identified undated delivery of the same payload, so matching it
+    would refuse a genuinely new incarnation.
     """
     tokens = [identity.digest]
     if identity.journal_alias and identity.journal_alias not in tokens:
         tokens.append(identity.journal_alias)
-    if identity.instant is None and identity.undated_alias not in tokens:
+    if (identity.instant is None and not identified
+            and identity.undated_alias not in tokens):
         tokens.append(identity.undated_alias)
     return tokens
 
