@@ -4805,6 +4805,51 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
             _session_delivery.reset(token)
         assert receipt.applied is False and receipt.persisted is True
 
+        # A new anonymous undated delete is not refused by earlier bound
+        # journal rows of other deliveries (unpositioned and numbered).
+        sid_v = "sess-bound-exclude"
+        v1 = {"type": "SessionRecorded", "id": sid_v, "turn_count": 1,
+              "ts": "2026-12-15T09:00:00Z"}
+        v2 = {"type": "SessionDeleted", "id": sid_v,
+              "ts": "2026-12-15T09:00:01Z"}
+        v3 = {"type": "SessionRecorded", "id": sid_v, "turn_count": 2,
+              "ts": "2026-12-15T09:00:02Z"}
+        vd = {"type": "SessionDeleted", "id": sid_v}
+        apply_events([v1], start=20)
+        apply_events([v2], start=21)
+        apply_events([v3], start=22)
+        apply_events([vd], position=False)
+        assert state(sid_v) == ([], [])
+
+        sid_w = "sess-bound-exclude-numbered"
+        w1 = {"type": "SessionRecorded", "id": sid_w, "turn_count": 1,
+              "ts": "2026-12-15T09:00:01Z", "event_id": "e1"}
+        w2 = {"type": "SessionDeleted", "id": sid_w,
+              "ts": "2026-12-15T09:00:02Z", "event_id": "e2"}
+        w3 = {"type": "SessionRecorded", "id": sid_w, "turn_count": 5,
+              "ts": "2026-12-15T09:00:00Z"}
+        wd = {"type": "SessionDeleted", "id": sid_w}
+        apply_events([w1], start=23)
+        apply_events([w2], start=24)
+        apply_events([w3], position=False)
+        apply_events([wd], start=25)
+        assert state(sid_w) == ([], [])
+
+        # An undated identified binding's alias refuses a later anonymous
+        # undated delete in BOTH stores (graph and record agree).
+        sid_x = "sess-undated-alias-delete"
+        x1 = {"type": "SessionDeleted", "id": sid_x, "event_id": "e3"}
+        x2 = {"type": "SessionRecorded", "id": sid_x, "turn_count": 2,
+              "event_id": "e2"}
+        x3 = {"type": "SessionRecorded", "id": sid_x, "turn_count": 5,
+              "ts": "2026-12-15T09:00:02Z", "event_id": "e2"}
+        xd = {"type": "SessionDeleted", "id": sid_x}
+        apply_events([x1], position=False)
+        apply_events([x2], start=26)
+        apply_events([x3], position=False)
+        apply_events([xd], start=27)
+        assert state(sid_x) == ([[sid_x, 5]], [[sid_x, 5]])
+
 
 def test_session_delivery_folds_on_non_durable_journal_lane(tenant, tmp_path,
                                                             monkeypatch):
