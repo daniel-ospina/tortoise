@@ -80,20 +80,38 @@ def _call_name(func: ast.expr) -> str | None:
 def _literal_str(node: ast.expr | None) -> str | None:
     """The text of a string literal, folding an f-string's literal parts.
 
-    `f"2026-12-17T00:00:00Z"` carries the same expiry as a plain literal, and
-    an interpolated component keeps the date shape via a `00` placeholder, so
-    `f"2026-{month}-17T00:00:00Z"` is still flagged (#9127 review P2-1).
+    `f"2026-12-17T00:00:00Z"` carries the same expiry as a plain literal. An
+    interpolated component may be a 2-digit month/day or a 4-digit year, so
+    each `FormattedValue` is expanded at both widths and the candidate that
+    preserves a date/instant shape is returned: both
+    `f"2026-{month}-17T00:00:00Z"` and `f"{year}-12-17T00:00:00Z"` are
+    flagged (#9127 review P2-1). A literal string inside a FormattedValue is
+    folded directly.
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
-        parts: list[str] = []
+        texts = [""]
         for part in node.values:
             if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                parts.append(part.value)
+                texts = [text + part.value for text in texts]
             elif isinstance(part, ast.FormattedValue):
-                parts.append("00")
-        return "".join(parts)
+                inner = part.value
+                if isinstance(inner, ast.Constant) and isinstance(inner.value, str):
+                    texts = [text + inner.value for text in texts]
+                elif len(texts) * 2 > 32:
+                    texts = [text + "0000" for text in texts]
+                else:
+                    texts = [
+                        text + width
+                        for text in texts
+                        for width in ("00", "0000")
+                    ]
+        for pattern in (ISO_INSTANT_RE, ISO_DATE_RE):
+            for text in texts:
+                if pattern.search(text):
+                    return text
+        return texts[0] if texts else None
     return None
 
 
@@ -374,6 +392,32 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
                         "field — a calendar bomb that expires the fixture with no "
                         "code change (#9127). Derive it from the clock via "
                         "`tests/_freshness.py`.")
+        elif isinstance(node, ast.ClassDef):
+            # A freshness-named class attribute default is the same fixture
+            # default on a shared class (#9127 review P3).
+            class_bindings = _collect_bindings(node.body)
+            class_scopes = (class_bindings, *scopes)
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign):
+                    targets, value_node = stmt.targets, stmt.value
+                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                    targets, value_node = [stmt.target], stmt.value
+                else:
+                    continue
+                for target in targets:
+                    if not (
+                        isinstance(target, ast.Name)
+                        and target.id in FRESHNESS_KEYWORDS
+                    ):
+                        continue
+                    value = _resolved_text(value_node, class_scopes, stmt.lineno)
+                    if value and ISO_INSTANT_RE.search(value):
+                        found.append(
+                            f"{filename}:{stmt.lineno}: class attribute "
+                            f"`{target.id}={value!r}` is a literal ISO instant in a "
+                            "freshness-bound field — a calendar bomb that expires "
+                            "the fixture with no code change (#9127). Derive it "
+                            "from the clock via `tests/_freshness.py`.")
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             args = node.args
             positional_args = [*args.posonlyargs, *args.args]
@@ -570,6 +614,20 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "def test_f():\n"
         "    record_graph_storage_reading(org, measured_at=f'2026-12-17T00:00:00Z')\n"
     )
+    # The two ordinary interpolated shapes: a month/day field and a YEAR field.
+    bad_fstring_month = (
+        "def test_fm():\n"
+        "    record_graph_storage_reading(org, measured_at=f'2026-{month}-17T00:00:00Z')\n"
+    )
+    bad_fstring_year = (
+        "YEAR = 2026\n"
+        "def test_fy():\n"
+        "    record_graph_storage_reading(org, measured_at=f'{YEAR}-12-17T00:00:00Z')\n"
+    )
+    bad_class_default_attr = (
+        "class Reading:\n"
+        "    measured_at: str = '2026-12-17T00:00:00Z'\n"
+    )
     bad_default = (
         "def _reading(measured_at='2026-12-17T00:00:00Z'):\n"
         "    return measured_at\n"
@@ -663,6 +721,9 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
     assert violations_in_source(bad_alias)
     assert violations_in_source(bad_module_alias)
     assert violations_in_source(bad_fstring)
+    assert violations_in_source(bad_fstring_month)
+    assert violations_in_source(bad_fstring_year)
+    assert violations_in_source(bad_class_default_attr)
     assert violations_in_source(bad_default)
     assert violations_in_source(bad_posonly_default)
     assert violations_in_source(bad_lambda_default)

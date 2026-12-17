@@ -7511,16 +7511,19 @@ def _assert_a_re_base_supersedes_the_newest_basis(text: str) -> None:
     committed_bases = _BASIS_LABEL_RE.findall(committed_note)
     assert committed_bases, f"the row states no basis to supersede: {committed_note}"
     previous = _durations_row_value(text, key)
-    # A date STRICTLY newer than everything `text` cites, derived rather than
-    # hard-coded: the assertion is "the newest committed basis is GONE", and a fixed
-    # label would quietly stop meaning that as soon as a sweep reached its date.
-    year = max(int(b.rsplit(" ", 1)[-1][:4]) for b in committed_bases)
-    label = f"ci-timing junit-census+top-15 {year + 1}-01-01 (run 41379999999)"
+    # A date STRICTLY newer than everything `text` cites, derived through the
+    # shared helper rather than hard-coded: the assertion is "the newest committed
+    # basis is GONE", and a fixed label would quietly stop meaning that as soon as a
+    # sweep reached its date. The helper uses the newest committed basis date + 1
+    # day (never `year + 1`, which the freshness gate rejects as a future-dated
+    # measurement — #9127 review P2-2).
+    sweep_at, sweep_label = _next_sweep_date(text)
+    sweep_date = sweep_at[:10]
     rebased, _ = ci_timing.render_refreshed_manifest(
-        text, {key: previous + 2.7}, f"{year + 1}-01-02T00:00:00Z", sample_label=label)
+        text, {key: previous + 2.7}, sweep_at, sample_label=sweep_label)
     note = _durations_row_note(rebased, key)
     bases = _BASIS_LABEL_RE.findall(note)
-    assert bases[-1] == f"ci-timing junit-census+top-15 {year + 1}-01-01", (
+    assert bases[-1] == f"ci-timing junit-census+top-15 {sweep_date}", (
         f"this render's basis is not the newest one: {note}")
     assert committed_bases[-1] not in bases, (
         f"the superseded basis survived the re-base: {note}")
@@ -7772,10 +7775,7 @@ def test_the_wrapped_row_prune_guard_survives_the_next_sweep() -> None:
     # respect, which is the exact class `cd96ad0800` fixed for the helper.
     committed_bases = _BASIS_LABEL_RE.findall(_durations_row_note(text, key))
     assert committed_bases, f"the row states no basis to supersede: {key}"
-    sweep_year = max(int(b.rsplit(" ", 1)[-1][:4]) for b in committed_bases) + 1
-    sweep_at = f"{sweep_year}-01-01T00:00:00Z"
-    sweep_label = (f"ci-timing junit-census+top-15 {sweep_year}-01-01 "
-                   "(run 41379999999)")
+    sweep_at, sweep_label = _next_sweep_date(text)
     adopted, _ = ci_timing.render_refreshed_manifest(
         text, {key: previous + 1.0}, sweep_at, sample_label=sweep_label)
     assert _durations_row_value(adopted, key) == previous + 1.0, (
