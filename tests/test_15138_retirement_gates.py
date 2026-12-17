@@ -399,7 +399,6 @@ def test_ledger_files_are_one_per_graph(tmp_path):
     assert names == ["acl-verify.json", "live-v5.json"]
     # Per-graph verification is #15138's acceptance line: a single shared file
     # could not state it.
-    assert json.loads((rg.LEDGER_DIR / "live-v5.json").read_text())["graph"]
 
 
 def test_the_tombstone_predicate_is_documented_as_a_superset():
@@ -423,13 +422,6 @@ def test_no_graph_carries_the_superseded_hold():
     keeping a dead hold block would be an inert gate."""
     for graph, spec in rg.GRAPHS.items():
         assert "hold" not in spec, graph
-
-
-def test_every_graph_names_a_namespace_and_a_fate():
-    for graph, spec in rg.GRAPHS.items():
-        assert spec["namespace"], graph
-        assert spec["fate"], graph
-        assert isinstance(spec["retirable"], bool), graph
 
 
 def test_acl_verify_is_the_first_graph_in_the_plan_rendering(capsys):

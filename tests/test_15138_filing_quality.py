@@ -41,9 +41,12 @@ try:
     from tortoise.sdk import TortoiseSDK as _ProbeSDK
 
     _p = _ProbeSDK()
-    _p._get_proj().g._query("RETURN 1")
-    _p.close()
-    LIVE = True
+    try:
+        _p._get_proj().g._query("RETURN 1")
+        LIVE = True
+    finally:
+        with contextlib.suppress(Exception):
+            _p.close()
 except (AttributeError, NameError, TypeError, ImportError):
     raise
 except Exception:
@@ -55,7 +58,7 @@ finally:
         os.environ.pop("TORTOISE_DB_URI", None)
 
 pytestmark = pytest.mark.skipif(
-    not LIVE, reason="requires a live FalkorDB (docker lane)")
+    not LIVE, reason=_live_utils.LIVE_URI_SKIP_REASON)
 
 
 @pytest.fixture()

@@ -7321,6 +7321,12 @@ def test_session_capture_tool_honours_capture_extract_off_4288(tmp_path, monkeyp
         assert "capture_extract" in warnings, warnings
         assert "STORED" in warnings, warnings
 
+        # The filing-quality block reports ``not_applicable`` (#15138): the
+        # disabled-extraction mode ran no extraction, so it must not be a
+        # measured zero.
+        assert result["filing"]["verdict"] == "not_applicable", result["filing"]
+        assert "no extraction ran" in result["filing"]["reason"], result["filing"]
+
         # (2) the capture LANDED: the Session and its turn Point exist …
         proj = ha_mod._make_sdk(namespace=org)._get_proj()
         assert proj.g.query(

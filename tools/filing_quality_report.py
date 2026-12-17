@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="exit 1 when this verdict is present (repeatable)")
     args = p.parse_args(argv)
 
+    _sdk = None
     try:
         _sdk, proj = _open_sdk(args.graph_name)
         if args.graph:
@@ -147,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"filing_quality_report: could not read the graph: "
               f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
+    finally:
+        if _sdk is not None:
+            _sdk.close()
 
 
 if __name__ == "__main__":

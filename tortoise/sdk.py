@@ -13012,7 +13012,7 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
 
     ``not_applicable`` — no measurement was ATTEMPTED, because there was
     nothing new to look at:
-      * a replay / keyless capture ran no extraction;
+      * a replay / keyless / extraction-disabled capture ran no extraction;
       * every extracted claim folded onto an existing node (dedup) — the fold
         count is reported, since calling ordinary folding ``unmeasurable``
         would put it in the same bucket as a broken provenance stamp.
@@ -13044,7 +13044,8 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
 
     try:
         mode = (meta or {}).get("mode")
-        if mode in ("replayed", _CAPTURE_NO_PROVIDER_MODE):
+        if mode in ("replayed", _CAPTURE_NO_PROVIDER_MODE,
+                    _CAPTURE_EXTRACTION_DISABLED_MODE):
             return _filing.receipt_block(_filing.FilingShape(
                 session_id=session_id, measured=False,
                 verdict_override="not_applicable",

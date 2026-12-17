@@ -132,6 +132,8 @@ GRAPHS: dict[str, dict[str, Any]] = {
         "fate": "CANONICAL — via the 2026-12-11 #11469 hold-lift; promoted "
                 "to default, never tombstoned (the product refuses a "
                 "kind='default' row)",
+        # (the 2026-12-11 Decision Relay supersedes the 2026-11-07 `#11469`
+        # hold in docs/ops/graph-retirement-plan-15138.md)
         # ⛔ Not a retirement candidate by TOPOLOGY (default row), not by the
         # superseded 2026-11-07 hold. Freeze / insurance copy / key re-home
         # may be PREPARED; its tombstone and purge do not run.
