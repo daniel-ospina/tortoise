@@ -7384,6 +7384,10 @@ surfaces:
   # — the same defect `test_10997_identity_hold.py` and
   # `test_11653_s3_hold_not_add.py` record one row up).
   - test_12295_entity_blocking.py
+  # #16632: `:Object.externalIds` parity with `:Subject.externalIds` (#15707
+  # slice 2) and deterministic `externalIds`-first entity resolution + merge
+  # union in `tortoise/entity_resolver.py` (`core`-selecting).
+  - test_16632_object_external_ids_er.py
   # The measurement pins. Hermetic: they read the COMMITTED artifact and the
   # brief from disk and assert the numbers agree — no DB, no network, no model —
   # so they belong wherever the mechanism's tests are. ⚠️ NOT "milliseconds":
@@ -18204,6 +18208,7 @@ durations:
   test_15761_ingest_knowledge.py: 2.6
   test_15894_kind_oracle_menu.py: 1.3
   test_16155_issue_insight_repo_objects.py: 12.3
+  test_16632_object_external_ids_er.py: 2.0
   test_quantity_value.py: 2.0  # new in #16297 (PR #16465); flat `DEFAULT_FAST_WEIGHT` until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading (a file a PR ADDS cannot carry a local reading as SHARD-LAYOUT input — #2818/#3419/#4348); listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. The row must EXIST, not merely default ("a default is not a reading"): the `api` + `core` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers: the #16297 `quantity` value shape and reading immutability — shape validation and ordinary edit replay, imported reading Event immutability with correction as a NEW Event plus status retirement, journal-only prior state after a reopened journal, the serialized reading-write lock and cross-door refusal surface, `latest_readings` terminal-status filtering and decode edges, str-subclass smuggling guards, and Source non-event quantity/rebuild parity. DB-backed: per-case embedded SDK engine + JSONL journal under `tmp_path` — no DSN, no docker, no network, no model call. ⛔ No local timing and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from; `tools/ci_selection.py --integrity` is the authority.
   test_antigravity_config.py: 0.4
   test_antigravity_seam.py: 7.6
