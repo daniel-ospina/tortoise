@@ -2182,8 +2182,9 @@ carries no rows, so it renders its note with no envelope at all.
 independent of body length: **+349 B** for `S3 GRAPH SEARCH RESULTS` and **+319 B** for `S2 EMBED
 LIST` (clause + slug-derived begin/end markers + newlines). A full S4 render on the §6 test
 fixture (one entity/point/event per search leg, a 4-key embed object) moves **42,418 → 43,082
-chars** undated (dated adds 796 chars on both sides: 43,214 → 43,878); `cl100k` moves **10,157 →
-10,361 tokens** undated and **10,384 → 10,588** dated (**+204 tokens**, **+2.0 %** dated). The
+chars** undated; with `session_date="2026-12-18T00:00:00+00:00"` a dated render adds 796 chars on
+both sides (**43,214 → 43,878**). `cl100k` moves **10,157 → 10,361 tokens** undated and **10,384 →
+10,588** with that date (**+204 tokens**, **+2.0 %** dated). The
 static S4 render (`story=""`, `{}`/`{}`) moves **42,123 → 42,440 chars** (+317 — only the
 `embed_list_json` envelope, since an empty search renders no block); the `#14343` cost
 decomposition's `_UNCHARGED_STATIC_SLOTS` note for `embed_list_json` is updated to say the static

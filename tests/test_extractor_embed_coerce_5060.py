@@ -31,19 +31,19 @@ _SOURCE = (Path(__file__).resolve().parent.parent / "tortoise"
 
 #: Raw `X.get(field, '')[:N]` slices deliberately NOT routed through `_clip`,
 #: keyed `(enclosing function, unparsed expression) -> allowed occurrences`.
-#: They render S3 GRAPH-search results in `_render_search_results` — a path
-#: whose caller supplies graph content that `execute_embed`'s write gate has
-#: `str`-coerced (`content = str(p.get("content", "")).strip()[:1000]`). The
-#: slice itself is NOT inherently safe: called directly with a non-string
-#: `content` it raises. The key's function name is a BARE name, so the same
-#: expression text in a differently-named function still reds, and two
-#: same-named scopes red as an ambiguity rather than silently sharing the
-#: allowance.
+#: They render S3 GRAPH-search rows in `_search_results_parts` (the rows body
+#: `_render_search_results` composes, #10365) — a path whose caller supplies
+#: graph content that `execute_embed`'s write gate has `str`-coerced
+#: (`content = str(p.get("content", "")).strip()[:1000]`). The slice itself is
+#: NOT inherently safe: called directly with a non-string `content` it raises.
+#: The key's function name is a BARE name, so the same expression text in a
+#: differently-named function still reds, and two same-named scopes red as an
+#: ambiguity rather than silently sharing the allowance.
 #: Growth rule: an entry is added only with evidence that the site renders
 #: graph content — never to silence a real defect.
 _GRAPH_SIDE_RAW_SLICES: dict[tuple[str, str], int] = {
-    ("_render_search_results", "p.get('content', '')[:120]"): 1,
-    ("_render_search_results", "e.get('content', '')[:120]"): 1,
+    ("_search_results_parts", "p.get('content', '')[:120]"): 1,
+    ("_search_results_parts", "e.get('content', '')[:120]"): 1,
 }
 
 #: Values that REPRODUCE the #5060 defect: slicing each of these raised before
