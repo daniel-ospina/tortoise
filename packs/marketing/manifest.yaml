@@ -37,6 +37,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - audience
   - slug: marketing:audience
@@ -50,6 +51,7 @@ ontology:
     related:
     - product-strategy:customerSegment
     behavior:
+      altitude: spine
       nearMisses:
       - customerSegment
   - slug: marketing:keyword
@@ -58,12 +60,16 @@ ontology:
     prefLabel: Keyword
     broader:
     - core:Object
+    behavior:
+      altitude: spine
   - slug: marketing:competitorContent
     scheme: core:objectTypes
     schemeRole: kind
     prefLabel: Competitor Content
     broader:
     - core:Object
+    behavior:
+      altitude: ops
   - slug: marketing:contentBrief
     scheme: core:documentGenres
     schemeRole: kind
@@ -75,16 +81,22 @@ ontology:
     schemeRole: kind
     prefLabel: Content Calendar
     broader: []
+    behavior:
+      altitude: execution
   - slug: marketing:performanceReport
     scheme: core:documentGenres
     schemeRole: kind
     prefLabel: Performance Report
     broader: []
+    behavior:
+      altitude: execution
   - slug: marketing:brandGuide
     scheme: core:documentGenres
     schemeRole: kind
     prefLabel: Brand Guide
     broader: []
+    behavior:
+      altitude: spine
   - slug: marketing:contentPerformance
     scheme: core:pointTypes
     schemeRole: kind
@@ -113,6 +125,77 @@ ontology:
     semantics: addresses
     fromKind: marketing:content
     toKind: marketing:keyword
+  # Bridge 2 — Marketing <-> Product Strategy & Goals (#16667)
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:campaign
+    toKind: product-strategy:product
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:campaign
+    toKind: product-strategy:valueProposition
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:campaign
+    toKind: product-strategy:feature
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:campaign
+    toKind: core:goal
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:content
+    toKind: product-strategy:valueProposition
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:content
+    toKind: product-strategy:product
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:content
+    toKind: product-strategy:feature
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: marketing:channel
+    toKind: marketing:audience
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: marketing:channel
+    toKind: product-strategy:customerSegment
+  - predicate: related
+    mechanism: IMPL
+    semantics: related
+    fromKind: marketing:audience
+    toKind: product-strategy:customerSegment
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:keyword
+    toKind: marketing:audience
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:keyword
+    toKind: product-strategy:customerSegment
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: marketing:keyword
+    toKind: product-strategy:product
+  - predicate: authoredBy
+    mechanism: IMPL
+    semantics: authoredBy
+    fromKind: marketing:competitorContent
+    toKind: product-strategy:competitor
   hierarchies:
   - path: Campaign → Content
     type: hasPart

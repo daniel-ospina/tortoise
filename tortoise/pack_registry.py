@@ -33,6 +33,7 @@ import yaml
 # alone warned-and-ignored `unidirectional` while `create_operator` honoured it
 # as `->` — the census and the writer disagreeing about one row, which is the
 # divergence `live.py`'s one-normalizer invariant exists to prevent (#7852).
+from .concept_cache import ALTITUDE_ORDER, VALID_ALTITUDES
 from .live import ACCEPTED_DIRECTION_VALUES as _ACCEPTED_DIRECTION_VALUES
 from .live import canonical_direction, is_default_direction
 from .source_credibility import SOURCE_KIND_DEFAULTS, TIER_PRIORS
@@ -328,6 +329,182 @@ CORE_ALIASED_KINDS: frozenset[str] = frozenset(CORE_KINDS).union(
 )
 
 
+#: Core-to-core declared relations (#16667 Bridge 1 & Bridge 5).
+#: Always active in ``PackRegistry.list_relations()`` regardless of which
+#: expansion packs are installed, removing the residual dependency on
+#: ``packs/dev/manifest.yaml`` for core goal/indicator/target/work-item links.
+CORE_RELATIONS: tuple[dict[str, Any], ...] = (
+    # Bridge 1 — Goals cascade & Strategy / Plan / Outcome / Budget / Rules
+    {
+        "predicate": "hasPart",
+        "mechanism": "IMPL",
+        "semantics": "hasPart",
+        "fromKind": "core:goal",
+        "toKind": "core:goal",
+        "cardinality": "one_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:goal",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:strategy",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:plan",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:plan",
+        "toKind": "core:strategy",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "produces",
+        "mechanism": "IMPL",
+        "semantics": "produces",
+        "direction": "->",
+        "fromKind": "core:goal",
+        "toKind": "core:outcome",
+        "cardinality": "one_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:outcome",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "ownedBy",
+        "mechanism": "IMPL",
+        "semantics": "ownedBy",
+        "fromKind": "core:goal",
+        "toKind": "Subject",
+        "cardinality": "many_to_one",
+        "extractable": True,
+    },
+    {
+        "predicate": "measuredBy",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:goal",
+        "toKind": "core:indicator",
+        "cardinality": "many_to_many",
+        "extractable": True,
+        "nearMisses": ["related", "targets"],
+    },
+    {
+        "predicate": "hasTarget",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:goal",
+        "toKind": "core:target",
+        "cardinality": "one_to_many",
+        "extractable": True,
+        "nearMisses": ["related", "targets"],
+    },
+    {
+        "predicate": "hasTarget",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:indicator",
+        "toKind": "core:target",
+        "cardinality": "one_to_many",
+        "extractable": True,
+        "nearMisses": ["related", "targets"],
+    },
+    {
+        "predicate": "dependsOn",
+        "mechanism": "IMPL",
+        "semantics": "dependsOn",
+        "fromKind": "core:goal",
+        "toKind": "core:budget",
+        "cardinality": "many_to_one",
+        "extractable": True,
+    },
+    {
+        "predicate": "dependsOn",
+        "mechanism": "IMPL",
+        "semantics": "dependsOn",
+        "fromKind": "core:Project",
+        "toKind": "core:budget",
+        "cardinality": "many_to_one",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:Project",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:rule",
+        "toKind": "Object",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:standard",
+        "toKind": "Object",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    # Bridge 5 — Core WorkItem / Project nesting
+    {
+        "predicate": "hasPart",
+        "mechanism": "IMPL",
+        "semantics": "hasPart",
+        "fromKind": "core:Project",
+        "toKind": "core:WorkItem",
+        "cardinality": "one_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "hasPart",
+        "mechanism": "IMPL",
+        "semantics": "hasPart",
+        "fromKind": "core:WorkItem",
+        "toKind": "core:WorkItem",
+        "cardinality": "one_to_many",
+        "extractable": True,
+    },
+)
+
+
 def validate_core_kind_state_decls():
     """#11927 — validate the CORE-OWNED state declaration table.
 
@@ -450,6 +627,9 @@ VALID_KINDDEF_KEYS = frozenset({
     # #16414: source credibility tier default (T0–T4, validated against
     # ``source_credibility.TIER_PRIORS``) declared on Source kind concepts.
     "credibilityTier",
+    # #10061 / #16667: SKOS Concept.behavior.altitude (`spine` | `execution` | `ops`),
+    # inherited along BROADER with fail-closed BehaviorConflictError on conflict.
+    "altitude",
 })
 
 # storeAs values — what stream bucket a kind belongs to (R6 §3.1)
@@ -2298,6 +2478,7 @@ _PROMOTED_CONCEPT_BEHAVIOR_KEYS: tuple[str, ...] = (
     "pipeline",
     "values",
     "credibilityTier",
+    "altitude",
     "extractable",
     "storeAs",
     "enforcement",
@@ -2713,6 +2894,22 @@ class PackRegistry:
                 apply_shipped_rulings=True,
             )
         return self._concept_cache
+
+    def effective_altitude(self, kind: str | None) -> str | None:
+        """Resolve effective SKOS ``behavior.altitude`` for *kind* (#10061 / #16667)."""
+        return self.concept_cache.resolve_altitude(kind)
+
+    def kind_altitudes(self) -> dict[str, str]:
+        """Return ``{concept_slug: altitude}`` for all live kind concepts with an altitude."""
+        cache = self.concept_cache
+        out: dict[str, str] = {}
+        for rec in cache._concepts.values():
+            if rec.scheme_role != "kind" or rec.status != "live":
+                continue
+            alt = cache.effective_altitude(rec.id)
+            if alt is not None:
+                out[rec.slug] = alt
+        return out
 
     @property
     def status_fold_index(self) -> StatusFoldIndex:
@@ -3438,6 +3635,15 @@ class PackRegistry:
                             f"{', '.join(sorted(TIER_PRIORS))}, "
                             f"got {spec['credibilityTier']!r}"
                         )
+                    if ("altitude" in spec
+                            and spec["altitude"] is not None
+                            and (not isinstance(spec["altitude"], str)
+                                 or spec["altitude"] not in VALID_ALTITUDES)):
+                        errors.append(
+                            f"kindDefs '{kind}': 'altitude' must be one of "
+                            f"{', '.join(ALTITUDE_ORDER)}, "
+                            f"got {spec['altitude']!r}"
+                        )
                     # #2792: a declared stage pipeline is validated by the
                     # pipeline module (canonical slots, terminal outcomes,
                     # unique ids, a default that exists). Shape only — the
@@ -4033,6 +4239,22 @@ class PackRegistry:
                             errs.append(
                                 f"ontology.concepts '{cleaned_slug}': unknown behavior key '{bk}'"
                             )
+                    if ("altitude" in bhv
+                            and bhv["altitude"] is not None
+                            and (not isinstance(bhv["altitude"], str)
+                                 or bhv["altitude"] not in VALID_ALTITUDES)):
+                        errs.append(
+                            f"ontology.concepts '{cleaned_slug}': 'behavior.altitude' must be one of "
+                            f"{', '.join(ALTITUDE_ORDER)}, got {bhv['altitude']!r}"
+                        )
+            if ("altitude" in entry
+                    and entry["altitude"] is not None
+                    and (not isinstance(entry["altitude"], str)
+                         or entry["altitude"] not in VALID_ALTITUDES)):
+                errs.append(
+                    f"ontology.concepts '{cleaned_slug}': 'altitude' must be one of "
+                    f"{', '.join(ALTITUDE_ORDER)}, got {entry['altitude']!r}"
+                )
         return errs
 
     # ── manifest guards (#12060) ───────────────────────────────────────
@@ -5779,7 +6001,7 @@ class PackRegistry:
         return connectors
 
     def list_relations(self) -> list[dict]:
-        """Return all relation declarations across packs with mechanisms.
+        """Return all relation declarations across core + packs with mechanisms.
 
         Example: [{"pack": "product-strategy", "predicate": "addresses",
                    "fromKind": "product-strategy:feature",
@@ -5787,60 +6009,51 @@ class PackRegistry:
                    "mechanism": "IMPL"}]
         """
         relations: list[dict] = []
+        seen_core_triples: set[tuple[str | None, str | None, str | None]] = set()
+
+        def _append_row(ns: str, r: dict[str, Any]) -> None:
+            entry: dict[str, Any] = {"pack": ns, "predicate": r.get("predicate")}
+            # New format
+            if "fromKind" in r:
+                entry["fromKind"] = r["fromKind"]
+                entry["toKind"] = r["toKind"]
+                entry["mechanism"] = r.get("mechanism", "IMPL")
+                # Manifest v3 (R6 §3.3): extractable flag — default false
+                entry["extractable"] = r.get("extractable", False)
+            # Old format (backward compat)
+            else:
+                entry["from"] = r.get("from")
+                entry["to"] = r.get("to")
+            if r.get("cardinality"):
+                entry["cardinality"] = r["cardinality"]
+            if r.get("semantics"):
+                entry["semantics"] = r["semantics"]
+            if r.get("nearMisses"):
+                entry["nearMisses"] = list(r["nearMisses"])
+            if r.get("direction"):
+                entry["direction"] = r["direction"]
+            entry["effective_direction"] = effective_direction(r)
+            if r.get("declarationOnly"):
+                entry["declarationOnly"] = True
+            if r.get("declarationOnlyReason"):
+                entry["declarationOnlyReason"] = r["declarationOnlyReason"]
+            write_verdict, write_paths = relation_write_verdict(r)
+            entry["write_verdict"] = write_verdict
+            entry["write_paths"] = list(write_paths)
+            relations.append(entry)
+
+        for r in CORE_RELATIONS:
+            triple = (r.get("predicate"), r.get("fromKind"), r.get("toKind"))
+            seen_core_triples.add(triple)
+            _append_row("core", r)
+
         for p in self.packs.values():
             ns = p.namespace
             for r in p.relations:
-                entry = {"pack": ns, "predicate": r.get("predicate")}
-                # New format
-                if "fromKind" in r:
-                    entry["fromKind"] = r["fromKind"]
-                    entry["toKind"] = r["toKind"]
-                    entry["mechanism"] = r.get("mechanism", "IMPL")
-                    # Manifest v3 (R6 §3.3): extractable flag — default false
-                    entry["extractable"] = r.get("extractable", False)
-                # Old format (backward compat)
-                else:
-                    entry["from"] = r.get("from")
-                    entry["to"] = r.get("to")
-                if r.get("cardinality"):
-                    entry["cardinality"] = r["cardinality"]
-                # Layer 2 (#7852): the MEANING a relation declares, and the
-                # siblings it is confused with. Declared-only today — the
-                # declaration is what the vocabulary is validated against.
-                if r.get("semantics"):
-                    entry["semantics"] = r["semantics"]
-                if r.get("nearMisses"):
-                    entry["nearMisses"] = list(r["nearMisses"])
-                # #11083 — the per-row disposition and sense the census reads.
-                # `direction` is the DECLARED per-edge sense when the manifest
-                # states one (ruling (c): with `ownedBy`'s target left open, the
-                # predicate can no longer say which end owns which);
-                # `effective_direction` is what the row ACTUALLY records once the
-                # declared semantics is resolved through the same transition →
-                # table chain the write path uses. ``None`` = the row declares
-                # neither, and a reader must decide what absence means rather
-                # than receive a plausible default.
-                if r.get("direction"):
-                    entry["direction"] = r["direction"]
-                entry["effective_direction"] = effective_direction(r)
-                # #11083 — `declarationOnly: true` is an author opt-in that
-                # SILENCES the not-writable warning, so the reason is part of the
-                # declaration: without it the marker is a silencer (R7).
-                if r.get("declarationOnly"):
-                    entry["declarationOnly"] = True
-                if r.get("declarationOnlyReason"):
-                    entry["declarationOnlyReason"] = r["declarationOnlyReason"]
-                # #2766: the SAME verdict pack load warns and `pack validate`
-                # prints, surfaced here so the discoverable API cannot assert a
-                # relation is bound to a path its declaration does not bind.
-                # `write_paths` names the DECLARED paths ("operator" |
-                # "structural"); empty when the declaration binds none. NOT a
-                # runtime refusal: `create_operator` accepts any label
-                # (warn-not-block, #1934); only `create_edge` is strict.
-                write_verdict, write_paths = relation_write_verdict(r)
-                entry["write_verdict"] = write_verdict
-                entry["write_paths"] = list(write_paths)
-                relations.append(entry)
+                triple = (r.get("predicate"), r.get("fromKind"), r.get("toKind"))
+                if "fromKind" in r and triple in seen_core_triples:
+                    continue
+                _append_row(ns, r)
         return relations
 
     # ── Register (idempotent) ──────────────────────────────────────────

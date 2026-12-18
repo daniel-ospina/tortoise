@@ -41,6 +41,8 @@ VALID_SCHEME_ROLES = frozenset({"kind", "topic"})
 VALID_GOVERNANCE_MODES = frozenset({"open", "governed", "locked"})
 VALID_CONCEPT_STATUSES = frozenset({"live", "draft", "deprecated", "superseded"})
 VALID_CONCEPT_ORIGINS = frozenset({"core", "pack", "runtime"})
+VALID_ALTITUDES = frozenset({"spine", "execution", "ops"})
+ALTITUDE_ORDER: tuple[str, ...] = ("spine", "execution", "ops")
 SKOS_REL_TYPES = frozenset({"BROADER", "RELATED", "EXACT_MATCH"})
 PACK_OR_ADMIN_ORIGINS = frozenset({"core", "pack"})
 DEFAULT_TOPIC_SCHEME_SLUG = "core:topics"
@@ -91,7 +93,15 @@ def _normalize_behavior(raw: Any) -> dict[str, Any]:
     if raw is None:
         return {}
     if isinstance(raw, Mapping):
-        return {str(k): v for k, v in raw.items()}
+        out = {str(k): v for k, v in raw.items()}
+        if "altitude" in out and out["altitude"] is not None:
+            alt = out["altitude"]
+            if not isinstance(alt, str) or alt not in VALID_ALTITUDES:
+                raise SkosError(
+                    f"invalid concept behavior altitude {alt!r}; "
+                    f"expected one of {', '.join(ALTITUDE_ORDER)}"
+                )
+        return out
     raise GovernanceError(f"concept behavior must be a mapping, got {type(raw).__name__}")
 
 
@@ -951,6 +961,34 @@ class ConceptCache:
     def effective_behavior_sources(self, concept_id: str) -> dict[str, str]:
         """Return ``{behavior_key: defining_concept_id}`` along ``BROADER``."""
         return {k: src for k, (_, src) in self._effective_behavior_entries(concept_id).items()}
+
+    def effective_altitude(self, concept_id: str) -> str | None:
+        """Resolve inherited ``behavior.altitude`` along ``BROADER`` (#10061 / #16667).
+
+        Fail-closed: raises :class:`BehaviorConflictError` when multiple ``BROADER``
+        parents specify conflicting altitudes and the child does not override.
+        """
+        alt = self.effective_behavior(concept_id).get("altitude")
+        return str(alt) if isinstance(alt, str) and alt in VALID_ALTITUDES else None
+
+    def resolve_altitude(
+        self,
+        kind: str | None,
+        *,
+        scheme_id: str | None = None,
+    ) -> str | None:
+        """Resolve effective ``altitude`` for a concept ID, slug, or label."""
+        if not isinstance(kind, str) or not kind.strip():
+            return None
+        cleaned = kind.strip()
+        if cleaned.startswith("cpt_") and cleaned in self._concepts:
+            return self.effective_altitude(cleaned)
+        rec = self.resolve_kind_or_other(cleaned, scheme_id=scheme_id)
+        if rec is None:
+            return None
+        if rec.slug == "core:other" and cleaned.lower() not in ("other", "core:other"):
+            return None
+        return self.effective_altitude(rec.id)
 
     def concepts_in_scheme(
         self,

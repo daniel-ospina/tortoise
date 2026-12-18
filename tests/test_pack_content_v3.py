@@ -556,4 +556,5 @@ class TestProjectManagementManifest:
         pm = registry.get_pack("pm")
         assert "cardCreated" in pm.event_kinds
         assert "sprintCompleted" in pm.event_kinds
-        assert len(pm.relations) == 4  # old-format relations preserved
+        preds = {r["predicate"] for r in pm.relations}
+        assert {"blocks", "partOfSprint", "assignedTo", "onBoard"} <= preds
