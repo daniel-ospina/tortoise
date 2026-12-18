@@ -96,7 +96,8 @@ if argv[:1] == ["api"] and "/actions/runs/" in argv[1]:
         if (os.path.exists(os.path.join(fx, "run.unreadable-after-cancel"))
                 and rid in _ids("cancelled.ids")):
             emit("HTTP 502", 1)
-        if rid in _ids("forcecancelled.ids") or (
+        if (rid in _ids("forcecancelled.ids")
+                and not os.path.exists(os.path.join(fx, "force.no-settle"))) or (
                 rid in _ids("cancelled.ids")
                 and os.path.exists(os.path.join(fx, "complete-on-cancel"))):
             data = dict(data, status="completed", conclusion="cancelled")
@@ -1247,6 +1248,25 @@ def test_sweep_reports_an_unreadable_settle_as_a_fail_closed_abstention(fixture)
     assert payload["cancelled"] == []
 
 
+def test_sweep_an_accepted_cancel_that_never_settles_is_exit_1(fixture):
+    """T3 (#10905, #10760): /cancel accepted AND /force-cancel accepted, but the
+    run is OBSERVED still non-completed — it may still hold its concurrency group,
+    so exit 0 would report a release that did not happen. Exit 1 + `unsettled`."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
+    fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
+    fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
+    fixture.touch("force.no-settle")
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 1, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    rec = payload["records"][0]
+    assert rec["post_rc"] == 0
+    assert rec["force_cancel_rc"] == 0
+    assert rec["settled"] is False
+    assert payload["unsettled"] == [5001], payload
+
+
 def test_sweep_dry_run_posts_nothing(fixture):
     fixture.apply("prs.json", pr(PR_HEAD_MOVED))
     _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
@@ -1369,9 +1389,14 @@ def test_the_ci_queue_health_workflow_schedules_the_sweep():
 
     wf = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/ci-queue-health.yml").read_text())
-    assert wf.get("permissions", {}).get("actions") == "write", (
+    perms = wf.get("permissions", {})
+    assert perms.get("actions") == "write", (
         "the job POSTs /actions/runs/{id}/cancel and /force-cancel; without "
         "`actions: write` every cancel would 403")
+    assert perms.get("pull-requests") == "read", (
+        "`--sweep` calls read_pr_map (`gh pr list`) FIRST; an explicit permissions "
+        "block sets every unlisted scope to none, so absent `pull-requests: read` "
+        "the read 403s and the sweep returns 2 without cancelling anything")
     job = wf["jobs"]["queue-health"]
     steps = [s for s in job.get("steps", [])
              if "tools/ci_cancel_guard.py --sweep" in (s.get("run") or "")]
@@ -1383,6 +1408,11 @@ def test_the_ci_queue_health_workflow_schedules_the_sweep():
         "a workflow_dispatch dry_run must keep a no-POST arm")
     assert (step.get("env") or {}).get("GH_TOKEN") == "${{ github.token }}", (
         "gh reads the token from the environment; unbound, the sweep cannot read")
+    assert (step.get("env") or {}).get("DRY_RUN") == "${{ github.event.inputs.dry_run }}", (
+        "the step must PASS the dry_run input into the shell; unbound, a dry_run "
+        "dispatch issues live --apply cancels")
+    assert 'if [ "${DRY_RUN}" = "true" ]' in run, (
+        "the DRY_RUN condition must guard the --apply arm")
 
 
 def test_a_unicode_digit_run_id_is_a_usage_error(fixture):

@@ -137,12 +137,15 @@ Exit (single run):
      64 = usage error
 
 Exit (--sweep):
-      0 = the sweep completed and every cancel POST it issued was accepted
-          (nothing permitted is also 0 — the JSON names every run it read)
-      1 = at least one cancel POST failed (the JSON names which)
-      2 = a surface could not be read (the feed, the open-PR map, or one
-          candidate's own decision read) — nothing was cancelled for that
-          candidate
+      0 = the sweep completed, every cancel POST it issued was accepted and the
+          run was OBSERVED `completed` (nothing permitted is also 0 — the JSON
+          names every run it read)
+      1 = at least one cancel POST failed, or an accepted cancel was observed
+          still non-completed after the force-cancel fallback — the run may
+          still hold its concurrency group (the JSON names which)
+      2 = a surface could not be read (the feed, the open-PR map, a candidate's
+          decision read, or a post-cancel settle read) — no run is claimed to
+          have been released on that basis
 
 ⛔ Every code above is distinct ON PURPOSE. `1` means "a cancel was attempted and the
 POST failed"; pytest's own `1` ("a case failed") therefore may NOT be returned from
@@ -935,7 +938,10 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
             if rel.get("post_rc") != 0:
                 if not rel.get("terminal_refusal"):
                     post_failed = True
-            elif rel.get("force_cancel_rc") not in (None, 0) and not rel.get("settled"):
+            elif not rel.get("settled") and not rel.get("unreadable"):
+                # Accepted (and force-cancelled if needed), but the run was
+                # OBSERVED still non-completed (#10760): it may still hold its
+                # concurrency group, so this is NOT a successful release.
                 post_failed = True
         records.append(rec)
     payload = {
@@ -946,11 +952,15 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         "permitted": sum(1 for r in records if r.get("verdict") == "PERMIT"),
         "cancelled": [r["run"] for r in records
                       if r.get("verdict") == "PERMIT" and r.get("applied")],
+        "unsettled": [r["run"] for r in records
+                      if r.get("verdict") == "PERMIT" and r.get("applied")
+                      and not r.get("settled")],
         "records": records,
     }
     lines = [f"ci_cancel_guard sweep: {len(candidates)} candidate(s), "
              f"{len(selected)} evaluated, {payload['permitted']} permitted, "
-             f"{len(payload['cancelled'])} cancel POST accepted"
+             f"{len(payload['cancelled'])} cancel POST accepted, "
+             f"{len(payload['unsettled'])} accepted-but-unsettled"
              + (" [feed TRUNCATED — more runs than one page]" if truncated else "")]
     for r in records:
         tail = ""

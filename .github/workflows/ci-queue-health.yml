@@ -134,6 +134,12 @@ permissions:
   contents: read
   # Cancel a queued run (POST /actions/runs/{id}/cancel).
   actions: write
+  # `--sweep` reads the open-PR map (`gh pr list`) FIRST to decide supersession.
+  # An explicit `permissions:` block sets every unlisted scope to `none`, so
+  # absent this grant the read 403s, the sweep exits 2 and cancels nothing on
+  # every tick behind one ::warning:: (the shape recorded for the storage-retention
+  # sweep in tests/test_ci_storage_retention.py).
+  pull-requests: read
 
 concurrency:
   # Serialise, never cancel: two governors running at once would each compute the
@@ -294,7 +300,7 @@ jobs:
             cat /tmp/ci-cancel-guard.err
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "ci-cancel-guard sweep exit=$sweep_rc (0 = sweep completed; 1 = a cancel POST failed; 2 = a surface could not be read, nothing changed for that candidate)"
+          echo "ci-cancel-guard sweep exit=$sweep_rc (0 = every accepted cancel observed completed; 1 = a cancel POST failed or an accepted cancel was observed still non-completed; 2 = a surface could not be read, nothing claimed for that candidate)"
           if [ "$sweep_rc" -eq 1 ]; then
             echo "::warning::ci-cancel-guard --sweep: a cancel POST failed — see the step summary; the superseded run may still hold its concurrency group."
           elif [ "$sweep_rc" -eq 2 ]; then
