@@ -59,6 +59,8 @@ class _FakeCursor:
         self._record.sql.append((text, ps))
         if "current_setting('app.current_org_id'" in text:
             self._rows = [{"tenant": self._record.tenant, "bypassing": False}]
+        elif "set_config('statement_timeout'" in text:
+            self._rows = [{"set_config": ps[0] if ps else None}]
         elif "set_config('app.current_org_id'" in text or "record_lifecycle_events_for_batch" in text:
             self._rows = []
         elif "FROM public.relation" in text:
@@ -145,10 +147,10 @@ def _reset_cache_rehydrate_state(monkeypatch):
     cache_rehydrate.reset_admission_state()
 
 
-def _fresh_sdk():
+def _fresh_sdk(event_log_path: str | None = None):
     db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_rehydrate_"),
                            "test.db")
-    return TortoiseSDK(db_path)
+    return TortoiseSDK(db_path, event_log_path=event_log_path)
 
 
 def _install_record(monkeypatch, record):
@@ -189,10 +191,11 @@ def _read_only_sql(sql_log):
 
 
 def test_first_walk_hydrates_seed_and_closed_closure_without_record_writes(
-        monkeypatch):
+        monkeypatch, tmp_path):
     from tortoise import cache_projection
 
-    sdk = _fresh_sdk()
+    event_log_path = str(tmp_path / "events.jsonl")
+    sdk = _fresh_sdk(event_log_path=event_log_path)
     try:
         seed_key, nbr_key = "p-cold-16698", "o-nbr-16698"
         record = _FakeRecord(
@@ -216,7 +219,8 @@ def test_first_walk_hydrates_seed_and_closed_closure_without_record_writes(
         real_project = cache_projection.project_records
 
         def _spy_project(g, plan):
-            project_records_calls.append(conns[0].closed)
+            project_records_calls.append(
+                (len(conns), [c.closed for c in conns]))
             return real_project(g, plan)
 
         monkeypatch.setattr(cache_projection, "project_records", _spy_project)
@@ -244,14 +248,63 @@ def test_first_walk_hydrates_seed_and_closed_closure_without_record_writes(
         assert graph_row and graph_row[0][0] == pytest.approx(7.0)
         assert graph_row[0][1] == pytest.approx(3.0)
         assert graph_row[0][2] is True
-        assert project_records_calls == [True], (
+        assert project_records_calls == [(2, [True, True])], (
             "the read-only record connection must be closed before the FalkorDB "
             "write")
         assert conns and all(c.closed for c in conns)
         assert _read_only_sql(record.sql) == [], (
             "rehydration must write ZERO rows to the Record Postgres")
-        assert sdk._event_log_path is None or not os.path.exists(
-            sdk._event_log_path)
+        assert not os.path.exists(event_log_path), (
+            "rehydration must write ZERO lines to the real live journal")
+    finally:
+        sdk.close()
+
+
+def test_wall_time_deadline_bounds_every_read_stage_and_skips_projection(
+        monkeypatch):
+    """A record read that exceeds the wall-time budget aborts before projection."""
+    from tortoise import cache_projection
+
+    sdk = _fresh_sdk()
+    try:
+        seed_key, nbr_key = "p-slow-16698", "o-slow-nbr-16698"
+        record = _FakeRecord(
+            rows={("Point", seed_key): _point_row(seed_key, "slow claim"),
+                  ("Object", nbr_key): _object_row(nbr_key, "Slow Corp")},
+            relations=[_relation("Point", seed_key, "Object", nbr_key)],
+        )
+        _install_record(monkeypatch, record)
+        clock = [0.0]
+        monkeypatch.setattr(cache_rehydrate.time, "monotonic",
+                            lambda: clock[0])
+        real_fetch = cache_rehydrate._fetch_nodes_by_label
+
+        def _slow_fetch(*args, **kwargs):
+            fetched = real_fetch(*args, **kwargs)
+            clock[0] = 10.0  # exhaust the 10 s budget after the fetch
+            return fetched
+
+        monkeypatch.setattr(cache_rehydrate, "_fetch_nodes_by_label",
+                            _slow_fetch)
+        monkeypatch.setattr(
+            cache_projection, "project_records",
+            lambda *a, **k: pytest.fail(
+                "timeout must abort before the FalkorDB projection"))
+
+        res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Point", key=seed_key, timeout_s=10.0)
+
+        assert res.hydrated is False
+        assert res.reason == "timeout"
+        assert cache_rehydrate.rehydrate_counts()["errors"] >= 1
+        tightened = [(i, ps) for i, (text, ps) in enumerate(record.sql)
+                     if "set_config('statement_timeout'" in text]
+        assert tightened, "read stages must tighten the statement timeout"
+        assert tightened[0][1] == ("10000",), tightened
+        rel_idx = next(i for i, (text, _ps) in enumerate(record.sql)
+                       if "FROM public.relation" in text)
+        assert tightened[0][0] < rel_idx
     finally:
         sdk.close()
 

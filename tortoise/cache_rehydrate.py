@@ -345,6 +345,23 @@ def _read_incident_relations(cur: Any, *, org_id: str, graph_id: str,
     )
 
 
+def _tighten_statement_timeout(cur: Any, deadline: float,
+                               ceiling_ms: int) -> bool:
+    """Tighten the transaction-local statement timeout to the remaining budget.
+
+    Returns False when the wall-time deadline has already elapsed; otherwise
+    sets the remaining budget (clamped to the caller's ceiling) and returns
+    True so the next Postgres read stage cannot outlive the overall budget.
+    """
+    remaining_ms = round((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        return False
+    bound_ms = max(1, min(ceiling_ms, remaining_ms))
+    cur.execute("SELECT set_config('statement_timeout', %s, true)",
+                (str(bound_ms),))
+    return True
+
+
 def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                          key: str, max_neighbors: int | None = None,
                          timeout_s: float | None = None, conn: Any = None,
@@ -391,9 +408,11 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     except (TypeError, ValueError):
         timeout_seconds_value = _DEFAULT_TIMEOUT_S
     timeout_ms = max(1, round(timeout_seconds_value * 1000))
-    # The statement timeout bounds one Postgres query; the wall-time deadline
-    # bounds the whole multi-batch closure read + projection so a slow record
-    # cannot exceed the caller's budget across many sequential queries.
+    # Postgres read stages are strictly bounded by the remaining wall time:
+    # each stage tightens the transaction-local `statement_timeout` via
+    # `set_config(..., true)` to the remaining budget (clamped to the caller's
+    # ceiling) and checks the monotonic deadline before it starts. The
+    # FalkorDB cache projection runs only if the deadline has not elapsed.
     deadline = time.monotonic() + timeout_seconds_value
 
     from .record_projection import scope_connection
@@ -429,7 +448,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
             return RehydrateResult(False, reason="unprojectable")
         nodes_by_coord[(seed_node.label, seed_node.key)] = seed_node
 
-        if time.monotonic() >= deadline:
+        if not _tighten_statement_timeout(cur, deadline, timeout_ms):
             _count("errors")
             return RehydrateResult(False, reason="timeout")
         rel_rows = _read_incident_relations(
@@ -457,7 +476,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                     continue
                 neighbours.setdefault(coord[0], set()).add(coord[1])
         for n_label, n_keys in neighbours.items():
-            if time.monotonic() >= deadline:
+            if not _tighten_statement_timeout(cur, deadline, timeout_ms):
                 _count("errors")
                 return RehydrateResult(False, reason="timeout")
             raw_fetched = _fetch_nodes_by_label(
@@ -471,6 +490,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         for node in nodes_by_coord.values():
             by_label.setdefault(node.label, []).append(node)
         for n_label, group in by_label.items():
+            if not _tighten_statement_timeout(cur, deadline, timeout_ms):
+                _count("errors")
+                return RehydrateResult(False, reason="timeout")
             for node in _fold_lifecycle_nodes(
                     cur, org_id=org_id, graph_id=graph_id, label=n_label,
                     nodes=group):
@@ -640,8 +662,7 @@ def _run_promotion(*, db_uri: str | None, db_path: str | None,
 
 
 def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
-                        items: Sequence[tuple[str, str]],
-                        immediate: bool = False) -> int:
+                        items: Sequence[tuple[str, str]]) -> int:
     """Admission-control and enqueue background promotions. Returns scheduled.
 
     Never raises: an unarmed or saturated queue simply schedules nothing, and
@@ -695,7 +716,7 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
                     _count("skipped_admission")
                 continue
             if not record_touch_and_should_admit(
-                    org_id, graph_id, label, key, immediate=immediate):
+                    org_id, graph_id, label, key, immediate=False):
                 continue
             with _EXECUTOR_LOCK:
                 if _PENDING >= _MAX_PENDING:

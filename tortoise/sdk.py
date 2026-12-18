@@ -65985,6 +65985,13 @@ class TortoiseSDK:
         The node additionally carries `servedFrom: "record"` and
         `fallbackReason: "record-not-resident"`, so the two stores are
         distinguishable at the answer and not only by shape.
+
+        When `TORTOISE_CACHE_REHYDRATE` is enabled and admission succeeds, a
+        faulted-in seed instead triggers a bounded 1-hop cache re-hydration and
+        falls into the normal traversal: `stats["residency"] == "faulted-in"`
+        then also accompanies `stats["hydrated"] = True`, `stats["truncated"]`,
+        and the hydrated closure's nodes/edges. With re-hydration disabled or
+        declined, the 0-edge single-node shape above is unchanged.
         """
         from .ranking import SubgraphExpander
 
