@@ -20991,6 +20991,26 @@ class TortoiseSDK:
                 iso = cprops.get("is_operator")
                 if iso is None or iso is False:
                     out.append(cid)
+        # #16673: direct operator-less IMPL/NAND neighbours (EP Batch 3).
+        labels = overlay.get("labels") or {}
+        for de in overlay.get("direct_edges") or []:
+            if not isinstance(de, dict) or de.get("rel") not in ("IMPL", "NAND"):
+                continue
+            src, tgt = de.get("src"), de.get("tgt")
+            if src in menu and tgt in menu:
+                continue
+            other = tgt if src in menu else (src if tgt in menu else None)
+            if not isinstance(other, str) or not other or other in out:
+                continue
+            oprops = nodes.get(other) or {}
+            if (oprops.get("is_operator") not in (None, False)
+                    or oprops.get("op_type") is not None):
+                continue
+            olbl = labels.get(other)
+            if olbl is not None and olbl not in (
+                    "Point", "Subject", "Object", "Event"):
+                continue
+            out.append(other)
         return out, overlay
 
     def _record_rank_one_hop(self, menu_ids) -> list[str]:
@@ -21104,10 +21124,61 @@ class TortoiseSDK:
                     c for c in (_first_col(r) for r in cur.fetchall())
                     if isinstance(c, str) and c
                 }
-            return [
+            one_hop = [
                 key for (lbl, key) in cand_claims
                 if not (lbl == "Point" and key in nested_ops)
             ]
+            # #16673: direct operator-less IMPL/NAND neighbours (EP Batch 3).
+            # Both endpoints must be plain epistemic nodes; the far endpoint is
+            # resolved from the menu's own relation rows and filtered against the
+            # operator table. Keys are per-label, so the menu key set is matched
+            # only among the four epistemic labels.
+            cur.execute(
+                "SELECT DISTINCT src_label, src_key, tgt_label, tgt_key "
+                "FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('IMPL', 'NAND') "
+                "AND (src_key = ANY(%s) OR tgt_key = ANY(%s))",
+                (org_id, graph_id, menu_uniq, menu_uniq),
+            )
+            menu_set = set(menu_uniq)
+            direct_others: list[str] = []
+            cand_keys: set[str] = set()
+            for row in cur.fetchall():
+                vals = _row_values(row)
+                if len(vals) < 4:
+                    continue
+                slbl, skey, tlbl, tkey = vals[0], vals[1], vals[2], vals[3]
+                if (slbl or "") not in ("Point", "Subject", "Object", "Event"):
+                    continue
+                if (tlbl or "") not in ("Point", "Subject", "Object", "Event"):
+                    continue
+                if not isinstance(skey, str) or not isinstance(tkey, str):
+                    continue
+                if skey == tkey or (skey in menu_set and tkey in menu_set):
+                    continue
+                other = tkey if skey in menu_set else (skey if tkey in menu_set else None)
+                if other is None or other in cand_keys:
+                    continue
+                cand_keys.add(other)
+                direct_others.append(other)
+            if direct_others:
+                cur.execute(
+                    "SELECT node_key FROM public.point "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND node_key = ANY(%s) "
+                    "AND (is_operator = true OR op_type IS NOT NULL)",
+                    (org_id, graph_id, sorted(cand_keys)),
+                )
+                op_keys = {
+                    c for c in (_first_col(r) for r in cur.fetchall())
+                    if isinstance(c, str) and c
+                }
+                for other in direct_others:
+                    if other in op_keys or other in menu_set or other in one_hop:
+                        continue
+                    one_hop.append(other)
+            return one_hop
 
     def _lookup_active_mitigation_in_record(
         self, op_id: str, *, reason: str | None = None,
@@ -47605,7 +47676,8 @@ class TortoiseSDK:
 
     def write_question(self, options: list[str], evidence: list[str],
                        choice: int,
-                       option_entities: list[str] | None = None) -> dict:
+                       option_entities: list[str] | None = None,
+                       criteria_entities: list[str] | None = None) -> dict:
         """File a QUESTION with its options and the evidence behind them (#4282 row 20).
 
         ``beta-sdk-surface.md`` row 20: *"**File a question with its options and the
@@ -47657,8 +47729,15 @@ class TortoiseSDK:
             option_entities: ids of EXISTING entities to use as the options. Use
                 this to decide between things the graph already knows; omit it and
                 one draft ``WorkItem`` is minted per description.
+            criteria_entities: ids of EXISTING entities to use directly as the
+                decision's criteria (D4 Option A, #16673) — a Goal, Rule,
+                Standard, Requirement or CustomerProblem is wired to the chosen
+                option by an IMPL operator without minting a duplicate shadow
+                ``statement`` Point. An ``evidence`` entry may likewise be a dict
+                ``{"id": "<existing entity id>"}``.
 
-        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]} —
+        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...],
+        criteria_ids: [...]} —
         ``decision_id`` is the decision **Event**'s id, ``option_ids`` names the
         option ENTITIES, and ``outcome`` is the reply ECHO of the selected option's
         id. ⛔ The echo is not a stored field: since #15195 the record's selection
@@ -47675,11 +47754,13 @@ class TortoiseSDK:
         be invisible from this door, which is the one every caller uses.
         """
         return self._file_decision(options, evidence, choice,
-                                   option_entities=option_entities)
+                                   option_entities=option_entities,
+                                   criteria_entities=criteria_entities)
 
     def _file_decision(self, options: list[str], evidence: list[str],
                        choice: int,
-                       option_entities: list[str] | None = None) -> dict:
+                       option_entities: list[str] | None = None,
+                       criteria_entities: list[str] | None = None) -> dict:
         """File a simple decision directly to the graph — no EP, no calibration,
         no research cycles. For low-stakes decisions where the answer is clear
         (#133). The body of :meth:`write_question`; see its docstring for the
@@ -47691,6 +47772,8 @@ class TortoiseSDK:
             evidence: list of evidence statements supporting the choice
             choice: 0-indexed index into the options (the chosen option)
             option_entities: ids of existing entities to use as the options
+            criteria_entities: ids of existing entities to wire directly as
+                criteria (no shadow statement Point is minted)
 
         Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]},
         plus — ADDITIVE, when the selection door supplied them — ``close_readings``
@@ -47702,11 +47785,13 @@ class TortoiseSDK:
             return self._file_decision_body(
                 options, evidence, choice,
                 option_entities=option_entities,
+                criteria_entities=criteria_entities,
                 _cache_denial=_cache_denial)
 
     def _file_decision_body(self, options: list[str], evidence: list[str],
                             choice: int,
                             option_entities: list[str] | None = None,
+                            criteria_entities: list[str] | None = None,
                             *, _cache_denial: Any = None) -> dict:
         from .decide_wiring import DEFAULT_OPTION_KIND, PARTICIPATION_PREDICATE
 
@@ -47762,6 +47847,32 @@ class TortoiseSDK:
             labels = list(options)
         if choice < 0 or choice >= len(labels):
             raise ValueError(f"choice={choice} out of range [0, {len(labels)-1}]")
+
+        # D4 Option A (#16673): existing entities serving directly as criteria.
+        # Validate them like option_entities (an id that names nothing is
+        # refused rather than silently dropped from the decision's evidence).
+        criteria_ids: list[str] = []
+        if criteria_entities is not None:
+            criteria_ids = [str(cid) for cid in criteria_entities if str(cid)]
+            if criteria_ids:
+                _cfound = {row[0] for row in proj.g.ro_query(
+                    "MATCH (n) WHERE (n:Point OR n:Subject OR n:Object OR n:Event) "
+                    "AND coalesce(n.id, n.eventId) IN $ids "
+                    "RETURN coalesce(n.id, n.eventId)",
+                    params={"ids": criteria_ids},
+                ).result_set}
+                _cmissing = [cid for cid in criteria_ids if cid not in _cfound]
+                if _cmissing:
+                    _rec_crit = self._lookup_nodes_in_record(
+                        _cmissing, labels=("Point", "Subject", "Object", "Event"))
+                    _cfound |= set(_rec_crit)
+                    _cmissing = [cid for cid in criteria_ids if cid not in _cfound]
+                if _cmissing:
+                    raise ValueError(
+                        f"criteria_entities names entities that do not exist: "
+                        f"{_cmissing}. It takes EXISTING ids (a Goal or other "
+                        "entity playing the criterion role) — omit it and pass "
+                        "statement strings in evidence instead")
 
         # 1. The OPTION entities.
         _created_opt_label: str | None = None
@@ -47821,12 +47932,22 @@ class TortoiseSDK:
             else:
                 self.update_knowledge(chosen_id, status="live")
 
-        # 5. Evidence statements, IMPL'd to the CHOSEN OPTION.
+        # 5. Evidence / criteria, IMPL'd to the CHOSEN OPTION. An evidence
+        # entry may name an existing entity (``{"id": ...}``) or be a plain
+        # string, which mints the usual statement Point. criteria_entities are
+        # named existing entities wired directly — never re-minted (#16673).
         evidence_ids = []
         for ev in evidence:
+            if isinstance(ev, dict) and ev.get("id"):
+                ev_id = str(ev["id"])
+                evidence_ids.append(ev_id)
+                self._create_operator("IMPL", ev_id, [chosen_id])
+                continue
             ev_point = self._create_point("statement", ev)
             evidence_ids.append(ev_point["id"])
             self._create_operator("IMPL", ev_point["id"], [chosen_id])
+        for cid in criteria_ids:
+            self._create_operator("IMPL", cid, [chosen_id])
 
         # 6. The SELECTION — `(chosen)-[:selectedIn]->(decision)`.
         from .decide_wiring import SELECTION_PREDICATE
@@ -47843,6 +47964,7 @@ class TortoiseSDK:
             "outcome": chosen_id,
             "option_ids": option_ids,
             "evidence_ids": evidence_ids,
+            "criteria_ids": criteria_ids,
             **_selection_echo,
         }
 
@@ -48310,6 +48432,38 @@ class TortoiseSDK:
                         "RETURN DISTINCT c.id",
                         params={"ids": menu},
                     ).result_set:
+                        if row[0] and _admitted(row[0]) and row[0] not in interior:
+                            interior.append(row[0])
+                # #16673: direct (operator-less) IMPL/NAND neighbours are EP
+                # factors too (`ep._affected_factors` Batch 3). Include them in
+                # the scenario scope so ranking covers the same factors the
+                # engine assembles — e.g. an existing Goal / Rule / Requirement
+                # wired directly to an option. Anchored per label so every probe
+                # stays a Node By Index Scan (#16586).
+                for _lbl in _menu_present_labels:
+                    _direct_rows = proj.g.ro_query(
+                        f"MATCH (x:{_lbl}) WHERE x.id IN $ids "
+                        "WITH * "
+                        "MATCH (x)-[r:IMPL|NAND]->(y) "
+                        "WHERE (x.is_operator IS NULL OR x.is_operator = false) "
+                        "AND x.op_type IS NULL "
+                        "AND (y.is_operator IS NULL OR y.is_operator = false) "
+                        "AND y.op_type IS NULL "
+                        "AND NOT y:Concept AND NOT y:ConceptScheme AND NOT y:Tag "
+                        "RETURN DISTINCT coalesce(y.id, y.eventId, y.url) "
+                        "UNION "
+                        f"MATCH (x:{_lbl}) WHERE x.id IN $ids "
+                        "WITH * "
+                        "MATCH (x)<-[r:IMPL|NAND]-(y) "
+                        "WHERE (x.is_operator IS NULL OR x.is_operator = false) "
+                        "AND x.op_type IS NULL "
+                        "AND (y.is_operator IS NULL OR y.is_operator = false) "
+                        "AND y.op_type IS NULL "
+                        "AND NOT y:Concept AND NOT y:ConceptScheme AND NOT y:Tag "
+                        "RETURN DISTINCT coalesce(y.id, y.eventId, y.url)",
+                        params={"ids": menu},
+                    ).result_set
+                    for row in _direct_rows:
                         if row[0] and _admitted(row[0]) and row[0] not in interior:
                             interior.append(row[0])
                 # #16472: on Postgres the 1-hop is a lightweight indexed walk

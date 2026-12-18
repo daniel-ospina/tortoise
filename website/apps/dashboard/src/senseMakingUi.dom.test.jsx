@@ -2198,3 +2198,141 @@ describe('Wave 4B Low-Fatigue Clarify Queue UI (#15903)', () => {
     )
   })
 })
+
+describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
+  test('DecisionArgumentGraph renders role-aware kickers, structural criterion links, source citations and entity deep links', () => {
+    const fixture = makeDecisionFixture({
+      nodes: [
+        {
+          id: 'goal-1',
+          title: 'Zero-downtime releases',
+          kind: 'core:goal',
+          kind_label: 'Goal',
+          role: 'goal',
+          ep_state: 'measured',
+          belief: 0.82,
+          belief_label: '82% confidence',
+          sources: [{ id: 'src-goal', title: 'Q4 Goals doc', url: 'https://example.com/goals' }],
+        },
+        {
+          id: 'req-1',
+          title: 'Support SSO admins',
+          kind: 'product-strategy:requirement',
+          kind_label: 'Requirement',
+          role: 'criterion',
+          ep_state: 'absent',
+          belief_label: 'Unmeasured',
+        },
+        {
+          id: 'claim-sup',
+          title: 'Automated metric rollback cuts MTTR by 60%',
+          kind: 'statement',
+          kind_label: 'Claim',
+          role: 'claim',
+          mechanism: 'IMPL',
+          ep_state: 'measured',
+          belief: 0.9,
+          belief_label: '90% confidence',
+          sources: [{ id: 'src-1', title: 'SRE benchmark report', url: 'https://example.com/sre' }],
+        },
+        {
+          id: 'claim-ref',
+          title: 'Requires cluster CRD upgrade',
+          kind: 'statement',
+          kind_label: 'Claim',
+          role: 'claim',
+          mechanism: 'NAND',
+          ep_state: 'measured',
+          belief: 0.72,
+          belief_label: '72% confidence',
+        },
+      ],
+      edges: [
+        {
+          id: 'e-struct-goal',
+          from_id: 'opt-1',
+          to_id: 'goal-1',
+          predicate: 'addresses',
+          display_label: 'Works toward',
+          mechanism: 'addresses',
+          edge_class: 'structural',
+          argument_weight: 0,
+          signal_weight: 0,
+          mitigations: [],
+        },
+        {
+          id: 'e-struct-req',
+          from_id: 'opt-1',
+          to_id: 'req-1',
+          predicate: 'dependsOn',
+          display_label: 'Depends on',
+          mechanism: 'dependsOn',
+          edge_class: 'structural',
+          argument_weight: 0,
+          signal_weight: 0,
+          mitigations: [],
+        },
+        {
+          id: 'e-sup',
+          from_id: 'claim-sup',
+          to_id: 'opt-1',
+          mechanism: 'IMPL',
+          display_label: 'Supports',
+          signal_label: 'High weighted support',
+          signal_weight: 0.86,
+          operator_id: 'op-sup-1',
+          mitigations: [],
+        },
+        {
+          id: 'e-ref',
+          from_id: 'claim-ref',
+          to_id: 'opt-1',
+          mechanism: 'NAND',
+          display_label: 'Refutes',
+          signal_label: 'Moderate concern',
+          signal_weight: 0.35,
+          operator_id: 'op-ref-1',
+          mitigations: [],
+        },
+      ],
+    })
+
+    const { container } = render(
+      <DecisionArgumentGraph decisionGraph={fixture} canWrite={false} />,
+    )
+
+    expect(screen.getByText('Goal criterion')).toBeTruthy()
+    expect(screen.getByText('Requirement')).toBeTruthy()
+    expect(screen.getByText('Supporting claim')).toBeTruthy()
+    expect(screen.getByText('Counter-claim')).toBeTruthy()
+    expect(screen.getByText('SRE benchmark report')).toBeTruthy()
+    expect(screen.getByText('Works toward')).toBeTruthy()
+    const goalLink = screen.getByRole('link', { name: /Open goal/i })
+    expect(goalLink.getAttribute('href')).toBe('#/map/entity/goal-1')
+    const entityLink = screen.getByRole('link', { name: /Open entity/i })
+    expect(entityLink.getAttribute('href')).toBe('#/map/entity/req-1')
+    expect(container.textContent).not.toMatch(/\bIMPL\b|\bNAND\b|objectKind|T0|T1|T2|T3|T4|Staging/)
+  })
+
+  test('GoalCascadeMap renders clickable linked Decision pills on Goal cards navigating to #/map/decisions/<id>', () => {
+    const onOpenDecision = vi.fn()
+    const cascade = makeCascadeFixture({
+      related_decisions: [
+        {
+          decision_id: 'dec-1',
+          id: 'dec-1',
+          title: 'Pick canary controller',
+          via_entity_ids: ['goal-1'],
+        },
+      ],
+    })
+    render(
+      <GoalCascadeMap cascade={cascade} canWrite={false} onOpenDecision={onOpenDecision} />,
+    )
+
+    const pill = screen.getByRole('link', { name: /Pick canary controller/i })
+    expect(pill.getAttribute('href')).toBe('#/map/decisions/dec-1')
+    fireEvent.click(pill)
+    expect(onOpenDecision).toHaveBeenCalledWith('dec-1')
+  })
+})

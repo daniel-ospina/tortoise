@@ -2882,6 +2882,7 @@ export function MapView({
           canWrite={canWrite}
           externalInspector={externalInspector}
           pickMode={pickMode}
+          onOpenEntity={handleOpenEntity}
           onChooseOption={(oid) =>
             runWrite(() => api.selectDecisionOption(decisionGraph.decision.decision_id || decisionGraph.decision.id, oid)).catch(() => {})
           }

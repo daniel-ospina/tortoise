@@ -1,6 +1,7 @@
 import { displayPredicateLabel } from './vocabulary.js'
 
 export function isEpistemicEdge(edge) {
+  if (edge?.edge_class === 'structural') return false
   return Boolean(
     edge?.epistemic
     || edge?.operator_id
@@ -24,6 +25,7 @@ function edgeKeyOf(edge, idx = 0) {
 
 function edgeVisualKind(edge) {
   if (edge?.isRelated || edge?.predicate === 'related') return 'related'
+  if (edge?.edge_class === 'structural') return 'slate'
   if (edge?.isStubEdge) return 'stub'
   if (edge?.tone === 'bad' || edge?.mechanism === 'NAND' || edge?.predicate === 'refutes') return 'bad'
   const mitigations = Array.isArray(edge?.mitigations) ? edge.mitigations : []
@@ -156,7 +158,7 @@ export function SpatialEdges({
             const marker = edge.isRelated || edge.isStubEdge ? undefined : edgeMarkerId(kind, isSelected)
             const markerStart = edge.direction === '<->' && !edge.isRelated ? marker : undefined
             const dimmed = hasFocus && !inFocus && !isSelected
-            const dashed = edge.isRelated || edge.isStubEdge || edge.implied || edge.edge_kind === 'direct' || edge.isBackEdge
+            const dashed = edge.isRelated || edge.isStubEdge || edge.implied || edge.edge_class === 'structural' || edge.edge_kind === 'direct' || edge.isBackEdge
 
             return (
               <path

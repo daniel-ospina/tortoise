@@ -190,6 +190,16 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
             say(f"  ⚠ {pid}: {e}")
 
     for pid, spec in {**(criteria or {}), **(findings or {})}.items():
+        # D4 Option A (#16673): an EXISTING entity named by id serves directly
+        # as a criterion — a Goal (`core:goal`), Rule, Standard, Budget,
+        # Requirement or CustomerProblem is wired as-is, WITHOUT minting a
+        # duplicate shadow `statement` Point. Parallel to the option id path
+        # above: never re-minted, never re-labelled.
+        if isinstance(spec, dict) and spec.get("id"):
+            node_id = str(spec["id"])
+            id_by_key[pid] = node_id
+            say(f"  ✓ {pid} → {node_id} (existing entity)")
+            continue
         if isinstance(spec, dict):
             text = str(spec.get("text") or spec.get("name") or "")
             cred = spec.get("credibility") or DEFAULT_CLAIM_CREDIBILITY
