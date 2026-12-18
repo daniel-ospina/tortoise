@@ -226,7 +226,7 @@ _GATE_ENTRY_POINTS = frozenset({
 
 #: ⛔ THE DECLARED DOOR LIST — every allowance-gate call site in the package, as
 #: ``(module, enclosing function, resource it gates)``. ``None`` marks a SEAM that
-#: forwards a caller-supplied resource (``hosted_api._gate``,
+#: forwards a caller-supplied resource (``hosted_api._check_org_limit_gate``,
 #: ``mcp_server._enforce_quota``, ``quota._enforce_ruled_allowances``) or a
 #: seam whose resource is not a constant literal (the capture gate chain,
 #: `_check_capture_limits*`).
