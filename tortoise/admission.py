@@ -723,7 +723,16 @@ _CLAIM_PARTICIPLE_RE = re.compile(r"(?:ed|ing|en)$")
 _CLAIM_IRREGULAR_PARTICIPLES: frozenset[str] = frozenset({
     "held", "kept", "made", "built", "sent", "paid", "sold", "taken",
     "given", "shown", "known", "written", "frozen", "done", "seen", "run",
-    "set", "put", "bound", "left", "found", "lost",
+    "set", "put", "bound", "left", "found", "lost", "born", "gone",
+    "torn", "worn", "driven", "fallen", "hidden", "broken", "chosen",
+    "stolen", "spoken", "drawn", "grown", "thrown", "brought", "bought",
+    "caught", "taught", "thought", "told",
+})
+#: Finite predicates that still signal a clause when Title-Cased: be/have/do
+#: forms, NOT the modals (`Will`, `May`, `Can`, `Do` can all open a proper name).
+_CLAIM_TITLE_CASE_FINITE: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "has", "have", "had", "does", "did",
 })
 _CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
     "ltd.", "inc.", "co.", "corp.", "plc.", "llc.", "jr.", "sr.", "st.",
@@ -749,38 +758,52 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     if not norm:
         return False
     last_word = raw.split()[-1].lower()
-    if re.search(r"[.!?;]\s*$", raw) and last_word not in _CLAIM_LEGAL_ABBREV:
+    _initialism = re.search(r"(?:\b[A-Za-z]\.){2,}\s*$", raw)
+    if (re.search(r"[.!?;]\s*$", raw)
+            and last_word not in _CLAIM_LEGAL_ABBREV and not _initialism):
         return True
     tokens = _TOKEN_RE.findall(norm)
     if not tokens:
         return False
     # #14691 review: read the RAW CASING. A Title-Cased proper name
-    # (`Will Smith`, `Good Will Industries`, `No Frills`, `IF Insurance`) must
-    # not be read as a clause on the strength of a capitalised word that
-    # happens to spell an auxiliary/connective; only words the writer left
-    # lowercase are sentence function words.
+    # (`Will Smith`, `Good Will Industries`, `No Frills`, `IF Insurance`,
+    # `Will of the People`, `May the Force`, `U.S.`) must not be read as a
+    # clause on the strength of a capitalised word that happens to spell an
+    # auxiliary/connective. Initialisms ending in a period are not sentence
+    # punctuation (`Washington, D.C.`).
     raw_words = re.findall(r"[A-Za-z0-9]+", raw)
     lower_words = {w.lower() for w in raw_words if w.islower()}
-    if tokens[0] in _CLAIM_LEADING_BLOCK and (
-            (raw_words and raw_words[0].islower()) or lower_words):
+    first_lower = bool(raw_words and raw_words[0].islower())
+    if tokens[0] in _CLAIM_LEADING_BLOCK and first_lower:
         return True
-    if any(t in _CLAIM_FINITE_PREDICATE and t in lower_words for t in tokens):
-        return True
+    for idx, t in enumerate(tokens):
+        if t not in _CLAIM_FINITE_PREDICATE:
+            continue
+        if t in lower_words:
+            return True
+        if idx > 0 and t in _CLAIM_TITLE_CASE_FINITE:
+            return True
     lower_only = " ".join(w.lower() for w in raw_words if w.islower())
     if _CLAIM_CLAUSE_CONNECTIVE_RE.search(lower_only):
         return True
     content_tokens = [t for t in tokens if t not in _STOPWORDS]
+    # Only the declared IRREGULAR participles count as a participial clause
+    # head: a blanket -ed/-ing/-en suffix matched ordinary adjectives/nouns
+    # (`validated cold-chain certificate`, `morning`).
     if len(content_tokens) >= 9 and any(
-            t in _CLAIM_IRREGULAR_PARTICIPLES or _CLAIM_PARTICIPLE_RE.search(t)
-            for t in content_tokens):
+            t in _CLAIM_IRREGULAR_PARTICIPLES for t in content_tokens):
         return True
     if "with" in tokens:
         tail = tokens[tokens.index("with") + 1:]
         if len(content_tokens) >= 6 and any(
-                t in _CLAIM_IRREGULAR_PARTICIPLES
-                or _CLAIM_PARTICIPLE_RE.search(t) for t in tail):
+                t in _CLAIM_IRREGULAR_PARTICIPLES for t in tail):
             return True
-    return False
+    # A Title-Case claim with a leading negator and a participial predicate
+    # (`No Capital Spend Approved`) still reads as a clause.
+    return bool(
+        len(raw_words) >= 3
+        and raw_words[0].lower() in _CLAIM_LEADING_BLOCK
+        and _CLAIM_PARTICIPLE_RE.search(raw_words[-1].lower()))
 
 
 def _strip_legal_suffix(norm: str) -> str:

@@ -12074,6 +12074,56 @@ def _marker_scope(content: str, *, fold_pronouns: bool = False,
     return tuple(out)
 
 
+#: Clause separators for the marker-operand comparison: a marker's own
+#: operand is read inside its clause, so the trailing paraphrase of a
+#: different clause (`Delivery capacity, not demand, is the binding limit…`)
+#: is not read as the `not`'s operand.
+_MARKER_CLAUSE_BREAK_RE = re.compile(r"[,;:.!?—–]|\s-\s")
+
+
+def _marker_operands(content: str) -> list[list[str]]:
+    """The content tokens governed by each marker, per clause (#14691)."""
+    out: list[list[str]] = []
+    for clause in _MARKER_CLAUSE_BREAK_RE.split(_norm(content)):
+        seq = _guard_token_seq(clause)
+        for i, t in enumerate(seq):
+            if (t in _NEGATION_MARKERS or t in _CONDITION_MARKERS
+                    or _CLITIC_RE.search(t)):
+                out.append([
+                    _apostrophe_free(_deaccent(w))
+                    for w in seq[i + 1:]
+                    if w not in _CONTENT_STOPWORDS])
+    return out
+
+
+def _is_subsequence(short: list[str], long: list[str]) -> bool:
+    it = iter(long)
+    return all(any(t == u for u in it) for t in short)
+
+
+def _marker_operand_substituted(a: str, b: str) -> bool:
+    """True when a marker's operand is SUBSTITUTED, not merely broadened.
+
+    #14691 review: `_marker_scope` with `shared_content` drops one-sided
+    tokens so an additive descriptive modifier (`temperature log entry` /
+    `log entry`) no longer refuses a fold. That also hid a marker whose whole
+    operand was replaced (`we ship if the build pipeline passes` /
+    `we ship if the tests pass`) once the NOOP rung moved onto the fold
+    guard. A pure insertion/deletion on one side is the documented
+    broadening; one-sided content on BOTH sides is a substitution and refuses.
+    """
+    ops_a, ops_b = _marker_operands(a), _marker_operands(b)
+    if len(ops_a) != len(ops_b):
+        return False
+    for xa, xb in zip(ops_a, ops_b, strict=True):
+        if not xa or not xb:
+            continue
+        if _is_subsequence(xa, xb) or _is_subsequence(xb, xa):
+            continue
+        return True
+    return False
+
+
 def _scripts(content: str) -> frozenset[str]:
     """Scripts the claim's characters are drawn from — a language difference in
     the one form decidable without a model.
@@ -12208,10 +12258,11 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # the ingest queue" and "the ingest queue is missing backpressure
     # control" are one claim, and #4652 pins that they fold.
     if (neg_a or neg_b or con_a or con_b) \
-            and _marker_scope(a, fold_pronouns=fold_pronouns,
-                              shared_content=content_a & content_b) \
-            != _marker_scope(b, fold_pronouns=fold_pronouns,
-                             shared_content=content_a & content_b):
+            and (_marker_scope(a, fold_pronouns=fold_pronouns,
+                               shared_content=content_a & content_b)
+                 != _marker_scope(b, fold_pronouns=fold_pronouns,
+                                  shared_content=content_a & content_b)
+                 or _marker_operand_substituted(a, b)):
         out.add("scope")
     return frozenset(out)
 

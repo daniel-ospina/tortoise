@@ -80,6 +80,7 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         ("the flag is on and the cache is empty",
          "the cache is empty and the flag is off"),
         ("the cache is not the problem", "the lock is not the real issue"),
+        ("we ship if the build pipeline passes", "we ship if the tests pass"),
         ("delivery capacity and the binding limit are set by the wholesale "
          "licence network partners and regional teams in the northern area",
          "delivery capacity binding limit"),
@@ -182,8 +183,13 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
     # Title-Cased proper names are names, not clauses — a capitalised word that
     # spells an auxiliary/connective must not demote them (#14691 review).
     for proper in ("Will Smith", "May Parker", "Good Will Industries",
-                   "No Frills", "IF Insurance", "That Place"):
+                   "No Frills", "IF Insurance", "That Place",
+                   "Will of the People", "May the Force", "U.S.",
+                   "Washington, D.C.",
+                   "first delivery with a validated cold-chain certificate"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
+    for claim_name in ("The Flag Is Off", "No Capital Spend Approved"):
+        assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
 
     # A pack-authored kind is never claim-shape-gated, even when its local name
     # collides with a core kind (`product-strategy:workflow`).
