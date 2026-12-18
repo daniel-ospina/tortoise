@@ -114,9 +114,126 @@ def test_write_question_open_decision_menu_zero_selection_and_rankable(sdk_facto
         ) >= 1
 
         # A plain-string evidence entry is ambiguous for an open multi-option
-        # decision and fails closed.
+        # decision and fails closed WITHOUT mutating the graph.
+        nodes_before = _count(sdk, "MATCH (n) RETURN count(n)")
         with pytest.raises(ValueError, match="ambiguous"):
             sdk.write_question(["A", "B"], ["supports?"], choice=None)
+        assert _count(sdk, "MATCH (n) RETURN count(n)") == nodes_before
+    finally:
+        sdk.close()
+
+
+def test_record_decision_refuses_goal_id_without_promote_to_work(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        goal = sdk.create_entity(
+            "object", "Goal without work promotion", objectKind="core:goal"
+        )["node"]["id"]
+        filed = sdk.write_question(["JSON", "YAML"], [], choice=None)
+        did = filed["decision_id"]
+        chosen = filed["option_ids"][0]
+        nodes_before = _count(sdk, "MATCH (n) RETURN count(n)")
+        edges_before = _count(sdk, "MATCH ()-[r]->() RETURN count(r)")
+
+        with pytest.raises(
+            ValueError, match="goal_id requires promote_to_work=True"
+        ):
+            sdk.record_decision(
+                decision_id=did,
+                selected_option_id=chosen,
+                goal_id=goal,
+            )
+
+        assert _count(sdk, "MATCH (n) RETURN count(n)") == nodes_before
+        assert _count(sdk, "MATCH ()-[r]->() RETURN count(r)") == edges_before
+        assert _count(
+            sdk,
+            "MATCH (s)-[:selectedIn]->(d:Event) "
+            "WHERE d.id = $d OR d.eventId = $d RETURN count(*)",
+            d=did,
+        ) == 0
+    finally:
+        sdk.close()
+
+
+def test_select_decision_option_failed_link_leaves_draft_option_unpromoted(
+    sdk_factory, monkeypatch,
+):
+    import tortoise.decide_wiring as decide_wiring
+
+    sdk = sdk_factory()
+    try:
+        filed = sdk.write_question(["JSON", "YAML"], [], choice=None)
+        did = filed["decision_id"]
+        opt = filed["option_ids"][0]
+
+        def _fail_selection(*args, **kwargs):
+            raise ValueError("selection link failed")
+
+        monkeypatch.setattr(
+            decide_wiring, "_link_with_visibility", _fail_selection
+        )
+        with pytest.raises(ValueError, match="selection link failed"):
+            sdk.record_decision(decision_id=did, selected_option_id=opt)
+
+        row = _rows(sdk, "MATCH (o:Object {id:$id}) RETURN o.status", id=opt)[0]
+        assert row[0] == "draft"
+        assert _count(
+            sdk,
+            "MATCH (s)-[:selectedIn]->(d:Event) "
+            "WHERE d.id = $d OR d.eventId = $d RETURN count(*)",
+            d=did,
+        ) == 0
+    finally:
+        sdk.close()
+
+
+def test_promote_decision_option_rolls_back_selectedin_on_produces_failure(
+    sdk_factory, monkeypatch,
+):
+    import tortoise.decide_wiring as decide_wiring
+
+    sdk = sdk_factory()
+    try:
+        filed = sdk.write_question(["JSON", "YAML"], [], choice=None)
+        did = filed["decision_id"]
+        opt = filed["option_ids"][0]
+        original_name = _rows(
+            sdk, "MATCH (o:Object {id:$id}) RETURN o.name", id=opt
+        )[0][0]
+
+        real_link = decide_wiring._link_with_visibility
+
+        def _fail_produces(sdk_arg, visibility, predicate, *args, **kwargs):
+            if predicate == decide_wiring.WORK_PRODUCES_PREDICATE:
+                raise ValueError("produces write failed")
+            return real_link(sdk_arg, visibility, predicate, *args, **kwargs)
+
+        monkeypatch.setattr(decide_wiring, "_link_with_visibility", _fail_produces)
+        with pytest.raises(ValueError, match="produces write failed"):
+            sdk.record_decision(
+                decision_id=did,
+                selected_option_id=opt,
+                promote_to_work=True,
+                work_title="Promoted but rolled back",
+            )
+
+        props = _rows(
+            sdk, "MATCH (o:Object {id:$id}) RETURN o.status, o.name", id=opt
+        )[0]
+        assert props[0] == "draft" and props[1] == original_name
+        assert _count(
+            sdk,
+            "MATCH (s)-[:selectedIn]->(d:Event) "
+            "WHERE d.id = $d OR d.eventId = $d RETURN count(*)",
+            d=did,
+        ) == 0
+        assert _count(
+            sdk,
+            "MATCH (d:Event)-[:produces]->(o:Object {id:$o}) "
+            "WHERE d.id = $d OR d.eventId = $d RETURN count(*)",
+            o=opt, d=did,
+        ) == 0
     finally:
         sdk.close()
 

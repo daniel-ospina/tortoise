@@ -906,17 +906,40 @@ def select_decision_option(sdk, decision_id: str, option_id: str, *,
     write door (it sets `endedAt`/`status=live`), so no second lifecycle writer
     exists here.
     """
-    _validate_decision_option(sdk, decision_id, option_id)
-    o_labels, o_props = _node_labels_props(sdk, option_id)
-    if (
+    decision_id, o_labels, o_props = _validate_decision_option(
+        sdk, decision_id, option_id
+    )
+    should_promote = (
         promote_draft
         and "Object" in o_labels
         and o_props.get("status") == "draft"
-    ):
-        sdk.update_knowledge(option_id, status="live")
+    )
+    g = sdk._get_proj().g
+    selection_preexisting = _edge_direction(
+        g, SELECTION_PREDICATE, option_id, decision_id
+    ) is not None
+    # Write the selection FIRST: a failed link must not leave an unselected
+    # option promoted draft -> live.
     res = _link_with_visibility(
         sdk, visibility, SELECTION_PREDICATE, option_id, decision_id
     )
+    if should_promote:
+        try:
+            sdk.update_knowledge(option_id, status="live")
+        except Exception:
+            if not selection_preexisting:
+                try:
+                    _delete_labelled_edge(
+                        sdk, SELECTION_PREDICATE, option_id, decision_id
+                    )
+                except Exception:
+                    import logging
+
+                    logging.getLogger(__name__).warning(
+                        "failed to roll back selectedIn %s->%s",
+                        option_id, decision_id,
+                    )
+            raise
     return {
         "decision_id": decision_id,
         "option_id": option_id,
@@ -1028,6 +1051,8 @@ def promote_decision_option(sdk, decision_id: str, option_id: str | None = None,
     touched_option = False
     goal_edge_touched = False
     goal_edge_prior_direction: str | None = None
+    selection_edge_touched = False
+    selection_edge_source: str | None = None
     initiative_id: str | None = None
 
     try:
@@ -1047,9 +1072,14 @@ def promote_decision_option(sdk, decision_id: str, option_id: str | None = None,
                     direction="->"
                 )
                 goal_edge_touched = True
+            selection_edge_source = initiative_id
+            selection_preexisting = _edge_direction(
+                g, SELECTION_PREDICATE, initiative_id, decision_id
+            ) is not None
             link_res = _link_with_visibility(
                 sdk, visibility, SELECTION_PREDICATE, initiative_id, decision_id
             )
+            selection_edge_touched = not selection_preexisting
             _link_with_visibility(
                 sdk, visibility, WORK_PRODUCES_PREDICATE,
                 decision_id, initiative_id
@@ -1079,14 +1109,32 @@ def promote_decision_option(sdk, decision_id: str, option_id: str | None = None,
                     direction="->"
                 )
                 goal_edge_touched = True
+            selection_edge_source = option_id
+            selection_preexisting = _edge_direction(
+                g, SELECTION_PREDICATE, option_id, decision_id
+            ) is not None
             link_res = _link_with_visibility(
                 sdk, visibility, SELECTION_PREDICATE, option_id, decision_id
             )
+            selection_edge_touched = not selection_preexisting
             _link_with_visibility(
                 sdk, visibility, WORK_PRODUCES_PREDICATE,
                 decision_id, initiative_id
             )
     except Exception:
+        if selection_edge_touched and selection_edge_source:
+            try:
+                _delete_labelled_edge(
+                    sdk, SELECTION_PREDICATE, selection_edge_source,
+                    decision_id,
+                )
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "failed to roll back selectedIn %s->%s",
+                    selection_edge_source, decision_id,
+                )
         if goal_edge_touched and goal_id and initiative_id:
             try:
                 if goal_edge_prior_direction is None:

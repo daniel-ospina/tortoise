@@ -47980,6 +47980,22 @@ class TortoiseSDK:
             else:
                 evidence_plan.append(("plain", None, None, ev, "supports"))
 
+        # An un-targeted evidence entry is ambiguous for an open decision with
+        # multiple options. Refuse it BEFORE any graph write so a validation
+        # error leaves zero partial mutation (no orphan live decision/options).
+        if (
+            choice is None
+            and len(labels) > 1
+            and any(
+                oi is None and oid is None
+                for _kind, oi, oid, _payload, _pol in evidence_plan
+            )
+        ):
+            raise ValueError(
+                "An un-targeted evidence entry is ambiguous for an open "
+                "decision with multiple options — attach it with "
+                "{'option_index': i, ...} or {'option_id': ...}.")
+
         # Existing-entity evidence ids (``{"id": ...}``) get the same fail-closed
         # existence check as options/criteria: a dangling id would otherwise be
         # wired as an IMPL operator against a node that does not exist.
@@ -48227,6 +48243,11 @@ class TortoiseSDK:
         """Decision-selection arm of :meth:`record_decision` (private seam)."""
         from . import decide_wiring
 
+        if goal_id and not promote_to_work:
+            raise ValueError(
+                "goal_id requires promote_to_work=True — a decision without "
+                "work promotion has no initiative to wire the goal to")
+
         if promote_to_work:
             promoted = decide_wiring.promote_decision_option(
                 self, decision_id, selected_option_id,
@@ -48253,7 +48274,7 @@ class TortoiseSDK:
                 "status": "concluded",
                 "initiative_id": None,
                 "work_item_id": None,
-                "goal_id": goal_id,
+                "goal_id": None,
                 "decision_point_id": None,
                 "selection": sel,
             }
