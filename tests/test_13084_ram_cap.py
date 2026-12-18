@@ -256,6 +256,7 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/hosted_api.py", "_check_capture_limits", None),
     ("tortoise/hosted_api.py", "_commit_region", "points"),
     ("tortoise/hosted_api.py", "_seed_demo_sync", "points"),
+    ("tortoise/hosted_api.py", "_run_docs_indexing", "documents"),
     ("tortoise/hosted_api.py", "_docs_quota_check", "documents"),
     ("tortoise/hosted_api.py", "_points_quota_check", "points"),
     # #15164 (#14919): the REST ingest route — `ingest_graph_bundle` gates the
@@ -319,6 +320,25 @@ def _gate_call_sites(source: str, module: str = "<source>") -> set[tuple[str, st
                         and isinstance(node.args[1], ast.Constant)):
                     resource = node.args[1].value
                 sites.add((module, enclosing, resource))
+            # A gate entry point passed as a CALL ARGUMENT is still a gate
+            # invocation seam — `_run_docs_indexing` calls
+            # `_run_off_loop(_DOCS_EXECUTOR, enforce_org_limit, limits,
+            # "documents", sdk=...)`, so a detector that only reads
+            # `Call.func` is blind to it (and to any READ handler that used
+            # the same shape). Record `(enclosing, resource)` from the
+            # positional args; the resource is the first string constant
+            # that follows the gate reference when present.
+            for i, arg in enumerate(node.args):
+                aname = (arg.attr if isinstance(arg, ast.Attribute)
+                         else getattr(arg, "id", None))
+                if aname in names:
+                    resource = None
+                    for nxt in node.args[i + 1:]:
+                        if (isinstance(nxt, ast.Constant)
+                                and isinstance(nxt.value, str)):
+                            resource = nxt.value
+                            break
+                    sites.add((module, enclosing, resource))
         for child in ast.iter_child_nodes(node):
             walk(child, enclosing)
 

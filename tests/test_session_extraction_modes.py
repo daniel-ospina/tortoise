@@ -1125,6 +1125,10 @@ def client(monkeypatch):
             # (the lenient 1000 fallback is deleted) — the override must
             # carry the resolved value: unlimited → explicit None.
             "max_sessions": None,
+            # #10133: the capture gate's fail-closed presence check now binds
+            # on `max_points` (the limit that actually binds on capture), so a
+            # resolved limits dict must carry it.
+            "max_points": 10000,
         }
         monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
         # #2127: shared helper (tests._http_fixtures.patched_tortoise_sdk) —
