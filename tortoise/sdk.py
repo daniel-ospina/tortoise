@@ -22926,7 +22926,9 @@ class TortoiseSDK:
         answer it; counting is best-effort, so a metrics failure masks nothing.
         """
         with contextlib.suppress(Exception):
-            monitoring.record_record_write_failure(reason, lost=lost)
+            monitoring.record_record_write_failure(
+                reason, lost=lost,
+                cause=monitoring.record_write_failure_cause(exc))
         _logger.warning(
             "the record write did not happen (%s) — %s: %s", reason,
             "NO journal line exists, so nothing can replay it" if lost else

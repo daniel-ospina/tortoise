@@ -2844,9 +2844,10 @@ def _count_write_failure(reason: str, *, lost: bool | None = None,
     and a PROJECTOR's on ``plan_refused``. Read the token, do not assume its
     source. ``None`` for an arm that states no cause — one holding no exception
     in scope (a pre-write position or tenant refusal, the post-write divergence
-    guard), one whose silence is deliberate (``journal_collision``, whose reason
-    token already names its class), or one of the two tracked gaps (#16159) — and
-    never a reading of "healthy".
+    guard), or one whose silence is deliberate (``journal_collision`` and the
+    door's ``malformed_dsn`` arm, whose reason tokens already name their class;
+    the SDK's own writer forwards its cause since #16159) — and never a reading
+    of "healthy".
     """
     with contextlib.suppress(Exception):
         from . import monitoring
@@ -3974,6 +3975,10 @@ def _report_live_write_refusal(reason: str, record_type: Any,
     not the arm's.
     """
     if reason == "malformed_dsn":
+        # Deliberately states no cause (#16159, settled alongside
+        # ``journal_collision``): ``detail`` is the bare ``RecordWriteError``
+        # from ``record_dsn()`` with no SQLSTATE or chain, so the REASON token
+        # already names the whole fact and a bucket would only restate it.
         _count_write_failure("malformed_dsn", lost=lost)
         _logger.warning("the record write did not happen (malformed_dsn): %s", detail)
         return
@@ -4270,45 +4275,15 @@ LIVE_WRITE_RETRY_BACKOFF_SECONDS = 0.05
 def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
     """``ClassName[/SQLSTATE]`` for the failure COUNTER to keep (#12822).
 
-    ``write_failed`` is ONE token over a connect fault, a statement fault and a
-    failed ``commit()``, and its three remedies are different things (reconnect;
-    fix the statement's cause; retry the commit window). The class therefore had
-    to be read out of the WARNING line — which lives in the platform's log, so
-    six turns of #12822 were blocked on one ``flyctl logs`` grep while the
-    counter itself could not be asked.
-
-    ⛔ READ FROM THE DRIVER, NOT FROM THE MESSAGE. The SQLSTATE is taken from an
-    attribute the driver sets (``pgcode``, or ``sqlstate``), never parsed out of
-    the text: `_retryable_cause` states the rule one function over, and the
-    reason is the same — a record whose PAYLOAD happens to contain a code must
-    not be classified by it. ⛔ And the INNERMOST frame carrying a SQLSTATE is
-    the one that names the fault: the door wraps a driver error in
-    ``RecordStatementError`` → ``RecordWriteError``, so the outer name describes
-    the wrap ('the record write failed') and the driver's class describes the
-    cause.
-
-    Bounded and never raising: this runs on a path that has ALREADY failed, so a
-    second failure here would replace the refusal with a traceback.
+    Thin wrapper over :func:`tortoise.monitoring.record_write_failure_cause`, the
+    ONE builder (it lives there so the SDK's ``seam_unimportable`` arm can build
+    a cause when importing THIS module failed). Kept as a module-local name for
+    the door's callers and tests; a failing delegation still returns ``None``
+    because this runs on a path that has ALREADY failed.
     """
-    if exc is None:
-        return None
     try:
         from . import monitoring
-        limit = monitoring.RECORD_FAILURE_CAUSE_LIMIT
-        chain: list[BaseException] = []
-        seen: set[int] = set()
-        current: BaseException | None = exc
-        while (current is not None and id(current) not in seen
-               and len(chain) <= depth):
-            seen.add(id(current))
-            chain.append(current)
-            current = current.__cause__ or current.__context__
-        for frame in reversed(chain):
-            code = (getattr(frame, "pgcode", None)
-                    or getattr(frame, "sqlstate", None))
-            if isinstance(code, str) and code:
-                return _bounded_text(f"{type(frame).__name__}/{code}", limit)
-        return _bounded_text(type(chain[-1]).__name__, limit)
+        return monitoring.record_write_failure_cause(exc, depth=depth)
     except Exception:  # noqa: BLE001, RUF100 — a failing message must not mask the failure
         return None
 

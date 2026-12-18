@@ -947,3 +947,50 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
             f"choose between its remedies: {monitoring.record_refusing()}")
         assert monitoring.record_write_failure_cause_counts().get(cause) == 1, (
             monitoring.record_write_failure_cause_counts())
+
+
+def test_the_SDK_refusal_forwards_the_caught_exception_cause(monkeypatch):
+    """Every SDK refusal arm publishes the class it caught (#16159 / #12822).
+
+    ``TortoiseSDK._record_write_failure`` held ``exc`` only to print it in the
+    WARNING, so the one refusal path that runs when ``record_writer`` itself
+    cannot be imported (``seam_unimportable``) left both the cause map and the
+    ``refusing()["cause"]`` field empty. The cause builder must live outside
+    ``record_writer`` for exactly that arm, so the test also blocks that import
+    while driving it.
+    """
+    import sys
+
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    saved_rw = sys.modules.get("tortoise.record_writer")
+    cases = (
+        # (reason, exception, expected token, block record_writer?)
+        ("seam_unimportable", ImportError("no module named record_writer"),
+         "ImportError", True),
+        ("malformed_dsn", rw.RecordWriteError("TORTOISE_RECORD_DSN is malformed"),
+         "RecordWriteError", False),
+        ("no_journal", RuntimeError("armed but no JSONL journal"),
+         "RuntimeError", False),
+    )
+    for reason, exc, expected, block_rw in cases:
+        monitoring.clear_record_write_failure_counters()
+        monitoring.clear_record_last_refusal()
+        if block_rw:
+            sys.modules["tortoise.record_writer"] = None
+        try:
+            sdk._record_write_failure(reason, exc, lost=True)
+        finally:
+            if block_rw:
+                sys.modules["tortoise.record_writer"] = saved_rw
+
+        refusing = monitoring.record_refusing()
+        assert refusing is not None and refusing["cause"] == expected, (
+            f"the SDK's {reason} arm published no cause: {refusing}")
+        assert monitoring.record_write_failure_cause_counts().get(expected) == 1, (
+            f"the SDK's {reason} cause was not counted: "
+            f"{monitoring.record_write_failure_cause_counts()}")
+        assert monitoring.record_write_failure_counts().get(reason) == 1, (
+            f"the SDK's {reason} refusal counter did not increment once: "
+            f"{monitoring.record_write_failure_counts()}")
