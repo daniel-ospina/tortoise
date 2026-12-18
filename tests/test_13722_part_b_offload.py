@@ -161,6 +161,65 @@ def test_onboarding_patch_checkpoint_and_session_recording_off_loop(
     _assert_off_loop(get_state, loop, label="onboarding_checkpoint.state")
 
 
+def test_onboarding_checkpoint_isolated_from_saturated_capture_write_pool(
+        client, monkeypatch):
+    """#16768: a saturated capture-write pool cannot block an interactive
+    onboarding checkpoint, and the checkpoint still runs off the event loop on
+    its own bounded executor.
+
+    Occupies every `_CAPTURE_WRITE_EXECUTOR` worker with a gate-held task (the
+    background `POST /v1/sessions` record-write burst), then issues a real
+    `POST /v1/onboarding/state/checkpoint` and requires it to answer 200 while
+    those workers are still blocked, with the write seam observed on the
+    dedicated onboarding-write pool. If the checkpoint write were still on the
+    capture-write pool, the request could not return until the gate released.
+    """
+    import tortoise.hosted_api as ha_mod
+
+    loop = _loop_thread(client)
+    write = _probe(monkeypatch, ha._os, "write_member_progress")
+    gate = threading.Event()
+    entered = [threading.Event()
+               for _ in range(ha_mod._CAPTURE_WRITE_EXECUTOR._max_workers)]
+
+    def _block(ev):
+        ev.set()
+        gate.wait(30.0)
+
+    futures = [ha_mod._CAPTURE_WRITE_EXECUTOR.submit(_block, ev)
+               for ev in entered]
+    try:
+        for ev in entered:
+            assert ev.wait(5.0), "could not occupy every capture-write worker"
+        result: dict = {}
+
+        def _post():
+            try:
+                result["resp"] = client.post(
+                    "/v1/onboarding/state/checkpoint",
+                    json={"member_progress": {_U1: []}})
+            except BaseException as exc:
+                result["exc"] = exc
+
+        poster = threading.Thread(target=_post, daemon=True)
+        poster.start()
+        poster.join(timeout=10.0)
+        assert not poster.is_alive(), (
+            "POST /v1/onboarding/state/checkpoint blocked while the "
+            "capture-write pool was saturated — interactive onboarding writes "
+            "are still queued behind background captures (#16768)")
+        assert "exc" not in result, result
+        assert result["resp"].status_code == 200, result["resp"].text[:300]
+        _assert_off_loop(write, loop, label="onboarding_checkpoint.isolated")
+        assert write and all(
+            str(rec["thread_name"]).startswith("tortoise-onboarding-write")
+            for rec in write), write
+    finally:
+        gate.set()
+        for fut in futures:
+            fut.result(timeout=5.0)
+
+
 def test_onboarding_seed_and_starter_seed_off_loop(client, monkeypatch):
     loop = _loop_thread(client)
     seed = _probe(
