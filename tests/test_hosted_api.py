@@ -16256,11 +16256,16 @@ def test_install_probe_cas_runs_off_the_event_loop(client, monkeypatch):
     not run on the single uvicorn loop. The response fields and the persisted
     state stay byte-compatible.
     """
-    seen: list[str] = []
+    seen: list[tuple[str, bool]] = []
     real_read = _ha_mod._read_onboarding_state_and_version
 
     def _record(org_id):
-        seen.append(threading.current_thread().name)
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        seen.append((threading.current_thread().name, on_loop))
         return real_read(org_id)
 
     monkeypatch.setattr(_ha_mod, "_read_onboarding_state_and_version", _record)
@@ -16275,6 +16280,6 @@ def test_install_probe_cas_runs_off_the_event_loop(client, monkeypatch):
     assert body["workspace_count"] == 1, body
     assert body["record_off_stamped"] is False, body
     assert seen, "install-probe CAS read never ran — this run proves nothing"
-    assert all(name != "MainThread" for name in seen), seen
+    assert all(not on_loop for _name, on_loop in seen), seen
     state = _ha_mod._get_onboarding_state(TEST_ORG_ID)
     assert state.get("install_probe_pi") == body["probe_at"]

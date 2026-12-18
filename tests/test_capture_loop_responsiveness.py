@@ -4067,17 +4067,22 @@ def test_capture_record_write_completes_while_extraction_pool_is_saturated(
 
 def test_capture_last_error_recording_runs_off_the_event_loop(
         client, monkeypatch):
-    """#13722: the per-capture last-error onboarding write is off MainThread."""
+    """#13722: the per-capture last-error onboarding write is off the event loop."""
     import tortoise.hosted_api as ha_mod
 
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[str, str, bool]] = []
     real_write = ha_mod._update_onboarding_state
 
     def _record(org_id, _echo=True, **fields):
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
         for key, value in fields.items():
             if key.startswith("session_capture_last_error"):
                 seen.append((threading.current_thread().name,
-                             "set" if value else "clear"))
+                             "set" if value else "clear", on_loop))
         return real_write(org_id, _echo=_echo, **fields)
 
     monkeypatch.setattr(ha_mod, "_update_onboarding_state", _record)
@@ -4086,7 +4091,7 @@ def test_capture_last_error_recording_runs_off_the_event_loop(
                      json={"conversation": _CONV, "harness": "claude"})
     assert ok.status_code == 200, ok.text[:300]
     deadline = time.monotonic() + 20.0
-    while (not any(kind == "clear" for _name, kind in seen)
+    while (not any(kind == "clear" for _name, kind, _on_loop in seen)
            and time.monotonic() < deadline):
         time.sleep(0.05)
     # 2) refused capture -> capture_session records last-error off the loop.
@@ -4099,8 +4104,10 @@ def test_capture_last_error_recording_runs_off_the_event_loop(
         json={"conversation": _CONV, "harness": "claude",
               "session_id": "s-13722-last-error"})
     assert refused.status_code == 402, refused.text[:300]
-    kinds = {kind for _name, kind in seen}
+    kinds = {kind for _name, kind, _on_loop in seen}
     assert kinds == {"clear", "set"}, seen
-    assert all(name != "MainThread" for name, _kind in seen), seen
+    assert all(not on_loop for _name, _kind, on_loop in seen), seen
+    assert all(name.startswith("tortoise-capture-write")
+               for name, _kind, _on_loop in seen), seen
     assert ha_mod._get_onboarding_state(TEST_ORG_ID).get(
         "session_capture_last_error_claude") == "quota boom"
