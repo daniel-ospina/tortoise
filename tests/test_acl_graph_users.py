@@ -13,6 +13,7 @@ graph (conftest redirect) and accumulate like every other docker-lane test.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import uuid
@@ -428,7 +429,8 @@ def test_open_default_strict_provision_503(acl_env, monkeypatch):
     monkeypatch.setattr(acl, "_ensure_default_user_secured", _secured)
     team = {"id": tid, "tier": "pro", "max_graphs": 100, "max_api_keys": 20}
     try:
-        ha._provision_graph(team, f"n-{uuid.uuid4().hex[:6]}", None, None)
+        asyncio.run(
+            ha._provision_graph(team, f"n-{uuid.uuid4().hex[:6]}", None, None))
         raise AssertionError("provision unexpectedly succeeded")
     except Exception as e:
         from fastapi import HTTPException
