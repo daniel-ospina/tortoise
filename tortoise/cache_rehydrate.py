@@ -20,10 +20,13 @@ Three properties are enforced rather than promised:
   cleanly and reported (`RehydrateResult.truncated`).
 * **Cache-only writes.** The record is read inside a read-only, tenant-scoped
   transaction and is NEVER written; the JSONL journal is NEVER appended. The
-  only write is `cache_projection.project_records(proj.g, plan)` inside
-  `projection._replay_write_scope()`, i.e. derived state recomputed from its
-  authoritative source (`#13990` C11 parity boundary: `ENTITY_UNION_LABELS` =
-  `Point`, `Object`, `Subject`).
+  only writes are `cache_projection.project_records(proj.g, plan)` inside
+  `projection._replay_write_scope()` and — for materialised `:Point`s — the
+  paired EP baseline re-derivation `_hydrate_rebuilt_point_baselines`, i.e.
+  derived state recomputed from its authoritative source (`#13990` C11 parity
+  boundary). Seed initiation is gated on `ENTITY_UNION_LABELS` (`Point`,
+  `Object`, `Subject`), while the bounded 1-hop neighbour closure materialises
+  connected neighbours across any label in `cache_projection.NODE_TABLES`.
 """
 from __future__ import annotations
 
@@ -136,7 +139,7 @@ def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
     return value
 
 
-def _env_seconds(name: str, default: float) -> float:
+def _env_seconds(name: str, default: float, *, positive: bool = False) -> float:
     raw = os.environ.get(name)
     if raw is None or str(raw).strip() == "":
         return default
@@ -146,7 +149,7 @@ def _env_seconds(name: str, default: float) -> float:
         _logger.warning("cache_rehydrate: %s=%r is not a number — using %s s",
                         name, raw, default)
         return default
-    if value != value or value < 0:  # NaN or negative
+    if value != value or value < 0 or (positive and value <= 0):
         _logger.warning("cache_rehydrate: %s=%r is not usable — using %s s",
                         name, raw, default)
         return default
@@ -158,7 +161,10 @@ def min_touches_config() -> int:
 
 
 def window_seconds() -> float:
-    return _env_seconds(REHYDRATE_WINDOW_S_ENV, _DEFAULT_WINDOW_S)
+    # A zero window makes `min_touches >= 2` unreachable (every prior touch is
+    # pruned), so a non-positive value falls back to the default window.
+    return _env_seconds(REHYDRATE_WINDOW_S_ENV, _DEFAULT_WINDOW_S,
+                        positive=True)
 
 
 def cooldown_seconds() -> float:
@@ -483,10 +489,20 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         graph = getattr(proj, "g", None)
         if graph is None:
             raise RuntimeError("projection has no graph handle")
-        from .projection import _replay_write_scope
+        from .projection import (
+            _hydrate_rebuilt_point_baselines,
+            _replay_write_scope,
+        )
 
+        point_ids = [node.key for node in written_nodes
+                     if node.label == "Point"]
         with _replay_write_scope():
             project_records(graph, plan)
+            if point_ids:
+                # #13207/#16698: `ep_alpha`/`ep_beta`/`baseline_set` are derived
+                # and refused by the record, so re-derive them for the points
+                # just materialised (scoped, not a whole-graph scan).
+                _hydrate_rebuilt_point_baselines(graph, point_ids=point_ids)
     except Exception as exc:  # noqa: BLE001, RUF100 — keep the read surface up
         _logger.warning("cache_rehydrate: cache projection failed for %s %r: %s",
                         label, key, exc)

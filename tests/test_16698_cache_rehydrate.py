@@ -105,9 +105,9 @@ class _FakeConn:
         self.closed = True
 
 
-def _point_row(key, content):
+def _point_row(key, content, **extra):
     return {"id": key, "content": content, "point_kind": "statement",
-            "props": {}}
+            "props": {}, **extra}
 
 
 def _object_row(key, name):
@@ -195,7 +195,10 @@ def test_first_walk_hydrates_seed_and_closed_closure_without_record_writes(
     try:
         seed_key, nbr_key = "p-cold-16698", "o-nbr-16698"
         record = _FakeRecord(
-            rows={("Point", seed_key): _point_row(seed_key, "the demoted claim"),
+            rows={("Point", seed_key): _point_row(
+                      seed_key, "the demoted claim",
+                      baseline_source="set-by-author",
+                      baseline_alpha=7.0, baseline_beta=3.0),
                   ("Object", nbr_key): _object_row(nbr_key, "Acme Corp")},
             relations=[_relation("Point", seed_key, "Object", nbr_key)],
         )
@@ -227,6 +230,19 @@ def test_first_walk_hydrates_seed_and_closed_closure_without_record_writes(
         assert {seed_key, nbr_key} <= node_ids, res["nodes"]
         assert any(e["source"] == seed_key and e["target"] == nbr_key
                    for e in res["edges"]), res["edges"]
+        # #13207/#16698: the rehydrated :Point's calibrated EP prior is derived
+        # from the record's author-set baseline triple, so ranking sees the
+        # calibrated confidence (0.7), not absent/uniform 0.5.
+        seed_node = next(n for n in res["nodes"] if n["id"] == seed_key)
+        assert seed_node["confidence"] == pytest.approx(0.7)
+        assert seed_node["ep_state"] == "baseline"
+        graph_row = sdk._get_proj().g._query(
+            "MATCH (n:Point {id: $id}) "
+            "RETURN n.ep_alpha, n.ep_beta, n.baseline_set",
+            params={"id": seed_key}).result_set
+        assert graph_row and graph_row[0][0] == pytest.approx(7.0)
+        assert graph_row[0][1] == pytest.approx(3.0)
+        assert graph_row[0][2] is True
         assert project_records_calls == [True], (
             "the read-only record connection must be closed before the FalkorDB "
             "write")
@@ -235,6 +251,47 @@ def test_first_walk_hydrates_seed_and_closed_closure_without_record_writes(
             "rehydration must write ZERO rows to the Record Postgres")
         assert sdk._event_log_path is None or not os.path.exists(
             sdk._event_log_path)
+    finally:
+        sdk.close()
+
+
+def test_point_baseline_hydration_is_scoped_to_the_named_points():
+    """The #16698 rehydrate scopes EP hydration to the closure it wrote.
+
+    A partial re-hydration must not rescan (or rewrite) unrelated `:Point`s;
+    `point_ids` confines all three arms to the named ids, and an explicit empty
+    id set is a no-op.
+    """
+    from tortoise.projection import _hydrate_rebuilt_point_baselines
+
+    sdk = _fresh_sdk()
+    try:
+        proj = sdk._get_proj()
+        target = sdk._create_point("statement", "target claim",
+                                   credibility="high")
+        bystander = sdk._create_point("statement", "bystander claim",
+                                      credibility="high")
+        proj.g._query(
+            "MATCH (n:Point) WHERE n.id IN $ids "
+            "REMOVE n.ep_alpha, n.ep_beta, n.baseline_set",
+            params={"ids": [target["id"], bystander["id"]]})
+
+        assert _hydrate_rebuilt_point_baselines(
+            proj.g, point_ids=[]) == {
+                "author_set": 0, "system_default": 0,
+                "derived_judgement": 0}
+
+        counts = _hydrate_rebuilt_point_baselines(
+            proj.g, point_ids=[target["id"]])
+        assert counts["author_set"] >= 1
+        restored = sdk._get_point(target["id"])
+        assert restored["ep_alpha"] == pytest.approx(
+            restored["baseline_alpha"])
+        assert restored["ep_beta"] == pytest.approx(restored["baseline_beta"])
+        assert restored["baseline_set"] is True
+        untouched = sdk._get_point(bystander["id"])
+        assert untouched.get("ep_alpha") is None
+        assert untouched.get("baseline_set") is None
     finally:
         sdk.close()
 
@@ -408,5 +465,47 @@ def test_fault_in_missing_admission_cooldown_and_recency_stamp(
         serves = [e for e in events if e.get("event") == "serve"]
         assert any(e.get("label") == "Point" and e.get("key") == hot_key
                    and e.get("tenant") == "org1" for e in serves), events
+    finally:
+        sdk.close()
+
+
+def test_non_positive_admission_window_falls_back_to_default(monkeypatch):
+    """A `<= 0` window would prune every prior touch and break min_touches>=2."""
+    for raw in ("0", "-5"):
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_WINDOW_S_ENV, raw)
+        assert cache_rehydrate.window_seconds() == cache_rehydrate._DEFAULT_WINDOW_S
+
+
+def test_fault_in_missing_record_read_path_admits_on_second_touch(monkeypatch):
+    """The `hit_props is None` (open_record) arm also enqueues on 2nd touch."""
+    from tortoise.sdk import _fault_in_missing
+
+    sdk = _fresh_sdk()
+    try:
+        hot_key = "p-hot-open-16698"
+        record = _FakeRecord(
+            rows={("Point", hot_key): _point_row(hot_key, "hot record claim")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+
+        scheduled: list[int] = []
+        real_enqueue = cache_rehydrate.enqueue_rehydration
+
+        def _spy_enqueue(sdk_arg, **kwargs):
+            n = real_enqueue(sdk_arg, **kwargs)
+            scheduled.append(n)
+            return n
+
+        monkeypatch.setattr(cache_rehydrate, "enqueue_rehydration", _spy_enqueue)
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            first = _fault_in_missing(sdk, "point", [hot_key])
+            second = _fault_in_missing(sdk, "point", [hot_key])
+
+        assert first[hot_key]["residency"] == "faulted-in"
+        assert first[hot_key]["content"] == "hot record claim"
+        assert second[hot_key]["residency"] == "faulted-in"
+        # 1st touch schedules nothing; 2nd touch admits exactly one promotion.
+        assert scheduled == [0, 1], scheduled
     finally:
         sdk.close()

@@ -1586,10 +1586,14 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
 
     Either way the answer is not in the graph and the RECORD is the source of
     truth (``STORAGE-ARCHITECTURE.md`` §2.0), so reading it is the design rather
-    than a fallback. ⛔ Nothing is restored into the graph: a restore is what
-    prices at 0.03 s index-dropped / **1.585 s with the fulltext index kept, and
-    that one blocks other tenants** (``#13103``). Answering from the record pays
-    neither, and every comparable system does the same on a cold-tier miss.
+    than a fallback. ⛔ The answer is returned from the record synchronously —
+    never blocking the read on a graph restore, which prices at 0.03 s
+    index-dropped / **1.585 s with the fulltext index kept, and that one blocks
+    other tenants** (``#13103``). Every comparable system answers a cold-tier
+    miss the same way. Separately, when ``#16698`` cache re-hydration is armed,
+    the hot misses (``ENTITY_UNION_LABELS``) are queued for async background
+    re-hydration via ``cache_rehydrate.enqueue_rehydration``; that promotion is
+    admission-controlled and never slows or fails this read.
 
     ⛔ AN EMPTY CONTENT IS NOT A MISS. A point that genuinely holds ``""`` and a
     point the graph could not describe are different, so this keys on the id being

@@ -30,7 +30,7 @@ import tempfile
 import threading
 import weakref
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -5241,7 +5241,9 @@ def _replay_write_scope():
     return _handle_only_write_scope(_REPLAY_WRITE_LANE, replay=True)
 
 
-def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
+def _hydrate_rebuilt_point_baselines(
+    graph, point_ids: Sequence[str] | None = None
+) -> dict[str, int]:
     """Re-derive each rebuilt `:Point`'s EP scalars from the RECORD's prior.
 
     #13207. The record stores the author-set prior as PRIMARY — `baseline_source`
@@ -5281,6 +5283,12 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
 
     Returns the per-arm counts so a caller can report what it hydrated.
 
+    `point_ids` scopes all three arms to the named `:Point` ids (`n.id IN
+    $ids`), so a partial re-hydration (#16698) re-derives calibrated priors for
+    only the nodes it materialised instead of scanning every `:Point` in the
+    graph. `point_ids=None` keeps the whole-graph rebuild behaviour unchanged;
+    an explicit empty sequence returns zero counts without querying.
+
     ⛔ RESIDUAL THIS ARM CANNOT CLOSE, stated because it is the one shape where
     the arm is not obviously right: the record can only carry what the journal
     carried, and the producer that moves an AUTHOR-SET point to
@@ -5303,13 +5311,25 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     triple. What remains is a row materialised BEFORE the writer recorded it
     (and not yet re-replayed), where no on-record witness exists to gate on.
     """
+    scoped_ids = None
+    if point_ids is not None:
+        scoped_ids = [str(p) for p in point_ids
+                      if isinstance(p, str) and p]
+        if not scoped_ids:
+            return {"author_set": 0, "system_default": 0,
+                    "derived_judgement": 0}
+    scope = "n.id IN $ids AND " if scoped_ids is not None else ""
+    scope_params: dict[str, Any] = (
+        {"ids": scoped_ids} if scoped_ids is not None else {})
+
     author_rows = graph._query(
-        "MATCH (n:Point) WHERE n.baseline_source = 'set-by-author' "
+        "MATCH (n:Point) WHERE " + scope +
+        "n.baseline_source = 'set-by-author' "
         "AND n.baseline_alpha IS NOT NULL AND n.baseline_beta IS NOT NULL "
         "SET n.ep_alpha = n.baseline_alpha, n.ep_beta = n.baseline_beta, "
         "n.baseline_set = true "
         "RETURN count(n)",
-        params={},
+        params=dict(scope_params),
     ).result_set
     # ONTOLOGY v3.47 §5 (P1, #16525): universal 50% neutral Beta(1,1) default
     # for unsourced system-default points (matches point_prior_from_record_props).
@@ -5326,13 +5346,15 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     # left inherit-eligible (`baseline_source IS NULL`, `baseline_set` unset),
     # which is the pre-hydration state the recompute already restores.
     default_rows = graph._query(
-        "MATCH (n:Point) WHERE n.baseline_system_default = true "
+        "MATCH (n:Point) WHERE " + scope +
+        "n.baseline_system_default = true "
         "AND n.baseline_source IS NULL "
         "AND NOT (n)-[:extractedFrom]->(:Source) "
         "SET n.ep_alpha = $alpha, n.ep_beta = $beta, n.baseline_set = true, "
         "n.baseline_source = 'system-default' "
         "RETURN count(n)",
-        params={"alpha": default_alpha, "beta": default_beta},
+        params={"alpha": default_alpha, "beta": default_beta,
+                **scope_params},
     ).result_set
 
     # ── Arm 3 (#11935 L6): derived judgement claims ──────────────────────
@@ -5374,14 +5396,15 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     )
 
     judgement_rows = graph._query(
-        "MATCH (n:Point) WHERE n.claimClass = 'derived' "
+        "MATCH (n:Point) WHERE " + scope +
+        "n.claimClass = 'derived' "
         "AND n.judgementState IS NOT NULL "
         "AND (n.baseline_source = 'system-default' "
         "     OR n.baseline_source IS NULL) "
         "AND n.baseline_set IS NULL "
         "AND NOT (n)-[:extractedFrom]->(:Source) "
         "RETURN n.id, n.judgementState, n.judgementStrength",
-        params={},
+        params=dict(scope_params),
     ).result_set
     judgement_params = []
     for jid, state, raw_strength in judgement_rows or ():
