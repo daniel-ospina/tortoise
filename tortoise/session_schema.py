@@ -348,9 +348,9 @@ SESSION_WRITERS: tuple[SessionWriter, ...] = (
             "rather than dead code."),
     ),
     SessionWriter(
-        key="tortoise/hosted_api.py::_report_capture",
+        key="tortoise/hosted_api.py::_run_capture_terminal_write",
         kind="capture-aux",
-        lane="hosted capture (the post-extraction half, #14232)",
+        lane="hosted capture (the post-extraction terminal write, #14280)",
         properties=frozenset({
             "capture_ok", "capture_extractor",
             "capture_extraction_phase", "capture_extraction_phase_at",
@@ -370,12 +370,17 @@ SESSION_WRITERS: tuple[SessionWriter, ...] = (
             "event loop, and the row below names the site that writes them "
             "now (the predicate attributes by enclosing function, so a row "
             "kept here would be `declared_only`). "
-            "⛔ #14232 split the tail: the function is `_report_capture` now "
-            "(`_capture_session_impl` no longer sets any Session property, and "
-            "the MERGE+turns it still emits are the shared primitive's). This "
-            "row also owns the phase CLEAR: a terminal row must not carry a "
-            "phase, so the SAME `SET` that writes `capture_ok` writes the phase "
-            "to null — one terminal path, no third sentinel."),
+            "⛔ #14232 split the tail: `_capture_session_impl` no longer sets "
+            "any Session property, and the MERGE+turns it still emits are the "
+            "shared primitive's. ⛔ #14280 moved the terminal SET out of the "
+            "nested `_report_capture` closure into the module-level "
+            "`_run_capture_terminal_write` (submitted to the capture pool as a "
+            "tracked concurrent future), so the enclosing-function predicate "
+            "attributes the write — and this row — to "
+            "`_run_capture_terminal_write`. This row also owns the phase CLEAR: "
+            "a terminal row must not carry a phase, so the SAME `SET` that "
+            "writes `capture_ok` writes the phase to null — one terminal path, "
+            "no third sentinel."),
     ),
     SessionWriter(
         key="tortoise/hosted_api.py::_write_capture_phase",

@@ -1487,8 +1487,8 @@ def test_the_newest_block_body_starts_at_its_header_line() -> None:
     head ``7e6baffc5d``: 11269 characters against 11375 for
     ``_block_bodies(...)[0]``, and the two were not equal. Equality (header
     included) is the contract below; nothing else in the file would have caught a
-    revert, because no block writes a citation in its header at this head, so every
-    citation verdict is unchanged either way.
+    revert. The extent includes the header so a citation written there is visible
+    to the sibling pin (v3.45's header carries one).
     """
     changelog = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
     body = _newest_block_body(changelog)
@@ -1506,17 +1506,6 @@ def test_the_newest_block_body_starts_at_its_header_line() -> None:
     assert _BLOCK_VERSION_RE.match(">  **Changelog v4.12 (2099-01-01 — synthetic):**"), (
         "`_BLOCK_VERSION_RE` must read any release header this file can carry: a "
         "major version above 3, and a `>` followed by extra spacing")
-    # ⛔ THE JUSTIFICATION FOR THE WIDER EXTENT, ASSERTED. "No verdict moves today"
-    # rests entirely on no block writing a citation in its HEADER line — the text
-    # the old cut dropped. Stated twice in prose and checked nowhere, it could
-    # become false while the extent pin stayed green.
-    assert sum(1 for block in blocks
-               if _CITATION_RE.search(block.split("\n", 1)[0])) == 0, (
-        "a block's HEADER line now carries a comment citation, so the "
-        "\"no block's header cites\" justification the wider extent rests on is "
-        "FALSE — restate that claim. (Nothing counts citations any more — this "
-        "file's citation-count apparatus was deleted as a treadmill — so this guard "
-        "protects the extent claim above it, not a count.)")
 
 
 def test_the_newest_block_recording_4_3_cites_a_comment_id() -> None:
