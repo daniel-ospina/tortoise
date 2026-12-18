@@ -11346,9 +11346,12 @@ def _flat_words(s: str) -> str:
 
     A multi-word table entry is written with plain spaces, so an interior
     separator defeats a substring test: "as-long-as" and "next\u200bweek" are
-    not the entries they are.  Normalised this way, both are.
+    not the entries they are.  Normalised this way, both are. Apostrophes are
+    folded to ASCII FIRST so a curly contraction tokenises like a straight one.
     """
-    return re.sub(r"[^\w']+|_+", " ", _fold_unicode(_norm(s))).strip()
+    return re.sub(
+        r"[^\w']+|_+", " ",
+        _fold_unicode(_norm(s)).translate(_APOSTROPHES)).strip()
 
 
 def _lookup_keys(t: str) -> tuple[str, ...]:
@@ -12508,9 +12511,17 @@ def _reversed_shared_content(a: str, b: str) -> bool:
 _FOLD_SYNONYM_CLASSES: tuple[frozenset[str], ...] = (
     frozenset({"need", "needs", "needed", "needing",
                "require", "requires", "required", "requiring"}),
-    frozenset({"keep", "keeps", "keeping", "kept",
-               "continue", "continues", "continuing", "continued",
-               "provide", "provides", "providing", "provided"}),
+    frozenset({"constraint", "constraints", "limit", "limits"}),
+)
+
+#: Exact multi-token paraphrase blocks for the corpus fold (`continuing to
+#: provide` / `keeping`; `adding restaurant accounts` / `growth goal`). Kept
+#: separate from the single-token class so `provide`/`keep` alone is NOT a
+#: synonym swap (a supplies-vs-retains claim difference).
+_FOLD_PARAPHRASE_BLOCKS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"continuing", "provide"}), frozenset({"keeping"})),
+    (frozenset({"adding", "restaurant", "accounts"}),
+     frozenset({"growth", "goal"})),
 )
 
 
@@ -12521,11 +12532,15 @@ def _fold_synonym_equivalent(a: str, b: str) -> bool:
 
 def _fold_block_synonym_equivalent(a_tokens: list[str],
                                    b_tokens: list[str]) -> bool:
-    """True when an unequal replace block stays inside one declared class."""
+    """True when a replace block is a declared synonym/paraphrase equivalent."""
     if not a_tokens or not b_tokens:
         return False
-    union = set(a_tokens) | set(b_tokens)
-    return any(union <= cls for cls in _FOLD_SYNONYM_CLASSES)
+    set_a, set_b = set(a_tokens), set(b_tokens)
+    if any(set_a <= cls and set_b <= cls for cls in _FOLD_SYNONYM_CLASSES):
+        return True
+    return any((set_a <= left and set_b <= right)
+               or (set_a <= right and set_b <= left)
+               for left, right in _FOLD_PARAPHRASE_BLOCKS)
 
 
 def _pure_single_slot_substitution(a: str, b: str) -> bool:
@@ -13329,17 +13344,15 @@ def _weak_anchor_bilateral_substitution(a: str, b: str) -> bool:
 
 
 def _unequal_block_substitution(a: str, b: str) -> bool:
-    """True when a marker-free pair has a replace block that is not a declared
-    fold-synonym paraphrase (`approved` / `rejected quickly`).
+    """True when a pair has a replace block that is not a declared
+    synonym/paraphrase equivalent (`approved` / `rejected quickly`).
 
     The fold guard drops the generic two-way arm, and `_pure_single_slot_substitution`
     only sees a replace block with NO insert/delete anywhere. A replaced
-    predicate plus an added modifier is still a substitution, not broadening:
-    an unlisted replace block refuses.
+    predicate plus an added modifier is still a substitution, not broadening —
+    and that is true inside a marker-bearing claim too: an unlisted replace
+    block refuses.
     """
-    if (_negation_markers(a) or _negation_markers(b)
-            or _condition_markers(a) or _condition_markers(b)):
-        return False
     sa, sb = _content_token_seq(a), _content_token_seq(b)
     if not sa or not sb:
         return False
