@@ -369,6 +369,10 @@ def test_no_surface_claims_a_connection_before_the_server_observed_one(page: Pag
     _seed_ship_session(page, "u-ship-neg")
     _wire(page, role="owner", onboarding_projection=UNOBSERVED_PROJECTION)
     _walk_to_connect(page)
+    # #16779: Claude Code is now OAuth-first (honestly silent until local
+    # session capture is opted in). Opt in so the per-harness status strip is
+    # active and asserts the honest negative without claiming a connection.
+    page.get_by_role("switch", name=re.compile("local setup", re.I)).check()
     # (a) the honest negative, at the surface that now carries it. Nothing was
     #     observed for Claude Code, so the strip must state the observation — and
     #     must NOT claim a connection.

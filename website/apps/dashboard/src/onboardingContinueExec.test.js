@@ -447,10 +447,14 @@ test('#3428/#2937 (cycle 9 property 2): the real Continue path applies the serve
 const realEvidence = (state, h) => Boolean(state && (state[`session_capture_receipt_${h}`] || state[`install_probe_${h}`]))
 
 test('#14907 w3: advancing with nothing observed for the picked harness WARNs instead of advancing', async () => {
-  const env = environment({ harnessConnectionEvidence: realEvidence })
+  const env = environment({
+    wizardHarnesses: ['claude'],
+    wizardLocalLaneOn: () => true,
+    harnessConnectionEvidence: realEvidence,
+  })
   await withDrainedTimers(buildContinue({ realRefresh: true, deps: env }))
   assert.equal(env.warnCalls.length, 1,
-    'the advance must raise the warning when no evidence exists for the selected harness')
+    'the advance must raise the warning when no evidence exists for an observable harness')
   assert.deepEqual(env.warnCalls[0], { names: ['Claude Code'] },
     `the warning names the harness it is about — got ${JSON.stringify(env.warnCalls)}`)
   assert.deepEqual(env.stepCalls, [],
@@ -477,6 +481,8 @@ test('#14907 w3: the decision reads the projection the refresh APPLIED, never th
   // projection does not. Reading the closure would advance a user whose evidence
   // was just withdrawn (recording turned off elsewhere, a deleted session).
   const env = environment({
+    wizardHarnesses: ['claude'],
+    wizardLocalLaneOn: () => true,
     harnessConnectionEvidence: realEvidence,
     onboarding: { session_capture_receipt_claude: true },
     onboardingLatestRef: { current: { completed_steps: ['team-named'] } },
@@ -547,13 +553,9 @@ test('#14907 w3: a leaf this product cannot observe is not warned about', async 
 })
 
 test('#14907 w3: several ticked harnesses warn once, about the ones not seen', () => {
-  // #14907 wave 3 (DECISION 13): the picker is a checklist, so the warning's
-  // subject is a LIST — the harnesses the product can observe and has not seen.
-  // One ticked harness is the owner's single-harness copy; several keep the same
-  // sentence shape ("We haven't seen A or B call Tortoise yet.") via the shared
-  // `harnessNameList`, so the dialog never invents a collective noun.
   const env = environment({
     wizardHarnesses: ['claude', 'cursor'],
+    wizardLocalLaneOn: () => true,
     harnessConnectionEvidence: realEvidence,
   })
   env.onboardingLatestRef = { current: { session_capture_receipt_cursor: true } }
@@ -621,8 +623,14 @@ import { canObserveHarness } from './harnesses.js'
 test('#16016: Continue only diagnoses setups that can report a recorder', async () => {
   for (const [wizardHarnesses, local, expected] of [
     [['antigravity'], false, []],
+    [['codexDesktop'], false, []],
+    [['codex'], false, []],
+    [['claude'], false, []],
+    [['cursor'], false, []],
+    [['hermes'], false, []],
     [['antigravity'], true, ['antigravity']],
-    [['antigravity', 'cursor'], false, ['cursor']],
+    [['codexDesktop'], true, ['codexDesktop']],
+    [['antigravity', 'pi'], false, ['pi']],
   ]) {
     const env = environment({ wizardHarnesses, wizardLocalLaneOn: () => local,
       harnessConnectionEvidence: realEvidence })

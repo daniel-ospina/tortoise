@@ -85,9 +85,9 @@ export const WORLD = Object.freeze({
   // — the note that used to say "the wizard's default is 'claude', not 'pi'" is
   // long gone.
   onboarding: ['null', "{ install_probe_claude: true }"],
-  // #14907 wave 3: the blocks and the status strip are rendered per GROUP, so the
-  // leaf they read is the group's `leaf` argument, not a page-level pick.
-  leaf: ["'claude'"],
+  // #14907 wave 3 / #16016: render every OAuth-FIRST leaf's notes plus the keyed
+  // leaf (`pi`), so every live OAuth & local-capture note in main.jsx is pinned.
+  leaf: ["'claude'", "'codex'", "'codexDesktop'", "'cursor'", "'hermes'", "'antigravity'"],
   // The capture row's loop variable and the wizard's live harness selection.
   // Every harness the app offers is an arm — the copy is harness-specific, so a
   // single harness would leave the others unobserved.
@@ -137,11 +137,10 @@ export const IMPORTED_NAMES = Object.freeze([
   'harnessConnectionEvidence',
   'harnessSeenLine',
   'harnessNotSeenLine',
-  // #16016: the two Antigravity notes are prose written FOR main.jsx's connect
-  // step (the OAuth facts and the optional-lane trade), so they are rendered
-  // here and pinned as the string a user reads.
-  'ANTIGRAVITY_OAUTH_NOTE',
-  'ANTIGRAVITY_LOCAL_NOTE',
+  // #16016 / #16778 / #16779 / #16780: the OAuth-first and optional-local-capture
+  // note maps rendered in main.jsx's connect step.
+  'OAUTH_FIRST_NOTES',
+  'LOCAL_CAPTURE_NOTES',
   // #4915: `HARNESS_CAPTURE_INSTALL` was here. The per-harness status rows (and
   // with them the one node that rendered it — `<pre className="snippet">`) moved
   // out of main.jsx into its own module (`harnessStatusCard.jsx`), so this gate —

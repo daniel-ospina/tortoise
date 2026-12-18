@@ -58,10 +58,9 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardRenderedCopy.snapshot
 // The reviewed population, as a census of (family, kind) — pinned by HAND, never
 // derived from the render. A new paragraph in ANY family changes its count here.
 const PROSE_CENSUS = {
-  // #16016 (owner decision 2026-12-13): 6 -> 7. The OAuth-FIRST connect step
-  // renders the OPTIONAL local lane's caption (`WIZARD_CAPTIONS.localSetup`),
-  // which is a data-backed caption like the others.
-  'wizard-caption:data': 7,
+  // #16778: 7 -> 5. Retiring Codex Desktop's raw TOML branch removed
+  // HARNESS_INTRO.codexDesktop and WIZARD_CAPTIONS.keyPrivate from main.jsx.
+  'wizard-caption:data': 5,
   // #14907 wave 3: the harness step's status strip replaced the fixed
   // Organization-wide success sentence with one derived from per-harness
   // evidence, so that node's kind moved `inline` → `expression` and the pair of
@@ -82,7 +81,7 @@ const PROSE_CENSUS = {
   // a note that ever needs an interpolation moves to `expression` and both
   // counts move with it.
   'wizard-note:inline': 5,
-  'wizard-note:local-const': 4, // Includes the optional Antigravity key warning.
+  'wizard-note:local-const': 3, // Retiring Codex Desktop raw TOML branch removed 1 copy.
   // #4915: was 2. The second `snippet:expression` node was the Memory-sources
   // row's `<pre className="snippet">{HARNESS_CAPTURE_INSTALL[h]}</pre>`, which
   // moved with its row into `harnessStatusCard.jsx` — this census is the prose

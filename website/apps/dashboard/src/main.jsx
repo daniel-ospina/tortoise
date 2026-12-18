@@ -17,12 +17,12 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, allMcpKeyless, canObserveHarness, connectKeyBlockLeaf, groupOwnsKeyAffordance, harnessDisplayName, harnessFamilyOf, harnessMcpKeyless, localLaneSelected, nextWizardFamilyOpen, recordingBlockLeaf, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_OAUTH_FIRST, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, allMcpKeyless, canObserveHarness, connectKeyBlockLeaf, groupOwnsKeyAffordance, harnessDisplayName, harnessFamilyOf, harnessMcpKeyless, localLaneSelected, nextWizardFamilyOpen, recordingBlockLeaf, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
-import { ANTIGRAVITY_LOCAL_NOTE, ANTIGRAVITY_OAUTH_NOTE, COPY_PROMPT_LABEL, DECIDE_PAYOFF_NOTE, DECIDE_PROMPT_OPTIONS, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, WIZARD_LEDE, antigravityLocalSetupText, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
+import { COPY_PROMPT_LABEL, DECIDE_PAYOFF_NOTE, DECIDE_PROMPT_OPTIONS, HARNESS_DIAGNOSTIC_PROMPT, LOCAL_CAPTURE_NOTES, OAUTH_FIRST_NOTES, WIZARD_CAPTIONS, WIZARD_LEDE, localCaptureSetupText, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
 // #1728 Slice 3 (Tasks 16-17): the SHARED 4-state capture-status derivation
 // (off → install-pending → waiting → active, probe-driven) — pure, node --test
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
@@ -10079,7 +10079,11 @@ function claimIntentInFlight() {
                       // teach-human leaves are absent from both, by construction.
                       // A harness added to the tables can no longer fall out of
                       // this page.
-                      const agentDriven2Step = HARNESS_SELF_INSTALL
+                      // #16016 / #16778 (Decision 2A): Codex Desktop now uses the
+                      // same agent-driven 2-step OAuth-first flow as Codex CLI
+                      // (retiring its raw key-bearing TOML paste block).
+                      const agentDriven2Step = [...HARNESS_SELF_INSTALL, 'codexDesktop']
+                      const isOAuthFirst = HARNESS_OAUTH_FIRST.includes(leaf)
                       // #2710: pills are pure display-mode toggles — they must
                       // never queue the shared create modal (it renders only in
                       // the dashboard tree, so it would pop after exit).
@@ -10105,12 +10109,7 @@ function claimIntentInFlight() {
                           </button>
                         </div>
                       )
-                      /* #2756 (code-review P1): the Codex DESKTOP surface embeds
-                         the key in the config block by construction, so there is
-                         no separate key row there. Manual harnesses (no mode
-                         choice) always show the key — it is what the user pastes
-                         into the connector. */
-                      const keyRowVisible = harnessKey && leaf !== 'codexDesktop'
+                      const keyRowVisible = harnessKey
                         && (wizardKeyMode === 'separate' || !keyModeToggleable)
                       const keyDisplayRow = keyRowVisible ? (
                         <div className="key-row">
@@ -10136,13 +10135,11 @@ function claimIntentInFlight() {
                       let procedureTailTitle = ''
                       let procedureTail = null
                       if (agentDriven2Step.includes(leaf)) {
-                        // #16016: Antigravity's hosted step is OAuth-FIRST, so the
-                        // title says so and the card is composed with NO key and
-                        // the keyless mode — the prompt ignores both by
-                        // construction, and passing them explicitly keeps the
-                        // call site honest for the next reader.
-                        if (leaf === 'antigravity') procedureTitle = 'Connect Tortoise over OAuth (no API key)'
-                        const connectText = leaf === 'antigravity'
+                        // #16016 / #16778 / #16779 / #16780: OAuth-FIRST leaves
+                        // compose step 1 with NO key and keyless mode — the prompt
+                        // ignores both by construction.
+                        if (isOAuthFirst) procedureTitle = 'Connect Tortoise over OAuth (no API key)'
+                        const connectText = isOAuthFirst
                           ? wizardPromptText(leaf, 1, '', 'separate')
                           : wizardPromptText(leaf, 1, harnessKey, promptKeyMode)
                         procedure = (
@@ -10152,25 +10149,16 @@ function claimIntentInFlight() {
                               onCopied={() => wizardBeacon(leaf, 'both')} />
                           </>
                         )
-                        procedureTailTitle = `Restart ${HARNESS_NAMES[leaf]} and verify`
+                        procedureTailTitle = leaf === 'codex'
+                          ? 'Sign in, restart Codex, and verify'
+                          : leaf === 'codexDesktop'
+                            ? 'Restart Codex Desktop, sign in, and verify'
+                            : `Restart ${displayName} and verify`
                         procedureTail = (
                           <>
                             <p className="wizard-caption">{WIZARD_CAPTIONS.verify}</p>
                             <WizardPromptCard text={wizardPromptText(leaf, 2, harnessKey, promptKeyMode, currentOrgId)} label={WIZARD_CAPTIONS.verifyLabel} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'prompt')} />
-                          </>
-                        )
-                      } else if (leaf === 'codexDesktop') {
-                        // #2827: the Codex Desktop surface configures a TOML file
-                        // the HUMAN pastes, so the "Paste this into your agent"
-                        // caption would lie there — and there is no agent-facing
-                        // verify to order against a restart. #3232: it is the ONE
-                        // config-writing leaf that stays single-block.
-                        procedure = (
-                          <>
-                            <p className="wizard-caption">{HARNESS_INTRO.codexDesktop}</p>
-                            <WizardPromptCard text={CODEX_DESKTOP_COMMAND(harnessKey)} label={HARNESS_COPY_LABEL.codexDesktop} region={displayName}
-                              onCopied={() => wizardBeacon(leaf, 'config')} />
                           </>
                         )
                       } else if (wizardKeyless) {
@@ -10240,7 +10228,7 @@ function claimIntentInFlight() {
                             <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
                             {/* #2865: composed KEY-LESS — a connector surface
                                 never carries a key. */}
-                            <WizardPromptCard text={wizardWorkflowsText('', 'included')} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
+                            <WizardPromptCard text={wizardWorkflowsText('', 'included', currentOrgId)} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'prompt')} />
                           </>
                         )
@@ -10310,7 +10298,7 @@ function claimIntentInFlight() {
                               </WizardBlock>
                               <WizardBlock step={nextBlockStep()} title="Give it its first job">
                                 <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
-                                <WizardPromptCard text={wizardPromptText('chatgpt', 1, '', 'included')} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
+                                <WizardPromptCard text={wizardPromptText('chatgpt', 1, '', 'included', currentOrgId)} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
                                   onCopied={() => wizardBeacon(leaf, 'prompt')} />
                               </WizardBlock>
                             </>
@@ -10332,25 +10320,25 @@ function claimIntentInFlight() {
                                 </WizardBlock>
                               )}
                             </>
-                          ) : leaf === 'antigravity' ? (
-                            /* #16016 (owner decision 2026-12-13). The hosted
-                               half renders NO key block: the connection is
-                               OAuth, so a mint/paste step here would ask for a
-                               credential that is never used. The local half is
-                               optional. Only a choice in this setup session
-                               for this organization can enable it. A teammate's
-                               install report says nothing about this machine. */
+                          ) : isOAuthFirst ? (
+                            /* #16016 / #16778 / #16779 / #16780: unified OAuth-FIRST
+                               3-block IA for Antigravity, Codex CLI, Codex Desktop,
+                               Claude Code, Cursor, and Hermes. Block 1 connects over
+                               OAuth + installs skills keyless (Decision 1A); Block 2
+                               verifies the exact Organization + files first memory;
+                               Block 3 is an optional local session-capture opt-in
+                               carrying the single API key affordance + capture toggle. */
                             <>
                               <WizardBlock step={nextBlockStep()} title={procedureTitle}>
                                 {procedure}
-                                <p className="wizard-note">{ANTIGRAVITY_OAUTH_NOTE}</p>
+                                <p className="wizard-note">{OAUTH_FIRST_NOTES[leaf]}</p>
                               </WizardBlock>
                               {procedureTail && (
                                 <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
                                   {procedureTail}
                                 </WizardBlock>
                               )}
-                              <WizardBlock step={nextBlockStep()} title="Optional: local CLI, skills and session capture">
+                              <WizardBlock step={nextBlockStep()} title="Optional: Automatic session capture">
                                 <div className="toggle-row">
                                   <button
                                     type="button"
@@ -10358,14 +10346,14 @@ function claimIntentInFlight() {
                                     role="switch"
                                     aria-checked={wizardLocalLaneOn(leaf)}
                                     data-on={wizardLocalLaneOn(leaf) ? 'true' : 'false'}
-                                    aria-label="Show local setup instructions for the Tortoise CLI, skills and session capture"
+                                    aria-label="Show local setup instructions for the Tortoise CLI and automatic session capture"
                                     onClick={() => setWizardLocalLanes((cur) => ({
                                       ...cur,
                                       [leaf]: cur[leaf]?.orgId === currentOrgId ? null : { orgId: currentOrgId },
                                     }))}
                                   />
                                   <div className="toggle-body">
-                                    <p className="wizard-note">{ANTIGRAVITY_LOCAL_NOTE}</p>
+                                    <p className="wizard-note">{LOCAL_CAPTURE_NOTES[leaf]}</p>
                                   </div>
                                 </div>
                                 {wizardLocalLaneOn(leaf) && (
@@ -10376,30 +10364,13 @@ function claimIntentInFlight() {
                                       <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
                                       <p className="wizard-caption">{WIZARD_CAPTIONS.localSetup}</p>
                                       <WizardPromptCard
-                                        text={antigravityLocalSetupText(harnessKey, wizardKeyMode)}
+                                        text={localCaptureSetupText(leaf, harnessKey, wizardKeyMode)}
                                         label={WIZARD_CAPTIONS.localSetupLabel} region={displayName}
                                         onCopied={() => wizardBeacon(leaf, 'prompt')} />
                                     </>
                                   ) : groupOwnsKeyAffordance(leaf, keyBlockLeaf, wizardLocalLaneOn(leaf)) ? (
-                                    /* #16016: this group renders the page's ONE key
-                                       affordance either because a keyed leaf also
-                                       ticked and this is it, or because NO ticked
-                                       leaf needs a key and this lane is ON — the
-                                       second case is the Antigravity-only page,
-                                       where the test is vacuously false against
-                                       `keyBlockLeaf === null` and the lane was a
-                                       dead end (three PROVE reviewers found it). */
                                     wizardKeyAffordance
                                   ) : (
-                                    /* With a keyed leaf ticked and owned elsewhere,
-                                       point at it. Neutral wording (no "above"):
-                                       this group may render BELOW it, depending
-                                       on tick order. The null case renders NOTHING
-                                       rather than "…as .": it cannot happen while
-                                       the lane gate holds (groupOwnsKeyAffordance
-                                       answers TRUE when no leaf owns the block), and
-                                       a defensive null keeps the broken sentence
-                                       unreachable if the gate is ever removed. */
                                     keyBlockLeaf === null ? null : (
                                       <p className="dim small">
                                         This uses the same organization API key as {harnessDisplayName(keyBlockLeaf)}.
@@ -10409,29 +10380,6 @@ function claimIntentInFlight() {
                                 )}
                               </WizardBlock>
                             </>
-                          ) : leaf === 'codexDesktop' ? (
-                            <WizardBlock step={nextBlockStep()} title={harnessKey ? procedureTitle : 'Get your API key'}>
-                              {harnessKey ? (
-                                <>
-                                  {/* PR-gate follow-up: the merged block dropped
-                                      the only unrecoverable-key cue this surface
-                                      had — nothing else on it says the key is
-                                      unrecoverable after you leave. */}
-                                  <p className="wizard-caption">{WIZARD_CAPTIONS.keyPrivate}</p>
-                                  {/* #3218: same visibility + recovery statement
-                                      as the shared key row (this surface has no
-                                      row — its key IS the config block). */}
-                                  <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
-                                  {procedure}
-                                </>
-                              ) : leaf === keyBlockLeaf ? (
-                                wizardKeyAffordance
-                              ) : (
-                                <p className="dim small">
-                                  Uses the same organization API key as {harnessDisplayName(keyBlockLeaf)} above. Create or paste it once to include it here too.
-                                </p>
-                              )}
-                            </WizardBlock>
                           ) : (
                             <>
                               <WizardBlock step={nextBlockStep()} title="Get your API key">

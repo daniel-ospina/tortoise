@@ -1247,19 +1247,24 @@ export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']
 // does NOT belong here — see HARNESS_OAUTH_FIRST below (#16016).
 export const HARNESS_OAUTH = ['claude-desktop', 'claude-web', 'chatgpt']
 
-// ── #16016 (owner decision 2026-12-13): OAuth-FIRST hosted MCP ─────────────
+// ── #16016 (owner decisions 2026-12-13 & 2026-12-18): OAuth-FIRST hosted MCP ─
 //
-// These leaves connect their MCP server over OAuth, so the CONNECT STEP needs no
-// key for the tools themselves. Each entry names the LOCAL lane that still needs
-// one, so the wizard offers that lane separately and asks for a key only when the
-// user selects it.
+// These leaves connect their hosted MCP server over OAuth 2.1 (and install the
+// three Tortoise skills keyless per Decision 1A), so the CONNECT STEP needs no
+// API key. Each entry names the OPTIONAL LOCAL capture lane that still needs a
+// key, so the wizard offers that lane separately behind a toggle and asks for a
+// key (and shows capture status / warnings) only when the user turns it on.
 //
-// ⛔ This is deliberately NOT a second `HARNESS_OAUTH`. That list means "no key
-// anywhere" and drives the key-less-only render; an Antigravity local capture
-// install still needs a credential. Keeping the two lists apart is what leaves
-// the other eight harnesses exactly where they were.
+// ⛔ This is deliberately NOT a second `HARNESS_OAUTH`. `HARNESS_OAUTH` means
+// "cloud connector — no local capture lane anywhere"; OAuth-FIRST leaves have
+// an optional local capture lane (CLI + hooks + API key).
 export const HARNESS_OAUTH_FIRST_LOCAL_LANE = Object.freeze({
   antigravity: 'capture',
+  codex: 'capture',
+  codexDesktop: 'capture',
+  claude: 'capture',
+  cursor: 'capture',
+  hermes: 'capture',
 })
 
 export const HARNESS_OAUTH_FIRST = Object.freeze(Object.keys(HARNESS_OAUTH_FIRST_LOCAL_LANE))

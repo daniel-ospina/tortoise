@@ -784,6 +784,9 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     _seed_cookie(page, "u-onb")
     cap = _wire(page, key_rows=[DURABLE_ROW])
     _walk_to_connect(page)
+    # #16779: Claude Code is now OAuth-first (keyless for members too). Switch to
+    # Pi (the keyed local harness) to exercise the member paste-escape journey.
+    _pick_only(page, "Pi")
     # #2865: the chooser is no longer owner/admin-only — a member reaches every
     # harness family (the OAuth leaves need no mint). #9660 added the ChatGPT
     # family, #15545 the Hermes one and #15607 the Antigravity one, so this is
@@ -793,7 +796,7 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     assert page.locator(".harness-family").count() == 7, \
         "members must reach the harness chooser (#2865 removed the role gate)"
     # #2912 (test-review P2): the member LEDE, measured rather than inferred.
-    # The default Claude Code leaf is KEYED, so the member paste lede stays.
+    # Pi is KEYED, so the member paste lede stays.
     # "Pick which harness to connect." would be a lie here, and the string the
     # issue reported as vague must not come back.
     expect(page.locator(".welcome-lede")).to_have_text(
@@ -1521,20 +1524,12 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     assert [s.split("\n")[0] for s in surface_names] == WIZARD_CLAUDE_SURFACES, \
         f"the Claude family must offer its three surfaces: {surface_names}"
 
-    # #2912: KEY FIRST — the key block is step 1 and the procedure is step 2,
-    # so the setup prompt is never offered before a key exists. With no key the
-    # procedure block is NOT rendered at all (a "2 Copy the setup prompt"
-    # heading promised a prompt that did not exist — the reported defect 2).
-    # ⛔ #14907 REVERSED the rule this block used to pin. The spec's first defect
-    # was that blocks 2 and 3 were wrapped in `{harnessKey && (…)}`, so a user in
-    # a private window saw "Use an existing key →" and NO instructions. The
-    # instructions are deliberately NOT key-gated now: the key block stays step 1,
-    # the procedure follows it, and with no key in hand the prompts render their
-    # KEY-LESS variant — which must carry no `tt_` token (a prompt that embeds a
-    # key the browser does not hold would be the old defect wearing a new label).
+    # #16779: Claude Code is now OAuth-first (no Block 1 API key). Pick Pi — the
+    # keyed local harness — to exercise the in-flow key-mint journey and pills.
+    _pick_only(page, "Pi")
     block_titles = page.locator(".wizard-block-title").all_inner_texts()
     assert block_titles[0].endswith("Get your API key"), block_titles
-    assert block_titles[1].endswith("Set up Claude Code"), block_titles
+    assert block_titles[1].endswith("Set up Pi"), block_titles
     assert page.locator(".wizard-prompt-card").count() >= 1, \
         "the instructions must render without a key (#14907's first defect)"
     cards_text = " ".join(page.locator(".wizard-prompt-card").all_inner_texts())
@@ -1634,6 +1629,7 @@ def test_owner_wizard_complete_exit_after_mint_is_modal_free(page: Page) -> None
     _seed_cookie(page, "u-owner-exit")
     _wire(page, role="owner")
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     _mint_from_connect(page)
     _advance_connect_to_data_sources(page)
     # #3513: the connect skip lands on the Data-sources step; take its Skip.
@@ -1656,6 +1652,7 @@ def test_owner_connect_step_paste_toggle_reaches_prompt_card(page: Page) -> None
     _seed_cookie(page, "u-owner2")
     cap = _wire(page, role="admin", key_rows=[DURABLE_ROW])
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     # No in-memory key + a usable durable row → the EXISTING-key affordance.
     # (Pre-#3783 this rendered the mint CTA, which is the reported defect.)
     assert page.get_by_role("button", name="Create an API key").count() == 0, \
@@ -1692,6 +1689,7 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     rows = [_row("tt_unrelated_slot")] + ([row] if row else [])
     cap = _wire(page, role="owner", key_rows=rows, max_api_keys=1)
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     page.get_by_role("button", name="Paste a saved key").click()
     page.get_by_label("Paste an API key").fill(PASTED_KEY_2)
     page.get_by_role("button", name="Use this key").click()
@@ -1719,6 +1717,7 @@ def test_owner_connect_paste_rejects_malformed_input(page: Page) -> None:
     _seed_cookie(page, "u-malformed")
     _wire(page, role="owner")
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     page.get_by_role("button", name="Paste a saved key").click()
     use = page.get_by_role("button", name="Use this key")
     assert use.is_disabled(), "an empty paste box must not be submittable"
@@ -1745,6 +1744,7 @@ def test_owner_connect_mint_cap_keeps_the_paste_escape(page: Page) -> None:
     _seed_cookie(page, "u-capped")
     cap = _wire(page, role="owner", mint_status=402)
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     page.get_by_role("button", name="Create an API key").click()
     # scoped: block 4 has its own alert when the capture settings were not served
     alert_el = page.locator("[role=alert]", has_text="limit of API keys")
@@ -1772,6 +1772,7 @@ def test_owner_connect_key_row_has_no_horizontal_overflow(page: Page, width: int
     _wire(page, role="owner", minted_key=LONG_MINTED_KEY)
     page.set_viewport_size({"width": width, "height": 844})
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     _mint_from_connect(page)
     page.get_by_role("button", name="Key separate from prompt").click()
     expect(page.locator("code", has_text="tt_")).to_be_visible(timeout=5_000)
@@ -1823,7 +1824,6 @@ def test_connect_prompt_card_has_no_nested_interactive_and_dragselect_is_safe(pa
     _seed_cookie(page, "u-a11y")
     _wire(page, role="owner")
     _walk_to_connect(page)
-    _mint_from_connect(page)
     card = page.locator(".wizard-prompt-card").first
     nested = page.evaluate("""() => {
       const sel = 'a[href],button,input,select,textarea,[role=button],[role=link],[tabindex]:not([tabindex="-1"])';
@@ -2028,7 +2028,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     expect(hosted).to_contain_text("OAuth")
     expect(hosted).to_contain_text("~/.gemini/config/mcp_config.json")
     expect(hosted).to_contain_text("https://api.premiselabs.co/mcp")
-    expect(hosted).not_to_contain_text(re.compile(r"--api-key|uv tool install|tortoise install|install-tortoise-skills|^Key:", re.M))
+    expect(hosted).not_to_contain_text(re.compile(r"--api-key|uv tool install|tortoise install|^Key:", re.M))
     verify = page.get_by_role("region", name="the verify prompt for Antigravity")
     expect(verify).to_contain_text("org_" + projection["org_id"])
     text = verify.inner_text()
@@ -2060,10 +2060,10 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     expect(create).to_have_count(0)
     expect(paste).to_be_visible()
 
-    # A mixed selection still has one usable key control. A keyed-only
-    # selection keeps both a recovery action and a way back to OAuth.
-    page.get_by_role("button", name="Claude", exact=True).click()
-    page.get_by_role("button", name="Claude Code").click()
+    # A mixed selection (Antigravity OAuth-first + Pi keyed) still has one usable
+    # key control. Unticking Antigravity leaves Pi (keyed-only), which keeps both
+    # a recovery action ("Skip for now") and a way back to OAuth ("Choose another agent").
+    page.get_by_role("button", name="Pi", exact=True).click()
     expect(local).to_be_checked()
     expect(paste).to_have_count(1)
     expect(paste).to_be_editable()
@@ -2076,7 +2076,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     expect(cursor).to_have_attribute("aria-pressed", "true")
     # The Codex picker collapses when Cursor opens. Both sets of instructions remain.
     expect(page.get_by_text("Codex Desktop", exact=True)).to_be_visible()
-    expect(page.get_by_role("heading", name=re.compile("Set up Cursor"))).to_be_visible()
+    expect(page.get_by_role("heading", name=re.compile("Set up Pi"))).to_be_visible()
     expect(lede).to_be_visible()
     expect(lede).not_to_contain_text(re.compile("no API key", re.I))
     expect(create).to_have_count(0)
@@ -2084,9 +2084,13 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     expect(paste).to_be_visible()
     expect(paste).to_be_editable()
     expect(recording).to_have_count(1)
-    local.uncheck()
+    local.first.uncheck()
     expect(paste).to_be_visible()
     expect(recording).to_have_count(1)
+    # Untick the OAuth-first leaves so Pi is the sole (keyed-only) selection.
+    page.get_by_role("button", name="Codex", exact=True).click()
+    page.get_by_role("button", name="Codex Desktop").click()
+    page.get_by_role("button", name="Cursor", exact=True).click()
     page.get_by_role("button", name="Antigravity", exact=True).click()
     expect(paste).to_be_visible()
     expect(page.get_by_role("button", name="Skip for now")).to_be_visible()
@@ -2142,6 +2146,7 @@ def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
     cap = _wire(page, role="owner", mint_status=500,
                 mint_error_detail="MINT-FAILURE-SENTINEL")
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     page.get_by_role("button", name="Create an API key").click()
     alert_el = page.locator("[role=alert]", has_text="MINT-FAILURE-SENTINEL")
     expect(alert_el).to_contain_text("MINT-FAILURE-SENTINEL", timeout=10_000)
@@ -2317,97 +2322,78 @@ def test_member_without_key_reaches_keyless_claude_connectors(
         "button", name="Copy the prompt")).to_be_visible(timeout=10_000)
 
 
-def test_codex_desktop_hides_the_key_mode_pills(page: Page) -> None:
-    """#2756/#2912: the Codex Desktop surface embeds the key in the config block
-    by construction, so the "Key separate from prompt" promise cannot be honored
-    there — the pills AND the separate key row must be gone on that surface, and
-    both must come back on the CLI surface."""
-    _seed_cookie(page, "u-codex-mode")
-    _wire(page, role="owner")
+def test_codex_desktop_and_cli_are_oauth_first_with_optional_capture(page: Page) -> None:
+    """#16778: Both Codex CLI and Codex Desktop use the unified 3-block
+    OAuth-first IA (Connect over OAuth + Tier-1 skills → Restart & verify
+    org_<orgId> → Optional: Automatic session capture).
+
+    No API key is created or exposed in Block 1; no raw TOML wall embeds a key;
+    when the user opts into Optional: Automatic session capture, BOTH key-mode
+    pills ("Key included in prompt" and "Key separate from prompt") are offered
+    on both CLI and Desktop, and the surface choice remains reversible."""
+    _seed_cookie(page, "u-codex-oauth")
+    projection = dict(GRID_PROJECTION, org_id="abcdef0123456789abcdef0123")
+    _wire(page, role="owner", onboarding_projection=projection)
     _walk_to_connect(page)
-    _mint_from_connect(page)
-    pills = page.get_by_role("button", name=re.compile("Key (included in|separate from) prompt"))
-    group = page.get_by_role("group", name="Codex surface")
-    page.get_by_role("button", name="Codex", exact=True).click()
-    expect(group).to_be_visible(timeout=10_000)  # sync: the Codex surface row rendered
-    # ⛔ #14907: a family click only REVEALS its surfaces — it selects nothing, and
-    # a leaf from another family is dropped (wizardHarness -> null). The CLI
-    # surface is therefore an explicit pick now, not a default we can inherit.
-    # ⛔ #14907 wave 3: and the picker is a CHECKLIST, so the walk's Claude Code
-    # tick has to be cleared before this journey can count ONE leaf's pills
-    # (two ticked keyed leaves would render four).
     _untick_all_harnesses(page)
-    page.get_by_role("button", name="Codex", exact=True).click()
-    group.get_by_role("button", name="Codex CLI").click()
-    expect(pills).to_have_count(2, timeout=5_000)
-    # "separate" on the CLI surface shows the separate key row and keeps the key
-    # OUT of the prompt card.
-    page.get_by_role("button", name="Key separate from prompt").click()
-    expect(page.locator("code", has_text=MINTED_KEY)).to_be_visible(timeout=5_000)
-    # Desktop: the pills and the separate row go away; the key lives in the
-    # config block instead.
-    # #14907 wave 3: with a CHECKLIST, switching surfaces within the family would
-    # tick BOTH and render both procedures. These journeys are about ONE surface's
-    # blocks, so they clear the pick first — a real user who wanted both would
-    # tick both, which is now a supported state (see the multi-select journey).
-    _pick_only(page, "Codex", "Codex Desktop")
-    expect(group.get_by_role("button", name="Codex Desktop")).to_have_attribute("aria-pressed", "true")
-    expect(pills).to_have_count(0, timeout=5_000)
-    assert page.locator("code", has_text=MINTED_KEY).count() == 0, \
-        "the separate key row must not sit beside a key-embedding Desktop block"
-    expect(page.locator(".wizard-prompt-card").first).to_contain_text(MINTED_KEY, timeout=5_000)
-    # … and back to CLI.
-    _pick_only(page, "Codex", "Codex CLI")
-    expect(pills).to_have_count(2, timeout=5_000)
 
-
-def test_codex_desktop_surface_reaches_config_toml_instructions(page: Page) -> None:
-    """#2756/#2912: Codex has two surfaces (CLI needs a terminal; Desktop does
-    not). The Codex family must offer them as a level-2 surface row, and Desktop
-    must reach the ~/.codex/config.toml instructions — pre-fix the toggle's
-    state and the `codexDesktop` copy in harnesses.js were dead, so a Desktop
-    user got the CLI command.
-
-    The assertion pins CODEX_DESKTOP_COMMAND's distinctive stanza
-    (`[mcp_servers.tortoise]`), not just the intro sentence that shares the
-    branch (test-review P1)."""
-    _seed_cookie(page, "u-codex")
-    _wire(page, role="owner")
-    _walk_to_connect(page)
-    _mint_from_connect(page)
     page.get_by_role("button", name="Codex", exact=True).click()
     group = page.get_by_role("group", name="Codex surface")
     expect(group).to_be_visible(timeout=5_000)
     assert group.locator(".harness-surface").all_inner_texts()[0].startswith("Codex CLI"), \
         "Codex CLI leads the surface row (terminal path)"
-    # ⛔ #14907: the family click selects NOTHING, so the leaf is an explicit pick.
-    group.get_by_role("button", name="Codex CLI").click()
-    # CLI (default) is the terminal path — no config.toml, no TOML stanza.
-    cli_text = page.locator(".wizard-prompt-card").first.inner_text()
-    assert "config.toml" not in cli_text, \
-        "the Codex CLI variant must not claim the Desktop config file"
-    assert "[mcp_servers.tortoise]" not in cli_text, \
-        "the Codex CLI variant must not render the Desktop TOML block"
-    _pick_only(page, "Codex", "Codex Desktop")
-    card = page.locator(".wizard-prompt-card").first
-    expect(card).to_contain_text("~/.codex/config.toml", timeout=5_000)
-    assert "[mcp_servers.tortoise]" in card.inner_text(), \
-        "the Desktop variant must render CODEX_DESKTOP_COMMAND (the TOML block)"
-    # The Desktop copy control uses the harness's own label (HARNESS_COPY_LABEL).
-    expect(card.get_by_role("button", name="Copy instructions")).to_be_visible()
-    # #14907 review finding (P1): Codex Desktop is the ONE leaf whose install IS
-    # the codex recorder (it shares $CODEX_HOME, its hooks and its session store
-    # with the CLI), so block 4 — the recording switch — must render here. Before
-    # the fix it was reachable only from the final `else` arm of the branch chain,
-    # so this leaf had no recording control anywhere in onboarding.
+
+    # Codex Desktop: 3-block OAuth-first, no API key block, no false status strip.
+    group.get_by_role("button", name="Codex Desktop").click()
+    expect(group.get_by_role("button", name="Codex Desktop")).to_have_attribute("aria-pressed", "true")
     desktop_titles = page.locator(".wizard-block-title").all_inner_texts()
-    assert len(desktop_titles) == 2, \
-        f"Codex Desktop must render its TOML block plus block 4, got {desktop_titles}"
-    assert desktop_titles[1].endswith("Extract agent sessions into memory"), desktop_titles
-    # The surface choice is reversible and scoped to the Codex family.
+    assert len(desktop_titles) == 3, f"Codex Desktop must render 3 OAuth-first blocks, got {desktop_titles}"
+    assert desktop_titles[0].endswith("Connect Tortoise over OAuth (no API key)"), desktop_titles
+    assert desktop_titles[1].endswith("Restart Codex Desktop, sign in, and verify"), desktop_titles
+    assert desktop_titles[2].endswith("Optional: Automatic session capture"), desktop_titles
+    assert page.get_by_role("button", name="Create an API key").count() == 0
+    assert page.locator(".harness-connect-status").count() == 0, \
+        "#16778: OAuth-only Codex Desktop must not render a false unobserved warning strip"
+
+    connect_card = page.get_by_role("region", name="the connect prompt for Codex Desktop")
+    expect(connect_card).to_contain_text("https://api.premiselabs.co/mcp")
+    expect(connect_card).to_contain_text("~/.agents/skills")
+    expect(connect_card).to_contain_text("Remove any bearer_token_env_var or Authorization header")
+    expect(connect_card).to_contain_text("https://github.com/daniel-ospina/tortoise/issues")
+    assert "tt_" not in connect_card.inner_text()
+    verify_card = page.get_by_role("region", name="the verify prompt for Codex Desktop")
+    expect(verify_card).to_contain_text("org_" + projection["org_id"])
+    expect(verify_card).to_contain_text("stop without writing")
+
+    # Toggling Optional: Automatic session capture reveals the key affordance,
+    # both key-mode pills (including on Desktop), and the capture recording block.
+    local = page.get_by_role("switch", name=re.compile("local setup", re.I))
+    local.check()
+    _mint_from_connect(page)
+    pills = page.get_by_role("button", name=re.compile("Key (included in|separate from) prompt"))
+    expect(pills).to_have_count(2, timeout=5_000)
+    page.get_by_role("button", name="Key separate from prompt").click()
+    expect(page.locator("code", has_text=MINTED_KEY)).to_be_visible(timeout=5_000)
+    capture_card = page.get_by_role("region", name="the local capture prompt for Codex Desktop")
+    assert MINTED_KEY not in capture_card.inner_text(), \
+        "Key separate from prompt must keep the plaintext key out of the capture prompt"
+    desktop_titles_on = page.locator(".wizard-block-title").all_inner_texts()
+    assert len(desktop_titles_on) == 4, f"Capture ON adds block 4, got {desktop_titles_on}"
+    assert desktop_titles_on[3].endswith("Extract agent sessions into memory"), desktop_titles_on
+    local.uncheck()
+
+    # Codex CLI: also 3-block OAuth-first (uses `codex mcp add`, no config.toml TOML wall).
     _pick_only(page, "Codex", "Codex CLI")
-    assert "config.toml" not in page.locator(".wizard-prompt-card").first.inner_text(), \
-        "switching back to CLI must restore the terminal instructions"
+    cli_titles = page.locator(".wizard-block-title").all_inner_texts()
+    assert len(cli_titles) == 3, f"Codex CLI must render 3 OAuth-first blocks, got {cli_titles}"
+    assert cli_titles[0].endswith("Connect Tortoise over OAuth (no API key)"), cli_titles
+    assert cli_titles[1].endswith("Sign in, restart Codex, and verify"), cli_titles
+    cli_card = page.get_by_role("region", name="the connect prompt for Codex")
+    expect(cli_card).to_contain_text("codex mcp add tortoise --url https://api.premiselabs.co/mcp")
+    expect(cli_card).to_contain_text("codex mcp login tortoise")
+    assert "tt_" not in cli_card.inner_text()
+
+    # Switching to a single-choice family hides the Codex surface row.
     _pick_only(page, "Pi")
     assert page.locator(".harness-surfaces").count() == 0, \
         "the surface row must not leak onto single-choice families (Pi)"
@@ -2428,18 +2414,11 @@ def test_3218_multi_part_procedures_render_a_numbered_step_three(page: Page) -> 
     _seed_cookie(page, "u-3218")
     _wire(page, role="owner")
     _walk_to_connect(page)
-    _mint_from_connect(page)
 
-    # Pi: 1 key → 2 Set up Pi → 3 Restart Pi and verify
-    # (#14907 wave 3: `_pick_only`, because the picker is a checklist and each
-    # census below is about ONE leaf's blocks.)
+    # Pi: 1 key → 2 Set up Pi → 3 Restart Pi and verify → 4 Extract sessions
     _pick_only(page, "Pi")
+    _mint_from_connect(page)
     titles = page.locator(".wizard-block-title").all_inner_texts()
-    # #14907 appends block 4 — the ONE recording control ("Extract agent sessions
-    # into memory") — to every leaf that can record, which is HARNESS_RECORDER
-    # (claude, codex, cursor, pi, plus codexDesktop — the Codex CLI recorder files
-    # Desktop sessions too). Pi is one of them, so its census is now four, not
-    # three.
     assert len(titles) == 4, f"Pi must render four numbered blocks, got {titles}"
     assert titles[0].endswith("Get your API key"), titles
     assert titles[1].endswith("Set up Pi"), titles
@@ -2455,19 +2434,19 @@ def test_3218_multi_part_procedures_render_a_numbered_step_three(page: Page) -> 
     assert titles[0].endswith("Add the Claude Web connector"), titles
     assert titles[1].endswith("Give Claude the Tortoise workflows"), titles
 
-    # #3232: Claude Code joins the two-part shape — 1 key → 2 Set up Claude
-    # Code → 3 Restart Claude Code and verify. Before this it was a SINGLE
-    # prompt whose tail asked for `tortoise_health` / `tortoise_create_point` in
-    # the session that wrote the MCP config, i.e. before any restart could load
-    # the server, so the verify could not succeed.
+    # #16779: Claude Code is now OAuth-first (3 blocks by default: Connect over
+    # OAuth → Restart Claude Code and verify → Optional: Automatic session capture;
+    # toggling session capture ON adds block 4: Extract agent sessions into memory).
     _pick_only(page, "Claude", "Claude Code")
     titles = page.locator(".wizard-block-title").all_inner_texts()
-    # #14907 appends block 4 (the ONE recording control) to every leaf that can
-    # record — HARNESS_RECORDER = claude, codex, cursor, pi, codexDesktop — so
-    # Claude Code is four blocks now, not three.
-    assert len(titles) == 4, f"Claude Code must render four numbered blocks, got {titles}"
-    assert titles[2].endswith("Restart Claude Code and verify"), titles
-    assert titles[3].endswith("Extract agent sessions into memory"), titles
+    assert len(titles) == 3, f"Claude Code (OAuth-first) must render three numbered blocks, got {titles}"
+    assert titles[0].endswith("Connect Tortoise over OAuth (no API key)"), titles
+    assert titles[1].endswith("Restart Claude Code and verify"), titles
+    assert titles[2].endswith("Optional: Automatic session capture"), titles
+    page.get_by_role("switch", name=re.compile("local setup", re.I)).check()
+    titles_on = page.locator(".wizard-block-title").all_inner_texts()
+    assert len(titles_on) == 4, f"Claude Code with capture ON must render four blocks, got {titles_on}"
+    assert titles_on[3].endswith("Extract agent sessions into memory"), titles_on
 
 
 def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
@@ -2481,6 +2460,7 @@ def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
     _seed_cookie(page, "u-3218-key")
     _wire(page, role="owner")
     _walk_to_connect(page)
+    _pick_only(page, "Pi")
     _mint_from_connect(page)
     # DEFAULT mode: no separate key row, but the note must still be on screen.
     assert page.locator(".key-row").count() == 0, \
@@ -2965,8 +2945,12 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     _wire(page, role="owner", onboarding_projection={
         "org_id": "team_o", "status": "active", "onboarding_complete": False,
         "completed_steps": ["team-named"], "session_recording": True})
-    _walk_to_connect(page)  # picks Claude Code (a recorder harness)
-    page.get_by_role("button", name="Done — continue to data sources").click()
+    _walk_to_connect(page)  # picks Claude Code (OAuth-first by default)
+    # #16779: OAuth-first Claude Code with session capture OFF has no observable
+    # local hook, so turning ON Optional: Automatic session capture activates the
+    # observation warning (while OAuth-only stays silent, tested in the strip test).
+    page.get_by_role("switch", name=re.compile("local setup", re.I)).check()
+    page.get_by_role("button", name=re.compile(r"I've connected it — Continue")).click()
 
     warn = page.get_by_role("dialog")
     expect(warn).to_be_visible(timeout=10_000)
@@ -2985,7 +2969,7 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     expect(page.locator(".welcome-title")).to_have_text("Connect your agent harness", timeout=5_000)
 
     # (2) …and leaving is always possible
-    page.get_by_role("button", name="Done — continue to data sources").click()
+    page.get_by_role("button", name=re.compile(r"I've connected it — Continue")).click()
     expect(page.get_by_role("dialog")).to_be_visible(timeout=10_000)
     page.get_by_role("dialog").get_by_role("button", name="Continue anyway").click()
     expect(page.locator(".welcome-title")).to_have_text("Data sources", timeout=10_000)
@@ -3028,13 +3012,17 @@ def test_harness_step_status_strip_names_the_harness_and_re_checks(page: Page) -
     assert page.locator(".harness-connect-status").count() == 0, \
         "#14907: no status over an unread projection — nothing is known yet"
 
-    # now serve a projection with NO per-harness evidence: the strip states the
-    # missing observation and offers the re-check
+    # now serve a projection with NO per-harness evidence: OAuth-only Claude Code
+    # stays honestly silent; toggling Optional: Automatic session capture ON
+    # activates the status strip and Re-check.
     _seed_cookie(page, "u-w3-strip-2")
     _wire(page, role="owner", onboarding_projection={
         "org_id": "team_o", "status": "active", "onboarding_complete": False,
         "completed_steps": ["team-named"], "session_recording": True})
     _walk_to_connect(page)
+    assert page.locator(".harness-connect-status").count() == 0, \
+        "#16779: OAuth-only Claude Code without capture must stay honestly silent"
+    page.get_by_role("switch", name=re.compile("local setup", re.I)).check()
     strip = page.locator(".harness-connect-status")
     expect(strip).to_contain_text("We haven't seen Claude Code call Tortoise yet.", timeout=10_000)
     expect(strip.get_by_role("button", name="Re-check connection")).to_be_visible()
@@ -3046,6 +3034,7 @@ def test_harness_step_status_strip_names_the_harness_and_re_checks(page: Page) -
         "completed_steps": ["team-named", "harness-connected"], "session_recording": True,
         "install_probe_codex": True})
     _walk_to_connect(page)  # picks Claude Code
+    page.get_by_role("switch", name=re.compile("local setup", re.I)).check()
     expect(page.locator(".harness-connect-status")).to_contain_text(
         "We haven't seen Claude Code call Tortoise yet.", timeout=10_000)
 
@@ -3056,6 +3045,7 @@ def test_harness_step_status_strip_names_the_harness_and_re_checks(page: Page) -
         "completed_steps": ["team-named"], "session_recording": True,
         "install_probe_claude": True})
     _walk_to_connect(page)
+    page.get_by_role("switch", name=re.compile("local setup", re.I)).check()
     expect(page.locator(".harness-connect-status")).to_contain_text(
         "Success. Claude Code just called Tortoise.", timeout=10_000)
 
@@ -3119,7 +3109,12 @@ def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None
     assert [t.strip().lower() for t in titles.all_inner_texts()] == ["claude code", "cursor"], \
         "each group is named, in TICK order, so the page reads 1..n then 1..m"
 
-    # each group carries its own status line and its own Re-check
+    # each group carries its own status line and its own Re-check once its
+    # local capture lane is opted in (#16779 / #16780: OAuth-first harnesses
+    # are observable when local session capture is enabled).
+    switches = page.get_by_role("switch", name=re.compile("local setup", re.I))
+    switches.nth(0).check()
+    switches.nth(1).check()
     strips = page.locator(".harness-connect-status")
     expect(strips).to_have_count(2)
     expect(strips.nth(0)).to_contain_text("Success. Claude Code just called Tortoise.")

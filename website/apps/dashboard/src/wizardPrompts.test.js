@@ -53,6 +53,9 @@ import {
   DECIDE_PAYOFF_NOTE,
   DECIDE_PROMPT,
   DECIDE_PROMPT_OPTIONS,
+  FRICTION_REPORT_LINE,
+  LOCAL_CAPTURE_NOTES,
+  OAUTH_FIRST_NOTES,
   ONBOARDING_INSTRUCTIONS,
   WIZARD_CAPTIONS,
   wizardPromptText,
@@ -62,6 +65,7 @@ import {
   ANTIGRAVITY_OAUTH_NOTE,
   WIZARD_LEDE,
   antigravityLocalSetupText,
+  localCaptureSetupText,
 } from './wizardPrompts.js'
 import {
   CANONICAL_MCP_URL,
@@ -85,31 +89,20 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json
 // forced to grow with a new self-install leaf, which is the #4885 gap itself.
 // Deriving keeps a DELETED prompt loud: its harness stays in the declaration, so
 // `REQUIRED_SURFACES` below still reds.
-const HARNESSES = [...HARNESS_SELF_INSTALL, 'claude-desktop', 'claude-web', 'chatgpt']
-// #3430: the ONE config block still rendered (Codex Desktop). The per-harness
-// universal commands for agent-driven harnesses were deleted — they reached no
-// user, and pinning them let the suite assert a claim the product stopped making.
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt']
 const COMMAND_HARNESSES = ['codexDesktop']
 const KEY = 'tk_snapshot'
 const ONBOARDING_URL = 'https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md'
 
-// The surfaces that MUST render, pinned by HAND — never derived from the renders
-// themselves, because a deleted prompt would then simply drop out of the
-// enumeration and pass (mutation-verified: deleting pi's step-2 return).
 const REQUIRED_SURFACES = [
   'pi/1', 'pi/2',
   'cursor/1', 'cursor/2',
   'claude/1', 'claude/2',
   'codex/1', 'codex/2',
+  'codexDesktop/1', 'codexDesktop/2',
   'hermes/1', 'hermes/2',
-  // #16016: `antigravity` is a HARNESS_SELF_INSTALL leaf rendered live by
-  // main.jsx, so both of its surfaces are pinned (it was absent entirely).
   'antigravity/1', 'antigravity/2',
   'claude-desktop/2', 'claude-web/2',
-  // #9660 owner ruling: the ChatGPT journey renders both its first-job prompt
-  // and the shared verify/file body, so both are pinned. Listing it here is
-  // what makes a REGRESSION loud: dropping the surface again fails this test
-  // instead of silently returning '' like before.
   'chatgpt/1', 'chatgpt/2',
 ]
 
@@ -312,10 +305,12 @@ test('#16016: the hosted Antigravity prompt is OAuth-first and carries no key', 
         `${mode}: the hosted prompt must never embed a key`)
       assert.doesNotMatch(prompt, /^Key:/m, `${mode}: never a paste placeholder`)
       assert.doesNotMatch(prompt, /--api-key/, `${mode}: no key argument on the hosted path`)
-      // No local install on the hosted path — that is the optional lane below.
-      assert.doesNotMatch(prompt, /uv tool install/, `${mode}: no CLI install`)
-      assert.doesNotMatch(prompt, /tortoise install antigravity/, `${mode}: no installer run`)
-      assert.doesNotMatch(prompt, /install-tortoise-skills/, `${mode}: no skills install`)
+      // Decision 1A (2026-12-18): OAuth-FIRST Tier 1 installs skills keyless,
+      // while CLI and capture hooks stay in Tier 2 (Optional: Automatic session capture).
+      assert.doesNotMatch(prompt, /uv tool install/, `${mode}: no CLI install on hosted path`)
+      assert.doesNotMatch(prompt, /tortoise install antigravity/, `${mode}: no hook installer run on hosted path`)
+      assert.match(prompt, /install the Tortoise skills/i, `${mode}: Tier 1 includes OS-neutral skills per Decision 1A`)
+      assert.ok(prompt.includes(FRICTION_REPORT_LINE), `${mode}: carries ask-first friction reporting cue`)
       // The entry itself: named once, credential-free, at the canonical URL.
       assert.ok(prompt.includes(ANTIGRAVITY_CONFIG_PATH),
         `${mode}: the prompt names the global config file`)
@@ -367,27 +362,21 @@ test('#16016: the optional Antigravity local lane is separate, and only it carri
     assert.equal(installer.length, 1, 'install the capture hooks in either key mode')
     assert.match(installer[0], /tortoise install antigravity --scope global\b/)
     assert.doesNotMatch(installer[0], /--api-key\b/, 'keep the hosted entry on OAuth')
-    assert.match(prompt, /--harness antigravity/, 'the skills install names the harness')
     assert.match(prompt, /TORTOISE_CAPTURE/, 'the capture opt-in is named')
     const restart = 'Restart Antigravity (or start a new conversation).'
     assert.deepEqual(prompt.slice(prompt.indexOf(restart)).split('\n').filter(line => line.trim()),
       [restart, 'Docs: https://premiselabs.co/tortoise/docs'],
       'the restart ends the actions in either mode, including on the same line')
   }
-  // ORDER (#3218's property, re-asserted here because the hosted prompt no longer
-  // carries the installer): the CLI must exist before the credential is stored
-  // and before the hooks are installed, the skills before the restart, and
-  // nothing actionable may follow the restart line.
   const iCli = included.indexOf('uv tool install tortoise-graph')
   const iInit = included.indexOf('tortoise init --api-key')
   const iHooks = included.indexOf('tortoise install antigravity --scope global')
-  const iSkills = included.indexOf('install-tortoise-skills.sh')
   const iRestart = included.indexOf('Restart Antigravity (or start a new conversation).')
-  assert.ok(iCli > -1 && iInit > -1 && iHooks > -1 && iSkills > -1 && iRestart > -1,
+  assert.ok(iCli > -1 && iInit > -1 && iHooks > -1 && iRestart > -1,
     'every local-setup step renders')
   assert.ok(iCli < iInit, 'install the CLI before storing a credential for it')
   assert.ok(iCli < iHooks, 'install the CLI before the hooks that shell out to it')
-  assert.ok(iSkills < iRestart, 'install the skills before restarting the harness')
+  assert.ok(iHooks < iRestart, 'install hooks before restarting the harness')
   // The TEN properties the #16016 loop used to assert on the hosted prompt now
   // hold on the local one (see the loop above, which skips OAuth-FIRST leaves).
   assert.ok(!/^Key:/m.test(separate), 'never a paste placeholder')
@@ -415,6 +404,35 @@ test('#16016: the optional Antigravity local lane is separate, and only it carri
 // #16016 (cycle-1 review finding): a keyless page may say "no key", but
 // Antigravity is not a connector. Two sentences exist so the wrong one cannot be
 // chosen for it, and this pins the one the owner's decision forbids.
+test('#16778/#16779/#16780: every OAuth-FIRST leaf is key-free in Tier 1, verifies org in Step 2, and guards separate mode in Tier 2', () => {
+  const org = 'abcdef0123456789abcdef0123'
+  for (const leaf of HARNESS_OAUTH_FIRST) {
+    // Tier 1: key-free by construction, OS-neutral skills, friction-report cue, no em/en dashes.
+    const inc = wizardPromptText(leaf, 1, KEY, 'included')
+    const sep = wizardPromptText(leaf, 1, '', 'separate')
+    assert.equal(inc, sep, `${leaf}: Tier 1 OAuth prompt must not vary with key or mode`)
+    assert.ok(!inc.includes(KEY), `${leaf}: Tier 1 prompt must never embed an API key`)
+    assert.doesNotMatch(inc, /^Key:/m, `${leaf}: Tier 1 must never emit a Key: placeholder`)
+    assert.ok(inc.includes(CANONICAL_MCP_URL), `${leaf}: Tier 1 names canonical /mcp URL`)
+    assert.ok(inc.includes(FRICTION_REPORT_LINE), `${leaf}: Tier 1 includes friction report cue`)
+    assert.ok(!/[–—]/.test(inc), `${leaf}: Tier 1 prompt contains no em/en dashes`)
+    // Step 2: verifies exact Organization before health check / first memory.
+    const verify = wizardPromptText(leaf, 2, KEY, 'included', org)
+    assert.match(verify, /tortoise_graph_overview\(section="graphs"\)/, `${leaf}: Step 2 confirms org`)
+    assert.match(verify, new RegExp(`org_${org}`), `${leaf}: Step 2 checks exact orgId`)
+    // Tier 2: optional local capture honors separate-key mode & carries no em/en dashes.
+    const localInc = localCaptureSetupText(leaf, KEY, 'included')
+    const localSep = localCaptureSetupText(leaf, KEY, 'separate')
+    assert.ok(localInc.includes(KEY), `${leaf}: local included carries key`)
+    assert.ok(!localSep.includes(KEY), `${leaf}: local separate ignores key`)
+    assert.match(localSep, /Do not add the key to my shell profile/, `${leaf}: local separate prohibits shell profile`)
+    assert.ok(!/[–—]/.test(localInc) && !/[–—]/.test(localSep), `${leaf}: local prompts have no em/en dashes`)
+    // Notes: non-empty, no em/en dashes.
+    assert.ok(OAUTH_FIRST_NOTES[leaf]?.length > 0 && !/[–—]/.test(OAUTH_FIRST_NOTES[leaf]), `${leaf}: OAuth note clean`)
+    assert.ok(LOCAL_CAPTURE_NOTES[leaf]?.length > 0 && !/[–—]/.test(LOCAL_CAPTURE_NOTES[leaf]), `${leaf}: local note clean`)
+  }
+})
+
 test('#16016: the connect-step lede never calls Antigravity a connector', () => {
   assert.match(WIZARD_LEDE.oauthConnector, /the connector signs in to Tortoise/,
     'the connector sentence is kept verbatim for the unconditionally key-less leaves')
