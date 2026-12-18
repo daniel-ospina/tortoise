@@ -7502,6 +7502,25 @@ def test_an_uncorroborated_row_states_one_basis_and_a_later_census_cuts_it(
     assert "the row carries the flat default" not in new_after, new_after
     assert ci_timing.validate_refreshed_manifest(third) == []
 
+    # The two paths that enter NO adoption branch — the value does not move, and
+    # the row is held by its own coverage witness — must still lose the
+    # corroboration note once the census covers the file (#10035 review, P2).
+    fourth, _ = ci_timing.render_refreshed_manifest(
+        second, {"test_held.py": 9.0, "test_new.py": 1.0},
+        "2026-11-16T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-11-16 (run 4)",
+        coverage={"test_held.py": (40, 40), "test_new.py": (1, 4)},
+        uncorroborated=set())
+    fourth_rows = yaml.safe_load(fourth)["durations"]
+    assert fourth_rows["test_held.py"] == 9.0, fourth_rows["test_held.py"]
+    assert fourth_rows["test_new.py"] == 2.0, fourth_rows["test_new.py"]
+    for ln in fourth.splitlines():
+        if ln.strip().startswith(("test_held.py:", "test_new.py:")):
+            assert "no JUnit census reading" not in ln, ln
+            assert "no junit census reading" not in ln, ln
+            assert "not census-corroborated" not in ln, ln
+    assert ci_timing.validate_refreshed_manifest(fourth) == []
+
 
 # ── …and a cut may not leave HALF a parenthesis behind ────────────────────
 #

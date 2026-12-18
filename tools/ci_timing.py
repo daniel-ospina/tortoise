@@ -2595,6 +2595,67 @@ def _is_stale_unmeasured_claim(text: str) -> bool:
                 or _STALE_UNMEASURED_PROVENANCE_RE.search(text))
 
 
+# A corroboration note `--refresh-durations` wrote in a previous sweep
+# (`no junit census reading covers/covered this file`, `not
+# census-corroborated`). It is a claim about THAT sweep's census; once a census
+# covers the file it is false — even when the row's value does not move, or the
+# row is held by another guard (the adoption branches run only on a value
+# change). #10035 review, P2.
+_CORROBORATION_CLAIM_RE = re.compile(
+    r"\bno junit census reading cover\w*|\bnot census-corroborated\b",
+    re.IGNORECASE)
+
+
+def _strip_corroboration_claim(tail: str) -> str:
+    """Drop a previous sweep's census-corroboration note once a census covers
+    the file (#10035 review, P2).
+
+    A prior BASIS span carrying the claim is dropped WHOLE (its `; kept N` /
+    `; was N` tail included), so the clause cut cannot strand a `kept N` behind;
+    a standalone note (`# no junit census reading covers this file: …`) is cut
+    clause by clause on the same join `_repair_adopted_note` uses. Returns `""`
+    when nothing survives.
+    """
+    if not _CORROBORATION_CLAIM_RE.search(tail):
+        return tail
+    for start, end, text in reversed(_prior_basis_spans(tail)):
+        if _CORROBORATION_CLAIM_RE.search(text):
+            tail = _without_span(tail, start, end)
+    if not _CORROBORATION_CLAIM_RE.search(tail):
+        return tail
+    body = _note_body(tail)
+    ref = _LEADING_NOTE_REF_RE.match(body)
+    ref_text = ""
+    if ref:
+        ref_text = f"#{ref.group(0).strip()}"
+        body = body[ref.end():]
+    parts = _CLAUSE_TOKEN_RE.split(body)
+    seps = [m.group(0) for m in _CLAUSE_TOKEN_RE.finditer(body)]
+    kept: list[tuple[str, str]] = []   # (separator before this clause, clause)
+    dropped = False
+    for i, clause in enumerate(parts):
+        text = clause.strip().strip(" —;,.").strip()
+        if not text:
+            dropped = dropped or bool(kept)
+            continue
+        if _CORROBORATION_CLAIM_RE.search(text):
+            dropped = dropped or bool(kept)
+            continue
+        sep = "" if not kept else ("; " if dropped else (seps[i - 1] if i else "; "))
+        kept.append((sep, text))
+        dropped = False
+    if not kept:
+        return ""
+    if ref_text:
+        anchor = ref_text if ref_text.endswith(":") else f"{ref_text}:"
+        rendered = f"{anchor} {kept[0][1]}"
+    else:
+        rendered = kept[0][1]
+    for sep, text in kept[1:]:
+        rendered = f"{rendered}{sep or '; '}{text}"
+    return f"  # {_balance_cut_parens(rendered)}"
+
+
 def _repair_adopted_note(tail: str) -> str:
     """Cut the clauses an ADOPTED reading falsified; keep everything else.
 
@@ -3086,6 +3147,14 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
                      if continuation else row_tail)
         note_body = _comment_body(note_tail) if note_tail.strip() else ""
         tail = note_tail
+        # #10035 review: a corroboration note is a claim about THIS sweep's
+        # census. Once the caller says the file IS census-covered (the key is not
+        # in this sweep's `uncorroborated` set), that claim is false even when
+        # the value does not move or the row is held by another guard — the
+        # adoption branches below run only on a value change, so without this
+        # the sentence persisted across every later sweep.
+        if uncorroborated is not None and key not in uncorroborated_by_key:
+            tail = _strip_corroboration_claim(tail)
         previous = float(match.group("value"))
         # COMPARE AT THE PRECISION THE MAP STORES (one decimal). The rows are
         # written `{value:.1f}`, so a raw-float comparison both mis-reports
