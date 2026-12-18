@@ -27,15 +27,15 @@ _service = "tortoise-hosted-api"
 # derives `ignore_errors` from. ⚠️ DELIVERED, not "built": `_is_ignored_error`
 # runs inside `Client.capture_event`, i.e. AFTER `event_from_exception` has
 # serialized every frame and only before `_prepare_event` — the event is still
-# constructed, which is exactly why `include_source_context=False` in `init()`
-# below is required too. Reading this as "no event is built" is the misconception
+# constructed, which is exactly why `frame_context_lines: 0` in `init()`'s
+# `data_collection` below is required too. Reading this as "no event is built" is the misconception
 # this branch exists to correct. ⚠️ The request layer is a SEPARATE and broader
 # set, and a reset admitted there still delivers one event — see
 # `REQUEST_LAYER_DISCONNECT_NAMES`.
 # #11092: a peer hanging up is routine (a health probe timing out, a browser tab
 # closed, a dropped fetch). Routing it through the unhandled-exception handler
 # built a full event — including the per-frame source read that
-# `include_source_context=False` now removes — for EVERY disconnect, and under a
+# `frame_context_lines: 0` now removes — for EVERY disconnect, and under a
 # probe storm that starved the event loop into a customer-visible outage.
 #
 # ⛔ THIS IS THE ONLY COPY OF THE GLOBAL SET. `init()` derives its `ignore_errors`
@@ -241,33 +241,58 @@ def init() -> bool:
         return False
     try:
         import sentry_sdk  # noqa: PLC0415, RUF100
+        from sentry_sdk.integrations.logging import LoggingIntegration  # noqa: PLC0415, RUF100
 
         sentry_sdk.init(
             dsn=dsn,
             environment=os.environ.get("SENTRY_ENV", "production"),
             traces_sample_rate=float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0.0")),
-            send_default_pii=False,
-            # #2863 security review: sentry-sdk defaults to attaching every frame's
-            # LOCAL VARIABLES to the event. On the /oauth/token path those frames
-            # hold plaintext `refresh_token` / `code_verifier` / `client_secret` and
-            # the freshly minted `oat_`/`ort_` pair, so the default ships live
-            # credentials to Sentry. The traceback itself is still sent.
-            include_local_variables=False,
-            # #11092: source context is ON by default, and building an event then
-            # READS AND DECODES THE SOURCE FILE OF EVERY FRAME
-            # (`sentry_sdk.utils.get_source_context` -> `SourceLoader.get_source`
-            # -> `tokenize.detect_encoding`'s cookie scan) in the thread that logged
-            # the error — on the hosted API that is the asyncio event loop, holding
-            # the GIL. Measured on tortoise-y4mjjq 2026-11-04: three `py-spy dump`s
-            # in a row parked the MainThread in exactly that stack while every
-            # request hung, `loop_age_ms` reached 43 444, and the machine exited 1
-            # and restarted. The storm's fuel is a client hanging up (see
-            # `is_benign_exception`), but source context is what makes each event
-            # expensive; the vendor tracks the defect as sentry-python#8089 ("~2-3.7
-            # ms per event … asyncio applications can experience event-loop blocking
-            # during bursts of handled exceptions"). The traceback itself is still
-            # sent.
-            include_source_context=False,
+            # sentry-sdk 3.x migrated to `data_collection` (#11157). Its defaults
+            # are MORE permissive than 2.x's `send_default_pii=False`, so every
+            # category that can carry user data is explicitly disabled to preserve
+            # #2863's zero-PII contract:
+            #   - user_info: no user identity attached to events;
+            #   - stack_frame_variables=False: 3.x no longer scrubs locals by default
+            #     and (see #2863 below) the /oauth/token frames hold plaintext
+            #     `refresh_token` / `code_verifier` / `client_secret` and the
+            #     freshly minted `oat_`/`ort_` pair;
+            #   - frame_context_lines=0: no source-file read/tokenization per frame
+            #     (#11092); 3.x defaults to 5 lines;
+            #   - every other collection category (bodies, cookies, headers, query
+            #     params, GraphQL, GenAI, MCP, DB query data, queues) is off so the
+            #     SDK ships no request/session/credential material at all.
+            # The traceback itself is still sent.
+            data_collection={
+                "user_info": False,
+                "stack_frame_variables": False,
+                "frame_context_lines": 0,
+                "http_bodies": [],
+                "cookies": {"mode": "off"},
+                "http_headers": {"request": {"mode": "off"}},
+                "url_query_params": {"mode": "off"},
+                "graphql": {"document": False, "variables": False},
+                "gen_ai": {"inputs": False, "outputs": False},
+                "mcp": {"inputs": False, "outputs": False},
+                "database_query_data": False,
+                "queues": False,
+            },
+            # #11092: 3.x made attach_stacktrace=True the default, which attaches a
+            # stack trace to `capture_message()` events too. Keep the 2.x behavior
+            # (off) so message captures stay cheap and carry no frame serialization.
+            attach_stacktrace=False,
+            # #11092 + #11157: stdlib logging is NO LONGER auto-enabled in 3.x, and
+            # its defaults changed (no error events unless event_level is explicit;
+            # INFO+ logs become Sentry Logs by default). Preserve 2.x delivery:
+            # ERROR+ log records become events (and still pass through the
+            # client-global `ignore_errors` filter), INFO+ become breadcrumbs, and
+            # Sentry Logs stay off (`level=None`).
+            integrations=[
+                LoggingIntegration(
+                    level=None,
+                    event_level=logging.ERROR,
+                    breadcrumb_level=logging.INFO,
+                )
+            ],
             # #11092 review round 1 (P1): `ServerErrorMiddleware` ALWAYS re-raises
             # after our handler returns, and the Starlette integration (installed
             # by this same `init`) then captures that re-raised exception itself —
@@ -282,7 +307,7 @@ def init() -> bool:
             # (measured `_capture_exception`: 3-7 ms -> 0.15-0.18 ms). The
             # integration builds the event before `capture_event`, so this saves
             # the tail and not the build — which is why
-            # `include_source_context=False` above is still required. (Measured on
+            # `frame_context_lines=0` above is still required. (Measured on
             # origin/main with a real server, a real client and a capturing
             # transport: ONE delivered envelope per abort carrying ~58 source
             # reads, from THREE `capture_event` calls — the handler's ERROR
@@ -435,7 +460,7 @@ def capture_exception(exc: BaseException, tags: dict[str, Any] | None = None) ->
     try:
         import sentry_sdk  # noqa: PLC0415, RUF100
 
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.new_scope() as scope:
             if tags:
                 for k, v in tags.items():
                     scope.set_tag(str(k), str(v))
@@ -451,7 +476,7 @@ def capture_message(msg: str, level: str = "warning", tags: dict[str, Any] | Non
     try:
         import sentry_sdk  # noqa: PLC0415, RUF100
 
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.new_scope() as scope:
             if tags:
                 for k, v in tags.items():
                     scope.set_tag(str(k), str(v))

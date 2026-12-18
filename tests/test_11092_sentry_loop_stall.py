@@ -1,7 +1,8 @@
 """#11092 — a client hang-up must not DELIVER a Sentry event.
 
 It is still BUILT (frames are serialized for it); what makes it cheap is
-``include_source_context=False``, and what stops delivery is ``ignore_errors``.
+``data_collection['frame_context_lines'] = 0``, and what stops delivery is
+``ignore_errors``.
 Read the two guards below that way — either one alone is a single point of
 failure, and "not built" is the misconception this PR exists to correct.
 
@@ -21,9 +22,9 @@ the machine exited 1 and restarted.
 Two independent guards are pinned here, because either one alone is a single
 point of failure:
 
-1. ``tortoise/sentry.py::init`` passes ``include_source_context=False`` — the
-   per-event cost (sentry-python#8089) is removed for EVERY exception, not just
-   the benign ones.
+1. ``tortoise/sentry.py::init`` passes ``data_collection['frame_context_lines'] = 0``
+   — the per-event cost (sentry-python#8089) is removed for EVERY exception, not
+   just the benign ones.
 2. ``tortoise/sentry.py::capture_exception`` refuses a benign exception by name,
    and ``hosted_api._unhandled_exception_handler`` short-circuits it before the
    ERROR log — so the storm's fuel is gone even if a future handler forgets.
@@ -38,6 +39,7 @@ import logging
 import sys
 import threading
 import tomllib
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,16 +69,26 @@ class _OtherError(Exception):
 @pytest.fixture()
 def enabled_sentry(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     """Inject a fake sentry_sdk and activate tortoise.sentry with a DSN."""
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
     calls: dict[str, list] = {"init": [], "exc": [], "msg": []}
     mod = SimpleNamespace(
         init=lambda **kw: calls["init"].append(kw),
-        push_scope=lambda: __import__("contextlib").nullcontext(
+        new_scope=lambda: __import__("contextlib").nullcontext(
             SimpleNamespace(set_tag=lambda *a, **k: None)
         ),
         capture_exception=lambda e: calls["exc"].append(e),
         capture_message=lambda m, level="info": calls["msg"].append((m, level)),
     )
+    from types import ModuleType
+
+    integrations_mod = ModuleType("sentry_sdk.integrations")
+    logging_mod = ModuleType("sentry_sdk.integrations.logging")
+    logging_mod.LoggingIntegration = LoggingIntegration  # type: ignore[attr-defined]
+    integrations_mod.logging = logging_mod  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "sentry_sdk", mod)
+    monkeypatch.setitem(sys.modules, "sentry_sdk.integrations", integrations_mod)
+    monkeypatch.setitem(sys.modules, "sentry_sdk.integrations.logging", logging_mod)
     monkeypatch.setenv("SENTRY_DSN", "https://public@example.invalid/1")
     monkeypatch.delenv("SENTRY_ENV", raising=False)
     monkeypatch.delenv("SENTRY_TRACES_SAMPLE_RATE", raising=False)
@@ -98,14 +110,26 @@ def enabled_sentry(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
 def test_init_turns_source_context_off(enabled_sentry: dict[str, list]) -> None:
     """The one option that removes the per-event source-file read (sentry-python#8089)."""
     kwargs = enabled_sentry["init"][0]
-    assert kwargs.get("include_source_context") is False, (
-        "sentry init must pass include_source_context=False — with the default "
-        "(True) every captured event re-reads and tokenizes the source file of "
-        "every stack frame on the calling thread, which on the hosted API is the "
-        "asyncio event loop (#11092)"
+    data_collection = kwargs.get("data_collection") or {}
+    assert data_collection.get("frame_context_lines") == 0, (
+        "sentry init must pass data_collection['frame_context_lines']=0 — with "
+        "the 3.x default (5) every captured event re-reads and tokenizes the "
+        "source file of every stack frame on the calling thread, which on the "
+        "hosted API is the asyncio event loop (#11092)"
     )
-    # The #2863 credential fix must survive alongside it.
-    assert kwargs.get("include_local_variables") is False
+    # The #2863 credential/PII fixes must survive alongside it.
+    assert data_collection.get("stack_frame_variables") is False
+    assert data_collection.get("user_info") is False
+    assert kwargs.get("attach_stacktrace") is False, (
+        "3.x made attach_stacktrace=True the default; #11092 requires it off so "
+        "capture_message() does not build a frame-bearing stacktrace"
+    )
+    integrations = kwargs.get("integrations") or []
+    assert len(integrations) == 1, "3.x does not auto-enable the logging integration"
+    logging_integration = integrations[0]
+    assert logging_integration._logs_handler is None, "Sentry Logs stay off (level=None)"
+    assert logging_integration._event_handler.level == logging.ERROR
+    assert logging_integration._breadcrumb_handler.level == logging.INFO
     # REVIEW ROUND 3 (P2): the SDK-side list must be DERIVED from the helper's
     # constant, never re-typed. Two hand-written copies are one silent drift from
     # re-opening the storm — the handler would call a class benign while the SDK
@@ -542,14 +566,26 @@ def live_sentry_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("SENTRY_TRACES_SAMPLE_RATE", raising=False)
     monkeypatch.setattr(sentry_sdk, "init", _init_with_transport)
     importlib.reload(tsentry)
+    transport.deprecations = []  # type: ignore[attr-defined]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", DeprecationWarning)
+        try:
+            assert tsentry.init() is True
+        except BaseException:
+            sentry_sdk.get_global_scope().set_client(None)
+            threading.Thread.start = stamp_before
+            importlib.reload(tsentry)
+            raise
+    transport.deprecations.extend(  # type: ignore[attr-defined]
+        w for w in caught
+        if issubclass(w.category, DeprecationWarning)
+        and "sentry_sdk" in (w.filename or "")
+    )
     try:
-        assert tsentry.init() is True
         yield transport
     finally:
-        # ``get_global_scope().set_client`` is the modern spelling of
-        # ``Hub.current.bind_client`` (which ``hub.py`` aliases to it and deprecates
-        # for removal; the ceiling ``sentry-sdk>=2.0,<3`` bounds WHEN that removal can
-        # reach us — review round 16, P3).
+        # ``get_global_scope().set_client`` is the scope-based API (the 3.x
+        # replacement for the removed ``Hub.current.bind_client``).
         sentry_sdk.get_global_scope().set_client(None)
         threading.Thread.start = stamp_before
         importlib.reload(tsentry)
@@ -765,16 +801,12 @@ def test_the_real_sdk_builds_an_event_with_no_source_context(real_sentry) -> Non
     came back. That is not hypothetical: the SDK has retired an option of exactly
     this kind before (``with_locals``, gone in the 1.x->2.x migration in favour of
     ``include_local_variables``; passing it today raises ``TypeError: Unknown
-    option``). The MAJOR ceiling ``sentry-sdk>=2.0,<3`` keeps one such rename from
+    option``). The MAJOR window ``sentry-sdk>=3.0,<4`` keeps a future rename from
     reaching a resolving env in silence, and
     ``test_the_pin_keeps_every_option_our_init_passes_inside_the_ceiling`` pins the
-    ceiling AND this option set together, so a 3.x env reds instead of degrading.
-    (As
-    of 2.74.0 — the current release — ``include_source_context`` and
-    ``include_local_variables`` are still accepted and carry no deprecation
-    marker in the vendor tree; ``data_collection`` coexists with them. Do not
-    claim a removal that has not happened — the reason to assert on the BUILT
-    event is that a kwarg echo cannot detect one when it does.)
+    window AND this option set together, so a 4.x env reds instead of degrading.
+    The reason to assert on the BUILT event is that a kwarg echo cannot detect a
+    removed option if the key is still accepted, nor prove the option is honoured.
 
     So assert on the BUILT event: the frames a real exception produces must carry
     no ``context_line``/``pre_context``.
@@ -797,7 +829,7 @@ def test_the_real_sdk_builds_an_event_with_no_source_context(real_sentry) -> Non
     previous_client = real_sentry.get_global_scope().get_client()
     real_sentry.init(
         dsn="https://public@example.invalid/1",
-        include_source_context=True,
+        data_collection={"frame_context_lines": 5},
         default_integrations=False,
         integrations=[],
     )
@@ -807,46 +839,118 @@ def test_the_real_sdk_builds_an_event_with_no_source_context(real_sentry) -> Non
         real_sentry.get_global_scope().set_client(previous_client)
     control_frames = control["exception"]["values"][-1]["stacktrace"]["frames"]
     assert any("context_line" in f for f in control_frames), (
-        "falsifier: with include_source_context=True the recorder must SEE "
+        "falsifier: with frame_context_lines=5 the recorder must SEE "
         "context_line, otherwise the assertion above measures the recorder rather "
         "than the option"
     )
 
 
-# ── The MAJOR ceiling on `sentry-sdk`, and the option set it protects ─────────
-#
-# Measured, 2026-11-23 on PR #14347's required `python-ci-gate` (shard `test (k)`,
-# job `137636625187`, run `45157626615`, head `f53fc3a8`): the leg's
-# `pip install -e '.[test,embeddings]'` — an UNBOUNDED resolve — installed
-# `sentry_sdk-3.0.0`, and `init()` then returned `False`:
-#
-#     WARNING  tortoise.sentry:sentry.py:348 sentry init failed — continuing
-#     without: Unknown option 'send_default_pii'
-#
-# The vendor's 2.x→3.x migration guide states the removal: "Sentry SDK 3.x removes
-# `send_default_pii`, `include_local_variables`, and `include_source_context`" —
-# i.e. THREE of the seven options `tortoise/sentry.py::init` passes, all of them
-# the guards #2863 and #11092 exist for. `init()` swallows the refusal
-# (`_log` WARNING, serving continues), so on an env that resolves fresh the
-# consequence is silent: **hosted error capture is off and nothing turns red**.
-# `uv.lock` holds 2.68.1, so a leg that resolves through the lock never sees it —
-# which is why the declaration, not the lock, is what is pinned here.
+def test_real_sdk_3x_privacy_logging_and_deprecation_contract(
+    live_sentry_client,
+) -> None:
+    """Coarse behavioral proof against the REAL installed sentry-sdk 3.x.
 
-#: Probe releases across the WHOLE 3.x major, not just its first release (#14347
-#: review, cycle 13, finding 2). The removal happened in 3.0.0 and nothing readds
-#: the options later — `send_default_pii`, `include_local_variables` and
-#: `include_source_context` are absent from the 3.0.0 tables and from 3.1+. Pinning
-#: only `.0` let `>=2.0,!=3.0.0` be GREEN: measured, `3.0.0 admitted: False |
-#: 3.1.0 admitted: True`, i.e. the arm certified a declaration that admits the
-#: major it exists to exclude. A `SpecifierSet` cannot be enumerated, so probe the
-#: edges: the first release, its neighbours, and a far-future minor.
+    Covers the migrated guard contract end-to-end through a capturing transport:
+    no DeprecationWarning from sentry_sdk, no PII/frame locals/source context, no
+    stacktrace on messages, ClientDisconnect filtered, and stdlib ERROR logging
+    still delivering events for real faults.
+    """
+    transport = live_sentry_client
+    sdk = sentry_sdk
+
+    def _events() -> list[dict]:
+        return [item.payload.json for item in transport.events]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", DeprecationWarning)
+        try:
+            raise _OtherError("probe-exception")
+        except _OtherError as exc:
+            tsentry.capture_exception(exc, tags={"probe": "1"})
+        tsentry.capture_message("probe-message")
+        sdk.get_client().flush(timeout=2.0)
+    deprecations = [
+        str(w.message)
+        for w in caught
+        if issubclass(w.category, DeprecationWarning)
+        and "sentry_sdk" in (w.filename or "")
+    ]
+    assert deprecations == [], f"sentry_sdk emitted deprecations: {deprecations}"
+    assert getattr(transport, "deprecations", []) == [], (
+        "sentry_sdk emitted deprecations during init()"
+    )
+
+    events = _events()
+    assert len(events) == 2, f"expected exception+message events, got {len(events)}"
+    exc_event, msg_event = events
+
+    values = exc_event["exception"]["values"]
+    frames = values[-1]["stacktrace"]["frames"]
+    assert frames, "exception event has no frames"
+    assert not any("vars" in f for f in frames), "frame local variables leaked"
+    assert not any(
+        k in f for f in frames for k in ("pre_context", "context_line", "post_context")
+    ), "source context leaked (re-opens the event-loop source-read cost)"
+    assert not exc_event.get("user"), "default user PII attached"
+    assert not msg_event.get("user"), "default user PII attached to message"
+
+    assert "stacktrace" not in msg_event and "threads" not in msg_event, (
+        "attach_stacktrace=False must leave capture_message with no stacktrace"
+    )
+
+    # ClientDisconnect is filtered client-globally by ignore_errors.
+    before = len(transport.events)
+    sdk.capture_exception(ClientDisconnect())
+    sdk.get_client().flush(timeout=2.0)
+    assert len(transport.events) == before, (
+        "ClientDisconnect must deliver 0 envelopes through the SDK ignore_errors"
+    )
+
+    # Stdlib logging: real ERROR+ exception delivers one event; ClientDisconnect 0.
+    log = logging.getLogger("tortoise.tests.sentry_11157")
+    before = len(transport.events)
+    try:
+        raise _OtherError("logged-fault")
+    except _OtherError:
+        log.error("real fault", exc_info=True)
+    sdk.get_client().flush(timeout=2.0)
+    assert len(transport.events) == before + 1, (
+        "logging.ERROR with a real exception must still deliver one envelope "
+        "(explicit 3.x LoggingIntegration event_level=ERROR)"
+    )
+
+    before = len(transport.events)
+    try:
+        raise ClientDisconnect()
+    except ClientDisconnect:
+        log.error("client went away", exc_info=True)
+    sdk.get_client().flush(timeout=2.0)
+    assert len(transport.events) == before, (
+        "logging.ERROR for ClientDisconnect must still deliver 0 envelopes"
+    )
+
+
+# ── The 3.x major window on `sentry-sdk`, and the option set it protects ─────
+#
+# #11157 migrated `tortoise/sentry.py` to sentry-sdk 3.x. The declaration now
+# pins the validated major (`>=3.0,<4`): a 4.x release that removes/renames an
+# option our `init()` passes would otherwise resolve silently and make `init()`
+# return False (it catches `TypeError: Unknown option`), leaving hosted error
+# capture off with nothing red. The vendor's 2.x→3.x guide removed
+# `send_default_pii`, `include_local_variables`, and `include_source_context`
+# (migrated to `data_collection`), made `attach_stacktrace=True` the default,
+# stopped auto-enabling stdlib logging, and removed `push_scope`.
+#
+# Probe edges rather than assuming: a `SpecifierSet` cannot be enumerated, so
+# check the first release, neighbours, and a far-future minor.
 _THIRD_MAJOR_PROBES = tuple(
     Version(f"3.{minor}.0") for minor in (0, 1, 2, 5, 12, 99))
+_FOURTH_MAJOR_PROBES = tuple(
+    Version(f"4.{minor}.0") for minor in (0, 1, 2, 5, 12, 99))
 
-#: A 2.x release ABOVE the lock. The ceiling must bound the MAJOR, not the PATCH: an
-#: exact pin would also stop the break, but it would hold back 2.x security fixes
-#: until someone cuts a diff — the same trade `pyproject.toml` refuses for `pyyaml`.
-_A_LATER_2X_RELEASE = Version("2.75.0")
+_REMOVED_2X_OPTIONS = frozenset(
+    {"send_default_pii", "include_local_variables", "include_source_context"}
+)
 
 
 def _declared_sentry_specifier() -> SpecifierSet:
@@ -902,59 +1006,46 @@ def _init_option_names() -> set[str]:
 
 
 def test_the_pin_keeps_every_option_our_init_passes_inside_the_ceiling() -> None:
-    """The declaration excludes the major that removes our options, and the SDK in this env accepts them.
+    """The declaration admits 3.x, excludes 4.x, and the installed SDK accepts our options.
 
-    Three arms, each with its own mutant:
+    Arms, each with its own mutant:
 
-    1. NO PROBED 3.x release is admitted — the probes span the major, not just its
-       first release (`SpecifierSet` cannot be enumerated, so the arm's guarantee is
-       over these edges, not over every 3.x ever published). Mutants, both red: `">=2.0,<3"` → `">=2.0"` (the pre-fix
-       declaration) and `"…>=2.0,<3"` → `"…>=2.0,!=3.0.0"` (the shape that
-       previously slipped through: 3.0.0 excluded, 3.1+ admitted). This is the arm
-       that catches a re-loosened pin BEFORE a resolving env installs the major,
-       which is the only point at which the break is still cheap.
-    2. `Version("2.75.0") in spec` — mutant: `<3` → `==2.68.1` (over-tight). Red:
-       the ceiling must not also freeze 2.x patches.
-    3. every option name collected from the source is a key of the installed
-       SDK's own `DEFAULT_OPTIONS` — the exact predicate `Client`'s own validation
-       uses (`client.py`: `if key not in rv: raise TypeError("Unknown option %r")`).
-       Mutant: delete the three names from the INSTALLED `DEFAULT_OPTIONS` while the
-       version stays inside the window. Red, naming `send_default_pii`,
-       `include_local_variables` and `include_source_context`.
-
-    ⚠️ Arm 3's OWN mutant (an env holding a 3.x wheel) does NOT reach this check: it
-    reds one arm earlier, at the window guard, which now names the version AND the
-    options that version is missing (review cycle 13, finding 1 — the docstring used
-    to claim the three names came from arm 3's assertion). Both surfaces name the
-    three, so an operator never has to infer them from a WARNING.
+    1. NO PROBED 4.x release is admitted — the probes span the major, not just its
+       first release. Mutant: `">=3.0,<4"` → `">=3.0"` (or `>=2.0`); red, because
+       the next breaking major could resolve silently.
+    2. Every probed 3.x release IS admitted, and the installed version is inside
+       the window. Mutant: an over-tight `==3.1.0` or wrong major bound; red.
+    3. Every option name collected from the source is a key of the installed SDK's
+       own `DEFAULT_OPTIONS` — the exact predicate `Client`'s validation uses
+       (`if key not in rv: raise TypeError("Unknown option %r")`). Mutant: delete
+       an option name from `DEFAULT_OPTIONS` while inside the window; red. The
+       removed 2.x options must not appear in the source either, so a stray
+       legacy kwarg cannot silently disable init.
     """
     import sentry_sdk
     from sentry_sdk.consts import DEFAULT_OPTIONS
 
     spec = _declared_sentry_specifier()
 
-    admitted_third_major = [str(v) for v in _THIRD_MAJOR_PROBES if v in spec]
-    assert not admitted_third_major, (
-        f"pyproject.toml declares `sentry-sdk{spec}`, which ADMITS 3.x "
-        f"({', '.join(admitted_third_major)}) — that major removed `send_default_pii`, "
-        "`include_local_variables` and `include_source_context`, i.e. three of the "
-        "options `tortoise/sentry.py::init` passes, so `init()` refuses the whole "
-        "config and HOSTED ERROR CAPTURE IS SILENTLY OFF on any env that resolves "
-        "fresh (CI's `pip install -e '.[test,…]'`, both Dockerfiles' `pip install` "
-        "path). Lifting the ceiling is the 3.x migration in its own change (#11157). "
-        "Probed releases, so this reds for `!=3.0.0` as well as for a bare `>=2.0`: "
-        "the removal did not stop at the major's first release."
+    admitted_fourth_major = [str(v) for v in _FOURTH_MAJOR_PROBES if v in spec]
+    assert not admitted_fourth_major, (
+        f"pyproject.toml declares `sentry-sdk{spec}`, which ADMITS 4.x "
+        f"({', '.join(admitted_fourth_major)}) — a new major can remove/rename "
+        "options `tortoise/sentry.py::init` passes, silently disabling hosted "
+        "error capture."
     )
-    assert _A_LATER_2X_RELEASE in spec, (
-        f"pyproject.toml declares `sentry-sdk{spec}`, which EXCLUDES "
-        f"{_A_LATER_2X_RELEASE} — the ceiling is meant to bound the MAJOR, not the "
-        "PATCH: freezing the patch also freezes 2.x security fixes behind a diff."
+    missing_third = [str(v) for v in _THIRD_MAJOR_PROBES if v not in spec]
+    assert not missing_third, (
+        f"pyproject.toml declares `sentry-sdk{spec}`, which excludes validated "
+        f"3.x releases ({', '.join(missing_third)})."
     )
 
-    # Computed BEFORE the window guard so its message can name what the version
-    # left behind: an env that resolved a 3.x wheel reds one arm up, and the three
-    # option names are exactly what an operator needs there (cycle 13, finding 1).
-    missing = _init_option_names() - set(DEFAULT_OPTIONS)
+    imported_option_names = _init_option_names()
+    assert not (imported_option_names & _REMOVED_2X_OPTIONS), (
+        "tortoise/sentry.py still passes options removed in sentry-sdk 3.x: "
+        f"{sorted(imported_option_names & _REMOVED_2X_OPTIONS)}"
+    )
+    missing = imported_option_names - set(DEFAULT_OPTIONS)
     installed = Version(sentry_sdk.VERSION)
     assert installed in spec, (
         f"the installed sentry-sdk is {installed}, which the declaration `{spec}` "
@@ -970,7 +1061,7 @@ def test_the_pin_keeps_every_option_our_init_passes_inside_the_ceiling() -> None
         "`tortoise/sentry.py::init` passes. `sentry_sdk.init()` raises "
         "`TypeError: Unknown option …` for each, `tortoise.sentry.init` catches it "
         "and returns False, and the process keeps serving with error capture OFF — "
-        "the silent failure #11157 is about. Migrate the options (#11157) rather "
-        "than deleting them: each one is a security guard (#2863 credentials in "
-        "frame locals, #11092 source-context cost)."
+        "the silent failure #11157 is about. Migrate the options rather than "
+        "deleting them: each one is a security guard (#2863 credentials in frame "
+        "locals, #11092 source-context cost)."
     )
