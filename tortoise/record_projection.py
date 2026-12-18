@@ -9421,12 +9421,40 @@ def _declared_mutations(
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         if record_type == "DocumentCreated":
-            # A document's id is its lookup address, including on the SDK
-            # alias that carries a separate caller-supplied url. That field
-            # must not reclassify another Source. Keep URL-only legacy rows.
+            # A document's own immutable id is its lookup address only when no
+            # URL is supplied or the supplied URL already belongs to a
+            # DIFFERENT Source row: that field must not reclassify another
+            # Source. A free supplied URL remains the document's lookup key,
+            # and the graph fold (_upsert_document) applies the same ownership
+            # guard so the two stores agree on url/canonicalUrl (#16488).
+            #
+            # ⚠️ NEW ROWS ONLY: the source upsert's ON CONFLICT assignment is
+            # `url = COALESCE(NULLIF(source.url, ''), EXCLUDED.url)` (and the
+            # same for canonical_url), so an existing row stored under the
+            # document id keeps that stored slug. Replaying this corrected
+            # plan does not heal it; no SQL migration is added here.
             if record.get("id"):
-                col_values["url"] = key
-                col_values.pop("canonical_url", None)
+                supplied = col_values.get("url")
+                if isinstance(supplied, str) and supplied and supplied != key:
+                    canonical_supplied = _normalize_source_url(supplied)
+                    canonical_key = _normalize_source_url(key)
+                    owned = (
+                        "EXISTS (SELECT 1 FROM public.source WHERE org_id = %s "
+                        "AND graph_id = %s AND node_key <> %s "
+                        "AND (url IN (%s, %s) OR canonical_url IN (%s, %s)))"
+                    )
+                    params = (org_id, graph_id, key, supplied, canonical_supplied,
+                              supplied, canonical_supplied)
+                    col_values["url"] = _SqlExpr(
+                        f"CASE WHEN {owned} THEN %s ELSE %s END",
+                        (*params, key, supplied))
+                    if "canonical_url" in columns.get("source", frozenset()):
+                        col_values["canonical_url"] = _SqlExpr(
+                            f"CASE WHEN {owned} THEN %s ELSE %s END",
+                            (*params, canonical_key, canonical_supplied))
+                else:
+                    col_values["url"] = key
+                    col_values.pop("canonical_url", None)
             # #5013 Q2. A caller's provenance kind cannot retype a new
             # document. Recompute any SDK inference for the document axis.
             if "source_kind" in columns.get("source", ()):
@@ -9538,10 +9566,11 @@ def _declared_mutations(
                     org_id, graph_id, record, source_position, target, registration=True,
                 )
             else:
-                # The ID may name a legacy owner whose stored URL is the
-                # only spelling from which to derive its canonical address.
-                registration.append(_adopt_source_reference(org_id, graph_id, _raw_url))
-                resolved_key = _source_address(org_id, graph_id, _raw_url, document_id=key)
+                # DocumentCreated resolves by its own immutable id, so a
+                # supplied URL belonging to another Source cannot reclassify
+                # that Source onto this document.
+                registration.append(_adopt_source_reference(org_id, graph_id, key))
+                resolved_key = _source_address(org_id, graph_id, key, document_id=key)
             col_values[node.key_column] = resolved_key
         # Preserve explicit canonical addresses. On a legacy row with no
         # address the upsert adopts the normalized registration spelling.

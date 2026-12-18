@@ -2435,6 +2435,35 @@ def _or_absent(value: Any, default: Any) -> Any:
 _MERGE_TYPE_PINS = "MERGE (p:Meta {key:pinKey}) SET p += $pins "
 
 
+def _other_source_owns_url(g: Any, document_id: str, raw_url: str,
+                           canonical_url: str) -> bool:
+    """Does another Source (or its recovery pin) own this URL spelling?
+
+    Mirrors `record_projection`'s DocumentCreated ownership guard: a supplied
+    `url` owned by a different Source must not reclassify that Source onto this
+    document, so the document falls back to its own id as its lookup address.
+    """
+    rows = g.query(
+        # In Cypher `s.id <> $id` is NULL (not TRUE) for an id-less legacy
+        # :Source, so the IS NULL arm is load-bearing (see the same trap at
+        # `_event_plain_merge`'s survivor sweep).
+        "MATCH (s:Source) WHERE (s.id IS NULL OR s.id <> $id) "
+        "AND (s.url IN [$raw, $cu] OR s.canonicalUrl IN [$raw, $cu]) "
+        "RETURN s.id LIMIT 1",
+        params={"id": document_id, "raw": raw_url, "cu": canonical_url},
+    ).result_set
+    if rows:
+        return True
+    rows = g.query(
+        "MATCH (p:Meta) WHERE p.key STARTS WITH 'skos:Source:' AND p.key <> $own "
+        "AND (p.sourceUrl IN [$raw, $cu] OR p.sourceCanonicalUrl IN [$raw, $cu]) "
+        "RETURN p.key LIMIT 1",
+        params={"own": "skos:Source:" + document_id,
+                "raw": raw_url, "cu": canonical_url},
+    ).result_set
+    return bool(rows)
+
+
 def _restore_source_owner(g: Any, owner: str) -> bool:
     """Recover both raw axes and effective IDs before any writer supplies defaults."""
     # Only a surviving pin permits rehydration. Deletion removes it.
@@ -2545,8 +2574,13 @@ def _resolve_source_stub(
         return source, normalized, _SourceType(), _SourceType()
     if not rows:
         if registration:
-            # A registration names an address. A former owner's literal or
-            # deterministic ID is not evidence that it still owns the URL.
+            # An ID spelling that resolves to the live owner addresses that
+            # owner directly: keep its stored url instead of re-filing the id
+            # as a new URL spelling. A URL spelling still names an address, so
+            # a former owner's literal or deterministic ID is not evidence
+            # that it still owns the URL.
+            if source.exists and source.id == ref:
+                return source, normalize_source_url(source.url), _SourceType(), _SourceType()
             return SourceKey(id=source.id, url=ref, alias=ref), normalized, _SourceType(), _SourceType()
         if source.exists:
             return source, normalize_source_url(source.url), _SourceType(), _SourceType()
@@ -7101,6 +7135,19 @@ class _EntityHandlers:
             self.g, did, document=True, restore_document=True,
         )
         did_url = _resolved.url
+        # #16488: a DocumentCreated's record row keeps a free caller-supplied
+        # `url` as the lookup property (record_projection's DocumentCreated arm
+        # applies the same ownership guard). The graph fold must agree with it:
+        # when the supplied URL belongs to ANOTHER Source (or one of its recovery
+        # pins), the document's own id remains the address; otherwise the
+        # supplied URL is the document's url on create. The existing-node
+        # `coalesce` below still preserves a stored address on a re-write.
+        supplied_url = ev.get("url")
+        if (isinstance(supplied_url, str) and supplied_url and supplied_url != did
+                and not _other_source_owns_url(
+                    self.g, did, supplied_url, normalize_source_url(supplied_url))):
+            did_url = supplied_url
+            canonical = normalize_source_url(supplied_url)
         # ⛔ #15735 — a node that already owns this identity IS the identity, so
         # its id is the key.
         # ⛔ AND THE RESIDUAL IS STATED RATHER THAN PAPERED OVER (review, P0): a
