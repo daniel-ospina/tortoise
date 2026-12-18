@@ -73979,31 +73979,46 @@ class TortoiseSDK:
             # Step B — live-graph name resolution (resolve-only; never mint).
             # B1: F5 exact live :Subject guard — drop so we never emit
             # un-gated aboutSubject or leak onto a legacy same-named Object.
-            rows = proj.g.ro_query(
-                "MATCH (s:Subject {name: $name}) "
-                f"WHERE {subj_live} "
-                "RETURN s.id LIMIT 1",
-                params={"name": entry},
-            ).result_set
-            if rows:
-                continue
-            # B2: exact live :Object (F6 — beats folded Subject).
-            rows = proj.g.ro_query(
-                "MATCH (o:Object {name: $name}) "
-                f"WHERE {obj_live} "
-                "RETURN o.id",
-                params={"name": entry},
-            ).result_set
-            holder_ids = [r[0] if r else None for r in rows]
-            for oid in _collapse_live_ids("Object", holder_ids):
-                _add_obj(oid)
-            if rows:
-                if any(not (isinstance(h, str) and h)
-                       for h in holder_ids):
-                    idless_object_probes.append((
-                        f"o.name = $name AND {obj_live}",
-                        {"name": entry}))
-                continue
+            # #3633/#12120: the exact spelling is a NARROWING of the writer's
+            # folded key space (`name_key_space_same_entity`), never a second
+            # raw `{name:...}` read over a narrower key space than the write
+            # it describes.
+            _s_exact, _s_exact_params = name_key_space_same_entity("s", entry)
+            if _s_exact:
+                _s_exact = f"({_s_exact}) AND s.name = $exact"
+                _s_exact_params = {**_s_exact_params, "exact": entry}
+                rows = proj.g.ro_query(
+                    f"MATCH (s:Subject) WHERE {_s_exact} "
+                    f"AND {subj_live} "
+                    "RETURN s.id LIMIT 1",
+                    params=_s_exact_params,
+                ).result_set
+                if rows:
+                    continue
+            # B2: exact live :Object (F6 — beats folded Subject). Exactness is
+            # the same narrowing over the writer's folded union; the id-less
+            # probe below carries the SAME narrowed space (never a raw name
+            # comparison).
+            _o_exact, _o_exact_params = name_key_space_same_entity("o", entry)
+            if _o_exact:
+                _o_exact = f"({_o_exact}) AND o.name = $exact"
+                _o_exact_params = {**_o_exact_params, "exact": entry}
+                rows = proj.g.ro_query(
+                    f"MATCH (o:Object) WHERE {_o_exact} "
+                    f"AND {obj_live} "
+                    "RETURN o.id",
+                    params=_o_exact_params,
+                ).result_set
+                holder_ids = [r[0] if r else None for r in rows]
+                for oid in _collapse_live_ids("Object", holder_ids):
+                    _add_obj(oid)
+                if rows:
+                    if any(not (isinstance(h, str) and h)
+                           for h in holder_ids):
+                        idless_object_probes.append((
+                            f"({_o_exact}) AND {obj_live}",
+                            _o_exact_params))
+                    continue
             # B3: F5 folded/alias live :Subject guard — blocks folded Object fallback.
             s_space, s_params = name_key_space_same_entity("s", entry)
             if s_space:
