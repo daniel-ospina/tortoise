@@ -163,8 +163,9 @@ gate runs inside ``quota.enforce_org_limit``, the seam REST and MCP share. Each
 entry names the resources whose operation can move ITS meter: the storage
 dimensions are gated on the write doors (``points``/``documents``), and
 ``capture_extraction`` on ``sessions`` ONLY — the capture lane
-(``hosted_api._capture_session_impl``) reaches ``_check_org_limit(org,
-"sessions")`` and that is the only door that SPENDS extraction tokens. A key
+(``hosted_api._capture_session_impl``) reaches ``quota.enforce_capture_limits``
+(via ``_check_capture_limits``, #10133) and that is the only door that SPENDS
+extraction tokens. A key
 mint (``api_keys``), a seat (``users``) or a graph create (``graphs``) moves no
 meter, so gating them would refuse an operation that cannot cross the cap — the
 cap that blocks a fix, which this module refuses to build.
