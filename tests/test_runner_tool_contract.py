@@ -66,7 +66,7 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: served). Each reaches `gh` one of two ways, and which one is not obvious from the
 #: entry, so: INLINE in the workflow's own `run:` blocks (`canary-streak`,
 #: `finding-provenance`, `ci-timing`, `injection-eval-ladder`, `supabase-deploy`,
-#: `mergify-guard-recut`'s digest step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
+#: `ai-review-gate`, `mergify-guard-recut`'s digest step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
 #: `ci_queue_health.py` (`ci-queue-health`), `ci_timing.py` (`ci-timing`),
 #: `availability-watchdog.sh` / `availability-liveness.sh` / `availability-record.sh`,
 #: `auto-file-issue.sh` (`e2e-live-reconcile`, `prod-csp-monitor`,
