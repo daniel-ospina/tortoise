@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 9
+# tortoise-hook-version: 10
 # Tortoise memory injection + install probe for Cursor — sessionStart hook (#2122, #16781).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -489,7 +489,15 @@ _cursor_probe_reachable() {
   if [ -n "$PATH_TORTOISE" ]; then
     return 0
   fi
+  if [ -n "$TORTOISE_MODULE" ] \
+     && [ -x "$TORTOISE_MODULE/.venv/bin/tortoise" ]; then
+    return 0
+  fi
   if [ -n "$TORTOISE_VENV" ] && [ -x "$TORTOISE_VENV/bin/tortoise" ]; then
+    return 0
+  fi
+  if [ -n "${VIRTUAL_ENV:-}" ] \
+     && [ -x "$VIRTUAL_ENV/bin/tortoise" ]; then
     return 0
   fi
   [ -n "$PYTHON_BIN" ] && [ -d "${TORTOISE_MODULE:-}/tortoise" ]
