@@ -248,6 +248,11 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     # because the route landed without it, which left `main` red in this arm
     # (`main`'s own failure, not the diff's, on the merge ref that inherits it).
     ("tortoise/hosted_api.py", "ingest_graph_bundle", "points"),
+    # the sense-making router's write seam — `_run_write` gates the caller's
+    # `points` resource before it writes when `check_limit` is set, the same
+    # shape as the REST points doors. Declared here because the route landed
+    # without it, leaving this arm red on `main`.
+    ("tortoise/sense_making_routes.py", "_run_write", "points"),
     # the MCP seam and its two doors
     ("tortoise/mcp_server.py", "_enforce_quota", None),
     ("tortoise/mcp_server.py", "_gated", None),
@@ -1060,15 +1065,15 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
       `capture_extraction`) — the real gate is UNARMED for it in this fixture,
       so such a door answers 200 and fails here. Without this a door that asked
       for `sessions` instead of `points` would pass, i.e. the pin would report
-      green on exactly the class it names;
-    * `truth_carried=True` — this fixture leaves the dimension UNCONFIGURED, so
-      the delegated real gate SERVES a call that carries the flag, the door
-      answers 200, and it fails here. (In production the same flag takes
-      `graph_storage`'s `derived_layer` cache-fold arm and serves the write as a
-      decline instead of refusing — #13829, pinned earlier in this file. The
-      cause differs from production's; the outcome this pin observes is the
-      same.) What the pin CANNOT see is WHICH arm served: a door that opts into
-      the flag and is refused somewhere else still reads green here.
+      green on exactly the class it names.
+
+    The stub refuses regardless of `truth_carried`. The record-first doors
+    (`#16385` Slice 2) pass `truth_carried=True`, under which a real gate serves
+    the record write and declines the cache fold instead of refusing — pinned by
+    `tests/test_13829_cache_cap_at_fold.py::test_slice2_rest_doors_over_cap_journaled_vs_fail_closed`.
+    This pin observes the DOOR, not the fold arm: a door that stops calling the
+    gate (or calls it with the wrong resource) must still red here, so the flag
+    does not turn the seam into a silent 200.
     """
     from tortoise import allowance_gate
 
@@ -1076,8 +1081,7 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
     storage_gated = {d.dimension: d for d in DIMENSIONS}["graph_storage"].resources
 
     def _over_the_storage_cap(limits, **kwargs):
-        if (kwargs.get("resource") not in storage_gated
-                or kwargs.get("truth_carried")):
+        if kwargs.get("resource") not in storage_gated:
             return real_gate(limits, **kwargs)
         raise QuotaExceededError(
             "graph storage at the hard stop: 153 MB measured of a 102 MB "

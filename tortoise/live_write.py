@@ -158,12 +158,24 @@ for a FRESH tenant: its positions are consumed at write time with no backfill.
 from __future__ import annotations
 
 import logging
+import time as _time
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _record_stage(stage: str, started: float, *, outcome: str = "ok") -> None:
+    """Best-effort per-stage write timing (#16700). Never raises."""
+    try:
+        from . import monitoring
+        monitoring.record_write_stage(
+            stage, _time.perf_counter() - started,
+            op="live_write.write", outcome=outcome)
+    except Exception:
+        pass
 
 __all__ = [
     "LiveWrite",
@@ -674,17 +686,24 @@ def write(event: Mapping[str, Any], *,
 
     # ── 1. THE TRUTH. The append is the commit point (#7951) — unless the
     #      record owns the ordinal, in which case the counter is (#14002).
-    # ⛔ A TERNARY IS REFUSED HERE ON PURPOSE (`SIM108` is suppressed for this
-    # statement): the wiring gate reads this guard from the AST —
+    # ⛔ A TERNARY IS REFUSED HERE ON PURPOSE: the wiring gate reads this guard
+    # from the AST —
     # `tools/record_wiring_check.py::the_chokepoint_skips_the_append` asserts the
     # append sits inside an `if` whose test references the decision, so a
     # one-line conditional expression would either defeat the check or force it
     # to parse expressions. The block form IS the contract, not a style choice.
     seq: int | None
-    if journal_skipped:  # noqa: SIM108 — see above
+    _append_t0 = _time.perf_counter()
+    if journal_skipped:
         seq = None
     else:
-        seq = append() if append is not None else log.append(event)
+        try:
+            seq = append() if append is not None else log.append(event)
+        except BaseException:
+            _record_stage("live_append", _append_t0, outcome="error")
+            raise
+    _record_stage("live_append", _append_t0,
+                  outcome="skipped" if journal_skipped else "ok")
 
     # ── 2. THE RECORD, on ONE transaction, after the append. ───────────────
     deferred = False
@@ -737,11 +756,13 @@ def write(event: Mapping[str, Any], *,
             session_delivery = _SessionDelivery(
                 tenant, digest, session_id=event.get("id"), kind=kind,
             )
+        _record_t0 = _time.perf_counter()
         if _submitted_to_worker(
                 event=event, seq=seq, project=project, durable=durable,
                 journal_skipped=journal_skipped, tenant=tenant,
                 record_sink=record_sink, capture=capture):
             deferred = True
+            _record_stage("record_write", _record_t0, outcome="deferred")
         else:
             from .source_identity import (
                 _session_delivery,
@@ -758,6 +779,11 @@ def write(event: Mapping[str, Any], *,
             session_token = _session_delivery.set(session_delivery)
             try:
                 outcome = project(event, seq, journal_skipped=journal_skipped)
+            except BaseException:
+                _record_stage("record_write", _record_t0, outcome="error")
+                raise
+            else:
+                _record_stage("record_write", _record_t0)
             finally:
                 _session_delivery.reset(session_token)
                 _source_delivery.reset(token)
@@ -945,13 +971,18 @@ def write(event: Mapping[str, Any], *,
                         # checked against the graph markers, not assumed applied.
                         session_delivery.projection = projection
                     session_token = _session_delivery.set(session_delivery)
+                _fold_t0 = _time.perf_counter()
                 try:
                     projection.apply(event, **fold_args)
+                except BaseException:
+                    _record_stage("cache_fold", _fold_t0, outcome="error")
+                    raise
                 finally:
                     if session_token is not None:
                         _session_delivery.reset(session_token)
                     if source_token is not None:
                         _source_delivery.reset(source_token)
+                _record_stage("cache_fold", _fold_t0)
                 if source_token is not None and deferred and capture is not None:
                     # Either side can finish first. Only attach metadata
                     # after BOTH succeeded, without waiting for the queue.

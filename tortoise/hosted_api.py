@@ -2025,6 +2025,7 @@ def _org_default_namespace(org_id: str) -> str | None:
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
+        org_row_field,
     )
 
     if not is_supabase_enabled():
@@ -2036,17 +2037,15 @@ def _org_default_namespace(org_id: str) -> str | None:
     if hint is not None and hint[0] == org_id:
         return _moved_default_namespace(org_id, hint[1])
     try:
-        rows = get_control_plane().query(
-            "organizations", select=["graph_name"],
-            filters=[("id", "eq", org_id)])
+        graph_name = org_row_field(
+            get_control_plane(), org_id, "graph_name")
     except Exception as e:
         _logger.error(
             "default-graph namespace read failed for %s — falling back to the "
             "historical namespace=org_id open, which is the DEMOTED graph if "
             "this org was promoted: %s", org_id, e)
         return None
-    return _moved_default_namespace(
-        org_id, rows[0].get("graph_name") if rows else None)
+    return _moved_default_namespace(org_id, graph_name)
 
 
 def _org_default_graph(org_id: str) -> tuple[str | None, str | None]:
@@ -12524,6 +12523,11 @@ async def health():
         loop_blocks = loop_block_report()
     except Exception:  # a monitoring read must never 5xx
         loop_blocks = None
+    try:
+        write_stages = _monitoring.write_stage_latency_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        write_stages = {"error": f"write_stages unreadable: "
+                                 f"{type(exc).__name__}"}
     return {"status": "ok" if (db.get("ok") and watcher["ok"] and record["ok"])
             else "degraded",
             # ⛔ Its OWN key, not `degraded_reasons` — that name is taken by
@@ -12617,7 +12621,8 @@ async def health():
             # touches no store at all (`/health` 1.13 s vs a 116-121 ms floor),
             # i.e. a capacity signature nothing here could name. Reported, never
             # folded into `status` — see `_capacity_health`'s docstring.
-            "capacity": _capacity_health()}
+            "capacity": _capacity_health(),
+            "write_stages": write_stages}
 
 
 @app.get("/health/ready")

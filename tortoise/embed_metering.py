@@ -91,6 +91,24 @@ _ACTIVE: ContextVar[EmbedTally | None] = ContextVar(
 #: exactly the hot path this module exists to keep free.
 _LOCK = threading.Lock()
 
+#: #16700: on the hosted HTTP MCP write lane the synchronous flush runs on the
+#: request's worker thread with no event loop, so it used to hold the response
+#: for a control-plane RPC + anchor read. When armed, `_Meted._finish` submits
+#: the flush to the bounded metering lane instead of running it inline.
+_DEFER_SYNC_FLUSH: ContextVar[bool] = ContextVar(
+    "tortoise_embed_defer_sync_flush", default=False
+)
+
+
+@contextlib.contextmanager
+def defer_sync_flush():
+    """Defer a sync `_Meted._finish` flush to the bounded metering lane (#16700)."""
+    token = _DEFER_SYNC_FLUSH.set(True)
+    try:
+        yield
+    finally:
+        _DEFER_SYNC_FLUSH.reset(token)
+
 
 @dataclass
 class EmbedTally:
@@ -372,6 +390,20 @@ class _Meted:
         except RuntimeError:
             loop = None
         if loop is None:
+            if _DEFER_SYNC_FLUSH.get():
+                def _flush():
+                    try:
+                        flush_tally(tally, org)
+                    except Exception as exc:
+                        _report(org_id=org, error=exc)
+                try:
+                    from tortoise import monitoring
+                    monitoring.submit_control_plane_best_effort(
+                        _flush, pool="metering", op="mcp.embed_flush",
+                        on_refused=lambda exc: _report(org_id=org, error=exc))
+                except Exception:
+                    pass
+                return
             flush_tally(tally, org)
             return
         with contextlib.suppress(Exception):

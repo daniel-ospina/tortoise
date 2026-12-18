@@ -4296,6 +4296,53 @@ def _alert_unmetered(lane: str, org_id: str | None,
     report_unmetered_increment(lane=lane, org_id=org_id, error=error)
 
 
+def _mcp_post_write_offload_active(org_id: str | None) -> bool:
+    """True on the hosted HTTP MCP write lane, which carries the 10s wait bound.
+
+    Post-write metering/abuse bookkeeping is NOT durability: the write has
+    already committed (record-first). On the hosted HTTP lane those control-
+    plane calls are moved to their bounded daemon lanes so a slow control plane
+    cannot push a write past the transport wait bound (#16700). Stdio/direct
+    callers (and unit tests) keep the historical inline order.
+    """
+    try:
+        from tortoise.mcp_auth import SELFHOST_ORG_ID, _transport_mode
+        return bool(org_id) and org_id != SELFHOST_ORG_ID \
+            and _transport_mode.get() == "http"
+    except Exception:  # noqa: BLE001, RUF100 — measurement must never fail a write
+        return False
+
+
+def _timed_write_stage(stage: str, *, op: str | None = None):
+    """Wrap a callable so one write-stage duration is recorded (#16700).
+
+    The wrapper is measurement-only: it never swallows or alters a return
+    value or exception, and the stage recorder itself never raises.
+    """
+    import functools
+
+    def _decorate(fn):
+        _op = op or getattr(fn, "__name__", stage)
+
+        @functools.wraps(fn)
+        def _wrapped(*args, **kwargs):
+            _t0 = _time.perf_counter()
+            _outcome = "ok"
+            try:
+                return fn(*args, **kwargs)
+            except BaseException:
+                _outcome = "error"
+                raise
+            finally:
+                monitoring.record_write_stage(
+                    stage, _time.perf_counter() - _t0,
+                    op=_op, outcome=_outcome)
+
+        return _wrapped
+
+    return _decorate
+
+
 def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                  truth_carried: bool = False):
     """Wrap a bound SDK method with a pre-write quota check + metering.
@@ -4330,86 +4377,171 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
     arms disagree (``tortoise_create_entity``: its ``point``/``diary`` arms reach
     the chokepoint, the other four do not). The callable is resolved BEFORE the
     gate runs — see the ``_gated`` body — never after the write it describes.
+
+    #16700: on the hosted HTTP lane the post-write metering/abuse increments run
+    on bounded daemon lanes instead of holding the response; the quota gate and
+    the write itself stay synchronous. Every stage is timed and published under
+    ``/health.write_stages``.
     """
     def _gated(*args, **kwargs):
-        # #13829: `truth_carried` may be a CALLABLE when the answer depends on the
-        # ARGUMENTS rather than on the door — a container with several write arms,
-        # only some of which reach the record first. Resolved HERE, BEFORE the
-        # gate, because unlike `abuse_weight` (whose callable is read after the
-        # write it describes) this value decides whether the write runs at all.
-        _truth_carried = (bool(truth_carried(args, kwargs))
-                          if callable(truth_carried) else truth_carried)
+        _op_name = getattr(fn, "__name__", "write")
         try:
-            _enforce_quota(resource, truth_carried=_truth_carried)
-        except BaseException:
-            # ⛔ A REFUSAL THE UNIT NEVER SEES (#14891 review P1).
-            # `enforce_org_limit` publishes the verdict inside `enforce_allowances`
-            # and only THEN runs the legacy per-resource count, whose
-            # `QuotaExceededError` refuses the call BEFORE `fn` is entered — so no
-            # unit-level guard can run and the published verdict would survive into
-            # the next fold in this context (a cache write nobody capped). Spend it
-            # on the PATH, so the property the declaration claims — a raise anywhere
-            # between the gate and the fold spends it — holds for every door,
-            # present and future, and not just for the two raise sites this PR
-            # enumerated.
-            #
-            # Guarded on `_truth_carried`: a call that declared nothing published
-            # nothing, and discarding there could kill a verdict an ENCLOSING
-            # declaring call still owns and has not yet folded.
-            if _truth_carried:
-                from tortoise.sdk import _discard_published_cache_fold_denial
+            from tortoise.supabase_control import org_row_read_memo
+            _memo_cm = org_row_read_memo()
+        except Exception:  # noqa: BLE001, RUF100 — memo is an optimisation only
+            _memo_cm = contextlib.nullcontext()
+        with _memo_cm:
+            # #13829: `truth_carried` may be a CALLABLE when the answer depends on the
+            # ARGUMENTS rather than on the door — a container with several write arms,
+            # only some of which reach the record first. Resolved HERE, BEFORE the
+            # gate, because unlike `abuse_weight` (whose callable is read after the
+            # write it describes) this value decides whether the write runs at all.
+            _truth_carried = (bool(truth_carried(args, kwargs))
+                              if callable(truth_carried) else truth_carried)
+            _quota_t0 = _time.perf_counter()
+            try:
+                _enforce_quota(resource, truth_carried=_truth_carried)
+            except BaseException:
+                monitoring.record_write_stage(
+                    "quota", _time.perf_counter() - _quota_t0,
+                    op=_op_name, outcome="refused")
+                # ⛔ A REFUSAL THE UNIT NEVER SEES (#14891 review P1).
+                # `enforce_org_limit` publishes the verdict inside `enforce_allowances`
+                # and only THEN runs the legacy per-resource count, whose
+                # `QuotaExceededError` refuses the call BEFORE `fn` is entered — so no
+                # unit-level guard can run and the published verdict would survive into
+                # the next fold in this context (a cache write nobody capped). Spend it
+                # on the PATH, so the property the declaration claims — a raise anywhere
+                # between the gate and the fold spends it — holds for every door,
+                # present and future, and not just for the two raise sites this PR
+                # enumerated.
+                #
+                # Guarded on `_truth_carried`: a call that declared nothing published
+                # nothing, and discarding there could kill a verdict an ENCLOSING
+                # declaring call still owns and has not yet folded.
+                if _truth_carried:
+                    from tortoise.sdk import _discard_published_cache_fold_denial
 
-                _discard_published_cache_fold_denial()
-            raise
-        try:
-            from tortoise.mcp_auth import _current_org_id
-            org_id = _current_org_id.get()
-        except Exception:  # noqa: BLE001, RUF100 — no org context; metering is skipped
-            org_id = None
-        # #4488: own a FRESH embedding-encode tally for this tool call, so the
-        # encodes it performs are attributed even though no HTTP middleware wraps
-        # this lane. Fresh (never inherited) → it cannot double-count the hosted
-        # capture lane's tally, and an exception still flushes what was encoded.
-        # Resolved before the write so the tally knows its org from the start.
-        #
-        # ⛔ ARMED ONLY WHEN THERE IS AN ORG. On the stdio transport
-        # ``_current_org_id`` is legitimately None (_enforce_quota says so:
-        # "stdio/operator — no org context"), and every sibling writer exempts
-        # ``not org_id`` — ``record_embedding_usage`` included. Arming a tally
-        # with no org would make the write's encodes non-empty and
-        # unattributable, so ``flush_tally`` would fire an UNMETERED_INCREMENT
-        # incident on EVERY stdio write that encodes — a permanent false alarm
-        # about attribution on a lane that has no tenant BY DESIGN. Guarding
-        # here matches the write-op metering below (`if org_id:`) and the
-        # writer's own exemption contract.
-        if org_id:
-            with _spend_on_meted_raise_13829(org_id, _truth_carried):
-                result = fn(*args, **kwargs)
-        else:
-            result = fn(*args, **kwargs)
-        # Metering (#681): best-effort, after successful write
-        if org_id:
+                    _discard_published_cache_fold_denial()
+                raise
+            monitoring.record_write_stage(
+                "quota", _time.perf_counter() - _quota_t0, op=_op_name)
             try:
-                from tortoise.mcp_auth import _current_org_limits
-                limits = _current_org_limits.get() or {}
-                from tortoise.metering import record_write_ops
-                record_write_ops(org_id, tier=limits.get("tier"))
-            except Exception as e:  # noqa: BLE001, RUF100 — never block the tool
-                _alert_unmetered("mcp_write_op", org_id, e)
-            # #308 (R1): weighted point_create recording + evaluation. The
-            # engine piggybacks R2 evaluation on the same call. Its OWN
-            # best-effort block — an abuse-recording failure is not a dropped
-            # increment and must never be reported as one (#3981).
-            try:
+                from tortoise.mcp_auth import _current_org_id
+                org_id = _current_org_id.get()
+            except Exception:  # noqa: BLE001, RUF100 — no org context; metering is skipped
+                org_id = None
+            # #4488: own a FRESH embedding-encode tally for this tool call, so the
+            # encodes it performs are attributed even though no HTTP middleware wraps
+            # this lane. Fresh (never inherited) → it cannot double-count the hosted
+            # capture lane's tally, and an exception still flushes what was encoded.
+            # Resolved before the write so the tally knows its org from the start.
+            #
+            # ⛔ ARMED ONLY WHEN THERE IS AN ORG. On the stdio transport
+            # ``_current_org_id`` is legitimately None (_enforce_quota says so:
+            # "stdio/operator — no org context"), and every sibling writer exempts
+            # ``not org_id`` — ``record_embedding_usage`` included. Arming a tally
+            # with no org would make the write's encodes non-empty and
+            # unattributable, so ``flush_tally`` would fire an UNMETERED_INCREMENT
+            # incident on EVERY stdio write that encodes — a permanent false alarm
+            # about attribution on a lane that has no tenant BY DESIGN. Guarding
+            # here matches the write-op metering below (`if org_id:`) and the
+            # writer's own exemption contract.
+            _offload = _mcp_post_write_offload_active(org_id) if org_id else False
+            _write_t0 = _time.perf_counter()
+            if org_id:
+                try:
+                    if _offload:
+                        with _embed_metering.defer_sync_flush(), \
+                                _spend_on_meted_raise_13829(org_id, _truth_carried):
+                            result = fn(*args, **kwargs)
+                    else:
+                        with _spend_on_meted_raise_13829(org_id, _truth_carried):
+                            result = fn(*args, **kwargs)
+                except BaseException:
+                    monitoring.record_write_stage(
+                        "write", _time.perf_counter() - _write_t0,
+                        op=_op_name, outcome="error")
+                    raise
+            else:
+                try:
+                    result = fn(*args, **kwargs)
+                except BaseException:
+                    monitoring.record_write_stage(
+                        "write", _time.perf_counter() - _write_t0,
+                        op=_op_name, outcome="error")
+                    raise
+            monitoring.record_write_stage(
+                "write", _time.perf_counter() - _write_t0, op=_op_name)
+            # Metering (#681): best-effort, after successful write
+            if org_id:
+                try:
+                    from tortoise.mcp_auth import _current_org_limits
+                    limits = _current_org_limits.get() or {}
+                except Exception:  # noqa: BLE001, RUF100
+                    limits = {}
+                _tier = limits.get("tier")
+
+                def _bill_write_op():
+                    try:
+                        from tortoise.metering import record_write_ops
+                        record_write_ops(org_id, tier=_tier)
+                    except Exception as e:  # noqa: BLE001, RUF100 — never block
+                        _alert_unmetered("mcp_write_op", org_id, e)
+
+                if _offload:
+                    _m0 = _time.perf_counter()
+                    monitoring.submit_control_plane_best_effort(
+                        _bill_write_op, pool="metering", op="mcp.write_op",
+                        on_refused=lambda exc: _alert_unmetered(
+                            "mcp_write_op", org_id, exc))
+                    monitoring.record_write_stage(
+                        "metering", _time.perf_counter() - _m0,
+                        op=_op_name, outcome="queued")
+                else:
+                    _m0 = _time.perf_counter()
+                    try:
+                        _bill_write_op()
+                    finally:
+                        monitoring.record_write_stage(
+                            "metering", _time.perf_counter() - _m0, op=_op_name)
+                # #308 (R1): weighted point_create recording + evaluation. The
+                # engine piggybacks R2 evaluation on the same call. Its OWN
+                # best-effort block — an abuse-recording failure is not a dropped
+                # increment and must never be reported as one (#3981).
                 if abuse_weight is not None and not _abuse_off():
-                    n = (int(abuse_weight(result, args, kwargs) or 0)
-                         if callable(abuse_weight) else int(abuse_weight))
+                    try:
+                        n = (int(abuse_weight(result, args, kwargs) or 0)
+                             if callable(abuse_weight) else int(abuse_weight))
+                    except Exception:  # noqa: BLE001, RUF100 — never block
+                        n = 0
                     if n > 0:
-                        from tortoise import abuse as _abuse
-                        _abuse.get_engine().record_point_create(org_id, n)
-            except Exception:
-                pass  # best-effort — never block the tool
-        return result
+                        def _record_abuse():
+                            try:
+                                from tortoise import abuse as _abuse
+                                _abuse.get_engine().record_point_create(org_id, n)
+                            except Exception:
+                                pass  # best-effort — never block the tool
+
+                        if _offload:
+                            _a0 = _time.perf_counter()
+                            monitoring.submit_control_plane_best_effort(
+                                _record_abuse, pool="abuse",
+                                op="abuse.record_points",
+                                on_refused=lambda exc: monitoring.log_abuse_hook_refused(
+                                    "abuse.record_points"))
+                            monitoring.record_write_stage(
+                                "abuse", _time.perf_counter() - _a0,
+                                op=_op_name, outcome="queued")
+                        else:
+                            _a0 = _time.perf_counter()
+                            try:
+                                _record_abuse()
+                            finally:
+                                monitoring.record_write_stage(
+                                    "abuse", _time.perf_counter() - _a0,
+                                    op=_op_name)
+            return result
     return _gated
 
 
@@ -12352,6 +12484,7 @@ def tortoise_onboarding_github_status() -> dict:
 # step the write does not evidence records a fact the user never produced,
 # and the Setup guide then reports complete for work that did not happen.
 
+@_timed_write_stage("onboarding", op="onboarding_auto_complete")
 def _maybe_onboarding_auto_complete(*,
                                     decision_observed: bool = False) -> None:
     """After a successful agent write, record the onboarding facts that
