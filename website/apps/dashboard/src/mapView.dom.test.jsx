@@ -917,7 +917,7 @@ describe('MapView', () => {
     expect(decOption.getAttribute('title')).toBe(longDecTitle)
   })
 
-  test('supports Cmd+K grouped search across Objects, Subjects, Goals, Decisions, and Model Kinds with keyboard navigation', async () => {
+  test('supports Cmd+K grouped search across Business Model, People & Teams, Goals, Decisions, and Data Model with keyboard navigation', async () => {
     const navigated = []
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
@@ -1001,8 +1001,10 @@ describe('MapView', () => {
     const searchInput = screen.getByLabelText('Search map')
     fireEvent.change(searchInput, { target: { value: 'Checkout' } })
 
-    await waitFor(() => expect(screen.getByRole('group', { name: 'Objects' })).toBeTruthy())
-    expect(screen.getByRole('group', { name: 'Subjects' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Business Model' })).toBeTruthy())
+    expect(screen.getByRole('group', { name: 'People & Teams' })).toBeTruthy()
+    expect(screen.queryByRole('group', { name: 'Objects' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Subjects' })).toBeNull()
 
     // Select Checkout Service via Enter -> opens entity neighborhood
     fireEvent.keyDown(searchInput, { key: 'Enter' })
@@ -1010,7 +1012,7 @@ describe('MapView', () => {
     expect(navigated.at(-1)).toBe('#/map/entity/svc-1')
   })
 
-  test('renders Model Blueprint, Kind Instances pagination, Entity Neighborhood, owner chips, expand chips, and Goal/Decision bridges', async () => {
+  test('renders unpopulated Data Model conceptual schema, Kind Instances pagination, Entity Neighborhood, owner chips, expand chips, and Goal/Decision bridges', async () => {
     const navigated = []
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
@@ -1129,7 +1131,7 @@ describe('MapView', () => {
       return jsonResponse({}, 404)
     })
 
-    render(
+    const { rerender } = render(
       <MapView
         orgId="org-model"
         graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
@@ -1139,17 +1141,23 @@ describe('MapView', () => {
       />,
     )
 
-    // Level 0 Blueprint
-    await waitFor(() => expect(screen.getByLabelText('Model Blueprint spatial map')).toBeTruthy())
+    // Unpopulated Data Model conceptual schema (legacy #/map/model normalizes cleanly; includes core + pack concepts with zero raw instance counts on cards)
+    await waitFor(() => expect(screen.getByLabelText('Data Model conceptual schema')).toBeTruthy())
     expect(screen.getByRole('article', { name: 'Services' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Teams' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Incidents' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Open instances/i })).toBeNull()
 
-    // Toggle Show unused kinds -> loads Incidents
-    fireEvent.click(screen.getByRole('button', { name: /Show unused kinds/i }))
-    await waitFor(() => expect(screen.getByRole('article', { name: 'Incidents' })).toBeTruthy())
-
-    // Drill down to Services Kind Instances + Load more
-    fireEvent.click(screen.getAllByRole('button', { name: /Open instances/i })[0])
+    // Direct deep-link to kind instances (#/map/data-model/dev:service) + Load more pagination
+    rerender(
+      <MapView
+        orgId="org-model"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'data-model', id: 'dev:service', graphId: null }}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
     await waitFor(() => expect(screen.getByRole('article', { name: 'Checkout API' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: /Load more/i }))
     await waitFor(() => expect(screen.getByRole('article', { name: 'Ledger API' })).toBeTruthy())
@@ -1246,5 +1254,335 @@ describe('MapView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Include logged notes (1)' }))
     await waitFor(() => expect(screen.getByRole('region', { name: 'Decision overview node' })).toBeTruthy())
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('include_logged_notes=true'))).toBe(true)
+  })
+
+  test('renders dedicated Work Cascade tree-table with pivot toggle, lazy expansion, quick filter, unlinked tray, and deep-linked inspector', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Zero-downtime releases', kind_label: 'Goal' }], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/focus-options')) {
+        return jsonResponse({
+          products: [{ id: 'prod-core', label: 'Checkout Core', source: 'entity' }],
+          segments: [{ id: 'seg-ent', label: 'Enterprise', source: 'entity' }],
+          owners: [{ id: 'team-plat', label: 'Platform Team' }],
+          lifecycles: [
+            { value: 'active', label: 'Active only' },
+            { value: 'include_drafts', label: 'Include drafts' },
+            { value: 'include_completed', label: 'Include completed' },
+            { value: 'all', label: 'All items' },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/work?') && s.includes('parent_id=g-1')) {
+        return jsonResponse({
+          mode: 'children',
+          group_by: 'goal',
+          parent_id: 'g-1',
+          parent: { id: 'g-1', title: 'Zero-downtime releases', kind_label: 'Goal', status: 'live', work_progress: { done: 4, active: 8, draft: 0, total: 12 }, child_count: 1, has_children: true },
+          items: [
+            {
+              id: 'epic-canary',
+              title: 'Automated canary gates',
+              kind_label: 'Initiative',
+              status: 'live',
+              owners: [{ id: 'team-plat', title: 'Platform Team' }],
+              work_progress: { done: 4, active: 8, draft: 0, total: 12 },
+              child_count: 0,
+              has_children: false,
+            },
+          ],
+          total_count: 1,
+          has_more: false,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/work?') && s.includes('parent_id=wi-orphan')) {
+        return jsonResponse({
+          mode: 'children',
+          group_by: 'goal',
+          parent_id: 'wi-orphan',
+          parent: {
+            id: 'wi-orphan',
+            title: 'Backfill webhook audit logs',
+            kind_label: 'Work item',
+            status: 'live',
+            owners: [{ id: 'team-plat', title: 'Platform Team' }],
+            work_progress: { done: 0, active: 0, draft: 0, total: 0 },
+            child_count: 0,
+            has_children: false,
+          },
+          items: [],
+          total_count: 0,
+          has_more: false,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/work?')) {
+        const byFeature = s.includes('group_by=feature')
+        return jsonResponse({
+          mode: 'roots',
+          group_by: byFeature ? 'feature' : 'goal',
+          filters: { product: null, segment: null, owner: null, lifecycle: 'active' },
+          groups: byFeature
+            ? [
+                {
+                  id: 'feat-rollout',
+                  title: 'Progressive Rollouts',
+                  kind_label: 'Feature',
+                  status: 'live',
+                  owners: [{ id: 'team-plat', title: 'Platform Team' }],
+                  work_progress: { done: 2, active: 3, draft: 0, total: 5 },
+                  child_count: 1,
+                  has_children: true,
+                },
+              ]
+            : [
+                {
+                  id: 'g-1',
+                  title: 'Zero-downtime releases',
+                  kind_label: 'Goal',
+                  status: 'live',
+                  goal_state: 'active',
+                  owners: [{ id: 'team-plat', title: 'Platform Team' }],
+                  work_progress: { done: 4, active: 8, draft: 0, total: 12 },
+                  child_count: 1,
+                  has_children: true,
+                },
+              ],
+          total_groups: 1,
+          has_more: false,
+          unlinked: {
+            label: byFeature ? 'Not linked to any Feature' : 'Not linked to any Goal',
+            collapsed_by_default: true,
+            items: [
+              {
+                id: 'wi-orphan',
+                title: 'Backfill webhook audit logs',
+                kind_label: 'Work item',
+                status: 'live',
+                owners: [],
+                work_progress: { done: 0, active: 0, draft: 0, total: 0 },
+                child_count: 0,
+                has_children: false,
+              },
+            ],
+            total_count: 1,
+            has_more: false,
+          },
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-work"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    // Tree-table renders Goal group with separate progress badge (4/12 done) and collapsed unlinked tray
+    await waitFor(() => expect(screen.getByText('Zero-downtime releases')).toBeTruthy())
+    expect(screen.getByText('4/12 done')).toBeTruthy()
+    const unlinkedBtn = screen.getByRole('button', { name: /Not linked to any Goal \(1\)/i })
+    expect(unlinkedBtn.getAttribute('aria-expanded')).toBe('false')
+
+    // Lazy branch expansion fetches parent_id=g-1 on click
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Zero-downtime releases' }))
+    await waitFor(() => expect(screen.getByText('Automated canary gates')).toBeTruthy())
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/work?') && String(u).includes('parent_id=g-1'))).toBe(true)
+
+    // Quick-filter narrows visible rows
+    fireEvent.change(screen.getByLabelText('Filter visible work items'), { target: { value: 'canary' } })
+    expect(screen.getByText('Automated canary gates')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Filter visible work items'), { target: { value: '' } })
+
+    // Expand unlinked tray and select an item -> opens Inspector and updates #/map/work/:id
+    fireEvent.click(unlinkedBtn)
+    await waitFor(() => expect(screen.getByText('Backfill webhook audit logs')).toBeTruthy())
+    fireEvent.click(screen.getByText('Backfill webhook audit logs'))
+    await waitFor(() => expect(screen.getByLabelText('Selected work item details')).toBeTruthy())
+    expect(navigated.at(-1)).toBe('#/map/work/wi-orphan')
+
+    // Pivot to Group by Feature
+    fireEvent.click(screen.getByRole('button', { name: 'Group by Feature' }))
+    await waitFor(() => expect(screen.getByText('Progressive Rollouts')).toBeTruthy())
+    expect(screen.getByRole('button', { name: /Not linked to any Feature \(1\)/i })).toBeTruthy()
+  })
+
+  test('persists Focus Bar filters into URL hash and propagates them across Goals, Work, and Decisions', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/focus-options')) {
+        return jsonResponse({
+          products: [{ id: 'prod-core', label: 'Checkout Core', source: 'entity' }],
+          segments: [{ id: 'seg-ent', label: 'Enterprise', source: 'entity' }],
+          owners: [{ id: 'team-plat', label: 'Platform Team' }],
+          lifecycles: [
+            { value: 'active', label: 'Active only' },
+            { value: 'include_drafts', label: 'Include drafts' },
+            { value: 'include_completed', label: 'Include completed' },
+            { value: 'all', label: 'All items' },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal' },
+            { id: 'g-2', title: 'Onboarding 2027', kind_label: 'Goal' },
+          ],
+          edges: [{ id: 'e-1', from_id: 'g-1', to_id: 'g-2', predicate: 'hasPart' }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/work?')) {
+        return jsonResponse({
+          mode: 'roots',
+          group_by: 'goal',
+          groups: [],
+          total_groups: 0,
+          has_more: false,
+          unlinked: { label: 'Not linked to any Goal', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-focus"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Checkout Core' })).toBeTruthy())
+
+    // Select Product + Lifecycle filters -> URL hash and API requests update
+    fireEvent.change(screen.getByLabelText('Filter by product or area'), { target: { value: 'prod-core' } })
+    expect(navigated.at(-1)).toBe('#/map?product=prod-core')
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?') && String(u).includes('product=prod-core')),
+      ).toBe(true),
+    )
+
+    fireEvent.change(screen.getByLabelText('Filter by lifecycle'), { target: { value: 'include_completed' } })
+    expect(navigated.at(-1)).toBe('#/map?product=prod-core&lifecycle=include_completed')
+
+    // Switch to Work lens -> same Focus Bar params are sent to /sense-making/work
+    fireEvent.click(screen.getByRole('button', { name: 'Work' }))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([u]) =>
+            String(u).includes('/sense-making/work?') &&
+            String(u).includes('product=prod-core') &&
+            String(u).includes('lifecycle=include_completed'),
+        ),
+      ).toBe(true),
+    )
+
+    // Clear filters resets URL query params
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(navigated.at(-1)).toBe('#/map/work')
+  })
+
+  test('auto-collapses >10 Standalone Goals tray and supports multi-select bulk placement and Mark top-level', async () => {
+    const standaloneGoals = Array.from({ length: 11 }, (_, idx) => ({
+      id: `g-solo-${idx + 1}`,
+      title: `Standalone Goal ${idx + 1}`,
+      kind_label: 'Goal',
+      status: 'live',
+      ep_state: 'absent',
+    }))
+    const allGoals = [
+      { id: 'g-parent', title: 'North Star 2027', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+      { id: 'g-child', title: 'Sub-goal Alpha', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+      ...standaloneGoals,
+    ]
+    const linkedCalls = []
+    const patchedCalls = []
+
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      if (init.method === 'POST' && s.includes('/relations/link')) {
+        linkedCalls.push(JSON.parse(init.body))
+        return jsonResponse({ ok: true }, 200)
+      }
+      if (init.method === 'PATCH' && s.includes('/sense-making/entities/')) {
+        patchedCalls.push({ url: s, body: JSON.parse(init.body) })
+        return jsonResponse({ ok: true }, 200)
+      }
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: allGoals,
+          edges: [{ id: 'e-parent', from_id: 'g-parent', to_id: 'g-child', predicate: 'hasPart' }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-bulk"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    // Auto-collapsed when >10 standalone goals exist
+    const trayToggle = await waitFor(() =>
+      screen.getByRole('button', { name: /Standalone \/ Unplaced Goals \(11\)/i }),
+    )
+    expect(trayToggle.getAttribute('aria-expanded')).toBe('false')
+
+    // Expand tray -> multi-select 2 standalone goals -> Place 2 selected under North Star 2027
+    fireEvent.click(trayToggle)
+    expect(trayToggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(screen.getByLabelText('Select Standalone Goal 1'))
+    fireEvent.click(screen.getByLabelText('Select Standalone Goal 2'))
+    fireEvent.change(screen.getByLabelText('Target parent goal'), { target: { value: 'g-parent' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Place 2 selected under North Star 2027' }))
+
+    await waitFor(() => expect(linkedCalls).toHaveLength(2))
+    expect(linkedCalls).toEqual([
+      { from_id: 'g-parent', to_id: 'g-solo-1', predicate: 'hasPart' },
+      { from_id: 'g-parent', to_id: 'g-solo-2', predicate: 'hasPart' },
+    ])
+
+    // Mark top-level on Standalone Goal 3 -> patches goalState: 'active' and moves it out of standalone tray
+    fireEvent.click(screen.getByLabelText('Select Standalone Goal 3'))
+    fireEvent.click(screen.getByRole('button', { name: 'Mark top-level' }))
+    await waitFor(() => expect(patchedCalls).toHaveLength(1))
+    expect(patchedCalls[0].url).toContain('/sense-making/entities/g-solo-3')
+    expect(patchedCalls[0].body).toEqual({ goalState: 'active' })
   })
 })

@@ -42,11 +42,20 @@ const CANONICAL_PREDICATE_LABELS = {
 }
 
 const MODEL_FAMILY_LABELS = {
-  actor: 'Actors & teams',
-  offering: 'Model & assets',
+  actor: 'People & teams',
+  offering: 'Business model',
   execution: 'Work & delivery',
   governance: 'Goals & rules',
-  problem: 'Risks & bugs',
+  problem: 'Risks & issues',
+}
+
+const LAYER_DISPLAY_LABELS = {
+  object: 'Business Model',
+  subject: 'People & Teams',
+  event: 'Activity',
+  point: 'Notes & Claims',
+  source: 'Sources',
+  goal: 'Goals',
 }
 
 const BANNED_UI_LABEL_TOKENS = new Set([
@@ -60,6 +69,10 @@ const BANNED_UI_LABEL_TOKENS = new Set([
   'challenges',
   'workspace',
   'notarget',
+  'objectkind',
+  'subjectkind',
+  'pointkind',
+  'eventkind',
 ])
 
 const MEASUREMENT_LABELS = {
@@ -103,7 +116,12 @@ export function sanitizeDisplayText(text, fallback = 'Related link') {
 }
 
 export function familyLabelForKey(family) {
-  return MODEL_FAMILY_LABELS[family] || 'Model & assets'
+  return MODEL_FAMILY_LABELS[family] || 'Business model'
+}
+
+export function layerLabelForKey(layer) {
+  const key = String(layer || '').trim().toLowerCase()
+  return LAYER_DISPLAY_LABELS[key] || 'Business Model'
 }
 
 export function displayPredicateLabel(candidateOrEdge) {

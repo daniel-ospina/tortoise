@@ -7,6 +7,7 @@ import {
   familyLabelForKey,
   isEpistemicEdge,
   isMitigableEdge,
+  layerLabelForKey,
   layoutEntityNeighborhood,
   layoutModelBlueprint,
   layoutModelInstances,
@@ -63,7 +64,6 @@ export function BusinessModelMap({
   loadingMore = false,
   onOpenBlueprint = null,
   onOpenKind = null,
-  onOpenAllEntities = null,
   onLoadMoreInstances = null,
   onOpenEntity = null,
   onOpenGoal = null,
@@ -252,7 +252,7 @@ export function BusinessModelMap({
     const isSelected = inspectedNode?.id === node.id
     const fam = node.family || 'offering'
     const famLabel = familyLabelForKey(fam)
-    const count = Number(node.count || 0)
+    const layerLabel = node.layer ? layerLabelForKey(node.layer) : null
 
     return (
       <article
@@ -261,7 +261,6 @@ export function BusinessModelMap({
         className={[
           'sm-node',
           `sm-family-${fam}`,
-          node.is_empty ? 'sm-node-empty' : '',
           isSelected ? 'sm-selected' : '',
           isDimmed ? 'sm-dimmed' : '',
         ].filter(Boolean).join(' ')}
@@ -280,30 +279,15 @@ export function BusinessModelMap({
       >
         <div className="sm-node-top">
           <span className="sm-kicker">{famLabel}</span>
-          <span className={`sm-pill ${count > 0 ? 'accent' : 'dim'}`}>{count}</span>
+          <span className="sm-pill dim">Schema</span>
         </div>
 
         <h3 className="sm-node-title">{node.title}</h3>
 
         <div className="sm-node-foot">
           <div className="sm-pill-group">
-            {node.layer && <span className="sm-pill">{node.layer}</span>}
-            {Number(node.internal_edge_count || 0) > 0 && (
-              <span className="sm-pill dim">{node.internal_edge_count} internal</span>
-            )}
+            {layerLabel && <span className="sm-pill">{layerLabel}</span>}
           </div>
-          {count > 0 && typeof onOpenKind === 'function' && (
-            <button
-              type="button"
-              className="sm-chip-btn sm-btn-xs"
-              onClick={(ev) => {
-                ev.stopPropagation()
-                onOpenKind(node.canonical_kind)
-              }}
-            >
-              Open instances →
-            </button>
-          )}
         </div>
       </article>
     )
@@ -437,12 +421,12 @@ export function BusinessModelMap({
   }
 
   function renderKindInspector(node) {
-    const count = Number(node.count || 0)
+    const layerLabel = node.layer ? layerLabelForKey(node.layer) : null
     const connectedEdges = layoutEdges.filter(
       (e) => e.from_id === node.id || e.to_id === node.id,
     )
     return (
-      <div className="sm-root" aria-label="Selected kind details">
+      <div className="sm-root" aria-label="Selected concept details">
         <div className="sm-card-header">
           <div style={{ flex: 1, minWidth: 0 }}>
             <span className="sm-kicker">{familyLabelForKey(node.family)}</span>
@@ -459,24 +443,13 @@ export function BusinessModelMap({
         </div>
 
         <div className="sm-pill-group">
-          <span className={`sm-pill ${count > 0 ? 'accent' : 'dim'}`}>{count} items</span>
-          {node.layer && <span className="sm-pill">{node.layer}</span>}
-          {Number(node.internal_edge_count || 0) > 0 && (
-            <span className="sm-pill dim">{node.internal_edge_count} internal links</span>
-          )}
+          <span className="sm-pill dim">Conceptual schema</span>
+          {layerLabel && <span className="sm-pill">{layerLabel}</span>}
         </div>
 
-        {count > 0 && typeof onOpenKind === 'function' && (
-          <div className="sm-pill-group">
-            <button
-              type="button"
-              className="sm-btn primary"
-              onClick={() => onOpenKind(node.canonical_kind)}
-            >
-              Open {count} instances →
-            </button>
-          </div>
-        )}
+        <p className="sm-dim" style={{ margin: 0 }}>
+          Shows how this concept connects across your core and installed packs. Use Goals, Work, or Decisions to browse live items.
+        </p>
 
         {connectedEdges.length > 0 && (
           <div className="sm-inspector-section">
@@ -495,7 +468,7 @@ export function BusinessModelMap({
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
                     <strong style={{ color: '#f8fafc' }}>{other?.title || otherId}</strong>
                     <span className="sm-pill accent">
-                      {displayPredicateLabel(edge)} ({edge.edge_count || 1})
+                      {displayPredicateLabel(edge)}
                     </span>
                   </div>
                 </button>
@@ -813,10 +786,8 @@ export function BusinessModelMap({
     )
   }
 
-  const totalEntities = Number(blueprint?.total_entities || 0)
-  const activeKindCount = Number(blueprint?.active_kind_count || 0)
   const emptyKindCount = Number(blueprint?.empty_kind_count || 0)
-  const kindLabel = instancesPayload?.kind?.kind_label || 'Instances'
+  const kindLabel = instancesPayload?.kind?.kind_label || 'Items'
   const instancesTotal = Number(instancesPayload?.total_count || rawInstances.length)
   const instancesRemaining = Math.max(0, instancesTotal - rawInstances.length)
   const expandBuckets = Array.isArray(neighborhood?.expand_buckets)
@@ -825,9 +796,9 @@ export function BusinessModelMap({
 
   const canvasAriaLabel =
     viewType === 'blueprint'
-      ? 'Model Blueprint spatial map'
+      ? 'Data Model conceptual schema'
       : viewType === 'instances'
-        ? `${kindLabel} instances spatial map`
+        ? `${kindLabel} items spatial map`
         : `${neighborhood?.entity?.title || 'Entity'} neighborhood spatial map`
 
   return (
@@ -849,24 +820,18 @@ export function BusinessModelMap({
           {viewType === 'blueprint' && (
             <>
               <span className="sm-kicker">
-                Model Blueprint ({activeKindCount} kinds · {totalEntities} entities)
+                Data Model · Conceptual schema ({visibleKinds.length} concepts)
               </span>
-              {totalEntities > 0 && typeof onOpenAllEntities === 'function' && (
-                <button
-                  type="button"
-                  className="sm-chip-btn sm-btn-xs"
-                  onClick={onOpenAllEntities}
-                >
-                  All Entities ({totalEntities})
-                </button>
-              )}
+              <span className="sm-dim" style={{ fontSize: 12 }}>
+                Unpopulated reference map of core &amp; installed packs
+              </span>
             </>
           )}
           {viewType === 'instances' && (
             <>
               {typeof onOpenBlueprint === 'function' && (
                 <button type="button" className="sm-chip-btn sm-btn-xs" onClick={onOpenBlueprint}>
-                  ← Model Blueprint
+                  ← Data Model
                 </button>
               )}
               <span className="sm-kicker">
@@ -878,7 +843,7 @@ export function BusinessModelMap({
             <>
               {typeof onOpenBlueprint === 'function' && (
                 <button type="button" className="sm-chip-btn sm-btn-xs" onClick={onOpenBlueprint}>
-                  ← Model Blueprint
+                  ← Data Model
                 </button>
               )}
               {neighborhood?.entity?.canonical_kind && typeof onOpenKind === 'function' && (
@@ -929,14 +894,14 @@ export function BusinessModelMap({
             Feedback loops
           </button>
 
-          {viewType === 'blueprint' && (emptyKindCount > 0 || includeEmpty) && typeof onToggleIncludeEmpty === 'function' && (
+          {viewType === 'blueprint' && (emptyKindCount > 0 || !includeEmpty) && typeof onToggleIncludeEmpty === 'function' && (
             <button
               type="button"
               className={`sm-chip-btn sm-btn-xs ${includeEmpty ? 'active' : ''}`}
               aria-pressed={includeEmpty}
               onClick={onToggleIncludeEmpty}
             >
-              {includeEmpty ? 'Hide unused kinds' : `Show unused kinds (+${emptyKindCount})`}
+              {includeEmpty ? 'All pack concepts' : `Show all pack concepts (+${emptyKindCount})`}
             </button>
           )}
         </div>
@@ -1014,7 +979,7 @@ export function BusinessModelMap({
       )}
 
       {viewType === 'blueprint' && visibleKinds.length === 0 && (
-        <p className="sm-dim">No active kinds match the current filter.</p>
+        <p className="sm-dim">No schema concepts match the current filter.</p>
       )}
       {viewType === 'instances' && visibleInstances.length === 0 && (
         <p className="sm-dim">No items of this kind in the current view yet.</p>

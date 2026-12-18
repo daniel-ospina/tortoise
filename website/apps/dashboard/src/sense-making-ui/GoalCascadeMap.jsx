@@ -73,6 +73,7 @@ export function GoalCascadeMap({
   feeds = null,
   externalInspector = null,
   pickMode = null,
+  topLevelGoalIds = null,
   onZoom = null,
   onShowAllGoals = null,
   onOpenDecision = null,
@@ -84,6 +85,8 @@ export function GoalCascadeMap({
   onPatchEntity = null,
   onPromoteEntity = null,
   onRetractEntity = null,
+  onBulkPlaceGoals = null,
+  onMarkTopLevelGoals = null,
   onOpenDataSources = null,
 }) {
   const [zoomMode, setZoomMode] = useState('Balanced')
@@ -106,6 +109,9 @@ export function GoalCascadeMap({
   const [actionError, setActionError] = useState('')
   const [retractNotice, setRetractNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [selectedStandaloneIds, setSelectedStandaloneIds] = useState(() => new Set())
+  const [bulkTargetGoalId, setBulkTargetGoalId] = useState('')
+  const [standaloneTrayPref, setStandaloneTrayPref] = useState(null)
 
   const root = cascade?.root || null
   const rootId = root?.id || ''
@@ -117,6 +123,9 @@ export function GoalCascadeMap({
     setEditingId(null)
     setTargetFormOpen(false)
     setConfirmRetractId(null)
+    setSelectedStandaloneIds(new Set())
+    setBulkTargetGoalId('')
+    setStandaloneTrayPref(null)
   }, [overviewKey])
   const overviewGoals = useMemo(
     () => (Array.isArray(overview?.goals) ? overview.goals : []),
@@ -130,6 +139,61 @@ export function GoalCascadeMap({
     () => overviewGoals.filter((g) => showDrafts || (!g.is_draft && g.status !== 'draft')),
     [overviewGoals, showDrafts],
   )
+  const { connectedOverviewGoals, standaloneOverviewGoals } = useMemo(() => {
+    if (!isOverview) {
+      return { connectedOverviewGoals: [], standaloneOverviewGoals: [] }
+    }
+    const validIds = new Set(visibleOverviewGoals.map((g) => g.id))
+    const connectedIds = new Set()
+    for (const e of overviewEdges) {
+      if (e?.from_id && e?.to_id && e.from_id !== e.to_id && validIds.has(e.from_id) && validIds.has(e.to_id)) {
+        connectedIds.add(e.from_id)
+        connectedIds.add(e.to_id)
+      }
+    }
+    const topSet = topLevelGoalIds instanceof Set ? topLevelGoalIds : new Set(Array.isArray(topLevelGoalIds) ? topLevelGoalIds : [])
+    const connected = []
+    const standalone = []
+    for (const g of visibleOverviewGoals) {
+      if (connectedIds.has(g.id) || topSet.has(g.id)) {
+        connected.push(g)
+      } else {
+        standalone.push(g)
+      }
+    }
+    return { connectedOverviewGoals: connected, standaloneOverviewGoals: standalone }
+  }, [isOverview, visibleOverviewGoals, overviewEdges, topLevelGoalIds])
+
+  const standaloneTrayOpen =
+    standaloneTrayPref !== null ? standaloneTrayPref : standaloneOverviewGoals.length <= 10
+
+  useEffect(() => {
+    const visibleStandaloneIds = new Set(standaloneOverviewGoals.map((g) => g.id))
+    setSelectedStandaloneIds((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Set()
+      for (const id of prev) {
+        if (visibleStandaloneIds.has(id)) {
+          next.add(id)
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [standaloneOverviewGoals])
+
+  const bulkTargetCandidates = useMemo(
+    () => visibleOverviewGoals.filter((g) => g?.id && !selectedStandaloneIds.has(g.id)),
+    [visibleOverviewGoals, selectedStandaloneIds],
+  )
+
+  useEffect(() => {
+    if (bulkTargetGoalId && !bulkTargetCandidates.some((g) => g.id === bulkTargetGoalId)) {
+      setBulkTargetGoalId('')
+    }
+  }, [bulkTargetGoalId, bulkTargetCandidates])
   const parentContexts = Array.isArray(cascade?.parent_contexts) ? cascade.parent_contexts : []
   const indicators = Array.isArray(cascade?.indicators) ? cascade.indicators : []
   const orphanTargets = Array.isArray(cascade?.targets) ? cascade.targets : []
@@ -149,7 +213,7 @@ export function GoalCascadeMap({
     () => (
       isOverview
         ? layoutGoalsOverview({
-            goals: visibleOverviewGoals,
+            goals: connectedOverviewGoals,
             edges: overviewEdges,
             zoomMode,
           })
@@ -166,7 +230,7 @@ export function GoalCascadeMap({
             indicators,
           })
     ),
-    [isOverview, visibleOverviewGoals, overviewEdges, root, visibleRawNodes, rawEdges, relatedNeighbors, showRelated, collapsedIds, expandedFoldGroups, keepNodeId, zoomMode, indicators],
+    [isOverview, connectedOverviewGoals, overviewEdges, root, visibleRawNodes, rawEdges, relatedNeighbors, showRelated, collapsedIds, expandedFoldGroups, keepNodeId, zoomMode, indicators],
   )
 
   const focusLineage = useMemo(() => {
@@ -271,6 +335,42 @@ export function GoalCascadeMap({
       setRetractNotice(res?.label || 'Item retracted and archived.')
     } catch (err) {
       setActionError(err?.message || 'Could not retract item.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleBulkPlace() {
+    if (
+      !bulkTargetGoalId ||
+      selectedStandaloneIds.size === 0 ||
+      typeof onBulkPlaceGoals !== 'function'
+    ) {
+      return
+    }
+    setBusy(true)
+    setActionError('')
+    try {
+      await onBulkPlaceGoals([...selectedStandaloneIds], bulkTargetGoalId)
+      setSelectedStandaloneIds(new Set())
+      setBulkTargetGoalId('')
+    } catch (err) {
+      setActionError(err?.message || 'Could not place selected goals.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleMarkTopLevel() {
+    if (selectedStandaloneIds.size === 0 || typeof onMarkTopLevelGoals !== 'function') return
+    setBusy(true)
+    setActionError('')
+    try {
+      const targets = standaloneOverviewGoals.filter((g) => selectedStandaloneIds.has(g.id))
+      await onMarkTopLevelGoals(targets)
+      setSelectedStandaloneIds(new Set())
+    } catch (err) {
+      setActionError(err?.message || 'Could not mark selected goals as top-level.')
     } finally {
       setBusy(false)
     }
@@ -978,47 +1078,55 @@ export function GoalCascadeMap({
       )}
 
       <div className={`sm-workspace ${inspectorOpen ? 'has-inspector' : ''}`}>
-        <SpatialCanvas
-          layout={layout}
-          focalKey={isOverview ? `overview:${visibleOverviewGoals.map((g) => g.id).join(',')}:${zoomMode}` : `${rootId}:${zoomMode}`}
-          focusLineage={focusLineage}
-          selectedEdgeId={inspectedEdge?.id || inspectedEdge?._key || null}
-          pickMode={pickMode}
-          canWrite={canWrite}
-          onSelectEdge={handleEdgeSelect}
-          onMitigateEdge={onMitigateEdge}
-          onBackgroundClick={() => {
-            if (!pickMode?.active && !externalInspector) setInspectorTarget(null)
-          }}
-          ariaLabel={isOverview ? 'All goals overview map' : 'Goal cascade spatial map'}
-        >
-          {layout.nodes.map((node) => renderSpatialNode(node))}
+        {(!isOverview || connectedOverviewGoals.length > 0) ? (
+          <SpatialCanvas
+            layout={layout}
+            focalKey={isOverview ? `overview:${connectedOverviewGoals.map((g) => g.id).join(',')}:${zoomMode}` : `${rootId}:${zoomMode}`}
+            focusLineage={focusLineage}
+            selectedEdgeId={inspectedEdge?.id || inspectedEdge?._key || null}
+            pickMode={pickMode}
+            canWrite={canWrite}
+            onSelectEdge={handleEdgeSelect}
+            onMitigateEdge={onMitigateEdge}
+            onBackgroundClick={() => {
+              if (!pickMode?.active && !externalInspector) setInspectorTarget(null)
+            }}
+            ariaLabel={isOverview ? 'All goals overview map' : 'Goal cascade spatial map'}
+          >
+            {layout.nodes.map((node) => renderSpatialNode(node))}
 
-          {layout.stubs.map((stub) => (
-            <button
-              key={stub.id}
-              type="button"
-              className={`sm-stub ${hasFocusDimming && !focusLineage.nodeIds.has(stub.parentId) ? 'sm-dimmed' : ''}`}
-              style={{
-                left: `${stub.x}px`,
-                top: `${stub.y}px`,
-                width: `${stub.w}px`,
-                height: `${stub.h}px`,
-              }}
-              onClick={(ev) => {
-                ev.stopPropagation()
-                setExpandedFoldGroups((prev) => {
-                  const next = new Set(prev)
-                  if (next.has(stub.parentId)) next.delete(stub.parentId)
-                  else next.add(stub.parentId)
-                  return next
-                })
-              }}
-            >
-              {stub.label}
-            </button>
-          ))}
-        </SpatialCanvas>
+            {layout.stubs.map((stub) => (
+              <button
+                key={stub.id}
+                type="button"
+                className={`sm-stub ${hasFocusDimming && !focusLineage.nodeIds.has(stub.parentId) ? 'sm-dimmed' : ''}`}
+                style={{
+                  left: `${stub.x}px`,
+                  top: `${stub.y}px`,
+                  width: `${stub.w}px`,
+                  height: `${stub.h}px`,
+                }}
+                onClick={(ev) => {
+                  ev.stopPropagation()
+                  setExpandedFoldGroups((prev) => {
+                    const next = new Set(prev)
+                    if (next.has(stub.parentId)) next.delete(stub.parentId)
+                    else next.add(stub.parentId)
+                    return next
+                  })
+                }}
+              >
+                {stub.label}
+              </button>
+            ))}
+          </SpatialCanvas>
+        ) : (
+          <div className="sm-card" role="region" aria-label="Connected goals overview">
+            <p className="sm-dim" style={{ margin: 0 }}>
+              No connected goal trees yet. Place standalone goals below under a parent goal or mark them top-level to build your hierarchy.
+            </p>
+          </div>
+        )}
 
         {inspectorOpen && (
           <aside className="sm-inspector" aria-label="Inspector panel">
@@ -1026,6 +1134,173 @@ export function GoalCascadeMap({
           </aside>
         )}
       </div>
+
+      {isOverview && standaloneOverviewGoals.length > 0 && (
+        <section className="sm-tray" aria-label="Standalone and unplaced goals">
+          <button
+            type="button"
+            className="sm-tray-header"
+            aria-expanded={standaloneTrayOpen}
+            onClick={() => setStandaloneTrayPref(!standaloneTrayOpen)}
+          >
+            <span>
+              {standaloneTrayOpen ? '▾' : '▸'} Standalone / Unplaced Goals ({standaloneOverviewGoals.length})
+            </span>
+            <span className="sm-dim" style={{ fontSize: 11.5, fontWeight: 400 }}>
+              {standaloneTrayOpen ? 'Hide standalone goals' : 'Expand to organize or place'}
+            </span>
+          </button>
+
+          {standaloneTrayOpen && (
+            <div className="sm-tray-body">
+              {canWrite && (
+                <div className="sm-bulk-bar" role="region" aria-label="Bulk organize standalone goals">
+                  <div className="sm-pill-group">
+                    <button
+                      type="button"
+                      className="sm-chip-btn sm-btn-xs"
+                      onClick={() => {
+                        if (selectedStandaloneIds.size === standaloneOverviewGoals.length) {
+                          setSelectedStandaloneIds(new Set())
+                        } else {
+                          setSelectedStandaloneIds(new Set(standaloneOverviewGoals.map((g) => g.id)))
+                        }
+                      }}
+                    >
+                      {selectedStandaloneIds.size === standaloneOverviewGoals.length ? 'Clear selection' : 'Select all'}
+                    </button>
+                    {selectedStandaloneIds.size > 0 && (
+                      <span className="sm-pill accent">
+                        {selectedStandaloneIds.size} selected
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedStandaloneIds.size > 0 && (
+                    <div className="sm-pill-group">
+                      <select
+                        className="sm-select"
+                        aria-label="Target parent goal"
+                        value={bulkTargetGoalId}
+                        onChange={(e) => setBulkTargetGoalId(e.target.value)}
+                      >
+                        <option value="">Choose parent goal…</option>
+                        {bulkTargetCandidates.map((cand) => (
+                          <option key={cand.id} value={cand.id}>
+                            {cand.title}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="sm-btn primary sm-btn-xs"
+                        disabled={busy || !bulkTargetGoalId || typeof onBulkPlaceGoals !== 'function'}
+                        onClick={handleBulkPlace}
+                      >
+                        {(() => {
+                          const targetObj = bulkTargetCandidates.find((c) => c.id === bulkTargetGoalId)
+                          const n = selectedStandaloneIds.size
+                          return targetObj
+                            ? `Place ${n} selected under ${targetObj.title}`
+                            : `Place ${n} selected`
+                        })()}
+                      </button>
+                      <button
+                        type="button"
+                        className="sm-chip-btn sm-btn-xs"
+                        disabled={busy || typeof onMarkTopLevelGoals !== 'function'}
+                        onClick={handleMarkTopLevel}
+                      >
+                        Mark top-level
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="sm-standalone-grid">
+                {standaloneOverviewGoals.map((goal) => {
+                  const st = statusBadgeForNode(goal)
+                  const cf = confidenceBadgeForNode(goal)
+                  const isChecked = selectedStandaloneIds.has(goal.id)
+                  const isSelected = inspectorTarget?.type === 'node' && inspectorTarget.id === goal.id
+                  return (
+                    <article
+                      key={goal.id}
+                      aria-label={goal.title}
+                      className={`sm-standalone-card ${cardToneClass(goal, false)} ${isSelected ? 'selected' : ''}`}
+                      onClick={() => handleNodeClick({ ...goal, isOverviewGoal: true })}
+                    >
+                      <div className="sm-node-top">
+                        {canWrite ? (
+                          <label
+                            className="sm-standalone-check"
+                            onClick={(ev) => ev.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${goal.title}`}
+                              checked={isChecked}
+                              onChange={(ev) => {
+                                const checked = ev.target.checked
+                                setSelectedStandaloneIds((prev) => {
+                                  const next = new Set(prev)
+                                  if (checked) next.add(goal.id)
+                                  else next.delete(goal.id)
+                                  return next
+                                })
+                              }}
+                            />
+                            <span className="sm-kicker">{goal.kind_label || 'Goal'}</span>
+                          </label>
+                        ) : (
+                          <span className="sm-kicker">{goal.kind_label || 'Goal'}</span>
+                        )}
+
+                        {typeof onZoom === 'function' && (
+                          <button
+                            type="button"
+                            className="sm-chip-btn sm-btn-xs"
+                            aria-label={`Zoom into ${goal.title}`}
+                            onClick={(ev) => {
+                              ev.stopPropagation()
+                              onZoom(goal.id)
+                            }}
+                          >
+                            Zoom ↗
+                          </button>
+                        )}
+                      </div>
+
+                      <h3 className="sm-node-title">{goal.title}</h3>
+
+                      <div className="sm-node-foot">
+                        <div className="sm-pill-group">
+                          <span className={`sm-pill ${st.tone}`}>{st.label}</span>
+                          <span className={`sm-pill ${cf.tone}`}>{cf.label}</span>
+                        </div>
+                        {canWrite && goal.is_draft && typeof onPromoteEntity === 'function' && (
+                          <button
+                            type="button"
+                            className="sm-btn primary sm-btn-xs"
+                            disabled={busy}
+                            onClick={(ev) => {
+                              ev.stopPropagation()
+                              handlePromote(goal.id)
+                            }}
+                          >
+                            Publish
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {!isOverview && visibleRawNodes.length === 0 && (
         <p className="sm-dim">No child initiatives or sub-goals linked at this zoom level yet.</p>
