@@ -921,12 +921,13 @@ def _t_bars(art, header):
 
 
 def _t_sensitivity(art, header):
-    """TWO mass columns (#14162 F3).
+    """TWO mass columns and TWO flattening columns.
 
-    `zipf_masses` normalises by population size, so the same exponent over 711
+    `zipf_masses` normalises by population size, so the same exponent over 826
     `:Point` nodes and 1000 `:Object` nodes is NOT the same curve — the record
     printed `:Point`'s column under a sentence claiming it covered both. The
-    flattening column is printed once, so both labels must agree first.
+    flattening column can also differ per label for the same reason, so each
+    label gets its own column rather than one shared cell.
     """
     notes = {"0.6": " (flatter than `:Point`'s fit)", "1.2": " (steeper than either)"}
     rows = []
@@ -935,18 +936,17 @@ def _t_sensitivity(art, header):
         cells = [_pct(art["labels"][label]["sensitivity"]["rows"][key]
                       ["fitted_curve_covered_mass"]["0.1"])
                  for label in ("point", "object")]
-        flat = {label: art["labels"][label]["sensitivity"]["rows"][key]["flattening_at_150mb"]
-                for label in ("point", "object")}
-        widths = {(block or {}).get("w_mb") for block in flat.values()}
-        assert len(widths) == 1, f"{key}: the labels' flattening column disagrees — {flat}"
-        width = widths.pop()
-        cells.append("never" if width is None else f"{_num(width)} MB")
+        for label in ("point", "object"):
+            flat = art["labels"][label]["sensitivity"]["rows"][key]["flattening_at_150mb"]
+            width = (flat or {}).get("w_mb")
+            cells.append("never" if width is None else f"{_num(width)} MB")
         rows.append((key + notes.get(key, ""), cells))
     rows.append(("observed", [
         f"{_pct(art['labels']['point']['mass']['top_10pct_share'])}"
         f" (fit {_num(art['labels']['point']['mass']['fitted_zipf_exponent'], 2)})",
         f"{_pct(art['labels']['object']['mass']['top_10pct_share'])}"
         f" (fit {_num(art['labels']['object']['mass']['fitted_zipf_exponent'], 2)})",
+        "see §5",
         "see §5",
     ]))
     return rows
@@ -1683,24 +1683,24 @@ def test_coverage_for_miss_reports_the_smallest_covering_grid_point():
 # ── the pins that guard the PROSE claims a cell pin cannot reach ──────────────
 
 def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
-    """The `10.2 – 12.2 pp per doubling` range is scoped to AFTER the first step.
+    """The `10.7 – 12.1 pp per doubling` range is scoped to AFTER the first step.
 
-    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `13.8` cell, so
+    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `13.1` cell, so
     reverting §3's scoping to "at every size" left every other pin green (measured: 71/71 on
     `d5bc1df8`). The claim is mechanically checkable — the artifact holds the first doubling's
     gain and it lies OUTSIDE the printed range — so a sentence that prints the range without
     excluding that step is a sentence the artifact refutes.
 
-    ⚠️ **A re-cut must RE-DERIVE `lo`/`hi`, not leave them.** They were `10.4, 12.0` until the
-    2026-12-06 re-cut moved the gains; left alone, the loop below matched no paragraph and the
-    pin went inert while `81/81` stayed green — a false PASS in the one pin written for this
-    sentence. The premise assert catches only a MOVED ARTIFACT, never a stale bound, which is
-    why the values are named in the docstring as well as the code.
+    ⚠️ **A re-cut must RE-DERIVE `lo`/`hi`, not leave them.** They were `10.4, 12.0`, then
+    `10.2, 12.2` until the 2026-12-18 re-cut moved the gains; left alone, the loop below
+    matched no paragraph and the pin went inert while the suite stayed green — a false PASS in
+    the one pin written for this sentence. The premise assert catches only a MOVED ARTIFACT,
+    never a stale bound, which is why the values are named in the docstring as well as the code.
     """
     art = _artifact()
     first = next(g for g in art["labels"]["object"]["flattening"]["scale_free"]["gains"]
                  if round(g["from_coverage"], 4) == 0.05 and round(g["to_coverage"], 4) == 0.1)
-    lo, hi = 10.2, 12.2
+    lo, hi = 10.7, 12.1
     assert not (lo <= first["pp_removed"] <= hi), (
         "the premise moved: the first doubling no longer sits outside the range, so this pin "
         f"has lost its subject ({first['pp_removed']} pp vs {lo}–{hi})")

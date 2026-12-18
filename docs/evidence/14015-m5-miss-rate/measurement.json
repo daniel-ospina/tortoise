@@ -7,26 +7,26 @@
   "consumed_by": "#13989 (the working-set allowance)",
   "corpus": {
     "corpus": {
-      "files": 41,
-      "files_contributed": 41,
-      "lines": 779,
-      "parse_errors": 1,
+      "files": 45,
+      "files_contributed": 45,
+      "lines": 801,
+      "parse_errors": 0,
       "records_without_text": 0
     },
     "names_harvested": {
-      "definite": 233173,
-      "ident": 19833,
-      "path": 8431
+      "definite": 257328,
+      "ident": 21724,
+      "path": 8393
     },
     "point_build": {
-      "built": 816,
-      "duplicate_span": 30,
+      "built": 826,
+      "duplicate_span": 18,
       "kept": 900,
-      "no_span": 54,
+      "no_span": 56,
       "requested": 900,
       "sanitised_out": 0,
-      "texts_considered": 1390,
-      "too_short": 490
+      "texts_considered": 1303,
+      "too_short": 403
     }
   },
   "coverage_map": {
@@ -39,73 +39,73 @@
       "curve": [
         {
           "coverage": 0.02,
-          "covered_mass": 0.572065,
-          "fault_in_rate": 0.427935
+          "covered_mass": 0.546062,
+          "fault_in_rate": 0.453938
         },
         {
           "coverage": 0.05,
-          "covered_mass": 0.622195,
-          "fault_in_rate": 0.377805
+          "covered_mass": 0.600483,
+          "fault_in_rate": 0.399517
         },
         {
           "coverage": 0.1,
-          "covered_mass": 0.66556,
-          "fault_in_rate": 0.33444
+          "covered_mass": 0.646836,
+          "fault_in_rate": 0.353164
         },
         {
           "coverage": 0.15,
-          "covered_mass": 0.700428,
-          "fault_in_rate": 0.299572
+          "covered_mass": 0.683932,
+          "fault_in_rate": 0.316068
         },
         {
           "coverage": 0.2,
-          "covered_mass": 0.718051,
-          "fault_in_rate": 0.281949
+          "covered_mass": 0.70322,
+          "fault_in_rate": 0.29678
         },
         {
           "coverage": 0.25,
-          "covered_mass": 0.735671,
-          "fault_in_rate": 0.264329
+          "covered_mass": 0.721768,
+          "fault_in_rate": 0.278232
         },
         {
           "coverage": 0.3,
-          "covered_mass": 0.753294,
-          "fault_in_rate": 0.246706
+          "covered_mass": 0.740316,
+          "fault_in_rate": 0.259684
         },
         {
           "coverage": 0.4,
-          "covered_mass": 0.788537,
-          "fault_in_rate": 0.211463
+          "covered_mass": 0.777414,
+          "fault_in_rate": 0.222586
         },
         {
           "coverage": 0.5,
-          "covered_mass": 0.82378,
-          "fault_in_rate": 0.17622
+          "covered_mass": 0.814512,
+          "fault_in_rate": 0.185488
         },
         {
           "coverage": 0.6,
-          "covered_mass": 0.859025,
-          "fault_in_rate": 0.140975
+          "covered_mass": 0.85161,
+          "fault_in_rate": 0.14839
         },
         {
           "coverage": 0.7,
-          "covered_mass": 0.894269,
-          "fault_in_rate": 0.105731
+          "covered_mass": 0.888708,
+          "fault_in_rate": 0.111292
         },
         {
           "coverage": 0.8,
-          "covered_mass": 0.929512,
-          "fault_in_rate": 0.070488
+          "covered_mass": 0.925804,
+          "fault_in_rate": 0.074196
         },
         {
           "coverage": 0.9,
-          "covered_mass": 0.964757,
-          "fault_in_rate": 0.035243
+          "covered_mass": 0.962902,
+          "fault_in_rate": 0.037098
         },
         {
           "coverage": 0.95,
-          "covered_mass": 0.982378,
-          "fault_in_rate": 0.017622
+          "covered_mass": 0.981452,
+          "fault_in_rate": 0.018548
         },
         {
           "coverage": 1.0,
@@ -114,80 +114,80 @@
         }
       ],
       "fitted_zipf_exponent": 0.85,
-      "nodes": 233173,
-      "total_mass": 661601
+      "nodes": 257328,
+      "total_mass": 693652
     },
     "ident": {
       "curve": [
         {
           "coverage": 0.02,
-          "covered_mass": 0.522091,
-          "fault_in_rate": 0.477909
+          "covered_mass": 0.510597,
+          "fault_in_rate": 0.489403
         },
         {
           "coverage": 0.05,
-          "covered_mass": 0.631063,
-          "fault_in_rate": 0.368937
+          "covered_mass": 0.617025,
+          "fault_in_rate": 0.382975
         },
         {
           "coverage": 0.1,
-          "covered_mass": 0.73044,
-          "fault_in_rate": 0.26956
+          "covered_mass": 0.716441,
+          "fault_in_rate": 0.283559
         },
         {
           "coverage": 0.15,
-          "covered_mass": 0.791647,
-          "fault_in_rate": 0.208353
+          "covered_mass": 0.779002,
+          "fault_in_rate": 0.220998
         },
         {
           "coverage": 0.2,
-          "covered_mass": 0.834557,
-          "fault_in_rate": 0.165443
+          "covered_mass": 0.823086,
+          "fault_in_rate": 0.176914
         },
         {
           "coverage": 0.25,
-          "covered_mass": 0.866149,
-          "fault_in_rate": 0.133851
+          "covered_mass": 0.856171,
+          "fault_in_rate": 0.143829
         },
         {
           "coverage": 0.3,
-          "covered_mass": 0.889884,
-          "fault_in_rate": 0.110116
+          "covered_mass": 0.881631,
+          "fault_in_rate": 0.118369
         },
         {
           "coverage": 0.4,
-          "covered_mass": 0.92374,
-          "fault_in_rate": 0.07626
+          "covered_mass": 0.917833,
+          "fault_in_rate": 0.082167
         },
         {
           "coverage": 0.5,
-          "covered_mass": 0.94544,
-          "fault_in_rate": 0.05456
+          "covered_mass": 0.941522,
+          "fault_in_rate": 0.058478
         },
         {
           "coverage": 0.6,
-          "covered_mass": 0.960706,
-          "fault_in_rate": 0.039294
+          "covered_mass": 0.958638,
+          "fault_in_rate": 0.041362
         },
         {
           "coverage": 0.7,
-          "covered_mass": 0.970528,
-          "fault_in_rate": 0.029472
+          "covered_mass": 0.968981,
+          "fault_in_rate": 0.031019
         },
         {
           "coverage": 0.8,
-          "covered_mass": 0.98035,
-          "fault_in_rate": 0.01965
+          "covered_mass": 0.979319,
+          "fault_in_rate": 0.020681
         },
         {
           "coverage": 0.9,
-          "covered_mass": 0.990178,
-          "fault_in_rate": 0.009822
+          "covered_mass": 0.989662,
+          "fault_in_rate": 0.010338
         },
         {
           "coverage": 0.95,
-          "covered_mass": 0.995086,
-          "fault_in_rate": 0.004914
+          "covered_mass": 0.994831,
+          "fault_in_rate": 0.005169
         },
         {
           "coverage": 1.0,
@@ -196,80 +196,80 @@
         }
       ],
       "fitted_zipf_exponent": 0.95,
-      "nodes": 19833,
-      "total_mass": 201888
+      "nodes": 21724,
+      "total_mass": 210097
     },
     "path": {
       "curve": [
         {
           "coverage": 0.02,
-          "covered_mass": 0.524521,
-          "fault_in_rate": 0.475479
+          "covered_mass": 0.518779,
+          "fault_in_rate": 0.481221
         },
         {
           "coverage": 0.05,
-          "covered_mass": 0.676113,
-          "fault_in_rate": 0.323887
+          "covered_mass": 0.66299,
+          "fault_in_rate": 0.33701
         },
         {
           "coverage": 0.1,
-          "covered_mass": 0.782002,
-          "fault_in_rate": 0.217998
+          "covered_mass": 0.775299,
+          "fault_in_rate": 0.224701
         },
         {
           "coverage": 0.15,
-          "covered_mass": 0.838297,
-          "fault_in_rate": 0.161703
+          "covered_mass": 0.834553,
+          "fault_in_rate": 0.165447
         },
         {
           "coverage": 0.2,
-          "covered_mass": 0.874931,
-          "fault_in_rate": 0.125069
+          "covered_mass": 0.872948,
+          "fault_in_rate": 0.127052
         },
         {
           "coverage": 0.25,
-          "covered_mass": 0.90033,
-          "fault_in_rate": 0.09967
+          "covered_mass": 0.899374,
+          "fault_in_rate": 0.100626
         },
         {
           "coverage": 0.3,
-          "covered_mass": 0.919058,
-          "fault_in_rate": 0.080942
+          "covered_mass": 0.918561,
+          "fault_in_rate": 0.081439
         },
         {
           "coverage": 0.4,
-          "covered_mass": 0.943464,
-          "fault_in_rate": 0.056536
+          "covered_mass": 0.942989,
+          "fault_in_rate": 0.057011
         },
         {
           "coverage": 0.5,
-          "covered_mass": 0.957719,
-          "fault_in_rate": 0.042281
+          "covered_mass": 0.957211,
+          "fault_in_rate": 0.042789
         },
         {
           "coverage": 0.6,
-          "covered_mass": 0.966175,
-          "fault_in_rate": 0.033825
+          "covered_mass": 0.965775,
+          "fault_in_rate": 0.034225
         },
         {
           "coverage": 0.7,
-          "covered_mass": 0.974631,
-          "fault_in_rate": 0.025369
+          "covered_mass": 0.974329,
+          "fault_in_rate": 0.025671
         },
         {
           "coverage": 0.8,
-          "covered_mass": 0.983087,
-          "fault_in_rate": 0.016913
+          "covered_mass": 0.982882,
+          "fault_in_rate": 0.017118
         },
         {
           "coverage": 0.9,
-          "covered_mass": 0.991544,
-          "fault_in_rate": 0.008456
+          "covered_mass": 0.991446,
+          "fault_in_rate": 0.008554
         },
         {
           "coverage": 0.95,
-          "covered_mass": 0.995767,
-          "fault_in_rate": 0.004233
+          "covered_mass": 0.995718,
+          "fault_in_rate": 0.004282
         },
         {
           "coverage": 1.0,
@@ -277,13 +277,13 @@
           "fault_in_rate": 0.0
         }
       ],
-      "fitted_zipf_exponent": 1.05,
-      "nodes": 8431,
-      "total_mass": 99689
+      "fitted_zipf_exponent": 1.0,
+      "nodes": 8393,
+      "total_mass": 98086
     }
   },
-  "generated_at": "2026-12-06T19:41:05Z",
-  "git_head": "e04e89e8dcc8eb2449778b454cc53093f96490d8",
+  "generated_at": "2026-12-18T22:00:17Z",
+  "git_head": "33f69616666ed9e40bac46b670016858327e764b",
   "issue": 14015,
   "labels": {
     "object": {
@@ -311,115 +311,115 @@
         "mass@0.1|mass": {
           "coverage_delivered": 0.1,
           "coverage_requested": 0.1,
-          "empty_rate": 0.324,
-          "fault_in_rate": 0.652,
+          "empty_rate": 0.184,
+          "fault_in_rate": 0.344,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.652,
+          "miss": 0.344,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 87,
-          "resident_query_share": 0.348
+          "resident_queries": 164,
+          "resident_query_share": 0.656
         },
         "mass@0.1|uniform": {
           "coverage_delivered": 0.1,
           "coverage_requested": 0.1,
-          "empty_rate": 0.528,
-          "fault_in_rate": 0.936,
+          "empty_rate": 0.468,
+          "fault_in_rate": 0.94,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.936,
+          "miss": 0.94,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 16,
-          "resident_query_share": 0.064
+          "resident_queries": 15,
+          "resident_query_share": 0.06
         },
         "mass@0.25|mass": {
           "coverage_delivered": 0.25,
           "coverage_requested": 0.25,
-          "empty_rate": 0.14,
-          "fault_in_rate": 0.424,
+          "empty_rate": 0.076,
+          "fault_in_rate": 0.18,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.424,
+          "miss": 0.18,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 144,
-          "resident_query_share": 0.576
+          "resident_queries": 205,
+          "resident_query_share": 0.82
         },
         "mass@0.25|uniform": {
           "coverage_delivered": 0.25,
           "coverage_requested": 0.25,
-          "empty_rate": 0.376,
-          "fault_in_rate": 0.784,
+          "empty_rate": 0.288,
+          "fault_in_rate": 0.772,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.784,
+          "miss": 0.772,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 54,
-          "resident_query_share": 0.216
+          "resident_queries": 57,
+          "resident_query_share": 0.228
         },
         "mass@0.5|mass": {
           "coverage_delivered": 0.5,
           "coverage_requested": 0.5,
-          "empty_rate": 0.068,
-          "fault_in_rate": 0.196,
+          "empty_rate": 0.036,
+          "fault_in_rate": 0.088,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.196,
+          "miss": 0.088,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 201,
-          "resident_query_share": 0.804
+          "resident_queries": 228,
+          "resident_query_share": 0.912
         },
         "mass@0.5|uniform": {
           "coverage_delivered": 0.5,
           "coverage_requested": 0.5,
-          "empty_rate": 0.228,
-          "fault_in_rate": 0.496,
+          "empty_rate": 0.164,
+          "fault_in_rate": 0.504,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.496,
+          "miss": 0.504,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 126,
-          "resident_query_share": 0.504
+          "resident_queries": 124,
+          "resident_query_share": 0.496
         },
         "mass@0.75|mass": {
           "coverage_delivered": 0.75,
           "coverage_requested": 0.75,
-          "empty_rate": 0.028,
-          "fault_in_rate": 0.08,
+          "empty_rate": 0.008,
+          "fault_in_rate": 0.032,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.08,
+          "miss": 0.032,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 230,
-          "resident_query_share": 0.92
+          "resident_queries": 242,
+          "resident_query_share": 0.968
         },
         "mass@0.75|uniform": {
           "coverage_delivered": 0.75,
           "coverage_requested": 0.75,
-          "empty_rate": 0.116,
-          "fault_in_rate": 0.284,
+          "empty_rate": 0.072,
+          "fault_in_rate": 0.268,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.284,
+          "miss": 0.268,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 179,
-          "resident_query_share": 0.716
+          "resident_queries": 183,
+          "resident_query_share": 0.732
         },
         "uniform@0.1|mass": {
           "coverage_delivered": 0.1,
           "coverage_requested": 0.1,
-          "empty_rate": 0.456,
-          "fault_in_rate": 0.9,
+          "empty_rate": 0.5,
+          "fault_in_rate": 0.904,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.9,
+          "miss": 0.904,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 25,
-          "resident_query_share": 0.1
+          "resident_queries": 24,
+          "resident_query_share": 0.096
         },
         "uniform@0.1|uniform": {
           "coverage_delivered": 0.1,
           "coverage_requested": 0.1,
-          "empty_rate": 0.5,
+          "empty_rate": 0.46,
           "fault_in_rate": 0.912,
           "found_deep_of_demoted": 0.0,
           "miss": 0.912,
@@ -431,19 +431,19 @@
         "uniform@0.25|mass": {
           "coverage_delivered": 0.25,
           "coverage_requested": 0.25,
-          "empty_rate": 0.28,
-          "fault_in_rate": 0.764,
+          "empty_rate": 0.3,
+          "fault_in_rate": 0.78,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.764,
+          "miss": 0.78,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 59,
-          "resident_query_share": 0.236
+          "resident_queries": 55,
+          "resident_query_share": 0.22
         },
         "uniform@0.25|uniform": {
           "coverage_delivered": 0.25,
           "coverage_requested": 0.25,
-          "empty_rate": 0.328,
+          "empty_rate": 0.308,
           "fault_in_rate": 0.764,
           "found_deep_of_demoted": 0.0,
           "miss": 0.764,
@@ -455,19 +455,19 @@
         "uniform@0.5|mass": {
           "coverage_delivered": 0.5,
           "coverage_requested": 0.5,
-          "empty_rate": 0.152,
-          "fault_in_rate": 0.54,
+          "empty_rate": 0.112,
+          "fault_in_rate": 0.568,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.54,
+          "miss": 0.568,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 115,
-          "resident_query_share": 0.46
+          "resident_queries": 108,
+          "resident_query_share": 0.432
         },
         "uniform@0.5|uniform": {
           "coverage_delivered": 0.5,
           "coverage_requested": 0.5,
-          "empty_rate": 0.156,
+          "empty_rate": 0.152,
           "fault_in_rate": 0.492,
           "found_deep_of_demoted": 0.0,
           "miss": 0.492,
@@ -479,19 +479,19 @@
         "uniform@0.75|mass": {
           "coverage_delivered": 0.75,
           "coverage_requested": 0.75,
-          "empty_rate": 0.068,
-          "fault_in_rate": 0.28,
+          "empty_rate": 0.032,
+          "fault_in_rate": 0.268,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.28,
+          "miss": 0.268,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 180,
-          "resident_query_share": 0.72
+          "resident_queries": 183,
+          "resident_query_share": 0.732
         },
         "uniform@0.75|uniform": {
           "coverage_delivered": 0.75,
           "coverage_requested": 0.75,
-          "empty_rate": 0.076,
+          "empty_rate": 0.084,
           "fault_in_rate": 0.264,
           "found_deep_of_demoted": 0.0,
           "miss": 0.264,
@@ -504,73 +504,73 @@
       "curve": [
         {
           "coverage": 0.02,
-          "covered_mass": 0.278534,
-          "fault_in_rate": 0.721466
+          "covered_mass": 0.292417,
+          "fault_in_rate": 0.707583
         },
         {
           "coverage": 0.05,
-          "covered_mass": 0.490979,
-          "fault_in_rate": 0.509021
+          "covered_mass": 0.487226,
+          "fault_in_rate": 0.512774
         },
         {
           "coverage": 0.1,
-          "covered_mass": 0.628538,
-          "fault_in_rate": 0.371462
+          "covered_mass": 0.617887,
+          "fault_in_rate": 0.382113
         },
         {
           "coverage": 0.15,
-          "covered_mass": 0.704456,
-          "fault_in_rate": 0.295544
+          "covered_mass": 0.689467,
+          "fault_in_rate": 0.310533
         },
         {
           "coverage": 0.2,
-          "covered_mass": 0.750639,
-          "fault_in_rate": 0.249361
+          "covered_mass": 0.738754,
+          "fault_in_rate": 0.261246
         },
         {
           "coverage": 0.25,
-          "covered_mass": 0.786102,
-          "fault_in_rate": 0.213898
+          "covered_mass": 0.776577,
+          "fault_in_rate": 0.223423
         },
         {
           "coverage": 0.3,
-          "covered_mass": 0.81592,
-          "fault_in_rate": 0.18408
+          "covered_mass": 0.808358,
+          "fault_in_rate": 0.191642
         },
         {
           "coverage": 0.4,
-          "covered_mass": 0.862412,
-          "fault_in_rate": 0.137588
+          "covered_mass": 0.856331,
+          "fault_in_rate": 0.143669
         },
         {
           "coverage": 0.5,
-          "covered_mass": 0.897652,
-          "fault_in_rate": 0.102348
+          "covered_mass": 0.89276,
+          "fault_in_rate": 0.10724
         },
         {
           "coverage": 0.6,
-          "covered_mass": 0.926133,
-          "fault_in_rate": 0.073867
+          "covered_mass": 0.92217,
+          "fault_in_rate": 0.07783
         },
         {
           "coverage": 0.7,
-          "covered_mass": 0.949368,
-          "fault_in_rate": 0.050632
+          "covered_mass": 0.946624,
+          "fault_in_rate": 0.053376
         },
         {
           "coverage": 0.8,
-          "covered_mass": 0.968546,
-          "fault_in_rate": 0.031454
+          "covered_mass": 0.967224,
+          "fault_in_rate": 0.032776
         },
         {
           "coverage": 0.9,
-          "covered_mass": 0.985215,
-          "fault_in_rate": 0.014785
+          "covered_mass": 0.984716,
+          "fault_in_rate": 0.015284
         },
         {
           "coverage": 0.95,
-          "covered_mass": 0.992816,
-          "fault_in_rate": 0.007184
+          "covered_mass": 0.992596,
+          "fault_in_rate": 0.007404
         },
         {
           "coverage": 1.0,
@@ -584,30 +584,30 @@
             "1200": {
               "coverage": 0.2,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.076972,
+              "pp_per_mb_at_interval": 0.082145,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 240.0
             },
             "150": {
               "coverage": 1.0,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.095787,
+              "pp_per_mb_at_interval": 0.09872,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 150.0
             },
             "300": {
               "coverage": 0.6,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.094937,
+              "pp_per_mb_at_interval": 0.098033,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 180.0
             },
             "600": {
-              "coverage": 0.3,
+              "coverage": 0.4,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.099393,
+              "pp_per_mb_at_interval": 0.079955,
               "threshold_pp_per_mb": 0.1,
-              "w_mb": 180.0
+              "w_mb": 240.0
             },
             "75": null
           },
@@ -618,37 +618,37 @@
           "gains": [
             {
               "from_coverage": 0.05,
-              "pp_removed": 13.7559,
+              "pp_removed": 13.0661,
               "to_coverage": 0.1
             },
             {
               "from_coverage": 0.1,
-              "pp_removed": 12.2101,
+              "pp_removed": 12.0867,
               "to_coverage": 0.2
             },
             {
               "from_coverage": 0.15,
-              "pp_removed": 11.1464,
+              "pp_removed": 11.8891,
               "to_coverage": 0.3
             },
             {
               "from_coverage": 0.2,
-              "pp_removed": 11.1773,
+              "pp_removed": 11.7577,
               "to_coverage": 0.4
             },
             {
               "from_coverage": 0.3,
-              "pp_removed": 11.0213,
+              "pp_removed": 11.3812,
               "to_coverage": 0.6
             },
             {
               "from_coverage": 0.4,
-              "pp_removed": 10.6134,
+              "pp_removed": 11.0893,
               "to_coverage": 0.8
             },
             {
               "from_coverage": 0.5,
-              "pp_removed": 10.2348,
+              "pp_removed": 10.724,
               "to_coverage": 1.0
             }
           ],
@@ -667,29 +667,29 @@
       "largest_tenant_mb": {
         "per_window": {
           "0.01": {
-            "pro": 109.5,
-            "solo": 82.7,
-            "team": 660.2
+            "pro": 109.3,
+            "solo": 82.5,
+            "team": 658.8
           },
           "0.02": {
-            "pro": 117.4,
-            "solo": 88.6,
-            "team": 707.9
+            "pro": 116.8,
+            "solo": 88.2,
+            "team": 704.4
           },
           "0.05": {
-            "pro": 145.0,
-            "solo": 109.5,
-            "team": 874.5
+            "pro": 142.4,
+            "solo": 107.5,
+            "team": 858.5
           },
           "0.10": {
-            "pro": 200.7,
-            "solo": 151.5,
-            "team": 1210.0
+            "pro": 194.4,
+            "solo": 146.8,
+            "team": 1172.3
           },
           "0.20": {
-            "pro": 373.2,
-            "solo": 281.7,
-            "team": 2250.2
+            "pro": 355.6,
+            "solo": 268.4,
+            "team": 2144.0
           }
         },
         "why": "inverts mb_for_miss: the LARGEST tenant graph a tier's window still keeps at or below a miss bar. This is the '#13989 not nudged in week two' number \u2014 a tenant SIZE, not a rate. None = the bar is unreachable at any window."
@@ -698,99 +698,99 @@
         "1200": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 0.590125,
-            "pp_removed": 21.2445,
+            "pp_per_mb": 0.541136,
+            "pp_removed": 19.4809,
             "to_coverage": 0.05,
             "w_mb": 42.0
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 0.229265,
-            "pp_removed": 13.7559,
+            "pp_per_mb": 0.217768,
+            "pp_removed": 13.0661,
             "to_coverage": 0.1,
             "w_mb": 90.0
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 0.12653,
-            "pp_removed": 7.5918,
+            "pp_per_mb": 0.1193,
+            "pp_removed": 7.158,
             "to_coverage": 0.15,
             "w_mb": 150.0
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 0.076972,
-            "pp_removed": 4.6183,
+            "pp_per_mb": 0.082145,
+            "pp_removed": 4.9287,
             "to_coverage": 0.2,
             "w_mb": 210.0
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.059105,
-            "pp_removed": 3.5463,
+            "pp_per_mb": 0.063038,
+            "pp_removed": 3.7823,
             "to_coverage": 0.25,
             "w_mb": 270.0
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.049697,
-            "pp_removed": 2.9818,
+            "pp_per_mb": 0.052968,
+            "pp_removed": 3.1781,
             "to_coverage": 0.3,
             "w_mb": 330.0
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.038743,
-            "pp_removed": 4.6492,
+            "pp_per_mb": 0.039977,
+            "pp_removed": 4.7973,
             "to_coverage": 0.4,
             "w_mb": 420.0
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.029367,
-            "pp_removed": 3.524,
+            "pp_per_mb": 0.030357,
+            "pp_removed": 3.6429,
             "to_coverage": 0.5,
             "w_mb": 540.0
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.023734,
-            "pp_removed": 2.8481,
+            "pp_per_mb": 0.024508,
+            "pp_removed": 2.941,
             "to_coverage": 0.6,
             "w_mb": 660.0
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.019363,
-            "pp_removed": 2.3235,
+            "pp_per_mb": 0.020378,
+            "pp_removed": 2.4454,
             "to_coverage": 0.7,
             "w_mb": 780.0
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.015982,
-            "pp_removed": 1.9178,
+            "pp_per_mb": 0.017167,
+            "pp_removed": 2.06,
             "to_coverage": 0.8,
             "w_mb": 900.0
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.013891,
-            "pp_removed": 1.6669,
+            "pp_per_mb": 0.014577,
+            "pp_removed": 1.7492,
             "to_coverage": 0.9,
             "w_mb": 1020.0
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.012668,
-            "pp_removed": 0.7601,
+            "pp_per_mb": 0.013133,
+            "pp_removed": 0.788,
             "to_coverage": 0.95,
             "w_mb": 1110.0
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.011973,
-            "pp_removed": 0.7184,
+            "pp_per_mb": 0.01234,
+            "pp_removed": 0.7404,
             "to_coverage": 1.0,
             "w_mb": 1170.0
           }
@@ -798,99 +798,99 @@
         "150": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 4.721,
-            "pp_removed": 21.2445,
+            "pp_per_mb": 4.329089,
+            "pp_removed": 19.4809,
             "to_coverage": 0.05,
             "w_mb": 5.25
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 1.83412,
-            "pp_removed": 13.7559,
+            "pp_per_mb": 1.742147,
+            "pp_removed": 13.0661,
             "to_coverage": 0.1,
             "w_mb": 11.25
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 1.01224,
-            "pp_removed": 7.5918,
+            "pp_per_mb": 0.9544,
+            "pp_removed": 7.158,
             "to_coverage": 0.15,
             "w_mb": 18.75
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 0.615773,
-            "pp_removed": 4.6183,
+            "pp_per_mb": 0.65716,
+            "pp_removed": 4.9287,
             "to_coverage": 0.2,
             "w_mb": 26.25
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.47284,
-            "pp_removed": 3.5463,
+            "pp_per_mb": 0.504307,
+            "pp_removed": 3.7823,
             "to_coverage": 0.25,
             "w_mb": 33.75
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.397573,
-            "pp_removed": 2.9818,
+            "pp_per_mb": 0.423747,
+            "pp_removed": 3.1781,
             "to_coverage": 0.3,
             "w_mb": 41.25
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.309947,
-            "pp_removed": 4.6492,
+            "pp_per_mb": 0.31982,
+            "pp_removed": 4.7973,
             "to_coverage": 0.4,
             "w_mb": 52.5
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.234933,
-            "pp_removed": 3.524,
+            "pp_per_mb": 0.24286,
+            "pp_removed": 3.6429,
             "to_coverage": 0.5,
             "w_mb": 67.5
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.189873,
-            "pp_removed": 2.8481,
+            "pp_per_mb": 0.196067,
+            "pp_removed": 2.941,
             "to_coverage": 0.6,
             "w_mb": 82.5
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.1549,
-            "pp_removed": 2.3235,
+            "pp_per_mb": 0.163027,
+            "pp_removed": 2.4454,
             "to_coverage": 0.7,
             "w_mb": 97.5
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.127853,
-            "pp_removed": 1.9178,
+            "pp_per_mb": 0.137333,
+            "pp_removed": 2.06,
             "to_coverage": 0.8,
             "w_mb": 112.5
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.111127,
-            "pp_removed": 1.6669,
+            "pp_per_mb": 0.116613,
+            "pp_removed": 1.7492,
             "to_coverage": 0.9,
             "w_mb": 127.5
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.101347,
-            "pp_removed": 0.7601,
+            "pp_per_mb": 0.105067,
+            "pp_removed": 0.788,
             "to_coverage": 0.95,
             "w_mb": 138.75
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.095787,
-            "pp_removed": 0.7184,
+            "pp_per_mb": 0.09872,
+            "pp_removed": 0.7404,
             "to_coverage": 1.0,
             "w_mb": 146.25
           }
@@ -898,99 +898,99 @@
         "300": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 2.3605,
-            "pp_removed": 21.2445,
+            "pp_per_mb": 2.164544,
+            "pp_removed": 19.4809,
             "to_coverage": 0.05,
             "w_mb": 10.5
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 0.91706,
-            "pp_removed": 13.7559,
+            "pp_per_mb": 0.871073,
+            "pp_removed": 13.0661,
             "to_coverage": 0.1,
             "w_mb": 22.5
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 0.50612,
-            "pp_removed": 7.5918,
+            "pp_per_mb": 0.4772,
+            "pp_removed": 7.158,
             "to_coverage": 0.15,
             "w_mb": 37.5
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 0.307887,
-            "pp_removed": 4.6183,
+            "pp_per_mb": 0.32858,
+            "pp_removed": 4.9287,
             "to_coverage": 0.2,
             "w_mb": 52.5
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.23642,
-            "pp_removed": 3.5463,
+            "pp_per_mb": 0.252153,
+            "pp_removed": 3.7823,
             "to_coverage": 0.25,
             "w_mb": 67.5
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.198787,
-            "pp_removed": 2.9818,
+            "pp_per_mb": 0.211873,
+            "pp_removed": 3.1781,
             "to_coverage": 0.3,
             "w_mb": 82.5
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.154973,
-            "pp_removed": 4.6492,
+            "pp_per_mb": 0.15991,
+            "pp_removed": 4.7973,
             "to_coverage": 0.4,
             "w_mb": 105.0
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.117467,
-            "pp_removed": 3.524,
+            "pp_per_mb": 0.12143,
+            "pp_removed": 3.6429,
             "to_coverage": 0.5,
             "w_mb": 135.0
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.094937,
-            "pp_removed": 2.8481,
+            "pp_per_mb": 0.098033,
+            "pp_removed": 2.941,
             "to_coverage": 0.6,
             "w_mb": 165.0
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.07745,
-            "pp_removed": 2.3235,
+            "pp_per_mb": 0.081513,
+            "pp_removed": 2.4454,
             "to_coverage": 0.7,
             "w_mb": 195.0
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.063927,
-            "pp_removed": 1.9178,
+            "pp_per_mb": 0.068667,
+            "pp_removed": 2.06,
             "to_coverage": 0.8,
             "w_mb": 225.0
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.055563,
-            "pp_removed": 1.6669,
+            "pp_per_mb": 0.058307,
+            "pp_removed": 1.7492,
             "to_coverage": 0.9,
             "w_mb": 255.0
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.050673,
-            "pp_removed": 0.7601,
+            "pp_per_mb": 0.052533,
+            "pp_removed": 0.788,
             "to_coverage": 0.95,
             "w_mb": 277.5
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.047893,
-            "pp_removed": 0.7184,
+            "pp_per_mb": 0.04936,
+            "pp_removed": 0.7404,
             "to_coverage": 1.0,
             "w_mb": 292.5
           }
@@ -998,99 +998,99 @@
         "600": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 1.18025,
-            "pp_removed": 21.2445,
+            "pp_per_mb": 1.082272,
+            "pp_removed": 19.4809,
             "to_coverage": 0.05,
             "w_mb": 21.0
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 0.45853,
-            "pp_removed": 13.7559,
+            "pp_per_mb": 0.435537,
+            "pp_removed": 13.0661,
             "to_coverage": 0.1,
             "w_mb": 45.0
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 0.25306,
-            "pp_removed": 7.5918,
+            "pp_per_mb": 0.2386,
+            "pp_removed": 7.158,
             "to_coverage": 0.15,
             "w_mb": 75.0
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 0.153943,
-            "pp_removed": 4.6183,
+            "pp_per_mb": 0.16429,
+            "pp_removed": 4.9287,
             "to_coverage": 0.2,
             "w_mb": 105.0
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.11821,
-            "pp_removed": 3.5463,
+            "pp_per_mb": 0.126077,
+            "pp_removed": 3.7823,
             "to_coverage": 0.25,
             "w_mb": 135.0
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.099393,
-            "pp_removed": 2.9818,
+            "pp_per_mb": 0.105937,
+            "pp_removed": 3.1781,
             "to_coverage": 0.3,
             "w_mb": 165.0
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.077487,
-            "pp_removed": 4.6492,
+            "pp_per_mb": 0.079955,
+            "pp_removed": 4.7973,
             "to_coverage": 0.4,
             "w_mb": 210.0
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.058733,
-            "pp_removed": 3.524,
+            "pp_per_mb": 0.060715,
+            "pp_removed": 3.6429,
             "to_coverage": 0.5,
             "w_mb": 270.0
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.047468,
-            "pp_removed": 2.8481,
+            "pp_per_mb": 0.049017,
+            "pp_removed": 2.941,
             "to_coverage": 0.6,
             "w_mb": 330.0
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.038725,
-            "pp_removed": 2.3235,
+            "pp_per_mb": 0.040757,
+            "pp_removed": 2.4454,
             "to_coverage": 0.7,
             "w_mb": 390.0
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.031963,
-            "pp_removed": 1.9178,
+            "pp_per_mb": 0.034333,
+            "pp_removed": 2.06,
             "to_coverage": 0.8,
             "w_mb": 450.0
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.027782,
-            "pp_removed": 1.6669,
+            "pp_per_mb": 0.029153,
+            "pp_removed": 1.7492,
             "to_coverage": 0.9,
             "w_mb": 510.0
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.025337,
-            "pp_removed": 0.7601,
+            "pp_per_mb": 0.026267,
+            "pp_removed": 0.788,
             "to_coverage": 0.95,
             "w_mb": 555.0
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.023947,
-            "pp_removed": 0.7184,
+            "pp_per_mb": 0.02468,
+            "pp_removed": 0.7404,
             "to_coverage": 1.0,
             "w_mb": 585.0
           }
@@ -1098,111 +1098,111 @@
         "75": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 9.442,
-            "pp_removed": 21.2445,
+            "pp_per_mb": 8.658178,
+            "pp_removed": 19.4809,
             "to_coverage": 0.05,
             "w_mb": 2.625
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 3.66824,
-            "pp_removed": 13.7559,
+            "pp_per_mb": 3.484293,
+            "pp_removed": 13.0661,
             "to_coverage": 0.1,
             "w_mb": 5.625
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 2.02448,
-            "pp_removed": 7.5918,
+            "pp_per_mb": 1.9088,
+            "pp_removed": 7.158,
             "to_coverage": 0.15,
             "w_mb": 9.375
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 1.231547,
-            "pp_removed": 4.6183,
+            "pp_per_mb": 1.31432,
+            "pp_removed": 4.9287,
             "to_coverage": 0.2,
             "w_mb": 13.125
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.94568,
-            "pp_removed": 3.5463,
+            "pp_per_mb": 1.008613,
+            "pp_removed": 3.7823,
             "to_coverage": 0.25,
             "w_mb": 16.875
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.795147,
-            "pp_removed": 2.9818,
+            "pp_per_mb": 0.847493,
+            "pp_removed": 3.1781,
             "to_coverage": 0.3,
             "w_mb": 20.625
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.619893,
-            "pp_removed": 4.6492,
+            "pp_per_mb": 0.63964,
+            "pp_removed": 4.7973,
             "to_coverage": 0.4,
             "w_mb": 26.25
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.469867,
-            "pp_removed": 3.524,
+            "pp_per_mb": 0.48572,
+            "pp_removed": 3.6429,
             "to_coverage": 0.5,
             "w_mb": 33.75
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.379747,
-            "pp_removed": 2.8481,
+            "pp_per_mb": 0.392133,
+            "pp_removed": 2.941,
             "to_coverage": 0.6,
             "w_mb": 41.25
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.3098,
-            "pp_removed": 2.3235,
+            "pp_per_mb": 0.326053,
+            "pp_removed": 2.4454,
             "to_coverage": 0.7,
             "w_mb": 48.75
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.255707,
-            "pp_removed": 1.9178,
+            "pp_per_mb": 0.274667,
+            "pp_removed": 2.06,
             "to_coverage": 0.8,
             "w_mb": 56.25
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.222253,
-            "pp_removed": 1.6669,
+            "pp_per_mb": 0.233227,
+            "pp_removed": 1.7492,
             "to_coverage": 0.9,
             "w_mb": 63.75
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.202693,
-            "pp_removed": 0.7601,
+            "pp_per_mb": 0.210133,
+            "pp_removed": 0.788,
             "to_coverage": 0.95,
             "w_mb": 69.375
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.191573,
-            "pp_removed": 0.7184,
+            "pp_per_mb": 0.19744,
+            "pp_removed": 0.7404,
             "to_coverage": 1.0,
             "w_mb": 73.125
           }
         ]
       },
       "mass": {
-        "fitted_zipf_exponent": 0.95,
-        "max": 8684,
-        "min": 62,
-        "top_10pct_share": 0.628538,
-        "top_1pct_share": 0.15599,
-        "total": 453492
+        "fitted_zipf_exponent": 0.9,
+        "max": 9784,
+        "min": 64,
+        "top_10pct_share": 0.617887,
+        "top_1pct_share": 0.155957,
+        "total": 442762
       },
       "mb_for_miss": {
         "1200": {
@@ -1244,24 +1244,24 @@
       "nodes": 1000,
       "policy_delta": {
         "0.1": {
-          "fault_in_mass_ordered": 0.652,
-          "fault_in_random_ordered": 0.9,
-          "pp_removed_by_usage_ordering": 24.8
+          "fault_in_mass_ordered": 0.344,
+          "fault_in_random_ordered": 0.904,
+          "pp_removed_by_usage_ordering": 56.0
         },
         "0.25": {
-          "fault_in_mass_ordered": 0.424,
-          "fault_in_random_ordered": 0.764,
-          "pp_removed_by_usage_ordering": 34.0
+          "fault_in_mass_ordered": 0.18,
+          "fault_in_random_ordered": 0.78,
+          "pp_removed_by_usage_ordering": 60.0
         },
         "0.5": {
-          "fault_in_mass_ordered": 0.196,
-          "fault_in_random_ordered": 0.54,
-          "pp_removed_by_usage_ordering": 34.4
+          "fault_in_mass_ordered": 0.088,
+          "fault_in_random_ordered": 0.568,
+          "pp_removed_by_usage_ordering": 48.0
         },
         "0.75": {
-          "fault_in_mass_ordered": 0.08,
-          "fault_in_random_ordered": 0.28,
-          "pp_removed_by_usage_ordering": 20.0
+          "fault_in_mass_ordered": 0.032,
+          "fault_in_random_ordered": 0.268,
+          "pp_removed_by_usage_ordering": 23.6
         }
       },
       "query_sets": {
@@ -1269,7 +1269,7 @@
         "uniform": 250
       },
       "sensitivity": {
-        "fitted_exponent": 0.95,
+        "fitted_exponent": 0.9,
         "rows": {
           "0.6": {
             "fitted_curve_covered_mass": {
@@ -1322,29 +1322,29 @@
         "1200": {
           "pro": {
             "coverage": 0.085,
-            "fault_in_rate": 0.41273,
+            "fault_in_rate": 0.421311,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.064167,
-            "fault_in_rate": 0.470046,
+            "fault_in_rate": 0.475753,
             "window_mb": 77
           },
           "team": {
             "coverage": 0.5125,
-            "fault_in_rate": 0.098788,
+            "fault_in_rate": 0.103564,
             "window_mb": 615
           }
         },
         "150": {
           "pro": {
             "coverage": 0.68,
-            "fault_in_rate": 0.055279,
+            "fault_in_rate": 0.058267,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.513333,
-            "fault_in_rate": 0.098551,
+            "fault_in_rate": 0.103319,
             "window_mb": 77
           },
           "team": {
@@ -1356,12 +1356,12 @@
         "300": {
           "pro": {
             "coverage": 0.34,
-            "fault_in_rate": 0.165483,
+            "fault_in_rate": 0.172453,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.256667,
-            "fault_in_rate": 0.209922,
+            "fault_in_rate": 0.219186,
             "window_mb": 77
           },
           "team": {
@@ -1373,12 +1373,12 @@
         "600": {
           "pro": {
             "coverage": 0.17,
-            "fault_in_rate": 0.277071,
+            "fault_in_rate": 0.290818,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.128333,
-            "fault_in_rate": 0.328442,
+            "fault_in_rate": 0.341551,
             "window_mb": 77
           },
           "team": {
@@ -1412,8 +1412,8 @@
           "empty_rate": 0.0,
           "fault_in_rate": 0.0,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.34,
-          "miss_resident": 0.34,
+          "miss": 0.42,
+          "miss_resident": 0.42,
           "queries": 250,
           "resident_queries": 250,
           "resident_query_share": 1.0
@@ -1422,110 +1422,26 @@
           "empty_rate": 0.0,
           "fault_in_rate": 0.0,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.248,
-          "miss_resident": 0.248,
+          "miss": 0.26,
+          "miss_resident": 0.26,
           "queries": 250,
           "resident_queries": 250,
           "resident_query_share": 1.0
         },
         "mass@0.1|mass": {
-          "coverage_delivered": 0.10049,
+          "coverage_delivered": 0.100484,
           "coverage_requested": 0.1,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.748,
+          "fault_in_rate": 0.58,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.748,
+          "miss": 0.58,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 63,
-          "resident_query_share": 0.252
+          "resident_queries": 105,
+          "resident_query_share": 0.42
         },
         "mass@0.1|uniform": {
-          "coverage_delivered": 0.10049,
-          "coverage_requested": 0.1,
-          "empty_rate": 0.0,
-          "fault_in_rate": 0.896,
-          "found_deep_of_demoted": 0.0,
-          "miss": 0.896,
-          "miss_resident": 0.0,
-          "queries": 250,
-          "resident_queries": 26,
-          "resident_query_share": 0.104
-        },
-        "mass@0.25|mass": {
-          "coverage_delivered": 0.25,
-          "coverage_requested": 0.25,
-          "empty_rate": 0.0,
-          "fault_in_rate": 0.412,
-          "found_deep_of_demoted": 0.0,
-          "miss": 0.536,
-          "miss_resident": 0.210884,
-          "queries": 250,
-          "resident_queries": 147,
-          "resident_query_share": 0.588
-        },
-        "mass@0.25|uniform": {
-          "coverage_delivered": 0.25,
-          "coverage_requested": 0.25,
-          "empty_rate": 0.0,
-          "fault_in_rate": 0.74,
-          "found_deep_of_demoted": 0.0,
-          "miss": 0.776,
-          "miss_resident": 0.138462,
-          "queries": 250,
-          "resident_queries": 65,
-          "resident_query_share": 0.26
-        },
-        "mass@0.5|mass": {
-          "coverage_delivered": 0.5,
-          "coverage_requested": 0.5,
-          "empty_rate": 0.0,
-          "fault_in_rate": 0.112,
-          "found_deep_of_demoted": 0.0,
-          "miss": 0.304,
-          "miss_resident": 0.216216,
-          "queries": 250,
-          "resident_queries": 222,
-          "resident_query_share": 0.888
-        },
-        "mass@0.5|uniform": {
-          "coverage_delivered": 0.5,
-          "coverage_requested": 0.5,
-          "empty_rate": 0.0,
-          "fault_in_rate": 0.504,
-          "found_deep_of_demoted": 0.0,
-          "miss": 0.596,
-          "miss_resident": 0.185484,
-          "queries": 250,
-          "resident_queries": 124,
-          "resident_query_share": 0.496
-        },
-        "mass@0.75|mass": {
-          "coverage_delivered": 0.75,
-          "coverage_requested": 0.75,
-          "empty_rate": 0.0,
-          "fault_in_rate": 0.016,
-          "found_deep_of_demoted": 0.0,
-          "miss": 0.26,
-          "miss_resident": 0.247967,
-          "queries": 250,
-          "resident_queries": 246,
-          "resident_query_share": 0.984
-        },
-        "mass@0.75|uniform": {
-          "coverage_delivered": 0.75,
-          "coverage_requested": 0.75,
-          "empty_rate": 0.0,
-          "fault_in_rate": 0.272,
-          "found_deep_of_demoted": 0.0,
-          "miss": 0.416,
-          "miss_resident": 0.197802,
-          "queries": 250,
-          "resident_queries": 182,
-          "resident_query_share": 0.728
-        },
-        "uniform@0.1|mass": {
-          "coverage_delivered": 0.10049,
+          "coverage_delivered": 0.100484,
           "coverage_requested": 0.1,
           "empty_rate": 0.0,
           "fault_in_rate": 0.904,
@@ -1536,161 +1452,245 @@
           "resident_queries": 24,
           "resident_query_share": 0.096
         },
-        "uniform@0.1|uniform": {
-          "coverage_delivered": 0.10049,
+        "mass@0.25|mass": {
+          "coverage_delivered": 0.249395,
+          "coverage_requested": 0.25,
+          "empty_rate": 0.0,
+          "fault_in_rate": 0.304,
+          "found_deep_of_demoted": 0.0,
+          "miss": 0.436,
+          "miss_resident": 0.189655,
+          "queries": 250,
+          "resident_queries": 174,
+          "resident_query_share": 0.696
+        },
+        "mass@0.25|uniform": {
+          "coverage_delivered": 0.249395,
+          "coverage_requested": 0.25,
+          "empty_rate": 0.0,
+          "fault_in_rate": 0.756,
+          "found_deep_of_demoted": 0.0,
+          "miss": 0.832,
+          "miss_resident": 0.311475,
+          "queries": 250,
+          "resident_queries": 61,
+          "resident_query_share": 0.244
+        },
+        "mass@0.5|mass": {
+          "coverage_delivered": 0.5,
+          "coverage_requested": 0.5,
+          "empty_rate": 0.0,
+          "fault_in_rate": 0.056,
+          "found_deep_of_demoted": 0.0,
+          "miss": 0.28,
+          "miss_resident": 0.237288,
+          "queries": 250,
+          "resident_queries": 236,
+          "resident_query_share": 0.944
+        },
+        "mass@0.5|uniform": {
+          "coverage_delivered": 0.5,
+          "coverage_requested": 0.5,
+          "empty_rate": 0.0,
+          "fault_in_rate": 0.532,
+          "found_deep_of_demoted": 0.0,
+          "miss": 0.636,
+          "miss_resident": 0.222222,
+          "queries": 250,
+          "resident_queries": 117,
+          "resident_query_share": 0.468
+        },
+        "mass@0.75|mass": {
+          "coverage_delivered": 0.750605,
+          "coverage_requested": 0.75,
+          "empty_rate": 0.0,
+          "fault_in_rate": 0.004,
+          "found_deep_of_demoted": 0.0,
+          "miss": 0.34,
+          "miss_resident": 0.337349,
+          "queries": 250,
+          "resident_queries": 249,
+          "resident_query_share": 0.996
+        },
+        "mass@0.75|uniform": {
+          "coverage_delivered": 0.750605,
+          "coverage_requested": 0.75,
+          "empty_rate": 0.0,
+          "fault_in_rate": 0.272,
+          "found_deep_of_demoted": 0.0,
+          "miss": 0.444,
+          "miss_resident": 0.236264,
+          "queries": 250,
+          "resident_queries": 182,
+          "resident_query_share": 0.728
+        },
+        "uniform@0.1|mass": {
+          "coverage_delivered": 0.100484,
           "coverage_requested": 0.1,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.888,
+          "fault_in_rate": 0.94,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.888,
+          "miss": 0.94,
           "miss_resident": 0.0,
           "queries": 250,
-          "resident_queries": 28,
-          "resident_query_share": 0.112
+          "resident_queries": 15,
+          "resident_query_share": 0.06
+        },
+        "uniform@0.1|uniform": {
+          "coverage_delivered": 0.100484,
+          "coverage_requested": 0.1,
+          "empty_rate": 0.0,
+          "fault_in_rate": 0.892,
+          "found_deep_of_demoted": 0.0,
+          "miss": 0.892,
+          "miss_resident": 0.0,
+          "queries": 250,
+          "resident_queries": 27,
+          "resident_query_share": 0.108
         },
         "uniform@0.25|mass": {
-          "coverage_delivered": 0.25,
+          "coverage_delivered": 0.249395,
           "coverage_requested": 0.25,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.74,
+          "fault_in_rate": 0.8,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.74,
-          "miss_resident": 0.0,
+          "miss": 0.816,
+          "miss_resident": 0.08,
           "queries": 250,
-          "resident_queries": 65,
-          "resident_query_share": 0.26
+          "resident_queries": 50,
+          "resident_query_share": 0.2
         },
         "uniform@0.25|uniform": {
-          "coverage_delivered": 0.25,
+          "coverage_delivered": 0.249395,
           "coverage_requested": 0.25,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.744,
+          "fault_in_rate": 0.752,
           "found_deep_of_demoted": 0.0,
           "miss": 0.756,
-          "miss_resident": 0.046875,
+          "miss_resident": 0.016129,
           "queries": 250,
-          "resident_queries": 64,
-          "resident_query_share": 0.256
+          "resident_queries": 62,
+          "resident_query_share": 0.248
         },
         "uniform@0.5|mass": {
           "coverage_delivered": 0.5,
           "coverage_requested": 0.5,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.488,
+          "fault_in_rate": 0.528,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.6,
-          "miss_resident": 0.21875,
+          "miss": 0.644,
+          "miss_resident": 0.245763,
           "queries": 250,
-          "resident_queries": 128,
-          "resident_query_share": 0.512
+          "resident_queries": 118,
+          "resident_query_share": 0.472
         },
         "uniform@0.5|uniform": {
           "coverage_delivered": 0.5,
           "coverage_requested": 0.5,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.504,
+          "fault_in_rate": 0.464,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.584,
-          "miss_resident": 0.16129,
+          "miss": 0.564,
+          "miss_resident": 0.186567,
           "queries": 250,
-          "resident_queries": 124,
-          "resident_query_share": 0.496
+          "resident_queries": 134,
+          "resident_query_share": 0.536
         },
         "uniform@0.75|mass": {
-          "coverage_delivered": 0.75,
+          "coverage_delivered": 0.750605,
           "coverage_requested": 0.75,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.272,
+          "fault_in_rate": 0.212,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.452,
-          "miss_resident": 0.247253,
+          "miss": 0.468,
+          "miss_resident": 0.324873,
           "queries": 250,
-          "resident_queries": 182,
-          "resident_query_share": 0.728
+          "resident_queries": 197,
+          "resident_query_share": 0.788
         },
         "uniform@0.75|uniform": {
-          "coverage_delivered": 0.75,
+          "coverage_delivered": 0.750605,
           "coverage_requested": 0.75,
           "empty_rate": 0.0,
-          "fault_in_rate": 0.264,
+          "fault_in_rate": 0.244,
           "found_deep_of_demoted": 0.0,
-          "miss": 0.4,
-          "miss_resident": 0.184783,
+          "miss": 0.428,
+          "miss_resident": 0.243386,
           "queries": 250,
-          "resident_queries": 184,
-          "resident_query_share": 0.736
+          "resident_queries": 189,
+          "resident_query_share": 0.756
         }
       },
       "curve": [
         {
           "coverage": 0.02,
-          "covered_mass": 0.108696,
-          "fault_in_rate": 0.891304
+          "covered_mass": 0.136988,
+          "fault_in_rate": 0.863012
         },
         {
           "coverage": 0.05,
-          "covered_mass": 0.235153,
-          "fault_in_rate": 0.764847
+          "covered_mass": 0.254297,
+          "fault_in_rate": 0.745703
         },
         {
           "coverage": 0.1,
-          "covered_mass": 0.388781,
-          "fault_in_rate": 0.611219
+          "covered_mass": 0.403678,
+          "fault_in_rate": 0.596322
         },
         {
           "coverage": 0.15,
-          "covered_mass": 0.503488,
-          "fault_in_rate": 0.496512
+          "covered_mass": 0.516359,
+          "fault_in_rate": 0.483641
         },
         {
           "coverage": 0.2,
-          "covered_mass": 0.61217,
-          "fault_in_rate": 0.38783
+          "covered_mass": 0.621699,
+          "fault_in_rate": 0.378301
         },
         {
           "coverage": 0.25,
-          "covered_mass": 0.703222,
-          "fault_in_rate": 0.296778
+          "covered_mass": 0.706757,
+          "fault_in_rate": 0.293243
         },
         {
           "coverage": 0.3,
-          "covered_mass": 0.775381,
-          "fault_in_rate": 0.224619
+          "covered_mass": 0.779991,
+          "fault_in_rate": 0.220009
         },
         {
           "coverage": 0.4,
-          "covered_mass": 0.86981,
-          "fault_in_rate": 0.13019
+          "covered_mass": 0.883351,
+          "fault_in_rate": 0.116649
         },
         {
           "coverage": 0.5,
-          "covered_mass": 0.93184,
-          "fault_in_rate": 0.06816
+          "covered_mass": 0.938283,
+          "fault_in_rate": 0.061717
         },
         {
           "coverage": 0.6,
-          "covered_mass": 0.969929,
-          "fault_in_rate": 0.030071
+          "covered_mass": 0.969423,
+          "fault_in_rate": 0.030577
         },
         {
           "coverage": 0.7,
-          "covered_mass": 0.988676,
-          "fault_in_rate": 0.011324
+          "covered_mass": 0.987648,
+          "fault_in_rate": 0.012352
         },
         {
           "coverage": 0.8,
-          "covered_mass": 0.996421,
-          "fault_in_rate": 0.003579
+          "covered_mass": 0.996073,
+          "fault_in_rate": 0.003927
         },
         {
           "coverage": 0.9,
-          "covered_mass": 0.99914,
-          "fault_in_rate": 0.00086
+          "covered_mass": 0.999145,
+          "fault_in_rate": 0.000855
         },
         {
           "coverage": 0.95,
-          "covered_mass": 0.999713,
-          "fault_in_rate": 0.000287
+          "covered_mass": 0.999715,
+          "fault_in_rate": 0.000285
         },
         {
           "coverage": 1.0,
@@ -1704,35 +1704,35 @@
             "1200": {
               "coverage": 0.4,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.078691,
+              "pp_per_mb_at_interval": 0.086133,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 480.0
             },
             "150": {
               "coverage": 0.8,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.051633,
+              "pp_per_mb_at_interval": 0.056167,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 120.0
             },
             "300": {
               "coverage": 0.7,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.06249,
+              "pp_per_mb_at_interval": 0.06075,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 210.0
             },
             "600": {
-              "coverage": 0.6,
+              "coverage": 0.5,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.063482,
+              "pp_per_mb_at_interval": 0.091553,
               "threshold_pp_per_mb": 0.1,
-              "w_mb": 360.0
+              "w_mb": 300.0
             },
             "75": {
               "coverage": 0.9,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.036253,
+              "pp_per_mb_at_interval": 0.04096,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 67.5
             }
@@ -1744,37 +1744,37 @@
           "gains": [
             {
               "from_coverage": 0.05,
-              "pp_removed": 15.3628,
+              "pp_removed": 14.9381,
               "to_coverage": 0.1
             },
             {
               "from_coverage": 0.1,
-              "pp_removed": 22.3389,
+              "pp_removed": 21.8021,
               "to_coverage": 0.2
             },
             {
               "from_coverage": 0.15,
-              "pp_removed": 27.1893,
+              "pp_removed": 26.3632,
               "to_coverage": 0.3
             },
             {
               "from_coverage": 0.2,
-              "pp_removed": 25.764,
+              "pp_removed": 26.1652,
               "to_coverage": 0.4
             },
             {
               "from_coverage": 0.3,
-              "pp_removed": 19.4548,
+              "pp_removed": 18.9432,
               "to_coverage": 0.6
             },
             {
               "from_coverage": 0.4,
-              "pp_removed": 12.6611,
+              "pp_removed": 11.2722,
               "to_coverage": 0.8
             },
             {
               "from_coverage": 0.5,
-              "pp_removed": 6.816,
+              "pp_removed": 6.1717,
               "to_coverage": 1.0
             }
           ],
@@ -1785,37 +1785,37 @@
       },
       "floor": {
         "depth_limit": 50,
-        "miss_resident": 0.34,
+        "miss_resident": 0.42,
         "note": "no window can buy a miss rate below this on this label, AT THIS POPULATION SIZE",
-        "population_scale_caveat": "measured on 816 nodes at depth 50. At production scale (tens of thousands of nodes) MORE documents compete for the same 50 ranks, so this is a LOWER bound on the production ceiling, not an estimate of it. Read the DIRECTION and the ORDER of magnitude, never the decimal.",
+        "population_scale_caveat": "measured on 826 nodes at depth 50. At production scale (tens of thousands of nodes) MORE documents compete for the same 50 ranks, so this is a LOWER bound on the production ceiling, not an estimate of it. Read the DIRECTION and the ORDER of magnitude, never the decimal.",
         "source": "the complete-graph arm's miss (nothing is demoted, so it is the leg's own unreachability)"
       },
       "largest_tenant_mb": {
         "per_window": {
           "0.01": {
-            "pro": 142.2,
-            "solo": 107.4,
-            "team": 857.6
+            "pro": 140.1,
+            "solo": 105.8,
+            "team": 844.9
           },
           "0.02": {
-            "pro": 156.0,
-            "solo": 117.8,
-            "team": 940.8
+            "pro": 155.0,
+            "solo": 117.0,
+            "team": 934.6
           },
           "0.05": {
-            "pro": 186.2,
-            "solo": 140.6,
-            "team": 1122.9
+            "pro": 189.7,
+            "solo": 143.2,
+            "team": 1143.9
           },
           "0.10": {
-            "pro": 227.3,
-            "solo": 171.6,
-            "team": 1370.7
+            "pro": 237.0,
+            "solo": 178.9,
+            "team": 1429.2
           },
           "0.20": {
-            "pro": 312.8,
-            "solo": 236.1,
-            "team": 1886.1
+            "pro": 319.4,
+            "solo": 241.1,
+            "team": 1925.7
           }
         },
         "why": "inverts mb_for_miss: the LARGEST tenant graph a tier's window still keeps at or below a miss bar. This is the '#13989 not nudged in week two' number \u2014 a tenant SIZE, not a rate. None = the bar is unreachable at any window."
@@ -1824,99 +1824,99 @@
         "1200": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 0.351269,
-            "pp_removed": 12.6457,
+            "pp_per_mb": 0.325858,
+            "pp_removed": 11.7309,
             "to_coverage": 0.05,
             "w_mb": 42.0
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 0.256047,
-            "pp_removed": 15.3628,
+            "pp_per_mb": 0.248968,
+            "pp_removed": 14.9381,
             "to_coverage": 0.1,
             "w_mb": 90.0
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 0.191178,
-            "pp_removed": 11.4707,
+            "pp_per_mb": 0.187802,
+            "pp_removed": 11.2681,
             "to_coverage": 0.15,
             "w_mb": 150.0
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 0.181137,
-            "pp_removed": 10.8682,
+            "pp_per_mb": 0.175567,
+            "pp_removed": 10.534,
             "to_coverage": 0.2,
             "w_mb": 210.0
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.151753,
-            "pp_removed": 9.1052,
+            "pp_per_mb": 0.141763,
+            "pp_removed": 8.5058,
             "to_coverage": 0.25,
             "w_mb": 270.0
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.120265,
-            "pp_removed": 7.2159,
+            "pp_per_mb": 0.122057,
+            "pp_removed": 7.3234,
             "to_coverage": 0.3,
             "w_mb": 330.0
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.078691,
-            "pp_removed": 9.4429,
+            "pp_per_mb": 0.086133,
+            "pp_removed": 10.336,
             "to_coverage": 0.4,
             "w_mb": 420.0
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.051692,
-            "pp_removed": 6.203,
+            "pp_per_mb": 0.045777,
+            "pp_removed": 5.4932,
             "to_coverage": 0.5,
             "w_mb": 540.0
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.031741,
-            "pp_removed": 3.8089,
+            "pp_per_mb": 0.02595,
+            "pp_removed": 3.114,
             "to_coverage": 0.6,
             "w_mb": 660.0
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.015623,
-            "pp_removed": 1.8747,
+            "pp_per_mb": 0.015188,
+            "pp_removed": 1.8225,
             "to_coverage": 0.7,
             "w_mb": 780.0
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.006454,
-            "pp_removed": 0.7745,
+            "pp_per_mb": 0.007021,
+            "pp_removed": 0.8425,
             "to_coverage": 0.8,
             "w_mb": 900.0
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.002266,
-            "pp_removed": 0.2719,
+            "pp_per_mb": 0.00256,
+            "pp_removed": 0.3072,
             "to_coverage": 0.9,
             "w_mb": 1020.0
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.000955,
-            "pp_removed": 0.0573,
+            "pp_per_mb": 0.00095,
+            "pp_removed": 0.057,
             "to_coverage": 0.95,
             "w_mb": 1110.0
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.000478,
-            "pp_removed": 0.0287,
+            "pp_per_mb": 0.000475,
+            "pp_removed": 0.0285,
             "to_coverage": 1.0,
             "w_mb": 1170.0
           }
@@ -1924,99 +1924,99 @@
         "150": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 2.810156,
-            "pp_removed": 12.6457,
+            "pp_per_mb": 2.606867,
+            "pp_removed": 11.7309,
             "to_coverage": 0.05,
             "w_mb": 5.25
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 2.048373,
-            "pp_removed": 15.3628,
+            "pp_per_mb": 1.991747,
+            "pp_removed": 14.9381,
             "to_coverage": 0.1,
             "w_mb": 11.25
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 1.529427,
-            "pp_removed": 11.4707,
+            "pp_per_mb": 1.502413,
+            "pp_removed": 11.2681,
             "to_coverage": 0.15,
             "w_mb": 18.75
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 1.449093,
-            "pp_removed": 10.8682,
+            "pp_per_mb": 1.404533,
+            "pp_removed": 10.534,
             "to_coverage": 0.2,
             "w_mb": 26.25
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 1.214027,
-            "pp_removed": 9.1052,
+            "pp_per_mb": 1.134107,
+            "pp_removed": 8.5058,
             "to_coverage": 0.25,
             "w_mb": 33.75
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.96212,
-            "pp_removed": 7.2159,
+            "pp_per_mb": 0.976453,
+            "pp_removed": 7.3234,
             "to_coverage": 0.3,
             "w_mb": 41.25
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.629527,
-            "pp_removed": 9.4429,
+            "pp_per_mb": 0.689067,
+            "pp_removed": 10.336,
             "to_coverage": 0.4,
             "w_mb": 52.5
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.413533,
-            "pp_removed": 6.203,
+            "pp_per_mb": 0.366213,
+            "pp_removed": 5.4932,
             "to_coverage": 0.5,
             "w_mb": 67.5
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.253927,
-            "pp_removed": 3.8089,
+            "pp_per_mb": 0.2076,
+            "pp_removed": 3.114,
             "to_coverage": 0.6,
             "w_mb": 82.5
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.12498,
-            "pp_removed": 1.8747,
+            "pp_per_mb": 0.1215,
+            "pp_removed": 1.8225,
             "to_coverage": 0.7,
             "w_mb": 97.5
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.051633,
-            "pp_removed": 0.7745,
+            "pp_per_mb": 0.056167,
+            "pp_removed": 0.8425,
             "to_coverage": 0.8,
             "w_mb": 112.5
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.018127,
-            "pp_removed": 0.2719,
+            "pp_per_mb": 0.02048,
+            "pp_removed": 0.3072,
             "to_coverage": 0.9,
             "w_mb": 127.5
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.00764,
-            "pp_removed": 0.0573,
+            "pp_per_mb": 0.0076,
+            "pp_removed": 0.057,
             "to_coverage": 0.95,
             "w_mb": 138.75
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.003827,
-            "pp_removed": 0.0287,
+            "pp_per_mb": 0.0038,
+            "pp_removed": 0.0285,
             "to_coverage": 1.0,
             "w_mb": 146.25
           }
@@ -2024,99 +2024,99 @@
         "300": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 1.405078,
-            "pp_removed": 12.6457,
+            "pp_per_mb": 1.303433,
+            "pp_removed": 11.7309,
             "to_coverage": 0.05,
             "w_mb": 10.5
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 1.024187,
-            "pp_removed": 15.3628,
+            "pp_per_mb": 0.995873,
+            "pp_removed": 14.9381,
             "to_coverage": 0.1,
             "w_mb": 22.5
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 0.764713,
-            "pp_removed": 11.4707,
+            "pp_per_mb": 0.751207,
+            "pp_removed": 11.2681,
             "to_coverage": 0.15,
             "w_mb": 37.5
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 0.724547,
-            "pp_removed": 10.8682,
+            "pp_per_mb": 0.702267,
+            "pp_removed": 10.534,
             "to_coverage": 0.2,
             "w_mb": 52.5
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.607013,
-            "pp_removed": 9.1052,
+            "pp_per_mb": 0.567053,
+            "pp_removed": 8.5058,
             "to_coverage": 0.25,
             "w_mb": 67.5
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.48106,
-            "pp_removed": 7.2159,
+            "pp_per_mb": 0.488227,
+            "pp_removed": 7.3234,
             "to_coverage": 0.3,
             "w_mb": 82.5
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.314763,
-            "pp_removed": 9.4429,
+            "pp_per_mb": 0.344533,
+            "pp_removed": 10.336,
             "to_coverage": 0.4,
             "w_mb": 105.0
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.206767,
-            "pp_removed": 6.203,
+            "pp_per_mb": 0.183107,
+            "pp_removed": 5.4932,
             "to_coverage": 0.5,
             "w_mb": 135.0
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.126963,
-            "pp_removed": 3.8089,
+            "pp_per_mb": 0.1038,
+            "pp_removed": 3.114,
             "to_coverage": 0.6,
             "w_mb": 165.0
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.06249,
-            "pp_removed": 1.8747,
+            "pp_per_mb": 0.06075,
+            "pp_removed": 1.8225,
             "to_coverage": 0.7,
             "w_mb": 195.0
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.025817,
-            "pp_removed": 0.7745,
+            "pp_per_mb": 0.028083,
+            "pp_removed": 0.8425,
             "to_coverage": 0.8,
             "w_mb": 225.0
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.009063,
-            "pp_removed": 0.2719,
+            "pp_per_mb": 0.01024,
+            "pp_removed": 0.3072,
             "to_coverage": 0.9,
             "w_mb": 255.0
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.00382,
-            "pp_removed": 0.0573,
+            "pp_per_mb": 0.0038,
+            "pp_removed": 0.057,
             "to_coverage": 0.95,
             "w_mb": 277.5
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.001913,
-            "pp_removed": 0.0287,
+            "pp_per_mb": 0.0019,
+            "pp_removed": 0.0285,
             "to_coverage": 1.0,
             "w_mb": 292.5
           }
@@ -2124,99 +2124,99 @@
         "600": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 0.702539,
-            "pp_removed": 12.6457,
+            "pp_per_mb": 0.651717,
+            "pp_removed": 11.7309,
             "to_coverage": 0.05,
             "w_mb": 21.0
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 0.512093,
-            "pp_removed": 15.3628,
+            "pp_per_mb": 0.497937,
+            "pp_removed": 14.9381,
             "to_coverage": 0.1,
             "w_mb": 45.0
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 0.382357,
-            "pp_removed": 11.4707,
+            "pp_per_mb": 0.375603,
+            "pp_removed": 11.2681,
             "to_coverage": 0.15,
             "w_mb": 75.0
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 0.362273,
-            "pp_removed": 10.8682,
+            "pp_per_mb": 0.351133,
+            "pp_removed": 10.534,
             "to_coverage": 0.2,
             "w_mb": 105.0
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 0.303507,
-            "pp_removed": 9.1052,
+            "pp_per_mb": 0.283527,
+            "pp_removed": 8.5058,
             "to_coverage": 0.25,
             "w_mb": 135.0
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 0.24053,
-            "pp_removed": 7.2159,
+            "pp_per_mb": 0.244113,
+            "pp_removed": 7.3234,
             "to_coverage": 0.3,
             "w_mb": 165.0
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 0.157382,
-            "pp_removed": 9.4429,
+            "pp_per_mb": 0.172267,
+            "pp_removed": 10.336,
             "to_coverage": 0.4,
             "w_mb": 210.0
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.103383,
-            "pp_removed": 6.203,
+            "pp_per_mb": 0.091553,
+            "pp_removed": 5.4932,
             "to_coverage": 0.5,
             "w_mb": 270.0
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.063482,
-            "pp_removed": 3.8089,
+            "pp_per_mb": 0.0519,
+            "pp_removed": 3.114,
             "to_coverage": 0.6,
             "w_mb": 330.0
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.031245,
-            "pp_removed": 1.8747,
+            "pp_per_mb": 0.030375,
+            "pp_removed": 1.8225,
             "to_coverage": 0.7,
             "w_mb": 390.0
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.012908,
-            "pp_removed": 0.7745,
+            "pp_per_mb": 0.014042,
+            "pp_removed": 0.8425,
             "to_coverage": 0.8,
             "w_mb": 450.0
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.004532,
-            "pp_removed": 0.2719,
+            "pp_per_mb": 0.00512,
+            "pp_removed": 0.3072,
             "to_coverage": 0.9,
             "w_mb": 510.0
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.00191,
-            "pp_removed": 0.0573,
+            "pp_per_mb": 0.0019,
+            "pp_removed": 0.057,
             "to_coverage": 0.95,
             "w_mb": 555.0
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.000957,
-            "pp_removed": 0.0287,
+            "pp_per_mb": 0.00095,
+            "pp_removed": 0.0285,
             "to_coverage": 1.0,
             "w_mb": 585.0
           }
@@ -2224,99 +2224,99 @@
         "75": [
           {
             "from_coverage": 0.02,
-            "pp_per_mb": 5.620311,
-            "pp_removed": 12.6457,
+            "pp_per_mb": 5.213733,
+            "pp_removed": 11.7309,
             "to_coverage": 0.05,
             "w_mb": 2.625
           },
           {
             "from_coverage": 0.05,
-            "pp_per_mb": 4.096747,
-            "pp_removed": 15.3628,
+            "pp_per_mb": 3.983493,
+            "pp_removed": 14.9381,
             "to_coverage": 0.1,
             "w_mb": 5.625
           },
           {
             "from_coverage": 0.1,
-            "pp_per_mb": 3.058853,
-            "pp_removed": 11.4707,
+            "pp_per_mb": 3.004827,
+            "pp_removed": 11.2681,
             "to_coverage": 0.15,
             "w_mb": 9.375
           },
           {
             "from_coverage": 0.15,
-            "pp_per_mb": 2.898187,
-            "pp_removed": 10.8682,
+            "pp_per_mb": 2.809067,
+            "pp_removed": 10.534,
             "to_coverage": 0.2,
             "w_mb": 13.125
           },
           {
             "from_coverage": 0.2,
-            "pp_per_mb": 2.428053,
-            "pp_removed": 9.1052,
+            "pp_per_mb": 2.268213,
+            "pp_removed": 8.5058,
             "to_coverage": 0.25,
             "w_mb": 16.875
           },
           {
             "from_coverage": 0.25,
-            "pp_per_mb": 1.92424,
-            "pp_removed": 7.2159,
+            "pp_per_mb": 1.952907,
+            "pp_removed": 7.3234,
             "to_coverage": 0.3,
             "w_mb": 20.625
           },
           {
             "from_coverage": 0.3,
-            "pp_per_mb": 1.259053,
-            "pp_removed": 9.4429,
+            "pp_per_mb": 1.378133,
+            "pp_removed": 10.336,
             "to_coverage": 0.4,
             "w_mb": 26.25
           },
           {
             "from_coverage": 0.4,
-            "pp_per_mb": 0.827067,
-            "pp_removed": 6.203,
+            "pp_per_mb": 0.732427,
+            "pp_removed": 5.4932,
             "to_coverage": 0.5,
             "w_mb": 33.75
           },
           {
             "from_coverage": 0.5,
-            "pp_per_mb": 0.507853,
-            "pp_removed": 3.8089,
+            "pp_per_mb": 0.4152,
+            "pp_removed": 3.114,
             "to_coverage": 0.6,
             "w_mb": 41.25
           },
           {
             "from_coverage": 0.6,
-            "pp_per_mb": 0.24996,
-            "pp_removed": 1.8747,
+            "pp_per_mb": 0.243,
+            "pp_removed": 1.8225,
             "to_coverage": 0.7,
             "w_mb": 48.75
           },
           {
             "from_coverage": 0.7,
-            "pp_per_mb": 0.103267,
-            "pp_removed": 0.7745,
+            "pp_per_mb": 0.112333,
+            "pp_removed": 0.8425,
             "to_coverage": 0.8,
             "w_mb": 56.25
           },
           {
             "from_coverage": 0.8,
-            "pp_per_mb": 0.036253,
-            "pp_removed": 0.2719,
+            "pp_per_mb": 0.04096,
+            "pp_removed": 0.3072,
             "to_coverage": 0.9,
             "w_mb": 63.75
           },
           {
             "from_coverage": 0.9,
-            "pp_per_mb": 0.01528,
-            "pp_removed": 0.0573,
+            "pp_per_mb": 0.0152,
+            "pp_removed": 0.057,
             "to_coverage": 0.95,
             "w_mb": 69.375
           },
           {
             "from_coverage": 0.95,
-            "pp_per_mb": 0.007653,
-            "pp_removed": 0.0287,
+            "pp_per_mb": 0.0076,
+            "pp_removed": 0.0285,
             "to_coverage": 1.0,
             "w_mb": 73.125
           }
@@ -2324,11 +2324,11 @@
       },
       "mass": {
         "fitted_zipf_exponent": 0.65,
-        "max": 1684,
+        "max": 1729,
         "min": 1,
-        "top_10pct_share": 0.388781,
-        "top_1pct_share": 0.061757,
-        "total": 143060
+        "top_10pct_share": 0.403678,
+        "top_1pct_share": 0.083793,
+        "total": 143867
       },
       "mb_for_miss": {
         "1200": {
@@ -2367,27 +2367,27 @@
           "0.20": 30.0
         }
       },
-      "nodes": 816,
+      "nodes": 826,
       "policy_delta": {
         "0.1": {
-          "fault_in_mass_ordered": 0.748,
-          "fault_in_random_ordered": 0.904,
-          "pp_removed_by_usage_ordering": 15.6
+          "fault_in_mass_ordered": 0.58,
+          "fault_in_random_ordered": 0.94,
+          "pp_removed_by_usage_ordering": 36.0
         },
         "0.25": {
-          "fault_in_mass_ordered": 0.412,
-          "fault_in_random_ordered": 0.74,
-          "pp_removed_by_usage_ordering": 32.8
+          "fault_in_mass_ordered": 0.304,
+          "fault_in_random_ordered": 0.8,
+          "pp_removed_by_usage_ordering": 49.6
         },
         "0.5": {
-          "fault_in_mass_ordered": 0.112,
-          "fault_in_random_ordered": 0.488,
-          "pp_removed_by_usage_ordering": 37.6
+          "fault_in_mass_ordered": 0.056,
+          "fault_in_random_ordered": 0.528,
+          "pp_removed_by_usage_ordering": 47.2
         },
         "0.75": {
-          "fault_in_mass_ordered": 0.016,
-          "fault_in_random_ordered": 0.272,
-          "pp_removed_by_usage_ordering": 25.6
+          "fault_in_mass_ordered": 0.004,
+          "fault_in_random_ordered": 0.212,
+          "pp_removed_by_usage_ordering": 20.8
         }
       },
       "query_sets": {
@@ -2399,44 +2399,44 @@
         "rows": {
           "0.6": {
             "fitted_curve_covered_mass": {
-              "0.1": 0.365869,
-              "0.25": 0.550761,
-              "0.5": 0.744384
+              "0.1": 0.366018,
+              "0.25": 0.550287,
+              "0.5": 0.744446
             },
             "flattening_at_150mb": null
           },
           "0.8": {
             "fitted_curve_covered_mass": {
-              "0.1": 0.521082,
-              "0.25": 0.685008,
-              "0.5": 0.831552
+              "0.1": 0.521413,
+              "0.25": 0.68476,
+              "0.5": 0.831673
             },
             "flattening_at_150mb": null
           },
           "1.0": {
             "fitted_curve_covered_mass": {
-              "0.1": 0.685231,
-              "0.25": 0.809887,
-              "0.5": 0.904902
+              "0.1": 0.685741,
+              "0.25": 0.80987,
+              "0.5": 0.90506
             },
             "flattening_at_150mb": {
-              "coverage": 0.95,
+              "coverage": 1.0,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.099453,
+              "pp_per_mb_at_interval": 0.093,
               "threshold_pp_per_mb": 0.1,
-              "w_mb": 142.5
+              "w_mb": 150.0
             }
           },
           "1.2": {
             "fitted_curve_covered_mass": {
-              "0.1": 0.82242,
-              "0.25": 0.902595,
-              "0.5": 0.954642
+              "0.1": 0.822971,
+              "0.25": 0.902708,
+              "0.5": 0.954786
             },
             "flattening_at_150mb": {
               "coverage": 0.6,
               "criterion": "the first point past which every remaining step removes < 0.1 pp of fault-in rate per MB",
-              "pp_per_mb_at_interval": 0.083993,
+              "pp_per_mb_at_interval": 0.08372,
               "threshold_pp_per_mb": 0.1,
               "w_mb": 90.0
             }
@@ -2448,29 +2448,29 @@
         "1200": {
           "pro": {
             "coverage": 0.085,
-            "fault_in_rate": 0.657307,
+            "fault_in_rate": 0.641136,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.064167,
-            "fault_in_rate": 0.721319,
+            "fault_in_rate": 0.703378,
             "window_mb": 77
           },
           "team": {
             "coverage": 0.5125,
-            "fault_in_rate": 0.063399,
+            "fault_in_rate": 0.057825,
             "window_mb": 615
           }
         },
         "150": {
           "pro": {
             "coverage": 0.68,
-            "fault_in_rate": 0.015073,
+            "fault_in_rate": 0.015997,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.513333,
-            "fault_in_rate": 0.063081,
+            "fault_in_rate": 0.057565,
             "window_mb": 77
           },
           "team": {
@@ -2482,12 +2482,12 @@
         "300": {
           "pro": {
             "coverage": 0.34,
-            "fault_in_rate": 0.186847,
+            "fault_in_rate": 0.178665,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.256667,
-            "fault_in_rate": 0.287157,
+            "fault_in_rate": 0.283478,
             "window_mb": 77
           },
           "team": {
@@ -2499,12 +2499,12 @@
         "600": {
           "pro": {
             "coverage": 0.17,
-            "fault_in_rate": 0.453039,
+            "fault_in_rate": 0.441505,
             "window_mb": 102
           },
           "solo": {
             "coverage": 0.128333,
-            "fault_in_rate": 0.546218,
+            "fault_in_rate": 0.532469,
             "window_mb": 77
           },
           "team": {
@@ -2577,7 +2577,7 @@
       0.25,
       0.1
     ],
-    "graph_prefix": "m5miss_1796585835_3693297",
+    "graph_prefix": "m5miss_1797630932_209720",
     "miss_bars": [
       0.2,
       0.1,
@@ -2613,10 +2613,10 @@
     ]
   },
   "provenance": {
-    "run_committed_at": 1796585140,
-    "run_git_head": "e04e89e8dcc8eb2449778b454cc53093f96490d8",
-    "run_tool_sha256": "4744678a69f0d57c33621823b0517eb25bcac6f0d93f3fd3623fa5e312604ad1",
-    "tool_sha256": "4744678a69f0d57c33621823b0517eb25bcac6f0d93f3fd3623fa5e312604ad1"
+    "run_committed_at": 1797630893,
+    "run_git_head": "33f69616666ed9e40bac46b670016858327e764b",
+    "run_tool_sha256": "5459b77dfe367a44f3d6e99bac44c9c9f762f1372e55de193db576bc36061fbc",
+    "tool_sha256": "5459b77dfe367a44f3d6e99bac44c9c9f762f1372e55de193db576bc36061fbc"
   },
   "retrieval": {
     "has_embedder": false,
