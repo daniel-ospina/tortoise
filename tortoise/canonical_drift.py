@@ -798,13 +798,21 @@ def _entity_importance(
     alt_weight = _ALTITUDE_WEIGHT.get(altitude, _DEFAULT_ALTITUDE_WEIGHT)
 
     grounding_score = 0.0
+    lookup_id = entity_id
+    if not lookup_id:
+        for key in ("id", "eventId", "url"):
+            val = props.get(key)
+            if isinstance(val, str) and val:
+                lookup_id = val
+                break
     try:
         from .probabilistic_supersession import fetch_node_grounding
 
-        grounding, _locked = fetch_node_grounding(
-            proj, entity_id, visibility=visibility, vis_set=vis_set
-        )
-        grounding_score = float((grounding or {}).get("score") or 0.0)
+        if lookup_id:
+            grounding, _locked = fetch_node_grounding(
+                proj, lookup_id, visibility=visibility, vis_set=vis_set
+            )
+            grounding_score = float((grounding or {}).get("score") or 0.0)
     except Exception:
         grounding_score = 0.0
     return round(min(1.0, max(0.0, 0.5 * grounding_score + 0.5 * alt_weight)), 4)

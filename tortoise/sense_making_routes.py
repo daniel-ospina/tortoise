@@ -2923,6 +2923,7 @@ async def post_approve_supersession(
             new_id=target_new,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
+            visibility=visibility,
         )
         ws_url = build_workspace_url(
             "entity",

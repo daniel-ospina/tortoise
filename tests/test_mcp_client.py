@@ -755,6 +755,88 @@ class TestCredentialResolution:
         assert sent[-1] == "Bearer tt_stored", (
             f"the SAME endpoint's stored credential was withheld: {sent}")
 
+    def test_a_url_less_env_key_follows_the_clients_endpoint(
+        self, recorded_daemon, isolated_home, monkeypatch,
+    ):
+        """#10795: a key added to the env mid-run is NOT a host claim on localhost.
+
+        A client built from a STORE talks to the store's `api_url`. An env key
+        that supplies only `TORTOISE_API_KEY` (no `TORTOISE_MCP_URL`) resolved to
+        the built-in default, so `auth_flow` read that fallback as a host claim,
+        withheld the key, and then asserted it belonged to
+        `http://localhost:8000/mcp` — a host the operator never named — with a
+        remedy the code itself prevented. A URL-less env key claims no host, so it
+        goes to the endpoint this client was built for.
+        """
+        import asyncio
+
+        from tortoise import mcp_client
+
+        url, seen = recorded_daemon
+        base = url[: -len("/mcp")]
+        store = isolated_home / ".tortoise" / "credentials.json"
+        store.parent.mkdir()
+        store.write_text(json.dumps({"api_key": "tt_stored", "api_url": base}))
+        monkeypatch.delenv("TORTOISE_MCP_URL", raising=False)
+        client = mcp_client.get_client()  # endpoint fixed at the STORE's host
+
+        async def _login_mid_run():
+            async with client:
+                await client.list_tools()
+                monkeypatch.setenv("TORTOISE_API_KEY", "tt_env_late")
+                await client.list_tools()
+
+        asyncio.run(_login_mid_run())
+
+        sent = [h for h in seen if h]
+        assert sent[-1] == "Bearer tt_env_late", (
+            "the URL-less env key was withheld from the store's endpoint: "
+            f"{sent}"
+        )
+
+    def test_withholding_is_relaxed_only_for_a_url_less_env_key(
+        self, isolated_home, monkeypatch,
+    ):
+        """Co-source (#2369 D1.1) still withholds the credentials that claim a host.
+
+        The #10795 relaxation is narrow: the URL-less ENV key claims no host. A
+        STORE key belongs to its file's endpoint — its `api_url`, or the built-in
+        default when it records none — and an ENV key that CAME WITH a
+        `TORTOISE_MCP_URL` claims that URL. Both stay withheld from a client built
+        for a different endpoint, and the env-key refusal names the env remedy
+        instead of the store one that cannot work for it.
+        """
+        from tortoise import mcp_client
+
+        store = isolated_home / ".tortoise" / "credentials.json"
+        store.parent.mkdir()
+        store.write_text(json.dumps({"api_key": "tt_store"}))
+        monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+        monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
+        monkeypatch.delenv("TORTOISE_MCP_URL", raising=False)
+        provider = mcp_client._BearerProvider("https://other.example/mcp")
+
+        # (a) STORE key with no api_url -> belongs to the built-in default host.
+        request = httpx.Request("POST", "https://other.example/mcp")
+        next(provider.auth_flow(request))
+        assert provider.withheld is not None, "a store key is co-sourced to its host"
+        assert "authorization" not in request.headers, "the stored key was sent elsewhere"
+
+        # (b) ENV key WITH a TORTOISE_MCP_URL -> claims that URL.
+        monkeypatch.setenv("TORTOISE_MCP_URL", "https://elsewhere.example/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_env")
+        request = httpx.Request("POST", "https://other.example/mcp")
+        next(provider.auth_flow(request))
+        assert provider.withheld is not None, "an env key with a declared URL claims it"
+        assert "authorization" not in request.headers, "the env key was sent elsewhere"
+
+        with pytest.raises(mcp_client.MCPCredentialHostMismatchError) as caught:
+            mcp_client._classify_failure(RuntimeError("401 Unauthorized"), provider)
+        message = str(caught.value)
+        assert "TORTOISE_MCP_URL" in message, message
+        assert "`api_url` in the store" not in message, (
+            f"the store remedy is impossible for an env key: {message}")
+
     def test_the_mismatch_message_names_the_value_the_store_must_record(
         self, isolated_home, monkeypatch,
     ):

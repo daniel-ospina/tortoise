@@ -843,6 +843,20 @@ def _live_only(clause: str, include_draft: bool = False) -> str:
 #: lookup in every id-anchored sweep.
 EPISTEMIC_LABELS = ("Point", "Subject", "Object", "Event")
 
+#: Declared definitional measurement predicates (ONTOLOGY §8, goal-measurement
+#: spine). They are CARRIAGE links — a reading reaches a goal through the
+#: derived judgement, never through these definitional links — so an `:IMPL`
+#: edge/operator carrying one is NOT an epistemic factor and must never move the
+#: endpoint's EP confidence or select the far endpoint into an EP run.
+#: `create_direct_edge` writes the predicate to `r.label` (the declared domain
+#: verb); an operator-mediated write carries it on the operator Point's `label`.
+DEFINITIONAL_MEASUREMENT_PREDICATES = frozenset({"measuredBy", "hasTarget"})
+
+
+def is_definitional_measurement_predicate(label: object) -> bool:
+    """Is ``label`` a declared definitional measurement predicate?"""
+    return isinstance(label, str) and label.strip() in DEFINITIONAL_MEASUREMENT_PREDICATES
+
 #: The epistemic labels whose layer CARRIES a ``status`` family — ALL FOUR
 #: since #15147. Before the reversal ``:Event`` was deliberately absent ("a
 #: dated fact does not end", #13100); the owner reversed that on 2026-12-03
