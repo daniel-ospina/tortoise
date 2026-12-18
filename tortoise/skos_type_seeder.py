@@ -1833,6 +1833,7 @@ def seed_quiet_record_tenants(
     conn: Any,
     *,
     org_id: str | None = None,
+    graph_id: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently seed SKOS Type Schemes for quiet Postgres tenant graphs (#16502).
 
@@ -1840,6 +1841,10 @@ def seed_quiet_record_tenants(
     ``cs_core:objectTypes`` scheme in ``public.concept_scheme``.  Seed every
     such graph's core vocabulary now, so a later first write never lands a
     ``HAS_KIND`` edge against missing concepts.
+
+    When ``graph_id`` is provided it is seeded FIRST among any other quiet
+    graphs of the org (#13722 Fix 4), so the graph that triggered provisioning
+    is ready before unrelated quiet graphs are processed.
 
     Runs on the ``tortoise_record_app`` role (``NOBYPASSRLS``), which has no
     grant on ``public.graphs`` and reads ``public.record_cursor`` /
@@ -1910,6 +1915,12 @@ def seed_quiet_record_tenants(
         close = getattr(cur, "close", None)
         if callable(close):
             close()
+
+    if graph_id:
+        rows.sort(key=lambda row: 0 if (
+            row and len(row) >= 2
+            and str(row[0]) == org_id and str(row[1]) == graph_id
+        ) else 1)
 
     for row in rows:
         if not row or len(row) < 2:

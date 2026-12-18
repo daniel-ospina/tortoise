@@ -3818,7 +3818,8 @@ def provision_graph_record(*, org_id: str, graph_id: str,
             )
 
             _bound_provision_statements(connection)
-            quiet_summary = seed_quiet_record_tenants(connection, org_id=org_id)
+            quiet_summary = seed_quiet_record_tenants(
+                connection, org_id=org_id, graph_id=graph_id)
             connection.commit()
             # The quiet seed just persisted core vocabulary for these tenant
             # graphs; mark them seeded AFTER the commit so the first live write
