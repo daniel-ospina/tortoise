@@ -336,6 +336,14 @@ def test_clarify_targeting_and_monthly_spend_persistence(consolidation_env):
         assert capped["budget_capped"] is True
         assert capped["proposals_written"] == 0
         assert capped["clarify_queued"] == 0
+
+        # The cap is persisted and enforced even when a fresh budget omits spend.
+        again = run_consolidation_cycle(
+            sdk, budget=ConsolidationBudget(max_proposals=25), now=ref_now
+        )
+        assert again["budget_capped"] is True
+        assert again["proposals_written"] == 0
+        assert again["clarify_queued"] == 0
     finally:
         sdk.close()
 

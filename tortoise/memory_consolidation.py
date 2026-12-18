@@ -1236,9 +1236,9 @@ def run_consolidation_cycle(
     ref_now = _now_utc(now)
     now_iso = ref_now.isoformat()
     proj = sdk._get_proj()
-    cfg = budget if budget is not None else ConsolidationBudget(
-        monthly_spend_usd=_read_monthly_spend_usd(proj, ref_now)
-    )
+    cfg = budget if budget is not None else ConsolidationBudget()
+    persisted_spend = _read_monthly_spend_usd(proj, ref_now)
+    effective_spend = max(persisted_spend, cfg.monthly_spend_usd)
 
     connectedness_before = measure_spine_connectedness(sdk)
 
@@ -1247,7 +1247,14 @@ def run_consolidation_cycle(
     written_proposals: list[dict[str, Any]] = []
     queued_clarify: list[dict[str, Any]] = []
 
-    if cfg.max_nodes == 0 or cfg.monthly_spend_usd >= cfg.monthly_cost_cap_usd:
+    if cfg.max_nodes == 0 or effective_spend >= cfg.monthly_cost_cap_usd:
+        monthly_spend_at_cap = (
+            effective_spend
+            if dry_run
+            else _record_monthly_spend_usd(
+                proj, 0.0, ref_now, prior_override=effective_spend
+            )
+        )
         return {
             "dry_run": dry_run,
             "agent_source_id": None,
@@ -1259,7 +1266,7 @@ def run_consolidation_cycle(
             "connectedness_after": connectedness_before,
             "tokens_used": 0,
             "estimated_cost_usd": 0.0,
-            "monthly_spend_usd": cfg.monthly_spend_usd,
+            "monthly_spend_usd": monthly_spend_at_cap,
             "monthly_cost_cap_usd": cfg.monthly_cost_cap_usd,
             "budget_capped": True,
         }
@@ -1610,10 +1617,10 @@ def run_consolidation_cycle(
     )
     estimated_cost = cfg.estimate_cost_usd(tokens_used)
     if dry_run:
-        monthly_spend_after = round(cfg.monthly_spend_usd + estimated_cost, 6)
+        monthly_spend_after = round(effective_spend + estimated_cost, 6)
     else:
         monthly_spend_after = _record_monthly_spend_usd(
-            proj, estimated_cost, ref_now, prior_override=cfg.monthly_spend_usd
+            proj, estimated_cost, ref_now, prior_override=effective_spend
         )
     if monthly_spend_after > cfg.monthly_cost_cap_usd:
         budget_capped = True
