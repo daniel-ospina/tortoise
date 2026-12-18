@@ -10092,7 +10092,8 @@ def _rendered_names_present(props, names) -> set:
     if not wanted:
         return present
     for key in _keys_matching_names(props, wanted):
-        present.update(wanted.intersection(_key_rendering_names(key)))
+        for name in wanted.intersection(_key_rendering_names(key)):
+            present.add(name)
         for name in wanted - present:
             if name not in present and _key_matches(key, name):
                 present.add(name)
