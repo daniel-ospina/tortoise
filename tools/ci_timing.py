@@ -897,8 +897,11 @@ def parse_junit(path: Path) -> dict:
     `--maxfail`) is not detectable here by construction — the fix is the
     `tests` witness this reader returns: a reading that saw fewer testcases
     than the file declares cannot lower that file's weight
-    (`render_refreshed_manifest`'s `coverage` guard), so truncation can only
-    RAISE a weight, never discount one.
+    (`render_refreshed_manifest`'s `coverage` guard), and a file this report
+    did NOT cover at all (`census_covered` false) has its `--durations` window
+    reading refused in BOTH directions — the row is kept at its prior value —
+    so a leg that was truncated, killed or unparseable leaves the map alone
+    rather than raising it (#10035).
     """
     files: dict[str, dict] = {}
     error: str | None = None
@@ -1029,8 +1032,9 @@ def collector_file_measurements(logs_dir: Path) -> dict[str, dict]:
             # re-based on a partial sum (PR #9651 reviews, P1/P2).
             print(f"::warning::junit census skipped ({junit_path.name}: "
                   f"{parsed['error']}) — that leg can only be read from the "
-                  "--durations window, so its files may be RAISED but not "
-                  "lowered this sweep", file=sys.stderr)
+                  "--durations window, which no census corroborates: its files "
+                  "are KEPT at their prior values this sweep (neither raised "
+                  "nor lowered)", file=sys.stderr)
             continue
         for path, entry in parsed["file_paths"].items():
             if not entry["ran"]:
@@ -2051,7 +2055,12 @@ _PRIOR_BASIS_RE = re.compile(
 _PRIOR_BASIS_SPAN_RE = re.compile(
     rf"[ \t]+—[ \t]+{_SAMPLE_LABEL_RE} \d{{4}}-\d{{2}}-\d{{2}} \(run [^)]*\)"
     r"(?:;[ \t]*was [0-9]+(?:\.[0-9]+)?"
-    r"|:[^—]*?;[ \t]*kept [0-9]+(?:\.[0-9]+)?)")
+    r"|:[^—]*?;[ \t]*kept [0-9]+(?:\.[0-9]+)?"
+    # the #10035 census-corroborated re-base shape (`: census-corroborated; was
+    # N`) — end-anchored `_PRIOR_BASIS_RE` already sees it, but a mid-note basis
+    # (a wrapped note's basis before continuation text) needs this bounded arm
+    # or a re-base leaves two bases in one note.
+    r"|:[^—]*?;[ \t]*was [0-9]+(?:\.[0-9]+)?)")
 
 # …and the shape of an ADOPTED basis inside that match (`; was 42.4`). It records
 # the reading that PRODUCED the row's surviving value, so it is not pruned by a
@@ -2554,7 +2563,14 @@ _STALE_UNMEASURED_PROVENANCE_RE = re.compile(
     r"|\bno junit measurement\b|\bno sweep has (?:ever )?collected\b"
     r"|\bno source leg sampled\b|\bdev-box\b|\ba file that never ran\b"
     r"|\brefresh from the first post-merge run\b|\bNOT adopted\b|\bnot adopted\b"
-    r"|\bnot a full-file CI measurement\b",
+    r"|\bnot a full-file CI measurement\b"
+    # #10035: the notes the corroboration guard itself writes — a row held for a
+    # `--durations` window reading with no census behind it, and a new key
+    # registered at the flat default for the same reason. A later census-backed
+    # sweep adopts the row, and leaving either sentence behind would state the
+    # stale basis #10026/#10035 exists to prevent.
+    r"|\bno junit census reading cover\w*"
+    r"|\bnot census-corroborated\b",
     re.IGNORECASE)
 
 # The clause separators, and the note's leading `#<issue>` anchor (`#4387: `,
@@ -3007,7 +3023,13 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     # carry one weight; the pair takes the LARGER reading, per the pin's own note.
     for pinned, sibling in _held_equal_pins(manifest_text).items():
         if pinned in resolved and sibling in resolved:
-            resolved[pinned] = max(resolved[pinned], resolved[sibling])
+            # BOTH rows take the LARGER reading: writing only the pinned row left
+            # the pair SPLIT whenever that row measured higher, which the new
+            # `held_equal_pin_issues` gate now (rightly) refuses — turning a
+            # valid both-measured sweep into a refusal (#10035 review). One-sided
+            # propagation when only ONE side is measured stays #12979.
+            resolved[pinned] = resolved[sibling] = max(resolved[pinned],
+                                                       resolved[sibling])
     # The coverage witness is keyed by MEASURED path (that is what the collector
     # supplies), and the rows are keyed by MANIFEST key — so it is put through the
     # SAME resolution, which is what makes it impossible for a witness to describe
@@ -3203,7 +3225,12 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
                 reason = (f"this row's weight is a DECLARED FLOOR ({floor.value:.1f}), "
                           f"not a reading; a sweep may RAISE it but never lower it")
             elif kept_uncorroborated_row:
-                reason = ("no JUnit census reading covered this file — its only "
+                # ⛔ NO em dash in this reason: `_PRIOR_BASIS_RE` /
+                # `_PRIOR_BASIS_SPAN_RE` bound a basis with `[^—]*`, so a ` — `
+                # here made the basis UNRECOGNISABLE as a prior held one and every
+                # sweep appended another sentence (the floor reason carries the
+                # same note; #10035 review).
+                reason = ("no JUnit census reading covered this file; its only "
                           "reading is the --durations window (a leg's 15 slowest "
                           "rows, a partial sum), which is not census-corroborated")
             elif declared <= 0:
