@@ -574,6 +574,10 @@ class HookScriptSpec:
     # `("claude",)` for Claude's `volunteer-turn.sh claude`, `("codex",)` for
     # Codex's `volunteer-turn.sh codex`).
     command_args: tuple[str, ...] = ()
+    # #16781: a Windows companion script shipped beside this hook (Codex's
+    # ``session-start.ps1``). Installed beside ``name`` as a ``.ps1`` sibling
+    # and referenced from the SAME handler through Codex's ``commandWindows``.
+    windows_source_name: str | None = None
 
     @property
     def source(self) -> Path:
@@ -582,6 +586,23 @@ class HookScriptSpec:
         if self.source_subdir is None:
             return _HOOKS_SOURCE_DIR / shipped
         return Path(__file__).resolve().parent / self.source_subdir / shipped
+
+    @property
+    def windows_source(self) -> Path | None:
+        """The shipped Windows companion script, when this seam declares one."""
+        if not self.windows_source_name:
+            return None
+        if self.source_subdir is None:
+            return _HOOKS_SOURCE_DIR / self.windows_source_name
+        return (Path(__file__).resolve().parent / self.source_subdir
+                / self.windows_source_name)
+
+    @property
+    def windows_name(self) -> str | None:
+        """The INSTALLED name of the Windows companion (``<stem>.ps1``)."""
+        if not self.windows_source_name:
+            return None
+        return Path(self.name).with_suffix(".ps1").name
 
 
 @dataclass(frozen=True)
@@ -680,6 +701,22 @@ class HarnessLayout:
 
     def settings_path(self, root: Path) -> Path | None:
         return (root / self.settings_file) if self.settings_file else None
+
+
+def _spec_windows_command(layout: HarnessLayout, spec: HookScriptSpec,
+                          root: str | os.PathLike[str] | None) -> str | None:
+    """The ``commandWindows`` value for a seam with a PowerShell companion.
+
+    Codex documents ``commandWindows`` as an optional Windows-only override on a
+    command handler; the value is the registered ``powershell.exe`` invocation
+    naming the installed companion script by ABSOLUTE path (Codex runs a hook
+    from the session cwd).
+    """
+    if spec.windows_name is None or root is None:
+        return None
+    installed = layout.hooks_root(Path(root)) / spec.windows_name
+    return (f'powershell.exe -NoProfile -ExecutionPolicy Bypass '
+            f'-File "{installed}"')
 
 
 def _spec_command(layout: HarnessLayout, spec: HookScriptSpec,
@@ -846,7 +883,11 @@ def _cursor_layout() -> HarnessLayout:
                 "tortoise-session-start.sh", "sessionStart", None,
                 "hooks/tortoise-session-start.sh",
                 source_subdir="cursor-hooks", source_name="session-start.sh",
-                capability="inject",
+                # #16781: the script now carries BOTH halves — memory
+                # injection and the SessionStart install-probe beacon — so
+                # `record off` keeps it on disk (injection stays live) while
+                # flipping capture.harnesses.cursor=false gates the probe.
+                capability="both",
             ),
         ),
     )
@@ -872,6 +913,16 @@ def _codex_layout() -> HarnessLayout:
         root_env="CODEX_HOME",
         root_home_default=".codex",
         scripts=(
+            # #16781: SessionStart install-probe half. Fires the server-visible
+            # install beacon (harness + timestamp only) and injects nothing.
+            # The Windows PowerShell companion rides via `commandWindows`.
+            HookScriptSpec(
+                "tortoise-session-start.sh", "SessionStart", None,
+                "hooks/tortoise-session-start.sh",
+                source_subdir="codex-hooks", source_name="session-start.sh",
+                capability="capture",
+                windows_source_name="session-start.ps1",
+            ),
             HookScriptSpec(
                 "tortoise-session-end.sh", "SessionEnd", None,
                 "hooks/tortoise-session-end.sh",
@@ -1557,11 +1608,29 @@ def contract_version(layout: HarnessLayout) -> int | None:
     *repo* defect (pinned by tests), distinct from an installed copy being
     stale.
     """
-    versions = {read_hook_version(spec.source) for spec in layout.scripts}
+    versions: set[int | None] = set()
+    for spec in layout.scripts:
+        versions.add(read_hook_version(spec.source))
+        if spec.windows_source is not None:
+            versions.add(read_hook_version(spec.windows_source))
     if len(versions) != 1:
         return None
     version = versions.pop()
     return version
+
+
+def _layout_script_artifacts(layout: HarnessLayout):
+    """Yield every (spec, installed_name, shipped_source, is_primary) artifact.
+
+    A seam's primary script comes first, followed by any declared Windows
+    companion (``windows_source_name``) installed beside it.  Keeping the
+    companion here means detection, upgrade and removal grade the WHOLE
+    install contract, not just the POSIX half.
+    """
+    for spec in layout.scripts:
+        yield spec, spec.name, spec.source, True
+        if spec.windows_source is not None and spec.windows_name:
+            yield spec, spec.windows_name, spec.windows_source, False
 
 
 def contract_version_for(harness: str) -> int | None:
@@ -3438,6 +3507,7 @@ def _settings_findings(layout: HarnessLayout, data: dict,
             ))
             continue
         expected_command = _spec_command(layout, spec, root)
+        expected_windows = _spec_windows_command(layout, spec, root)
         for entry in ours:
             for inner in _entry_command_dicts(entry, spec.name,
                                               layout.hooks_dir, root,
@@ -3464,6 +3534,15 @@ def _settings_findings(layout: HarnessLayout, data: dict,
                         f"{spec.event} entry for {spec.name} runs "
                         f"{inner.get('command')!r}; missing required args "
                         f"{' '.join(spec.command_args)!r}",
+                        script=spec.name, event=spec.event,
+                    ))
+                if (expected_windows is not None
+                        and inner.get("commandWindows") != expected_windows):
+                    findings.append(Finding(
+                        "settings-stale-command",
+                        f"{spec.event} entry for {spec.name} has "
+                        f"commandWindows={inner.get('commandWindows')!r}; "
+                        f"expected {expected_windows!r}",
                         script=spec.name, event=spec.event,
                     ))
                 if spec.timeout is None:
@@ -3550,118 +3629,122 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
         ))
 
     for spec in layout.scripts:
-        expected = read_hook_version(spec.source)
-        installed = hooks_root / spec.name
-        if installed.is_symlink() and not installed.exists():
-            # A BROKEN symlink: `.exists()` follows the link, so it would fall
-            # through to `missing-script` and the status hint would recommend
-            # an `upgrade` that refuses (symlinks are never written through).
-            findings.append(Finding(
-                "symlinked-script",
-                f"{installed} is a broken symlink — remove or re-point it; "
-                "upgrade leaves symlinks untouched",
-                script=spec.name,
-            ))
-            continue
-        if not installed.exists():
-            if spec.optional_on_upgrade:
+        artifacts = [(spec.name, spec.source)]
+        if spec.windows_source is not None and spec.windows_name:
+            artifacts.append((spec.windows_name, spec.windows_source))
+        for script_name, source in artifacts:
+            expected = read_hook_version(source)
+            installed = hooks_root / script_name
+            if installed.is_symlink() and not installed.exists():
+                # A BROKEN symlink: `.exists()` follows the link, so it would fall
+                # through to `missing-script` and the status hint would recommend
+                # an `upgrade` that refuses (symlinks are never written through).
+                findings.append(Finding(
+                    "symlinked-script",
+                    f"{installed} is a broken symlink — remove or re-point it; "
+                    "upgrade leaves symlinks untouched",
+                    script=script_name,
+                ))
                 continue
-            findings.append(Finding(
-                "missing-script",
-                f"{installed} is not installed",
-                script=spec.name,
-            ))
-            continue
-        if not installed.is_file():
-            # A directory / FIFO / socket at the script path is drift, and
-            # reading it (FIFO) could block — report without reading.
-            findings.append(Finding(
-                "not-a-regular-file",
-                f"{installed} exists and is not a regular file",
-                script=spec.name,
-            ))
-            continue
-        if expected is None:
-            # Repo defect (pinned by tests) — not this install's problem.
-            continue
-        if installed.is_symlink():
-            # A symlink install tracks the source automatically and upgrade
-            # deliberately leaves it alone — note it so `status`/`doctor` do
-            # not imply an upgrade is possible.
-            findings.append(Finding(
-                "symlinked-script",
-                f"{installed} is a symlink — upgrade leaves symlinked installs "
-                "untouched (it already tracks the source)",
-                script=spec.name, blocking=False,
-            ))
-        if not os.access(installed, os.R_OK):
-            findings.append(Finding(
-                "not-readable",
-                f"{installed} is not readable — chmod it so the hook can run",
-                script=spec.name,
-            ))
-        if not _has_owner_exec_bit(installed.stat().st_mode):
-            # The exec-bit check applies to symlinks too: `stat` follows the
-            # link, and an unexecutable target cannot be run by the harness.
-            # Upgrade cannot repair a symlink (it refuses them), so this kind
-            # is manual — name the resolved target.
+            if not installed.exists():
+                if spec.optional_on_upgrade:
+                    continue
+                findings.append(Finding(
+                    "missing-script",
+                    f"{installed} is not installed",
+                    script=script_name,
+                ))
+                continue
+            if not installed.is_file():
+                # A directory / FIFO / socket at the script path is drift, and
+                # reading it (FIFO) could block — report without reading.
+                findings.append(Finding(
+                    "not-a-regular-file",
+                    f"{installed} exists and is not a regular file",
+                    script=script_name,
+                ))
+                continue
+            if expected is None:
+                # Repo defect (pinned by tests) — not this install's problem.
+                continue
             if installed.is_symlink():
+                # A symlink install tracks the source automatically and upgrade
+                # deliberately leaves it alone — note it so `status`/`doctor` do
+                # not imply an upgrade is possible.
                 findings.append(Finding(
-                    "not-executable-symlink",
-                    f"{installed} resolves to {installed.resolve()}, which is "
-                    "not executable — chmod +x that file",
-                    script=spec.name,
+                    "symlinked-script",
+                    f"{installed} is a symlink — upgrade leaves symlinked installs "
+                    "untouched (it already tracks the source)",
+                    script=script_name, blocking=False,
                 ))
-            else:
-                findings.append(Finding(
-                    "not-executable",
-                    f"{installed} is not executable — the harness cannot run "
-                    "it",
-                    script=spec.name,
-                ))
-        found = read_hook_version(installed)
-        if found is None:
             if not os.access(installed, os.R_OK):
-                pass  # already reported as `not-readable` above
-            elif _looks_like_our_script(installed):
                 findings.append(Finding(
-                    "unversioned-script",
-                    f"{installed} carries no {HOOK_VERSION_TOKEN} marker "
-                    f"(expected {expected}) — installed before #3795",
-                    script=spec.name,
+                    "not-readable",
+                    f"{installed} is not readable — chmod it so the hook can run",
+                    script=script_name,
                 ))
-            else:
-                # A foreign hook at OUR path — upgrade refuses it, so flag it
-                # as manual rather than as a pre-#3795 Tortoise copy that
-                # `upgrade` can repair.
+            if not _has_owner_exec_bit(installed.stat().st_mode):
+                # The exec-bit check applies to symlinks too: `stat` follows the
+                # link, and an unexecutable target cannot be run by the harness.
+                # Upgrade cannot repair a symlink (it refuses them), so this kind
+                # is manual — name the resolved target.
+                if installed.is_symlink():
+                    findings.append(Finding(
+                        "not-executable-symlink",
+                        f"{installed} resolves to {installed.resolve()}, which is "
+                        "not executable — chmod +x that file",
+                        script=script_name,
+                    ))
+                else:
+                    findings.append(Finding(
+                        "not-executable",
+                        f"{installed} is not executable — the harness cannot run "
+                        "it",
+                        script=script_name,
+                    ))
+            found = read_hook_version(installed)
+            if found is None:
+                if not os.access(installed, os.R_OK):
+                    pass  # already reported as `not-readable` above
+                elif _looks_like_our_script(installed):
+                    findings.append(Finding(
+                        "unversioned-script",
+                        f"{installed} carries no {HOOK_VERSION_TOKEN} marker "
+                        f"(expected {expected}) — installed before #3795",
+                        script=script_name,
+                    ))
+                else:
+                    # A foreign hook at OUR path — upgrade refuses it, so flag it
+                    # as manual rather than as a pre-#3795 Tortoise copy that
+                    # `upgrade` can repair.
+                    findings.append(Finding(
+                        "foreign-script",
+                        f"{installed} is not a Tortoise hook — move it aside to "
+                        "let Tortoise install its own",
+                        script=script_name,
+                    ))
+            elif found < expected:
                 findings.append(Finding(
-                    "foreign-script",
-                    f"{installed} is not a Tortoise hook — move it aside to "
-                    "let Tortoise install its own",
-                    script=spec.name,
+                    "stale-script",
+                    f"{installed} is {HOOK_VERSION_TOKEN} {found}, "
+                    f"current is {expected}",
+                    script=script_name,
                 ))
-        elif found < expected:
-            findings.append(Finding(
-                "stale-script",
-                f"{installed} is {HOOK_VERSION_TOKEN} {found}, "
-                f"current is {expected}",
-                script=spec.name,
-            ))
-        elif found > expected:
-            findings.append(Finding(
-                "ahead-script",
-                f"{installed} is {HOOK_VERSION_TOKEN} {found}, newer than "
-                f"this CLI's {expected} — not downgraded",
-                script=spec.name, blocking=False,
-            ))
-        elif installed.read_bytes() != spec.source.read_bytes():
-            findings.append(Finding(
-                "modified-script",
-                f"{installed} marker matches ({found}) but its bytes differ "
-                "from the shipped hook (local edit) — upgrade backs it up "
-                "to .bak before restoring",
-                script=spec.name,
-            ))
+            elif found > expected:
+                findings.append(Finding(
+                    "ahead-script",
+                    f"{installed} is {HOOK_VERSION_TOKEN} {found}, newer than "
+                    f"this CLI's {expected} — not downgraded",
+                    script=script_name, blocking=False,
+                ))
+            elif installed.read_bytes() != source.read_bytes():
+                findings.append(Finding(
+                    "modified-script",
+                    f"{installed} marker matches ({found}) but its bytes differ "
+                    "from the shipped hook (local edit) — upgrade backs it up "
+                    "to .bak before restoring",
+                    script=script_name,
+                ))
 
     settings_path = layout.settings_path(root)
     if settings_path is None:
@@ -4136,6 +4219,7 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
         ours = [e for e in entries
                 if _entry_is_ours(e, spec.name, layout.hooks_dir, root,
                                   flat=layout.flat_entry)]
+        expected_windows = _spec_windows_command(layout, spec, root)
         if not ours:
             command = _spec_command(layout, spec, root)
             if layout.flat_entry:
@@ -4148,6 +4232,8 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                 entries.append(fresh)
             else:
                 inner = {"type": "command", "command": command}
+                if expected_windows is not None:
+                    inner["commandWindows"] = expected_windows
                 if spec.timeout is not None:
                     inner["timeout"] = spec.timeout
                 fresh: dict = {"hooks": [inner]}
@@ -4185,6 +4271,15 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                             f"{repaired!r})")
                         inner["command"] = repaired
                         changed = True
+                if (expected_windows is not None
+                        and inner.get("commandWindows") != expected_windows):
+                    actions.append(
+                        f"settings: repaired {spec.event} commandWindows "
+                        f"for {spec.name} "
+                        f"({inner.get('commandWindows')!r} -> "
+                        f"{expected_windows!r})")
+                    inner["commandWindows"] = expected_windows
+                    changed = True
                 if spec.timeout is None:
                     continue
                 timeout = inner.get("timeout")
@@ -4229,7 +4324,8 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     result.findings_before = detect_install(root, harness)
 
     # ── symlink guard: check every target before any write ──────────────
-    targets = [layout.hooks_root(root) / s.name for s in layout.scripts]
+    artifacts = list(_layout_script_artifacts(layout))
+    targets = [layout.hooks_root(root) / name for _s, name, _src, _p in artifacts]
     settings_path = layout.settings_path(root)
     if settings_path is not None:
         targets.append(settings_path)
@@ -4266,8 +4362,8 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # UNREADABLE regular file is refused here too: `read_bytes()` in the guards
     # below would otherwise raise `PermissionError` out of a public entry point
     # whose contract is "refuse, never raise".
-    for spec in layout.scripts:
-        installed = layout.hooks_root(root) / spec.name
+    for _spec, name, _source, _primary in artifacts:
+        installed = layout.hooks_root(root) / name
         if installed.exists() and not installed.is_file():
             result.refused = (
                 f"Refusing: {installed} exists and is not a regular file — "
@@ -4283,8 +4379,8 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # Ownership guard: an existing file at OUR path that does not look like a
     # Tortoise hook is another product's — never silently deactivate it. (The
     # un-markered pre-#3795 hooks DO look like ours via their body signatures.)
-    for spec in layout.scripts:
-        installed = layout.hooks_root(root) / spec.name
+    for _spec, name, source, _primary in artifacts:
+        installed = layout.hooks_root(root) / name
         if installed.exists() and not _looks_like_our_script(installed):
             theirs = _read_bytes(installed)
             if theirs is None:
@@ -4293,7 +4389,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                     "re-run"
                 )
                 return result
-            if theirs != spec.source.read_bytes():
+            if theirs != source.read_bytes():
                 result.refused = (
                     f"Refusing: {installed} exists but does not look like a "
                     "Tortoise hook — move it aside and re-run, so a foreign "
@@ -4301,30 +4397,32 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                 )
                 return result
 
-    before = {s.name: read_hook_version(layout.hooks_root(root) / s.name)
-              for s in layout.scripts}
+    before = {name: read_hook_version(layout.hooks_root(root) / name)
+              for _s, name, _src, _p in artifacts}
 
     # ── plan the script writes (no writes yet) ──────────────────────────
-    plan: list[tuple[HookScriptSpec, Path, int, bool]] = []
+    plan: list[tuple[Path, Path, int, bool]] = []
     skip_missing_specs: set[str] = set()
-    for spec in layout.scripts:
-        expected = read_hook_version(spec.source)
+    for spec, name, source, primary in artifacts:
+        if not primary and spec.name in skip_missing_specs:
+            continue
+        expected = read_hook_version(source)
         if expected is None:
             result.refused = (
-                f"Refusing: shipped {spec.source} carries no "
+                f"Refusing: shipped {source} carries no "
                 f"{HOOK_VERSION_TOKEN} marker — the repo copy is broken"
             )
             return result
-        installed = layout.hooks_root(root) / spec.name
-        if spec.optional_on_upgrade and not installed.exists():
+        installed = layout.hooks_root(root) / name
+        if primary and spec.optional_on_upgrade and not installed.exists():
             # #15816: never re-introduce an uninstalled optional read hook
             # during `hooks upgrade` — only refresh one that is present.
             skip_missing_specs.add(spec.name)
             continue
-        found = before[spec.name]
+        found = before[name]
         content_differs = (
             installed.exists()
-            and _read_bytes(installed) != spec.source.read_bytes()
+            and _read_bytes(installed) != source.read_bytes()
         )
         missing_exec = (
             installed.exists()
@@ -4332,19 +4430,19 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         )
         if found is not None and found > expected:
             result.actions.append(
-                f"skipped {spec.name} ({HOOK_VERSION_TOKEN} {found} is ahead "
+                f"skipped {name} ({HOOK_VERSION_TOKEN} {found} is ahead "
                 f"of this CLI's {expected})"
             )
             if missing_exec:
                 # Never downgrade the version — but a lost exec bit still
                 # means the hook files nothing, and `status` advertises an
                 # `upgrade` that must converge.  Mode-only repair.
-                plan.append((spec, installed, expected, False))
+                plan.append((source, installed, expected, False))
             continue
         if (installed.exists() and found == expected and not content_differs
                 and not missing_exec):
             continue  # already current — byte-identical, no write, no action
-        plan.append((spec, installed, expected, content_differs))
+        plan.append((source, installed, expected, content_differs))
 
     # ── settings plan (the #3801 half; mutates `data` + actions) ────────
     assert data is not None
@@ -4357,7 +4455,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         settings_changed = False  # scripts-only harness
 
     if dry_run:
-        for _spec, installed, expected, content_differs in plan:
+        for _source, installed, expected, content_differs in plan:
             if content_differs or not installed.exists():
                 result.actions.append(
                     f"would write {installed} ({HOOK_VERSION_TOKEN} {expected})"
@@ -4385,7 +4483,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
 
     # ── perform the writes ──────────────────────────────────────────────
     try:
-        for _spec, installed, expected, content_differs in plan:
+        for source, installed, expected, content_differs in plan:
             if not content_differs and installed.exists():
                 # Mode-only repair: the bytes are current but the exec bit was
                 # lost (e.g. a mode-stripping copy) — add the exec bits to the
@@ -4409,7 +4507,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                     n += 1
                 _atomic_copy(installed, backup, 0o600)
                 result.actions.append(f"backed up {installed} → {backup}")
-            _atomic_copy(_spec.source, installed, _target_mode(installed))
+            _atomic_copy(source, installed, _target_mode(installed))
             result.actions.append(
                 f"wrote {installed} ({HOOK_VERSION_TOKEN} {expected})"
             )

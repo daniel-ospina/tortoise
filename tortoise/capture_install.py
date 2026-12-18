@@ -1256,7 +1256,8 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
                          hooks_dir: str, flat: bool,
                          container: str = "hooks",
                          cursor_contract: bool = False,
-                         rearm_disabled_hook: bool = True) -> dict:
+                         rearm_disabled_hook: bool = True,
+                         windows_command: str | None = None) -> dict:
     """Shared merge for a HOME-scoped harness's capture registration.
 
     ONE implementation for Codex, Cursor and Antigravity: only ``flat``, the
@@ -1349,13 +1350,18 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
     if registered:
         for existing in registered:
             existing["command"] = command
+            if windows_command is not None:
+                existing["commandWindows"] = windows_command
             if not flat:
                 existing.setdefault("type", "command")
         return data
     if flat:
         entries.append({"command": command})
     else:
-        entries.append({"hooks": [{"type": "command", "command": command}]})
+        inner = {"type": "command", "command": command}
+        if windows_command is not None:
+            inner["commandWindows"] = windows_command
+        entries.append({"hooks": [inner]})
     return data
 
 
@@ -1393,6 +1399,7 @@ def merge_cursor_capture_hooks(data: dict, *, command: str,
 def _install_home_scoped(harness: str, home: Path, *,
                          dry_run: bool,
                          introduce_read_seam: bool = True,
+                         enable_capture: bool = True,
                          target_root: Path | None = None) -> InstallResult:
     """Install a HOME-scoped (or workspace-override) hook seam described by its HarnessLayout.
 
@@ -1421,18 +1428,28 @@ def _install_home_scoped(harness: str, home: Path, *,
     ]
 
     # Resolve every payload BEFORE any check or write, so a broken package
-    # fails the whole install with nothing on disk.
-    payloads: list[tuple[hook_install.HookScriptSpec, bytes]] = []
+    # fails the whole install with nothing on disk.  A spec with a Windows
+    # companion (#16781) contributes BOTH artifacts; the companion is
+    # referenced from the SAME handler via Codex's `commandWindows`.
+    payloads: list[tuple[hook_install.HookScriptSpec, str, bytes, bool]] = []
     for spec in active_specs:
         src = spec.source
         if not src.is_file():
             return InstallResult(harness, error=(
                 f"shipped capture hook not found at {src} — this install is "
                 "incomplete (broken package?). Reinstall tortoise."))
-        payloads.append((spec, src.read_bytes()))
+        payloads.append((spec, spec.name, src.read_bytes(), True))
+        if spec.windows_source is not None and spec.windows_name:
+            wsrc = spec.windows_source
+            if not wsrc.is_file():
+                return InstallResult(harness, error=(
+                    f"shipped Windows capture hook not found at {wsrc} — this "
+                    "install is incomplete (broken package?). Reinstall "
+                    "tortoise."))
+            payloads.append((spec, spec.windows_name, wsrc.read_bytes(), False))
 
-    for spec, payload in payloads:
-        dst = hooks_dir / spec.name
+    for spec, name, payload, _primary in payloads:
+        dst = hooks_dir / name
         for target in (dst, settings_path):
             escape = _symlink_escape(
                 root, target, label=f"{harness} config dir")
@@ -1465,7 +1482,9 @@ def _install_home_scoped(harness: str, home: Path, *,
                       and isinstance(_container, dict)
                       and _container.get("enabled") is False
                       and not rearm_ok)
-    for spec, _payload in payloads:
+    for spec, _name, _payload, primary in payloads:
+        if not primary:
+            continue
         command = hook_install._spec_command(layout, spec, root)
         try:
             _merge_capture_hooks(
@@ -1474,7 +1493,9 @@ def _install_home_scoped(harness: str, home: Path, *,
                 flat=layout.flat_entry,
                 container=layout.hook_container,
                 cursor_contract=layout.flat_entry_cursor_contract,
-                rearm_disabled_hook=rearm_ok)
+                rearm_disabled_hook=rearm_ok,
+                windows_command=hook_install._spec_windows_command(
+                    layout, spec, root))
         except ValueError as e:
             return InstallResult(harness, error=(
                 f"Refusing: {settings_path} has {e} — refusing to touch it. "
@@ -1488,9 +1509,9 @@ def _install_home_scoped(harness: str, home: Path, *,
 
     actions: list[str] = []
     changed = False
-    for spec, payload in payloads:
+    for _spec, name, payload, _primary in payloads:
         changed = _install_script(
-            hooks_dir / spec.name, payload, dry_run=dry_run,
+            hooks_dir / name, payload, dry_run=dry_run,
             actions=actions) or changed
 
     if declined_rearm:
@@ -1511,7 +1532,8 @@ def _install_home_scoped(harness: str, home: Path, *,
             "want both to run")
 
     if before != json.dumps(data, sort_keys=True):
-        events = "/".join(spec.event for spec, _ in payloads)
+        events = "/".join(dict.fromkeys(
+            spec.event for spec, _n, _p, primary in payloads if primary))
         repaired_verb = "Repaired/merged" if "volunteer-turn.sh" in before else "merged"
         if dry_run:
             actions.append(f"[dry-run] would merge the {events} hook "
@@ -1524,6 +1546,19 @@ def _install_home_scoped(harness: str, home: Path, *,
             actions.append(f"{repaired_verb} the {events} hook registrations into "
                            f"{settings_path}")
         changed = True
+
+    # #16781: a "both" seam (Cursor sessionStart) survives `record off` with
+    # `capture.harnesses.<h>=false`; re-arm capture on install / `record on`.
+    if enable_capture and any(spec.capability == "both" for spec in active_specs):
+        from tortoise import inject_settings as _ins
+        sp = home / ".tortoise" / "settings.json"
+        if not _ins.get_capture_enabled(harness, settings_path=sp):
+            if dry_run:
+                actions.append(f"[dry-run] would re-enable {harness} capture in {sp}")
+            else:
+                _ins.set_capture_enabled(harness, True, settings_path=sp)
+                actions.append(f"re-enabled {harness} capture in {sp}")
+            changed = True
 
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
@@ -4312,6 +4347,7 @@ def install_capture(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run,
                 introduce_read_seam=introduce_read_seam,
+                enable_capture=enable_capture,
                 target_root=ag_target_root)
         except MemoryError:
             raise
@@ -4725,7 +4761,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
     capture_specs = [s for s in layout.scripts if s.capability == "capture"]
     both_specs = [s for s in layout.scripts if s.capability == "both"]
 
-    for target in (*[hooks_dir / spec.name for spec in capture_specs],
+    for target in (*[hooks_dir / name
+                     for spec in capture_specs
+                     for name in ([spec.name] + ([spec.windows_name]
+                                                 if spec.windows_name else []))],
                    settings_path):
         escape = _symlink_escape(root, target, label=f"{harness} config dir")
         if escape:
@@ -4772,18 +4811,22 @@ def _remove_layout_seam(harness: str, root: Path, *,
 
     removed_names: list[str] = []
     for spec in capture_specs:
-        try:
-            shipped = spec.source.read_bytes() if spec.source.is_file() else None
-            did_remove = _remove_artifact(hooks_dir / spec.name, shipped,
-                                          dry_run=dry_run,
-                                          actions=actions)
-            changed = did_remove or changed
-            if did_remove and not dry_run:
-                removed_names.append(spec.name)
-        except MemoryError:
-            raise
-        except Exception as e:
-            return _remove_failed(harness, e, actions=tuple(actions))
+        artifacts = [(spec.name, spec.source)]
+        if spec.windows_name and spec.windows_source is not None:
+            artifacts.append((spec.windows_name, spec.windows_source))
+        for name, source in artifacts:
+            try:
+                shipped = source.read_bytes() if source.is_file() else None
+                did_remove = _remove_artifact(hooks_dir / name, shipped,
+                                              dry_run=dry_run,
+                                              actions=actions)
+                changed = did_remove or changed
+                if did_remove and not dry_run:
+                    removed_names.append(name)
+            except MemoryError:
+                raise
+            except Exception as e:
+                return _remove_failed(harness, e, actions=tuple(actions))
 
     # For unified capture+inject scripts (Claude session-start.sh), keep the
     # script on disk for session-start injection and disable capture in settings.json.
