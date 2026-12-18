@@ -80,6 +80,7 @@ def test_high_water_hysteresis_schedules_one_async_drain_with_cooldown(
             "allowance_mb": allowance_mb,
             "stop_mb": stop_mb,
             "thread": threading.current_thread().name,
+            "daemon": threading.current_thread().daemon,
         })
         started.set()
         release.wait(5)
@@ -124,6 +125,9 @@ def test_high_water_hysteresis_schedules_one_async_drain_with_cooldown(
     assert calls[0]["allowance_mb"] == pytest.approx(85.0)
     assert calls[0]["stop_mb"] == pytest.approx(150.0)
     assert calls[0]["thread"].startswith("proj-evict-bg")
+    assert calls[0]["daemon"] is True, (
+        "background eviction must run on a daemon thread so it never stalls "
+        "process exit")
 
     # Inside the per-org cooldown: suppressed.
     assert enforce_allowances(
@@ -240,6 +244,93 @@ def test_sweep_eviction_drains_over_high_water_and_is_fail_soft(monkeypatch):
         per_graph_mb={GRAPH: 130.0}) is None
 
 
+
+def test_sweep_resolves_real_default_graph_id_through_production_path(monkeypatch):
+    """The synthesized default row carries graph_id='default' + alias_ids.
+
+    Run the REAL `_run_org_bounded_pass` -> `_record_graphs` ->
+    `measure_org_live_storage` path (no pass monkeypatch): the sweep must
+    resolve the real row id from `alias_ids` and bind the tenant to it, never
+    pass the literal "default" that `_record_graphs` refuses.
+    """
+    from tortoise import graph_storage, supabase_control, usage_signal
+    from tortoise.graph_storage import GraphStorageReading
+
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.setattr(
+        quota, "resolve_org_limits",
+        lambda org: {"org_id": org, "tier": "pro",
+                     "max_graph_storage_mb": 100})
+    monkeypatch.setattr(
+        supabase_control, "is_supabase_enabled", lambda: False)
+    monkeypatch.setattr(
+        backup_sweep, "_sweep_graph_list",
+        lambda registry, org: [{
+            "graph_id": "default", "kind": "default",
+            "namespace": GRAPH, "graph_name": GRAPH,
+            "alias_ids": ["g_real15576"],
+        }])
+
+    def _fake_measure(proj, **kwargs):
+        return GraphStorageReading(
+            graph_name=GRAPH, total_mb=130.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(130.0,), min_mb=130.0, max_mb=130.0,
+            spread_mb=0.0, measured_at=datetime.now(UTC).isoformat(),
+            ok=True, error=None)
+
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", _fake_measure)
+    monkeypatch.setattr(usage_signal, "refresh", lambda **kwargs: None)
+
+    seen: list[tuple] = []
+    original = pe._record_graphs
+
+    def _spy(sdk, org_id, graph_name, graph_id, measured, deadline):
+        seen.append((graph_id, getattr(sdk, "_record_tenant", None)))
+        return original(sdk, org_id, graph_name, graph_id, measured, deadline)
+
+    monkeypatch.setattr(pe, "_record_graphs", _spy)
+
+    out = pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=130.0,
+        per_graph_mb={GRAPH: 130.0})
+
+    assert out["triggered"] is True
+    assert out["swept"] is True
+    assert seen, "production path did not validate the record population"
+    assert all(gid == "g_real15576" for gid, _tenant in seen)
+    assert all(tenant == (ORG, "g_real15576") for _gid, tenant in seen)
+
+
+def test_sweep_skips_when_default_graph_id_cannot_be_resolved(monkeypatch):
+    """A default row with only the literal alias is skipped, never passed."""
+    from tortoise import supabase_control
+
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.setattr(
+        quota, "resolve_org_limits",
+        lambda org: {"org_id": org, "tier": "pro",
+                     "max_graph_storage_mb": 100})
+    monkeypatch.setattr(
+        supabase_control, "is_supabase_enabled", lambda: False)
+    monkeypatch.setattr(
+        backup_sweep, "_sweep_graph_list",
+        lambda registry, org: [{
+            "graph_id": "default", "kind": "default",
+            "namespace": GRAPH, "graph_name": GRAPH,
+        }])
+    called = []
+    monkeypatch.setattr(
+        pe, "_run_org_bounded_pass", lambda *a, **k: called.append(1) or True)
+
+    out = pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=130.0,
+        per_graph_mb={GRAPH: 130.0})
+    assert out["triggered"] is True
+    assert out["swept"] is False
+    assert called == []
+
+
 # ── 3. derived-cache copy vs non-derived copy ───────────────────────────────
 
 
@@ -281,3 +372,26 @@ def test_derived_layer_copy_is_working_set_and_non_derived_is_unchanged():
     assert non_derived.value.resource == "capture_extraction"
     assert non_derived.value.used == 1000.0
     assert non_derived.value.limit == 100.0
+
+
+def test_derived_layer_copy_does_not_promise_eviction_when_unarmed(monkeypatch):
+    """Unarmed eviction must not tell the tenant cold nodes are evicted."""
+    monkeypatch.delenv(pe.EVICTION_ARMED_ENV, raising=False)
+    monkeypatch.delenv("TORTOISE_USAGE_SIGNAL", raising=False)
+    band = next(d for d in DIMENSIONS
+                if d.dimension == "graph_storage").cap_band
+    hard_stop = 102 * band.refuse_at
+    with pytest.raises(QuotaExceededError) as caught:
+        enforce_allowances(
+            _limits(max_graph_storage_mb=102),
+            resource="points",
+            meters={"graph_storage": _meter(329.0)},
+        )
+    message = str(caught.value)
+    lowered = message.lower()
+    assert "cold nodes are automatically evicted" not in lowered
+    assert "projection cache updates pause over this threshold" in lowered
+    assert f"eviction threshold {hard_stop:g}" in message
+    assert "durable in the Postgres record" in message
+    for retired in ("upgrade your plan", "hard stop", "allowance reached"):
+        assert retired not in lowered

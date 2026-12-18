@@ -162,7 +162,10 @@ def test_at_the_tier_number_the_cap_only_WARNS(caplog):
     assert AT_CAP_WARNING in caplog.text
 
 
-def test_the_hard_stop_is_1_5x_the_cap_and_refuses_with_a_usable_message():
+def test_the_hard_stop_is_1_5x_the_cap_and_refuses_with_a_usable_message(
+        monkeypatch):
+    monkeypatch.setenv("TORTOISE_PROJECTION_EVICTION_ARMED", "1")
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
     hard_stop = 77 * HARD_STOP_MULTIPLE
     assert hard_stop == 115.5
     enforce_allowances(_limits(max_graph_storage_mb=77),

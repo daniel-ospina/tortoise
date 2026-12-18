@@ -61,7 +61,6 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -848,8 +847,8 @@ def _env_ratio(name: str, default: float) -> float:
     """A positive finite multiplier from the environment.
 
     A malformed, non-finite or non-positive value falls back to *default*: a
-    zero/negative high-water ratio would evict on every write and a NaN would
-    never trigger at all.
+    zero/negative high-water ratio would evict on every write, and a NaN would
+    bypass the `< high_water` check so it would trigger on every write too.
     """
     raw = os.environ.get(name)
     if raw is None or str(raw).strip() == "":
@@ -1739,14 +1738,28 @@ def _note_attempt(key: tuple[str, str], moment: float, cooldown: float) -> None:
         _EVICTION_LAST_ATTEMPT[key] = moment
 
 
-#: Background eviction scheduler state (#15576). ONE bounded executor for the
-#: whole process: every background drain is a daemon task on this pool, never a
-#: caller write thread. `_BG_IN_FLIGHT` deduplicates a job per org; the
-#: per-org cooldown batches write bursts cleanly.
-_BG_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="proj-evict-bg")
+#: Background eviction scheduler state (#15576). At most TWO daemon threads
+#: run a drain concurrently for the whole process, never a caller write thread
+#: and never a non-daemon pool that would block interpreter shutdown.
+#: `_BG_IN_FLIGHT` deduplicates a job per org; the per-org cooldown batches
+#: write bursts cleanly.
+_BG_MAX_WORKERS = 2
+_BG_SLOTS = threading.BoundedSemaphore(_BG_MAX_WORKERS)
 _BG_IN_FLIGHT: set[str] = set()
 _BG_LAST_SCHEDULED: dict[str, float] = {}
 _BG_COOLDOWN_LOCK = threading.Lock()
+
+
+def _submit_background_eviction(
+        sdk: Any, org_id: str, allowance_mb: float, stop_mb: float) -> None:
+    """Start ONE bounded daemon thread for a background drain."""
+    def _run() -> None:
+        with _BG_SLOTS:
+            _background_eviction_task(sdk, org_id, allowance_mb, stop_mb)
+
+    worker = threading.Thread(
+        target=_run, daemon=True, name=f"proj-evict-bg-{org_id}")
+    worker.start()
 
 
 def reset_background_state_for_tests() -> None:
@@ -1858,8 +1871,7 @@ def schedule_background_eviction(
             _BG_IN_FLIGHT.add(org_id)
             _BG_LAST_SCHEDULED[org_id] = now
         try:
-            _BG_EXECUTOR.submit(
-                _background_eviction_task, sdk, org_id, allowance, stop)
+            _submit_background_eviction(sdk, org_id, allowance, stop)
         except Exception:
             with _BG_COOLDOWN_LOCK:
                 _BG_IN_FLIGHT.discard(org_id)
@@ -1877,6 +1889,73 @@ def schedule_background_eviction(
             "projection eviction: background scheduling failed for %s",
             org_id, exc_info=True)
         return False
+
+
+def _resolve_sweep_graph_id(
+        default: Mapping[str, Any], graphs: Sequence[Any], org_id: str,
+        registry: Any = None) -> str | None:
+    """Resolve the REAL control-plane graph id for the sweep's default row.
+
+    `_sweep_graph_list` always emits `graphs[0]` with the literal alias
+    `graph_id="default"` and puts the real row id in `alias_ids`; `_record_graphs`
+    refuses the literal `"default"` by design, so the sweep must resolve the real
+    id before binding the pass. Every source is failure-soft and returns None
+    when no usable id exists.
+    """
+    from .graph_identity import is_graph_id_shaped
+
+    def _usable(candidate: Any) -> str | None:
+        if (isinstance(candidate, str) and candidate.strip()
+                and candidate != "default"):
+            return candidate
+        return None
+
+    resolved = _usable(default.get("graph_id"))
+    if resolved is not None:
+        return resolved
+    alias_ids = default.get("alias_ids")
+    if isinstance(alias_ids, (list, tuple)):
+        for alias in alias_ids:
+            resolved = _usable(alias)
+            if resolved is not None:
+                return resolved
+    graph_name = str(
+        default.get("graph_name") or default.get("namespace") or "")
+    for row in graphs:
+        if row is default or not isinstance(row, Mapping) or row.get("_invalid"):
+            continue
+        candidate = _usable(row.get("graph_id"))
+        if candidate is None or not is_graph_id_shaped(candidate):
+            continue
+        row_name = str(row.get("graph_name") or row.get("namespace") or "")
+        if row_name == graph_name:
+            return candidate
+    try:
+        from .supabase_control import (
+            default_graph_id_for,
+            get_control_plane,
+            is_supabase_enabled,
+        )
+
+        if is_supabase_enabled():
+            sources: list[Any] = []
+            if registry is not None:
+                sources.append(registry)
+            with contextlib.suppress(Exception):
+                sources.append(get_control_plane())
+            for source in sources:
+                try:
+                    candidate = default_graph_id_for(source, org_id)
+                except Exception:
+                    continue
+                resolved = _usable(candidate)
+                if resolved is not None:
+                    return resolved
+    except Exception:
+        _logger.debug(
+            "projection eviction: control-plane default id resolution failed "
+            "for %s", org_id, exc_info=True)
+    return None
 
 
 def run_sweep_eviction_if_needed(
@@ -1967,7 +2046,16 @@ def run_sweep_eviction_if_needed(
                     "swept": False}
         graph_name = str(default.get("graph_name")
                          or default.get("namespace") or "")
-        graph_id = default.get("graph_id")
+        graph_id = _resolve_sweep_graph_id(
+            default, graphs, org_id, registry)
+        if graph_id is None:
+            _logger.warning(
+                "projection eviction: sweep could not resolve a real graph_id "
+                "for %s (the default row carries only the 'default' alias) — "
+                "skipping pass", org_id)
+            return {"triggered": True, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water, "low_water_mb": low_water,
+                    "swept": False}
         try:
             raw_graph = db.select_graph(graph_name)
         except Exception:
@@ -1985,7 +2073,7 @@ def run_sweep_eviction_if_needed(
         )
         sdk = SimpleNamespace(
             _proj=proj,
-            _record_tenant=None,
+            _record_tenant=(org_id, graph_id),
             _get_proj=lambda: proj,
             _get_registry=lambda create=True: registry,
         )

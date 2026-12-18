@@ -264,6 +264,20 @@ from .quota import (
 
 _logger = logging.getLogger(__name__)
 
+
+def _auto_eviction_active() -> bool:
+    """Are background cold-node evictions actually armed and ordered?
+
+    Fail-soft False: refusal copy may only promise automatic eviction when the
+    eviction hook is armed AND the sanctioned usage signal is enabled.
+    """
+    try:
+        from . import projection_eviction, usage_signal
+
+        return bool(projection_eviction.eviction_armed() and usage_signal.enabled())
+    except Exception:
+        return False
+
 __all__ = [
     "ALLOWANCE_GATED_RESOURCES",
     "ALLOWANCE_KEYS",
@@ -2902,11 +2916,17 @@ def _enforce_each_dimension(
                     # #15576 / #13990 C6: a derived hot cache is a working-set
                     # window, not a hard billing stop. No upgrade nudge and no
                     # "allowance reached" / "hard stop" language here — the
-                    # excess is drained automatically and the record is durable.
+                    # record is durable in every case, and only promise automatic
+                    # eviction when the eviction hook is actually armed.
+                    if _auto_eviction_active():
+                        action = ("Cold nodes are automatically evicted to "
+                                  "keep the hot cache bounded")
+                    else:
+                        action = ("Projection cache updates pause over this "
+                                  "threshold")
                     head = (f"Team {dim.dimension} working-set window exceeded "
                             f"({allowance:g} {dim.unit}{plan}, used {used:g}). "
-                            f"Cold nodes are automatically evicted to keep the "
-                            f"hot cache bounded (eviction threshold "
+                            f"{action} (eviction threshold "
                             f"{refuse_at:g} {dim.unit} measured ({margin}) "
                             f"because {basis}); all data stays durable in the "
                             f"Postgres record.")
