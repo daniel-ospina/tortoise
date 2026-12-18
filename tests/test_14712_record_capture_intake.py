@@ -617,6 +617,34 @@ def test_armed_store_fails_closed_on_a_malformed_dsn_or_missing_tenant(
         ha._capture_intake_store_for_proj(proj)
 
 
+def test_armed_status_reads_the_record_store(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The 202's status_url answers from the RECORD when the record is armed."""
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    db = _FakeDB()
+    monkeypatch.setattr(record_serve, "open_record",
+                        lambda record_dsn=None, *a, **kw: db.connect())
+
+    clock = _Clock()
+    staging = tmp_path / "staging"
+    queue = ci.CaptureIntake(
+        store=_record_store(db), now=clock, stage_root=(lambda: str(staging)))
+    acceptance = queue.accept(
+        org_id=ORG_ID, graph=GRAPH_NAME, session_id="s-status",
+        payload={"session_id": "s-status",
+                 "conversation": [{"role": "user", "content": "hi"}]},
+        graph_id=GRAPH_ID)
+
+    sdk = _FakeSDK()
+    sdk._bind_record_tenant(ORG_ID, GRAPH_ID)
+    monkeypatch.setattr(ha, "_data_sdk", lambda org: sdk)
+    status = ha._capture_intake_status_sync({"org_id": ORG_ID}, "s-status")
+    assert status is not None
+    assert status["item_id"] == acceptance.item_id
+    assert status["state"] == ci.IntakeState.QUEUED.value
+    assert status["body"]["home"] == "staged"
+
+
 # ── migration syntax / fail-closed RLS / claim index ────────────────────────
 
 def test_migration_declares_fail_closed_rls_and_claim_index() -> None:
