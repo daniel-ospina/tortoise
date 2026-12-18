@@ -1186,13 +1186,13 @@ def test_both_graph_regions_carry_the_clause_and_a_body_derived_boundary():
     """#10365: `{search_results}` and `{embed_list_json}` are framed regions.
 
     Per region, on the RENDERED S4 prompt:
-      1. the clause is present with all three properties, on the TRUSTED side
-         (immediately before the block it governs — never inside it);
+      1. the clause is present with every `_FRAMING_PROPERTIES` marker, on
+         the TRUSTED side (immediately before the block it governs — never
+         inside it);
       2. the boundary carries a 16-hex nonce derived from THAT region's body,
          and a forged close cannot end the block;
       3. the body rides the envelope BYTE-UNCHANGED — the template's own
-         heading stays outside, the search rows keep their shape, and the
-         embed list still parses back to the same dict.
+         heading stays outside and the search rows keep their shape.
     """
     prompt = _graph_prompt()
     expected_bodies = {
