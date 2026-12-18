@@ -223,12 +223,19 @@ def test_windows_ps1_companion_declares_the_same_contract_and_probe():
     text = CODEX_START_PS1.read_text(encoding="utf-8")
     assert text.startswith("# tortoise-hook-version: 7\n")
     assert hook_install.read_hook_version(CODEX_START_PS1) == 7
-    assert '{"harness":"codex"}' in text
-    assert "/v1/sessions/install-probe" in text
-    assert "TORTOISE_API_KEY" in text
-    assert "credentials.json" in text
-    assert "exit 0" in text
-    assert SECRET not in text
+    # Assert against EXECUTABLE lines only: the header comments also mention
+    # the payload, endpoint and credential names, so a substring check over
+    # the whole file stays green even when the body sends the wrong harness
+    # or endpoint.
+    code = "\n".join(
+        line for line in text.splitlines()
+        if not line.lstrip().startswith("#"))
+    assert '{"harness":"codex"}' in code
+    assert "/v1/sessions/install-probe" in code
+    assert "$env:TORTOISE_API_KEY" in code
+    assert "credentials.json" in code
+    assert "exit 0" in code
+    assert SECRET not in code
 
 
 # ── behaviour ─────────────────────────────────────────────────────────────
