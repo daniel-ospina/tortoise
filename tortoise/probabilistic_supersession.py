@@ -311,11 +311,11 @@ def fetch_node_sources(
     has_scope = visibility is not None or vis_set is not None
     rows = proj.g.ro_query(
         "MATCH (n)-[:references|extractedFrom]->(s:Source) "
-        "WHERE n.id = $nid "
+        "WHERE coalesce(n.id, n.eventId, n.url) = $nid "
         "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp "
         "UNION "
         "MATCH (s:Source)-[:references]->(n) "
-        "WHERE n.id = $nid "
+        "WHERE coalesce(n.id, n.eventId, n.url) = $nid "
         "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp",
         params={"nid": node_id},
     ).result_set
@@ -346,7 +346,7 @@ def fetch_node_grounding(
     ``tortoise/ranking.py::compute_structural_grounding`` plus its lock-in flag."""
     has_scope = visibility is not None or vis_set is not None
     meta_rows = proj.g.ro_query(
-        "MATCH (n) WHERE n.id = $nid "
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
         "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false) "
         "LIMIT 1",
         params={"nid": node_id},
@@ -365,7 +365,7 @@ def fetch_node_grounding(
     # Also collect sources from inbound claims about this Object/Subject
     claim_src_rows = proj.g.ro_query(
         "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
-        "WHERE n.id = $nid "
+        "WHERE coalesce(n.id, n.eventId, n.url) = $nid "
         "MATCH (p)-[:references|extractedFrom]->(s:Source) "
         "RETURN DISTINCT p.id AS pid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
         params={"nid": node_id},
@@ -385,9 +385,11 @@ def fetch_node_grounding(
 
     # Cross-spine neighbor diversity: Decision Events, Goal objects/points, distinct kinds
     nbr_rows = proj.g.ro_query(
-        "MATCH (n)-[r]-(m) WHERE n.id = $nid AND m.id <> $nid "
+        "MATCH (n)-[r]-(m) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "AND coalesce(m.id, m.eventId, m.url) <> $nid "
         "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
-        "RETURN DISTINCT m.id, labels(m), m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
+        "RETURN DISTINCT coalesce(m.id, m.eventId, m.url), labels(m), "
+        "m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
         params={"nid": node_id},
     ).result_set
     decision_links = 0

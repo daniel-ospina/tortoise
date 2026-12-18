@@ -1082,6 +1082,25 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(onRestore).toHaveBeenCalledWith('prod-1', expect.objectContaining({ id: 'prod-1' }))
   })
 
+  test('HistoryDrawer does not offer Update review / Restore for terminal items with no supersession', () => {
+    render(
+      <HistoryDrawer
+        history={{
+          entity: { id: 'goal-1', title: 'Retired Goal', status: 'deprecated', is_terminal: true },
+          capabilities: { can_write: true, can_promote: true, can_writeback: false },
+          supersession: null,
+          sources: [],
+          revisions: [],
+          readings: [],
+          confidence_history: [],
+        }}
+        onRestoreSupersession={vi.fn()}
+      />,
+    )
+    expect(screen.queryByLabelText('Update review')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull()
+  })
+
   test('renders column and strip pagination totals (col.total / strip.total) when total > items.length', () => {
     const paginated = makeSpineFixture({ canPromote: true })
     paginated.columns[0].total = 17

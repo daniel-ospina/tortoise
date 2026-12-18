@@ -3010,7 +3010,22 @@ async def post_restore_supersession(
             old_id, cand_id, _label = resolve_transition_endpoints(proj, entity_id)
         except ValueError:
             raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}") from None
-        canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
+        canonical_old, resolved = _resolve_admitted_entity(
+            proj.g, visibility, old_id, label="Entity"
+        )
+        _old_labels, old_props = resolved
+        has_supersession_state = bool(
+            cand_id
+            or old_props.get("supersessionBand")
+            or old_props.get("supersessionLockedIn")
+            or old_props.get("supersessionCandidateId")
+            or str(old_props.get("status") or "").lower() == "superseded"
+        )
+        if not has_supersession_state:
+            raise HTTPException(
+                status_code=409,
+                detail="Only a superseded item can be restored as active",
+            )
         if cand_id and not _admit_node(visibility, cand_id):
             raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
