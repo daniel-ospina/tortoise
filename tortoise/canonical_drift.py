@@ -27,10 +27,11 @@ Reconciliation actions (snooze/dismiss reversible; writeback audited):
   - ``writeback`` — gated by the auth-free OSS :class:`WriteAuthorityPolicy`
     protocol (``can_writeback`` defaults to ``False``; fails closed with
     ``403 INSUFFICIENT_WRITEBACK_AUTHORITY``). Invokes a registered
-    provider-agnostic writeback adapter (default: a clean dry-run hook) that
-    records the writeback intent and advances ``lastSyncedAt`` on confirmed
-    re-sync so drift reconverges to clean. Writeback pushes to the external
-    system and is not locally undoable (another sync/writeback reverses it).
+    provider-agnostic writeback adapter; the default OSS seam is a dry run that
+    records the writeback intent without confirming an external write, so
+    ``lastSyncedAt`` only advances (and drift only reconverges) when an adapter
+    confirms the re-sync. Writeback pushes to the external system and is not
+    locally undoable (another sync/writeback reverses it).
   - ``snooze`` — suppresses drift until ``lastSyncedAt`` advances (next sync) or
     explicit un-snooze.
   - ``dismiss`` — dismisses the drift alert with audit metadata; fully reversible
@@ -166,12 +167,16 @@ def reset_writeback_adapters() -> None:
 
 
 def _default_dry_run_writeback(request: dict[str, Any]) -> dict[str, Any]:
-    """OSS default writeback seam: records the intent and confirms a re-sync."""
+    """OSS default writeback seam: records intent, never fabricates a sync.
+
+    No external system is contacted, so the seam reports ``confirmed: False``.
+    Drift only reconverges once a real provider-agnostic adapter confirms and
+    returns the re-sync timestamp."""
     return {
-        "confirmed": True,
+        "confirmed": False,
         "mode": "dry_run",
         "dry_run": True,
-        "synced_at": request.get("requested_at"),
+        "synced_at": None,
     }
 
 
@@ -414,7 +419,7 @@ _SIGNAL_OBSERVED_AT_KEYS = (
 def _signal_observed_at(sig_props: Mapping[str, Any]) -> str | None:
     for key in _SIGNAL_OBSERVED_AT_KEYS:
         val = sig_props.get(key)
-        if isinstance(val, str) and val.strip():
+        if isinstance(val, str) and val.strip() and _parse_ts(val.strip()) is not None:
             return val.strip()
     return None
 
@@ -660,15 +665,21 @@ def evaluate_entity_drift(
             continue
         sig_ts = _parse_ts(sig.get("observed_at"))
         # Fresher-than-sync gate: a signal observed at or before the last sync
-        # is already incorporated into that sync and cannot drive drift.
-        if last_synced_dt is not None and sig_ts is not None and sig_ts <= last_synced_dt:
+        # is already incorporated into that sync and cannot drive drift. A
+        # signal with no parseable observation time cannot be shown to be
+        # fresher than the sync either, so it is excluded (never treated as
+        # "now").
+        if last_synced_dt is not None and (sig_ts is None or sig_ts <= last_synced_dt):
             continue
-        age_days = (
-            max(0.0, (ref_now - sig_ts).total_seconds() / 86400.0)
-            if sig_ts is not None
-            else 0.0
-        )
-        recency = _recency_factor(age_days)
+        if sig_ts is not None:
+            age_days: float | None = max(
+                0.0, (ref_now - sig_ts).total_seconds() / 86400.0
+            )
+            recency = _recency_factor(age_days)
+        else:
+            # No sync baseline and no observation time: keep it low-weight.
+            age_days = None
+            recency = _RECENCY_FLOOR
         tier = sig.get("credibility_tier")
         base_weight = _TIER_SIGNAL_WEIGHT.get(str(tier or ""), _UNTIERED_SIGNAL_WEIGHT)
         weight = max(0.0, min(0.999999, base_weight * recency))
@@ -677,7 +688,7 @@ def evaluate_entity_drift(
             "text": str(sig.get("text") or sig_id),
             "credibility_tier": tier,
             "observed_at": sig.get("observed_at"),
-            "age_days": round(age_days, 4),
+            "age_days": round(age_days, 4) if age_days is not None else None,
             "recency": round(recency, 6),
             "weight": round(weight, 6),
         })
@@ -1152,10 +1163,10 @@ def perform_drift_writeback(
         "driftWritebackBy": actor_id,
         "driftWritebackMode": mode,
         "driftWritebackIntent": json.dumps(intent, sort_keys=True, separators=(",", ":"), default=str),
-        "driftLastSyncSource": "writeback" if confirmed else None,
     }
     if confirmed:
         updates["lastSyncedAt"] = new_last_synced
+        updates["driftLastSyncSource"] = "writeback"
         updates["driftLastSyncAt"] = new_last_synced
         if new_official is not None:
             updates["officialState"] = encode_official_state(new_official)

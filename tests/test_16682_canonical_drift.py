@@ -472,6 +472,83 @@ def test_eval_track4_structural_contradiction_forms_and_clean_baseline(drift_env
         ev_item = next(it for it in ev_items if it["entity_id"] == "EV-ENT-1")
         assert ev_item["status"] == "drift"
         assert ev_item["contradicting_signals"][0]["credibility_tier"] == "T0"
+
+        # EventId-keyed action writes work and stay scoped to the resolved
+        # label (a Source sharing the same id is not stamped).
+        _graph_query(
+            g,
+            "CREATE (s:Source {id: 'EV-ENT-1', "
+            "url: 'https://signals.example.test/shared-id'})",
+            {},
+        )
+        r_ev = client.post("/v1/sense-making/drift/EV-ENT-1/snooze", json={})
+        assert r_ev.status_code == 200, r_ev.text
+        assert r_ev.json()["snoozed"] is True
+        assert all(
+            it["entity_id"] != "EV-ENT-1"
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        )
+        other_row = g.ro_query(
+            "MATCH (s:Source {id: 'EV-ENT-1'}) RETURN s.driftSnoozedAt"
+        ).result_set
+        assert other_row and other_row[0][0] is None
+
+        # Evidence-age clock beats node metadata: a Source whose sourceDate is
+        # BEFORE lastSyncedAt does not drive drift even though its node
+        # timestamps are now; an unparseable observedAt does not shadow a valid
+        # sourceDate, and an undated signal is never treated as fresh.
+        stale_ent = _create_canonical(
+            sdk, "Stale Evidence", system="External Tracker", external_id="EXT-520",
+            official_state={"status": "open"},
+        )["id"]
+        stale_url = "https://signals.example.test/stale-source"
+        sdk.register_source(
+            stale_url, "document", title="Old call", tier="T1",
+            sourceDate="2025-06-01T00:00:00+00:00",
+        )
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}), (s:Source {url: $url}) "
+            "MERGE (s)-[:references]->(n) "
+            "SET s.contradictsOfficialState = true, s.observedStatus = 'closed', "
+            "    s.observedAt = 'not-a-timestamp'",
+            {"nid": stale_ent, "url": stale_url},
+        )
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}) CREATE (p:Point {id: 'P-UNDATED-1', "
+            "contradictsOfficialState: true})-[:aboutObject]->(n)",
+            {"nid": stale_ent},
+        )
+        assert all(
+            it["entity_id"] != stale_ent
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        )
+
+        # Credibility inherited through the forward provenance arm
+        # (signal)-[:extractedFrom]->(Source as provenance record).
+        prov_ent = _create_canonical(
+            sdk, "Provenance Arm", system="External Tracker", external_id="EXT-530",
+            official_state={"status": "open"},
+        )["id"]
+        prov_url = "https://signals.example.test/prov-source"
+        sdk.register_source(
+            prov_url, "document", title="Authoritative call", tier="T0",
+            sourceDate=_days_ago(1),
+        )
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}), (s:Source {url: $url}) "
+            "CREATE (p:Point {id: 'P-PROV-1', observedAt: $fresh, "
+            "observedStatus: 'closed'})-[:aboutObject]->(n) "
+            "MERGE (p)-[:extractedFrom]->(s)",
+            {"nid": prov_ent, "url": prov_url, "fresh": _days_ago(1)},
+        )
+        prov_item = next(
+            it for it in client.get("/v1/sense-making/drift").json()["items"]
+            if it["entity_id"] == prov_ent
+        )
+        assert prov_item["contradicting_signals"][0]["credibility_tier"] == "T0"
     finally:
         sdk.close()
 
@@ -509,6 +586,37 @@ def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
         item = next(it for it in queue["items"] if it["entity_id"] == ent_id)
         assert item["capabilities"]["can_writeback"] is True
 
+        # Default OSS writeback seam is a dry run: it records intent but never
+        # confirms an external write, so drift must NOT reconverge falsely.
+        r_dry = client.post(
+            f"/v1/sense-making/drift/{ent_id}/writeback",
+            json={"reason": "dry run attempt"},
+        )
+        assert r_dry.status_code == 200, r_dry.text
+        dry = r_dry.json()
+        assert dry["action"] == "writeback"
+        assert dry["writeback"]["confirmed"] is False
+        assert dry["writeback"]["dry_run"] is True
+        assert dry["reconverged"] is False
+        assert dry["status"] == "drift"
+        raw_dry = _raw_props(sdk, ent_id)
+        assert raw_dry["lastSyncedAt"] == _SYNC_BASE
+        assert raw_dry["officialState"] == official_before
+
+        # A registered provider-agnostic adapter that confirms the re-sync
+        # advances lastSyncedAt so drift reconverges clean.
+        writeback_calls: list[dict] = []
+
+        def _confirming_adapter(request: dict) -> dict:
+            writeback_calls.append(request)
+            return {
+                "confirmed": True,
+                "mode": "adapter",
+                "dry_run": False,
+                "synced_at": request["requested_at"],
+            }
+
+        register_writeback_adapter("External Tracker", _confirming_adapter)
         r_ok = client.post(
             f"/v1/sense-making/drift/{ent_id}/writeback",
             json={"reason": "pushed corrected close date"},
@@ -517,12 +625,13 @@ def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
         ok = r_ok.json()
         assert ok["action"] == "writeback"
         assert ok["writeback"]["confirmed"] is True
-        assert ok["writeback"]["dry_run"] is True
+        assert ok["writeback"]["dry_run"] is False
         assert ok["status"] == "clean"
         assert ok["reconverged"] is True
         assert ok["reversible"] is False
         assert "drawer=drift" in (ok.get("workspace_url") or "")
         assert ok["capabilities"]["can_writeback"] is True
+        assert writeback_calls and writeback_calls[0]["external_id"] == "EXT-700"
         # Official state was NOT overwritten by the internal signal
         assert ok["official_state"] == _OFFICIAL_STATE
         raw_after = _raw_props(sdk, ent_id)
@@ -534,6 +643,7 @@ def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
         # Drift reconverged clean: the item is gone from the ranked queue
         queue_after = client.get("/v1/sense-making/drift").json()
         assert all(it["entity_id"] != ent_id for it in queue_after["items"])
+        unregister_writeback_adapter("External Tracker")
 
         # A registered provider-agnostic adapter whose re-sync is NOT confirmed
         # keeps the item in drift (no silent reconvergence)
@@ -567,6 +677,31 @@ def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
             for it in client.get("/v1/sense-making/drift").json()["items"]
         )
         unregister_writeback_adapter("Demo System")
+
+        # A failed post-write reload surfaces an error and never reports a
+        # false `reconverged: True` / `status: clean`.
+        ent3 = _create_canonical(
+            sdk, "Reload Fails", system="External Tracker", external_id="EXT-702",
+        )["id"]
+        _attach_source_signal(
+            sdk, ent3, slug="wb3-signal", text="Contradiction for reload failure",
+            tier="T2", observed_at=_days_ago(1),
+        )
+        register_writeback_adapter("External Tracker", _confirming_adapter)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                sm_routes, "_resolve_write_authority",
+                lambda _o: _ScopedWritebackPolicy({ent3}),
+            )
+            mp.setattr(
+                canonical_drift, "_reload_props",
+                lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("reload failed")),
+            )
+            r_fail = client.post(
+                f"/v1/sense-making/drift/{ent3}/writeback", json={}
+            )
+            assert r_fail.status_code == 500, r_fail.text
+        unregister_writeback_adapter("External Tracker")
     finally:
         sdk.close()
 

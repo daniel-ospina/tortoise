@@ -4421,6 +4421,12 @@ surfaces:
   - test_16545_v347_ep_rollout.py
   - test_16586_rank_options_perf.py
   - test_16596_ep_visibility_side_channels.py
+  # #16682 (Wave 3C.1): canonical systems of record, dual-layer drift engine,
+  # REST/MCP surface and #16596 visibility non-interference. `core` because the
+  # subjects it pins (canonical_drift, sense_making_routes, mcp_server,
+  # ep_visibility) are `core`-selecting; also in `carve_out:` because it builds
+  # per-test embedded stores (a file legitimately sits in both).
+  - test_16682_canonical_drift.py
   - test_8653_event_about_entities.py
   # #16575: dual-registered with `api` so changes in analytic_base/goal_judgement/
   # record_projection/sdk run the suite under `core` selection as well.
@@ -15202,6 +15208,15 @@ carve_out:
 # `test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems`) and
 # DECLARED in `tests/test_markers.py::test_no_redirect_stems_registry_exact`.
 - test_14853_search_door.py
+# #16682 (Wave 3C.1): the canonical drift suite builds per-test embedded
+# `TortoiseSDK(db_path=…)` stores in a non-guard-passing namespace
+# (`team-w3c1`), so a URI-set lane would redirect those constructions onto the
+# shared server graph (the #5084 cross-lane pollution class) and grade a graph
+# the test never seeded. Routed here so the URI-unset carve-out job runs it as
+# designed; the stem is mirrored in `tests/_embedded.TEST_NO_REDIRECT_STEMS`
+# (the pin is `test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems`)
+# and DECLARED in `tests/test_markers.py::test_no_redirect_stems_registry_exact`.
+- test_16682_canonical_drift.py
 # #6884: modules that REQUIRE the docker lane — each one module-skips at import
 # when `TORTOISE_DB_URI` is not a usable URI — in the tier-2 PR legs that means
 # present and EMPTY (`URI=""`), not absent (`if not _is_db_uri(...): pytest.skip(...)`
