@@ -1215,6 +1215,19 @@ def test_sweep_re_decides_each_candidate_from_a_fresh_single_run_read(fixture):
     assert fixture.cancelled() == []
 
 
+def test_sweep_reports_a_truncated_feed(fixture):
+    """A cut feed loses candidates — reported, never read as "nothing to sweep"."""
+    fixture.apply("prs.json", [])
+    fixture.apply("runs-queued.json", {"total_count": 500,
+                                      "workflow_runs": [_run_row(5001, sha=HEAD_OLD)]})
+    fixture.apply("runs-pending.json", {"total_count": 0, "workflow_runs": []})
+    r = guard(fixture, "--sweep", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["feed_truncated"] is True
+    assert payload["cancelled"] == []
+
+
 def test_sweep_force_cancels_when_cancel_does_not_settle(fixture):
     """Measured remedy (#9955/#11126): a queued run's `/cancel` returns 202 and does
     not land, so the sweep observes the run and falls back to `/force-cancel`."""

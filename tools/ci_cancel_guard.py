@@ -742,8 +742,13 @@ SWEEP_DEFAULT_MAX = 5
 SWEEP_MAX_CEILING = 25
 
 
-def read_unfinished_pr_runs(repo: str) -> list[dict[str, Any]]:
+def read_unfinished_pr_runs(repo: str) -> tuple[list[dict[str, Any]], bool]:
     """The unfinished PR-EVENT runs, from the `queued` and `pending` feeds.
+
+    Returns `(rows, truncated)`. `truncated` is True when any feed reported more runs
+    than the page carried: a truncated feed loses candidates (never a wrong decision —
+    every candidate is re-decided independently), so it is REPORTED rather than read
+    as "nothing more to sweep".
 
     ⛔ AN INDEX ONLY. Every row here is a CANDIDATE: `evaluate()` re-reads the run
     individually, re-reads its jobs, re-reads the open-PR map and re-checks every
@@ -751,15 +756,20 @@ def read_unfinished_pr_runs(repo: str) -> list[dict[str, Any]]:
     this list.
     """
     rows: list[dict[str, Any]] = []
+    truncated = False
     for status in SWEEP_FEED_STATUSES:
         data = gh_json(["api", f"repos/{repo}/actions/runs?status={status}&per_page=100"])
         if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
             raise Unreadable(f"runs?status={status} payload carries no workflow_runs list")
-        for row in data["workflow_runs"]:
+        runs = data["workflow_runs"]
+        total = data.get("total_count")
+        if type(total) is int and total > len(runs):
+            truncated = True
+        for row in runs:
             if not isinstance(row, dict):
                 raise Unreadable(f"runs?status={status} row is not an object")
             rows.append(row)
-    return rows
+    return rows, truncated
 
 
 def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list[tuple[int, str]]],
@@ -811,7 +821,7 @@ def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list
 def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -> int:
     """Run one bounded sweep pass. Returns the `--sweep` exit code."""
     try:
-        rows = read_unfinished_pr_runs(repo)
+        rows, truncated = read_unfinished_pr_runs(repo)
         prs = read_pr_map(repo)
     except Unreadable as exc:
         print(f"ci_cancel_guard: FAIL-CLOSED on the sweep: {exc} — cancelling NOTHING",
@@ -841,11 +851,12 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
             rel = release(repo, run_id)
             rec.update(rel)
             rec["applied"] = rel.get("post_rc") == 0
-            if rel.get("post_rc") != 0:
+            if rel.get("post_rc") != 0 or rel.get("force_cancel_rc") not in (None, 0):
                 post_failed = True
         records.append(rec)
     payload = {
         "sweep": True,
+        "feed_truncated": truncated,
         "candidates": len(candidates),
         "evaluated": len(selected),
         "permitted": sum(1 for r in records if r.get("verdict") == "PERMIT"),
@@ -855,7 +866,8 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
     }
     lines = [f"ci_cancel_guard sweep: {len(candidates)} candidate(s), "
              f"{len(selected)} evaluated, {payload['permitted']} permitted, "
-             f"{len(payload['cancelled'])} cancel POST accepted"]
+             f"{len(payload['cancelled'])} cancel POST accepted"
+             + (" [feed TRUNCATED — more runs than one page]" if truncated else "")]
     for r in records:
         tail = ""
         if r.get("verdict") == "PERMIT" and apply:
