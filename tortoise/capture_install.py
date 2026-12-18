@@ -4748,10 +4748,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
     """Stop capture for a layout-backed seam (claude / codex / cursor / antigravity).
 
     #15816 bidirectional decoupling: removes ONLY ``capability == "capture"``
-    scripts and registrations. ``capability == "inject"`` (``volunteer-turn.sh``,
-    Cursor ``tortoise-session-start.sh``) and ``capability == "both"`` (Claude
-    ``session-start.sh``) stay installed so automatic memory injection continues
-    working; for ``capability == "both"`` scripts, sets
+    scripts and registrations. ``capability == "inject"`` (``volunteer-turn.sh``)
+    and ``capability == "both"`` scripts (Claude and Cursor
+    ``session-start.sh``) stay installed so automatic memory injection
+    continues working; for ``capability == "both"`` scripts, sets
     ``capture.harnesses.<harness> = false`` in ``~/.tortoise/settings.json``.
     """
     layout = hook_install.get_layout(harness)

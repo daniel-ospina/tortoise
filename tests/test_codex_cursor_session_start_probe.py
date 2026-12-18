@@ -354,3 +354,38 @@ def test_cursor_probe_is_gated_off_by_record_off_settings_but_injection_runs(
     assert not any(b[:2] == ["session", "probe"] for b in blocks), (
         "capture.harnesses.cursor=false must keep the install probe off")
     assert SECRET not in log.read_text(encoding="utf-8")
+
+
+def test_cursor_probe_gate_fails_closed_when_no_interpreter_can_read_settings(
+        tmp_path):
+    """Unreadable settings gate -> probe stays OFF (#16787).
+
+    When settings.json exists but no interpreter resolves, the user's
+    `record off --harness cursor` cannot be confirmed. Failing open there fired
+    the install probe past an explicit opt-out; the gate must fail closed.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    hook = home / ".cursor" / "hooks" / "tortoise-session-start.sh"
+    hook.parent.mkdir(parents=True)
+    hook.write_bytes(CURSOR_START.read_bytes())
+    hook.chmod(0o755)
+    settings = home / ".tortoise" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps(
+        {"capture": {"harnesses": {"cursor": False}}}), encoding="utf-8")
+    bindir = tmp_path / "bin"
+    log = tmp_path / "argv.log"
+    _fake_tortoise(bindir, log, digest="# memory\n")
+    _bare_tool_path(bindir)
+    (bindir / "python3").unlink()
+    payload = json.dumps({"session_id": "c-nopy", "content": SECRET})
+
+    proc = _run_hook(hook, payload, home=home, path=str(bindir))
+
+    assert proc.returncode == 0, proc.stderr
+    time.sleep(0.5)
+    blocks = _log_blocks(log)
+    assert any(b and b[0] == "context" for b in blocks), blocks
+    assert not any(b[:2] == ["session", "probe"] for b in blocks), (
+        "an unreadable settings gate must fail closed, not fire the probe")

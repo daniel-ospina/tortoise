@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 8
+# tortoise-hook-version: 9
 # Tortoise memory injection + install probe for Cursor — sessionStart hook (#2122, #16781).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -466,7 +466,10 @@ _tortoise_cursor_capture_enabled() {
   local cfg="${HOME:-/nonexistent}/.tortoise/settings.json"
   [ -f "$cfg" ] || return 0
   local py="${PYTHON_BIN:-${HOOK_PY:-}}"
-  [ -n "$py" ] || return 0
+  # Fail CLOSED: settings exist but there is no interpreter to read them, so
+  # the user's `record off --harness cursor` cannot be confirmed — treat the
+  # probe as disabled rather than firing past an explicit opt-out (#16787).
+  [ -n "$py" ] || return 1
   "$py" -c '
 import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
