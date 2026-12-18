@@ -1228,56 +1228,179 @@ class TestCoMentionIsNotContainment:
             {"name": "Harbor", "kind": "product-strategy:product"},
             {"name": "Quickstart", "kind": "product-strategy:feature"},
         ]
-        co_mention = {
-            "entities": entities,
-            "points": [
-                {"content": "Existing catalog entries include Harbor.",
-                 "about_entities": ["Harbor"]},
-                {"content": "Quickstart was also mentioned.",
-                 "about_entities": ["Quickstart"]},
-            ],
-            "events": [], "operators": [], "relations": [],
-        }
-        out = dispatch_connections(co_mention)
-        assert out["relations"] == [], out["relations"]
-        part_of = [d for d in out["decisions"] if d["family"] == "part_of"]
-        assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
-        # The contrast: a cross-sentence containment STATEMENT still binds (the
-        # tier's own wording, "inside it", with 0 shared items).
-        stated = {
-            **co_mention,
-            "points": [
-                {"content": "Harbor is the catalog product.",
-                 "about_entities": ["Harbor"]},
-                {"content": "The newest capability inside it is Quickstart.",
-                 "about_entities": ["Quickstart"]},
-            ],
-        }
-        found = dispatch_connections(stated)
-        assert _edges(found) == {("Harbor", "Quickstart")}, found["relations"]
-        # The ontology's own predicate spellings tokenise to `partof` / `haspart`
-        # (not `part` / `hasp`), and each is containment evidence on its own.
-        for cue_word in ("partof", "haspart"):
-            spelled = {
-                **co_mention,
+
+        def _batch(part_text: str) -> dict:
+            return {
+                "entities": entities,
                 "points": [
                     {"content": "Harbor is the catalog product.",
                      "about_entities": ["Harbor"]},
-                    {"content": f"Quickstart is {cue_word} the offering.",
+                    {"content": part_text,
                      "about_entities": ["Quickstart"]},
                 ],
+                "events": [], "operators": [], "relations": [],
             }
-            out_spelled = dispatch_connections(spelled)
-            assert _edges(out_spelled) == {("Harbor", "Quickstart")}, (
-                cue_word, out_spelled["relations"])
+
+        # A bare co-mention, ordinary prose whose containment-sounding words do
+        # NOT anchor to the candidate container, a demonstrative ("this
+        # roadmap"), and the INVERSE statement all hold with the truthful
+        # no-evidence reason.
+        for part_text in (
+            "Quickstart was also mentioned.",
+            "Quickstart includes search and export.",
+            "Quickstart is a key part of the roadmap.",
+            "Quickstart belongs to everyone.",
+            "Quickstart is a key part of this roadmap.",
+            "Quickstart belongs to this team.",
+            "Quickstart belongs to them.",
+            "Quickstart contains Harbor.",
+            "Quickstart includes Harbor.",
+            "Quickstart includes search and export, unlike Harbor.",
+            "Quickstart plays a part, and Harbor is the product.",
+            "Harbor belongs to it.",
+            "Harbor is inside it.",
+            # Negation / conditional / interrogative / hedge clauses assert nothing.
+            "Harbor does not contain Quickstart.",
+            "Quickstart is not part of Harbor.",
+            "Harbor does not include Quickstart.",
+            "Quickstart does not belong to Harbor.",
+            "Quickstart is not inside Harbor.",
+            "Harbor no longer contains Quickstart.",
+            "Does Harbor contain Quickstart?",
+            "If Harbor contains Quickstart, then it is a product.",
+            "Harbor may or may not contain Quickstart.",
+            # Contrast on the after-side of a verb cue: Quickstart is NOT included.
+            "Harbor includes search and export, unlike Quickstart.",
+            "Harbor contains many features, unlike Quickstart.",
+            # Long-distance negation (whole-clause lookback) and pre-container
+            # contrast / co-subject anaphor.
+            "Harbor does not in any conceivable way ever contain Quickstart.",
+            "Quickstart does not in any conceivable way ever belong to Harbor.",
+            "Harbor and Quickstart include it.",
+            "Harbor, like Quickstart, includes it.",
+            "Unlike Harbor, Acme contains Quickstart.",
+            "Unlike the legacy Harbor, Acme contains Quickstart.",
+            "Unlike both Harbor and Acme, Foo contains Quickstart.",
+            # Post-cue negation / trailing conditional, and the own-item bypass.
+            "The item inside Harbor is not Quickstart.",
+            "Inside Harbor is not Quickstart.",
+            "The feature contained in Harbor is not Quickstart.",
+            "Harbor contains Quickstart if the plan ships.",
+            "Harbor contains Quickstart whenever the plan ships.",
+            "Harbor contains Quickstart when configured.",
+            "Harbor contains Quickstart as long as the plan ships.",
+            "The roadmap is inside Harbor.",
+            # Prepositional object must be the cue's immediate noun phrase, not a
+            # container inside a downstream relative clause, and the anaphor
+            # branch still needs the part named in the sentence.
+            "Quickstart is part of the product suite that includes Harbor.",
+            "Quickstart belongs to the suite that contains Harbor.",
+            "Quickstart is new and within the team we use Harbor.",
+            "The admin can find settings inside it.",
+            # A long contrast phrase before the container still excludes it.
+            "Unlike the older enterprise products in our portfolio like Harbor, "
+            "Acme contains Quickstart.",
+        ):
+            out = dispatch_connections(_batch(part_text))
+            assert out["relations"] == [], (part_text, out["relations"])
+            part_of = [d for d in out["decisions"]
+                       if d["family"] == "part_of"]
+            assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
+            assert "no document-context evidence" in part_of[0]["evidence"], part_of
+
+        # The contrast: an anchored, correctly-directed containment STATEMENT
+        # still binds (the tier's own wording, "inside it", with 0 shared
+        # items), in either stated direction.
+        for part_text in (
+            "The newest capability inside it is Quickstart.",
+            "Quickstart is part of Harbor.",
+            "Harbor contains Quickstart.",
+            "Harbor contains Quickstart, not Acme.",
+        ):
+            found = dispatch_connections(_batch(part_text))
+            assert _edges(found) == {("Harbor", "Quickstart")}, (
+                part_text, found["relations"])
+        part_of = [d for d in dispatch_connections(_batch(
+            "The newest capability inside it is Quickstart."))["decisions"]
+            if d["family"] == "part_of"]
+        assert "containment cue 'inside'" in part_of[0]["evidence"], part_of
+
+        # A containment statement on a CONTAINER-only item still counts: the
+        # document states it even though the part's own item does not.
+        container_only = dispatch_connections({
+            "entities": entities,
+            "points": [
+                {"content": "Harbor contains Quickstart.",
+                 "about_entities": ["Harbor"]},
+                {"content": "Quickstart is a feature.",
+                 "about_entities": ["Quickstart"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        })
+        assert _edges(container_only) == {("Harbor", "Quickstart")}, (
+            container_only["relations"])
+
+        # The single candidate still reaches the closed choice over
+        # `[candidate, none]` — answered NONE holds truthfully, answered
+        # candidate binds through the choice rung, not the band.
+        held_none = dispatch_connections(
+            _batch("Quickstart was also mentioned."),
+            decider=StubDecider({("part_of:Quickstart", "any"): [NONE]}))
+        assert held_none["relations"] == [], held_none["relations"]
+        held_dec = next(d for d in held_none["decisions"]
+                        if d["family"] == "part_of")
+        assert held_dec["band"] == "held", held_dec
+        assert held_dec["evidence"] == "the closed choice returned none", held_dec
+        answered = dispatch_connections(
+            _batch("Quickstart was also mentioned."),
+            decider=StubDecider({("part_of:Quickstart", "any"): ["Harbor"]}))
+        assert _edges(answered) == {("Harbor", "Quickstart")}, answered["relations"]
+        answered_dec = next(d for d in answered["decisions"]
+                            if d["family"] == "part_of")
+        assert answered_dec["band"] == "choice", answered_dec
+
+        # The ontology's own predicate spellings tokenise to `partof` / `haspart`
+        # (not `part` / `hasp`), and each is ANCHORED containment evidence in its
+        # own direction — a verb (container BEFORE the cue) or a `part of`
+        # phrase (container AFTER it) that NAMES the candidate container. The
+        # same cues with no anchored container ("the offering") assert nothing.
+        for part_text in (
+            "Quickstart is partof Harbor.",
+            "Harbor haspart Quickstart.",
+        ):
+            spelled = dispatch_connections(_batch(part_text))
+            assert _edges(spelled) == {("Harbor", "Quickstart")}, (
+                part_text, spelled["relations"])
+        for cue_word in ("partof", "haspart"):
+            unanchored = dispatch_connections(
+                _batch(f"Quickstart is {cue_word} the offering."))
+            assert unanchored["relations"] == [], (
+                cue_word, unanchored["relations"])
 
     def test_reversed_containment_spellings_collapse_to_one_edge(self) -> None:
-        from tortoise.relation_write import plan_relation_edges
+        from types import SimpleNamespace
+
+        from tortoise.connection_dispatch import (
+            PART_FIRST,
+            containment_declarations,
+        )
+        from tortoise.relation_write import (
+            _containment_kind_eq,
+            _containment_orientation,
+            plan_relation_edges,
+        )
+
+        # A bare spelling matches a namespaced one, but two different
+        # namespaces are different kinds (a real core:Product capture must not
+        # be re-predicated as the pack's product).
+        assert _containment_kind_eq("product", "product-strategy:product")
+        assert not _containment_kind_eq("core:Product", "product:product")
 
         idx = {
             "Harbor": [("id-h", "product-strategy:product")],
             "Quickstart": [("id-q", "product-strategy:feature")],
             "Sprint 14": [("id-s", "pm:sprint")],
+            "Sprint 15": [("id-s15", "pm:sprint")],
             "card": [("id-c", "pm:card")],
         }
         # The extractor's reversed spelling beside the dispatch's declared one —
@@ -1292,6 +1415,14 @@ class TestCoMentionIsNotContainment:
             assert not drops, [d.reason for d in drops]
             assert [(e.src_id, e.dst_id) for e in edges] == [("id-h", "id-q")], edges
             assert edges[0].predicate == "hasPart", edges[0]
+        reversed_edge, drops = plan_relation_edges(
+            [{"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"}],
+            idx)
+        assert not drops, drops
+        orientation = reversed_edge[0].orientation
+        assert orientation is not None, reversed_edge[0]
+        assert orientation["evidence"] == "declared-containment-reversed", orientation
+        assert reversed_edge[0].stated_predicate == "hasPart", reversed_edge[0]
         # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
         # re-predicated to its declared spelling too, not left as `contains`.
         for rels in (
@@ -1305,6 +1436,57 @@ class TestCoMentionIsNotContainment:
             assert [(e.src_id, e.dst_id) for e in edges] == [("id-s", "id-c")], edges
             assert edges[0].label == "partOfSprint", edges[0]
             assert "partOfSprint" not in edges[0].folded, edges[0].folded
+
+        # Predicate-only re-predication keeps the statement's order (no
+        # orientation payload) AND the declared relation is what the
+        # single-valued cardinality guard keys on: a second `partOfSprint`
+        # spelling for another sprint is the same one-to-many slot.
+        pred_only, drops = plan_relation_edges(
+            [{"src": "Sprint 14", "dst": "card", "predicate": "hasPart"}], idx)
+        assert not drops, drops
+        assert pred_only[0].orientation is None, pred_only[0]
+        assert pred_only[0].label == "partOfSprint", pred_only[0]
+        both, drops = plan_relation_edges(
+            [{"src": "Sprint 14", "dst": "card", "predicate": "hasPart"},
+             {"src": "Sprint 15", "dst": "card", "predicate": "partOfSprint"}],
+            idx)
+        assert len(both) == 1, both
+        assert drops and "partOfSprint" in drops[0].reason and "DISAGREEMENT" in drops[0].reason, drops
+
+        # The same two statements in EITHER order are one containment fact —
+        # neither order records a fold for the other spelling.
+        for rels in (
+            [{"src": "card", "dst": "Sprint 14", "predicate": "contains"},
+             {"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"}],
+            [{"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"},
+             {"src": "card", "dst": "Sprint 14", "predicate": "contains"}],
+        ):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert len(edges) == 1 and not drops, (rels, edges, drops)
+            assert edges[0].folded == (), (rels, edges[0].folded)
+
+        # A `part_first` hierarchy row keeps its written (part, container) order
+        # in the declaration table itself — not swapped to container-first.
+        rows = containment_declarations({}, hierarchy=[SimpleNamespace(
+            from_kind="venture:program", to_kind="venture:investment",
+            predicate="partOf", pack="test", path="Program -> Investment")])
+        assert len(rows) == 1, rows
+        assert (rows[0].container_kind, rows[0].part_kind) == (
+            "venture:investment", "venture:program"), rows[0]
+        assert rows[0].written_as == PART_FIRST, rows[0]
+
+        # A `part_first` declaration's AX `declaredFor` carries the pack's own
+        # written order (part, container) — not re-ordered container-first.
+        decl = SimpleNamespace(
+            container_kind="venture:investment", part_kind="venture:program",
+            predicate="partOf", written_as=PART_FIRST, source="test")
+        payload, written_predicate = _containment_orientation(
+            "hasPart", "venture:investment", "venture:program", [decl])
+        assert written_predicate == "partOf", written_predicate
+        assert payload is not None, payload
+        assert payload["declaredFor"] == [
+            {"fromKind": "venture:program", "toKind": "venture:investment"},
+        ], payload
 
     def test_repredicated_containment_keeps_the_declared_cardinality_guard(self) -> None:
         """The direct arm's declared-relation lookup reads the RE-PREDICATED
