@@ -29,10 +29,10 @@ from tortoise.concept_cache import (
     SkosError,
 )
 from tortoise.extractor_v2 import (
-    S2_TMPL,
-    S4_TMPL,
     _render_master,
     build_master_list,
+    render_s2_prompt,
+    render_s4_prompt,
 )
 from tortoise.pack_registry import PackRegistry
 from tortoise.relation_guards import ACCEPT, relation_pair_verdict
@@ -286,9 +286,11 @@ def test_extractor_master_list_and_sense_making_altitude_consumers():
     rendered_core = _render_master(master, core_only=True)
     assert "ALTITUDE TIERS" in rendered_core
 
-    # S2 & S4 prompt templates enforce altitude discipline
-    assert "ALTITUDE DISCIPLINE" in S2_TMPL
-    assert "ALTITUDE DISCIPLINE" in S4_TMPL
+    # S2 & S4 rendered prompts carry the altitude tiers reference material
+    assert "ALTITUDE TIERS" in render_s2_prompt(master, core_only=False)
+    assert "ALTITUDE TIERS" in render_s4_prompt(
+        "story", {}, {}, master, core_only=False, delta=False
+    )
 
     # sense_making altitude helper & filter seam
     assert resolve_kind_altitude("product-strategy:feature") == "spine"

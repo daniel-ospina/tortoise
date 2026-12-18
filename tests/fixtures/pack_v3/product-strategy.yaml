@@ -29,11 +29,15 @@ ontology:
     # of the shipped pack; that pack has no `architecture` kind.
     - component
     - interface
+    - capability
 
   subclassOf:
     feature: WorkItem
     requirement: WorkItem
     architecture: Document
+
+  subjectKinds:
+    - competitor
 
   pointKinds:
     - jobToBeDone

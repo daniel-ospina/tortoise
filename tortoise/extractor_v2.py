@@ -176,6 +176,7 @@ import difflib
 import hashlib
 import inspect
 import json
+import logging
 import math
 import os
 import random
@@ -984,7 +985,7 @@ def _compute_master_altitudes(
     pack_kinds: dict[str, str],
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Resolve effective SKOS ``behavior.altitude`` for every kind in the master list (#10061/#16667)."""
-    from tortoise.concept_cache import ALTITUDE_ORDER
+    from tortoise.concept_cache import ALTITUDE_ORDER, BehaviorConflictError
     from tortoise.domain_loader import _get_registry
 
     groups: dict[str, list[str]] = {tier: [] for tier in ALTITUDE_ORDER}
@@ -992,7 +993,11 @@ def _compute_master_altitudes(
     try:
         reg = _get_registry()
         cache = reg.concept_cache if reg is not None else None
-    except Exception:
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "extractor_v2: altitude registry unavailable (%s) — ALTITUDE TIERS omitted",
+            exc,
+        )
         cache = None
     if cache is None:
         return kind_altitudes, groups
@@ -1002,7 +1007,17 @@ def _compute_master_altitudes(
                 continue
             try:
                 alt = cache.resolve_altitude(kind)
-            except Exception:
+            except BehaviorConflictError as exc:
+                logging.getLogger(__name__).warning(
+                    "extractor_v2: kind %r has conflicting BROADER altitudes (%s) — omitted from ALTITUDE TIERS",
+                    kind,
+                    exc,
+                )
+                alt = None
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "extractor_v2: altitude resolution failed for kind %r: %s", kind, exc,
+                )
                 alt = None
             if alt in groups:
                 kind_altitudes[kind] = alt

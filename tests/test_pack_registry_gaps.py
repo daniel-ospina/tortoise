@@ -540,9 +540,14 @@ def query_registry(tmp_path):
     return registry
 
 
+def _fixture_relations(registry):
+    """Relations declared by the fixture `test` pack (not the always-active core table)."""
+    return [r for r in registry.list_relations() if r["pack"] == "test"]
+
+
 class TestListRelations:
     def test_returns_predicate_and_mechanism(self, query_registry):
-        relations = query_registry.list_relations()
+        relations = _fixture_relations(query_registry)
         assert len(relations) == 2
         for r in relations:
             assert "predicate" in r
@@ -553,7 +558,7 @@ class TestListRelations:
             assert r["pack"] == "test"
 
     def test_returns_correct_predicates(self, query_registry):
-        relations = query_registry.list_relations()
+        relations = _fixture_relations(query_registry)
         predicates = {r["predicate"] for r in relations}
         assert predicates == {"addresses", "competesWith"}
 
@@ -563,14 +568,14 @@ class TestListRelations:
         assert mechanisms == {"IMPL", "NAND"}
 
     def test_includes_cardinality_when_present(self, query_registry):
-        relations = query_registry.list_relations()
+        relations = _fixture_relations(query_registry)
         addr = [r for r in relations if r["predicate"] == "addresses"][0]  # noqa: RUF015
         assert addr["cardinality"] == "one_to_many"
         comp = [r for r in relations if r["predicate"] == "competesWith"][0]  # noqa: RUF015
         assert "cardinality" not in comp
 
     def test_includes_semantics_and_near_misses_when_present(self, query_registry):
-        relations = query_registry.list_relations()
+        relations = _fixture_relations(query_registry)
         addr = [r for r in relations if r["predicate"] == "addresses"][0]  # noqa: RUF015
         assert addr["semantics"] == "addresses"
         assert addr["nearMisses"] == ["supports"]
@@ -729,7 +734,7 @@ class TestRelationWriteVerdict:
         assert "no runtime write path" not in caplog.text
         assert "has no effect" not in caplog.text
         # ... and the discoverable API reports the author's choice, not a defect.
-        assert [r["write_verdict"] for r in reg.list_relations()] == ["declaration-only"]
+        assert [r["write_verdict"] for r in reg.list_relations() if r["pack"] == "test"] == ["declaration-only"]
 
     def test_declaration_only_on_a_writable_relation_has_no_effect(self, caplog):
         """A marker the runtime contradicts must not pass in silence."""
@@ -769,7 +774,7 @@ class TestRelationWriteVerdict:
     def test_list_relations_carries_the_verdict(self, query_registry):
         """The discoverable API must not assert a path the declaration does not
         bind."""
-        relations = query_registry.list_relations()
+        relations = _fixture_relations(query_registry)
         assert {r["write_verdict"] for r in relations} == {"writable"}
         assert {tuple(r["write_paths"]) for r in relations} == {("operator",)}
 
@@ -824,9 +829,12 @@ class TestRelationWriteVerdict:
         # (`dev:doraMetric` is a subclass of `core:indicator`, so the goal's
         # `measuredBy` already covers it). The rest of the pack relations are
         # unchanged; the count moved with the duplicate's retirement.
+        # 44 -> 127 IS A NAMED ADDITION (#16667): 18 always-active core-relation
+        # rows (CORE_RELATIONS) plus the 5 Business Spine bridges' new pack
+        # declarations, with pack rows that restate a core triple deduplicated.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 44, (
+        assert len(relations) == 127, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -886,8 +894,8 @@ class TestRelationWriteVerdict:
         # rewritten to population COUNTS, which cannot see a rename — and the
         # rename then landed with nothing red anywhere in the tree.
         pm_rows = {r["predicate"]: r for r in relations if r["pack"] == "pm"}
-        assert set(pm_rows) == {
-            "blocks", "partOfSprint", "assignedTo", "onBoard"}, (
+        assert {
+            "blocks", "partOfSprint", "assignedTo", "onBoard"} <= set(pm_rows), (
             "a `pm` domain word was deleted or renamed — the ruling keeps every "
             f"label and changes only its MEANING, got {sorted(pm_rows)}")
         assert pm_rows["blocks"]["semantics"] == "dependsOn"

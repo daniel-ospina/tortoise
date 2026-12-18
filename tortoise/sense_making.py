@@ -30,7 +30,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
-from .concept_cache import ALTITUDE_ORDER, VALID_ALTITUDES, ConceptCache
+from .concept_cache import ALTITUDE_ORDER, VALID_ALTITUDES, BehaviorConflictError, ConceptCache
 from .decide_wiring import participation_roles
 from .decision_lifecycle import (
     _KIND_PREFILTER as _DECISION_KIND_PREFILTER,
@@ -3435,6 +3435,15 @@ def _resolve_kind_metadata(
                         queue.append(pid)
         try:
             eff_behavior = cache.effective_behavior(rec.id)
+        except BehaviorConflictError as exc:
+            logger.warning(
+                "sense_making: concept %r (%s) has conflicting BROADER behaviors "
+                "(%s) — falling back to own behavior only",
+                rec.id,
+                canonical_slug,
+                exc,
+            )
+            eff_behavior = dict(rec.behavior or {})
         except Exception:
             eff_behavior = dict(rec.behavior or {})
         pack_ns = (
