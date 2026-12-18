@@ -2179,8 +2179,9 @@ envelope, on the trusted side; only the graph rows are framed. A degraded or hit
 carries no rows, so it renders its note with no envelope at all.
 
 **Cost, measured at this head (no model call).** The envelope is a fixed addition per region,
-independent of body length: **+349 B** for `S3 GRAPH SEARCH RESULTS` and **+319 B** for `S2 EMBED
-LIST` (clause + slug-derived begin/end markers + newlines). A full S4 render on the §6 test
+independent of body length: **+347 chars** (+349 UTF-8 bytes) for `S3 GRAPH SEARCH RESULTS` and
+**+317 chars** (+319 UTF-8 bytes) for `S2 EMBED LIST` (clause + slug-derived begin/end markers +
+newlines). A full S4 render on the §6 test
 fixture (one entity/point/event per search leg, a 4-key embed object) moves **42,418 → 43,082
 chars** undated; with `session_date="2026-12-18T00:00:00+00:00"` a dated render adds 796 chars on
 both sides (**43,214 → 43,878**). `cl100k` moves **10,157 → 10,361 tokens** undated and **10,384 →
