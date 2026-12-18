@@ -781,16 +781,21 @@ class TestBackfillScript:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = os.path.join(tmpdir, "bf.db")
             monkeypatch.setenv("TORTOISE_DB_PATH", db_path)
-            # Seed a LEGACY pre-#318 team via sdk.team_create: records
-            # graph_name org_{name} on the Team node and activates NO packs
-            # (no eager install-state — exactly a legacy tenant). Namespace=None
-            # SDK: registry graph is `control_plane`, matching the backfill's
-            # _iter_teams enumeration (TortoiseSDK() → control_plane) — a
-            # namespace="registry" SDK would write to registry_control_plane
-            # and the backfill would never see the team.
-            created = TortoiseSDK(db_path=db_path)._org_create("LegacyCo")
-            org_id, legacy_graph = created["id"], created["graph_name"]
-            assert legacy_graph == "org_LegacyCo"
+            # Seed a LEGACY pre-#318 team with a stored legacy graph_name
+            # (org_{name}) and NO packs — exactly a legacy tenant. #16812:
+            # _org_create now mints org_{tid}, so seed the legacy shape
+            # explicitly on the Team node rather than via _org_create.
+            sdk_seed = TortoiseSDK(db_path=db_path)
+            org_id = f"legacyco{os.urandom(4).hex()}"
+            legacy_graph = "org_LegacyCo"
+            sdk_seed._get_registry().query(
+                "CREATE (t:Team {id:$id, name:'LegacyCo', graph_name:$gn, "
+                "tier:'free'})",
+                params={"id": org_id, "gn": legacy_graph},
+            )
+            sdk_seed._get_proj().db.select_graph(legacy_graph).query(
+                "CREATE (:TeamMeta {name:'LegacyCo'})")
+            sdk_seed.close()
             sdk_legacy = TortoiseSDK(db_path=db_path, namespace=org_id)
             assert _read_installs(sdk_legacy) == []  # legacy: no installs
 

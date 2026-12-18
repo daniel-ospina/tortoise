@@ -14344,10 +14344,11 @@ def bare_tenant_id(value: str) -> str:
     spelling, still not one any lookup derives. Stripping stops at a value that
     would become empty (``"org_"`` is a name, not a prefix of anything).
 
-    Not applied to a DISPLAY name: ``org_create`` composes from the org's
-    human-chosen name (``org_{name}``), and a name that happens to begin
-    ``org_`` there is a name, not a double prefix. This helper is for the
-    id / namespace seam, where the input is meant to be the bare 26-hex id.
+    Not applied to a DISPLAY name: since #16812 every lane (including the
+    registry SDK's ``_org_create``) mints the namespace from the opaque org
+    id (``org_{tid}``), and a legacy stored row whose ``graph_name`` happens
+    to begin ``org_`` is returned verbatim, not stripped. This helper is for
+    the id / namespace seam, where the input is meant to be the bare id.
     """
     while True:
         for prefix in _TENANT_GRAPH_PREFIXES:
@@ -66791,24 +66792,25 @@ class TortoiseSDK:
         from datetime import datetime, timezone
         from tortoise.auth import hash_api_key
         from tortoise.display_names import (
+            DisplayNameError,
             normalize_org_display_name,
-            org_display_name_error,
         )
         from .exceptions import ControlPlaneError
 
         # #16812: free-text display name (shared org display-name rule); the
         # physical namespace below derives from the opaque minted id, never
         # from user-typed text (#2779).
-        err = org_display_name_error(name if isinstance(name, str) else "")
-        if err:
-            if "required" in err.lower():
-                raise ControlPlaneError("Team name must not be empty")
-            if "64" in err:
-                raise ControlPlaneError("Team name must be 64 characters or fewer")
+        try:
+            name = normalize_org_display_name(name)
+        except DisplayNameError as e:
+            if e.code == "required":
+                raise ControlPlaneError("Team name must not be empty") from None
+            if e.code == "too_long":
+                raise ControlPlaneError(
+                    "Team name must be 64 characters or fewer") from None
             raise ControlPlaneError(
-                f"Invalid team name: {name!r}. Control characters are not allowed."
-            )
-        name = normalize_org_display_name(name)
+                f"Invalid team name: {name!r}. Must be text without "
+                "control characters.") from None
 
         proj = self._get_proj()
         reg = self._get_registry()
@@ -66920,7 +66922,7 @@ class TortoiseSDK:
                 prior_fork = None
                 if prior_ids:
                     try:
-                        # registry graphs are org_{name} — resolve the
+                        # registry graphs are org_{tid} (legacy: org_{name}) — resolve the
                         # earliest prior org's graph before reading its fork.
                         _prior = reg.query(
                             "MATCH (t:Team {id:$id}) RETURN t.graph_name",
@@ -66938,7 +66940,7 @@ class TortoiseSDK:
                 "CREATE (:TeamMeta {name:$name, created:$now})",
                 {"name": name, "now": now},
                 org_id=tid, fork=init_fork, compact=init_compact)
-            # #3390 WRITE-AHEAD: journal the intended org_{name} graph
+            # #3390 WRITE-AHEAD: journal the intended org_{tid} graph
             # BEFORE the TeamMeta CREATE that materializes it. The old order
             # (CREATE then journal) left an UNOWNED graph whenever the
             # process died in the gap — no live peer could attribute it, so a

@@ -298,15 +298,25 @@ class TestCreateTeamEntitlement:
         """#16812: POST /v1/organizations uses the shared free-text org
         display-name rule (apostrophes/punctuation/Unicode accepted; controls,
         over-length rejected)."""
-        tc, fake = user_client
-        for name in ("Ben O'Hara", "Ben O\u2019Hara", "\u00d3 h\u00c1ra & Co.",
-                     "Acme, Inc."):
-            # fresh allowance per name (the fixture user would otherwise hit
-            # the one-free-org cap after the first successful create)
-            fake.tables["org_memberships"] = []
-            r = tc.post("/v1/organizations", json={"name": name})
-            assert r.status_code == 200, (name, r.text)
-            assert r.json()["name"] == name
+        from tortoise.hosted_api import app, get_current_user
+
+        tc, _fake = user_client
+        # vary the authenticated user id per name so each create gets a fresh
+        # one-free-org allowance without touching the fake's internals
+        names = ("Ben O'Hara", "Ben O\u2019Hara", "\u00d3 h\u00c1ra & Co.",
+                 "Acme, Inc.")
+        try:
+            for i, name in enumerate(names):
+                app.dependency_overrides[get_current_user] = lambda i=i: {
+                    "user_id": f"9f2c1a40-0000-4a00-8000-0000000010{i:02d}",
+                    "email": f"owner{i}@example.com",
+                }
+                r = tc.post("/v1/organizations", json={"name": name})
+                assert r.status_code == 200, (name, r.text)
+                assert r.json()["name"] == name
+        finally:
+            app.dependency_overrides[get_current_user] = lambda: {
+                "user_id": _USER1, "email": "owner@example.com"}
         for bad in ("Bad\x00Name", "line\nbreak", "A" * 65):
             r = tc.post("/v1/organizations", json={"name": bad})
             assert r.status_code == 422, (bad, r.text)

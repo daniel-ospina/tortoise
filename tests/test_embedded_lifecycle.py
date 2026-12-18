@@ -839,7 +839,7 @@ def test_shared_server_survives_single_gc(tmp_path):
 
 
 def test_team_create_journals_minted_graph(tmp_path, monkeypatch):
-    """#1686: team_create's minted org_{name} graph is journaled via the
+    """#1686: team_create's minted org_{tid} graph (#16812) is journaled via the
     product-side seam (_journal_append_product) so the session-end sweep
     drops it — team_* graphs no longer accumulate on the docker.
 
@@ -856,8 +856,8 @@ def test_team_create_journals_minted_graph(tmp_path, monkeypatch):
     sdk = TortoiseSDK(str(tmp_path / "team-create.db"))
     try:
         res = sdk._org_create("journalled")
-        assert res["graph_name"] == "org_journalled"
-        assert "org_journalled" in _read_journal_file(str(journal)), \
+        assert res["graph_name"] == f"org_{res['id']}"
+        assert res["graph_name"] in _read_journal_file(str(journal)), \
             "team_create mint must be journaled (#1686)"
     finally:
         sdk.close()
@@ -892,8 +892,12 @@ def test_team_create_leaves_no_graph_when_the_journal_append_fails(
 
     real_append = proj_mod._journal_append_product
 
+    failed: list[str] = []
+
     def _fail_team_only(graph_name):
-        if graph_name == "org_unjournalled":
+        # #16812: the team graph is the minted org_{tid} (never org_{name}).
+        if graph_name.startswith("org_"):
+            failed.append(graph_name)
             raise RuntimeError(f"forced append failure for {graph_name!r}")
         return real_append(graph_name)
 
@@ -902,7 +906,8 @@ def test_team_create_leaves_no_graph_when_the_journal_append_fails(
     try:
         with pytest.raises(RuntimeError, match="forced append failure"):
             sdk._org_create("unjournalled")
-        assert "org_unjournalled" not in (sdk._get_proj().db.list_graphs() or []), \
+        assert failed, "the forced failure hook never fired"
+        assert failed[0] not in (sdk._get_proj().db.list_graphs() or []), \
             "team_create must leave no unowned graph when the journal append fails"
         rows = sdk._get_registry().query(
             "MATCH (t:Team {name:$n}) RETURN count(t)",

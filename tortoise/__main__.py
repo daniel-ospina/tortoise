@@ -20472,6 +20472,7 @@ def _cmd_key_create(args) -> int:
     from datetime import datetime, timezone
 
     from tortoise.config import is_db_uri
+    from tortoise.display_names import normalize_org_display_name
     from tortoise.exceptions import ControlPlaneError
     from tortoise.sdk import TortoiseSDK
 
@@ -20493,12 +20494,29 @@ def _cmd_key_create(args) -> int:
     reg = sdk._get_registry()
 
     # Find an existing org with this name (idempotent re-runs), else create.
+    # #16812: compare NFC-normalized/trimmed names so a canonically equivalent
+    # spelling reuses the org rather than failing the duplicate check.
+    try:
+        _wanted_name = normalize_org_display_name(args.name)
+    except ValueError:
+        _wanted_name = args.name
+
+    def _same_name(stored: object) -> bool:
+        if stored == args.name or stored == _wanted_name:
+            return True
+        if not isinstance(stored, str):
+            return False
+        try:
+            return normalize_org_display_name(stored) == _wanted_name
+        except ValueError:
+            return False
+
     org_id = None
     org_graph_name = None
     rows = reg.query("MATCH (t:Team) RETURN t.id, t.name, t.graph_name").result_set or []
     for row in rows:
         tid, tname = row[0], row[1]
-        if tname == args.name:
+        if _same_name(tname):
             org_id = tid
             org_graph_name = row[2] if len(row) > 2 else None
             print(f"  ℹ️  Team {args.name!r} already exists — reusing.")

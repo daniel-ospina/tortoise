@@ -986,10 +986,11 @@ def test_create_team_success(page: Page):
     # organization rename). The assertion said "Invalid team name" and had been
     # stale/latent-red on main; corrected here while touching this file.
     expect(page.locator(".modal")).to_contain_text("Invalid organization name", timeout=10000)
-    page.get_by_label("Organization name").fill("good name with spaces")
+    # #16812: real free-text display name (apostrophe) succeeds end-to-end
+    page.get_by_label("Organization name").fill("Ben O'Hara")
     page.locator(".modal .btn-primary").click(force=True)  # busy-state re-render detaches the name-changed button
     # the dashboard switches to the new team (the blob shows its name)
-    expect(page.get_by_role("button", name=re.compile(r"Account menu"))).to_contain_text("good name with spaces", timeout=15000)
+    expect(page.get_by_role("button", name=re.compile(r"Account menu"))).to_contain_text("Ben O'Hara", timeout=15000)
 
 
 def test_the_account_menu_settles_instead_of_404ing_its_invites(page: Page):

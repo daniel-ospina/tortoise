@@ -146,10 +146,12 @@ class TestOrgNameSanitization:
         assert result["name"] == "my team"
         assert result["api_key"].startswith("tt_")
 
-    def test_org_name_with_special_chars_rejected(self, sdk):
-        """Special characters are rejected."""
-        with pytest.raises(ValueError, match="alphanumeric"):
-            sdk._org_create("team@name!")
+    def test_org_name_with_special_chars_accepted_and_controls_rejected(self, sdk):
+        """#16812: free-text names accept punctuation; controls are rejected."""
+        result = sdk._org_create("team@name!")
+        assert result["name"] == "team@name!"
+        with pytest.raises(ValueError):
+            sdk._org_create("bad\x00name")
 
     def test_org_name_empty_rejected(self, sdk):
         """Empty team name raises ValueError."""
@@ -172,10 +174,10 @@ class TestOrgNameSanitization:
         result = sdk._org_create(name)
         assert result["name"] == name
 
-    def test_org_name_starts_with_hyphen_rejected(self, sdk):
-        """Leading hyphen is not allowed."""
-        with pytest.raises(ValueError, match="alphanumeric"):
-            sdk._org_create("-myteam")
+    def test_org_name_starts_with_hyphen_accepted(self, sdk):
+        """#16812: leading punctuation is accepted under the free-text rule."""
+        result = sdk._org_create("-myteam")
+        assert result["name"] == "-myteam"
 
 
 # ── Team Creation Tests ─────────────────────────────────────────────────────
@@ -191,7 +193,7 @@ class TestTeamCreation:
         assert "api_key" in result
         assert "id" in result
         assert result["name"] == "test-team"
-        assert result["graph_name"] == "org_test-team"
+        assert result["graph_name"] == f"org_{result['id']}"
 
     def test_team_create_api_key_format(self, sdk):
         """API key starts with tt_ and is hex-encoded."""
@@ -225,9 +227,10 @@ class TestTeamCreation:
         assert r1["api_key"] != r2["api_key"]
 
     def test_team_create_graph_name_format(self, sdk):
-        """Graph name follows org_{name} pattern."""
+        """#16812: graph name is org_{opaque_id}, never derived from display text."""
         result = sdk._org_create("mygraph")
-        assert result["graph_name"] == "org_mygraph"
+        assert result["graph_name"] == f"org_{result['id']}"
+        assert "mygraph" not in result["graph_name"]
 
     def test_team_create_rollback_on_graph_failure(self, sdk):
         """If graph creation fails, registry entry is rolled back."""

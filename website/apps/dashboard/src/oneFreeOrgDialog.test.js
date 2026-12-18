@@ -147,8 +147,10 @@ test('#2789: the third action reaches the session-scoped paid-new-org checkout',
     'the poll must match the id, the intended name, OR the collision-disambiguated name ("<name> <id>") — the pre-minted id is not the real id on the registry (selfhost) lane, and a name collision makes the webhook rename the org')
   // …and the prefix must be TRUNCATED like the server does, or a 56–64 char
   // name can never match (the disambiguated name is `name[:55] + " " + id[:8]`).
-  assert.match(flat, /const newOrgNamePrefix = newOrgName \? `\$\{String\(newOrgName\)\.slice\(0, 55\)\.trimEnd\(\)\} ` : ''/,
-    'the collision prefix must mirror _new_org_collision_name\'s server-side truncation (name[:55])')
+  // #16812: the slicing helper lives in wizardFlow.js and is code-point safe
+  // (behaviourally tested in wizardFlow.test.js).
+  assert.match(flat, /const newOrgNamePrefix = orgNameCollisionPrefix\(newOrgName\)/,
+    'the collision prefix must delegate to the code-point-safe orgNameCollisionPrefix helper')
   // …and the heuristic arm must only ever consider orgs NEW since the return,
   // or buying "Beta" while owning "Beta Corp" would switch to the wrong org.
   // …and the exclusion set is snapshotted when the CHECKOUT STARTS (a `teams`

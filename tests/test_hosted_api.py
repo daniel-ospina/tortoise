@@ -5777,6 +5777,29 @@ class TestInternalProvision:
         assert "graph_name" in body
 
 
+    def test_provision_free_text_display_name_and_controls(self, internal_client):
+        """#16812: /internal/provision accepts free-text org_name (apostrophe,
+        punctuation, Unicode) and rejects control chars / over-length (org_id
+        stays strict)."""
+        base = {"org_id": "freetext-16812", "api_key_hash": "abc123hash",
+                "created_by": "user-16812"}
+        for name in ("Ben O'Hara", "\u00d3 h\u00c1ra & Co.", "Acme, Inc."):
+            r = internal_client.post("/internal/provision",
+                                     json={**base, "org_name": name},
+                                     headers=self.INTERNAL_HEADERS)
+            assert r.status_code == 200, (name, r.text)
+        for bad in ("Bad\x00Name", "line\nbreak", "A" * 65):
+            r = internal_client.post("/internal/provision",
+                                     json={**base, "org_name": bad},
+                                     headers=self.INTERNAL_HEADERS)
+            assert r.status_code == 400, (bad, r.text)
+        # org_id namespace seam stays strict
+        r = internal_client.post("/internal/provision",
+                                 json={**base, "org_id": "bad id!",
+                                       "org_name": "Ben O'Hara"},
+                                 headers=self.INTERNAL_HEADERS)
+        assert r.status_code == 400, r.text
+
     def test_provision_journals_minted_graph(self, internal_client, monkeypatch, tmp_path):
         """#1686: /internal/provision's team_* mint (tenant_provision) is
         journaled via the product-side seam so the session sweep drops it."""

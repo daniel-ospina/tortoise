@@ -292,7 +292,23 @@ export function durableKeyName(orgName, date = new Date(), existingNames = []) {
 // tortoise/display_names.py and supabase/functions/tenant-provision/index.ts
 // (parity corpus: tests/fixtures/org_display_name_corpus.json).
 const ORG_NAME_MAX = 64
-const ORG_NAME_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+const ORG_NAME_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/
+
+// A JS regex sees UTF-16 code units, so a surrogate range would also reject
+// valid non-BMP emoji; detect only UNPAIRED surrogates.
+function hasLoneSurrogate(s) {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = s.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+      i += 1
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
 
 export function normalizeOrgName(name) {
   return String(name ?? '').normalize('NFC').trim()
@@ -300,7 +316,7 @@ export function normalizeOrgName(name) {
 
 export function orgNameError(name) {
   const raw = String(name ?? '').normalize('NFC')
-  if (ORG_NAME_CONTROL_RE.test(raw)) {
+  if (ORG_NAME_CONTROL_RE.test(raw) || hasLoneSurrogate(raw)) {
     return 'Invalid organization name — control characters are not allowed'
   }
   const trimmed = raw.trim()
@@ -309,6 +325,14 @@ export function orgNameError(name) {
     return 'Invalid organization name — must be 64 characters or fewer'
   }
   return null
+}
+
+// #16812: collision-disambiguated paid-new-org names are `name[:55] + ' ' +
+// id[:8]` in Python code points; slice by code points so a non-BMP name never
+// splits a surrogate.
+export function orgNameCollisionPrefix(name) {
+  if (!name) return ''
+  return `${Array.from(String(name)).slice(0, 55).join('').trimEnd()} `
 }
 
 // #1998 (W2): fork-card display-mode semantics (surface 4 — W1 renders the

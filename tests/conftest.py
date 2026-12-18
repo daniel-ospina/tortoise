@@ -1421,17 +1421,41 @@ def provision_test_user():
         # provisional record carries the namespace, which is enough to find and
         # drop those graphs even though no org id was ever returned.
         # ⛔ THE ORG NAME IS GENERATED BEFORE `_org_create` SO IT CAN BE
-        # RECORDED. `_org_create` materialises the org's DEFAULT graph as
-        # `org_<org_name>` — which does NOT start with the fixture's
-        # `test_e2e_<hex>` namespace — so a namespace-only provisional record
-        # could not name it, and a raise after the eager init left it behind
-        # with nothing reporting it (#14858 review 5).
+        # RECORDED. #16812: `_org_create` materialises the org's DEFAULT graph
+        # as the OPAQUE `org_{tid}` (never `org_<org_name>`), so snapshot the
+        # existing :Graph namespaces and recover the minted default namespace
+        # from the new :Graph row if `_org_create` raises after writing it
+        # (#14858 review 5).
         _org_name = f"e2e-{os.urandom(4).hex()}"
+        _pre_graph_ns = {
+            r[0] for r in (sdk._get_registry().query(
+                "MATCH (g:Graph) RETURN g.namespace").result_set or [])
+            if r and r[0]
+        }
         record = {"sdk": sdk, "org_id": None, "namespace": _ns,
-                  "graph_name": f"org_{_org_name}", "uri_backed": _uri_backed}
+                  "graph_name": None,
+                  "pre_graph_namespaces": _pre_graph_ns,
+                  "uri_backed": _uri_backed}
         created.append(record)
 
-        team = sdk._org_create(_org_name)
+        try:
+            team = sdk._org_create(_org_name)
+        except BaseException:
+            # Recover the opaque org_{tid} default-graph name from the :Graph
+            # row `_org_create` wrote before the failure, so the finalizer can
+            # drop it (#16812).
+            try:
+                _now_ns = {
+                    r[0] for r in (sdk._get_registry().query(
+                        "MATCH (g:Graph) RETURN g.namespace").result_set or [])
+                    if r and r[0]
+                }
+                _new_ns = sorted(_now_ns - _pre_graph_ns)
+                if len(_new_ns) == 1:
+                    record["graph_name"] = _new_ns[0]
+            except Exception:
+                pass
+            raise
         # The org exists now, so the record can name it — the teardown can then
         # use the product's own cascade instead of only dropping graphs.
         record["org_id"] = team["id"]

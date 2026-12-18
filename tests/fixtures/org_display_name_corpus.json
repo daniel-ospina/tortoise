@@ -29,6 +29,13 @@
     "psep\u2029",
     "bidi\u202e",
     "lri\u2066",
-    "pdi\u2069"
+    "pdi\u2069",
+    "\u200bFoo",
+    "Foo\u200e",
+    "\u200fFoo",
+    "\u061cFoo",
+    "\ufeffFoo",
+    "soft\u00adhyphen",
+    "surrogate\ud800"
   ]
 }

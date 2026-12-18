@@ -105,6 +105,7 @@ from tortoise.capture_receipts import (
 from tortoise.config import _resolve_event_log_path
 from tortoise.display_names import (
     FORBIDDEN_DISPLAY_CONTROL_RE,
+    DisplayNameError,
     clean_graph_display_name,
     normalize_org_display_name,
     org_display_name_error,
@@ -16525,7 +16526,10 @@ class NewOrgCheckoutRequest(BaseModel):
     """#2789: POST /v1/billing/checkout/new-org body — the intended org name
     plus the plan's server-side price id. The org does not exist yet; the name
     is validated exactly like POST /v1/organizations (the same 64-char/pattern rule)."""
-    name: str = Field(..., min_length=1, max_length=64)
+    # #16812: no max_length here — the shared display-name rule trims first and
+    # bounds by 64 code points, so this endpoint cannot disagree with
+    # POST /v1/organizations on padded/Unicode names.
+    name: str = Field(..., min_length=1)
     price_id: str = Field(..., min_length=1, max_length=128)
 
 
@@ -38577,8 +38581,8 @@ async def create_org_graph(org_id: str, body: dict,
     reads it as "my key is broken" retries the same call."""
     try:
         name = clean_graph_display_name(body.get("name"))
-    except ValueError as e:
-        _detail = "name required" if "empty" in str(e) else str(e)
+    except DisplayNameError as e:
+        _detail = "name required" if e.code == "required" else str(e)
         raise HTTPException(status_code=422, detail=_detail) from None
     if key_ctx.get("org_id") != org_id:
         # Cross-org key → 404 (no existence oracle, P1 #6).
@@ -38672,8 +38676,8 @@ async def create_graph(body: dict, request: Request,
         raise HTTPException(status_code=422, detail="org_id and name required")
     try:
         name = clean_graph_display_name(body.get("name"))
-    except ValueError as e:
-        _detail = ("org_id and name required" if "empty" in str(e)
+    except DisplayNameError as e:
+        _detail = ("org_id and name required" if e.code == "required"
                    else str(e))
         raise HTTPException(status_code=422, detail=_detail) from None
     # Parse BEFORE any write, so a malformed pack set leaves nothing behind.
@@ -43793,11 +43797,11 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
 
     Stored ``graph_name`` wins VERBATIM over the ``org_{org_id}`` fallback —
     the stored name is canonical for export (code-review P1, PR #873). Since
-    #1903 all provision paths (provision_tenant — selfhost-only, 503 in
-    Supabase mode — register_user, agent_signup, and the Supabase-lane
-    create_org + onboarding sub-org) mint ``org_{org_id}``; only the
-    registry lane (sdk.org_create) still stores ``org_{name}`` (#2023).
-    Exporting the wrong graph would silently return an empty dump.
+    All provision paths (provision_tenant, register_user, agent_signup, the
+    Supabase-lane create_org + onboarding sub-org, and the registry lane's
+    sdk._org_create since #16812) mint ``org_{org_id}``/``org_{tid}``; legacy
+    stored rows may still carry ``org_{name}``/``team_{name}``. Exporting the
+    wrong graph would silently return an empty dump.
 
     Returns a FULL graph name — ``org_{x}``, a custom ``org_{tid}_{gid}``, or
     the pre-rename ``team_{x}`` — NOT an SDK namespace: the caller must
@@ -46742,8 +46746,8 @@ def _org_graph_names(org_id: str, graph_name: str | None = None) -> list[str]:
     """EVERY data-plane graph name this org owns — the deprovision list (#13205).
 
     Why this exists. An org's data plane is not one graph. The default graph is
-    ``organizations.graph_name`` (``org_{org_id}``, or the pre-#3543
-    ``team_{org_id}``, or the registry lane's ``org_{name}``), and every custom
+    ``organizations.graph_name`` (``org_{org_id}``, a legacy pre-#3543
+    ``team_{org_id}`` or legacy registry ``org_{name}``), and every custom
     graph ``_provision_graph`` / ``insert_graph`` mints is a SEPARATE physical
     graph named ``org_{org_id}_{gid}``. The purge used to drop exactly ONE name
     (the stored default), so a hard-deleted org left its custom graphs — and
@@ -53799,12 +53803,12 @@ async def create_onboarding_org(body: dict,
     resolves memberships by the session user's user_id, which the
     NULL-user identity row never matched — no key, no claim, no list, no
     delete. The registry path stays for selfhost."""
-    _name_err = org_display_name_error(body.get("name"))
-    if _name_err:
-        _detail = ("name is required (max 64 chars)"
-                   if "required" in _name_err.lower() else _name_err)
-        raise HTTPException(status_code=400, detail=_detail)
-    name = normalize_org_display_name(body.get("name"))
+    try:
+        name = normalize_org_display_name(body.get("name"))
+    except DisplayNameError as e:
+        _detail = ("name is required (max 64 chars)" if e.code == "required"
+                   else str(e))
+        raise HTTPException(status_code=400, detail=_detail) from None
     # #1748: the session user owns the sub-org. Session JWT →
     # session_user_id (get_current_org_session); key-auth → created_by
     # (the key creator's user UUID — session-minted bootstrap/recovery
@@ -62645,14 +62649,13 @@ async def billing_checkout_new_org(body: NewOrgCheckoutRequest, user: dict = Dep
     SESSION auth (get_current_user), not org auth — the whole point of the
     endpoint is that there is no org yet."""
     # #16812: shared free-text org display-name rule (POST /v1/organizations).
-    _name_err = org_display_name_error(body.name)
-    if _name_err:
-        _detail = ("Team name required"
-                   if "required" in _name_err.lower()
-                   else _name_err.replace("organization name", "team name")
+    try:
+        name = normalize_org_display_name(body.name)
+    except DisplayNameError as e:
+        _detail = ("Team name required" if e.code == "required"
+                   else str(e).replace("organization name", "team name")
                    .replace("Organization name", "Team name"))
-        raise HTTPException(status_code=422, detail=_detail)
-    name = normalize_org_display_name(body.name)
+        raise HTTPException(status_code=422, detail=_detail) from None
     return await asyncio.to_thread(_billing_checkout_new_org_sync, user, name, body.price_id)
 
 

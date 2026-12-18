@@ -48,9 +48,15 @@ def test_code_point_length_boundary_and_nfc_normalization():
     assert normalize_org_display_name(decomposed) == composed
     assert org_display_name_error(composed) is None
     # controls are rejected even at the outer edges (line separators are not trim-safe)
-    for edge in ("\u2028abc", "abc\u2029", "\x00abc", "abc\x7f"):
+    for edge in ("\u2028abc", "abc\u2029", "\x00abc", "abc\x7f",
+                 "\u200babc", "abc\u200e", "\ufeffabc", "abc\ud800"):
         assert org_display_name_error(edge) is not None
         assert org_display_name_error("  " + edge + "  ") is not None
+    # non-string JSON values are rejected, never stringified
+    for bad in (["Acme"], {"a": 1}, 123):
+        assert org_display_name_error(bad) is not None
+        with pytest.raises(ValueError):
+            normalize_org_display_name(bad)
 
 
 def test_sdk_org_create_decouples_graph_name_from_display_name(tmp_path):
@@ -99,11 +105,25 @@ def test_sdk_org_create_decouples_graph_name_from_display_name(tmp_path):
 
 
 def test_spelling_equivalence_folds_typographic_apostrophes():
-    from tortoise.entity_resolver import _spelling_equivalence_key
+    from tortoise.entity_resolver import (
+        _mutually_equivalent_spellings,
+        _spelling_equivalence_key,
+    )
 
     straight = _spelling_equivalence_key("Ben O'Hara")
     for curly in ("Ben O\u2019Hara", "Ben O\u2018Hara", "Ben O\u02bcHara"):
         assert _spelling_equivalence_key(curly) == straight
+
+    def _ent(id_, name, folded, kind="core:person"):
+        return {"id": id_, "name": name, "label": "Subject",
+                "folded": folded, "kind": kind}
+
+    a = _ent("e1", "Ben O'Hara", "ben o hara")
+    b = _ent("e2", "Ben O\u2019Hara", "ben o hara")
+    assert _mutually_equivalent_spellings(a, b) is True
+    c = _ent("e3", "C++", "c", "core:other")
+    d = _ent("e4", "C#", "c", "core:other")
+    assert _mutually_equivalent_spellings(c, d) is False
 
 
 def test_graph_and_key_display_name_hygiene():

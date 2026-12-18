@@ -225,14 +225,19 @@ class TestNewOrgCheckout:
         monkeypatch.setattr(
             billing.StripeClient, "create_checkout_session_for_new_org",
             lambda self, **kw: ("cs_x", "https://checkout.stripe.com/x"))
+        for name in ("Ben O'Hara", "Ben O\u2019Hara", "\u00d3 h\u00c1ra & Co.",
+                     "Acme, Inc.", "(Acme) + / !"):
+            r = tc.post("/v1/billing/checkout/new-org",
+                        json={"name": name, "price_id": _PRO_PRICE})
+            assert r.status_code == 200, (name, r.text)
+        # trim-then-64 parity with POST /v1/organizations (padded 64 is valid)
         r = tc.post("/v1/billing/checkout/new-org",
-                    json={"name": "Ben O'Hara", "price_id": _PRO_PRICE})
+                    json={"name": "A" * 64 + " ", "price_id": _PRO_PRICE})
         assert r.status_code == 200, r.text
         for bad in ("Bad\x00Name", "line\nbreak"):
             r = tc.post("/v1/billing/checkout/new-org",
                         json={"name": bad, "price_id": _PRO_PRICE})
             assert r.status_code == 422, (bad, r.text)
-        # Pydantic max_length rejects >64 chars at the model boundary
         r = tc.post("/v1/billing/checkout/new-org",
                     json={"name": "A" * 65, "price_id": _PRO_PRICE})
         assert r.status_code == 422, r.text

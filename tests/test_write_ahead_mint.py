@@ -94,7 +94,8 @@ class _FakeDb:
         self._crash_name = crash_name
 
     def select_graph(self, name: str) -> _FakeGraph:
-        return _FakeGraph(self._rec, name, crash=(name == self._crash_name))
+        crash = self._crash_name == "*" or name == self._crash_name
+        return _FakeGraph(self._rec, name, crash=crash)
 
 
 class _FakeReg:
@@ -130,9 +131,10 @@ def test_team_create_journals_before_the_teammeta_create(monkeypatch):
     sdk = _fake_sdk(monkeypatch, rec)
 
     res = sdk._org_create("wa_order")
+    graph = res["graph_name"]
 
-    assert res["graph_name"] == "org_wa_order"
-    assert rec.index(("journal", "org_wa_order")) < rec.index(("create", "org_wa_order")), (
+    assert graph.startswith("org_") and "wa_order" not in graph
+    assert rec.index(("journal", graph)) < rec.index(("create", graph)), (
         "ownership line must be journaled BEFORE the CREATE (write-ahead)"
     )
 
@@ -145,18 +147,21 @@ def test_crash_between_journal_and_create_leaves_no_orphan(monkeypatch):
     on disk when the process dies, so every journal-driven sweep can see it.
     """
     rec = _Recorder()
-    sdk = _fake_sdk(monkeypatch, rec, crash_name="org_wa_crash")
+    sdk = _fake_sdk(monkeypatch, rec, crash_name="*")
 
     with pytest.raises(_ProcessKilled):
         sdk._org_create("wa_crash")
 
-    assert ("journal", "org_wa_crash") in rec.events, (
+    journaled = rec.names("journal")
+    assert len(journaled) == 1, "write-ahead: one ownership line must exist at the crash"
+    graph = next(iter(journaled))
+    assert ("journal", graph) in rec.events, (
         "write-ahead: the ownership line must already exist at the crash"
     )
-    assert rec.index(("journal", "org_wa_crash")) < rec.index(("create_attempt", "org_wa_crash")), (
+    assert rec.index(("journal", graph)) < rec.index(("create_attempt", graph)), (
         "the journal line must precede the create ATTEMPT (not just its result)"
     )
-    assert ("create", "org_wa_crash") not in rec.events  # effect never landed
+    assert ("create", graph) not in rec.events  # effect never landed
 
 
 def test_create_landing_then_crash_still_owns_the_graph(monkeypatch):
@@ -177,11 +182,14 @@ def test_create_landing_then_crash_still_owns_the_graph(monkeypatch):
     with pytest.raises(_ProcessKilled):
         sdk._org_create("wa_after")
 
-    assert ("journal", "org_wa_after") in rec.events
-    assert ("create", "org_wa_after") in rec.events, (
+    journaled = rec.names("journal")
+    assert len(journaled) == 1
+    graph = next(iter(journaled))
+    assert ("journal", graph) in rec.events
+    assert ("create", graph) in rec.events, (
         "the graph landed, and its ownership line was already written"
     )
-    assert rec.index(("journal", "org_wa_after")) < rec.index(("create", "org_wa_after"))
+    assert rec.index(("journal", graph)) < rec.index(("create", graph))
 
 
 def test_eager_provision_journals_before_materialization(monkeypatch):
@@ -277,13 +285,15 @@ def test_duplicate_journal_lines_converge_to_one_owner(monkeypatch, tmp_path):
     rec = _Recorder()
     sdk = _fake_sdk(monkeypatch, rec)
 
+    # #16812: each _org_create mints its own opaque org_{tid}; the journal is
+    # SET-valued, so duplicate/replayed lines still converge to one owner.
     sdk._org_create("wa_replay")
-    sdk._org_create("wa_replay")  # retry / rebuild replays the same name
+    sdk._org_create("wa_replay")
 
-    journal_events = [e for e in rec.events if e == ("journal", "org_wa_replay")]
-    assert len(journal_events) == 2, "retry re-journals the same name"
+    journal_events = [e for e in rec.events if e[0] == "journal"]
+    assert len(journal_events) == 2, "both creates journal their ownership line"
     assert rec.names("create") <= rec.names("journal"), "orphan: a created graph is not owned"
-    # The REAL product consumer collapses the duplicate to one owned name.
+    # The REAL product consumer collapses duplicate lines to one owned name.
     journal = tmp_path / "session.graphs.jsonl"
     journal.write_text("org_wa_replay\norg_wa_replay\n")
     monkeypatch.setattr(emb, "_JOURNAL_FILE", str(journal))

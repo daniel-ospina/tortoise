@@ -571,6 +571,17 @@ _NAME_TOKEN_SCAN_RE = re.compile(
     r"[^\W\d_]+(?:['\u2018\u2019\u02bc-][^\W\d_]+)*")
 
 
+def _is_role_mailbox(token: str) -> bool:
+    """True when *token* (or a hyphen-separated segment of it) is a role
+    mailbox word (`support`, `info`, `no-reply`, `support-team`, …)."""
+    if _ROLE_MAILBOX_RE.fullmatch(token):
+        return True
+    if "-" in token:
+        return any(_ROLE_MAILBOX_RE.fullmatch(part)
+                   for part in token.split("-") if part)
+    return False
+
+
 def _name_shape_ok(token: str) -> bool:
     """A plausible first-name token: 2–24 chars of Unicode letters with
     optional internal apostrophes/hyphens (slug handles / numeric relay
@@ -611,8 +622,7 @@ def _onboarding_greeting_name(display_name: str | None,
         # yields Jean-luc; role mailboxes like no-reply are still filtered by
         # _ROLE_MAILBOX_RE below.
         first = re.split(r"[_.+\s]+", local, maxsplit=1)[0] if local else ""
-        if (_name_shape_ok(first)
-                and not _ROLE_MAILBOX_RE.fullmatch(first)):
+        if _name_shape_ok(first) and not _is_role_mailbox(first):
             return _capitalize_first(first)
     if isinstance(org_name, str) and org_name.strip():
         m = _NAME_TOKEN_SCAN_RE.search(org_name)

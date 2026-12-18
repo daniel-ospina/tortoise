@@ -489,12 +489,17 @@ def test_onboarding_greeting_name_real_funnel_vocabulary():
              "acme") == "Acme"
     # #16812: internal apostrophes/hyphens inside a letter token are part of the name
     assert g("D'Angelo Smith", "d@example.com", "org") == "D'Angelo"
+    assert g("D\u2019Angelo Smith", None, None) == "D\u2019Angelo"
     assert g("Ben O\u2019Hara", None, None) == "Ben"
     assert g("Jean-Luc Picard", None, None) == "Jean-Luc"
     assert g(None, "o'hara@company.com", "org") == "O'Hara"
     assert g(None, "jean-luc@example.com", "org") == "Jean-Luc"
     assert g(None, None, "O'Hara Labs") == "O'Hara"
     assert g(None, "info@o'hara.com", "O'Hara Labs") == "O'Hara"
+    # hyphenated role mailboxes still fall through to the org (no "Hey Support-Team")
+    assert g(None, "support-team@acme.com", "Acme") == "Acme"
+    assert g(None, "info-requests@acme.com", "Acme") == "Acme"
+    assert g(None, "no-reply@acme.com", "Acme Labs") == "Acme"
     # Inner case preserved; first char upper-cased
     assert g("mcdonald", None, None) == "Mcdonald"
     # Unicode letters count as letters

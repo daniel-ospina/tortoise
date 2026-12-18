@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
   WIZARD_STEPS, WIZARD_FORK_OPTIONS, BUILD_CATALOG_PLACEHOLDER,
-  resolveBuildCatalog, orgNameError, LEGACY_LABELS, forkStepState,
+  resolveBuildCatalog, orgNameError, orgNameCollisionPrefix, LEGACY_LABELS, forkStepState,
   durableKeyName,
   forkAnswerChangeable,
   wizardStageLabel, wizardStepSub, wizardStepAnnouncement,
@@ -128,6 +128,17 @@ test('DE2E-3: org-name validation — required + free-text display-name mirror o
   assert.match(orgNameError('\ud83d\ude80'.repeat(65)), /invalid/i)
 })
 
+test('#16812: collision prefix slices 55 Unicode code points (surrogate-safe)', () => {
+  const name = 'a' + '\ud83d\ude80'.repeat(60)
+  const prefix = orgNameCollisionPrefix(name)
+  const lone = /[\uD800-\uDFFF]/
+  const stripped = prefix.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')
+  assert.equal(lone.test(stripped), false, 'prefix must not contain a lone surrogate')
+  assert.equal(Array.from(prefix.trimEnd()).length, 55, 'prefix holds 55 code points')
+  assert.equal(orgNameCollisionPrefix(''), '')
+  assert.equal(orgNameCollisionPrefix('Acme'), 'Acme ')
+})
+
 test('LEGACY_LABELS archived-not-deleted (A0 rollback path, DE2E-1)', () => {
   assert.equal(LEGACY_LABELS.length, 5)
   assert.deepEqual(LEGACY_LABELS, [
@@ -232,14 +243,18 @@ test('#2325 (review P2): labels never exceed the server\'s 64-char clamp, and th
   assert.notEqual(m1, m2, 'long-org same-minute mints must stay distinct')
   assert.ok(m2.length <= 64)
   // #16812: truncation is by Unicode code points — a surrogate pair is never
-  // split into a lone UTF-16 surrogate (no invalid UTF-8 / lone-surrogate label)
-  const emoji = durableKeyName('\ud83d\ude80'.repeat(40), date)
+  // split into a lone UTF-16 surrogate. The leading 'a' shifts the 30-code-unit
+  // budget so the pre-fix `slice(0, orgMax)` lands INSIDE a surrogate pair
+  // (discriminating: reverting Array.from leaves a lone surrogate).
+  const lone = /[\uD800-\uDFFF]/
+  const stripPairs = (s) => s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')
+  const emoji = durableKeyName('a' + '\ud83d\ude80'.repeat(40), date)
   assert.ok(Array.from(emoji).length <= 64, `label ${Array.from(emoji).length} code points > 64: ${emoji}`)
   assert.ok(emoji.includes('2026-09-06 14:32 UTC'), `date must survive truncation: ${emoji}`)
-  assert.ok(!/[\uD800-\uDFFF]/.test(emoji.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), 'no lone surrogate')
-  const emoji2 = durableKeyName('\ud83d\ude80'.repeat(40), date, [emoji])
+  assert.equal(lone.test(stripPairs(emoji)), false, 'no lone surrogate in label')
+  const emoji2 = durableKeyName('a' + '\ud83d\ude80'.repeat(40), date, [emoji])
   assert.ok(Array.from(emoji2).length <= 64, `collision label ${Array.from(emoji2).length} > 64`)
-  assert.ok(!/[\uD800-\uDFFF]/.test(emoji2.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), 'no lone surrogate in collision label')
+  assert.equal(lone.test(stripPairs(emoji2)), false, 'no lone surrogate in collision label')
 })
 
 // #2912 (PR-gate UX P1): the wizard header and the sr-only step announcement

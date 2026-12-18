@@ -4115,16 +4115,18 @@ def test_an_org_name_the_product_would_refuse_is_rejected_before_any_browser(
     assert "invalid --org-name" in capsys.readouterr().err
     assert _mod.main(["--allow-prod", "--org-name", "Foo\nBar"]) == _mod.EXIT_USAGE
     assert "invalid --org-name" in capsys.readouterr().err
+    assert _mod.main(["--allow-prod", "--org-name", "Foo\n"]) == _mod.EXIT_USAGE
+    assert "invalid --org-name" in capsys.readouterr().err
     assert _mod.main(["--allow-prod", "--org-name", "x" * 65]) == _mod.EXIT_USAGE
     assert "invalid --org-name" in capsys.readouterr().err
     assert started == []
 
 
 def test_a_padded_org_name_is_trimmed_to_what_the_product_stores(monkeypatch):
-    """Both the wizard and tenant-provision TRIM before validating and storing,
-    so the name teardown matches must be the trimmed one. A `$`-anchored match
-    (or no trim) would accept `"Foo "` / `"Foo\n"` and then hunt for a name the
-    product never stored. HERMETIC: `run_walk` is stubbed."""
+    """Both the wizard and tenant-provision trim outer spaces and NFC-normalize,
+    so the name teardown matches must be the normalized one; control chars
+    (including a trailing newline) are rejected by the shared rule and covered
+    by the sibling rejection test. HERMETIC: `run_walk` is stubbed."""
     seen = {}
 
     def _fake(args):

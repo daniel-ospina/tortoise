@@ -78,7 +78,7 @@ import { MemberEmptyStateKeyNote, OwnerEmptyStateKeyNote, ownerCardProps, keyTab
   GRAPH_MISSING_BUILD_LEAD_IN, GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
 // #1997 (W1): the human onboarding steps — pure structure + copy + fork
 // options + org-name validation, node --test unit-tested (wizardFlow.test.js).
-import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, normalizeOrgName, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable } from './wizardFlow.js'
+import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, normalizeOrgName, orgNameCollisionPrefix, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable } from './wizardFlow.js'
 // #3513 (epic #1714 R1): the integration tile inventory + the grid's pure
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
@@ -4335,10 +4335,8 @@ function claimIntentInFlight() {
             // id[:8]`), so the prefix arm must truncate the intended name the
             // same way — otherwise a 56–64 char name never matches and a paid
             // user is wrongly told provisioning is slow.
-            // #16812: slice by Unicode code points (mirrors the server's
-            // Python `org_name[:55]`) so non-BMP names never split a surrogate.
-            const newOrgNamePrefix = newOrgName
-              ? `${Array.from(String(newOrgName)).slice(0, 55).join('').trimEnd()} ` : ''
+            // #16812: code-point-safe prefix (mirrors `_new_org_collision_name`).
+            const newOrgNamePrefix = orgNameCollisionPrefix(newOrgName)
             const match = (list || []).find((t) => t && (t.org_id === newOrgId
               || (newOrgName && t.org_name === newOrgName)
               // #2789 review P2: the prefix arm is a HEURISTIC, so it must only

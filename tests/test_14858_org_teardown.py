@@ -412,19 +412,18 @@ def test_an_UNATTRIBUTABLE_graph_row_FAILS_CLOSED(uri_shaped_sdk, monkeypatch):
 def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
     """The setup-ERROR path, end to end against a real instance (#14858 r5).
 
-    `_org_create` materialises the org's DEFAULT graph as `org_<org_name>` —
-    which does NOT start with the fixture's `test_e2e_<hex>` namespace — and its
-    own rollback deletes only the `Team` node. So a namespace-only teardown
-    reported `[]` while the default graph stayed: permanent, and unreapable (the
-    reaper refuses a graph that maps to no org). The fixture now generates the
-    org name BEFORE the call and records `org_<org_name>` provisionally.
+    `_org_create` materialises the org's DEFAULT graph as the opaque
+    `org_<tid>` (#16812) — which does NOT start with the fixture's
+    `test_e2e_<hex>` namespace — and its own rollback deletes only the `Team`
+    node. So a namespace-only teardown reported `[]` while the default graph
+    stayed: permanent, and unreapable (the reaper refuses a graph that maps to
+    no org). The fixture recovers the minted namespace from the :Graph row.
     """
     import tests._org_teardown as teardown_mod
 
     sdk, namespace = uri_shaped_sdk
     org_name = f"e2e-{uuid.uuid4().hex[:8]}"
-    record = {"sdk": sdk, "org_id": None, "namespace": namespace,
-              "graph_name": f"org_{org_name}", "uri_backed": True}
+    before = set(graph_names(sdk._get_proj().db))
 
     # The audit write is the last thing `_org_create` does, AFTER its rollback
     # window (sdk.py) — so this leaves the graphs behind exactly as a real
@@ -436,9 +435,14 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
         sdk._org_create(org_name)
 
     present = graph_names(sdk._get_proj().db)
-    assert f"org_{org_name}" in present, (
-        "the reproduction did not leave the org's default graph behind — the "
-        f"test would prove nothing; present={present}")
+    minted = [g for g in present
+              if g.startswith("org_") and g not in before]
+    assert len(minted) == 1, (
+        "the reproduction did not leave exactly one opaque default graph "
+        f"behind — test would prove nothing; minted={minted} present={present}")
+    graph_name = minted[0]
+    record = {"sdk": sdk, "org_id": None, "namespace": namespace,
+              "graph_name": graph_name, "uri_backed": True}
 
     # ⛔ `teardown_record` — the FIXTURE'S OWN DOOR, not the helper by hand.
     # Mutation-attribution (#14858 review 12) showed the hand-built helper call
@@ -449,7 +453,7 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
 
     assert left == [], f"the failed setup's graphs survived teardown: {left}"
     after = [g for g in graph_names(sdk._get_proj().db)
-             if (g.startswith(namespace) or g == f"org_{org_name}")]
+             if (g.startswith(namespace) or g == graph_name)]
     assert after == [], f"graphs still present after the teardown: {after}"
 
 

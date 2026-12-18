@@ -280,14 +280,27 @@ Deno.serve(async (req: Request) => {
     // controls; allow apostrophes/punctuation/all printable Unicode.
     const ORG_NAME_MAX = 64;
     const ORG_NAME_CONTROL_RE =
-      /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+      /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/;
+    const hasLoneSurrogate = (s: string): boolean => {
+      for (let i = 0; i < s.length; i += 1) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff) {
+          const next = s.charCodeAt(i + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+          i += 1;
+        } else if (c >= 0xdc00 && c <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
     const nfcOrgName = (value: unknown): string =>
       String(value ?? "").normalize("NFC");
     // Returns the trimmed valid name, else null — parity with
-    // tortoise/display_names.py::org_display_name_error (control chars are
-    // checked BEFORE trimming, so an edge line-separator is rejected too).
+    // tortoise/display_names.py::org_display_name_error_code (control chars
+    // are checked BEFORE trimming, so an edge line-separator is rejected too).
     const orgNameOrNull = (raw: string): string | null => {
-      if (ORG_NAME_CONTROL_RE.test(raw)) return null;
+      if (ORG_NAME_CONTROL_RE.test(raw) || hasLoneSurrogate(raw)) return null;
       const trimmed = raw.trim();
       if (!trimmed || [...trimmed].length > ORG_NAME_MAX) return null;
       return trimmed;
