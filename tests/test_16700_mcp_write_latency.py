@@ -25,6 +25,8 @@ from __future__ import annotations
 import os
 import time
 
+import pytest
+
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 
 from tortoise import (
@@ -184,7 +186,8 @@ def test_http_mcp_write_returns_before_post_write_bookkeeping(monkeypatch):
             "lanes (#16700)")
         monitoring.control_plane_worker("metering").drain(timeout=5)
         monitoring.control_plane_worker("abuse").drain(timeout=5)
-        assert [r[0] for r in recorded] == ["metering", "abuse"]
+        assert len(recorded) == 2
+        assert {r[0] for r in recorded} == {"metering", "abuse"}
         stages = monitoring.write_stage_latency_snapshot()
         for stage in ("quota", "write", "metering", "abuse"):
             assert stage in stages, stages
@@ -259,3 +262,31 @@ def test_create_entity_point_resolves_dedup_once_not_twice(monkeypatch):
             "the pre-probe must not run beside the writer's own resolution")
     finally:
         sdk.close()
+
+
+def test_get_org_auto_inject_fails_closed_on_non_drift_error_under_memo(monkeypatch):
+    """Under org_row_read_memo, a non-drift error on auto_inject must fail
+    closed rather than turning AUTO_INJECT_UNREADABLE into True or caching
+    synthetic additive defaults in the memo (#16702 review)."""
+    fake = _fake_plane(monkeypatch, auto_inject=False)
+    real_query = fake.query
+
+    def flaky_query(table, *a, select=None, **kw):
+        if table == "organizations" and select and "auto_inject" in select:
+            raise RuntimeError("503 control plane temporarily unavailable")
+        return real_query(table, *a, select=select, **kw)
+
+    monkeypatch.setattr(fake, "query", flaky_query)
+
+    with sc.org_row_read_memo():
+        with pytest.raises(RuntimeError, match="503"):
+            sc.get_org_auto_inject(fake, ORG)
+        # Repeat call must also fail closed — AUTO_INJECT_UNREADABLE must not
+        # have been written into the memo.
+        with pytest.raises(RuntimeError, match="503"):
+            sc.get_org_auto_inject(fake, ORG)
+        # Meanwhile, actual DB-returned columns from the fallback rung are
+        # still served from the memo without an extra query.
+        before = fake.query_count
+        assert sc.org_row_field(fake, ORG, "graph_name") == f"org_{ORG}"
+        assert fake.query_count == before

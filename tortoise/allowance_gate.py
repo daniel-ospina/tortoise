@@ -1809,14 +1809,14 @@ def carry_resolved_allowances(
         # and observable (WARNING), never silent, never a refusal.
         _logger.warning(
             "no org record for the allowance lookup (leaving the caller's "
-            "allowances as given): team=%s error=%r", org_id, e)
+            "allowances as given): error=%r", e)
         return limits
     except QuotaCheckError:
         raise
     except Exception as e:  # mapped below, never an unmapped 500
         _logger.error(
-            "team allowances unresolvable (fail-closed): team=%s error=%r",
-            org_id, e, exc_info=True)
+            "team allowances unresolvable (fail-closed): error=%r",
+            e, exc_info=True)
         raise QuotaCheckError(
             f"the team allowances could not be resolved for {org_id!r} "
             "— refusing to read an uncarried allowance as unlimited") from e

@@ -144,9 +144,10 @@ _ORG_ADDITIVE_SELECT = [
     "subscription_status", "customer_email", "grace_until",
     # #16700: the metering billing-anchor columns ride the same row read so
     # `org_metering_anchor` can be served from the request memo instead of a
-    # second `organizations` GET on every write. current_period_start is the
-    # newer migration (20260918); both sit in the last-dropped billing tier so
-    # a schema behind it degrades fail-soft.
+    # second `organizations` GET on every write. `current_period_start` has its
+    # own tier (20260918000001) while `current_period_end` sits in the 0012
+    # billing tier so a schema behind 20260918000001 drops only
+    # `current_period_start` without discarding older enforcement columns.
     "current_period_start", "current_period_end",
     # #2406: onboarding-call offer email marker (20260907000001).
     "onboarding_email_sent_at",
@@ -179,15 +180,20 @@ _ORG_ADDITIVE_0015_TIER = ["suspended_at", "flagged_at"]  # 0015
 # still reads real billing state and a pre-0012 schema degrades to safe
 # defaults (None) rather than taking down auth. #1623.
 _ORG_ADDITIVE_BILLING_TIER = ["subscription_status", "customer_email",
-                              "grace_until", "current_period_start",
-                              "current_period_end"]
+                              "grace_until", "current_period_end"]
 
-# #2406 signup-email marker (20260907000001 — the NEWEST additive migration):
-# its OWN tier, dropped FIRST by the #1096 ladder, so a schema missing ONLY
-# the marker column degrades just the marker (the onboarding endpoint reads
-# it as unset → one best-effort send attempt) while all older additive state
-# stays readable. Written by the service-role seam only — no RLS change.
+# #2406 signup-email marker (20260907000001): its OWN tier, dropped before
+# older additive state so a schema missing ONLY the marker column degrades
+# just the marker (the onboarding endpoint reads it as unset → one best-effort
+# send attempt) while all older additive state stays readable. Written by the
+# service-role seam only — no RLS change.
 _ORG_ADDITIVE_ONBOARDING_TIER = ["onboarding_email_sent_at"]
+
+# Metering billing-window anchor (20260918000001): its OWN tier, ordered
+# between storage_notice_pct (20261120000001) and onboarding_email_sent_at
+# (20260907000001) so a schema missing only 20260918000001 degrades just
+# `current_period_start` without dropping older enforcement/billing tiers.
+_ORG_ADDITIVE_METERING_PERIOD_TIER = ["current_period_start"]
 
 # #13998 capacity-notice high-water mark (20261120000001 — the NEWEST additive
 # migration): its OWN tier, dropped FIRST, so a schema one migration behind
@@ -232,6 +238,7 @@ AUTO_INJECT_UNREADABLE = "unreadable"
 _ORG_ADDITIVE_TIERS: tuple[list[str], ...] = (
     _ORG_ADDITIVE_AUTO_INJECT_TIER,      # 20261210000001
     _ORG_ADDITIVE_STORAGE_NOTICE_TIER,   # 20261120000001
+    _ORG_ADDITIVE_METERING_PERIOD_TIER,  # 20260918000001
     _ORG_ADDITIVE_ONBOARDING_TIER,       # 20260907000001
     _ORG_ADDITIVE_2040_TIER,             # 20260830000001
     _ORG_ADDITIVE_IMPORT_TIER,           # 20260817000001
@@ -262,7 +269,7 @@ def _service_key() -> str:
 # context manager, never a process cache): quota/entitlement changes stay
 # visible on the next request, and writers that mutate the row invalidate the
 # matching entry. Only reads are cached — a failed read is never memoized.
-_ORG_ROW_MEMO: ContextVar[dict | None] = ContextVar(
+_ORG_ROW_MEMO: ContextVar[tuple[threading.Lock, dict] | None] = ContextVar(
     "tortoise_org_row_read_memo", default=None)
 
 
@@ -274,11 +281,12 @@ def org_row_read_memo():
     different projections of the same row, so one primary-key read serves
     quota, metering, abuse and onboarding reads in the same request.
     """
-    if _ORG_ROW_MEMO.get() is not None:
-        yield _ORG_ROW_MEMO.get()
+    existing = _ORG_ROW_MEMO.get()
+    if existing is not None:
+        yield existing[1]
         return
     memo: dict = {}
-    token = _ORG_ROW_MEMO.set(memo)
+    token = _ORG_ROW_MEMO.set((threading.Lock(), memo))
     try:
         yield memo
     finally:
@@ -286,21 +294,25 @@ def org_row_read_memo():
 
 
 def _memo_org_row_get(cp, org_id: str, fields: list[str]) -> dict | None:
-    memo = _ORG_ROW_MEMO.get()
-    if memo is None:
+    entry = _ORG_ROW_MEMO.get()
+    if entry is None:
         return None
-    cached = memo.get((id(cp), org_id))
-    if cached is None or not all(f in cached for f in fields):
-        return None
-    return {f: cached.get(f) for f in fields}
+    lock, memo = entry
+    with lock:
+        cached = memo.get((id(cp), org_id))
+        if cached is None or not all(f in cached for f in fields):
+            return None
+        return {f: cached.get(f) for f in fields}
 
 
 def _memo_org_row_put(cp, org_id: str, row: dict | None) -> None:
-    memo = _ORG_ROW_MEMO.get()
-    if memo is None or not isinstance(row, dict):
+    entry = _ORG_ROW_MEMO.get()
+    if entry is None or not isinstance(row, dict):
         return
+    lock, memo = entry
     key = (id(cp), org_id)
-    memo[key] = {**memo.get(key, {}), **row}
+    with lock:
+        memo[key] = {**memo.get(key, {}), **row}
 
 
 def _memo_load_full_org_row(cp, org_id: str) -> dict | None:
@@ -310,27 +322,29 @@ def _memo_load_full_org_row(cp, org_id: str) -> dict | None:
     (onboarding state, auto_inject, graph_name, billing anchor) then seeds the
     same primary-key read every other helper in the request resolves from.
     Outside a memo this returns None and callers keep their narrow queries.
+    `_orgs_row_fail_soft` memoizes only the actual DB-returned `rows[0]`
+    columns so synthetic `additive_defaults` (including
+    `AUTO_INJECT_UNREADABLE`) are never written into `_ORG_ROW_MEMO`.
     """
     if _ORG_ROW_MEMO.get() is None:
         return None
-    row = _orgs_row_fail_soft(
+    return _orgs_row_fail_soft(
         cp, org_id, select=list(_QUOTA_SELECT),
         additive_tiers=list(_ORG_ADDITIVE_TIERS))
-    if row is not None:
-        _memo_org_row_put(cp, org_id, row)
-    return row
 
 
 def invalidate_org_row_memo(org_id: str | None = None) -> None:
     """Drop cached org-row fields (all orgs when ``org_id`` is None)."""
-    memo = _ORG_ROW_MEMO.get()
-    if memo is None:
+    entry = _ORG_ROW_MEMO.get()
+    if entry is None:
         return
-    if org_id is None:
-        memo.clear()
-        return
-    for key in [k for k in memo if k[1] == org_id]:
-        memo.pop(key, None)
+    lock, memo = entry
+    with lock:
+        if org_id is None:
+            memo.clear()
+            return
+        for key in [k for k in memo if k[1] == org_id]:
+            memo.pop(key, None)
 
 
 def org_row_field(cp, org_id: str, field: str):
@@ -1096,11 +1110,11 @@ def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
                 auto_inject_non_drift = True
             if not dropped:
                 _logger.warning(
-                    "teams read failed for %s (select=%s) — retrying with "
+                    "teams read failed (select=%s) — retrying with "
                     "the newest additive tier dropped (%s); a missing "
                     "additive column degrades, a missing base/deletion "
                     "column fails closed (%s)",
-                    org_id, select,
+                    select,
                     additive_tiers[0] if additive_tiers else None, e)
             elif set(additive) <= dropped:
                 # Terminal rung — the for-else below logs the single fatal
@@ -1108,15 +1122,15 @@ def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
                 pass
             else:
                 _logger.warning(
-                    "teams read failed for %s (select=%s) — retrying with "
+                    "teams read failed (select=%s) — retrying with "
                     "the next additive tier dropped (%s): %s",
-                    org_id, select, additive_tiers[k], e)
+                    select, additive_tiers[k], e)
     else:
         assert last_exc is not None
         _logger.warning(
-            "teams base-only read failed for %s (select=%s) — "
+            "teams base-only read failed (select=%s) — "
             "fail-closed (missing base column or control-plane outage): %s",
-            org_id, [c for c in select if c not in additive], last_exc)
+            [c for c in select if c not in additive], last_exc)
         raise last_exc
     if not rows:
         return None
@@ -2302,8 +2316,9 @@ def get_org_auto_inject(cp, org_id: str) -> bool:
     cached = _memo_org_row_get(cp, org_id, ["auto_inject"])
     if cached is not None:
         val = cached.get("auto_inject")
-        return True if val is None else bool(val)
-    if _ORG_ROW_MEMO.get() is not None:
+        if val != AUTO_INJECT_UNREADABLE:
+            return True if val is None else bool(val)
+    elif _ORG_ROW_MEMO.get() is not None:
         try:
             full = _memo_load_full_org_row(cp, org_id)
         except Exception as e:
@@ -2311,7 +2326,8 @@ def get_org_auto_inject(cp, org_id: str) -> bool:
                 return True
             raise
         val = (full or {}).get("auto_inject")
-        return True if val is None else bool(val)
+        if val != AUTO_INJECT_UNREADABLE:
+            return True if val is None else bool(val)
     try:
         rows = cp.query(
             "organizations", select=["auto_inject"],
