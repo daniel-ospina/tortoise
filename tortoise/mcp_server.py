@@ -2578,6 +2578,11 @@ def _maybe_wrap_envelope_violation(result) -> bool:
 #: this seam, while a mutation of the object the copy points at does. The same
 #: mechanism carries ``request_load_owner``'s token into the dispatch task in
 #: ``_await_under_mcp_wait_bound``.
+#: #16804: True while this thread is already inside the interactive-write
+#: bulkhead (`hosted_api._INTERACTIVE_WRITE_EXECUTOR`). Prevents a nested
+#: `_quota_gated` call from re-submitting to the same bounded pool.
+_INTERACTIVE_WRITE_LANE: ContextVar[bool] = ContextVar(
+    "_interactive_write_lane_16804", default=False)
 _dispatch_safe_failures: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "tortoise_dispatch_safe_failures", default=None)
 
@@ -4361,6 +4366,15 @@ def _timed_write_stage(stage: str, *, op: str | None = None):
     return _decorate
 
 
+def _org_row_memo():
+    """Best-effort per-call ``org_row_read_memo`` context manager (#16804)."""
+    try:
+        from tortoise.supabase_control import org_row_read_memo
+        return org_row_read_memo()
+    except Exception:  # noqa: BLE001, RUF100 — memo is an optimisation only
+        return contextlib.nullcontext()
+
+
 def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                  truth_carried: bool = False):
     """Wrap a bound SDK method with a pre-write quota check + metering.
@@ -4402,6 +4416,31 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
     ``/health.write_stages``.
     """
     def _gated(*args, **kwargs):
+        # #16804: hosted HTTP MCP writes run on the dedicated interactive-write
+        # bulkhead pool (`hosted_api._INTERACTIVE_WRITE_EXECUTOR`) so a
+        # saturated capture lane cannot queue or starve a user mutation. The
+        # ContextVar guard keeps a nested/re-entrant gated call inline instead
+        # of submitting to the same pool again.
+        try:
+            from tortoise.mcp_auth import _current_org_id as _org_id_var
+            _lane_org = _org_id_var.get()
+        except Exception:  # noqa: BLE001, RUF100 — telemetry lane lookups never gate
+            _lane_org = None
+        if (_lane_org and not _INTERACTIVE_WRITE_LANE.get()
+                and _mcp_post_write_offload_active(_lane_org)):
+            try:
+                from tortoise.hosted_api import run_interactive_write
+            except Exception:  # noqa: BLE001, RUF100 — no hosted module -> inline
+                run_interactive_write = None
+            if run_interactive_write is not None:
+                _lane_tok = _INTERACTIVE_WRITE_LANE.set(True)
+                try:
+                    return run_interactive_write(_gated_body, *args, **kwargs)
+                finally:
+                    _INTERACTIVE_WRITE_LANE.reset(_lane_tok)
+        return _gated_body(*args, **kwargs)
+
+    def _gated_body(*args, **kwargs):
         _op_name = getattr(fn, "__name__", "write")
         try:
             from tortoise.supabase_control import org_row_read_memo
@@ -15731,7 +15770,10 @@ async def _dispatch_with_ui_enrichment(
         else:
             _vis_cm = bind_request_ep_visibility(_mcp_vis_ctx)
 
-    with _vis_cm:
+    # #16804: activate one org_row_read_memo across the whole MCP tool dispatch
+    # (quota gate + post-write onboarding observation + UI enrichment) so all
+    # org-row reads in one tool call share a single primary-key lookup.
+    with _vis_cm, _org_row_memo():
         return await _dispatch_with_ui_enrichment_inner(
             name, arguments, version=version,
         )
@@ -15743,7 +15785,11 @@ async def _dispatch_with_ui_enrichment_inner(
     *,
     version=None,
 ):
-    res = await _original_call_tool(name, arguments, version=version, run_middleware=True)
+    from tortoise.mcp_auth import org_sdk_memo
+
+    with org_sdk_memo():
+        res = await _original_call_tool(
+            name, arguments, version=version, run_middleware=True)
     if name not in _UI_ENRICHED_TOOLS:
         return res
     if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":
@@ -15752,8 +15798,6 @@ async def _dispatch_with_ui_enrichment_inner(
         return res
 
     import json as _json
-
-    import anyio
 
     raw_sc = getattr(res, "structured_content", None)
     payload: Any = raw_sc
@@ -15772,8 +15816,15 @@ async def _dispatch_with_ui_enrichment_inner(
         return res
 
     try:
-        ui_meta, ws_url = await anyio.to_thread.run_sync(
-            _build_ui_enrichment_sync, name, arguments, payload, abandon_on_cancel=False
+        from tortoise import monitoring as _mon
+
+        ui_meta, ws_url = await _mon.run_control_plane_call(
+            _mon.confine_context(
+                lambda: _build_ui_enrichment_sync(name, arguments, payload)
+            ),
+            op=f"mcp.ui_enrich.{name}",
+            pool="read",
+            timeout=2.0,
         )
     except Exception:
         _log.debug("MCP UI enrichment failed for %s", name, exc_info=True)
@@ -15818,6 +15869,159 @@ async def _dispatch_with_ui_enrichment_inner(
     if not updates:
         return res
     return res.model_copy(update=updates)
+
+
+# ── #16804: Dedicated interactive write-lane bulkhead for sync MCP tools ───
+# FastMCP runs sync tool callables via `anyio.to_thread.run_sync`, which shares
+# anyio's default 40-thread capacity limiter across every MCP call (including
+# slow capture/mining/search calls). Routing interactive write tools onto the
+# dedicated `tortoise-write` daemon pool isolates MCP writes from anyio limiter
+# and default-executor saturation without modifying any `@mcp.tool` AST/schema.
+_MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
+    "tortoise_adjust_relationship",
+    "tortoise_approve_merge",
+    "tortoise_create_entity",
+    "tortoise_delete_knowledge",
+    "tortoise_graph_set_recording",
+    "tortoise_ingest_knowledge",
+    "tortoise_link_entities",
+    "tortoise_manage_source_trust",
+    "tortoise_record_decision",
+    "tortoise_register_source",
+    "tortoise_review_link_candidates",
+    "tortoise_supersede_knowledge",
+    "tortoise_update_knowledge",
+    "tortoise_write_question",
+})
+
+
+def _install_mcp_write_lane_bulkhead() -> None:
+    """Route registered interactive sync MCP write tools onto the ``write`` pool."""
+    try:
+        from fastmcp.tools.function_tool import FunctionTool
+    except Exception:  # noqa: BLE001, RUF100
+        return
+
+    class _WriteLaneFunctionTool(FunctionTool):
+        async def _execute(
+            self,
+            type_adapter,
+            exec_is_async: bool,
+            arguments: dict[str, Any],
+            *,
+            strict: bool | None = None,
+        ) -> Any:
+            if exec_is_async or not self.run_in_thread:
+                return await super()._execute(
+                    type_adapter, exec_is_async, arguments, strict=strict,
+                )
+            import inspect
+            import time
+
+            from fastmcp.tools.function_tool import (
+                _ToolBodyError,
+                _validate_input,
+            )
+            from pydantic import ValidationError as PydanticValidationError
+
+            from tortoise import monitoring as _mon
+
+            bound = (
+                _mon.write_offload_timeout_s()
+                if _transport_mode.get() == "http"
+                else 300.0
+            )
+            try:
+                from tortoise.embeddings import current_load_owner
+            except Exception:  # noqa: BLE001, RUF100
+                owner = None
+            else:
+                owner = current_load_owner()
+            reference = time.monotonic()
+            exempted = False
+            def _run_on_write_lane():
+                # Mark already on the interactive-write bulkhead so `_quota_gated`
+                # runs inline instead of paying a second thread hop onto
+                # `_INTERACTIVE_WRITE_EXECUTOR`.
+                tok = _INTERACTIVE_WRITE_LANE.set(True)
+                try:
+                    return _validate_input(type_adapter, arguments, strict=strict)
+                finally:
+                    _INTERACTIVE_WRITE_LANE.reset(tok)
+
+            while True:
+                submitted = _mon.confine_context(_run_on_write_lane)
+                try:
+                    result = await _mon.run_control_plane_call(
+                        submitted,
+                        op=f"mcp.write.{self.name}",
+                        pool="write",
+                        timeout=bound,
+                    )
+                    break
+                except _mon.ControlPlaneOffloadError as exc:
+                    if (
+                        exempted
+                        or exc.refused
+                        or exc.in_flight is None
+                        or not _mcp_auth._cold_setup_ran_during(reference, owner)
+                    ):
+                        _log.warning(
+                            "MCP write lane refusal/timeout for %s: %s",
+                            self.name, exc,
+                        )
+                        return _SafeError({
+                            "error": (
+                                "Write lane temporarily saturated — retry shortly"
+                                if exc.refused
+                                else "Write exceeded the interactive wait bound — "
+                                     "check state before retrying"
+                            ),
+                            "code": "graph_unavailable",
+                            "retryable": bool(exc.refused),
+                        })
+                    exempted = True
+                    await _mcp_auth._drain_cold_setup()
+                    try:
+                        result = await _mon.reawait_control_plane_call(
+                            exc.in_flight,
+                            op=f"mcp.write.{self.name}",
+                            pool="write",
+                            timeout=bound,
+                        )
+                        break
+                    except _mon.ControlPlaneOffloadError as again:
+                        _log.warning(
+                            "MCP write lane refusal/timeout after cold setup for %s: %s",
+                            self.name, again,
+                        )
+                        return _SafeError({
+                            "error": (
+                                "Write lane temporarily saturated — retry shortly"
+                                if again.refused
+                                else "Write exceeded the interactive wait bound — "
+                                     "check state before retrying"
+                            ),
+                            "code": "graph_unavailable",
+                            "retryable": bool(again.refused),
+                        })
+            try:
+                if inspect.isawaitable(result):
+                    result = await result
+                return await self._materialize_generator(result)
+            except PydanticValidationError as e:
+                raise _ToolBodyError(str(e)) from e
+
+    provider = getattr(mcp, "_local_provider", None)
+    components = getattr(provider, "_components", None)
+    if not isinstance(components, dict):
+        return
+    for comp in components.values():
+        if isinstance(comp, FunctionTool) and getattr(comp, "name", None) in _MCP_INTERACTIVE_WRITE_TOOLS:
+            comp.__class__ = _WriteLaneFunctionTool
+
+
+_install_mcp_write_lane_bulkhead()
 
 
 if __name__ == "__main__":

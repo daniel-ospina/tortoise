@@ -196,6 +196,7 @@ from tortoise.monitoring import (  # #2850/2953 liveness-readiness decouple
     start_stall_watchdog,
     workload_enter,
     workload_exit,
+    write_offload_timeout_s,
 )
 from tortoise.monitoring import (
     health_probe_interval as _health_probe_interval,  # #2988: shared with selfhost
@@ -443,6 +444,45 @@ _CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
 _ONBOARDING_WRITE_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-onboarding-write")
 
+# #16804: dedicated audit-event writer pool. Keeps sync audit appends off both
+# the loop's shared default `asyncio.to_thread` executor and the unrecoverable
+# `billing_notify` "telemetry" daemon pool, without dropping audit records on
+# saturation.
+_AUDIT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-audit")
+
+# #16804 / #16742: interactive MCP write bodies (quota + the SDK write +
+# metering) get their OWN bounded pool. Live traffic on `api.premiselabs.co`
+# showed a single `tortoise_create_entity` passing the quota stage in ~3s and
+# then never reaching `live_append` while 16/16 capture slots were in flight and
+# CPU/FalkorDB were idle, and five concurrent `tortoise_link_entities` calls on
+# one graph all breached the 10s transport wait bound. The same #3060/#13722/
+# #16768 bulkhead discipline extended to the INTERACTIVE write path: capture
+# workers can only starve capture workers, never a user mutation.
+_INTERACTIVE_WRITE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix="tortoise-interactive-write")
+
+# #16804: bulk session commits (`POST /v1/sessions/commit`) get their OWN
+# bounded pool — never `_CAPTURE_EXECUTOR` (multi-minute LLM extractions park
+# its workers, #13722), never `_CAPTURE_WRITE_EXECUTOR` (a capture burst
+# starves interactive writes there — #16768's exact measured failure), never
+# `_ONBOARDING_WRITE_EXECUTOR`, and never the loop's shared default
+# `asyncio.to_thread` executor the PR's bulkhead isolation is moving work off.
+_SESSION_COMMIT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="tortoise-session-commit")
+
+
+def run_interactive_write(fn, /, *args, **kwargs):
+    """Run ONE interactive write body on the dedicated interactive-write pool.
+
+    Synchronous entry point for the MCP dispatch seam
+    (``mcp_server._quota_gated``): the caller is already a worker thread, so it
+    blocks on the future while the interactive body runs on the bulkhead pool
+    with the caller's contextvars copied in (``_submit_off_loop``). Exceptions
+    propagate unchanged (``future.result()``).
+    """
+    cfut = _submit_off_loop(_INTERACTIVE_WRITE_EXECUTOR, fn, *args, **kwargs)
+    return cfut.result()
 
 # ── #3087 item 1: dispose the capture pool during THREADING SHUTDOWN, before
 # the executor's own teardown hook joins every worker.
@@ -473,6 +513,12 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _ONBOARDING_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _SESSION_COMMIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -3978,6 +4024,25 @@ async def _capture_intake_park_sync(org: dict, item, error: str, *,
                 sdk.close()
 
 
+def _capture_worker_deadline_s() -> float:
+    """Per-extraction watchdog bound for a capture slot (#16804).
+
+    Read from ``TORTOISE_CAPTURE_WORKER_DEADLINE_S``; malformed or non-positive
+    values disable the watchdog (0.0) rather than crashing an import/worker.
+    Default 900s: longer than one token-scaled provider deadline (~819s) so a
+    healthy slow extraction is never clipped, shorter than a retry chain that
+    would otherwise pin the 16-slot gate indefinitely.
+    """
+    raw = os.environ.get("TORTOISE_CAPTURE_WORKER_DEADLINE_S")
+    if raw is None or not str(raw).strip():
+        return 900.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 900.0
+    return val if math.isfinite(val) and val > 0.0 else 0.0
+
+
 async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     """Run one capture extraction on the capture pool, owning ``slot``.
 
@@ -3996,7 +4061,15 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     awaits), and the marker it writes must land while the session key is still
     held (#3129).
     """
-    cfut = _submit_off_loop(_CAPTURE_EXECUTOR, fn, *args, **kwargs)
+    try:
+        cfut = _submit_off_loop(_CAPTURE_EXECUTOR, fn, *args, **kwargs)
+    except BaseException:
+        # #16804: a synchronous submit failure (shut-down / broken pool) must
+        # not leak the reserved capacity — the caller's own teardown is not
+        # guaranteed to run when the failure escapes before any await.
+        if slot is not None:
+            slot.worker_done()
+        raise
     if slot is not None:
         slot.hand_off()  # before any await: only the worker frees it now
         # #14232: the flag and the callback are set together — see
@@ -4004,6 +4077,28 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
         # to report, so its releaser must know it is the last one.
         slot.mark_worker_bound()
         cfut.add_done_callback(slot.worker_done)
+        # #16804: a stalled provider/extraction worker must not pin the
+        # capture slot forever. The worker thread cannot be cancelled, so the
+        # slot's capacity is released by a deadline on the owning loop; the
+        # future's own done callback is idempotent (`_CaptureSlot._done`), so
+        # whichever reports first wins. Bounded by
+        # `TORTOISE_CAPTURE_WORKER_DEADLINE_S` (default 900s — above one
+        # provider attempt, below a multi-retry forever-park).
+        _deadline = _capture_worker_deadline_s()
+        if _deadline > 0.0:
+            _loop = asyncio.get_running_loop()
+
+            def _expire_slot(_slot=slot, _f=cfut, _d=_deadline):
+                if _f.done():
+                    return
+                _logger.warning(
+                    "capture worker exceeded its %.1fs deadline — releasing "
+                    "the in-flight slot so capacity cannot stay pinned "
+                    "(#16804); the parked thread is still running", _d)
+                _slot.worker_done()
+
+            _handle = _loop.call_later(_deadline, _expire_slot)
+            cfut.add_done_callback(lambda _f, _h=_handle: _h.cancel())
     return await asyncio.wrap_future(cfut)
 
 
@@ -10346,7 +10441,8 @@ async def _async_audit(
     if _rec_ctx is not None:
         detail = dict(detail or {})
         detail["recorded_by"] = _rec_ctx.to_dict()
-    await asyncio.to_thread(
+    await _run_off_loop(
+        _AUDIT_EXECUTOR,
         _audit_logger.append,
         org_id=org_id,
         actor_user_id=actor_user_id,
@@ -17984,6 +18080,65 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
                 raise refuse(again) from None
 
 
+async def _write_offload(
+    fn, *, op: str, unavailable=None, timeout=None, on_bound_miss=None,
+):
+    """#16804: run ONE interactive write-path unit on the dedicated write lane.
+
+    Mirrors :func:`_read_offload` (#10602): keeps interactive REST writes
+    (``create_point``, ``create_object``, ``create_subject``) off both the
+    loop's shared default ``asyncio.to_thread`` executor (6–8 threads on 2 vCPU)
+    and ``_CAPTURE_EXECUTOR`` so saturated capture/commit work cannot starve
+    interactive writes into 504 Gateway Timeouts.
+
+    Preserves per-attempt ``monitoring.confine_context`` (actor/record-tenant/
+    metering ContextVars), daemon shutdown guarantees (#2850), one-time
+    request-owned cold embedder load exemption (#4055), and fail-closed 503
+    ``graph_unavailable`` on lane saturation.
+
+    ``on_bound_miss``, when supplied, is invoked with the still-running
+    ``exc.in_flight`` future right before raising on a non-refused bound miss
+    so callers owning a lease (e.g. ``idem_acquire``) can release a late result
+    instead of stranding it.
+    """
+    bound = write_offload_timeout_s() if timeout is None else timeout
+    try:
+        from tortoise.embeddings import current_load_owner
+    except Exception:  # noqa: BLE001, RUF100 — optional embedder; no bound may depend on it
+        owner = None
+    else:
+        owner = current_load_owner()
+    reference = time.monotonic()
+    exempted = False
+    while True:
+        submitted = _monitoring.confine_context(fn)
+        try:
+            return await run_control_plane_call(
+                submitted, op=op, pool="write", timeout=bound)
+        except ControlPlaneOffloadError as exc:
+            refuse = (_graph_unavailable if unavailable is None
+                      else unavailable)
+            if (exempted or exc.refused or exc.in_flight is None
+                    or not _mcp_auth._cold_setup_ran_during(
+                        reference, owner)):
+                if (on_bound_miss is not None and not exc.refused
+                        and exc.in_flight is not None):
+                    with contextlib.suppress(Exception):
+                        on_bound_miss(exc.in_flight)
+                raise refuse(exc) from None
+            exempted = True
+            await _mcp_auth._drain_cold_setup()
+            try:
+                return await reawait_control_plane_call(
+                    exc.in_flight, op=op, pool="write", timeout=bound)
+            except ControlPlaneOffloadError as again:
+                if (on_bound_miss is not None and not again.refused
+                        and exc.in_flight is not None):
+                    with contextlib.suppress(Exception):
+                        on_bound_miss(exc.in_flight)
+                raise refuse(again) from None
+
+
 async def _capture_session_probe_off_loop(org: dict, session_id: str):
     """#4625 leg 62: the capture's SDK open + projection attach + session probe.
 
@@ -18852,7 +19007,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
             with cache_fold_denial_scope(cache_fold):
                 return sdk._create_object(body.name, **props)
 
-        node = await asyncio.to_thread(_write_object)
+        node = await _write_offload(_write_object, op="write.create_object")
+    except HTTPException:
+        raise
     except QuotaExceededError as e:
         raise HTTPException(
             status_code=402,
@@ -18924,7 +19081,9 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
             with cache_fold_denial_scope(cache_fold):
                 return sdk._create_subject(body.name, **_kind)
 
-        node = await asyncio.to_thread(_write_subject)
+        node = await _write_offload(_write_subject, op="write.create_subject")
+    except HTTPException:
+        raise
     except QuotaExceededError as e:
         raise HTTPException(
             status_code=402,
@@ -19026,12 +19185,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             operation="rest.create_point",
             idempotency_key=_idem_key)
         try:
-            _idem_store = await asyncio.to_thread(_open_write_idem_store)
+            _idem_store = await _write_offload(
+                _open_write_idem_store, op="write.create_point.idem_open")
             # Fast replay only AFTER _data_sdk_offloaded has validated graph
             # admission/ownership (a revoked/missing graph must still 403, never
             # serve a cached 200). Clean RESOLVED replays skip quota/metering/audit.
-            _replayed, _stored = await asyncio.to_thread(
-                _idem_store.lookup_resolved, _idem_fp)
+            _replayed, _stored = await _write_offload(
+                lambda: _idem_store.lookup_resolved(_idem_fp),
+                op="write.create_point.idem_lookup")
         except IdempotencyStoreUnavailable:
             raise HTTPException(
                 status_code=503,
@@ -19045,26 +19206,92 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     _event_loop = asyncio.get_running_loop()
 
     def _schedule_release(owner: str) -> None:
-        """Off-loop a best-effort ledger release (never block the event loop)."""
+        """Off-loop a best-effort ledger release (never block the event loop).
+
+        ``control_plane_worker("write").submit(...)`` returns a pre-failed
+        future carrying ``_WorkerBacklogFull`` rather than raising when the
+        backlog is full, so inspect the future's outcome and fall back to the
+        loop executor with a warning log instead of dropping the release.
+        """
+        def _fallback_release() -> None:
+            try:
+                fb = _event_loop.run_in_executor(
+                    None, _idem_store.release, _idem_fp, owner)
+            except RuntimeError:
+                _logger.warning(
+                    "write-idempotency claim release skipped: event loop closed"
+                )
+                return
+
+            def _log_fb(done) -> None:
+                if done.cancelled():
+                    return
+                fb_exc = done.exception()
+                if fb_exc is not None:
+                    _logger.warning(
+                        "write-idempotency fallback release failed: %s",
+                        type(fb_exc).__name__,
+                    )
+
+            fb.add_done_callback(_log_fb)
+
         try:
-            fut = _event_loop.run_in_executor(
-                None, _idem_store.release, _idem_fp, owner)
-        except RuntimeError:
+            fut = _monitoring.control_plane_worker("write").submit(
+                _monitoring.confine_context(
+                    lambda: _idem_store.release(_idem_fp, owner)
+                )
+            )
+        except Exception:
+            _fallback_release()
             return
 
-        def _consume(f):
-            with contextlib.suppress(Exception):
-                f.result()
+        def _consume(f) -> None:
+            failed = f.cancelled()
+            if not failed:
+                try:
+                    failed = f.exception() is not None
+                except Exception:
+                    failed = True
+            if failed:
+                try:
+                    _event_loop.call_soon_threadsafe(_fallback_release)
+                except RuntimeError:
+                    _logger.warning(
+                        "write-idempotency claim release skipped: event loop closed"
+                    )
 
         fut.add_done_callback(_consume)
 
     if _idem_key:
+        def _release_acquired_result(state, payload) -> None:
+            if state == "acquired":
+                _schedule_release(str(payload))
+            elif state == "acquired_pending":
+                own, _res, _pend = payload
+                _schedule_release(str(own))
+
+        def _release_late_future(in_flight_fut) -> None:
+            def _on_done(f) -> None:
+                if f.cancelled():
+                    return
+                try:
+                    state, payload = f.result()
+                except Exception:
+                    return
+                _release_acquired_result(state, payload)
+            in_flight_fut.add_done_callback(_on_done)
+
         # Acquire the claim BEFORE the quota gate so a resolved/pending key is
         # never refused by a full org, and a fresh write holds its claim across
-        # the gate. Shield the offloaded acquire so a cancelled request releases
-        # a claim that lands after cancellation instead of stranding it.
+        # the gate. Shield the offloaded acquire so a cancelled or bound-missed
+        # request releases a claim that lands late instead of stranding it.
         _acquire_task = asyncio.ensure_future(
-            asyncio.to_thread(_idem_store.acquire, _idem_fp))
+            _write_offload(
+                lambda: _idem_store.acquire(_idem_fp),
+                op="write.create_point.idem_acquire",
+                on_bound_miss=_release_late_future,
+            )
+        )
         try:
             _idem_state, _idem_payload = await asyncio.shield(_acquire_task)
         except asyncio.CancelledError:
@@ -19075,11 +19302,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                     state, payload = t.result()
                 except Exception:
                     return
-                if state == "acquired":
-                    _schedule_release(str(payload))
-                elif state == "acquired_pending":
-                    own, _res, _pend = payload
-                    _schedule_release(str(own))
+                _release_acquired_result(state, payload)
             _acquire_task.add_done_callback(_release_late)
             raise
         except IdempotencyAmbiguous as exc:
@@ -19127,7 +19350,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             if isinstance(exc, asyncio.CancelledError):
                 _schedule_release(_idem_owner)
             else:
-                await asyncio.to_thread(_idem_store.release, _idem_fp, _idem_owner)
+                try:
+                    await _write_offload(
+                        lambda: _idem_store.release(_idem_fp, _idem_owner),
+                        op="write.create_point.idem_release")
+                except Exception:  # never mask the original refusal (e.g. 402 QuotaExceededError)
+                    _schedule_release(_idem_owner)
         raise
 
     try:
@@ -19252,13 +19480,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             return stored, cache_fold, list(sdk._dirty_roots)
 
         _write_task = asyncio.ensure_future(
-            asyncio.to_thread(_write_with_idem))
+            _write_offload(_write_with_idem, op="write.create_point"))
         try:
             result, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
-        except asyncio.CancelledError:
-            # If the worker had NOT started yet (e.g. executor saturation),
-            # release the claim now and cancel the task; if it already started,
-            # let it finish and settle the claim itself.
+        except (asyncio.CancelledError, HTTPException):
+            # If the worker had NOT started yet (e.g. client disconnect, write
+            # lane backlog refusal, or pre-start bound cancellation), release
+            # the claim now and cancel the task; if it already started, let it
+            # finish and settle the claim itself.
             with _write_gate:
                 _not_started = _write_state["v"] == "scheduled"
                 if _not_started:
@@ -19371,8 +19600,15 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # inline would re-open the #3718 "no sync I/O on the loop" invariant the
     # `asyncio.to_thread` write above exists to hold.
     if _credential_is_agent(org) and not org.get("graph_id"):
-        await asyncio.to_thread(
-            _maybe_file_harness_connected, org["org_id"])
+        try:
+            await _write_offload(
+                lambda: _maybe_file_harness_connected(org["org_id"]),
+                op="write.create_point.onboarding")
+        except Exception as exc:  # fail-open post-commit bookkeeping (#3670)
+            _logger.warning(
+                "post-commit harness-connected observation skipped: %s",
+                type(exc).__name__,
+            )
     # #308 (R1, delta 8): one Point created → one point_create event.
     await _abuse_record_points(request, org, 1)
 
@@ -34399,9 +34635,14 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # exists to avoid.
     org = await _carry_allowances_off_loop(
         org, "points", op="commit_session.points")
-    # One worker hand-off of the whole synchronous region (see the note above).
-    # The lock lives inside `_commit_sync`, not around this await.
-    return await asyncio.to_thread(_commit_sync)
+    # #16804: run bulk session commits on their OWN bounded pool — never the
+    # shared default `asyncio.to_thread` executor (which would starve
+    # default-executor callers), never `_CAPTURE_EXECUTOR` (long LLM extractions
+    # park its workers) and never `_CAPTURE_WRITE_EXECUTOR` (a background capture
+    # burst can starve an interactive write there — #16768). Interactive writes
+    # stay isolated on the dedicated `write` daemon pool. The lock still lives
+    # inside `_commit_sync`.
+    return await _run_off_loop(_SESSION_COMMIT_EXECUTOR, _commit_sync)
 
 
 # ── The session projection (#5498) ────────────────────────────────────────
