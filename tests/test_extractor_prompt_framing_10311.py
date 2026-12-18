@@ -1211,9 +1211,19 @@ def test_both_graph_regions_carry_the_clause_and_a_body_derived_boundary():
             assert marker not in body, (
                 f"{region}: the framing clause must not ride inside the block "
                 f"({name})")
-        assert label in prefix, (
+        assert label not in body, (
+            f"{region}: the template heading must not be inside the block")
+        # the S4 template's own heading line sits immediately ABOVE the clause —
+        # asserted as its own line, never as `label in prefix`: the clause itself
+        # embeds `label`, so a substring check there was dead (review P2 on
+        # #16763 at 4a9967f360c3).
+        heading_block, _sep, last_line = prefix.rstrip().rpartition("\n")
+        assert last_line == _clause(label), (
+            f"the {region} clause must be the last line of the prefix")
+        heading_line = heading_block.rsplit("\n", 1)[-1]
+        assert heading_line.startswith(label), (
             f"the S4 template's own `{label}` heading must stay outside the "
-            "block — it is ours")
+            f"block, on the line above the clause; got {prefix[-260:]!r}")
         # 2. the boundary is body-derived: its nonce is a function of the body
         m = next(m for m in _BEGIN.finditer(prompt) if m.group("slug") == slug)
         assert m.group("nonce") == v2._untrusted_nonce(slug, body, 0), (
