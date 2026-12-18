@@ -4139,7 +4139,7 @@ class EventAPI:
                    content_hash=content_hash,
                    createdAt=createdAt or now_iso(),
                    updatedAt=updatedAt or now_iso(),
-                   topics=topics or [],
+                   topics=topics,
                    summary=summary,
                    session_id=session_id,
                    event_id=event_id,

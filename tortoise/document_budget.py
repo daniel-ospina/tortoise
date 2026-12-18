@@ -189,7 +189,12 @@ class DocumentBudget:
             except Exception:
                 self.unmeasured = True
                 raise
-            if not incoming or outgoing is None:
+            # model_adapters.py defaults missing provider usage to 0
+            # (`usage.get("prompt_tokens", 0)`), so 0 prompt tokens on a
+            # non-empty prompt means usage was omitted — fail closed.
+            if incoming is None or outgoing is None or (
+                incoming == 0 and (system or user)
+            ):
                 self.unmeasured = True
                 raise DocumentBudgetUnmeasured(
                     "Document extraction usage unavailable")

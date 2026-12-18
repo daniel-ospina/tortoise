@@ -36,7 +36,7 @@ from collections.abc import Callable, Hashable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -58423,10 +58423,17 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
 
         from tortoise.cohort_cost import enforce_cohort_cost_cap
         from tortoise.document_budget import remaining_document_tokens
-        from tortoise.file_indexer import derive_source_url
+        from tortoise.file_indexer import derive_source_url, parse_frontmatter
         from tortoise.ids import content_hash
         from tortoise.metering import record_capture_usage
         from tortoise.security import redact_secrets
+
+        def _normalize_topics(raw: Any) -> list[str] | None:
+            if isinstance(raw, (list, tuple)):
+                return [str(t) for t in raw]
+            if isinstance(raw, str) and raw.strip():
+                return [raw.strip()]
+            return None
 
         def _doc_hash(text: str) -> str:
             scrubbed, _ = redact_secrets(text)
@@ -58438,49 +58445,149 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             except (OSError, UnicodeDecodeError):
                 return None
 
-        def _doc_source_states(records: list[dict]) -> dict[str, tuple]:
+        def _frontmatter_doc_meta(text: str | None) -> dict[str, Any]:
+            if not text:
+                return {}
+            fm = parse_frontmatter(text)
+            if not fm:
+                return {}
+            out: dict[str, Any] = {}
+            raw_title = fm.get("title")
+            if isinstance(raw_title, str) and raw_title.strip():
+                out["title"] = raw_title.strip()
+            raw_kind = (
+                fm.get("type")
+                or fm.get("documentKind")
+                or fm.get("document_kind")
+            )
+            if isinstance(raw_kind, str) and raw_kind.strip():
+                out["document_kind"] = raw_kind.strip()
+            norm_topics = _normalize_topics(fm.get("topics"))
+            if norm_topics is not None:
+                out["topics"] = norm_topics
+            raw_domain = fm.get("domain")
+            if raw_domain is not None and str(raw_domain).strip():
+                out["domain"] = str(raw_domain).strip()
+            return out
+
+        def _resolved_doc_meta(
+                rec: dict,
+                st: dict | None,
+                *,
+                text: str | None = None,
+                read_ok: bool = True,
+        ) -> dict[str, Any]:
+            fm = _frontmatter_doc_meta(text)
+            s_title = st.get("title") if st else None
+            s_kind = st.get("document_kind") if st else None
+            s_topics = st.get("topics") if st else None
+            s_domain = st.get("domain") if st else None
+            s_summary = st.get("summary") if st else None
+
+            resolved_title = (
+                str(s_title).strip()
+                if isinstance(s_title, str) and s_title.strip()
+                else fm.get("title")
+            )
+            resolved_kind = (
+                str(s_kind).strip()
+                if isinstance(s_kind, str) and s_kind.strip()
+                else fm.get("document_kind")
+            )
+            # Only fall back to stem / 'brief' when the graph state read
+            # succeeded; when _doc_source_states failed, never fabricate
+            # non-null fallbacks that would clobber stored title/documentKind.
+            if read_ok:
+                if not resolved_title:
+                    resolved_title = Path(rec["path"]).stem
+                if not resolved_kind:
+                    resolved_kind = "brief"
+            resolved_topics = s_topics if s_topics else fm.get("topics")
+            resolved_domain = (
+                str(s_domain).strip()
+                if isinstance(s_domain, str) and s_domain.strip()
+                else fm.get("domain")
+            )
+            resolved_summary = (
+                str(s_summary).strip()
+                if isinstance(s_summary, str) and s_summary.strip()
+                else None
+            )
+            return {
+                "title": resolved_title,
+                "document_kind": resolved_kind,
+                "topics": resolved_topics if resolved_topics else None,
+                "domain": resolved_domain,
+                "summary": resolved_summary,
+            }
+
+        def _doc_source_states(
+                records: list[dict]) -> tuple[dict[str, dict], bool]:
             ids = [r.get("doc_id") for r in records if r.get("doc_id")]
             if not ids:
-                return {}
-            states: dict[str, tuple] = {}
+                return {}, True
+            states: dict[str, dict] = {}
             try:
                 rows = org_sdk._get_proj().g.ro_query(
                     "MATCH (s:Source) WHERE s.id IN $ids OR s.url IN $ids "
                     "RETURN s.id, s.url, s.contentHash, s.needs_extraction, "
-                    "s.title, s.documentKind",
+                    "s.title, s.documentKind, s.topics, s.domain, s.summary",
                     params={"ids": ids},
                 ).result_set
             except Exception:
-                return states
+                return states, False
             for row in rows:
                 if not row:
                     continue
                 sid, surl, ch, needs = row[0], row[1], row[2], row[3]
-                title = row[4] if len(row) > 4 else None
-                kind = row[5] if len(row) > 5 else None
+                state_entry = {
+                    "content_hash": ch,
+                    "needs_extraction": needs,
+                    "title": row[4] if len(row) > 4 else None,
+                    "document_kind": row[5] if len(row) > 5 else None,
+                    "topics": _normalize_topics(
+                        row[6] if len(row) > 6 else None),
+                    "domain": row[7] if len(row) > 7 else None,
+                    "summary": row[8] if len(row) > 8 else None,
+                }
                 for key in (sid, surl):
                     if key:
-                        states[str(key)] = (ch, needs, title, kind)
-            return states
+                        states[str(key)] = dict(state_entry)
+            return states, True
 
         async def _docs_off_loop(fn, /, *args, **kwargs):
             return await _run_off_loop(_DOCS_EXECUTOR, fn, *args, **kwargs)
 
-        async def _doc_states(records: list[dict]) -> dict[str, tuple]:
+        async def _doc_states(
+                records: list[dict]) -> tuple[dict[str, dict], bool]:
             return await _docs_off_loop(_doc_source_states, records)
 
         def _is_already_extracted(
-                rec: dict, states: dict[str, tuple]) -> bool:
+                rec: dict, states: dict[str, dict]) -> bool:
             st = states.get(str(rec.get("doc_id") or ""))
             if not st:
                 return False
-            ch, needs = st[0], st[1]
+            ch, needs = st.get("content_hash"), st.get("needs_extraction")
             if needs is not False or not ch:
                 return False
             text = _read_staged_text(rec)
             if text is None:
                 return False
             return _doc_hash(text) == ch
+
+        def _prepare_staged_doc(
+                rec: dict,
+                st: dict | None,
+                read_ok: bool,
+        ) -> tuple[str | None, str | None, dict[str, Any]]:
+            text = _read_staged_text(rec)
+            if text is None:
+                return None, None, {}
+            return (
+                text,
+                _doc_hash(text),
+                _resolved_doc_meta(rec, st, text=text, read_ok=read_ok),
+            )
 
         def _v2_extractor_available() -> bool:
             try:
@@ -58495,7 +58602,11 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         extraction_halted = False
 
         def _mark_needs_extraction_sync(
-                rec: dict, states: dict[str, tuple]) -> None:
+                rec: dict,
+                states: dict[str, dict],
+                *,
+                read_ok: bool = True,
+        ) -> None:
             """Set the graph-side ``needs_extraction=True`` flag for a doc the
             job counts as pending without running extraction (zero allowance,
             quota halt, metering halt), keeping the Source flag and the job's
@@ -58504,11 +58615,35 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             if not doc_id_val:
                 return
             st = states.get(doc_id_val)
-            if st and len(st) > 1 and st[1] is True:
+            if st and st.get("needs_extraction") is True:
                 return
+            if st is None and not read_ok:
+                single_states, single_ok = _doc_source_states([rec])
+                if not single_ok:
+                    return
+                read_ok = True
+                st = single_states.get(doc_id_val)
+                if st is not None:
+                    states[doc_id_val] = st
+                    if (st.get("needs_extraction") is True
+                            or _is_already_extracted(rec, states)):
+                        return
             try:
                 from tortoise.api import EventAPI
                 from tortoise.ids import ulid
+
+                need_text = (
+                    st is None
+                    or not st.get("title")
+                    or not st.get("document_kind")
+                    or not st.get("topics")
+                    or not st.get("domain")
+                )
+                text = _read_staged_text(rec) if need_text else None
+                meta = _resolved_doc_meta(
+                    rec, st, text=text, read_ok=read_ok)
+                if not meta["title"]:
+                    return
                 log = org_sdk._get_event_log()
                 if log is None:
                     from tortoise.sdk import _InMemoryEventLog
@@ -58517,35 +58652,75 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     log, initiated_by="extractor",
                     agent_id="hosted-docs-index",
                     projection=org_sdk._get_proj())
-                title = (st[2] if st and len(st) > 2 and st[2]
-                         else Path(rec["path"]).stem)
-                kind = (st[3] if st and len(st) > 3 and st[3]
-                        else "brief")
                 corpus_url = derive_source_url(
                     Path(rec["staged_path"]), org_root, f"{org}-docs")
                 api.add_document(
                     doc_id=doc_id_val,
-                    title=title,
-                    document_kind=kind,
+                    title=meta["title"],
+                    document_kind=meta["document_kind"],
+                    domain=meta["domain"],
                     authored_by="mcp-ingest",
                     format="markdown",
                     event_id=str(ulid()),
                     needs_extraction=True,
                     source_url=corpus_url,
+                    topics=meta["topics"],
+                    summary=meta["summary"],
                     suppress_embedding=True,
                 )
-                states[doc_id_val] = (
-                    st[0] if st else None, True, title, kind)
+                states[doc_id_val] = {
+                    **(st or {}),
+                    "content_hash": st.get("content_hash") if st else None,
+                    "needs_extraction": True,
+                    **{k: v for k, v in meta.items() if v is not None},
+                }
             except Exception as e:
                 totals["errors"].append(hosted_job_failure(
                     "docs_index_pending", e, org_id=org_id, job_id=job_id))
 
         async def _mark_needs_extraction(
-                rec: dict, states: dict[str, tuple]) -> None:
+                rec: dict,
+                states: dict[str, dict],
+                *,
+                read_ok: bool = True,
+        ) -> None:
             # #16034 review P3: EventAPI.add_document writes the graph
             # synchronously — run it on the dedicated docs executor, never on
             # the event loop.
-            await _docs_off_loop(_mark_needs_extraction_sync, rec, states)
+            await _docs_off_loop(
+                lambda: _mark_needs_extraction_sync(
+                    rec, states, read_ok=read_ok))
+
+        def _mark_pending_batch_sync(
+                recs: list[dict],
+                states: dict[str, dict],
+                read_ok: bool,
+        ) -> int:
+            pending_count = 0
+            for r in recs:
+                rec_ok = read_ok
+                rid = str(r.get("doc_id") or "")
+                if rid and rid not in states and not rec_ok:
+                    single_states, single_ok = _doc_source_states([r])
+                    if single_ok:
+                        rec_ok = True
+                        if rid in single_states:
+                            states[rid] = single_states[rid]
+                if _is_already_extracted(r, states):
+                    continue
+                if rec_ok or (rid and rid in states):
+                    _mark_needs_extraction_sync(r, states, read_ok=rec_ok)
+                pending_count += 1
+            return pending_count
+
+        async def _mark_pending_batch(
+                recs: list[dict],
+                states: dict[str, dict],
+                *,
+                read_ok: bool,
+        ) -> int:
+            return await _docs_off_loop(
+                _mark_pending_batch_sync, recs, states, read_ok)
 
         async def _extract_staged(records: list[dict]) -> None:
             nonlocal extraction_halted
@@ -58553,20 +58728,16 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             if not records:
                 return
             if extraction_halted:
-                states = await _doc_states(records)
-                for rec in records:
-                    if not _is_already_extracted(rec, states):
-                        await _mark_needs_extraction(rec, states)
-                        totals["documents_pending"] += 1
+                states, states_ok = await _doc_states(records)
+                totals["documents_pending"] += await _mark_pending_batch(
+                    records, states, read_ok=states_ok)
                 return
             remaining = await _docs_off_loop(
                 remaining_document_tokens, org_id, limits)
             if remaining <= 0 or not _v2_extractor_available():
-                states = await _doc_states(records)
-                for rec in records:
-                    if not _is_already_extracted(rec, states):
-                        await _mark_needs_extraction(rec, states)
-                        totals["documents_pending"] += 1
+                states, states_ok = await _doc_states(records)
+                totals["documents_pending"] += await _mark_pending_batch(
+                    records, states, read_ok=states_ok)
                 _job(documents_pending=totals["documents_pending"])
                 return
             try:
@@ -58574,28 +58745,20 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     enforce_cohort_cost_cap, {"org_id": org_id, **limits})
             except QuotaExceededError:
                 totals["quota_hit"] = True
-                states = await _doc_states(records)
-                for rec in records:
-                    if not _is_already_extracted(rec, states):
-                        await _mark_needs_extraction(rec, states)
-                        totals["documents_pending"] += 1
+                states, states_ok = await _doc_states(records)
+                totals["documents_pending"] += await _mark_pending_batch(
+                    records, states, read_ok=states_ok)
                 _job(documents_pending=totals["documents_pending"],
                      quota_hit=True)
                 return
 
-            states = await _doc_states(records)
+            states, states_ok = await _doc_states(records)
             meter_failed = False
             budget_halted = False
 
             async def _mark_pending_from(start: int) -> None:
-                pending_recs = [r for r in records[start:]
-                                if not _is_already_extracted(r, states)]
-                if not pending_recs:
-                    return
-                await _docs_off_loop(
-                    lambda: [_mark_needs_extraction_sync(r, states)
-                             for r in pending_recs])
-                totals["documents_pending"] += len(pending_recs)
+                totals["documents_pending"] += await _mark_pending_batch(
+                    records[start:], states, read_ok=states_ok)
 
             for idx, rec in enumerate(records):
                 if _INDEX_JOB_OWNERS.get(job_id) != owner:
@@ -58610,14 +58773,18 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     break
                 doc_id_val = str(rec.get("doc_id") or "")
                 st = states.get(doc_id_val)
-                text = _read_staged_text(rec)
-                if text is None:
-                    await _mark_needs_extraction(rec, states)
+                # #16034 review P3: staged disk read + SHA-256 hashing run on
+                # the dedicated docs executor, never on the event loop.
+                text, doc_hash, doc_meta = await _docs_off_loop(
+                    _prepare_staged_doc, rec, st, states_ok)
+                if text is None or doc_hash is None:
+                    await _mark_needs_extraction(
+                        rec, states, read_ok=states_ok)
                     totals["extraction_failures"] += 1
                     totals["documents_pending"] += 1
                     continue
-                doc_hash = _doc_hash(text)
-                if st and st[0] == doc_hash and st[1] is False:
+                if (st and st.get("content_hash") == doc_hash
+                        and st.get("needs_extraction") is False):
                     continue  # unchanged / already extracted: 0 LLM, 0 spend
                 try:
                     # #16034 review P3: the points count is a blocking graph
@@ -58655,11 +58822,9 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     extract_res = await _docs_off_loop(
                         org_sdk._ingest_document_text,
                         text,
-                        # Preserve the title/documentKind the indexer derived
-                        # from the file's frontmatter; never overwrite them
-                        # with the path stem / 'brief' (#16034 review P2).
-                        title=(st[2] if st and len(st) > 2 and st[2]
-                               else Path(rec["path"]).stem),
+                        # Preserve stored / frontmatter metadata and never
+                        # invent stem/'brief' on a read error (#16034 review P2).
+                        title=doc_meta.get("title"),
                         source_url=corpus_url,
                         doc_id=rec["doc_id"],
                         # #16034 review P3: sourceKind is the type axis
@@ -58667,8 +58832,10 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                         # (documentKind) rides ``document_kind`` and never
                         # overwrites sourceKind on a missing Source.
                         source_kind="document",
-                        document_kind=(st[3] if st and len(st) > 3 and st[3]
-                                       else "brief"),
+                        document_kind=doc_meta.get("document_kind"),
+                        domain=doc_meta.get("domain"),
+                        topics=doc_meta.get("topics"),
+                        summary=doc_meta.get("summary"),
                         token_budget=remaining,
                         on_usage=_on_usage,
                     )
@@ -58678,7 +58845,8 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     # 1 MiB) must not flip `meter_failed`: metering faults surface
                     # via `extract_res["budget_unmeasured"]`, while one oversized
                     # or failing doc counts once and the loop continues.
-                    await _mark_needs_extraction(rec, states)
+                    await _mark_needs_extraction(
+                        rec, states, read_ok=states_ok)
                     totals["extraction_failures"] += 1
                     totals["documents_pending"] += 1
                     totals["errors"].append(hosted_job_failure(
@@ -58745,10 +58913,12 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                 else:
                     totals["documents_pending"] += 1
                 if status in ("extracted", "skipped_already_processed"):
-                    states[doc_id_val] = (
-                        doc_hash, False,
-                        st[2] if st and len(st) > 2 else None,
-                        st[3] if st and len(st) > 3 else None)
+                    states[doc_id_val] = {
+                        **(st or {}),
+                        "content_hash": doc_hash,
+                        "needs_extraction": False,
+                        **{k: v for k, v in doc_meta.items() if v is not None},
+                    }
                 _job(documents_extracted=totals["documents_extracted"],
                      documents_pending=totals["documents_pending"],
                      extraction_failures=totals["extraction_failures"])

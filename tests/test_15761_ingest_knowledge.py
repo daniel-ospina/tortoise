@@ -675,3 +675,94 @@ def test_document_mode_supersession_has_no_synthetic_session_provenance(
         assert all("session_id" not in e for e in mutations), mutations
     finally:
         ms._transport_mode.reset(tok)
+
+
+def test_ingest_document_text_preserves_stored_topics_and_forwards_warnings(
+        monkeypatch, tmp_path):
+    """#16588 review P2/P3: re-ingesting with omitted topics/domain/summary
+    preserves stored :Source metadata and _searchText tokens, and
+    extract_session_v2 meta['warnings'] propagate into the result warnings."""
+    sdk, tok, _log_path = _install_sdk(monkeypatch, tmp_path, mode="http")
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.delenv("TORTOISE_DOCUMENT_FINGERPRINT", raising=False)
+
+    import tortoise.extractor_v2 as ev2
+
+    def _fake_extract(model, conversation, **kw):
+        return {
+            "session_id": "ignored",
+            "story_arc": "",
+            "embed_list": {},
+            "search": {"mode": "embedded", "degraded": True},
+            "payload": {
+                "session_id": "ignored",
+                "story_arc": "",
+                "entities": [{"name": "Auth Gateway", "kind": "core:system"}],
+                "events": [],
+                "points": [],
+                "operators": [],
+                "supersessions": [],
+                "client_commit_id": f"ccid-doc-{len(conversation)}",
+            },
+            "chain_notes": [],
+            "link_before_create": [],
+            "supersessions": [],
+            "warnings": ["custom-v2-warning"],
+            "minted_kinds": [],
+            "stats": {},
+            "errors": [],
+        }
+
+    monkeypatch.setattr(ev2, "extract_session_v2", _fake_extract)
+    url = "https://docs.example.com/auth-plan"
+    try:
+        res1 = sdk._ingest_document_text(
+            "SSO rollout v1.",
+            title="Auth Plan",
+            source_url=url,
+            topics=["oauth", "sso"],
+            domain="security",
+            summary="Identity overview",
+        )
+        assert res1["status"] == "extracted", res1
+        assert "custom-v2-warning" in res1["warnings"], res1
+
+        proj = sdk._get_proj()
+        row1 = proj.g.ro_query(
+            "MATCH (s:Source {url:$u}) "
+            "RETURN s.topics, s.domain, s.summary, s._searchText",
+            params={"u": url},
+        ).result_set
+        assert row1, "expected :Source after initial ingest"
+        assert list(row1[0][0] or []) == ["oauth", "sso"], row1
+        assert row1[0][1] == "security", row1
+        assert row1[0][2] == "Identity overview", row1
+        assert "oauth" in str(row1[0][3] or "").lower(), row1
+        assert "sso" in str(row1[0][3] or "").lower(), row1
+
+        # Re-ingest changed text with topics/domain/summary omitted: stored metadata
+        # and _searchText tokens must be preserved, and v2 warnings forwarded.
+        res2 = sdk._ingest_document_text(
+            "SSO rollout v2.",
+            title="Auth Plan",
+            source_url=url,
+        )
+        assert res2["status"] == "extracted", res2
+        assert "custom-v2-warning" in res2["warnings"], res2
+
+        row2 = proj.g.ro_query(
+            "MATCH (s:Source {url:$u}) "
+            "RETURN s.topics, s.domain, s.summary, s._searchText",
+            params={"u": url},
+        ).result_set
+        assert row2, "expected :Source after re-ingest"
+        assert list(row2[0][0] or []) == ["oauth", "sso"], row2
+        assert row2[0][1] == "security", row2
+        assert row2[0][2] == "Identity overview", row2
+        assert "oauth" in str(row2[0][3] or "").lower(), row2
+        assert "sso" in str(row2[0][3] or "").lower(), row2
+    finally:
+        ms._transport_mode.reset(tok)
+        sdk.close()

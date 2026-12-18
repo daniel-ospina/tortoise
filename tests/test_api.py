@@ -436,21 +436,24 @@ def test_add_document_partial_update_preserves_source_path():
 
 
 def test_add_document_partial_update_preserves_capture_fields():
-    """#167 P2: summary/session_id/event_id defaults None so partial updates
-    through add_document don't wipe existing values via coalesce("", d.x, '')."""
+    """#167 P2: summary/session_id/event_id/topics default None so partial updates
+    through add_document don't wipe existing values via coalesce(..., d.x)."""
     api, log = _api()
     api.add_document("doc-sp3", "Full", document_kind="transcript",
+                     topics=["alpha"],
                      summary="Original summary", session_id="s9", event_id="e9")
-    # Partial update — none of the capture fields provided
+    # Partial update — none of the capture fields or topics provided
     api.add_document("doc-sp3", "Full", document_kind="transcript",
                      needs_extraction=True)
     events = [e for e in log.read_all() if e["type"] == "DocumentCreated"]
     assert len(events) == 2
     e0, e1 = events
     assert e0["summary"] == "Original summary" and e0["session_id"] == "s9"
+    assert e0["topics"] == ["alpha"]
     assert e1["summary"] is None, f"got {e1['summary']!r}"
     assert e1["session_id"] is None, f"got {e1['session_id']!r}"
     assert e1["event_id"] is None, f"got {e1['event_id']!r}"
+    assert e1["topics"] is None, f"got {e1['topics']!r}"
 
 
 def test_add_event_emits_eventrecorded():

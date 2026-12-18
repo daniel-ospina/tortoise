@@ -82133,6 +82133,7 @@ class TortoiseSDK:
         document_kind: str | None = None,
         date: str | None = None,
         domain: str | None = None,
+        topics: list[str] | None = None,
         summary: str | None = None,
         point_model: object = None,
         piece_chars: int = 6000,
@@ -82176,20 +82177,6 @@ class TortoiseSDK:
         scrubbed_text, text_redactions = redact_secrets(text)
         redaction_count = sum(text_redactions.values())
 
-        raw_title = (title or "").strip()
-        if not raw_title:
-            for line in scrubbed_text.splitlines():
-                s = line.strip()
-                if s.startswith("#"):
-                    candidate = s.lstrip("#").strip()
-                    if candidate:
-                        raw_title = candidate
-                        break
-        if not raw_title:
-            raw_title = "Untitled document"
-        scrubbed_title, title_redactions = redact_secrets(raw_title)
-        redaction_count += sum(title_redactions.values())
-
         # Layer 1 of the tabular path (#15761 Slice 3). Scrubbed on the same
         # #4911 seam as the text, because a spreadsheet's schema line quotes
         # sheet names, headers and the filename — the three places a pasted
@@ -82209,12 +82196,6 @@ class TortoiseSDK:
             scrubbed_url = ""
         resolved_url = scrubbed_url or f"urn:tortoise:doc:{doc_hash[:16]}"
         resolved_kind = (source_kind or "document").strip() or "document"
-        # #16034 review P3: sourceKind (type axis) and documentKind (genre
-        # axis) are distinct (§4.4) — a caller preserving the file's genre
-        # passes it as ``document_kind`` without writing it as sourceKind.
-        resolved_document_kind = (
-            (document_kind or "").strip() or resolved_kind)
-        resolved_domain = (domain or "").strip() or None
 
         from tortoise.source_identity import normalize_source_url, resolve_source_key
 
@@ -82236,13 +82217,15 @@ class TortoiseSDK:
             if requested_doc_id:
                 existing = proj.g.ro_query(
                     "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
-                    "RETURN s.url, s.contentHash, s.needs_extraction LIMIT 1",
+                    "RETURN s.url, s.contentHash, s.needs_extraction, "
+                    "s.title, s.documentKind, s.topics, s.domain, s.summary LIMIT 1",
                     params={"did": doc_node_id},
                 ).result_set
             else:
                 existing = proj.g.query(
                     "MATCH (s:Source) WHERE s.url IN $keys OR s.canonicalUrl IN $keys "
-                    "RETURN s.url, s.contentHash, s.needs_extraction LIMIT 1",
+                    "RETURN s.url, s.contentHash, s.needs_extraction, "
+                    "s.title, s.documentKind, s.topics, s.domain, s.summary LIMIT 1",
                     params={"keys": lookup_keys},
                 ).result_set
             if (not existing and (_ingest_denial is not None
@@ -82254,7 +82237,74 @@ class TortoiseSDK:
                         _rec_existing.get("url") or doc_node_id,
                         _rec_existing.get("contentHash") or _rec_existing.get("content_hash"),
                         _rec_existing.get("needs_extraction"),
+                        _rec_existing.get("title"),
+                        _rec_existing.get("documentKind") or _rec_existing.get("document_kind"),
+                        _rec_existing.get("topics"),
+                        _rec_existing.get("domain"),
+                        _rec_existing.get("summary"),
                     ]]
+
+            def _norm_topics(val: object) -> list[str] | None:
+                if isinstance(val, (list, tuple)):
+                    return [str(t) for t in val]
+                if isinstance(val, str) and val.strip():
+                    return [val.strip()]
+                return None
+
+            _row0 = existing[0] if existing else None
+            stored_title = _row0[3] if _row0 and len(_row0) > 3 else None
+            stored_doc_kind = _row0[4] if _row0 and len(_row0) > 4 else None
+            stored_topics = _norm_topics(
+                _row0[5] if _row0 and len(_row0) > 5 else None)
+            stored_domain = _row0[6] if _row0 and len(_row0) > 6 else None
+            stored_summary = _row0[7] if _row0 and len(_row0) > 7 else None
+
+            raw_title = (title or "").strip()
+            if (not raw_title and isinstance(stored_title, str)
+                    and stored_title.strip()):
+                raw_title = stored_title.strip()
+            if not raw_title:
+                for line in scrubbed_text.splitlines():
+                    s = line.strip()
+                    if s.startswith("#"):
+                        candidate = s.lstrip("#").strip()
+                        if candidate:
+                            raw_title = candidate
+                            break
+            if not raw_title:
+                raw_title = "Untitled document"
+            scrubbed_title, title_redactions = redact_secrets(raw_title)
+            redaction_count += sum(title_redactions.values())
+
+            # #16034 review P3: sourceKind (type axis) and documentKind (genre
+            # axis) are distinct (§4.4) — a caller preserving the file's genre
+            # passes it as ``document_kind`` without writing it as sourceKind.
+            resolved_document_kind = (
+                (document_kind or "").strip()
+                or (str(stored_doc_kind).strip()
+                    if isinstance(stored_doc_kind, str)
+                    and stored_doc_kind.strip() else "")
+                or resolved_kind
+            )
+            resolved_domain = (
+                (domain or "").strip()
+                or (str(stored_domain).strip()
+                    if isinstance(stored_domain, str)
+                    and stored_domain.strip() else "")
+                or None
+            )
+            explicit_topics = _norm_topics(topics)
+            resolved_topics = (
+                explicit_topics
+                if explicit_topics is not None
+                else (stored_topics if stored_topics else None)
+            )
+            resolved_summary = scrubbed_summary
+            if (resolved_summary is None
+                    and isinstance(stored_summary, str)
+                    and stored_summary.strip()):
+                resolved_summary = stored_summary.strip()
+
             if existing:
                 matched_url, stored_hash, stored_needs = (
                     existing[0][0], existing[0][1], existing[0][2],
@@ -82322,7 +82372,8 @@ class TortoiseSDK:
                 event_id=pending_event_id,
                 needs_extraction=True,
                 source_url=effective_url,
-                summary=scrubbed_summary,
+                topics=resolved_topics,
+                summary=resolved_summary,
                 suppress_embedding=True,
             )
             if _ingest_denial is not None:
@@ -82381,7 +82432,9 @@ class TortoiseSDK:
                 on_usage=on_usage,
             )
 
-            warnings: list[str] = []
+            warnings: list[str] = list(dict.fromkeys(
+                str(w) for w in (meta.get("warnings") or []) if w
+            ))
             v2_errors = list(meta.get("errors") or [])
             v2_stats = meta.get("stats") or {}
             pieces = int(
@@ -82429,7 +82482,6 @@ class TortoiseSDK:
             point_ids = [p["id"] for p in extracted if p.get("id")]
             n_points = len(point_ids)
             n_operators = len(operator_ids)
-            wrote_any = bool(n_points or n_operators)
             if (not v2_errors and pieces_failed == 0
                     and not budget_exhausted and not budget_unmeasured):
                 # Record needs_extraction=False through the same journaled DocumentCreated
@@ -82448,12 +82500,13 @@ class TortoiseSDK:
                     event_id=str(ulid()),
                     needs_extraction=False,
                     source_url=effective_url,
-                    summary=scrubbed_summary,
+                    topics=resolved_topics,
+                    summary=resolved_summary,
                     suppress_embedding=True,
                 )
                 status = "extracted"
             elif budget_exhausted or budget_unmeasured:
-                status = "partial" if wrote_any else "stored_pending"
+                status = "stored_pending"
             else:
                 if n_points == 0 and (
                         pieces_failed >= max(pieces, 1) or v2_errors):
