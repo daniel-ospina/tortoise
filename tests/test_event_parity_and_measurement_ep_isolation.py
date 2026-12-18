@@ -1,0 +1,530 @@
+"""Wave 3B.2: Decision Event parity & definitional measurement EP isolation.
+
+Verifies three behaviors:
+  1. Definitional goal-measurement links (`measuredBy` / `hasTarget`) are NOT
+     EP evidence factors — wiring a Goal to an Indicator/Target never moves the
+     Goal's EP confidence (`docs/ONTOLOGY.md` §8 goal-measurement spine).
+  2. A decision `:Event` keyed by `eventId` resolves real non-zero structural
+     groundedness through `fetch_node_grounding` and
+     `canonical_drift._entity_importance`.
+  3. Probabilistic supersession + Lock-In + Restore work on a Decision `:Event`
+     while preserving the Event decision-state table and reporting downstream
+     `selectedIn` WorkItems / `dependsOn` Decisions non-destructively.
+"""
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+import pytest
+
+from tortoise import canonical_drift
+from tortoise.probabilistic_supersession import (
+    BAND_LIKELY_SUPERSEDED,
+    BAND_SETTLED,
+    BAND_UNVERIFIED_CHALLENGE,
+    approve_and_lock_in_supersession,
+    corroborate_supersession,
+    evaluate_and_record_supersession,
+    fetch_node_grounding,
+    restore_superseded_node,
+)
+from tortoise.projection_eviction import _graph_query
+from tortoise.sdk import TortoiseSDK
+
+
+@pytest.fixture
+def sdk(tmp_path):
+    client = TortoiseSDK(
+        db_path=str(tmp_path / "event_parity.db"),
+        event_log_path=str(tmp_path / "events.jsonl"),
+    )
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def _attach_source_to_node(
+    sdk: TortoiseSDK,
+    node_id: str,
+    url: str,
+    *,
+    tier: str = "T1",
+) -> str:
+    src = sdk.register_source(
+        url,
+        "document",
+        title=f"Source {url}",
+        credibilityTier=tier,
+    )
+    sid = src.get("id") or (src.get("node") or {}).get("id") or url
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (s:Source) WHERE s.id = $sid OR s.url = $url "
+        "MERGE (n)-[:references]->(s)",
+        {"nid": node_id, "sid": sid, "url": url},
+    )
+    return sid
+
+
+def _node_row(sdk: TortoiseSDK, node_id: str) -> dict:
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "RETURN labels(n), properties(n) LIMIT 1",
+        params={"nid": node_id},
+    ).result_set
+    assert rows, f"no node found for {node_id!r}"
+    return {"labels": list(rows[0][0] or ()), "props": dict(rows[0][1] or {})}
+
+
+# ── 1. Definitional measurement links are EP-inert ───────────────────────────
+
+def test_measurement_links_do_not_move_goal_ep_confidence(sdk):
+    goal_id = sdk.create_entity(
+        "object", "Goal: reduce latency", objectKind="core:goal", status="live"
+    )["node"]["id"]
+    ind_id = sdk.create_entity(
+        "object", "Indicator: p95 latency", objectKind="core:indicator", status="live"
+    )["node"]["id"]
+    tgt_id = sdk.create_entity(
+        "object", "Target: p95 <= 200ms", objectKind="core:target", status="live"
+    )["node"]["id"]
+
+    # A real evidential factor gives the Goal a non-default belief.
+    evidence = sdk.create_entity(
+        "point", "Latency is a strategic requirement", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(evidence, 8.0, 2.0)
+    sdk._create_operator("IMPL", evidence, [goal_id], direction="bidirectional")
+
+    ep = sdk._get_ep()
+    n, _converged = ep.run([goal_id], max_hops=2)
+    assert n > 0
+    before = _node_row(sdk, goal_id)["props"]
+    before_posterior = (
+        float(before["posterior_alpha"]),
+        float(before["posterior_beta"]),
+    )
+    before_conf = float(before["confidence"])
+    assert before_conf != pytest.approx(0.5)
+
+    # Definitional measurement wiring (bidirectional default: worst case if it
+    # were treated as a factor).
+    sdk.link_entities("measuredBy", goal_id, ind_id)
+    sdk.link_entities("hasTarget", goal_id, tgt_id)
+    sdk.link_entities("hasTarget", ind_id, tgt_id)
+
+    ep2 = sdk._get_ep()
+    factors = ep2._affected_factors({goal_id})
+    factor_pairs = {tuple(f[2]) for f in factors}
+    assert (goal_id, ind_id) not in factor_pairs, factors
+    assert (goal_id, tgt_id) not in factor_pairs, factors
+    assert (ind_id, tgt_id) not in factor_pairs, factors
+
+    ep2.run([goal_id], max_hops=2)
+    after = _node_row(sdk, goal_id)["props"]
+    after_posterior = (
+        float(after["posterior_alpha"]),
+        float(after["posterior_beta"]),
+    )
+    after_conf = float(after["confidence"])
+    assert after_posterior == pytest.approx(before_posterior, rel=1e-6, abs=1e-9)
+    assert after_conf == pytest.approx(before_conf, rel=1e-6, abs=1e-9)
+
+
+def test_definitional_measurement_links_stay_ep_inert_on_operator_affected_and_cache_paths(sdk):
+    """The definitional measurement spine never moves EP confidence, however it is written.
+
+    Covers the three paths a single direct-edge filter leaves open:
+    operator-mediated ``measuredBy`` / ``hasTarget``; the affected-set traversal
+    dragging a far endpoint in (and recomputing its belief); and stale persisted
+    edge messages on an excluded edge seeding the tilt cache.
+    """
+    # Indicator with a real persisted confidence (supported by a strong source).
+    ind_id = sdk.create_entity(
+        "object", "Indicator: p95 latency", objectKind="core:indicator", status="live"
+    )["node"]["id"]
+    evidence = sdk.create_entity(
+        "point", "Indicator is well supported", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(evidence, 9.0, 1.0)
+    sdk._create_operator("IMPL", evidence, [ind_id], direction="bidirectional")
+    sdk._get_ep().run([ind_id], max_hops=2)
+    ind_before = float(_node_row(sdk, ind_id)["props"]["confidence"])
+    assert ind_before != pytest.approx(0.5)
+
+    # Operator-mediated definitional links are not epistemic factors.
+    goal_id = sdk.create_entity(
+        "object", "Goal: reliability", objectKind="core:goal", status="live"
+    )["node"]["id"]
+    target_id = sdk.create_entity(
+        "object", "Target: 99.9%", objectKind="core:target", status="live"
+    )["node"]["id"]
+    sdk._create_operator("IMPL", goal_id, [ind_id], label="measuredBy", direction="<->")
+    sdk._create_operator("IMPL", goal_id, [target_id], label="hasTarget", direction="<->")
+    ep = sdk._get_ep()
+    factors = ep._affected_factors({goal_id})
+    assert not any(f[4] in ("measuredBy", "hasTarget") for f in factors), factors
+    goal_before = _node_row(sdk, goal_id)["props"].get("confidence")
+    ep.run([goal_id], max_hops=2)
+    goal_after = _node_row(sdk, goal_id)["props"].get("confidence")
+    assert goal_after == goal_before
+    ind_after = float(_node_row(sdk, ind_id)["props"]["confidence"])
+    assert ind_after == pytest.approx(ind_before)
+
+    # Direct definitional edges neither admit the far endpoint into the affected
+    # set nor let stale persisted messages on the excluded edge bias the goal.
+    goal2 = sdk.create_entity(
+        "object", "Goal2: throughput", objectKind="core:goal", status="live"
+    )["node"]["id"]
+    ind2 = sdk.create_entity(
+        "object", "Indicator2: rps", objectKind="core:indicator", status="live"
+    )["node"]["id"]
+    neutral = sdk.create_entity(
+        "point", "Neutral goal evidence", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(neutral, 5.0, 5.0)
+    sdk._create_operator("IMPL", neutral, [goal2], direction="bidirectional")
+    sdk.link_entities("measuredBy", goal2, ind2)
+    ep2 = sdk._get_ep()
+    ep2.run([goal2], max_hops=1)
+    assert ind2 not in ep2._last_affected
+    clean_conf = float(_node_row(sdk, goal2)["props"]["confidence"])
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (a)-[r]->(b) WHERE a.id = $a AND b.id = $b AND r.label = 'measuredBy' "
+        "SET r.back_msg_alpha = 3.0, r.back_msg_beta = 0.2, "
+        "    r.msg_alpha = 0.2, r.msg_beta = 3.0",
+        {"a": goal2, "b": ind2},
+    )
+    sdk._get_ep().run([goal2], max_hops=1)
+    stale_conf = float(_node_row(sdk, goal2)["props"]["confidence"])
+    assert stale_conf == pytest.approx(clean_conf, rel=1e-4, abs=1e-6)
+
+    # The forward-message probe anchors on `o:Point`, so a direct
+    # `measuredBy` edge between two :Point nodes must also ignore a stale
+    # persisted message when the destination is affected through its own factor.
+    p_src = sdk.create_entity(
+        "point", "Measurement source point", status="live"
+    )["node"]["id"]
+    p_dst = sdk.create_entity(
+        "point", "Measurement target point", status="live"
+    )["node"]["id"]
+    p_ev = sdk.create_entity(
+        "point", "Measurement target evidence", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(p_ev, 9.0, 1.0)
+    sdk._create_operator("IMPL", p_ev, [p_dst], direction="bidirectional")
+    sdk.link_entities("measuredBy", p_src, p_dst)
+    sdk._get_ep().run([p_dst], max_hops=2)
+    p_clean = float(_node_row(sdk, p_dst)["props"]["confidence"])
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (a)-[r]->(b) WHERE a.id = $a AND b.id = $b AND r.label = 'measuredBy' "
+        "SET r.msg_alpha = 3.0, r.msg_beta = 0.2",
+        {"a": p_src, "b": p_dst},
+    )
+    sdk._get_ep().run([p_dst], max_hops=2)
+    p_stale = float(_node_row(sdk, p_dst)["props"]["confidence"])
+    assert p_stale == pytest.approx(p_clean, rel=1e-4, abs=1e-6)
+
+    # The anchors/dream selector must not admit definitional edges/operators
+    # either, so compute_confidence(anchors=[goal]) never seeds the far endpoint.
+    assert sdk._select_subgraph([goal_id], max_hops=2) == ([], set())
+    ind2_ev = sdk.create_entity(
+        "point", "Indicator2 evidence", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(ind2_ev, 9.0, 1.0)
+    sdk._create_operator("IMPL", ind2_ev, [ind2], direction="bidirectional")
+    sdk._get_ep().run([ind2], max_hops=2)
+    ind2_before = float(_node_row(sdk, ind2)["props"]["confidence"])
+    assert sdk._select_subgraph([goal2], max_hops=2)[1] == set()
+    sdk._compute_confidence(anchors=[goal2], max_hops=2)
+    assert ind2 not in (sdk._get_ep()._last_affected or set())
+    ind2_after = float(_node_row(sdk, ind2)["props"]["confidence"])
+    assert ind2_after == pytest.approx(ind2_before, rel=1e-9, abs=1e-9)
+
+
+# ── 2. Decision Event (eventId-keyed) groundedness parity ────────────────────
+
+def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
+    event_id = "decision-event-groundedness-1"
+    _graph_query(
+        sdk._get_proj().g,
+        "CREATE (e:Event {eventId: $eid, eventKind: 'decision', status: 'live', "
+        "  name: 'Adopt canary rollout', altitude: 'spine'})",
+        {"eid": event_id},
+    )
+    source_ids = [
+        _attach_source_to_node(
+            sdk, event_id,
+            f"https://docs.example.test/decision-{idx}", tier=tier,
+        )
+        for idx, tier in enumerate(("T1", "T1", "T2"), start=1)
+    ]
+    assert len(set(source_ids)) == 3
+
+    proj = sdk._get_proj()
+    grounding, locked = fetch_node_grounding(proj, event_id)
+    assert locked is False
+    assert float(grounding.get("score") or 0.0) > 0.0, grounding
+    assert grounding.get("stage") in ("emerging", "established"), grounding
+
+    props = _node_row(sdk, event_id)["props"]
+    assert "id" not in props  # purely eventId-keyed legacy shape
+    importance = canonical_drift._entity_importance(
+        proj, event_id, ["Event"], props
+    )
+    # altitude='spine' contributes 0.5; real grounding adds the other 0.5*score.
+    assert importance > 0.5, importance
+
+    # Control: same kind/altitude with no sources has zero grounding and only
+    # the altitude half of importance.
+    bare_id = "decision-event-bare-1"
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {eventId: $eid, eventKind: 'decision', status: 'live', "
+        "  name: 'Bare decision', altitude: 'spine'})",
+        {"eid": bare_id},
+    )
+    bare_grounding, _ = fetch_node_grounding(proj, bare_id)
+    assert float(bare_grounding.get("score") or 0.0) == 0.0
+    bare_importance = canonical_drift._entity_importance(
+        proj, bare_id, ["Event"], _node_row(sdk, bare_id)["props"]
+    )
+    assert importance > bare_importance
+
+
+# ── 3. Decision Event supersession / Lock-In / Restore ───────────────────────
+
+def _seed_established_decision_event(sdk: TortoiseSDK, name: str) -> str:
+    decision_id = sdk.create_entity(
+        "event", name, eventKind="decision", status="live"
+    )["node"]["id"]
+    for idx, tier in enumerate(("T1", "T1", "T2"), start=1):
+        _attach_source_to_node(
+            sdk, decision_id,
+            f"https://docs.example.test/{name.lower().replace(' ', '-')}-{idx}",
+            tier=tier,
+        )
+    return decision_id
+
+
+def test_decision_event_probabilistic_supersession_lock_in_restore_and_downstream(sdk):
+    old_id = _seed_established_decision_event(sdk, "Adopt Legacy Gateway")
+    new_id = sdk.create_entity(
+        "event", "Adopt New Gateway", eventKind="decision", status="live"
+    )["node"]["id"]
+
+    # A concluded decision that selected a WorkItem (the selection door stamps
+    # endedAt, so this is the 'concluded, live' row of the decision table).
+    work_item_id = sdk.create_entity(
+        "object", "Implement new gateway migration",
+        objectKind="core:WorkItem", status="live",
+    )["node"]["id"]
+    sdk.link_entities("selectedIn", work_item_id, old_id)
+
+    # A downstream Decision that depends on the superseded decision.
+    downstream_id = sdk.create_entity(
+        "event", "Migrate traffic to new gateway", eventKind="decision", status="live"
+    )["node"]["id"]
+    sdk.link_entities("dependsOn", downstream_id, old_id)
+
+    old_before = _node_row(sdk, old_id)["props"]
+    assert old_before.get("status", "live") == "live"
+    assert old_before.get("endedAt")
+
+    # Band 1: single low-authority challenge keeps predecessor live.
+    should_settle, band1 = evaluate_and_record_supersession(
+        sdk, old_id, new_id, label="Event",
+        extra_sources=[{"id": "chat-mention-1", "sourceKind": "agentSession"}],
+    )
+    assert should_settle is False
+    assert band1["band"] == BAND_UNVERIFIED_CHALLENGE
+    assert set(band1["needs_review"]) == {work_item_id, downstream_id}
+    old_band1 = _node_row(sdk, old_id)["props"]
+    assert old_band1.get("status", "live") == "live"
+    assert old_band1.get("supersessionBand") == BAND_UNVERIFIED_CHALLENGE
+
+    # Band 2: independent corroboration moves to likely_superseded, predecessor
+    # still preserved.
+    band2 = corroborate_supersession(
+        sdk, old_id, new_id,
+        sources=[{"id": "corroboration-src-2", "credibilityTier": "T1"}],
+    )
+    assert band2["band"] == BAND_LIKELY_SUPERSEDED
+    assert _node_row(sdk, old_id)["props"].get("status", "live") == "live"
+
+    # Lock-In settles to Band 3: Event status becomes superseded with lineage,
+    # decision-table requirement (endedAt set) satisfied, no Point-only props or
+    # CORRECTS edge written, and downstream work reported non-destructively.
+    locked = approve_and_lock_in_supersession(
+        sdk, old_id, new_id=new_id, actor_id="owner-actor", reason="ratified",
+    )
+    assert locked["band"] == BAND_SETTLED
+    assert locked["locked_in"] is True
+    assert locked["superseded"] is True
+    assert set(locked["needs_review"]) == {work_item_id, downstream_id}
+    assert {d["id"] for d in locked["needs_review_details"]} == {
+        work_item_id, downstream_id,
+    }
+
+    old_after = _node_row(sdk, old_id)["props"]
+    assert old_after["status"] == "superseded"
+    assert old_after.get("endedAt")
+    assert old_after.get("supersededBy") == "Adopt New Gateway"
+    assert old_after.get("supersededAt")
+    assert old_after.get("supersessionLockedIn") is True
+    assert not old_after.get("outdated")
+    assert old_after.get("eventKind") == "decision"
+
+    proj = sdk._get_proj()
+    corrects = proj.g.ro_query(
+        "MATCH ()-[r:CORRECTS]->(old:Event {id: $oid}) RETURN count(r)",
+        params={"oid": old_id},
+    ).result_set[0][0]
+    assert corrects == 0
+
+    # Non-destructive: downstream WorkItem and dependent Decision survive intact.
+    work_row = _node_row(sdk, work_item_id)
+    assert work_row["props"].get("status", "live") == "live"
+    assert proj.g.ro_query(
+        "MATCH (w:Object {id: $wid})-[:selectedIn]->(d:Event {id: $did}) "
+        "RETURN count(*)",
+        params={"wid": work_item_id, "did": old_id},
+    ).result_set[0][0] == 1
+    dep_row = _node_row(sdk, downstream_id)
+    assert dep_row["props"].get("status", "live") == "live"
+    assert proj.g.ro_query(
+        "MATCH (dep:Event {id: $dep})-[:dependsOn]->(d:Event {id: $did}) "
+        "RETURN count(*)",
+        params={"dep": downstream_id, "did": old_id},
+    ).result_set[0][0] == 1
+
+    # Restore returns cleanly to the prior active (concluded, live) state.
+    restored = restore_superseded_node(
+        sdk, old_id, actor_id="owner-actor", reason="undo",
+    )
+    assert restored["status"] == "live"
+    assert restored["label"] == "Event"
+    old_restored = _node_row(sdk, old_id)["props"]
+    assert old_restored["status"] == "live"
+    assert old_restored.get("endedAt") == old_before.get("endedAt")
+    assert old_restored.get("supersededBy") is None
+    assert old_restored.get("supersededAt") is None
+    assert old_restored.get("supersessionLockedIn") is False
+    assert old_restored.get("supersessionBand") is None
+    assert not old_restored.get("outdated")
+    assert old_restored.get("eventKind") == "decision"
+
+    # Automatic SPRT Band-3 settlement works on a Decision Event too.
+    settled = corroborate_supersession(
+        sdk, old_id, new_id,
+        sources=[
+            {"id": "auto-src-1", "credibilityTier": "T1"},
+            {"id": "auto-src-2", "credibilityTier": "T1"},
+            {"id": "auto-src-3", "credibilityTier": "T2"},
+        ],
+        verifications=1,
+    )
+    assert settled["superseded"] is True
+    assert settled["band"] == BAND_SETTLED
+    assert _node_row(sdk, old_id)["props"]["status"] == "superseded"
+    assert set(settled["needs_review"]) == {work_item_id, downstream_id}
+    restore_superseded_node(sdk, old_id, actor_id="owner-actor", reason="undo-2")
+    assert _node_row(sdk, old_id)["props"]["status"] == "live"
+
+
+def test_open_decision_event_supersession_stamps_and_restore_clears_ended_at(sdk):
+    old_id = _seed_established_decision_event(sdk, "Decide On-Prem")
+    new_id = _seed_established_decision_event(sdk, "Decide Cloud")
+    old_before = _node_row(sdk, old_id)["props"]
+    assert old_before.get("status", "live") == "live"
+    assert not old_before.get("endedAt")
+
+    locked = approve_and_lock_in_supersession(
+        sdk, old_id, new_id=new_id, actor_id="owner-actor", reason="switched",
+    )
+    assert locked["band"] == BAND_SETTLED
+    old_locked = _node_row(sdk, old_id)["props"]
+    assert old_locked["status"] == "superseded"
+    # Replaced-before-concluding row requires endedAt to be set.
+    assert old_locked.get("endedAt")
+    assert old_locked.get("supersededBy") == "Decide Cloud"
+
+    restore_superseded_node(sdk, old_id, actor_id="owner-actor", reason="undo")
+    old_restored = _node_row(sdk, old_id)["props"]
+    assert old_restored["status"] == "live"
+    assert not old_restored.get("endedAt")
+    assert old_restored.get("supersededBy") is None
+    assert old_restored.get("supersessionStampedEndedAt") is None
+
+
+def test_terminal_event_supersession_guards_and_visibility_filtering(sdk):
+    old_id = _seed_established_decision_event(sdk, "Adopt Alpha")
+    new_id = _seed_established_decision_event(sdk, "Adopt Beta")
+    other_id = _seed_established_decision_event(sdk, "Adopt Gamma")
+    live_a = _seed_established_decision_event(sdk, "Adopt Delta")
+
+    approve_and_lock_in_supersession(sdk, old_id, new_id=new_id, actor_id="owner")
+
+    # A terminal Event is never re-superseded: lineage and prior status survive.
+    with pytest.raises(ValueError, match="already terminal"):
+        corroborate_supersession(sdk, old_id, other_id, verifications=1)
+    with pytest.raises(ValueError, match="already terminal"):
+        approve_and_lock_in_supersession(sdk, old_id, new_id=other_id, actor_id="owner")
+    old_after = _node_row(sdk, old_id)["props"]
+    assert old_after["status"] == "superseded"
+    assert old_after["supersededBy"] == "Adopt Beta"
+    assert old_after["supersessionPriorStatus"] == "live"
+    assert _node_row(sdk, other_id)["props"].get("supersessionTargetId") is None
+
+    # Invalid successors are refused (terminal, missing, wrong family, self) on
+    # both the settle path and the Band 1/2 contention path.
+    object_id = sdk.create_entity(
+        "object", "Not a decision event", objectKind="core:note", status="live",
+    )["node"]["id"]
+    for bad in (old_id, "does-not-exist", object_id, live_a):
+        with pytest.raises(ValueError):
+            approve_and_lock_in_supersession(sdk, live_a, new_id=bad, actor_id="owner")
+        with pytest.raises(ValueError):
+            evaluate_and_record_supersession(
+                sdk, live_a, bad, label="Event",
+                extra_sources=[{"id": "bad-cand-src", "sourceKind": "agentSession"}],
+            )
+    live_a_props = _node_row(sdk, live_a)["props"]
+    assert live_a_props.get("status", "live") == "live"
+    assert live_a_props.get("supersessionBand") is None
+
+    # Restore returns to the true prior status (live), not a dead-word fallback.
+    restore_superseded_node(sdk, old_id, actor_id="owner")
+    restored = _node_row(sdk, old_id)["props"]
+    assert restored["status"] == "live"
+    assert restored.get("supersededBy") is None
+
+    # Downstream neighbours outside the caller's visibility scope are not named.
+    work_item_id = sdk.create_entity(
+        "object", "Hidden migration", objectKind="core:WorkItem", status="live",
+    )["node"]["id"]
+    sdk.link_entities("selectedIn", work_item_id, live_a)
+    hidden = type("Visibility", (), {"allowed_ids": {live_a, new_id}})()
+    locked = approve_and_lock_in_supersession(
+        sdk, live_a, new_id=new_id, actor_id="owner", visibility=hidden,
+    )
+    assert locked["superseded"] is True
+    assert locked["needs_review"] == []
+    assert locked["needs_review_details"] == []
+
+
+def test_event_settle_refuses_unlanded_write(sdk, monkeypatch):
+    old_id = _seed_established_decision_event(sdk, "Adopt Unlanded")
+    new_id = _seed_established_decision_event(sdk, "Adopt Unlanded 2")
+    monkeypatch.setattr(sdk, "update_knowledge", lambda *a, **k: {})
+    with pytest.raises(ValueError, match="matched no row"):
+        approve_and_lock_in_supersession(
+            sdk, old_id, new_id=new_id, actor_id="owner"
+        )

@@ -94,6 +94,7 @@ INTERNAL_SUPERSESSION_VISIBILITY_PROPS: frozenset[str] = frozenset({
     "supersessionRestoredAt",
     "supersessionRestoredBy",
     "supersessionTargetId",
+    "supersessionStampedEndedAt",
 })
 
 # Canonical-drift reconciliation state persisted on graph nodes (#16682).

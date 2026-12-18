@@ -41,6 +41,7 @@ from .live import (
     epistemic_disjunction,
     epistemic_identity,
     epistemic_label_queries,
+    is_definitional_measurement_predicate as _is_definitional_measurement_predicate,
 )
 
 logger = logging.getLogger(__name__)
@@ -199,6 +200,11 @@ _EP_GUARD_MIN_GRAPH_CLAIMS = 500
 # drops variables bound before the predicate and fails with `'a' not defined`
 # (measured on 4.20.4 and 6.0.1, see `cypher_guard._predicate_drop_barrier`).
 _EP_ANCHOR_BARRIER = "WITH * "
+
+#: Declared definitional measurement predicates (ONTOLOGY §8, goal-measurement
+#: spine). Their filtering reads the shared declaration in ``live.py`` —
+#: ``is_definitional_measurement_predicate`` is imported below so this module and
+#: the anchors selector (``analyze.py``) cannot drift.
 
 
 def _non_operator(var: str) -> str:
@@ -691,12 +697,18 @@ class TortoiseEP:
                     "WITH * "
                     "MATCH (o:Point)-[r:IMPL|NAND]->(c) "
                     "RETURN o.id, c.id, type(r), "
-                    "       coalesce(r.msg_alpha,0.0), coalesce(r.msg_beta,0.0)"
+                    "       coalesce(r.msg_alpha,0.0), coalesce(r.msg_beta,0.0), "
+                    "       o.label, r.label"
                 )
-                for oid, cid, rel, ma, mb in self._hop_query(
+                for oid, cid, rel, ma, mb, _op_label, _edge_label in self._hop_query(
                     _q, {"ids": affected_list}, hop=None,
                     phase="cache_load", frontier_size=len(affected_list),
                 ):
+                    # Operator label lives on the operator Point; direct-edge
+                    # label on r.label — filter both.
+                    if any(_is_definitional_measurement_predicate(_p)
+                           for _p in (_op_label, _edge_label)):
+                        continue
                     self._msg_cache[(oid, cid, rel)] = (float(ma), float(mb))
 
         if affected_list:
@@ -737,14 +749,17 @@ class TortoiseEP:
                             f"WHERE {_cond_str} "
                             "RETURN a.id, b.id, type(r), "
                             "       coalesce(r.back_msg_alpha,0.0), "
-                            "       coalesce(r.back_msg_beta,0.0)"
+                            "       coalesce(r.back_msg_beta,0.0), a.label, r.label"
                         )
                         back_rows.extend(self._hop_query(
                             _q, {"ids": affected_list}, hop=None,
                             phase="cache_load",
                             frontier_size=len(affected_list),
                         ))
-                for src, tgt, rel, ma, mb in back_rows:
+                for src, tgt, rel, ma, mb, _src_label, _pred in back_rows:
+                    if any(_is_definitional_measurement_predicate(_p)
+                           for _p in (_src_label, _pred)):
+                        continue
                     self._back_cache[(src, tgt, rel)] = (float(ma), float(mb))
             overlay = getattr(self, "_scenario_overlay", None)
             if isinstance(overlay, dict):
@@ -752,8 +767,11 @@ class TortoiseEP:
                 for _op_id, _entry in ov_ops.items():
                     if not isinstance(_entry, dict):
                         continue
-                    _op_type = ((_entry.get("props") or {}).get("op_type")
-                                or "IMPL")
+                    _op_props = _entry.get("props") or {}
+                    if _is_definitional_measurement_predicate(
+                            _op_props.get("label")):
+                        continue
+                    _op_type = (_op_props.get("op_type") or "IMPL")
                     _rel = mechanism_rel_type(_op_type)
                     for _e in _entry.get("edges") or []:
                         _tgt = _e.get("tgt")
@@ -766,6 +784,9 @@ class TortoiseEP:
                     _src = _edge.get("src")
                     _tgt = _edge.get("tgt")
                     _rel = _edge.get("rel")
+                    if _is_definitional_measurement_predicate(
+                            _edge.get("label")):
+                        continue
                     if (isinstance(_src, str) and isinstance(_tgt, str)
                             and _rel in ("IMPL", "NAND")):
                         self._msg_cache.setdefault(
@@ -2053,11 +2074,14 @@ class TortoiseEP:
             rows = self._hop_query(
                 "MATCH (o:Point)-[r:IMPL|NAND]->(c) "
                 "WHERE o.id IN $oids AND " + " AND ".join(conds) + " "
-                "RETURN DISTINCT c.id",
+                "RETURN DISTINCT c.id, o.label",
                 {"oids": op_seeds}, hop=0,
                 phase="seed_operators", frontier_size=len(op_seeds),
             )
-            affected.update(r[0] for r in rows)
+            for _cid, _op_label in rows:
+                if _is_definitional_measurement_predicate(_op_label):
+                    continue
+                affected.add(_cid)
 
         for _label, group in plain_by_label.items():
             # Plain seeds (#888 W5): direct edges in BOTH directions (an
@@ -2084,11 +2108,14 @@ class TortoiseEP:
                 # (a bare `= false` is emptied by a GRAPH.COPY'd index).
                 "AND (b.is_operator IS NULL OR b.is_operator = false) "
                 "AND b.op_type IS NULL "
-                "RETURN DISTINCT b.id",
+                "RETURN DISTINCT b.id, r.label",
                 {"ids": group}, hop=0,
                 phase="seed_direct_edge", frontier_size=len(group),
             )
-            affected.update(r[0] for r in rows)
+            for _bid, _pred in rows:
+                if _is_definitional_measurement_predicate(_pred):
+                    continue
+                affected.add(_bid)
             live_group = [
                 s for s in group
                 if not (seed_meta[s][2] == "draft" and not include_draft)
@@ -2174,13 +2201,15 @@ class TortoiseEP:
                         "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
                         f"AND {_live_only('op.status', include_draft)} "
                         f"AND {_live_only('m.status', include_draft)} "
-                        "RETURN DISTINCT n.id, m.id"
+                        "RETURN DISTINCT n.id, m.id, op.label"
                     ):
                         nbr_rows.extend(self._hop_query(
                             _qn, {"ids": list(frontier)}, hop=hops,
                             phase="operator_bridge",
                             frontier_size=len(frontier)))
-                    for _nid, mid in nbr_rows:
+                    for _nid, mid, _op_pred in nbr_rows:
+                        if _is_definitional_measurement_predicate(_op_pred):
+                            continue
                         if mid not in affected:
                             affected.add(mid)
                             new_frontier.append(mid)
@@ -2222,13 +2251,15 @@ class TortoiseEP:
                         "AND a.op_type IS NULL "
                         "AND (b.is_operator IS NULL OR b.is_operator = false) "
                         "AND b.op_type IS NULL "
-                        "RETURN DISTINCT a.id, b.id"
+                        "RETURN DISTINCT a.id, b.id, r.label"
                     ):
                         dir_rows.extend(self._hop_query(
                             _qa, {"ids": list(frontier)}, hop=hops,
                             phase="direct_edge",
                             frontier_size=len(frontier)))
-                    for _aid, bid in dir_rows:
+                    for _aid, bid, _pred in dir_rows:
+                        if _is_definitional_measurement_predicate(_pred):
+                            continue
                         if bid not in affected:
                             affected.add(bid)
                             new_frontier.append(bid)
@@ -2537,7 +2568,7 @@ class TortoiseEP:
             "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
             f"AND {_live_only('op.status', include_draft)} "
             f"AND {_live_only('m.status', include_draft)} "
-            "RETURN DISTINCT m.id"
+            "RETURN DISTINCT m.id, op.label"
         )
         queries = [template.replace("{label}", label)]
         rows: list = []
@@ -2549,7 +2580,8 @@ class TortoiseEP:
             rows.extend(self._hop_query(
                 _q, {"ids": list(node_ids)}, hop=0,
                 phase="seed_neighbourhood", frontier_size=len(node_ids)))
-        return [r[0] for r in rows]
+        return [r[0] for r in rows
+                if not _is_definitional_measurement_predicate(r[1])]
 
     def _affected_factors(self, affected_claims: set[str],
                           include_draft: bool = False,
@@ -2644,6 +2676,8 @@ class TortoiseEP:
             ))
         for op_id, op_type, label, direction in rows:
             resident_op_ids.add(op_id)
+            if _is_definitional_measurement_predicate(label):
+                continue
             if op_id not in op_info:
                 op_info[op_id] = (op_type, label, direction)
         if overlay:
@@ -2654,6 +2688,9 @@ class TortoiseEP:
                 if not any(_e.get("tgt") in affected_claims for _e in _oedges):
                     continue
                 _op_props = _entry.get("props") or {}
+                if _is_definitional_measurement_predicate(
+                        _op_props.get("label")):
+                    continue
                 if ending_axes(
                         _op_props.get("status"),
                         bool(_op_props.get("outdated")),
@@ -2754,7 +2791,7 @@ class TortoiseEP:
                     "       a.status, b.status, "
                     "       coalesce(a.claimClass, 'asserted'), "
                     "       coalesce(b.claimClass, 'asserted'), "
-                    "       labels(a), labels(b)"
+                    "       labels(a), labels(b), r.label"
                 )
                 for _row in self._hop_query(
                     _q, {"ids": _affected_list}, hop=None,
@@ -2764,7 +2801,10 @@ class TortoiseEP:
                     if _row[0] in _seen_dir:
                         continue
                     _seen_dir.add(_row[0])
-                    dir_rows.append(tuple(_row[1:]))
+                    _pred = _row[12]
+                    if _is_definitional_measurement_predicate(_pred):
+                        continue
+                    dir_rows.append(tuple(_row[1:12]))
         if overlay and ov_direct:
             # Resident direct edges carry no explicit idx in FalkorDB (the
             # bare MERGE writes none), so their key normalizes to 0 while an
@@ -2778,6 +2818,9 @@ class TortoiseEP:
                 _tgt = _edge.get("tgt")
                 _rel = _edge.get("rel")
                 if _rel not in ("IMPL", "NAND"):
+                    continue
+                _edge_pred = _edge.get("label")
+                if _is_definitional_measurement_predicate(_edge_pred):
                     continue
                 if _src not in affected_claims and _tgt not in affected_claims:
                     continue

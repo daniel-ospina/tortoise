@@ -40,6 +40,7 @@ from .live import (
     epistemic_disjunction,
     epistemic_labels_of,
     epistemic_sweep,
+    is_definitional_measurement_predicate,
 )
 from .search_engine import (  # #11702: the ONE vocabulary
     belief_mean_cypher,
@@ -763,10 +764,13 @@ def _bfs_select_operators(proj, anchors: list[str], max_hops: int | None = 1,
             f"AND {_live_only('t.status')} "
             "WITH op, count(DISTINCT t) AS live_conn "
             "WHERE live_conn >= 2 "
-            "RETURN op.id",
+            "RETURN op.id, op.label",
             params={"ids": ids},
         ).result_set
-        return {r[0] for r in rows}
+        return {
+            r[0] for r in rows
+            if not is_definitional_measurement_predicate(r[1])
+        }
 
     if not include_draft and frontier:
         # #7927: id-anchored draft-anchor probe — sweep the labels PRESENT in
@@ -823,11 +827,15 @@ def _bfs_select_operators(proj, anchors: list[str], max_hops: int | None = 1,
                         ("MATCH (p:{label}) WHERE p.id IN $frontier WITH * "
                          "MATCH (op:Point)-[:{rel}]->(p) "
                          f"WHERE op.is_operator = true {live_op} "
-                         "RETURN DISTINCT op.id").replace("{rel}", rel),
+                         "RETURN DISTINCT op.id, op.label").replace("{rel}", rel),
                         {"frontier": frontier_list},
                         frontier_labels,
                     )
-                    for op_id in _derived_live_operators([r[0] for r in rows]):
+                    candidate_ops = [
+                        r[0] for r in rows
+                        if not is_definitional_measurement_predicate(r[1])
+                    ]
+                    for op_id in _derived_live_operators(candidate_ops):
                         new_ops.add(op_id)
                         new_points.add(op_id)
                 else:  # outgoing
@@ -856,10 +864,12 @@ def _bfs_select_operators(proj, anchors: list[str], max_hops: int | None = 1,
                             # would hand back a value that is not an ``id``
                             # (``navigation._node_identity``, #8538; #7927 review).
                             "AND target.id IS NOT NULL "
-                            "RETURN DISTINCT target.id",
+                            "RETURN DISTINCT target.id, op.label",
                             params={"ops": list(alive)},
                         ).result_set
-                        for (target_id,) in rows:
+                        for target_id, _op_label in rows:
+                            if is_definitional_measurement_predicate(_op_label):
+                                continue
                             new_points.add(target_id)
 
             # ── operator-LESS direct edges (A9, §5.6) — DIRECTION-RESPECTING ──
@@ -899,10 +909,12 @@ def _bfs_select_operators(proj, anchors: list[str], max_hops: int | None = 1,
                     "     AND coalesce(r.direction, 'bidirectional') <> '-' "
                     "     OR coalesce(r.direction, 'bidirectional') IN "
                     "        ['bidirectional', '<->', '->', 'unidirectional']) "
-                    "RETURN DISTINCT b.id, a.id, type(r)"
+                    "RETURN DISTINCT b.id, a.id, type(r), r.label"
                 )
                 rows = _sweep(fwd_tpl, {"frontier": frontier_list}, frontier_labels)
-                for (bid, aid, rtype) in rows:
+                for (bid, aid, rtype, _pred) in rows:
+                    if is_definitional_measurement_predicate(_pred):
+                        continue
                     if bid not in visited:
                         new_points.add(bid)
                     factor_anchors.add((aid, bid, rtype))
@@ -941,10 +953,12 @@ def _bfs_select_operators(proj, anchors: list[str], max_hops: int | None = 1,
                     "     AND coalesce(r.direction, 'bidirectional') <> '-' "
                     "     OR coalesce(r.direction, 'bidirectional') IN "
                     "        ['bidirectional', '<->', '<-']) "
-                    "RETURN DISTINCT a.id, b.id, type(r)"
+                    "RETURN DISTINCT a.id, b.id, type(r), r.label"
                 )
                 rows = _sweep(bwd_tpl, {"frontier": frontier_list}, frontier_labels)
-                for (aid, bid, rtype) in rows:
+                for (aid, bid, rtype, _pred) in rows:
+                    if is_definitional_measurement_predicate(_pred):
+                        continue
                     if aid not in visited:
                         new_points.add(aid)
                     # the anchor is the edge's CANONICAL (src, tgt) — the same
@@ -1005,10 +1019,12 @@ def _bfs_select_operators(proj, anchors: list[str], max_hops: int | None = 1,
                 # (``coalesce`` would re-anchor on a value that is not an ``id``
                 # — #8538; #7927 review).
                 "AND p.id IS NOT NULL "
-                "RETURN DISTINCT p.id",
+                "RETURN DISTINCT p.id, op.label",
                 params={"ops": ops_list},
             ).result_set
-            for (p_id,) in rows:
+            for p_id, _op_label in rows:
+                if is_definitional_measurement_predicate(_op_label):
+                    continue
                 if p_id not in visited:
                     new_points.add(p_id)
 
