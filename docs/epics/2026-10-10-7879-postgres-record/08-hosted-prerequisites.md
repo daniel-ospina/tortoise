@@ -886,7 +886,8 @@ close with that change, and #9555 stayed open on (1) and (2) — both of which h
 (its four refusals, its measured counts, its exit codes) is `tortoise/record_restore.py`, the runbook
 section is `docs/infra-runbook.md` §9, and a drill table states which steps are measured. **Not
 landed, and the reason this item stays open:** the production graph name (`org_*`) is refused by
-`#2944`'s L2 name guard until the disposable-graph registry exists, and the drill's armed-record row is
+`#2944`'s L2 name guard unless the operator passes an exact-name
+`--confirm-production-graph <EXACT_GRAPH_NAME>` confirmation (#16802), and the drill's armed-record row is
 unmeasured — ⚠️ **and the blocker is not the arming.** Both attributions this sentence used to carry are
 *satisfied*: `#9548`'s hosted arming has been measured since 2026-10-26 (`/health` `armed:true`), and
 `#9551`'s CI `TEST_RECORD_DB_URI` is armed and closed 2026-10-23. What is missing is a **captured
@@ -1166,7 +1167,7 @@ grep -rn 'app.current_org_id' --include=*.py tortoise/ tools/                →
 grep -rn 'rebuild_from_record' tortoise/__main__.py                          → 1 (the verb's docstring)
 grep -rn 'rebuild_from_record(' tortoise/ | grep -v 'def '                  → 1 (`record_restore.py` — the `record-restore` caller)
 # ⛔ Both were 0 before #9556 landed the operator verb. The residual gap is NOT this census: it is
-# that a production graph name (`org_*`) is refused by #2944's L2 guard (see refusal 4 in runbook §9).
+# that an unconfirmed production graph name (`org_*`) is refused by #2944's L2 guard (see refusal 4 in runbook §9) — the #16802 exact-name `--confirm-production-graph` confirmation admits one.
 grep -rniE '\bpostgres\b|psycopg|pg_dump' tortoise/backup.py tortoise/hosted_backup.py \
   tortoise/backup_sweep.py tortoise/selfhost_backup.py                            → 0
 ```

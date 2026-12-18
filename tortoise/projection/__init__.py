@@ -23230,8 +23230,8 @@ class FalkorProjection(
         # ⛔ BELOW BOTH DESTRUCTIVE GUARDS (#13447 review cycle 3, issue 3). The fill
         # is not a pure projection: for every `Object`/`Subject` node whose row holds
         # no vector it pays ONE MODEL CALL (`derived_embedding.derive_row` →
-        # `encode_for_row(bounded=False)`). Above the guards, a REFUSED rebuild — every
-        # production `org_<org>` name is refused by the L2 guard — paid that per row
+        # `encode_for_row(bounded=False)`). Above the guards, a REFUSED rebuild — an
+        # unconfirmed production `org_<org>` name is refused by the L2 guard — paid that per row
         # and then refused, where the pre-fix path cost zero model calls. It also
         # contradicted this method's own `#11747` note below, which was moved
         # post-write precisely so a refused rebuild would DO and ASSERT nothing.

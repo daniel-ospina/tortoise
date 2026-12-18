@@ -4748,7 +4748,8 @@ refused before the target graph is even opened.
 
 **Restoring into a production graph name.** The L2 wipe guard refuses a server
 graph whose name does not start with `test_`/`tortoise_test` (`org_<id>`,
-`g_<id>`, `live-v4`) with exit `3`, before any write. To restore into a
+`g_<id>`, `live-v4`) with exit `3`, pre-wipe (opening the target projection may
+still create the graph and its `:Meta` marker). To restore into a
 production graph deliberately, pass an exact-name confirmation:
 
 ```bash

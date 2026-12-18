@@ -612,8 +612,9 @@ RECORD → CACHE restore re-materialised the prose on every rebuild and undid `#
 non-durably. ⚠️ `#10017`'s purge is NOT the lane that was undone (`#11325`): its single destructive
 statement deletes legacy episodic turn `:Point`s, never `:Source`/`:Event`, and names no `story_arc` — so
 this class's targeted repair is a graph-side `REMOVE n.story_arc` that no instrument ships, or the full
-restore's whole-graph wipe on either ANCHOR (⚠️ refused PRE-WIPE on a production SERVER graph name by
-`#2944`'s L2 guard; ⚠️ BOTH are destructive and the WIPE cannot be row-scoped — `_wipe_all_nodes` is
+restore's whole-graph wipe on either ANCHOR (⚠️ refused PRE-WIPE on an unconfirmed production SERVER graph name by
+`#2944`'s L2 guard (an exact-name `--confirm-production-graph <EXACT_GRAPH_NAME>` /
+`allow_production_graph` confirmation admits it, #16802); ⚠️ BOTH are destructive and the WIPE cannot be row-scoped — `_wipe_all_nodes` is
 `MATCH (n) DETACH DELETE n`, so a graph holding ANY row whose PROSE neither
 `public.{source,event}.story_arc` nor `public.session_narrative.narrative` carries must NOT be
 restored at all: copy that prose out first, `STORAGE-ARCHITECTURE.md` §17.2, `#11325`) — ⚠️ **and on a `:Point` a clear is available in place,**

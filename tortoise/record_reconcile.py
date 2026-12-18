@@ -215,11 +215,14 @@ THE TRIGGER DECISION, AND ITS DETECTION LATENCY
   ``session_narrative`` TEXT columns measured NULL) the graph copy is the ONLY
   copy and the graph-wide wipe DESTROYS it (see (5)'s unit-is-the-GRAPH rule below, `#11325`) — and on a
   SERVER graph that restore is refused PRE-WIPE unless
-  the graph name starts ``test_``/``tortoise_test`` (``record_restore._ask_the_wipe_guard``
-  → the projection's ``_assert_test_graph``, #2944), and no production name does
+  the graph name starts ``test_``/``tortoise_test`` or the exact resolved graph
+  name is confirmed by the operator (``--confirm-production-graph
+  <EXACT_GRAPH_NAME>`` / ``allow_production_graph``, #16802;
+  ``record_restore._ask_the_wipe_guard`` → the projection's
+  ``_assert_test_graph``, #2944), and no production name qualifies unconfirmed
   (``org_<org_id>``, its ``org_<org_id>_<gid>`` child and a legacy
   ``team_<org_id>`` alike; an embedded ``path=`` DB is exempt from that name
-  check, not from supervision), so on a production cache no shipped route clears
+  check, not from supervision), so on an unconfirmed production cache no shipped route clears
   the PROPERTY on either ANCHOR while keeping the entity (``tortoise_delete``
   reaches the node only by REMOVING it, and journals the delete that removes its
   record row; ``update_entity(…, story_arc=None)`` is REFUSED as server-managed
