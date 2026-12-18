@@ -3293,6 +3293,21 @@ def test_collector_file_measurements_pairs_the_winning_reading_with_its_own_coun
     # the long-standing weights-only view is a projection of the same reading
     assert ci_timing.collector_file_weights(logs) == {
         "test_alpha.py": pytest.approx(18.0)}
+    # A WINDOW reading larger than the census one still has a censused file
+    # behind it: `source` names the winning reading (`top-15`), while
+    # `census_covered` answers the independent corroboration question (#10035).
+    write_junit(logs.parent, "junit.xml",
+                '<testsuites><testsuite name="pytest" tests="2">'
+                '<testcase classname="tests.test_alpha" name="test_one" '
+                'file="tests/test_alpha.py" line="1" time="2.5"/>'
+                '<testcase classname="tests.test_alpha" name="test_two" '
+                'file="tests/test_alpha.py" line="2" time="2.5"/>'
+                "</testsuite></testsuites>")
+    measurements = ci_timing.collector_file_measurements(logs)
+    assert measurements["test_alpha.py"] == {"seconds": pytest.approx(9.0),
+                                             "tests": 2, "ran": 2,
+                                             "source": "top-15",
+                                             "census_covered": True}
 
 
 def test_the_cli_wires_the_lower_bound_witness(
@@ -7219,6 +7234,18 @@ def test_refresh_refuses_a_flat_default_claim_the_render_could_not_repair(
         "2026-10-26T00:00:00Z",
         sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
     assert ci_timing.validate_refreshed_manifest(repaired) == []
+    # The bare spelling the cutter used to repair must still be cut on a
+    # re-base (narrowing the verb arm made the writer keep a stale claim the
+    # gate then refused — review P2).
+    bare = _STALE_FLAT_DEFAULT_CLAIM_MANIFEST.replace(
+        "so it takes the #3400 flat 2.0s default.",
+        "it takes the flat default, which this map forbids as a SHARD-LAYOUT input.")
+    repaired_bare, _ = ci_timing.render_refreshed_manifest(
+        bare, {"test_stale.py": 0.4, "test_alpha.py": 6.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
+    assert "SHARD-LAYOUT" not in repaired_bare, repaired_bare
+    assert ci_timing.validate_refreshed_manifest(repaired_bare) == []
 
 
 def test_the_integrity_gate_of_record_reds_a_split_pin_and_a_stale_claim(

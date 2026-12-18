@@ -7740,8 +7740,14 @@ DURATIONS_ROW_RE = re.compile(
 # (`This is `DEFAULT_FAST_WEIGHT`, stated as a placeholder`), each of which
 # shipped past an earlier arm (#10790, #11057, #11602 reviews).
 FLAT_DEFAULT_CLAIM_RE = re.compile(
-    r"\b(?:takes|carries|holds|stays|remains|keeps)\b[^.;]{0,60}?flat\s+"
-    r"(?:2\.0s?\s+default|`?DEFAULT_FAST_WEIGHT`?)"
+    # The verb arm is deliberately broader than the value/name spellings: the
+    # writer's cutter has always repaired any claim a claim-verb makes about
+    # `flat` ("it takes the flat default, which this map forbids as a
+    # SHARD-LAYOUT input"), and narrowing it would leave that stale clause
+    # un-repairable by the writer while the gate still expects the row clean
+    # (#10035 review). The counterfactual forms stay silent because they carry
+    # no claim verb.
+    r"\b(?:takes|carries|holds|stays|remains|keeps)\b[^.;]{0,60}?flat\b"
     r"|\bis\s+(?:the|only|just|still)\s+(?:\S+\s+){0,2}?flat\s+"
     r"(?:2\.0s?\s+default|`?DEFAULT_FAST_WEIGHT`?)"
     r"|\bthis\s+is\s+`?DEFAULT_FAST_WEIGHT`?",
