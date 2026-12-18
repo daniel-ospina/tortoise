@@ -403,6 +403,15 @@ export function GoalCascadeMap({
   const inspectorOpen = Boolean(externalInspector || inspectedNode || inspectedEdge)
   const hasFocusDimming = Boolean(focusLineage && focusLineage.nodeIds.size > 0)
 
+  function decisionsForNode(node) {
+    if (!node?.id) return []
+    return relatedDecisions.filter((dec) => {
+      const via = Array.isArray(dec.via_entity_ids) ? dec.via_entity_ids : []
+      if (via.length > 0) return via.includes(node.id)
+      return node.id === rootId
+    })
+  }
+
   function renderSpatialNode(node) {
     const isRoot = Boolean(!isOverview && node.isRoot)
     const isRelated = Boolean(node.isRelated)
@@ -501,6 +510,30 @@ export function GoalCascadeMap({
         </div>
 
         <HeadingTag className="sm-node-title">{node.title}</HeadingTag>
+
+        {decisionsForNode(node).length > 0 && (
+          <div className="sm-pill-group" aria-label="Linked decisions" style={{ marginTop: 4 }}>
+            {decisionsForNode(node).map((dec) => {
+              const did = dec.decision_id || dec.id
+              return (
+                <a
+                  key={did}
+                  className="sm-pill accent sm-decision-pill"
+                  href={`#/map/decisions/${encodeURIComponent(did)}`}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    if (typeof onOpenDecision === 'function') {
+                      ev.preventDefault()
+                      onOpenDecision(did)
+                    }
+                  }}
+                >
+                  {dec.title}
+                </a>
+              )
+            })}
+          </div>
+        )}
 
         {previewIndicators.map((ind) => {
           const latest = ind.readings?.[0]
@@ -653,6 +686,33 @@ export function GoalCascadeMap({
             <span key={topic} className="sm-pill accent">{topic}</span>
           ))}
         </div>
+
+        {decisionsForNode(node).length > 0 && (
+          <div className="sm-inspector-section">
+            <span className="sm-kicker">Linked decisions ({decisionsForNode(node).length})</span>
+            <div className="sm-pill-group">
+              {decisionsForNode(node).map((dec) => {
+                const did = dec.decision_id || dec.id
+                return (
+                  <a
+                    key={did}
+                    className="sm-pill accent sm-decision-pill"
+                    href={`#/map/decisions/${encodeURIComponent(did)}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation()
+                      if (typeof onOpenDecision === 'function') {
+                        ev.preventDefault()
+                        onOpenDecision(did)
+                      }
+                    }}
+                  >
+                    {dec.title} →
+                  </a>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="sm-pill-group">
           {canWrite && node.isRelated && root && typeof onOpenConnect === 'function' && (

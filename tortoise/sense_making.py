@@ -126,6 +126,37 @@ _ARGUMENT_PREDICATES: frozenset[str] = frozenset(
     }
 )
 
+# Declared structural/business links that may connect a Decision's options or
+# the Decision itself to Goals / Requirements / Rules / CustomerProblems. They
+# are VISIBLE links, never argument evidence: edge_class="structural" and a
+# zero argument weight (unless the edge itself carries an argument mechanism).
+_STRUCTURAL_BUSINESS_PREDICATES: frozenset[str] = frozenset(
+    {
+        "addresses",
+        "dependsOn",
+        "produces",
+        "causes",
+        "realises",
+        "serves",
+    }
+)
+
+# Business entity kinds that serve directly as Decision criteria (D4 Option A,
+# #16673) — matched on the bare kind after the pack prefix.
+_CRITERION_KIND_NAMES: frozenset[str] = frozenset(
+    {
+        "rule",
+        "standard",
+        "budget",
+        "requirement",
+        "customerproblem",
+        "constraint",
+        "criterion",
+        "assumption",
+        "policy",
+    }
+)
+
 _SEARCH_LAYER_ORDER: tuple[str, ...] = ("Object", "Subject", "Event", "Point")
 _NON_OPERATOR_CLAUSE = (
     "coalesce(n.is_operator, false) = false AND n.op_type IS NULL"
@@ -527,6 +558,21 @@ def _project_node(
         "updated_at": pub.get("updatedAt"),
         "ended_at": pub.get("endedAt"),
     }
+
+
+def _decision_node_role(node: Mapping[str, Any], goal_kinds: set[str]) -> str:
+    """Classify a Decision-argument-graph node into its plain-language role."""
+    kind = str(node.get("kind") or "").strip()
+    lk = kind.lower()
+    bare = lk.split(":", 1)[-1]
+    gk = {str(k).lower() for k in goal_kinds}
+    if lk in gk or bare == "goal":
+        return "goal"
+    if lk in _CRITERION_KIND_NAMES or bare in _CRITERION_KIND_NAMES:
+        return "criterion"
+    # #16673 review P2: unknown/generic entities are NOT criteria by default —
+    # only an explicit criterion-role kind (or a Goal) is classified as one.
+    return "claim"
 
 
 def _ro_resolve_entity(g: Any, entity_id: str) -> tuple[list[str], dict[str, Any]] | None:
@@ -2356,29 +2402,78 @@ def _collect_related_decisions(
         "MATCH (n)-[r:consideredIn|selectedIn]->(e:Event) "
         f"WHERE coalesce(n.id, n.eventId, n.url) IN $ids AND ({_DECISION_KIND_PREFILTER}) "
         "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, properties(e), "
+        "       collect(DISTINCT coalesce(n.id, n.eventId, n.url)) AS via_ids "
+        "UNION "
+        # #16673 bi-directional Goal <-> Decision visibility: a structural /
+        # business link (addresses, dependsOn, produces, causes, realises,
+        # serves) from a cascade entity to an option that participates in a
+        # Decision surfaces that Decision on the Goal.
+        "MATCH (n)-[r]-(o) "
+        "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
+        "'realises', 'serves'] "
+        "AND coalesce(n.id, n.eventId, n.url) IN $ids "
+        "AND coalesce(o.is_operator, false) = false "
+        "AND coalesce(o.id, o.eventId, '') <> '' "
+        "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+        "WITH n, o "
+        "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
+        f"WHERE ({_DECISION_KIND_PREFILTER}) "
+        "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, properties(e), "
+        "       collect(DISTINCT coalesce(n.id, n.eventId, n.url)) AS via_ids "
+        "UNION "
+        "MATCH (n)-[r]-(e:Event) "
+        "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
+        "'realises', 'serves'] "
+        "AND coalesce(n.id, n.eventId, n.url) IN $ids "
+        f"AND ({_DECISION_KIND_PREFILTER}) "
+        "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, properties(e), "
+        "       collect(DISTINCT coalesce(n.id, n.eventId, n.url)) AS via_ids "
+        "UNION "
+        # #16673: a Goal / Rule wired directly as a Decision criterion shares an
+        # IMPL/NAND operator with an option that participates in the Decision.
+        "MATCH (n)-[:INPUT]->(op:Point {is_operator:true})-[:IMPL|NAND]->(o) "
+        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "AND coalesce(op.status, 'live') = 'live' "
+        "AND coalesce(op.outdated, false) = false "
+        "AND coalesce(o.id, o.eventId, '') <> '' "
+        "AND o.id <> n.id AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+        "WITH n, o "
+        "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
+        f"WHERE ({_DECISION_KIND_PREFILTER}) "
+        "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, properties(e), "
         "       collect(DISTINCT coalesce(n.id, n.eventId, n.url)) AS via_ids",
         params={"ids": list(dict.fromkeys(node_ids))},
     ).result_set
     decisions: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    by_id: dict[str, dict[str, Any]] = {}
     for did, props_raw, via_ids in rows:
-        if not did or did in seen or not _admit_node(visibility, did):
+        if not did or not _admit_node(visibility, did):
             continue
         props = dict(props_raw or {})
         if not names_a_decision(props.get("eventKind")):
             continue
-        seen.add(did)
+        admitted_via = [
+            v for v in (via_ids or []) if _admit_node(visibility, v)
+        ]
+        if did in by_id:
+            existing = by_id[did]
+            for v in admitted_via:
+                if v not in existing["via_entity_ids"]:
+                    existing["via_entity_ids"].append(v)
+            continue
         sel_cnt = _visible_selected_count(g, did, visibility)
-        decisions.append({
+        entry = {
             "decision_id": did,
             "title": props.get("name") or did,
             "is_finished": is_decision_finished(props.get("endedAt")),
             "is_concluded": is_decision_concluded(props.get("endedAt"), sel_cnt),
             "selected_count": sel_cnt,
-            "via_entity_ids": [v for v in (via_ids or []) if _admit_node(visibility, v)],
+            "via_entity_ids": admitted_via,
             "started_at": props.get("startedAt"),
             "ended_at": props.get("endedAt"),
-        })
+        }
+        by_id[did] = entry
+        decisions.append(entry)
     return decisions
 
 
@@ -2825,6 +2920,11 @@ def decision_argument_graph(
     proj = sdk._get_proj()
     g = proj.g
     registry = _safe_registry()
+    goal_kinds = (
+        set(registry.read_filter_kinds("goal"))
+        if registry is not None
+        else {"goal", "core:goal"}
+    )
 
     d_rows = g.ro_query(
         "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
@@ -2886,7 +2986,8 @@ def decision_argument_graph(
         op_rows = g.ro_query(
             "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(dst) "
             "WHERE (coalesce(src.id, src.eventId) IN $ids OR coalesce(dst.id, dst.eventId) IN $ids) "
-            "AND type(r) IN ['IMPL', 'NAND', 'coherence'] "
+            "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'addresses', 'dependsOn', "
+            "'produces', 'causes', 'realises', 'serves'] "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND r.idx >= 1 AND src <> dst "
@@ -2907,12 +3008,18 @@ def decision_argument_graph(
                 continue
             if pred in _SKOS_EXCLUDED_RELS or direction == "-":
                 continue
-            if pred not in _ARGUMENT_PREDICATES:
+            if (pred not in _ARGUMENT_PREDICATES
+                    and pred not in _STRUCTURAL_BUSINESS_PREDICATES):
                 continue
+            edge_class = (
+                "structural" if pred in _STRUCTURAL_BUSINESS_PREDICATES
+                else "argument"
+            )
             raw_edge_records.append({
                 "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
                 "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
                 "operator_id": op_id, "edge_kind": "operator",
+                "edge_class": edge_class,
                 "mechanism": mech, "predicate": pred, "direction": direction,
             })
             for nid in (sid, tid):
@@ -2939,13 +3046,56 @@ def decision_argument_graph(
                 continue
             if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
                 continue
-            if pred not in _ARGUMENT_PREDICATES:
+            if (pred not in _ARGUMENT_PREDICATES
+                    and pred not in _STRUCTURAL_BUSINESS_PREDICATES):
+                continue
+            edge_class = (
+                "structural" if pred in _STRUCTURAL_BUSINESS_PREDICATES
+                else "argument"
+            )
+            raw_edge_records.append({
+                "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
+                "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
+                "operator_id": None, "edge_kind": "direct",
+                "edge_class": edge_class,
+                "mechanism": mech, "predicate": pred, "direction": direction,
+            })
+            for nid in (sid, tid):
+                if nid not in visited_hop:
+                    visited_hop.add(nid)
+                    next_frontier.append(nid)
+
+        # Declared structural / business links touching the frontier (#16673):
+        # Goal addresses / Requirement serves / etc. are VISIBLE criterion links,
+        # never support/refute evidence. Added with edge_class="structural".
+        struct_rows = g.ro_query(
+            "MATCH (a)-[r]->(b) "
+            "WHERE (coalesce(a.id, a.eventId) IN $ids OR coalesce(b.id, b.eventId) IN $ids) "
+            "AND type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
+            "'realises', 'serves'] "
+            "AND coalesce(a.is_operator, false) = false "
+            "AND coalesce(b.is_operator, false) = false "
+            "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag "
+            "AND NOT b:Concept AND NOT b:ConceptScheme AND NOT b:Tag "
+            "AND coalesce(a.id, a.eventId) <> coalesce(b.id, b.eventId) "
+            "RETURN coalesce(a.id, a.eventId, a.url), labels(a), properties(a), "
+            "       coalesce(b.id, b.eventId, b.url), labels(b), properties(b), "
+            "       type(r), coalesce(r.label, type(r)), coalesce(r.direction, '->')",
+            params={"ids": hop_frontier},
+        ).result_set
+        for sid, slbls, sprops, tid, tlbls, tprops, rtype, pred, direction in struct_rows:
+            if not _admit_edge(visibility, sid, tid) or direction == "-":
+                continue
+            if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
+                continue
+            if pred in _SKOS_EXCLUDED_RELS:
                 continue
             raw_edge_records.append({
                 "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
                 "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
                 "operator_id": None, "edge_kind": "direct",
-                "mechanism": mech, "predicate": pred, "direction": direction,
+                "edge_class": "structural",
+                "mechanism": rtype, "predicate": pred, "direction": direction,
             })
             for nid in (sid, tid):
                 if nid not in visited_hop:
@@ -2973,17 +3123,27 @@ def decision_argument_graph(
             continue
         seen_edges.add(ekey)
         mits = mit_by_op.get(rec["operator_id"], []) if rec["operator_id"] else []
-        # The belief that carries the signal is the FLOW source: a `<-` edge's
-        # confidence travels from `to` to `from`, so its source belief is the
-        # target node's; `->` (and the mutual default) keeps the `from` node's.
+        edge_class = rec.get("edge_class") or "argument"
+        # Structural links carry no argument evidence unless the edge itself
+        # carries an argument mechanism (IMPL/NAND/coherence). The belief that
+        # carries the signal is the FLOW source: a `<-` edge's confidence
+        # travels from `to` to `from`, so its source belief is the target node's;
+        # `->` (and the mutual default) keeps the `from` node's.
         fwd, bwd = direction_flows(rec["direction"])
         flow_src_belief = tnode["belief"] if (bwd and not fwd) else snode["belief"]
-        sig_label, w_score = _edge_signal_label(
-            mechanism=rec["mechanism"],
-            src_belief=flow_src_belief,
-            mitigations=mits,
-            predicate=rec["predicate"],
-        )
+        if edge_class == "structural":
+            # Structural/business links are ontology links, never support/refute
+            # evidence — zero argument weight unless the edge is actually an
+            # argument edge (classified above).
+            sig_label, w_score = None, 0.0
+        else:
+            sig_label, w_score = _edge_signal_label(
+                mechanism=rec["mechanism"],
+                src_belief=flow_src_belief,
+                mitigations=mits,
+                predicate=rec["predicate"],
+            )
+        argument_weight = w_score if edge_class == "argument" else 0.0
         edges.append({
             "id": rec["operator_id"] or f"{sid}::{rec['predicate']}::{tid}",
             "from_id": sid,
@@ -2995,10 +3155,12 @@ def decision_argument_graph(
             "mechanism": rec["mechanism"],
             "direction": rec["direction"],
             "edge_kind": rec["edge_kind"],
+            "edge_class": edge_class,
+            "argument_weight": argument_weight,
             "operator_id": rec["operator_id"],
             "mitigations": mits,
             "signal_label": sig_label,
-            "signal_weight": w_score,
+            "signal_weight": argument_weight,
         })
 
     # Sources backing options, decision & claims (both outgoing extractedFrom/references and incoming Source->references)
@@ -3038,11 +3200,7 @@ def decision_argument_graph(
 
     # Affected goals connected via addresses / hasPart from options
     affected_goals: list[dict[str, Any]] = []
-    goal_kinds = (
-        set(registry.read_filter_kinds("goal"))
-        if registry is not None
-        else {"goal", "core:goal"}
-    )
+    seen_goals: set[str] = set()
     if visible_opt_ids:
         g_rows = g.ro_query(
             "MATCH (o)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL]->(g:Object) "
@@ -3062,7 +3220,6 @@ def decision_argument_graph(
             "RETURN DISTINCT g.id, labels(g), properties(g), null AS op_id",
             params={"ids": visible_opt_ids, "gkinds": sorted(goal_kinds)},
         ).result_set
-        seen_goals: set[str] = set()
         for gid, glbls, gprops, op_id in g_rows:
             if not gid or gid in seen_goals or not _admit_node(visibility, gid):
                 continue
@@ -3072,6 +3229,47 @@ def decision_argument_graph(
             if not gnode["is_terminal"]:
                 seen_goals.add(gid)
                 affected_goals.append(gnode)
+    # A Goal wired directly as a criterion (D4 Option A, #16673) is linked to
+    # the option through the argument graph, so surface it as an affected goal
+    # too — and make sure it appears as a first-class graph node.
+    for nid, anode in arg_nodes_by_id.items():
+        if (not anode.get("is_terminal")
+                and _decision_node_role(anode, goal_kinds) == "goal"
+                and nid not in seen_goals):
+            seen_goals.add(nid)
+            affected_goals.append(anode)
+    for gnode in affected_goals:
+        gid = gnode.get("id")
+        if gid and gid not in excluded_arg_ids and gid not in arg_nodes_by_id:
+            arg_nodes_by_id[gid] = gnode
+
+    # Per-node source citations, keyed by the already-fetched sources map.
+    sources_by_entity: dict[str, list[dict[str, Any]]] = {}
+    for _src in sources:
+        _src_view = {k: v for k, v in _src.items() if k != "for_entity_ids"}
+        for _fid in _src.get("for_entity_ids") or []:
+            sources_by_entity.setdefault(_fid, []).append(_src_view)
+
+    def _node_mechanism(nid: str) -> str | None:
+        mechs = {
+            e.get("mechanism")
+            for e in edges
+            if e.get("edge_class") == "argument"
+            and nid in (e.get("from_id"), e.get("to_id"))
+        }
+        for candidate in ("NAND", "coherence", "IMPL"):
+            if candidate in mechs:
+                return candidate
+        return None
+
+    def _enrich_node(node: Mapping[str, Any], role: str) -> dict[str, Any]:
+        enriched = dict(node)
+        nid = str(enriched.get("id") or "")
+        enriched["role"] = role
+        enriched["kind_label"] = enriched.get("kind_label") or "Item"
+        enriched["mechanism"] = _node_mechanism(nid) if role in ("claim", "criterion", "goal", "option") else None
+        enriched["sources"] = list(sources_by_entity.get(nid, []))
+        return enriched
 
     options: list[dict[str, Any]] = []
     for row in ranked_rows:
@@ -3093,32 +3291,44 @@ def decision_argument_graph(
             ep_st = "measured"
             conf_val = round(float(conf), 4)
             b_label = f"{round(float(conf_val) * 100)}% scenario confidence"
-        options.append({
+        opt_node = _enrich_node({
             **meta,
             "option_id": oid,
             "rank": row.get("rank"),
-            "role": row.get("role"),
+            "participation_role": row.get("role"),
             "confidence": conf_val,
             "ep_state": ep_st,
             "belief_label": b_label,
             "basis": row.get("basis"),
             "signal_label": _weighted_option_signal(oid, edges),
-        })
+        }, "option")
+        # #16673 review P2: ``options[].role`` has always been the PARTICIPATION
+        # role (considered/selected/rejected) — keep it for backward
+        # compatibility; the display role ("option") lives in ``node_role``.
+        opt_node["role"] = row.get("role")
+        opt_node["node_role"] = "option"
+        options.append(opt_node)
+
+    nodes_out = [
+        _enrich_node(node, _decision_node_role(node, goal_kinds))
+        for node in arg_nodes_by_id.values()
+    ]
+    affected_goals_out = [_enrich_node(goal, "goal") for goal in affected_goals]
 
     visible_selected = [oid for oid in roles_res["selected"] if _admit_node(visibility, oid)]
     return {
-        "decision": {
+        "decision": _enrich_node({
             **dec_node,
             "decision_id": resolved_did,
             "is_finished": is_decision_finished(d_props.get("endedAt")),
             "is_concluded": is_decision_concluded(d_props.get("endedAt"), len(visible_selected)),
             "selected": visible_selected,
-        },
+        }, "decision"),
         "options": options,
-        "nodes": list(arg_nodes_by_id.values()),
+        "nodes": nodes_out,
         "edges": edges,
         "sources": sources,
-        "affected_goals": affected_goals,
+        "affected_goals": affected_goals_out,
         "ranking_unavailable": ranking_unavailable,
         "ranking_error": ranking_error,
     }

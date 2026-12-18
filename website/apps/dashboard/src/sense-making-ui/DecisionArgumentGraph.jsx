@@ -13,10 +13,33 @@ function claimToneClass(mechanism) {
   return 'sm-tone-good'
 }
 
-function claimKickerText(mechanism) {
-  if (mechanism === 'NAND') return 'Counterargument'
-  if (mechanism === 'coherence') return 'Necessary condition'
+function kindKickerText(kindLabel) {
+  const raw = String(kindLabel || '').trim()
+  if (!raw) return 'Criterion'
+  const lower = raw.toLowerCase()
+  if (lower.includes('requirement')) return 'Requirement'
+  if (lower.includes('standard')) return 'Standard'
+  if (lower.includes('rule')) return 'Rule'
+  if (lower.includes('budget')) return 'Budget'
+  if (lower.includes('customer problem') || lower.includes('customerproblem')) return 'Customer problem'
+  if (lower.includes('constraint')) return 'Constraint'
+  if (lower.includes('goal')) return 'Goal criterion'
+  return raw
+}
+
+function nodeKickerText(node) {
+  const role = node?.role || 'claim'
+  if (role === 'decision') return 'Decision'
+  if (role === 'option') return 'Option'
+  if (role === 'goal') return 'Goal criterion'
+  if (role === 'criterion') return kindKickerText(node?.kind_label)
+  if (node?.mechanism === 'NAND') return 'Counter-claim'
+  if (node?.mechanism === 'coherence') return 'Necessary condition'
   return 'Supporting claim'
+}
+
+function entityDeepLink(id) {
+  return `#/map/entity/${encodeURIComponent(String(id || ''))}`
 }
 
 function optionBarColor(opt) {
@@ -46,12 +69,25 @@ export function DecisionArgumentGraph({
   onDeleteOperator = null,
   onOpenConnect = null,
   onOpenHistory = null,
+  onOpenEntity = null,
 }) {
   const options = Array.isArray(decisionGraph?.options) ? decisionGraph.options : []
   const nodes = Array.isArray(decisionGraph?.nodes) ? decisionGraph.nodes : []
   const edges = Array.isArray(decisionGraph?.edges) ? decisionGraph.edges : []
   const affectedGoals = Array.isArray(decisionGraph?.affected_goals) ? decisionGraph.affected_goals : []
   const decision = decisionGraph?.decision || null
+  const graphSourcesByEntity = useMemo(() => {
+    const byEntity = new Map()
+    const list = Array.isArray(decisionGraph?.sources) ? decisionGraph.sources : []
+    for (const src of list) {
+      if (!src) continue
+      for (const fid of Array.isArray(src.for_entity_ids) ? src.for_entity_ids : []) {
+        if (!byEntity.has(fid)) byEntity.set(fid, [])
+        byEntity.get(fid).push(src)
+      }
+    }
+    return byEntity
+  }, [decisionGraph?.sources])
 
   const [viewMode, setViewMode] = useState('graph') // 'graph' | 'compare'
   const [selectedOptionId, setSelectedOptionId] = useState(null)
@@ -114,8 +150,42 @@ export function DecisionArgumentGraph({
     if (!id) return null
     if (id === decId) return { ...decision, id: decId, role: 'decision' }
     if (optionsById.has(id)) return { ...optionsById.get(id), role: 'option' }
-    if (nodesById.has(id)) return { ...nodesById.get(id), role: 'claim' }
+    if (nodesById.has(id)) return { ...nodesById.get(id), role: nodesById.get(id).role || 'claim' }
     return null
+  }
+
+  function sourcesForNode(node) {
+    const own = Array.isArray(node?.sources) ? node.sources.filter(Boolean) : []
+    if (own.length > 0) return own
+    return graphSourcesByEntity.get(node?.id) || []
+  }
+
+  function renderSourceCitation(node) {
+    const sources = sourcesForNode(node)
+    if (sources.length === 0) {
+      return <span className="sm-dim">No source cited</span>
+    }
+    const first = sources[0]
+    const href = safeExternalUrl(first.url)
+    const title = first.title || first.url || first.id || 'Source'
+    return (
+      <span className="sm-dim sm-source-cite">
+        {href ? (
+          <a
+            className="sm-map-link"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            {title}
+          </a>
+        ) : (
+          title
+        )}
+        {sources.length > 1 ? ` +${sources.length - 1} more` : ''}
+      </span>
+    )
   }
 
   function handleNodeClick(node) {
@@ -237,7 +307,7 @@ export function DecisionArgumentGraph({
               {options.length > 0
                 ? `${options.length} option${options.length === 1 ? '' : 's'} evaluated`
                 : (nodes.length > 0
-                  ? `${nodes.length} linked claim${nodes.length === 1 ? '' : 's'}`
+                  ? `${nodes.length} linked item${nodes.length === 1 ? '' : 's'}`
                   : 'Recorded decision · no options linked')}
             </span>
           </div>
@@ -340,16 +410,17 @@ export function DecisionArgumentGraph({
       )
     }
 
-    // Claim / Sub-claim node
+    // Claim / criterion / Goal / business-entity node (role-aware)
+    const nodeRole = node.role || 'claim'
     const cf = confidenceBadgeForNode(node)
-    const srcCount = Array.isArray(node.sources) ? node.sources.length : 0
+    const isStructuralNode = nodeRole === 'goal' || nodeRole === 'criterion'
     return (
       <article
         key={node.id}
         aria-label={node.title}
         className={[
           'sm-node',
-          claimToneClass(node.mechanism),
+          isStructuralNode ? 'sm-tone-dim' : claimToneClass(node.mechanism),
           node.ep_state === 'absent' ? 'sm-node-unmeasured' : '',
           node.is_draft ? 'sm-node-draft' : '',
           isSelected ? 'selected' : '',
@@ -368,14 +439,29 @@ export function DecisionArgumentGraph({
         }}
       >
         <div className="sm-node-top">
-          <span className="sm-kicker">{claimKickerText(node.mechanism)}</span>
+          <span className="sm-kicker">{nodeKickerText(node)}</span>
           <span className={`sm-pill ${cf.tone}`}>{cf.label}</span>
         </div>
         <h4 className="sm-node-title" style={{ fontSize: 12.2, fontWeight: 550 }}>{node.title}</h4>
+        {isStructuralNode && (
+          <div className="sm-pill-group" style={{ marginTop: 4 }}>
+            <a
+              className="sm-chip-btn sm-btn-xs"
+              href={entityDeepLink(node.id)}
+              onClick={(ev) => {
+                ev.stopPropagation()
+                if (typeof onOpenEntity === 'function') {
+                  ev.preventDefault()
+                  onOpenEntity(node.id)
+                }
+              }}
+            >
+              Open {nodeRole === 'goal' ? 'goal' : 'entity'} →
+            </a>
+          </div>
+        )}
         <div className="sm-node-foot">
-          <span className="sm-dim">
-            {node.sources?.[0]?.title || (srcCount > 0 ? `${srcCount} source` : 'No source cited')}
-          </span>
+          {renderSourceCitation(node)}
           {typeof onOpenHistory === 'function' && (
             <button
               type="button"
@@ -445,7 +531,11 @@ export function DecisionArgumentGraph({
         <div className="sm-card-header">
           <div>
             <span className="sm-kicker">
-              {node.role === 'decision' ? 'Decision' : node.role === 'option' ? (isChosen ? 'Chosen Option' : 'Option') : 'Claim'}
+              {node.role === 'decision'
+                ? 'Decision'
+                : node.role === 'option'
+                  ? (isChosen ? 'Chosen Option' : 'Option')
+                  : nodeKickerText(node)}
             </span>
             <h3 className="sm-card-title">{node.title}</h3>
           </div>
@@ -467,6 +557,20 @@ export function DecisionArgumentGraph({
         {node.description && <p className="sm-dim">{node.description}</p>}
 
         <div className="sm-pill-group">
+          {(node.role === 'goal' || node.role === 'criterion') && (
+            <a
+              className="sm-chip-btn"
+              href={entityDeepLink(node.id)}
+              onClick={(ev) => {
+                if (typeof onOpenEntity === 'function') {
+                  ev.preventDefault()
+                  onOpenEntity(node.id)
+                }
+              }}
+            >
+              Open {node.role === 'goal' ? 'goal' : 'entity'} →
+            </a>
+          )}
           {typeof onOpenHistory === 'function' && (
             <button type="button" className="sm-chip-btn" onClick={() => onOpenHistory(oid)}>
               Sources &amp; History
@@ -549,6 +653,7 @@ export function DecisionArgumentGraph({
     const fromNode = resolveNodeById(edge.from_id)
     const toNode = resolveNodeById(edge.to_id)
     const label = displayPredicateLabel(edge)
+    const isStructural = edge.edge_class === 'structural'
     const mitigations = Array.isArray(edge.mitigations) ? edge.mitigations : []
     const canAdjust = canWrite && isEpistemicEdge(edge) && isMitigableEdge(edge) && typeof onMitigateEdge === 'function'
 
@@ -556,7 +661,7 @@ export function DecisionArgumentGraph({
       <div className="sm-root" aria-label="Selected argument edge details">
         <div className="sm-card-header">
           <div>
-            <span className="sm-kicker">{label}</span>
+            <span className="sm-kicker">{isStructural ? 'Structural criterion link' : label}</span>
             <h3 className="sm-card-title">
               {fromNode?.title || edge.from_id} → {toNode?.title || edge.to_id}
             </h3>
@@ -572,9 +677,27 @@ export function DecisionArgumentGraph({
         </div>
 
         <div className="sm-pill-group">
-          <span className={`sm-pill ${edge.mechanism === 'NAND' ? 'bad' : 'good'}`}>{label}</span>
+          <span className={`sm-pill ${isStructural ? '' : edge.mechanism === 'NAND' ? 'bad' : 'good'}`}>{label}</span>
           {edge.signal_label && <span className="sm-pill accent">{edge.signal_label}</span>}
         </div>
+
+        {isStructural && (fromNode || toNode) && (
+          <div className="sm-inspector-section">
+            <span className="sm-kicker">Criterion &amp; entity links</span>
+            <div className="sm-pill-group">
+              {fromNode && (
+                <a className="sm-chip-btn" href={entityDeepLink(fromNode.id)}>
+                  {fromNode.title || fromNode.id} →
+                </a>
+              )}
+              {toNode && (
+                <a className="sm-chip-btn" href={entityDeepLink(toNode.id)}>
+                  {toNode.title || toNode.id} →
+                </a>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="sm-inspector-section">
           <span className="sm-kicker">Relevance modifiers ({mitigations.length})</span>

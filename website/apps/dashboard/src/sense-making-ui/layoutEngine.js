@@ -1438,12 +1438,13 @@ export function layoutDecisionGraph({
       ep_state: 'absent',
       belief_label: 'Unmeasured',
     }
-    const sz = decisionNodeSize(claim, 'claim')
+    const claimRole = claim.role || 'claim'
+    const sz = decisionNodeSize(claim, claimRole)
     const relEdge = relevantEdges.find((e) => e.from_id === nid || e.to_id === nid)
     items.push({
       ...claim,
-      role: 'claim',
-      mechanism: relEdge?.mechanism || 'IMPL',
+      role: claimRole,
+      mechanism: claim.mechanism || relEdge?.mechanism || 'IMPL',
       tier: t,
       w: sz.w,
       h: sz.h,

@@ -403,10 +403,13 @@ def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factor
         assert any(g["id"] == goal for g in graph["affected_goals"])
         assert all(
             e["display_label"] in {"Supports", "Refutes", "Contradicts", "Mutually supportive"}
-            for e in graph["edges"]
+            for e in graph["edges"] if e.get("edge_class") == "argument"
         )
-        # Structural edges (addresses) are NOT argument evidence
-        assert not any(e["predicate"] == "addresses" for e in graph["edges"])
+        # Structural edges (addresses) are VISIBLE (#16673) but NOT argument evidence:
+        # classified structural with zero argument weight.
+        structural = [e for e in graph["edges"] if e.get("edge_class") == "structural"]
+        assert any(e["predicate"] == "addresses" for e in structural)
+        assert all(e["argument_weight"] == 0.0 and e["signal_weight"] == 0.0 for e in structural)
 
         # Unmeasured option degrades honestly, and CalibrationError falls back without crashing
         from tortoise.exceptions import CalibrationError
