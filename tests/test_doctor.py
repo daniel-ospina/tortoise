@@ -4491,9 +4491,14 @@ class TestDoctorImportHygiene:
         """
         p = self._run_py(
             "import tortoise.mcp_server as m\n"
+            "from fastmcp.tools.base import Tool\n"
             "from tortoise.tool_registry import TOOL_REGISTRY\n"
             "comps = m.mcp._local_provider._components\n"
-            "names = {getattr(c, 'name', '') for c in comps.values()}\n"
+            # Only TOOL components: the MCP instance also registers
+            # FunctionResource UI cards (`@mcp.resource`), which are not
+            # registry doors and must not read as extra tools.
+            "names = {getattr(c, 'name', '') for c in comps.values()\n"
+            "         if isinstance(c, Tool)}\n"
             "served = {d.name for d in TOOL_REGISTRY}\n"
             "missing = sorted(served - names)\n"
             "extra = sorted(n for n in names - served if n)\n"
