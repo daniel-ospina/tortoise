@@ -4,7 +4,7 @@ type: evidence
 domain: platform
 doc_status: draft
 created: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-18
 ownedBy: epistemic-team
 aboutObjects: "#14936, S1_TMPL, memory_granularity, ontology packs"
 aboutSubjects: tortoise-extractor
@@ -50,6 +50,24 @@ governingAgreement: "#14936"
 > `S1_TMPL 2699 granularity 4132 rendered 6811` · `INCIDENTAL process logistics 3505 51.6%` ·
 > `Apply these per domain 4562 67.1%` · `OPERATIONAL KNOWLEDGE 5106 75.1%` ·
 > `De-emphasize process 5658 83.2%` · `approval logistics 931 13.7%` · `meeting logistics 672 9.9%`.
+>
+> **Re-measured 2026-12-18 at `49a5779d2d27` (`feat/10301-tm`, the `#10301` S1 clause).** The same
+> command at this head, **with** the clause and **without** it (the pre-change template, to keep
+> main's prompt drift separate from this clause):
+>
+> - with the clause — `S1_TMPL 3187 granularity 4132 rendered 7299` · `UNTRUSTED DATA 295 4.0%` ·
+>   `approval logistics 2070 28.4%` · `meeting logistics 1036 14.2%` ·
+>   `INCIDENTAL process logistics 3766 51.7%` · `Apply these per domain 4823 66.2%` ·
+>   `OPERATIONAL KNOWLEDGE 5367 73.7%` · `De-emphasize process 5919 81.2%`
+> - the same head with the clause removed — `S1_TMPL 2927 granularity 4132 rendered 7039` ·
+>   `INCIDENTAL process logistics 3505 49.9%` · `Apply these per domain 4562 64.9%` ·
+>   `OPERATIONAL KNOWLEDGE 5106 72.7%` · `De-emphasize process 5658 80.5%`
+>
+> The clause is **260 characters / 262 UTF-8 bytes / 56 `cl100k` tokens** and shifts every offset
+> below it by 260 chars; the distances the §1 findings rest on are unchanged (`OPERATIONAL
+> KNOWLEDGE` → `De-emphasize process` is 552 chars both ways, and the permission is still ~7.5
+> points before the prohibition). The 2026-12-01 / 2026-12-07 figures above are kept as the dated
+> record of that head; the offset **differences** are what the findings use.
 >
 > ⚠️ **Corrected twice, and the second correction is the more instructive.** An earlier revision recorded
 > `576 / 1064 / 3500 / 4562 / 5113 / 5658` and `51.5 %` and called the mismatch *"a capture artefact"*; a
