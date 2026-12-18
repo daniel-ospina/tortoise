@@ -78272,7 +78272,8 @@ class TortoiseSDK:
         proj = self._get_proj()
         g = {"source": False, "hash": None, "version": None,
              "entity": False, "edge": False, "embedding": None,
-             "marker": None, "stored_source_file": None}
+             "marker": None, "stored_source_file": None,
+             "doc_hash": None, "doc_needs_extraction": None}
         rows = proj.g.query(
             "MATCH (s:Source {url:$url}) RETURN s.contentHash, s.version",
             params={"url": url},
@@ -78295,12 +78296,20 @@ class TortoiseSDK:
         elif doc_id:
             # D10: a document is a :Source (ONTOLOGY v3.15 §4.4) — the
             # unit-completeness `entity` clause reads the document Source.
+            # #14431: also read the document's own contentHash and pending
+            # signal so a re-index can tell a new/changed document (queue for
+            # extraction) from an extracted one whose content is unchanged
+            # (preserve needs_extraction=false, never re-queue completed work).
             rows = proj.g.query(
                 "MATCH (s:Source {url:$did}) "
-                "WHERE s.documentKind IS NOT NULL RETURN 1",
+                "WHERE s.documentKind IS NOT NULL "
+                "RETURN s.contentHash, s.needs_extraction",
                 params={"did": doc_id},
             ).result_set
             g["entity"] = bool(rows)
+            if rows:
+                g["doc_hash"] = rows[0][0]
+                g["doc_needs_extraction"] = rows[0][1]
         rows = proj.g.query(
             "MATCH (s:Source {url:$url})-[:references]->(n) RETURN count(n)",
             params={"url": url},
@@ -78724,7 +78733,22 @@ class TortoiseSDK:
                                 "skipped_reason", "error")}
                         repair_work = not base_complete or merge_outcome == "updated"
                     else:
-                        self._doc_write(frontmatter, doc_id, title, abs_path, url)
+                        # #14431: a document indexed through this door must be
+                        # discoverable by the pending-document sweep until it is
+                        # extracted. Stamp needs_extraction=True when the doc
+                        # Source is new OR its contentHash changed, and preserve
+                        # the stored signal on an unchanged re-index (so a
+                        # completed extraction does not re-enter the queue).
+                        doc_needs = None
+                        if (not gate["entity"] or not hash_unchanged
+                                or gate["doc_hash"] != content_hash):
+                            doc_needs = True
+                        elif gate["doc_needs_extraction"] is not None:
+                            doc_needs = bool(gate["doc_needs_extraction"])
+                        self._doc_write(
+                            frontmatter, doc_id, title, abs_path, url,
+                            content_hash=content_hash,
+                            needs_extraction=doc_needs)
                         repair_work = not base_complete or merge_outcome == "updated"
                     # wire (Source)-[:references]->(Event|Source) — plain edge
                     # (D10: a document is a :Source, so the doc target is keyed by
@@ -79105,7 +79129,9 @@ class TortoiseSDK:
             self._emit_event("EventRecorded", id=resolved, **payload)
         return resolved, rejected
 
-    def _doc_write(self, frontmatter, doc_id, title, abs_path, source_url) -> None:
+    def _doc_write(self, frontmatter, doc_id, title, abs_path, source_url,
+                   *, content_hash: str | None = None,
+                   needs_extraction: bool | None = None) -> None:
         """Document path — via the journaled DocumentCreated event (route pin):
         proj.apply honors the source_url override (#205 auto-wire onto the REAL
         Source — no phantom) and the embedding-suppression flag (cycle-19); the
@@ -79145,6 +79171,14 @@ class TortoiseSDK:
             "suppress_embedding": True,
             "topics": topics,
         }
+        # #14431: carry the document's content-hash version anchor and its
+        # extraction state on the journaled event (never a raw cache write), so
+        # the fold stamps needs_extraction=True for a new/changed document and
+        # replay reproduces the same pending signal as the live graph.
+        if content_hash is not None:
+            ev["content_hash"] = content_hash
+        if needs_extraction is not None:
+            ev["needs_extraction"] = needs_extraction
         # #5140 P1 (review cycle 3): the DOCUMENT writer may not demote an
         # existing document out of the metered `documents` set. `doc_kind`
         # comes from a TENANT-CONTROLLED file's frontmatter `type:`, and the id
