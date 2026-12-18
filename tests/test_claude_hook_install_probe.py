@@ -28,8 +28,10 @@ start is never blocked by either step.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -178,3 +180,138 @@ def test_digest_and_probe_both_fire_on_success(tmp_path):
     # The digest is still forwarded to stdout (Claude Code injects it).
     assert DIGEST_MARKER in r.stdout, (
         f"digest stdout must still be forwarded for injection: {r.stdout!r}")
+
+
+# ── #16791: the capture gate must fail CLOSED when settings cannot be read ─
+# `tortoise record off --harness claude` leaves session-start.sh installed and
+# sets capture.harnesses.claude=false in ~/.tortoise/settings.json. When that
+# settings file exists but cannot be read (no interpreter, or malformed JSON),
+# the opt-out cannot be confirmed — firing the install-probe past it would be
+# a fail-open. These tests run an INSTALLED copy of the hook (so the repo's
+# ``../..`` last-resort module candidate cannot resolve to a checkout with a
+# ``.venv``) under a MINIMAL env (so no ambient VIRTUAL_ENV/PYTHON_BIN can
+# satisfy the interpreter-unavailable branch).
+
+
+def _installed_session_start(home: Path) -> Path:
+    """Copy the shipped hook to an installed path (``~/.claude/hooks/…``).
+
+    Running the repo copy would let the hook's LAST-RESORT
+    ``$(dirname $0)/../..`` module candidate resolve to THIS checkout — which
+    carries a ``.venv`` with a real ``python``/``tortoise`` — so the
+    interpreter-unavailable branch could never be reached. From the installed
+    path ``../..`` is ``$HOME``, which has no ``tortoise/`` package."""
+    dst = home / ".claude" / "hooks" / "session-start.sh"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(SESSION_START.read_bytes())
+    dst.chmod(dst.stat().st_mode | stat.S_IEXEC)
+    return dst
+
+
+def _bare_tool_path(bindir: Path) -> Path:
+    """A PATH of only the shell utilities the hook needs (no ``tortoise``).
+
+    Symlinks every needed tool into ``bindir``; a caller that needs a MISSING
+    interpreter removes ``bindir/python3`` afterward."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    for tool in ("bash", "cat", "date", "dirname", "env", "head", "mkdir",
+                 "nohup", "pwd", "sed", "tr", "python3"):
+        real = shutil.which(tool)
+        if real and not (bindir / tool).exists():
+            (bindir / tool).symlink_to(real)
+    return bindir
+
+
+def _python3_shim(bindir: Path) -> Path:
+    """A working ``python3`` (symlinked to THIS test process's interpreter)."""
+    shim = bindir / "python3"
+    if not shim.exists():
+        shim.symlink_to(sys.executable)
+    return shim
+
+
+def _run_installed_hook(hook: Path, *, home: Path, path: str,
+                        extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    """Run an INSTALLED hook under a MINIMAL env (no ambient vars leak in).
+
+    The minimal env is load-bearing: the interpreter-unavailable branch must
+    not be satisfied by an inherited ``VIRTUAL_ENV``/``PYTHON_BIN``."""
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    env = {
+        "HOME": str(home),
+        "PATH": path,
+        "TMPDIR": str(home / "tmp"),
+        "TORTOISE_IMPORT_RECEIPT_DIR": str(home / "state" / "import-receipts"),
+    }
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        ["/bin/bash", str(hook)], input="", capture_output=True, text=True,
+        env=env, timeout=60)
+
+
+def _settings_json(home: Path, content: str) -> None:
+    """Plant ``~/.tortoise/settings.json`` under the test ``home``."""
+    cfg = home / ".tortoise" / "settings.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(content, encoding="utf-8")
+
+
+def test_probe_gate_fails_closed_when_no_interpreter_can_read_settings(tmp_path):
+    """#16791 — settings.json exists but no Python resolves → probe stays OFF.
+
+    When settings.json exists but no interpreter can read it, the user's
+    `record off --harness claude` cannot be confirmed. Failing open fired the
+    install probe past an explicit opt-out; the gate must fail closed.
+
+    Mutation: revert the `[ -z "$py" ]` arm in
+    `_tortoise_claude_capture_enabled` to `return 0` — the probe fires and
+    `PROBE_CALL` appears in the log, REDing the assertion below."""
+    home = tmp_path / "home"
+    home.mkdir()
+    hook = _installed_session_start(home)
+    _settings_json(home, '{"capture": {"harnesses": {"claude": false}}}')
+
+    bindir = tmp_path / "bin"
+    log = tmp_path / "argv.log"
+    _write_mock_tortoise(bindir, log, context_rc=0)
+    _bare_tool_path(bindir)
+    (bindir / "python3").unlink()
+
+    r = _run_installed_hook(hook, home=home, path=str(bindir))
+
+    assert r.returncode == 0, f"hook must exit 0 (stderr: {r.stderr})"
+    calls = log.read_text(encoding="utf-8")
+    assert "context" in calls, (
+        f"the digest must still run (injection is decoupled): {calls!r}")
+    assert PROBE_CALL not in calls, (
+        "an unreadable settings gate must fail closed, not fire the probe "
+        f"(#16791): {calls!r}")
+
+
+def test_probe_gate_fails_closed_on_malformed_settings(tmp_path):
+    """#16791 — a malformed settings.json cannot confirm an opt-out → OFF.
+
+    Mutation: revert the `except Exception:` arm in
+    `_tortoise_claude_capture_enabled` to `raise SystemExit(0)` — the probe
+    fires past an unparseable gate and `PROBE_CALL` appears in the log."""
+    home = tmp_path / "home"
+    home.mkdir()
+    hook = _installed_session_start(home)
+    _settings_json(home, "{not valid json")
+
+    bindir = tmp_path / "bin"
+    log = tmp_path / "argv.log"
+    _write_mock_tortoise(bindir, log, context_rc=0)
+    _python3_shim(bindir)
+
+    r = _run_installed_hook(hook, home=home,
+                            path=f"{bindir}:/usr/bin:/bin")
+
+    assert r.returncode == 0, f"hook must exit 0 (stderr: {r.stderr})"
+    calls = log.read_text(encoding="utf-8")
+    assert "context" in calls, (
+        f"the digest must still run (injection is decoupled): {calls!r}")
+    assert PROBE_CALL not in calls, (
+        "an unreadable settings gate must fail closed, not fire the probe "
+        f"(#16791): {calls!r}")

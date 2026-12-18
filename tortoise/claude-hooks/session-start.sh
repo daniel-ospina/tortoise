@@ -710,8 +710,11 @@ _tortoise_claude_capture_enabled() {
     return 0
   fi
   local py="${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}"
+  # Fail CLOSED: settings exist but there is no interpreter to read them, so
+  # the user's `record off --harness claude` cannot be confirmed — treat the
+  # probe as disabled rather than firing past an explicit opt-out (#16791).
   if [ -z "$py" ]; then
-    return 0
+    return 1
   fi
   "$py" -c '
 import sys
@@ -724,7 +727,9 @@ try:
 except SystemExit:
     raise
 except Exception:
-    raise SystemExit(0)
+    # An unreadable/malformed settings file cannot confirm `record off`:
+    # fail CLOSED so the probe never fires past an unconfirmable gate.
+    raise SystemExit(1)
 ' "$cfg" 2>/dev/null
 }
 
