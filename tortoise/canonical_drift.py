@@ -55,6 +55,7 @@ from .ep_visibility import (
     is_id_visible,
     resolve_visible_ids,
 )
+from .projection_eviction import _graph_query
 from .source_credibility import TIER_ORDER, canonical_tier, resolve_tier
 
 # ── Canonical binding & persisted drift reconciliation state ─────────────────
@@ -120,7 +121,8 @@ def unregister_canonical_system(name: str) -> None:
 def reset_canonical_systems() -> None:
     """Restore the default registry (public OSS connectors only)."""
     _CANONICAL_SYSTEMS.clear()
-    _CANONICAL_SYSTEMS.update(_DEFAULT_CANONICAL_SYSTEMS)
+    for key, display in _DEFAULT_CANONICAL_SYSTEMS.items():
+        _CANONICAL_SYSTEMS[key] = display
 
 
 def registered_canonical_systems() -> dict[str, str]:
@@ -954,9 +956,10 @@ def _set_node_props(proj: Any, entity_id: str, updates: Mapping[str, Any]) -> No
             pk = f"p{idx}"
             params[pk] = value
             set_parts.append(f"n.{key} = ${pk}")
-    proj.g.query(
+    _graph_query(
+        proj.g,
         "MATCH (n) WHERE n.id = $nid SET " + ", ".join(set_parts),
-        params=params,
+        params,
     )
 
 

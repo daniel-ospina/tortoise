@@ -199,12 +199,15 @@ def _attach_source_signal(
     url = f"https://signals.example.test/{slug}"
     src = sdk.register_source(url, "document", title=text, tier=tier)
     sid = str(src.get("id") or (src.get("node") or {}).get("id") or url)
-    sdk._get_proj().g.query(
+    from tortoise.projection_eviction import _graph_query
+
+    _graph_query(
+        sdk._get_proj().g,
         "MATCH (n:Object {id:$nid}), (s:Source) WHERE s.id = $sid OR s.url = $url "
         "MERGE (s)-[:references]->(n) "
         "SET s.observedAt = $obs, s.contradictsOfficialState = $flag, "
         "    s.observedStatus = $obs_status",
-        params={
+        {
             "nid": entity_id,
             "sid": sid,
             "url": url,
@@ -240,10 +243,13 @@ def _attach_point_signal(
     if tier is not None:
         props_set.append("p.credibilityTier = $tier")
         params["tier"] = tier
-    sdk._get_proj().g.query(
+    from tortoise.projection_eviction import _graph_query
+
+    _graph_query(
+        sdk._get_proj().g,
         "MATCH (n:Object {id:$nid}), (p:Point) WHERE p.id = $pid "
         "MERGE (p)-[:aboutObject]->(n) SET " + ", ".join(props_set),
-        params=params,
+        params,
     )
     return pid
 
@@ -582,9 +588,12 @@ def test_eval_track4_snooze_until_sync_and_dismiss_restore_undo(drift_env):
         assert client.post(
             f"/v1/sense-making/drift/{ent_id}/snooze", json={}
         ).status_code == 200
-        sdk._get_proj().g.query(
+        from tortoise.projection_eviction import _graph_query
+
+        _graph_query(
+            sdk._get_proj().g,
             "MATCH (n:Object {id:$id}) SET n.lastSyncedAt = $sync",
-            params={"id": ent_id, "sync": "2026-07-01T00:00:00+00:00"},
+            {"id": ent_id, "sync": "2026-07-01T00:00:00+00:00"},
         )
         _attach_source_signal(
             sdk, ent_id, slug="snooze-sig-v2", text="Fresh contradiction after sync",
