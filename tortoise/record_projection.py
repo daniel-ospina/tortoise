@@ -503,7 +503,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # fingerprint, never turn text) in Postgres so a graph rebuild/replay cannot
     # drop an accepted turn. Contributes the table's columns; listed for the
     # registry closure pinned by `tests/test_9231_record_migrations_trigger.py`.
-    "20261218000000_record_capture_intake.sql",
+    "20261218000100_record_capture_intake.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

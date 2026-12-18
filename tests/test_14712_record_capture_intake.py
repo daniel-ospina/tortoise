@@ -488,7 +488,7 @@ def test_recovered_drain_binds_record_tenant_only_when_record_is_armed(
 def test_migration_declares_fail_closed_rls_and_claim_index() -> None:
     root = Path(__file__).resolve().parent.parent
     mig_dir = root / "supabase" / "migrations"
-    name = "20261218000000_record_capture_intake.sql"
+    name = "20261218000100_record_capture_intake.sql"
     path = mig_dir / name
     text = path.read_text(encoding="utf-8")
 

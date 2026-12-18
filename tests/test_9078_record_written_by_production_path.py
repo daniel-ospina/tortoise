@@ -547,8 +547,7 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `DROP POLICY IF EXISTS` + `CREATE POLICY`. `creates`-conditional like the
     # binding tables: a single transaction creates the table and its policy.
     (REPO_ROOT / "supabase" / "migrations"
-     / "20261218000000_record_capture_intake.sql", "public.capture_intake"),
-
+     / "20261218000100_record_capture_intake.sql", "public.capture_intake"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
