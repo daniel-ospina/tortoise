@@ -2390,6 +2390,7 @@ class RecordWriter:
             from .skos_type_seeder import (
                 _SeedConnectionUnsupported,
                 ensure_record_type_schemes_seeded,
+                record_type_schemes_seeded,
             )
 
             seed_cache_key = dsn
@@ -2402,7 +2403,10 @@ class RecordWriter:
             mark_on_success = conn is None and not defer_seed_mark
             savepoint_open = False
             seed_skipped = False
-            if _seed_savepoint_supported(target):
+            if (_seed_savepoint_supported(target)
+                    and not record_type_schemes_seeded(
+                        target, org_id=org_id, graph_id=graph_id,
+                        cache_key=seed_cache_key)):
                 try:
                     with target.cursor() as sp_cur:
                         sp_cur.execute(f"SAVEPOINT {_SKOS_SEED_SAVEPOINT}")

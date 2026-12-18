@@ -1881,6 +1881,19 @@ def mark_record_type_schemes_seeded(
         _SEEDED_RECORD_TENANTS.add(key)
 
 
+def record_type_schemes_seeded(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> bool:
+    """Whether best-effort SKOS provisioning already ran for this tenant."""
+    key = (cache_key or str(id(record_conn)), org_id, graph_id)
+    with _RECORD_SEED_LOCK:
+        return key in _SEEDED_RECORD_TENANTS
+
+
 def ensure_record_type_schemes_seeded(
     record_conn: Any,
     *,
