@@ -68,7 +68,7 @@ _PACK_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 def load_pack_yaml(text: str) -> Any:
     """Parse a pack-manifest body with the fastest SAFE YAML loader available."""
-    return yaml.load(text, Loader=_PACK_YAML_LOADER)  # noqa: S506 — SafeLoader family
+    return yaml.load(text, Loader=_PACK_YAML_LOADER)
 
 
 _WARN_ONCE: set[tuple] = set()
