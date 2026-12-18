@@ -4119,7 +4119,7 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         # a point's evidence. SET ON EVERY COVERED ROW (empty included) for the
         # same reason `about_entities` is: absent reads as UNKNOWN to a fold
         # guard, which fails open and drops the attachment.
-        subject_names = [n for n in (row[6] or []) if n]
+        subject_names = [n for n in (row[6] if len(row) > 6 and row[6] else ()) if n]
         p["about_subject_entities"] = subject_names
         object_ids = [str(i) for i in (row[4] or []) if i]
         subject_ids = [str(i) for i in (row[5] or []) if i]
@@ -12345,6 +12345,25 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
         vals_a, vals_b = _fold_values(a), _fold_values(b)
         if Counter(vals_a) != Counter(vals_b):
             return "number"
+        full_a = _value_bindings(a, with_following=True)
+        full_b = _value_bindings(b, with_following=True)
+        # Unconditional following-noun swap guard: the same following-token
+        # multiset carrying a different (following_noun, value) multiset is a
+        # re-binding, whether the value sequence differs or agrees
+        # ("Alice owns 2 cats; Bob owns 3 dogs" vs "Alice owns 3 cats; Bob
+        # owns 2 dogs").
+        if (
+            full_a
+            and all(f for _, _, f in full_a)
+            and all(f for _, _, f in full_b)
+            and sorted(f for _, _, f in full_a) == sorted(f for _, _, f in full_b)
+            and Counter((f, v) for _, v, f in full_a)
+            != Counter((f, v) for _, v, f in full_b)
+        ):
+            return "number"
+        anchors_a = tuple(anchor for anchor, _, _ in full_a)
+        anchors_b = tuple(anchor for anchor, _, _ in full_b)
+        clause_permutation = False
         if vals_a != vals_b:
             # #14691: equal value MULTISETS in different order are a paraphrase
             # reordering its clauses, not a different claim — unless a SHARED
@@ -12361,22 +12380,34 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
             for anchor in set(by_anchor_a) & set(by_anchor_b):
                 if by_anchor_a[anchor] != by_anchor_b[anchor]:
                     return "number"
-        # ⛔ AND THE BINDING ORDER, when the anchors are the SAME tokens. The
-        # sequence above drops the anchor noun on purpose (a paraphrase re-words
-        # the word beside a value), which leaves one hole open: a PERMUTATION of
-        # which value belongs to which noun. "we have 2 cats and 3 dogs" and
-        # "we have 2 dogs and 3 cats" carry one value sequence and one anchor
-        # multiset, and two different claims — so an anchor multiset that agrees
-        # while its ORDER does not is a re-binding, not a re-wording.
-        anchors_a = tuple(anchor for anchor, _ in _value_bindings(a))
-        anchors_b = tuple(anchor for anchor, _ in _value_bindings(b))
-        if anchors_a != anchors_b and sorted(anchors_a) == sorted(anchors_b):
-            return "number"
+            # When the anchor multiset agrees, an order change of (anchor,
+            # value) pairs is a re-binding, not a clause reordering.
+            if sorted(anchors_a) == sorted(anchors_b):
+                if (
+                    Counter((anc, v) for anc, v, _ in full_a)
+                    != Counter((anc, v) for anc, v, _ in full_b)
+                ):
+                    return "number"
+                clause_permutation = (
+                    Counter((f, v) for _, v, f in full_a)
+                    == Counter((f, v) for _, v, f in full_b)
+                )
+        else:
+            # ⛔ AND THE BINDING ORDER, when the anchors are the SAME tokens. The
+            # sequence above drops the anchor noun on purpose (a paraphrase re-words
+            # the word beside a value), which leaves one hole open: a PERMUTATION of
+            # which value belongs to which noun. "we have 2 cats and 3 dogs" and
+            # "we have 2 dogs and 3 cats" carry one value sequence and one anchor
+            # multiset, and two different claims — so an anchor multiset that agrees
+            # while its ORDER does not is a re-binding, not a re-wording.
+            if anchors_a != anchors_b and sorted(anchors_a) == sorted(anchors_b):
+                return "number"
         date_a = tuple(t for t in _date_tokens(a) if t not in _FOLD_DATE_FRAME)
         date_b = tuple(t for t in _date_tokens(b) if t not in _FOLD_DATE_FRAME)
         if date_a != date_b:
             return "date"
-        if _reordered_content(a, b) or _reversed_shared_content(a, b):
+        if (not clause_permutation and _reordered_content(a, b)) \
+                or _reversed_shared_content(a, b):
             return "substituted_content"
         if _pure_block_substitution(a, b):
             # A MULTI-token minimal pair — a name/predicate noun phrase standing

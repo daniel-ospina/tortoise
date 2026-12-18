@@ -249,6 +249,14 @@ def test_resolution_prompt_cap_identity_fold_and_value_multiset_allowance():
     # A shared anchor bound to different values is still refused.
     assert v2.hard_never_across_difference(
         "we have 2 cats and 3 dogs", "we have 3 cats and 2 dogs") == "number"
+    # A following-noun value swap is refused even when the preceding verb is reused.
+    assert v2.hard_never_across_difference(
+        "Alice owns 2 cats; Bob owns 3 dogs",
+        "Alice owns 3 cats; Bob owns 2 dogs") == "number"
+    # Pure clause reordering with differing preceding anchors is a paraphrase.
+    assert v2.hard_never_across_difference(
+        "Alice has 2 cats; Bob owns 3 dogs",
+        "Bob owns 3 dogs; Alice has 2 cats") is None
 
 
 def test_goal_value_rung_matches_restatements_and_refuses_differences():
