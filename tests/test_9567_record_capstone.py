@@ -1839,11 +1839,24 @@ def test_capture_intake_record_store_round_trips_on_the_armed_record(armed):
     assert claimed is not None and claimed.item_id == first.item_id
     assert claimed.state == ci.IntakeState.EXTRACTING.value
     assert claimed.attempts == 1
+    # depth() counts QUEUED rows only: the claimed row is now extracting.
+    assert store.depth() == 1
+    # A fresh claim is not reclaimable — the lease-age cutoff is honoured.
+    assert store.reclaim_stale(base + 10) == 0
+    # put_row is INSERT-IF-ABSENT: re-putting the claimed item must not reset
+    # its state or attempts.
+    store.put(first)
+    still = store.session_item(first.session_id)
+    assert still is not None
+    assert still.state == ci.IntakeState.EXTRACTING.value
+    assert still.attempts == 1
 
     # Capacity release: requeued with the attempt refunded and a backoff gate.
     store.release(
         claimed.item_id, error="capacity", now=base + 3,
         next_attempt_at=base + 100, terminal=False, refund_attempt=True)
+    requeued = store.session_item(first.session_id)
+    assert requeued is not None and requeued.attempts == 0
     claimed_second = store.claim_next(base + 4)
     assert claimed_second is not None and claimed_second.item_id == second.item_id
 
@@ -1865,6 +1878,27 @@ def test_capture_intake_record_store_round_trips_on_the_armed_record(armed):
 
     for item in store.rows(limit=10):
         store.complete(item.item_id)
+    assert store.depth() == 0
+
+    # session_item prefers the LIVE row over a parked one for the same session.
+    # The parked item_id sorts BEFORE the live one so the `CASE WHEN state`
+    # ordering leg — not the item_id tiebreak — is what picks the live row.
+    live = ci.CaptureIntakeItem(
+        item_id=f"item-{tag}-b-live", org_id=org, graph="gname",
+        session_id=f"s-{tag}-shared", staged_path="/tmp/live",
+        content_sha256="c" * 64, enqueued_at=base + 20)
+    parked = ci.CaptureIntakeItem(
+        item_id=f"item-{tag}-a-parked", org_id=org, graph="gname",
+        session_id=f"s-{tag}-shared", staged_path="/tmp/parked",
+        content_sha256="d" * 64, enqueued_at=base + 21)
+    store.put(live)
+    store.put(parked)
+    store.release(parked.item_id, error="quota", now=base + 22,
+                  next_attempt_at=None, terminal=True)
+    picked = store.session_item(live.session_id)
+    assert picked is not None and picked.item_id == live.item_id
+    store.complete(live.item_id)
+    store.complete(parked.item_id)
     assert store.depth() == 0
 
     # Privilege/RLS posture the migration shipped (catches a missing GRANT).
