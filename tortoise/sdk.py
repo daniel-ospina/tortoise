@@ -1567,7 +1567,8 @@ def _enqueue_rehydration(sdk, *, org_id: str, graph_id: str, label: str,
 
         cache_rehydrate.enqueue_rehydration(
             sdk, org_id=org_id, graph_id=graph_id,
-            items=[(label, key) for key in keys])
+            items=[(label, key) for key in keys],
+            tenant_id=_sdk_read_tenant_id(sdk))
     except Exception:  # noqa: BLE001, RUF100 — a repair must never break a read
         _logger.debug("cache rehydrate enqueue failed", exc_info=True)
 
@@ -39389,6 +39390,15 @@ class TortoiseSDK:
                         f"{bound_s:.1f}s — in 'record' mode there is no cache "
                         f"branch, so an absence is NOT established") from bound_miss
                 answer = _cache_answered(FALLBACK_RECORD_BOUND_MISS)
+        if (tenant is not None and answer.served_from == "record"
+                and answer.found):
+            # #16698: a caller-facing read answered from the record is a cache
+            # miss; admission control promotes hot coordinates back into
+            # FalkorDB asynchronously. Never on the internal (`served_out=None`)
+            # accessor (see the #7983 note above).
+            _enqueue_rehydration(
+                self, org_id=tenant[0], graph_id=tenant[1],
+                label="Point", keys=[id])
         served_out.update(answer.as_wire())
         # ⛔ THE SEAM DECIDES HERE, NOT THE DECLARATION. In an armed mode the
         # record was (or could have been) asked, so `answer.not_hot` already
@@ -81199,6 +81209,14 @@ class TortoiseSDK:
         payload = _decode_entity_json_record_props(dict(answer.props))
         if not _payload_visible(payload):
             return {}
+        if (tenant is not None and answer.served_from == "record"
+                and answer.found
+                and answer.matched_label in ENTITY_UNION_LABELS):
+            # #16698: promote an admitted hot record-served entity back into
+            # FalkorDB, using the exact label that answered the union read.
+            _enqueue_rehydration(
+                self, org_id=tenant[0], graph_id=tenant[1],
+                label=answer.matched_label, keys=[id_val])
         return strip_internal_ep_props(
             {**payload, **answer.as_wire()}, visible_ids=_vis,
         )

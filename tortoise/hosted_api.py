@@ -19663,6 +19663,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         return bool(rows)
 
     served = None
+    tenant = None
     if mode != record_serve.MODE_OFF:
         tenant = _resolve_record_tenant(org)
         if tenant is None:
@@ -19898,6 +19899,39 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                 raise HTTPException(status_code=404, detail="Point not found")
             hidden_detail: dict = {"message": "Point not found"} | served.absent_wire()
             raise HTTPException(status_code=404, detail=hidden_detail)
+    if (served is not None and served.served_from == "record"
+            and served.found and tenant is not None):
+        # #16698: a record-served point read is a cache miss. Admission-
+        # controlled promotion back into FalkorDB runs in the background; the
+        # descriptor is built WITHOUT opening an SDK/projection on this thread.
+        try:
+            from types import SimpleNamespace
+
+            from tortoise import cache_rehydrate
+
+            if cache_rehydrate.enabled():
+                if org.get("graph_id"):
+                    target_graph = _data_graph_name(org)
+                    target_ns = None
+                else:
+                    target_graph = _default_graph_name(org)
+                    target_ns = None if target_graph else org.get("org_id")
+                if target_graph is not None or target_ns is not None:
+                    db_uri = os.environ.get("TORTOISE_DB_URI") or None
+                    target = SimpleNamespace(
+                        _db_uri=db_uri,
+                        _db_path=(None if db_uri
+                                  else _resolve_embedded_db_path()),
+                        _namespace=target_ns,
+                        _graph_name=target_graph,
+                        _proj=None,
+                    )
+                    cache_rehydrate.enqueue_rehydration(
+                        target, org_id=tenant[0], graph_id=tenant[1],
+                        items=[("Point", point_id)])
+        except Exception:  # noqa: BLE001, RUF100 — best-effort repair
+            _logger.debug("get_point: cache rehydration enqueue failed",
+                          exc_info=True)
     props = strip_internal_ep_props(dict(props), visible_ids=_vis)
     if served is not None:
         # The attribution is ALWAYS on the wire when the mode is armed — a

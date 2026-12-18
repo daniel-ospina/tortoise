@@ -1580,6 +1580,32 @@ def entity_coverage_complete() -> bool:
                      & set(ENTITY_UNION_ADDRESS_RESIDUALS)))
 
 
+def _read_entity_with_label(conn: Any, *, org_id: str, graph_id: str,
+                            id_val: str,
+                            labels: tuple[str, ...] | None = None
+                            ) -> tuple[str, dict[str, Any]] | None:
+    """As :func:`read_entity`, preserving the matched label alongside props.
+
+    The label is needed internally by callers that must know WHICH entity
+    coordinate the row answered (e.g. cache rehydration keys on
+    ``(label, key)``); it is not a wire field.
+    """
+    from .cache_projection import KEY_PROPERTY
+
+    for label in (labels if labels is not None else ENTITY_UNION_LABELS):
+        key = KEY_PROPERTY.get(label)
+        if not key:
+            raise RecordServeError(
+                f"{label!r} declares no contract key in "
+                f"cache_projection.KEY_PROPERTY — a record read cannot address "
+                f"it, so the coverage declaration (and this call) is wrong")
+        props = read_node(conn, org_id=org_id, graph_id=graph_id,
+                          label=label, key=id_val)
+        if props is not None:
+            return label, props
+    return None
+
+
 def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
                 labels: tuple[str, ...] | None = None
                 ) -> dict[str, Any] | None:
@@ -1648,20 +1674,9 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     — one reader (:func:`read_node`), one row→property map
     (``cache_projection.node_from_row``), no second copy to drift.
     """
-    from .cache_projection import KEY_PROPERTY
-
-    for label in (labels if labels is not None else ENTITY_UNION_LABELS):
-        key = KEY_PROPERTY.get(label)
-        if not key:
-            raise RecordServeError(
-                f"{label!r} declares no contract key in "
-                f"cache_projection.KEY_PROPERTY — a record read cannot address "
-                f"it, so the coverage declaration (and this call) is wrong")
-        props = read_node(conn, org_id=org_id, graph_id=graph_id,
-                          label=label, key=id_val)
-        if props is not None:
-            return props
-    return None
+    hit = _read_entity_with_label(
+        conn, org_id=org_id, graph_id=graph_id, id_val=id_val, labels=labels)
+    return hit[1] if hit is not None else None
 
 
 # ── SKOS taxonomy & tag record reads (#16500) ───────────────────────────────
@@ -2069,6 +2084,9 @@ class ServedAnswer:
     served_from: str
     props: dict[str, Any] | None = None
     fallback_reason: str | None = None
+    #: The record label that answered a union read (internal only — never
+    #: serialized by ``as_wire()`` / ``absent_wire()``).
+    matched_label: str | None = None
 
     def __post_init__(self) -> None:
         if self.served_from not in ("record", "cache"):
@@ -2463,7 +2481,8 @@ def serve_point(*, tenant: tuple[str, str], point_id: str,
     if props is None and mode == MODE_PREFER:
         return _fell_back(FALLBACK_RECORD_MISS)
     return ServedAnswer(read=READ_POINT_BY_ID, coordinate=coordinate,
-                        served_from="record", props=props)
+                        served_from="record", props=props,
+                        matched_label="Point" if props is not None else None)
 
 
 def serve_entity(*, tenant: tuple[str, str], id_val: str,
@@ -2527,11 +2546,11 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     org_id, graph_id = tenant
     opener = connect or open_record
 
-    def _from_record() -> dict[str, Any] | None:
+    def _from_record() -> tuple[str, dict[str, Any]] | None:
         conn = opener(record_dsn)
         try:
-            return read_entity(conn, org_id=org_id, graph_id=graph_id,
-                               id_val=id_val)
+            return _read_entity_with_label(
+                conn, org_id=org_id, graph_id=graph_id, id_val=id_val)
         finally:
             with contextlib.suppress(Exception):
                 conn.close()
@@ -2569,7 +2588,7 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     from .record_projection import RecordProjectionError
 
     try:
-        props = _from_record()
+        hit = _from_record()
     except (AnchorDidNotBind, CacheProjectionError, RecordProjectionError):
         # Structural — see `serve_point`'s identical arm. An anchor that did not
         # restrict, or a row that cannot be projected, means NEITHER store's
@@ -2593,6 +2612,8 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
                 f"branch, so an absence is NOT established") from e
         return _fell_back(FALLBACK_RECORD_UNAVAILABLE)
 
+    props = hit[1] if hit is not None else None
+    matched_label = hit[0] if hit is not None else None
     if props is None:
         if mode == MODE_PREFER:
             return _fell_back(_miss_reason())
@@ -2609,7 +2630,8 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
         return ServedAnswer(read=READ_ENTITY_UNION_BY_ID, coordinate=coordinate,
                             served_from="record", props=None)
     return ServedAnswer(read=READ_ENTITY_UNION_BY_ID, coordinate=coordinate,
-                        served_from="record", props=props)
+                        served_from="record", props=props,
+                        matched_label=matched_label)
 
 
 def serve_point_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:

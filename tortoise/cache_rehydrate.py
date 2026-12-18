@@ -666,7 +666,8 @@ def _run_promotion(*, db_uri: str | None, db_path: str | None,
 
 
 def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
-                        items: Sequence[tuple[str, str]]) -> int:
+                        items: Sequence[tuple[str, str]],
+                        tenant_id: str | None = None) -> int:
     """Admission-control and enqueue background promotions. Returns scheduled.
 
     Never raises: an unarmed or saturated queue simply schedules nothing, and
@@ -686,7 +687,6 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
             return 0
         seen: set[tuple[str, str]] = set()
         scheduled = 0
-        tenant_id = None
         try:
             db_uri, db_path, resolved_graph_name = (
                 _snapshot_projection_target(sdk))

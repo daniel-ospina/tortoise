@@ -669,3 +669,114 @@ def test_fault_in_missing_record_read_path_admits_on_second_touch(monkeypatch):
         assert scheduled == [0, 1], scheduled
     finally:
         sdk.close()
+
+
+# ── 6. record-serve point/entity doors promote hot hits ────────────────────
+
+
+def test_point_record_serve_promotes_hot_hit_and_skips_internal_accessor(
+        monkeypatch):
+    """A caller-facing record hit promotes on 2nd touch; served_out=None does not."""
+    sdk = _fresh_sdk()
+    try:
+        key = "p-record-serve-16698"
+        record = _FakeRecord(
+            rows={("Point", key): _point_row(key, "record served claim")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
+                           record_serve.MODE_RECORD)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+
+        calls: list[dict] = []
+        real_enqueue = cache_rehydrate.enqueue_rehydration
+
+        def _spy_enqueue(sdk_arg, **kwargs):
+            n = real_enqueue(sdk_arg, **kwargs)
+            calls.append({"kwargs": dict(kwargs), "scheduled": n})
+            return n
+
+        monkeypatch.setattr(cache_rehydrate, "enqueue_rehydration", _spy_enqueue)
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            # The internal accessor (served_out=None) is cache-only: no promote.
+            assert sdk._get_point(key) == {}
+            assert calls == [], calls
+            served: dict = {}
+            first = sdk._get_point(key, served_out=served)
+            assert first["id"] == key
+            assert served.get("servedFrom") == "record"
+            second = sdk._get_point(key, served_out={})
+            assert second["id"] == key
+
+        assert [c["scheduled"] for c in calls] == [0, 1], calls
+        assert calls[-1]["kwargs"]["org_id"] == "org1"
+        assert calls[-1]["kwargs"]["graph_id"] == "g1"
+        assert calls[-1]["kwargs"]["items"] == [("Point", key)]
+
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            if (cache_rehydrate.rehydrate_counts()["hydrated"] >= 1
+                    and cache_rehydrate._PENDING == 0):
+                break
+            time.sleep(0.05)
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] >= 1
+        rows = sdk._get_proj().g._query(
+            "MATCH (n:Point {id: $id}) RETURN n.id",
+            params={"id": key}).result_set
+        assert rows and rows[0][0] == key
+    finally:
+        sdk.close()
+
+
+def test_entity_record_serve_promotes_hot_hit_and_skips_invisible(monkeypatch):
+    """A visible record hit promotes with its matched label; hidden never does."""
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    sdk = _fresh_sdk()
+    try:
+        key = "o-record-serve-16698"
+        record = _FakeRecord(
+            rows={("Object", key): _object_row(key, "Record Serve Corp")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
+                           record_serve.MODE_RECORD)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+
+        calls: list[dict] = []
+        real_enqueue = cache_rehydrate.enqueue_rehydration
+
+        def _spy_enqueue(sdk_arg, **kwargs):
+            n = real_enqueue(sdk_arg, **kwargs)
+            calls.append({"kwargs": dict(kwargs), "scheduled": n})
+            return n
+
+        monkeypatch.setattr(cache_rehydrate, "enqueue_rehydration", _spy_enqueue)
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            # A withheld entity is filtered after the record read and before
+            # any promotion — it must never be enqueued.
+            with ep_visibility_scope(["some-other-id"]):
+                assert sdk.get_entity(key) == {}
+                assert calls == [], calls
+            first = sdk.get_entity(key)
+            assert first["id"] == key
+            assert first.get("servedFrom") == "record"
+            second = sdk.get_entity(key)
+            assert second["id"] == key
+
+        assert [c["scheduled"] for c in calls] == [0, 1], calls
+        assert calls[-1]["kwargs"]["items"] == [("Object", key)]
+
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            if (cache_rehydrate.rehydrate_counts()["hydrated"] >= 1
+                    and cache_rehydrate._PENDING == 0):
+                break
+            time.sleep(0.05)
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] >= 1
+        rows = sdk._get_proj().g._query(
+            "MATCH (n:Object {id: $id}) RETURN n.id",
+            params={"id": key}).result_set
+        assert rows and rows[0][0] == key
+    finally:
+        sdk.close()
