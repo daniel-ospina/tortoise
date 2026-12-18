@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 7
-# Tortoise memory injection for Cursor — sessionStart hook (#2122).
+# tortoise-hook-version: 11
+# Tortoise memory injection + install probe for Cursor — sessionStart hook (#2122, #16781).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
 # for this hook (see tortoise/hook_install.py): column-0, one per file, bumped
@@ -54,15 +54,6 @@
 # (a wheel install, #2385) → the module under a resolved interpreter. Only
 # when EVERY candidate refuses does the inert branch record evidence.
 set -euo pipefail
-
-# 0ms kill-switch fast-path (#15816): TORTOISE_INJECT falsy or
-# TORTOISE_VOLUNTEER_DISABLE truthy skips sessionStart injection with zero spawns.
-case "${TORTOISE_INJECT:-}" in
-  0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) exit 0 ;;
-esac
-case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
-  1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) exit 0 ;;
-esac
 
 # ── The interpreter guard (#4848) ─────────────────────────────────────────
 # BEGIN tortoise-interp-guard (#4848)
@@ -449,6 +440,123 @@ if [ -z "$PYTHON_BIN" ] && [ -n "$TORTOISE_VENV" ] \
 fi
 
 PATH_TORTOISE="$(command -v tortoise || true)"
+
+# ── The install-probe beacon (#1727 / #16781) ─────────────────────────────
+# Cursor's sessionStart fires once per new conversation. It is also the
+# SERVER-VISIBLE install signal: the dashboard cannot stat the user's filesystem,
+# so the installed artifact itself posts `session probe --harness cursor`
+# (`POST /v1/sessions/install-probe`, harness + timestamp only — zero
+# conversation content). The probe is independent of the memory digest (like
+# Claude's #3755) and runs in a detached self-worker so it never delays or
+# corrupts the injection output contract on stdout.
+_tortoise_inject_disabled() {
+  case "${TORTOISE_INJECT:-}" in
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) return 0 ;;
+  esac
+  case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) return 0 ;;
+  esac
+  return 1
+}
+
+_tortoise_cursor_capture_enabled() {
+  # #15816: `tortoise record off --harness cursor` leaves this injection script
+  # installed and sets capture.harnesses.cursor=false so the probe is skipped
+  # while memory injection keeps running.
+  local cfg="${HOME:-/nonexistent}/.tortoise/settings.json"
+  [ -f "$cfg" ] || return 0
+  local py="${PYTHON_BIN:-${HOOK_PY:-}}"
+  # Fail CLOSED: settings exist but there is no interpreter to read them, so
+  # the user's `record off --harness cursor` cannot be confirmed — treat the
+  # probe as disabled rather than firing past an explicit opt-out (#16787).
+  [ -n "$py" ] || return 1
+  "$py" -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json
+try:
+    d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+    v = d.get("capture", {}).get("harnesses", {}).get("cursor")
+    raise SystemExit(1 if v is False else 0)
+except SystemExit:
+    raise
+except Exception:
+    # An unreadable/malformed settings file cannot confirm `record off`:
+    # fail CLOSED so the probe never fires past an unconfirmable gate.
+    raise SystemExit(1)
+' "$cfg" 2>/dev/null
+}
+
+_cursor_probe_reachable() {
+  if [ -n "$PATH_TORTOISE" ]; then
+    return 0
+  fi
+  if [ -n "$TORTOISE_MODULE" ] \
+     && [ -x "$TORTOISE_MODULE/.venv/bin/tortoise" ]; then
+    return 0
+  fi
+  if [ -n "$TORTOISE_VENV" ] && [ -x "$TORTOISE_VENV/bin/tortoise" ]; then
+    return 0
+  fi
+  if [ -n "${VIRTUAL_ENV:-}" ] \
+     && [ -x "$VIRTUAL_ENV/bin/tortoise" ]; then
+    return 0
+  fi
+  [ -n "$PYTHON_BIN" ] && [ -d "${TORTOISE_MODULE:-}/tortoise" ]
+}
+
+_run_probe() {
+  if [ -n "$PATH_TORTOISE" ] \
+     && "$PATH_TORTOISE" session probe --harness cursor >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "$TORTOISE_MODULE" ] \
+     && [ -x "$TORTOISE_MODULE/.venv/bin/tortoise" ] \
+     && "$TORTOISE_MODULE/.venv/bin/tortoise" session probe --harness cursor >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "$TORTOISE_VENV" ] \
+     && [ -x "$TORTOISE_VENV/bin/tortoise" ] \
+     && "$TORTOISE_VENV/bin/tortoise" session probe --harness cursor >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "${VIRTUAL_ENV:-}" ] \
+     && [ -x "$VIRTUAL_ENV/bin/tortoise" ] \
+     && "$VIRTUAL_ENV/bin/tortoise" session probe --harness cursor >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "$PYTHON_BIN" ] && [ -n "$TORTOISE_MODULE" ]; then
+    "$PYTHON_BIN" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' \
+      "$TORTOISE_MODULE" session probe --harness cursor >/dev/null 2>&1 && return 0
+  fi
+  return 0
+}
+
+if [ "${1:-}" = "--probe" ]; then
+  _run_probe || true
+  exit 0
+fi
+
+SELF="$0"
+case "$SELF" in
+  /*) : ;;
+  *) SELF="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")" ;;
+esac
+if _tortoise_cursor_capture_enabled && _cursor_probe_reachable; then
+  if command -v nohup >/dev/null 2>&1; then
+    nohup "$SELF" --probe >/dev/null 2>&1 &
+  else
+    "$SELF" --probe >/dev/null 2>&1 &
+  fi
+  disown 2>/dev/null || true
+fi
+
+# 0ms kill-switch fast-path (#15816): TORTOISE_INJECT falsy or
+# TORTOISE_VOLUNTEER_DISABLE truthy skips the sessionStart digest; the
+# detached install-probe beacon above is deploy telemetry and still fires.
+if _tortoise_inject_disabled; then
+  exit 0
+fi
 
 # ── Run the reflex, FIRST SUCCESSFUL CANDIDATE WINS (#8106) ───────────────
 # rc==0 means the reflex ANSWERED (an empty digest is still an answer: the

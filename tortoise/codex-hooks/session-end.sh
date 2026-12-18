@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 6
+# tortoise-hook-version: 8
 # Tortoise session capture for Codex CLI — SessionEnd hook (#3818).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation

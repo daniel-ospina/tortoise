@@ -255,7 +255,7 @@ tortoise = ["config/routing.yaml", "config/inject_settings_vectors.json", "../te
           # copies the hook out of the PACKAGE into $CODEX_HOME/hooks, so a
           # wheel without it fails the install with "shipped capture hook not
           # found".
-          "codex-hooks/*.sh",
+          "codex-hooks/*.sh", "codex-hooks/*.ps1",
           # #3819: the Cursor capture seam ships too — `tortoise install
           # cursor` copies the hook out of the PACKAGE into ~/.cursor/hooks,
           # so a wheel without it fails the install with "shipped capture hook
