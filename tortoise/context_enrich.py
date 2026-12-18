@@ -277,7 +277,7 @@ def _rewrite_one(
     # the boundary's nonce is a hash of the body, so the body cannot close it.
     # `_SYSTEM_PROMPT` (plus the target clause) stays the trusted side the
     # clause points at ("the ones we wrote in this prompt's own instructions
-    # and the OUTPUT CONTRACT"). Tests:
+    # and, where present, the OUTPUT CONTRACT"). Tests:
     # `test_the_rewrite_prompt_frames_the_window_as_untrusted_data` and
     # `test_a_captured_turn_cannot_close_the_untrusted_block`.
     # ⛔ The first name is exactly as the test is NAMED — an earlier version of
