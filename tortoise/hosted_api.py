@@ -3090,6 +3090,62 @@ async def _capture_intake_status(org: dict, session_id: str) -> dict | None:
     return clean
 
 
+# ── #15903 (Wave 4A): decoupled memory consolidation periodic worker ─────────
+def _memory_consolidation_sweep_pass() -> dict:
+    """Run one deterministic consolidation cycle for every registered org."""
+    from tortoise.memory_consolidation import run_consolidation_cycle
+
+    summary = {
+        "orgs": 0,
+        "proposals_written": 0,
+        "clarify_queued": 0,
+        "errors": 0,
+    }
+    existing = None  # None = no gate (Supabase mode)
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if not is_supabase_enabled():
+        existing = _registry_existing_graphs()
+        if existing is None:
+            _logger.warning("memory consolidation sweep skipped: registry graph probe failed")
+            return summary
+    for org in (_iter_registered_orgs() or []):
+        if existing is not None and f"org_{org['org_id']}" not in existing:
+            continue
+        summary["orgs"] += 1
+        try:
+            sdk = _org_sdk(org["org_id"], namespace=org.get("graph_name"))
+            res = run_consolidation_cycle(sdk)
+            summary["proposals_written"] += int(res.get("proposals_written", 0))
+            summary["clarify_queued"] += int(res.get("clarify_queued", 0))
+        except Exception as exc:
+            summary["errors"] += 1
+            _logger.warning(
+                "memory consolidation skipped for %s: %s",
+                org.get("org_id"), exc,
+            )
+    return summary
+
+
+async def _memory_consolidation_sweep_loop(interval: float) -> None:
+    """Periodic trigger for the decoupled memory consolidation worker (#15903).
+
+    Sleeps first so startup never blocks on a fleet-wide pass; each pass runs
+    off the event loop through the daemon worker and is guarded so one raising
+    pass cannot end the ``while True``.
+    """
+    while True:
+        await asyncio.sleep(interval)
+        await _guarded_step(
+            "memory consolidation sweep",
+            functools.partial(
+                run_on_daemon_worker,
+                _memory_consolidation_sweep_pass,
+                name="tortoise-boot-sweep",
+            ),
+        )
+
+
 def _capture_intake_fault_is_a_condition(exc: BaseException) -> bool:
     """Is this drain fault a CONDITION (defer, no attempt charged)?
 
@@ -5420,6 +5476,10 @@ _LIVENESS_TASK_ATTRS = (
     # re-entry (TestClient restart) armed a SECOND sweep over the module-global
     # tenant registry, doubling drain kicks for every tenant.
     "_capture_intake_sweep_task",
+    # #15903: the decoupled memory consolidation periodic worker. Without a
+    # production trigger the Clarify queue is never populated and no autonomous
+    # Emerging proposal is ever written.
+    "_memory_consolidation_sweep_task",
 )
 
 
@@ -6296,6 +6356,22 @@ async def _lifespan(app):
                 "capture intake sweep not started — a queue stranded by a "
                 "restart resumes only when its tenant captures again: %s",
                 exc, exc_info=True)
+
+        # ── #15903 (Wave 4A): decoupled memory consolidation periodic worker.
+        # Its OWN try so a bad config disables only this sweep.
+        try:
+            from tortoise.memory_consolidation import sweep_interval_s as _mc_interval_s
+
+            _mc_interval = _mc_interval_s()
+            _logger.info("memory consolidation sweep armed: interval=%ss", _mc_interval)
+            app.state._memory_consolidation_sweep_task = \
+                asyncio.get_event_loop().create_task(
+                    _memory_consolidation_sweep_loop(_mc_interval))
+        except Exception as exc:
+            _logger.error(
+                "memory consolidation sweep not started — the Clarify queue "
+                "will never be populated and autonomous consolidation proposals "
+                "will not be written: %s", exc, exc_info=True)
 
         # ── #16575: mount runtime-registered analytic-feed routers once per app.
         from tortoise.connectors.analytic_base import mount_analytic_routers

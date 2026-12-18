@@ -3045,6 +3045,275 @@ async def post_restore_supersession(
     )
 
 
+# ── Wave 4A (#15903): Low-Fatigue VOI-Ranked Clarify Queue ───────────────────
+
+class ClarifyBatchAcceptRequest(BaseModel):
+    item_ids: list[str] | None = Field(default=None, max_length=50)
+    min_confidence: float = Field(default=0.85, ge=0.0, le=1.0)
+    graph_id: str | None = None
+
+
+class ClarifySnoozeRequest(BaseModel):
+    days: int = Field(default=14, ge=1, le=365)
+    mute: bool = False
+    graph_id: str | None = None
+
+
+class ClarifyDismissRequest(BaseModel):
+    graph_id: str | None = None
+
+
+@router.get("/sense-making/clarify")
+async def get_clarify_queue(
+    limit: int = Query(default=5, ge=0, le=50),
+    include_snoozed: bool = Query(default=False),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Return caller-visible VOI-ranked Clarify queue (#15903)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.clarify_list", graph_id=graph_id
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import list_clarify_queue
+
+        res = list_clarify_queue(
+            sdk,
+            visibility=visibility,
+            limit=limit,
+            include_snoozed=include_snoozed,
+            graph_id=scoped_org.get("graph_id"),
+            hosted=True,
+        )
+        promo_policy = _resolve_promotion_authority(scoped_org)
+        write_policy = _resolve_write_authority(scoped_org)
+        for item in res["items"]:
+            eids = item.get("entity_ids") or ()
+            if item.get("kind") == "merge_entities":
+                gate_ids: list[str] = []
+                for eid in eids:
+                    if isinstance(eid, str) and eid and eid not in gate_ids:
+                        gate_ids.append(eid)
+                payload = item.get("payload")
+                if isinstance(payload, dict):
+                    for key in ("survivor_id", "candidate_id"):
+                        val = payload.get(key)
+                        if isinstance(val, str) and val and val not in gate_ids:
+                            gate_ids.append(val)
+            else:
+                gate_ids = [eids[0]] if eids else [item["id"]]
+            per_id_caps = [
+                resolve_item_capabilities(
+                    gid,
+                    can_write=bool(capabilities.get("can_write")),
+                    promotion_policy=promo_policy,
+                    write_authority_policy=write_policy,
+                )
+                for gid in gate_ids
+            ]
+            keys = set().union(*(c.keys() for c in per_id_caps)) if per_id_caps else set()
+            item["capabilities"] = {
+                k: all(bool(c.get(k)) for c in per_id_caps) for k in keys
+            }
+        return res
+
+    res = await _run_read(scoped_org, _do, op="sense_making.clarify_list")
+    res["capabilities"] = capabilities
+    res["workspace_url"] = build_workspace_url(
+        "data-model",
+        None,
+        graph_id=scoped_org.get("graph_id"),
+        drawer="clarify",
+        hosted=True,
+    )
+    return res
+
+
+@router.post("/sense-making/clarify/batch-accept")
+async def post_clarify_batch_accept(
+    request: Request,
+    req: ClarifyBatchAcceptRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Accept caller-visible high-confidence (>=0.85) or explicit Clarify items (#15903)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.clarify_batch_accept",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import (
+            BATCH_ACCEPT_CONFIDENCE_FLOOR,
+            batch_accept_clarify_items,
+            list_clarify_queue,
+        )
+
+        explicit_ids = list(req.item_ids) if (req and req.item_ids is not None) else None
+        min_conf = (
+            float(req.min_confidence)
+            if req is not None
+            else BATCH_ACCEPT_CONFIDENCE_FLOOR
+        )
+
+        # Gate merge/promotion items on promotion authority across the EXACT
+        # candidate set (no truncation mismatch) and EVERY mutated entity ID.
+        visible_queue = list_clarify_queue(
+            sdk,
+            visibility=visibility,
+            limit=None,
+            include_snoozed=False,
+            graph_id=scoped_org.get("graph_id"),
+            hosted=True,
+        )["items"]
+        target_items = [
+            it
+            for it in visible_queue
+            if (
+                it["id"] in explicit_ids
+                if explicit_ids is not None
+                else float(it["confidence"]) >= min_conf
+            )
+        ]
+
+        def _authorize_candidate(it: Mapping[str, Any]) -> None:
+            if it.get("kind") == "merge_entities":
+                gate_ids: list[str] = []
+                for eid in it.get("entity_ids") or ():
+                    if isinstance(eid, str) and eid and eid not in gate_ids:
+                        gate_ids.append(eid)
+                payload = it.get("payload")
+                if isinstance(payload, dict):
+                    for key in ("survivor_id", "candidate_id"):
+                        val = payload.get(key)
+                        if isinstance(val, str) and val and val not in gate_ids:
+                            gate_ids.append(val)
+                for eid in gate_ids:
+                    _require_promote_capability(scoped_org, capabilities, eid)
+
+        target_ids = [it["id"] for it in target_items]
+        if target_ids:
+            res = batch_accept_clarify_items(
+                sdk,
+                item_ids=target_ids,
+                min_confidence=min_conf,
+                visibility=visibility,
+                actor_id=scoped_org.get("actor_user_id"),
+                authorize=_authorize_candidate,
+            )
+        else:
+            res = {"accepted_ids": [], "skipped_ids": [], "count": 0, "results": []}
+        ws_url = build_workspace_url(
+            "data-model",
+            None,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="clarify",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": capabilities, "workspace_url": ws_url},
+            0,
+            "clarify",
+            ",".join(res["accepted_ids"][:5]) or "batch",
+            {"accepted_count": res["count"]},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.clarify_batch_accept", check_limit=True
+    )
+
+
+@router.post("/sense-making/clarify/{item_id}/snooze")
+async def post_clarify_snooze(
+    item_id: str,
+    request: Request,
+    req: ClarifySnoozeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Snooze a Clarify item (default 14 days) or mute it (#15903)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.clarify_snooze",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import DEFAULT_SNOOZE_DAYS, snooze_clarify_item
+
+        days = int(req.days) if req is not None else DEFAULT_SNOOZE_DAYS
+        mute = bool(req.mute) if req is not None else False
+        res = snooze_clarify_item(
+            sdk,
+            item_id,
+            days=days,
+            mute=mute,
+            visibility=visibility,
+        )
+        ws_url = build_workspace_url(
+            "data-model",
+            None,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="clarify",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": capabilities, "workspace_url": ws_url},
+            0,
+            "clarify",
+            item_id,
+            {"days": days, "mute": mute},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.clarify_snooze", check_limit=True
+    )
+
+
+@router.post("/sense-making/clarify/{item_id}/dismiss")
+async def post_clarify_dismiss(
+    item_id: str,
+    request: Request,
+    req: ClarifyDismissRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Dismiss a Clarify item cleanly (#15903)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.clarify_dismiss",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import dismiss_clarify_item
+
+        res = dismiss_clarify_item(sdk, item_id, visibility=visibility)
+        ws_url = build_workspace_url(
+            "data-model",
+            None,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="clarify",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": capabilities, "workspace_url": ws_url},
+            0,
+            "clarify",
+            item_id,
+            None,
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.clarify_dismiss", check_limit=True
+    )
+
+
 # ── Canonical Systems of Record & Drift Engine (#16682 / Wave 3C.1) ──────────
 
 

@@ -15216,6 +15216,22 @@ def _build_ui_enrichment_sync(
         projected = sense_making._project_node(raw_props, labels, registry=reg)
         if visibility is not None and not sense_making._admit_node(visibility, projected["id"]):
             return None, None
+        # #15903 (Wave 4A): emit at most 1 concise plain-English Clarify volunteer
+        # nudge + ?drawer=clarify URL when a caller-visible high-VOI item exists.
+        clarify_nudge: dict[str, Any] | None = None
+        try:
+            from tortoise.memory_consolidation import top_clarify_nudge_for_entity
+
+            clarify_nudge = top_clarify_nudge_for_entity(
+                s,
+                projected["id"],
+                visibility=visibility,
+                graph_id=graph_id,
+                hosted=hosted,
+            )
+        except Exception:
+            clarify_nudge = None
+
         route_kind = _classify_workspace_route_kind(
             projected["kind"],
             layer=projected["layer"],
@@ -15239,22 +15255,44 @@ def _build_ui_enrichment_sync(
             else None
         )
         if route_kind in ("goals", "work"):
-            ws_url = sense_making.build_workspace_url(
-                route_kind, eid, graph_id=graph_id, drawer=drift_drawer, hosted=hosted
+            ws_url = (
+                sense_making.build_workspace_url(
+                    route_kind, eid, graph_id=graph_id, drawer=drift_drawer, hosted=hosted
+                )
+                if drift_drawer
+                else (
+                    clarify_nudge["workspace_url"]
+                    if clarify_nudge and clarify_nudge.get("workspace_url")
+                    else sense_making.build_workspace_url(
+                        route_kind, eid, graph_id=graph_id, hosted=hosted
+                    )
+                )
             )
             cascade = sense_making.goal_cascade_projection(
                 s, eid, depth=2, visibility=visibility
             )
-            out = {
+            out: dict[str, Any] = {
                 **cascade,
                 "kind": "goal_cascade",
                 "workspaceUrl": ws_url,
             }
             if drift_state is not None and drift_state.get("status") == "drift":
                 out["canonicalDrift"] = _drift_ui_summary(drift_state)
+            if clarify_nudge is not None:
+                out["clarify_nudge"] = clarify_nudge
             return out, ws_url
-        ws_url = sense_making.build_workspace_url(
-            route_kind, eid, graph_id=graph_id, drawer=drift_drawer, hosted=hosted
+        ws_url = (
+            sense_making.build_workspace_url(
+                route_kind, eid, graph_id=graph_id, drawer=drift_drawer, hosted=hosted
+            )
+            if drift_drawer
+            else (
+                clarify_nudge["workspace_url"]
+                if clarify_nudge and clarify_nudge.get("workspace_url")
+                else sense_making.build_workspace_url(
+                    route_kind, eid, graph_id=graph_id, hosted=hosted
+                )
+            )
         )
         out = {
             "kind": "entity_summary",
@@ -15263,6 +15301,8 @@ def _build_ui_enrichment_sync(
         }
         if drift_state is not None and drift_state.get("status") == "drift":
             out["canonicalDrift"] = _drift_ui_summary(drift_state)
+        if clarify_nudge is not None:
+            out["clarify_nudge"] = clarify_nudge
         return out, ws_url
 
     if name == "tortoise_write_question":
@@ -15427,6 +15467,26 @@ def _build_ui_enrichment_sync(
                         "drift": drift_meta,
                         "workspaceUrl": ws_url,
                     }, ws_url
+                # #15903 (Wave 4A): max 1 caller-visible Clarify volunteer nudge
+                try:
+                    from tortoise.memory_consolidation import top_clarify_nudge_for_entity
+
+                    clarify_nudge = top_clarify_nudge_for_entity(
+                        _get_org_sdk(),
+                        cand_id,
+                        visibility=visibility,
+                        graph_id=graph_id,
+                        hosted=hosted,
+                    )
+                    if clarify_nudge is not None:
+                        nudge_url = clarify_nudge.get("workspace_url") or ws_url
+                        return {
+                            "kind": "clarify_nudge",
+                            "clarify_nudge": clarify_nudge,
+                            "workspaceUrl": nudge_url,
+                        }, nudge_url
+                except Exception:
+                    pass
                 return None, ws_url
         arg_kind = (arguments or {}).get("kind")
         if isinstance(arg_kind, str) and arg_kind.strip():
