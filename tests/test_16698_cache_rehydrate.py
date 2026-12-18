@@ -635,7 +635,7 @@ def test_fault_in_promotion_survives_closed_request_sdk(monkeypatch):
         _db_uri=None, _db_path=None, _namespace=None, _graph_name=None,
         _proj=None, _t_closed=False,
         _get_proj=lambda: stub_get_proj_calls.append(True))
-    borrowed_key = "p-borrowed-closed-16698"
+    borrowed_pid = "p-borrowed-closed-16698"
     borrowed_gate = threading.Event()
     monkeypatch.setattr(cache_rehydrate, "_executor",
                         lambda: _gate_executor(borrowed_gate))
@@ -643,10 +643,10 @@ def test_fault_in_promotion_survives_closed_request_sdk(monkeypatch):
     try:
         # First touch primes admission; the enqueue below is the second touch.
         assert not cache_rehydrate.record_touch_and_should_admit(
-            "org1", "g1", "Point", borrowed_key, immediate=False)
+            "org1", "g1", "Point", borrowed_pid, immediate=False)
         scheduled = cache_rehydrate.enqueue_rehydration(
             stub_sdk, org_id="org1", graph_id="g1",
-            items=[("Point", borrowed_key)])
+            items=[("Point", borrowed_pid)])
         assert scheduled == 1
         stub_sdk._t_closed = True
         borrowed_gate.set()
@@ -748,9 +748,9 @@ def test_point_record_serve_promotes_hot_hit_and_skips_internal_accessor(
     """A caller-facing record hit promotes on 2nd touch; served_out=None does not."""
     sdk = _fresh_sdk()
     try:
-        key = "p-record-serve-16698"
+        point_id = "p-record-serve-16698"
         record = _FakeRecord(
-            rows={("Point", key): _point_row(key, "record served claim")})
+            rows={("Point", point_id): _point_row(point_id, "record served claim")})
         _install_record(monkeypatch, record)
         monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
                            record_serve.MODE_RECORD)
@@ -768,19 +768,19 @@ def test_point_record_serve_promotes_hot_hit_and_skips_internal_accessor(
 
         with record_writer.use_record_tenant("org1", "g1"):
             # The internal accessor (served_out=None) is cache-only: no promote.
-            assert sdk._get_point(key) == {}
+            assert sdk._get_point(point_id) == {}
             assert calls == [], calls
             served: dict = {}
-            first = sdk._get_point(key, served_out=served)
-            assert first["id"] == key
+            first = sdk._get_point(point_id, served_out=served)
+            assert first["id"] == point_id
             assert served.get("servedFrom") == "record"
-            second = sdk._get_point(key, served_out={})
-            assert second["id"] == key
+            second = sdk._get_point(point_id, served_out={})
+            assert second["id"] == point_id
 
         assert [c["scheduled"] for c in calls] == [0, 1], calls
         assert calls[-1]["kwargs"]["org_id"] == "org1"
         assert calls[-1]["kwargs"]["graph_id"] == "g1"
-        assert calls[-1]["kwargs"]["items"] == [("Point", key)]
+        assert calls[-1]["kwargs"]["items"] == [("Point", point_id)]
 
         deadline = time.time() + 8.0
         while time.time() < deadline:
@@ -791,8 +791,8 @@ def test_point_record_serve_promotes_hot_hit_and_skips_internal_accessor(
         assert cache_rehydrate.rehydrate_counts()["hydrated"] >= 1
         rows = sdk._get_proj().g._query(
             "MATCH (n:Point {id: $id}) RETURN n.id",
-            params={"id": key}).result_set
-        assert rows and rows[0][0] == key
+            params={"id": point_id}).result_set
+        assert rows and rows[0][0] == point_id
     finally:
         sdk.close()
 
@@ -803,9 +803,9 @@ def test_entity_record_serve_promotes_hot_hit_and_skips_invisible(monkeypatch):
 
     sdk = _fresh_sdk()
     try:
-        key = "o-record-serve-16698"
+        entity_id = "o-record-serve-16698"
         record = _FakeRecord(
-            rows={("Object", key): _object_row(key, "Record Serve Corp")})
+            rows={("Object", entity_id): _object_row(entity_id, "Record Serve Corp")})
         _install_record(monkeypatch, record)
         monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
                            record_serve.MODE_RECORD)
@@ -825,16 +825,16 @@ def test_entity_record_serve_promotes_hot_hit_and_skips_invisible(monkeypatch):
             # A withheld entity is filtered after the record read and before
             # any promotion — it must never be enqueued.
             with ep_visibility_scope(["some-other-id"]):
-                assert sdk.get_entity(key) == {}
+                assert sdk.get_entity(entity_id) == {}
                 assert calls == [], calls
-            first = sdk.get_entity(key)
-            assert first["id"] == key
+            first = sdk.get_entity(entity_id)
+            assert first["id"] == entity_id
             assert first.get("servedFrom") == "record"
-            second = sdk.get_entity(key)
-            assert second["id"] == key
+            second = sdk.get_entity(entity_id)
+            assert second["id"] == entity_id
 
         assert [c["scheduled"] for c in calls] == [0, 1], calls
-        assert calls[-1]["kwargs"]["items"] == [("Object", key)]
+        assert calls[-1]["kwargs"]["items"] == [("Object", entity_id)]
 
         deadline = time.time() + 8.0
         while time.time() < deadline:
@@ -845,8 +845,8 @@ def test_entity_record_serve_promotes_hot_hit_and_skips_invisible(monkeypatch):
         assert cache_rehydrate.rehydrate_counts()["hydrated"] >= 1
         rows = sdk._get_proj().g._query(
             "MATCH (n:Object {id: $id}) RETURN n.id",
-            params={"id": key}).result_set
-        assert rows and rows[0][0] == key
+            params={"id": entity_id}).result_set
+        assert rows and rows[0][0] == entity_id
     finally:
         sdk.close()
 
@@ -859,9 +859,9 @@ def test_point_record_serve_skips_already_resident_until_evicted(monkeypatch):
 
     sdk = _fresh_sdk()
     try:
-        key = "p-resident-16698"
+        point_id = "p-resident-16698"
         record = _FakeRecord(
-            rows={("Point", key): _point_row(key, "resident claim")})
+            rows={("Point", point_id): _point_row(point_id, "resident claim")})
         _install_record(monkeypatch, record)
         monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
                            record_serve.MODE_RECORD)
@@ -871,10 +871,10 @@ def test_point_record_serve_skips_already_resident_until_evicted(monkeypatch):
         proj = sdk._get_proj()
         proj.g._query(
             "CREATE (n:Point {id: $id, content: $content})",
-            params={"id": key, "content": "resident claim"})
+            params={"id": point_id, "content": "resident claim"})
         node_id = proj.g._query(
             "MATCH (n:Point {id: $id}) RETURN id(n)",
-            params={"id": key}).result_set[0][0]
+            params={"id": point_id}).result_set[0][0]
 
         hydrate_calls: list[tuple[str, str]] = []
         real_hydrate = cache_rehydrate.hydrate_node_closure
@@ -905,16 +905,16 @@ def test_point_record_serve_skips_already_resident_until_evicted(monkeypatch):
             pytest.fail("background rehydration did not drain")
 
         with record_writer.use_record_tenant("org1", "g1"):
-            assert sdk._get_point(key, served_out={})["id"] == key
-            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
             _wait_pending()
             assert hydrate_calls == [], hydrate_calls
             assert cache_rehydrate.rehydrate_counts()["hydrated"] == 0
             assert cache_rehydrate.rehydrate_counts()["skipped_resident"] >= 1
 
             resident_skips = cache_rehydrate.rehydrate_counts()["skipped_resident"]
-            assert sdk._get_point(key, served_out={})["id"] == key
-            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
             assert scheduled[-2:] == [0, 0], scheduled
             assert cache_rehydrate.rehydrate_counts()["skipped_resident"] >= (
                 resident_skips + 2)
@@ -923,25 +923,25 @@ def test_point_record_serve_skips_already_resident_until_evicted(monkeypatch):
             scope = cache_rehydrate._target_scope(
                 sdk._db_uri, sdk._db_path, sdk)
             assert cache_rehydrate._is_known_resident(
-                scope, graph_name, "Point", key) is True
+                scope, graph_name, "Point", point_id) is True
             cache_evictor._delete_nodes(
                 sdk._get_proj().g,
                 [cache_evictor.Candidate(
-                    node_id=int(node_id), key=key, population="Point")],
+                    node_id=int(node_id), key=point_id, population="Point")],
                 "id")
             assert cache_rehydrate._is_known_resident(
-                scope, graph_name, "Point", key) is False
+                scope, graph_name, "Point", point_id) is False
 
-            assert sdk._get_point(key, served_out={})["id"] == key
-            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
         assert scheduled[-2:] == [0, 1], scheduled
         _wait_pending()
         assert len(hydrate_calls) == 1, hydrate_calls
         assert cache_rehydrate.rehydrate_counts()["hydrated"] == 1
         rows = sdk._get_proj().g._query(
             "MATCH (n:Point {id: $id}) RETURN n.id",
-            params={"id": key}).result_set
-        assert rows and rows[0][0] == key
+            params={"id": point_id}).result_set
+        assert rows and rows[0][0] == point_id
     finally:
         sdk.close()
 
@@ -950,10 +950,10 @@ def test_unverified_probe_backlog_never_starves_confirmed_misses(monkeypatch):
     """A saturated unverified backlog refuses unverified probes but admits confirmed misses."""
     sdk = _fresh_sdk()
     try:
-        unverified_key = "p-unverified-16698"
-        confirmed_key = "p-confirmed-16698"
+        unverified_pid = "p-unverified-16698"
+        confirmed_pid = "p-confirmed-16698"
         record = _FakeRecord(
-            rows={("Point", confirmed_key): _point_row(confirmed_key, "confirmed")})
+            rows={("Point", confirmed_pid): _point_row(confirmed_pid, "confirmed")})
         _install_record(monkeypatch, record)
         monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
 
@@ -974,7 +974,7 @@ def test_unverified_probe_backlog_never_starves_confirmed_misses(monkeypatch):
             skipped_before = cache_rehydrate.rehydrate_counts()["skipped_admission"]
             assert cache_rehydrate.enqueue_rehydration(
                 sdk, org_id="org1", graph_id="g1",
-                items=[("Point", unverified_key)],
+                items=[("Point", unverified_pid)],
                 verify_absent=True) == 0
             assert cache_rehydrate.rehydrate_counts()["skipped_admission"] == (
                 skipped_before + 1)
@@ -982,15 +982,15 @@ def test_unverified_probe_backlog_never_starves_confirmed_misses(monkeypatch):
             # First touch primes admission; the confirmed-miss enqueue is the
             # second touch and must still schedule despite the unverified backlog.
             assert not cache_rehydrate.record_touch_and_should_admit(
-                "org1", "g1", "Point", confirmed_key, immediate=False)
+                "org1", "g1", "Point", confirmed_pid, immediate=False)
             assert cache_rehydrate.enqueue_rehydration(
                 sdk, org_id="org1", graph_id="g1",
-                items=[("Point", confirmed_key)],
+                items=[("Point", confirmed_pid)],
                 verify_absent=False) == 1
             assert len(submitted) == 1
             _fn, _args, kwargs = submitted[0]
             assert kwargs["verify_absent"] is False
-            assert kwargs["key"] == confirmed_key
+            assert kwargs["key"] == confirmed_pid
         finally:
             cache_rehydrate._PENDING = 0
             cache_rehydrate._PENDING_UNVERIFIED = 0
@@ -1076,10 +1076,10 @@ def test_record_only_points_are_never_hydrated_as_seed_or_neighbor(monkeypatch):
 
     sdk = _fresh_sdk()
     try:
-        key = "p-record-only-16698"
+        point_id = "p-record-only-16698"
         record = _FakeRecord(
-            rows={("Point", key): _point_row(
-                key, "episodic turn", cache_tier="record_only")})
+            rows={("Point", point_id): _point_row(
+                point_id, "episodic turn", cache_tier="record_only")})
         _install_record(monkeypatch, record)
         _arm_partial_residency(sdk, monkeypatch)
         monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
@@ -1098,17 +1098,17 @@ def test_record_only_points_are_never_hydrated_as_seed_or_neighbor(monkeypatch):
 
         with record_writer.use_record_tenant("org1", "g1"):
             # Door 1: graph-walk seed.
-            res = sdk._recall_subgraph(key, depth=1, completeness="full")
+            res = sdk._recall_subgraph(point_id, depth=1, completeness="full")
             assert res["stats"]["residency"] == "faulted-in"
             # Door 2: fault-in of a missing search hit (2 touches to admit).
-            first = _fault_in_missing(sdk, "point", [key])
-            second = _fault_in_missing(sdk, "point", [key])
-            assert first[key]["content"] == "episodic turn"
-            assert first[key]["residency"] == "faulted-in"
-            assert second[key]["residency"] == "faulted-in"
+            first = _fault_in_missing(sdk, "point", [point_id])
+            second = _fault_in_missing(sdk, "point", [point_id])
+            assert first[point_id]["content"] == "episodic turn"
+            assert first[point_id]["residency"] == "faulted-in"
+            assert second[point_id]["residency"] == "faulted-in"
             # Door 3: record-serve point door (2 caller-facing touches).
-            assert sdk._get_point(key, served_out={})["id"] == key
-            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
+            assert sdk._get_point(point_id, served_out={})["id"] == point_id
 
         _wait_pending()
         assert cache_rehydrate.rehydrate_counts()["hydrated"] == 0
