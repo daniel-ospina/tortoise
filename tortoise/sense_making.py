@@ -6331,7 +6331,12 @@ def business_spine_projection(
         status_norm = str(raw_props.get("status") or "").strip().lower()
         if status_norm == "draft" and not eff_drafts:
             continue
-        if is_terminal_status(status_norm) and not eff_completed:
+        if is_terminal_status(
+            status_norm,
+            bool(raw_props.get("outdated")),
+            is_closed=raw_props.get("isClosed"),
+            stage_slot=raw_props.get("pipelineSlot"),
+        ) and not eff_completed:
             continue
         if _is_work_done(raw_props) and not eff_completed:
             continue

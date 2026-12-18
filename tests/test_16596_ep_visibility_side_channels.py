@@ -9,6 +9,7 @@ an active caller-visibility filter closes every side-channel.
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import asdict
 
 import pytest
@@ -5941,6 +5942,51 @@ def test_16596_review_7821502688_source_reliability_provenance_and_read_doors(
         finally:
             _transport_mode.reset(t_tok)
             _current_org_id.reset(o_tok)
+    finally:
+        sdk.close()
+
+
+def test_16596_position_ended_subject_is_not_a_live_provenance_author(
+    tmp_path, monkeypatch,
+):
+    """A Subject ended only via isClosed=True must not resolve as a live author."""
+    monkeypatch.setenv("TORTOISE_EP_REQUIRE_CALIBRATION", "0")
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "ep_vis_closed_subject.db"),
+        event_log_path=str(events / "events.jsonl"),
+    )
+    try:
+        sfx = uuid.uuid4().hex[:8]
+        closed_name = f"ClosedAuthor{sfx}"
+        live_name = f"LiveAuthor{sfx}"
+        closed_sub = sdk.create_entity("subject", name=closed_name)["node"]["id"]
+        live_sub = sdk.create_entity("subject", name=live_name)["node"]["id"]
+        closed_pt = sdk._create_point(
+            "statement", f"closed-author-claim-{sfx}",
+            props={"authoredBy": closed_name}, dedup=False,
+        )["id"]
+        live_pt = sdk._create_point(
+            "statement", f"live-author-claim-{sfx}",
+            props={"authoredBy": live_name}, dedup=False,
+        )["id"]
+        sdk._update_entity(closed_sub, isClosed=True)
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (s:Subject {id:$id}) RETURN s.status, s.isClosed",
+            params={"id": closed_sub},
+        ).result_set
+        assert rows and not rows[0][0] and bool(rows[0][1]), (
+            "fixture must end the Subject on the position axis only", rows)
+
+        with ep_visibility_scope(
+            frozenset({closed_sub, live_sub, closed_pt, live_pt})
+        ):
+            closed_prov = sdk._provenance(closed_pt)
+            live_prov = sdk._provenance(live_pt)
+
+        assert closed_prov.get("subject") is None, closed_prov
+        assert (live_prov.get("subject") or {}).get("id") == live_sub, live_prov
     finally:
         sdk.close()
 

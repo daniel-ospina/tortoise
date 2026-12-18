@@ -437,6 +437,65 @@ class TestAClosedObjectIsNeverCurrent:
         finally:
             sdk.close()
 
+    @_needs_db
+    @pytest.mark.parametrize("axis,props", [
+        ("isClosed", {"isClosed": True}),
+        ("terminal slot", {"pipelineSlot": TERMINAL_STAGE_SLOT}),
+    ])
+    def test_a_position_ended_entity_is_not_a_live_holder_or_merge_candidate(
+            self, axis, props):
+        from tortoise.entity_resolver import (
+            find_live_holder,
+            normalize_entity_name,
+            resolve_entity_name,
+            scan_entities,
+        )
+
+        sdk = _fresh_sdk()
+        try:
+            g = sdk._get_proj().g
+            live_name = f"live-holder-{uuid.uuid4().hex[:10]}"
+            ended_name = f"ended-holder-{uuid.uuid4().hex[:10]}"
+            subject_name = f"ended-subject-{uuid.uuid4().hex[:10]}"
+            live_id = sdk._create_object(live_name)["id"]
+            ended_id = sdk._create_object(ended_name)["id"]
+            subject_id = sdk.create_entity(
+                "subject", name=subject_name)["node"]["id"]
+
+            sdk._update_entity(ended_id, **props)
+            sdk._update_entity(subject_id, **props)
+
+            assert find_live_holder(
+                g, "Object", normalize_entity_name(live_name)
+            ) == [(live_id, "exact")]
+            assert find_live_holder(
+                g, "Object", normalize_entity_name(ended_name)
+            ) == [], (f"a {axis}-ended Object is still a live holder")
+            assert find_live_holder(
+                g, "Subject", normalize_entity_name(subject_name)
+            ) == [], (f"a {axis}-ended Subject is still a live holder")
+
+            scanned = {e["id"] for e in scan_entities(g)}
+            assert live_id in scanned
+            assert ended_id not in scanned, (
+                f"a {axis}-ended Object was offered as a merge candidate")
+            assert subject_id not in scanned, (
+                f"a {axis}-ended Subject was offered as a merge candidate")
+
+            assert resolve_entity_name(
+                g, "Object", live_name
+            )["entity_id"] == live_id
+            ended_res = resolve_entity_name(g, "Object", ended_name)
+            assert ended_res["entity_id"] != ended_id, (
+                f"a {axis}-ended Object still resolved as live")
+            assert ended_id not in ended_res["candidates"], ended_res
+            subject_res = resolve_entity_name(g, "Subject", subject_name)
+            assert subject_res["entity_id"] != subject_id, (
+                f"a {axis}-ended Subject still resolved as live")
+            assert subject_id not in subject_res["candidates"], subject_res
+        finally:
+            sdk.close()
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # 4. The consumers that used to answer currency themselves
@@ -862,6 +921,12 @@ _CENSUS_MODULES = (
     # (`TestEveryCurrencyCallHandsItBothAxes`), which fails closed on the shared
     # predicate itself and cannot be satisfied by a comment.
     "tortoise/ep.py",
+    # #13034 phase 2: the entity scan/live-holder readers and the sense-making
+    # decision guards answered currency from a status word alone; the entity
+    # reconciliation reader already carries the fixed position predicate.
+    "tortoise/entity_resolver.py",
+    "tortoise/sense_making_routes.py",
+    "tortoise/record_projection.py",
 )
 
 #: Every remaining hand-written comparison, with the reason it is NOT a
@@ -887,7 +952,10 @@ _DECLARED_EXCEPTIONS = {
 
 _TERMINAL_WORD = "|".join(sorted(TERMINAL_EXCLUDED_STATUSES))
 _CYPHER_FILTER = re.compile(
-    rf"status\s*(?:<>|!=)\s*['\"](?:{_TERMINAL_WORD})['\"]", re.I)
+    rf"status\s*(?:<>|!=)\s*['\"](?:{_TERMINAL_WORD})['\"]"
+    rf"|(?:NOT\s+)?(?:[A-Za-z_]\w*\.)?status\s+(?:NOT\s+)?IN\s*[\(\[]"
+    rf"\s*['\"](?:{_TERMINAL_WORD})['\"]",
+    re.I)
 _PY_COMPARISON = re.compile(rf"^(?:{_TERMINAL_WORD})$", re.I)
 
 
@@ -1037,6 +1105,26 @@ class TestNoReaderRespellsThePredicate:
         )
         hits = _currency_comparisons(str(scratch))
         assert any("status vs 'retracted'" in hit for hit in hits), hits
+
+    def test_the_census_sees_a_cypher_in_spelling(self, tmp_path):
+        """Non-vacuity pin for the Cypher `NOT n.status IN [...]` arm.
+
+        The review/entity reads hand-spelled their terminal exclusion as an
+        `IN` list, not `<> 'word'`; without this arm the census reported zero
+        hits over the very spelling that regressed.
+        """
+        scratch = tmp_path / "scratch_cypher_in.py"
+        scratch.write_text(
+            'QUERY = (\n'
+            '    "MATCH (n:Object) WHERE n.id IS NOT NULL "\n'
+            '    "AND (n.status IS NULL OR NOT n.status IN "\n'
+            '    "[\'superseded\',\'deprecated\',\'archived\',\'retracted\']) "\n'
+            '    "RETURN n.id"\n'
+            ')\n',
+            encoding="utf-8",
+        )
+        hits = _currency_comparisons(str(scratch))
+        assert any("NOT n.status IN ['superseded'" in hit for hit in hits), hits
 
     def test_the_census_sees_a_membership_against_a_literal_collection(
             self, tmp_path):
@@ -2860,6 +2948,14 @@ _TERMINAL_CALL_EXCEPTIONS: dict[tuple[str, str], str] = {
         "message. It has no position axis to pass and none could be given to it; "
         "renamed from `_is_terminal_point_status` so the census (and a reader) "
         "can tell it apart from the reader rule."),
+    ("tortoise/entity_resolver.py", "apply_entity_merge"): (
+        "The merge receipt stores only the candidate's status WORD, not its "
+        "position props; prior_merged_status is the status-only restoration "
+        "value an unmerge later writes back, so there is no axis on this row."),
+    ("tortoise/entity_resolver.py", "reverse_entity_merge"): (
+        "The reverse path reads the same status-only receipt field "
+        "(prior_merged_status); the receipt carries no isClosed/pipelineSlot, "
+        "so only the lifecycle word can be normalised here."),
 }
 
 
@@ -2982,7 +3078,7 @@ class TestEveryCurrencyCallHandsItBothAxes:
     `_resolve_plan` would be exempted too, not caught. What reds is a call in a
     DIFFERENT callable: a new function in an exempted module, or a nested one
     (qualname `_resolve_plan.helper`). The register is therefore a list of
-    argued decisions of bounded size (6 registered callables, 7 exempted call
+    argued decisions of bounded size (8 registered callables, 9 exempted call
     sites — the count assertion below is the authority), not a per-call allowlist;
     the count assertion below is what stops it growing quietly.
     """
@@ -2998,11 +3094,9 @@ class TestEveryCurrencyCallHandsItBothAxes:
             "the reason the ROW cannot carry it:\n" + "\n".join(offenders))
         # ⛔ NON-VACUITY: a census that scanned nothing would also report no
         # offenders, which is the fail-open shape this class exists to prevent.
-        # The floor is the measured population at this head (37 calls across 15
-        # modules, 30 of them carrying the axis, 7 exempted — re-measured on the
-        # rebase over `origin/main` after `ending_axes` joined the census and
-        # `live.py` entered the population; the pre-rebase note said 32/16/25 and
-        # every one of those three had moved), stated as a FLOOR rather
+        # The floor is the measured population at this head (63 calls, 54
+        # carrying the axis, 9 exempted — re-measured after the entity-resolver
+        # receipt callables joined the register), stated as a FLOOR rather
         # than an equality so a conversion that REMOVES a call (by deleting the
         # read) is still allowed while a scan that silently stopped seeing the
         # tree reds.
@@ -3010,7 +3104,7 @@ class TestEveryCurrencyCallHandsItBothAxes:
             f"the keyword census found only {total} calls to the shared "
             f"predicate across {len(_census_modules())} modules — it is no "
             "longer looking at the tree it is meant to guard")
-        assert len(exempted) == 7, (
+        assert len(exempted) == 9, (
             "the declared-exception population moved; the register and the tree "
             f"must be re-measured together (exempted: {exempted})")
 

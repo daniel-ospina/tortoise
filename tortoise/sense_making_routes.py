@@ -23,6 +23,7 @@ from . import (
     decision_readings,
     derived_invalidation,
     goal_judgement,
+    live,
 )
 from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
@@ -650,9 +651,15 @@ def _assert_decision_event_target(g: Any, visibility: ReadVisibilityPolicy | Non
             f"Decision {decision_id!r} has eventKind {props.get('eventKind')!r}; "
             "selection requires the literal kind 'decision'"
         )
-    if props.get("status") in ("deprecated", "superseded"):
+    if live.is_terminal_status(
+        props.get("status"),
+        bool(props.get("outdated")),
+        is_closed=props.get("isClosed"),
+        stage_slot=props.get("pipelineSlot"),
+    ):
         raise ValueError(
-            f"Decision {decision_id!r} is {props.get('status')!r} — it was called off or replaced"
+            f"Decision {decision_id!r} is ended (status={props.get('status')!r}) — "
+            "it was called off or replaced"
         )
 
 
@@ -2731,9 +2738,15 @@ async def post_promote_decision_option(
                 f"Decision {decision_id!r} has eventKind {d_props.get('eventKind')!r}; "
                 "promotion requires the literal kind 'decision'"
             )
-        if d_props.get("status") in ("deprecated", "superseded"):
+        if live.is_terminal_status(
+            d_props.get("status"),
+            bool(d_props.get("outdated")),
+            is_closed=d_props.get("isClosed"),
+            stage_slot=d_props.get("pipelineSlot"),
+        ):
             raise ValueError(
-                f"Decision {decision_id!r} is {d_props.get('status')!r} — it was called off or replaced"
+                f"Decision {decision_id!r} is ended (status={d_props.get('status')!r}) — "
+                "it was called off or replaced"
             )
 
         option_id, opt_res = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
