@@ -1294,6 +1294,13 @@ class TestCoMentionIsNotContainment:
             "Harbor supposedly contains Quickstart.",
             "Harbor is expected to contain Quickstart.",
             "Harbor is believed to contain Quickstart.",
+            "Once Harbor contains Quickstart, users benefit.",
+            "Harbor contains Quickstart, reportedly.",
+            # Exclusion and comparator constructions.
+            "Harbor contains everything but Quickstart.",
+            "Harbor includes all features but Quickstart.",
+            "Acme, like Harbor, contains Quickstart.",
+            "Acme, similar to Harbor, contains Quickstart.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1351,6 +1358,7 @@ class TestCoMentionIsNotContainment:
             "Harbor, the catalog product, contains Quickstart.",
             "Quickstart, a feature, is part of Harbor.",
             "Harbor contains search and Quickstart.",
+            "Harbor contains search, export, and Quickstart.",
             "Quickstart, the newest capability, is inside Harbor.",
         ):
             found = dispatch_connections(_batch(part_text))

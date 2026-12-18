@@ -1485,7 +1485,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             container_present = container_tokens <= sentence_set
             part_present = part_tokens <= sentence_set
             clause_spans = []
-            for clause in _CLAUSE_BREAK_RE.split(chunk):
+            for clause in _split_clauses(chunk):
                 ctoks = _raw_token_seq(clause)
                 if not ctoks:
                     continue
@@ -1901,7 +1901,7 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     # Leading conditional / subordinate clauses: "When Harbor contains …",
     # "While Harbor contains …" — a conditional premise states no fact.
     "when", "whenever", "until", "provided", "assuming", "wherever",
-    "while", "whereas", "although", "though",
+    "while", "whereas", "although", "though", "once",
 })
 
 #: Contrastive / negating markers between a cue and its named end — "Harbor
@@ -1914,8 +1914,9 @@ _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
     # nothing like Quickstart".
     "instead", "rather", "apart", "nothing",
     # Subordinate-clause conjunctions between a cue and an anchor: "Harbor
-    # contains search while Quickstart is separate".
-    "while", "whereas", "although", "though",
+    # contains search while Quickstart is separate", "contains everything but
+    # Quickstart", and comparators "Acme, like Harbor, contains Quickstart".
+    "while", "whereas", "although", "though", "but", "like", "similar",
 })
 
 #: Trailing conditional/hedge tokens that make the whole claim non-asserted
@@ -1923,6 +1924,8 @@ _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
 _CONTAINMENT_POST_CONDITIONAL: frozenset[str] = frozenset({
     "if", "whether", "unless", "may", "might", "could", "would",
     "when", "whenever", "until", "provided", "assuming", "wherever",
+    "reportedly", "allegedly", "supposedly", "apparently", "seemingly",
+    "ostensibly", "perhaps", "probably", "possibly", "likely", "unlikely",
 })
 
 
@@ -1943,9 +1946,41 @@ CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
 #: "Harbor, the catalog product, contains Quickstart") nor a bare conjunction
 #: (coordinated objects: "Harbor contains search and Quickstart").
 _CLAUSE_BREAK_RE = re.compile(
-    r";|,\s*(?<![A-Za-z0-9_])"
-    r"(?:and|but|while|whereas|although|though|yet|however|nor|or)"
-    r"(?![A-Za-z0-9_])", re.IGNORECASE)
+    r"(;|,\s*(?:and|but|while|whereas|although|though|yet|however|nor|or)\b)",
+    re.IGNORECASE)
+
+#: Tokens that make a `, and`/`, or` follower a real clause rather than a
+#: serial-comma list item ("search, export, and Quickstart").
+_CLAUSE_VERB_HINTS: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "has", "have", "had", "do", "does", "did", "will", "would",
+    "can", "could", "may", "might", "must", "shall", "should",
+    "exists", "remain", "remains", "seem", "seems", "appear",
+    "appears", "works", "runs", "ships", "benefit", "benefits",
+})
+
+
+def _split_clauses(chunk: str) -> list[str]:
+    """Clause-bounded pieces of a sentence.
+
+    A comma + conjunction is a clause boundary ONLY when the follower carries
+    a finite verb (or its own containment cue); otherwise it is a serial-comma
+    list item ("Harbor contains search, export, and Quickstart") and stays in
+    the cue's clause. A comma before a non-conjunction (an appositive) never
+    splits.
+    """
+    parts = _CLAUSE_BREAK_RE.split(chunk)
+    clauses = [parts[0]]
+    for i in range(1, len(parts), 2):
+        delimiter, following = parts[i], parts[i + 1]
+        tokens = set(_raw_token_seq(following))
+        if (delimiter.lstrip().startswith(",")
+                and not tokens & (_CLAUSE_VERB_HINTS
+                                  | _CONTAINMENT_VERB_CUES)):
+            clauses[-1] = clauses[-1] + " " + delimiter + " " + following
+        else:
+            clauses.append(following)
+    return clauses
 
 
 # ── 2. declared pack relations — domain/range-constrained closed choice ────
