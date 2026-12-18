@@ -2827,6 +2827,20 @@ _INTAKE_GRAPH_NAME_KEY = "_intake_graph_name"
 #: the auth layer and must not pay a second control-plane read.
 _INTAKE_RECOVERED_KEY = "_intake_recovered"
 
+#: The TENANCY keys `_capture_intake_recovered_org` synthesises from the staged
+#: envelope. A limits resolution must never overwrite or drop them — and it
+#: rebuilds everything ELSE on the dict, so a tier DOWNGRADE removes a key the
+#: new resolution omits (a stale paid-tier `max_graph_storage_mb` must not
+#: survive onto a free/anon tenant whose resolver answer leaves it unarmed).
+_INTAKE_RECOVERED_TENANCY_KEYS = (
+    "org_id",
+    "graph_id",
+    "default_graph_id",
+    "graph_namespace",
+    _INTAKE_GRAPH_NAME_KEY,
+    _INTAKE_RECOVERED_KEY,
+)
+
 
 def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     """Open the SDK for intake work on this tenant.
@@ -3548,8 +3562,13 @@ async def _capture_intake_fill_recovered_limits(org: dict) -> bool:
             "capture intake drain: resolver answered no max_points for "
             "recovered tenant %s — refusing to drain, fail-closed", org_id)
         return False
+    # Rebuild the limits portion from the fresh resolution: drop any key the
+    # previous resolution left behind that THIS one omits (tier downgrade), and
+    # never touch the tenancy keys.
+    for stale in [k for k in org if k not in _INTAKE_RECOVERED_TENANCY_KEYS]:
+        del org[stale]
     for field, value in resolved.items():
-        if field != "org_id":
+        if field not in _INTAKE_RECOVERED_TENANCY_KEYS:
             org[field] = value
     return True
 

@@ -1694,6 +1694,23 @@ def test_recovered_tenant_drain_resolves_current_limits_and_passes_gate(
     assert resolved_calls[-1] == "org_1"
     assert seen[-1]["tier"] == "team" and seen[-1]["max_points"] == 615000
 
+    # A third drain covers a DOWNGRADE: the resolver omits
+    # `max_graph_storage_mb` for a free tier (_arm_graph_storage leaves it
+    # unarmed), so the paid cap must not survive on the reused dict, and the
+    # tenancy keys must stay intact.
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(3), None, _org()))
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+    free = {k: v for k, v in paid.items() if k != "max_graph_storage_mb"}
+    free.update({"tier": "free", "max_points": 10000})
+    monkeypatch.setattr(ha, "_resolve_org_limits_off_loop",
+                        lambda org_id: _resolved(org_id, free, resolved_calls))
+    asyncio.run(ha._capture_intake_drain(recovered, None, "org_1:None"))
+    assert "max_graph_storage_mb" not in recovered, (
+        "a paid-tier storage cap must not survive a downgrade onto free")
+    assert recovered["org_id"] == "org_1" and recovered[ha._INTAKE_RECOVERED_KEY]
+    assert seen[-1]["tier"] == "free" and seen[-1]["max_points"] == 10000
+
 
 async def _resolved(org_id, limits, calls):
     calls.append(org_id)
