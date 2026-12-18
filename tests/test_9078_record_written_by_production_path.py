@@ -3626,6 +3626,21 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
                 "RETURN s.id,s.url,s.canonicalUrl,k.id,g.id ORDER BY s.id"
             ).result_set == [["doc_free", "doc_free", "doc_free", document, brief],
                              ["src_doc", legacy_url, None, issue, None]]
+        # A supplied url owned by no other Source is the document's address in
+        # BOTH stores: the graph fold and the record plan share the guard.
+        free_url = "https://example.test/free-doc-url"
+        apply(dict(type="DocumentCreated", id="doc_free_url", url=free_url,
+                   document_kind="brief", suppress_embedding=True))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert proj.g.ro_query(
+                "MATCH (s:Source {id:'doc_free_url'}) RETURN s.url,s.canonicalUrl"
+            ).result_set == [[free_url, free_url]]
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute("SELECT url, canonical_url FROM public.source "
+                            "WHERE org_id=%s AND graph_id=%s AND id='doc_free_url'", tenant)
+                assert cur.fetchone() == (free_url, free_url)
         apply(dict(type="DocumentCreated", id="src_doc", document_kind="brief", suppress_embedding=True),
               point("document-by-url", "https://example.test/document-by-id"))
         for restored in (False, True):

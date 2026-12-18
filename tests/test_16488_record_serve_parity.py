@@ -15,9 +15,21 @@ def test_document_created_record_plan_keeps_the_supplied_url():
           "title": "windlass handbook", "documentKind": "research"}],
         org_id="o", graph_id="g", position=False)
     source_insert, = [s for s in plan if "INSERT INTO public.source " in s.sql]
-    cols = dict(zip(source_insert.param_columns, source_insert.params, strict=True))
-    assert cols["url"] == "https://example.org/guide"
-    assert cols["canonical_url"] == "https://example.org/guide"
+    # The url/canonical_url CASE expressions expand to 9 parameters each:
+    # 7 for the ownership EXISTS guard, then the THEN (id-fallback) and ELSE
+    # (supplied) branch values. A dict(zip(...)) keeps only the LAST of the
+    # nine, so assert both branch values explicitly.
+    url_params = [value for column, value in
+                  zip(source_insert.param_columns, source_insert.params, strict=True)
+                  if column == "url"]
+    canonical_params = [value for column, value in
+                        zip(source_insert.param_columns, source_insert.params, strict=True)
+                        if column == "canonical_url"]
+    assert len(url_params) == 9, url_params
+    assert url_params[-2:] == ["guide", "https://example.org/guide"]
+    assert len(canonical_params) == 9, canonical_params
+    assert canonical_params[-2:] == ["guide", "https://example.org/guide"]
+    assert "CASE WHEN EXISTS (SELECT 1 FROM public.source" in source_insert.sql
 
 
 def test_healthy_keyword_query_forwards_caller_timeout_and_trace():

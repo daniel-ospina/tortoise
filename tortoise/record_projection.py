@@ -9424,7 +9424,15 @@ def _declared_mutations(
             # A document's own immutable id is its lookup address only when no
             # URL is supplied or the supplied URL already belongs to a
             # DIFFERENT Source row: that field must not reclassify another
-            # Source. A free supplied URL remains the document's lookup key.
+            # Source. A free supplied URL remains the document's lookup key,
+            # and the graph fold (_upsert_document) applies the same ownership
+            # guard so the two stores agree on url/canonicalUrl (#16488).
+            #
+            # ⚠️ NEW ROWS ONLY: the source upsert's ON CONFLICT assignment is
+            # `url = COALESCE(NULLIF(source.url, ''), EXCLUDED.url)` (and the
+            # same for canonical_url), so an existing row stored under the
+            # document id keeps that stored slug. Replaying this corrected
+            # plan does not heal it; no SQL migration is added here.
             if record.get("id"):
                 supplied = col_values.get("url")
                 if isinstance(supplied, str) and supplied and supplied != key:
