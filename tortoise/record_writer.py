@@ -1189,16 +1189,15 @@ def _default_connect(dsn: str, *,
     return _pooled_connection(raw, dsn)
 
 
-#: How many IDLE connections the pool keeps per DSN (#9558 / R10).
+#: How many IDLE connections the pool keeps per DSN (#9558 / R10, #16804).
 #:
-#: Two, because the record write path is one record per call and its natural
-#: concurrency is "a few capture threads", not a pool of workers: the second slot
-#: covers one thread committing while another acquires, and anything beyond it is
-#: a burst the process should not pay to keep alive. ⛔ This is an UPPER bound on
-#: IDLENESS, never on connections — a cache miss opens a fresh connection and a
-#: write is never delayed or refused for want of a pooled one, so a burst is
-#: slower (it connects) instead of failing.
-RECORD_POOL_MAX_CONNECTIONS = 12
+#: Sized to the 8-worker interactive write lane so concurrent interactive and
+#: capture writes reuse live TLS sockets instead of re-handshaking per record,
+#: while capping idle sockets at ``8 × RECORD_POOL_MAX_IDLE_KEYS(4) = 32`` per
+#: process. ⛔ This is an UPPER bound on IDLENESS, never on connections — a
+#: cache miss opens a fresh connection and a write is never delayed or refused
+#: for want of a pooled one.
+RECORD_POOL_MAX_CONNECTIONS = 8
 
 #: How many DSN BUCKETS may hold idle handles at once. `RECORD_POOL_MAX_CONNECTIONS`
 #: is per bucket, so without this a process that re-arms the DSN (a rotating
@@ -4359,6 +4358,10 @@ def _bound_live_transaction(
     pooled handles never leak a timeout into subsequent backfill/replay calls.
     """
     if not _seed_savepoint_supported(connection):
+        if getattr(connection, "autocommit", False):
+            _logger.debug(
+                "skipping transaction-local live timeout bounds on autocommit connection"
+            )
         return
     if lock_timeout_ms is not None and lock_timeout_ms > 0:
         with connection.cursor() as cur:
@@ -4473,7 +4476,10 @@ def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
         named = ra.classify(exc)
         if named is not None:
             return named[1]
-        if getattr(exc, "pgcode", None) == SQLSTATE_LOCK_NOT_AVAILABLE:
+        if SQLSTATE_LOCK_NOT_AVAILABLE in (
+            getattr(exc, "pgcode", None),
+            getattr(exc, "sqlstate", None),
+        ):
             return "lock_timeout"
         if isinstance(exc, ra.RetryableAllocationFailure):
             # Belt and braces: `classify` answers from the SQLSTATE the class

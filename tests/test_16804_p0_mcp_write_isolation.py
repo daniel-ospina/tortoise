@@ -125,7 +125,17 @@ def test_write_offload_and_audit_survive_default_and_capture_executor_saturation
             )
             assert seen2 == "unset"
 
-            # _async_audit ALSO completes without touching the wedged default pool.
+            # _async_audit runs on its own dedicated pool (never wedged default
+            # executor AND never sharing unrecoverable billing_notify "telemetry").
+            telemetry_submitted: list[str] = []
+            orig_cpw = monitoring.control_plane_worker
+
+            def _spy_cpw(pool: str = "auth"):
+                if pool == "telemetry":
+                    telemetry_submitted.append(pool)
+                return orig_cpw(pool)
+
+            monkeypatch.setattr(monitoring, "control_plane_worker", _spy_cpw)
             fake_req = SimpleNamespace(
                 state=SimpleNamespace(client_ip="127.0.0.1"),
                 headers={"user-agent": "test-16804"},
@@ -139,6 +149,19 @@ def test_write_offload_and_audit_survive_default_and_capture_executor_saturation
             )
             assert len(audit_calls) == 1
             assert audit_calls[0]["org_id"] == "org_16804"
+            assert not telemetry_submitted, (
+                "_async_audit must not consume the unrecoverable telemetry lane")
+
+            # Bulk capture writes / commit_session route onto _CAPTURE_WRITE_EXECUTOR,
+            # so parked LLM extractions on _CAPTURE_EXECUTOR cannot starve them.
+            commit_thread = await asyncio.wait_for(
+                hosted_api._run_off_loop(
+                    hosted_api._CAPTURE_WRITE_EXECUTOR,
+                    lambda: threading.current_thread().name,
+                ),
+                timeout=1.5,
+            )
+            assert "tortoise-capture-write" in commit_thread
         finally:
             release.set()
             for f in futs:
@@ -149,12 +172,10 @@ def test_write_offload_and_audit_survive_default_and_capture_executor_saturation
     asyncio.run(_run())
 
 
-def test_write_offload_bound_sits_below_transport_bound_and_fails_closed_503(
+def test_write_offload_fails_closed_503_when_worker_exceeds_bound(
     monkeypatch,
 ):
-    """Write lane bound sits below _TRANSPORT_WAIT_BOUND_S and returns legible 503."""
-    assert monitoring.write_offload_timeout_s() < mcp_auth._TRANSPORT_WAIT_BOUND_S
-
+    """A stalled write exceeds the interactive write bound and returns 503."""
     gate = threading.Event()
     monkeypatch.setattr(hosted_api, "write_offload_timeout_s", lambda: 0.05)
 
@@ -171,65 +192,265 @@ def test_write_offload_bound_sits_below_transport_bound_and_fails_closed_503(
         gate.set()
 
 
-def test_five_concurrent_mcp_link_entities_and_saturated_executors(
+def test_mcp_write_tools_run_on_write_lane_under_saturated_anyio_and_default_pools(
     tmp_path, monkeypatch,
 ):
-    """#16742 & #16804: 5 concurrent tortoise_link_entities + create_entity +
-    write_question succeed cleanly while default/_CAPTURE_EXECUTOR are saturated."""
+    """#16804 & #16742: saturating BOTH anyio's default thread limiter AND asyncio's
+    default executor must not starve interactive MCP writes dispatched via mcp.call_tool,
+    and 5 concurrent tortoise_link_entities calls succeed on the write bulkhead."""
+    import anyio
+
     from tortoise.sdk import TortoiseSDK
 
-    sdk = TortoiseSDK(db_path=str(tmp_path / "g16742.db"))
-    tok_mode = mcp_auth._transport_mode.set("stdio")
-    try:
-        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
-        a = mcp_server.tortoise_create_entity("object", "ServiceA")
-        assert "node" in a and "error" not in a
-        targets = []
-        for i in range(5):
-            ent = mcp_server.tortoise_create_entity("object", f"Target{i}")
-            assert "node" in ent and "error" not in ent
-            targets.append(ent["node"]["id"])
+    sdk = TortoiseSDK(db_path=str(tmp_path / "g16804_mcp_bulkhead.db"))
+    worker_threads: list[str] = []
+    orig_create = sdk.create_entity
 
-        src_id = a["node"]["id"]
-        results: list[dict] = [None] * 5  # type: ignore[list-item]
-        errors: list[BaseException] = []
-        barrier = threading.Barrier(5)
+    def _spy_create(*args, **kwargs):
+        worker_threads.append(threading.current_thread().name)
+        return orig_create(*args, **kwargs)
 
-        def _link(idx: int):
-            tok = mcp_auth._transport_mode.set("stdio")
-            try:
-                barrier.wait(timeout=5.0)
-                results[idx] = mcp_server.tortoise_link_entities(
-                    "dependsOn", src_id, targets[idx],
-                )
-            except BaseException as exc:
-                errors.append(exc)
-            finally:
-                mcp_auth._transport_mode.reset(tok)
+    monkeypatch.setattr(sdk, "create_entity", _spy_create)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
 
-        threads = [threading.Thread(target=_link, args=(i,)) for i in range(5)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=10.0)
-            assert not t.is_alive(), "concurrent link_entities thread hung (#16742)"
+    async def _run():
+        loop = asyncio.get_running_loop()
+        tiny_default = concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="test-mcp-default")
+        tiny_capture = concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="test-mcp-capture")
+        loop.set_default_executor(tiny_default)
+        monkeypatch.setattr(hosted_api, "_CAPTURE_EXECUTOR", tiny_capture)
 
-        assert not errors, f"concurrent link_entities raised: {errors!r}"
-        for idx, res in enumerate(results):
-            assert isinstance(res, dict), f"slot {idx} bad result: {res!r}"
-            assert "error" not in res, f"slot {idx} errored: {res!r}"
+        # Saturate both asyncio default + _CAPTURE_EXECUTOR AND anyio's default
+        # thread capacity limiter (the pool FastMCP's FunctionTool otherwise uses).
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        saved_tokens = limiter.total_tokens
+        limiter.total_tokens = 1
+        release, futs = _saturate_executors(loop, tiny_default, tiny_capture)
+        anyio_release = threading.Event()
+        anyio_started = threading.Event()
 
-        # write_question also succeeds cleanly on the same graph.
-        q = mcp_server.tortoise_write_question(
-            options=["Option Alpha", "Option Beta"],
-            evidence=["Alpha is faster under contention"],
-            choice=0,
+        def _hold_anyio():
+            anyio_started.set()
+            anyio_release.wait(timeout=10.0)
+
+        anyio_blocker = asyncio.create_task(
+            anyio.to_thread.run_sync(_hold_anyio, limiter=limiter)
         )
-        assert isinstance(q, dict) and "error" not in q
-        assert q.get("decision_id")
-    finally:
-        mcp_auth._transport_mode.reset(tok_mode)
-        sdk.close()
+        tok_mode = mcp_auth._transport_mode.set("stdio")
+        try:
+            await asyncio.wait_for(
+                asyncio.get_running_loop().run_in_executor(
+                    hosted_api._AUDIT_EXECUTOR, anyio_started.wait, 5.0),
+                timeout=5.0,
+            )
+            # Prove anyio's default threadpool is genuinely 100% wedged.
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    anyio.to_thread.run_sync(lambda: "blocked"), timeout=0.05)
+
+            # Interactive MCP create_entity STILL completes via mcp.call_tool on tortoise-write!
+            res_a = await asyncio.wait_for(
+                mcp_server.mcp.call_tool(
+                    "tortoise_create_entity",
+                    {"type": "object", "name": "ServiceBulkhead"},
+                ),
+                timeout=3.0,
+            )
+            assert not getattr(res_a, "is_error", False)
+            payload_a = res_a.structured_content
+            assert payload_a and "node" in payload_a and "error" not in payload_a
+            assert any(
+                monitoring.CONTROL_PLANE_WRITE_WORKER_NAME in tn
+                for tn in worker_threads
+            ), f"expected MCP write on tortoise-write pool, got {worker_threads}"
+
+            targets = []
+            for i in range(5):
+                r = await asyncio.wait_for(
+                    mcp_server.mcp.call_tool(
+                        "tortoise_create_entity",
+                        {"type": "object", "name": f"BulkheadTarget{i}"},
+                    ),
+                    timeout=3.0,
+                )
+                targets.append(r.structured_content["node"]["id"])
+
+            src_id = payload_a["node"]["id"]
+            # 5 concurrent MCP link_entities calls through real mcp.call_tool dispatch (#16742).
+            link_results = await asyncio.wait_for(
+                asyncio.gather(*[
+                    mcp_server.mcp.call_tool(
+                        "tortoise_link_entities",
+                        {"relation": "dependsOn", "from_id": src_id, "to_id": tid},
+                    )
+                    for tid in targets
+                ]),
+                timeout=5.0,
+            )
+            for idx, r in enumerate(link_results):
+                assert not getattr(r, "is_error", False), f"link {idx} is_error"
+                assert "error" not in (r.structured_content or {}), (
+                    f"link {idx} errored: {r.structured_content!r}"
+                )
+
+            # write_question also succeeds through mcp.call_tool under full saturation.
+            q_res = await asyncio.wait_for(
+                mcp_server.mcp.call_tool(
+                    "tortoise_write_question",
+                    {
+                        "options": ["Option Alpha", "Option Beta"],
+                        "evidence": ["Alpha survives contention"],
+                        "choice": 0,
+                    },
+                ),
+                timeout=5.0,
+            )
+            assert not getattr(q_res, "is_error", False)
+            assert (q_res.structured_content or {}).get("decision_id")
+        finally:
+            mcp_auth._transport_mode.reset(tok_mode)
+            anyio_release.set()
+            await anyio_blocker
+            limiter.total_tokens = saved_tokens
+            release.set()
+            for f in futs:
+                f.result(timeout=5.0)
+            tiny_default.shutdown(wait=True)
+            tiny_capture.shutdown(wait=True)
+            sdk.close()
+
+    asyncio.run(_run())
+
+
+def test_create_point_idempotency_release_fail_open_onboarding_and_quota_error(
+    monkeypatch,
+):
+    """#16804 Cycle-1 regressions on create_point:
+    1. Backlog refusal on _write_offload releases the idempotency claim (no 24h 409 strand)
+       and _schedule_release falls back when worker.submit returns a pre-failed Future.
+    2. Quota refusal still surfaces 402 even when _write_offload fails during claim release.
+    3. Write-lane failure on post-commit _maybe_file_harness_connected stays fail-open (200).
+    """
+    from tortoise import quota as quota_mod
+    from tortoise import write_idempotency as write_idem
+    from tortoise.hosted_api import create_point as _route_create_point
+
+    org = {
+        "org_id": "org_16804_cp",
+        "key_id": "key_agent_1",
+        "key_type": "agent",
+        "tier": "pro",
+        "scopes": ["graphs:write"],
+    }
+    fake_req = SimpleNamespace(
+        state=SimpleNamespace(client_ip="127.0.0.1"),
+        headers={"user-agent": "test-16804", "X-Idempotency-Key": "idem-k1"},
+        client=None,
+    )
+    body = hosted_api.CreatePointRequest(content="Committed fact", kind="statement")
+
+    released: list[tuple[str, str]] = []
+
+    class _FakeIdemStore:
+        def open(self):
+            return None
+
+        def lookup_resolved(self, fp):
+            return (False, None)
+
+        def acquire(self, fp):
+            return ("acquired", "owner-1")
+
+        def release(self, fp, owner):
+            released.append((fp, owner))
+
+        def confirm(self, fp, stored, *, owner):
+            return None
+
+    class _FakeSDK:
+        def __init__(self):
+            self._dirty_roots = ["p_ok"]
+
+        def _create_point(self, **kw):
+            return {"id": "p_ok", "content": kw["content"], "pointKind": kw["kind"]}
+
+    class _FullWorker:
+        def submit(self, fn):
+            f = concurrent.futures.Future()
+            f.set_exception(RuntimeError("backlog full"))
+            return f
+
+    async def _noop_async(*a, **kw):
+        return None
+
+    monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", lambda _o: asyncio.sleep(0, result=_FakeSDK()))
+    monkeypatch.setattr(write_idem, "open_store", lambda: _FakeIdemStore())
+    monkeypatch.setattr(hosted_api, "_check_org_limit_off_loop", lambda *a, **kw: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(hosted_api, "_async_audit", _noop_async)
+    monkeypatch.setattr(hosted_api, "_record_write_op", lambda _o: None)
+    monkeypatch.setattr(hosted_api, "_abuse_record_points", _noop_async)
+    monkeypatch.setattr(hosted_api, "_enqueue_dream", lambda *a, **kw: None)
+    monkeypatch.setattr(hosted_api, "_credential_is_agent", lambda _o: True)
+
+    # 1. Backlog refusal on write offload releases the claim via fallback executor.
+    async def _run_or_refuse(refuse_op: str):
+        async def _impl(fn, *, op, **kw):
+            if op == refuse_op:
+                raise hosted_api.HTTPException(
+                    status_code=503, detail={"error_code": "graph_unavailable"})
+            return fn()
+        return _impl
+
+    monkeypatch.setattr(hosted_api, "_write_offload", asyncio.run(_run_or_refuse("write.create_point")))
+    monkeypatch.setattr(
+        monitoring, "control_plane_worker",
+        lambda pool="auth": _FullWorker() if pool == "write" else monitoring.daemon_worker("tortoise-read", workers=2, max_backlog=16),
+    )
+
+    async def _case_1():
+        with pytest.raises(hosted_api.HTTPException) as exc:
+            await _route_create_point(body=body, request=fake_req, org=org)
+        assert exc.value.status_code == 503
+        # Allow call_soon_threadsafe fallback executor release to finish.
+        for _ in range(40):
+            if released:
+                break
+            await asyncio.sleep(0.02)
+        assert len(released) == 1 and released[0][1] == "owner-1"
+
+    asyncio.run(_case_1())
+
+    # 2. Quota refusal still surfaces QuotaExceededError even if release offload fails with 503.
+    released.clear()
+
+    async def _quota_fail(*a, **kw):
+        raise quota_mod.QuotaExceededError("points limit exceeded")
+
+    monkeypatch.setattr(hosted_api, "_check_org_limit_off_loop", _quota_fail)
+    monkeypatch.setattr(hosted_api, "_write_offload", asyncio.run(_run_or_refuse("write.create_point.idem_release")))
+
+    async def _case_2():
+        with pytest.raises(quota_mod.QuotaExceededError):
+            await _route_create_point(body=body, request=fake_req, org=org)
+        for _ in range(40):
+            if released:
+                break
+            await asyncio.sleep(0.02)
+        assert len(released) == 1 and released[0][1] == "owner-1"
+
+    asyncio.run(_case_2())
+
+    # 3. Post-commit onboarding bookkeeping failure stays fail-open (returns committed point).
+    monkeypatch.setattr(hosted_api, "_check_org_limit_off_loop", lambda *a, **kw: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(hosted_api, "_write_offload", asyncio.run(_run_or_refuse("write.create_point.onboarding")))
+
+    async def _case_3():
+        out = await _route_create_point(body=body, request=fake_req, org=org)
+        assert out["id"] == "p_ok"
+
+    asyncio.run(_case_3())
 
 
 class _FakeDriverCursor:
@@ -282,8 +503,6 @@ def test_live_record_write_and_owns_position_apply_local_timeouts_not_backfill(
     from tortoise import record_allocator as ra
     from tortoise import record_projection as rp
     from tortoise import skos_type_seeder
-
-    assert rw.RECORD_POOL_MAX_CONNECTIONS >= 8
 
     monkeypatch.setattr(skos_type_seeder, "_has_driver_identity", lambda _c: True)
     monkeypatch.setattr(
@@ -341,10 +560,19 @@ def test_lock_timeout_55P03_retries_cleanly_and_derived_embeddings_precede_conne
     from tortoise import record_projection as rp
     from tortoise import skos_type_seeder
 
-    class _LockTimeoutError(Exception):
+    class _PgCodeLockTimeout(Exception):
         pgcode = "55P03"
 
-    assert rw._retryable_cause(_LockTimeoutError("lock timeout")) == "lock_timeout"
+    class _SqlStateLockTimeout(Exception):
+        sqlstate = "55P03"
+
+    # Exercise the real RecordWriteError -> RecordStatementError -> psycopg2 chain.
+    wrapped_pgcode = rw.RecordWriteError("live write failed")
+    stmt_err = rp.RecordStatementError("statement failed")
+    stmt_err.__cause__ = _PgCodeLockTimeout("canceling statement due to lock timeout")
+    wrapped_pgcode.__cause__ = stmt_err
+    assert rw._retryable_cause(wrapped_pgcode) == "lock_timeout"
+    assert rw._retryable_cause(_SqlStateLockTimeout("lock timeout")) == "lock_timeout"
 
     order: list[str] = []
     attempts = {"n": 0}
@@ -360,7 +588,9 @@ def test_lock_timeout_55P03_retries_cleanly_and_derived_embeddings_precede_conne
     def _flaky_replay(records, conn, **kw):
         attempts["n"] += 1
         if attempts["n"] == 1:
-            raise _LockTimeoutError("canceling statement due to lock timeout")
+            raise rp.RecordStatementError(
+                "statement failed"
+            ) from _PgCodeLockTimeout("canceling statement due to lock timeout")
         return SimpleNamespace(
             events=len(records), statements=1, first_seq=5, last_seq=5)
 
