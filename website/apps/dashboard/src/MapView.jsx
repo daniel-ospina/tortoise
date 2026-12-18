@@ -229,6 +229,7 @@ export function MapView({
   const lastRequestedKeyRef = useRef(null)
   const blueprintFetchKeyRef = useRef(null)
   const focusOptionsFetchKeyRef = useRef(null)
+  const driftQueueKeyRef = useRef(null)
 
   // Registry mode assigns the default graph a generated `g_…` id rather than
   // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
@@ -612,6 +613,8 @@ export function MapView({
         routeQuery.lifecycle === 'include_drafts' || routeQuery.lifecycle === 'all'
       const focusOptionsKey = `${orgId}:${resolvedGraphId}:${includeFocusDrafts ? 1 : 0}:${reloadNonce}`
       const shouldFetchFocusOptions = focusOptionsFetchKeyRef.current !== focusOptionsKey
+      const driftQueueKey = `${orgId}:${resolvedGraphId}:${reloadNonce}`
+      const shouldFetchDriftQueue = driftQueueKeyRef.current !== driftQueueKey
       const focusParams = {
         product: routeQuery.product,
         segment: routeQuery.segment,
@@ -634,10 +637,15 @@ export function MapView({
         shouldFetchFocusOptions
           ? api.getFocusOptions({ includeDrafts: includeFocusDrafts }).catch(() => null)
           : Promise.resolve(null),
-        api.getCanonicalDriftQueue({ limit: 50 }).catch(() => ({ items: [], total: 0 })),
+        shouldFetchDriftQueue
+          ? api.getCanonicalDriftQueue({ limit: 50 }).catch(() => ({ items: [], total: 0 }))
+          : Promise.resolve(null),
       ])
       if (loadSeqRef.current !== seq) return
-      setDriftQueue(driftRes || { items: [], total: 0 })
+      if (driftRes !== null) {
+        setDriftQueue(driftRes || { items: [], total: 0 })
+        driftQueueKeyRef.current = driftQueueKey
+      }
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
       const rawDecisions = Array.isArray(dRes?.decisions) ? dRes.decisions : []
       const structuredDecisions = rawDecisions.filter(isStructuredDecision)
@@ -956,6 +964,7 @@ export function MapView({
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
+    driftQueueKeyRef.current = null
     setTopLevelGoalIds(readTopLevelGoalIds(orgId, resolvedGraphId))
     setDecisions([])
     setStructuredDecisionCount(0)
@@ -1004,6 +1013,7 @@ export function MapView({
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
+    driftQueueKeyRef.current = null
     setDecisions([])
     setStructuredDecisionCount(0)
     setLoggedNotesCount(0)
@@ -1071,9 +1081,10 @@ export function MapView({
     setActionError('')
     try {
       const res = await fn()
-      // A successful write changes counts/kinds, so invalidate cached blueprint, focus options & work branches.
+      // A successful write changes counts/kinds, so invalidate cached blueprint, focus options, drift & work branches.
       blueprintFetchKeyRef.current = null
       focusOptionsFetchKeyRef.current = null
+      driftQueueKeyRef.current = null
       setWorkMutationRev((v) => v + 1)
       const clearingWork = Boolean(opts.clearWorkSelectionId && opts.clearWorkSelectionId === selectedWorkId)
       if (clearingWork) {
