@@ -66046,39 +66046,38 @@ class TortoiseSDK:
                 # immediate for an explicit walk seed; a cooldown suppresses
                 # repeated thrash. Fail-softly: any repair error leaves the
                 # pre-existing 1-node faulted-in answer untouched.
-                from . import cache_rehydrate
+                try:
+                    from . import cache_rehydrate
 
-                if cache_rehydrate.enabled():
-                    from .record_writer import record_tenant_effective
+                    if cache_rehydrate.enabled():
+                        from .record_writer import record_tenant_effective
 
-                    _rehydrate_tenant = record_tenant_effective(
-                        getattr(self, "_record_tenant", None))
-                    _rehydrate_ok = (
-                        isinstance(_rehydrate_tenant, tuple)
-                        and len(_rehydrate_tenant) == 2
-                        and all(isinstance(part, str) and part
-                                for part in _rehydrate_tenant))
-                    if _rehydrate_ok:
-                        _org, _graph = _rehydrate_tenant
-                        if cache_rehydrate.record_touch_and_should_admit(
-                                _org, _graph, faulted["label"],
-                                faulted["key"], immediate=True):
-                            try:
+                        _rehydrate_tenant = record_tenant_effective(
+                            getattr(self, "_record_tenant", None))
+                        _rehydrate_ok = (
+                            isinstance(_rehydrate_tenant, tuple)
+                            and len(_rehydrate_tenant) == 2
+                            and all(isinstance(part, str) and part
+                                    for part in _rehydrate_tenant))
+                        if _rehydrate_ok:
+                            _org, _graph = _rehydrate_tenant
+                            if cache_rehydrate.record_touch_and_should_admit(
+                                    _org, _graph, faulted["label"],
+                                    faulted["key"], immediate=True):
                                 _hres = cache_rehydrate.hydrate_node_closure(
                                     proj, org_id=_org, graph_id=_graph,
                                     label=faulted["label"],
                                     key=faulted["key"],
                                     tenant_id=_sdk_read_tenant_id(self))
-                            except Exception:  # noqa: BLE001, RUF100
-                                _logger.debug(
-                                    "cache rehydrate failed for subgraph seed",
-                                    exc_info=True)
-                                _hres = None
-                            if _hres is not None and _hres.hydrated:
-                                seeds, exact = self._resolve_subgraph_seed(
-                                    seed, exact_only=True)
-                                if exact and seeds:
-                                    hydrated_meta = _hres
+                                if _hres is not None and _hres.hydrated:
+                                    seeds, exact = self._resolve_subgraph_seed(
+                                        seed, exact_only=True)
+                                    if exact and seeds:
+                                        hydrated_meta = _hres
+                except Exception:  # noqa: BLE001, RUF100
+                    _logger.debug(
+                        "cache rehydrate failed for subgraph seed",
+                        exc_info=True)
             if faulted is not None and hydrated_meta is None:
                 node = _record_node_entry(faulted["label"], faulted["key"],
                                           faulted["props"])

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import threading
 import time
@@ -131,8 +132,14 @@ def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
     if raw is None or str(raw).strip() == "":
         return default
     try:
-        value = int(float(str(raw).strip()))
-    except (TypeError, ValueError):
+        number = float(str(raw).strip())
+        if not math.isfinite(number):
+            _logger.warning(
+                "cache_rehydrate: %s=%r is not finite — using %s",
+                name, raw, default)
+            return default
+        value = int(number)
+    except (TypeError, ValueError, OverflowError):
         _logger.warning("cache_rehydrate: %s=%r is not a number — using %s",
                         name, raw, default)
         return default
@@ -149,11 +156,11 @@ def _env_seconds(name: str, default: float, *, positive: bool = False) -> float:
         return default
     try:
         value = float(str(raw).strip())
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         _logger.warning("cache_rehydrate: %s=%r is not a number — using %s s",
                         name, raw, default)
         return default
-    if value != value or value < 0 or (positive and value <= 0):
+    if not math.isfinite(value) or value < 0 or (positive and value <= 0):
         _logger.warning("cache_rehydrate: %s=%r is not usable — using %s s",
                         name, raw, default)
         return default
@@ -409,7 +416,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     eff_timeout = (timeout_seconds() if timeout_s is None else timeout_s)
     try:
         timeout_seconds_value = float(eff_timeout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        timeout_seconds_value = _DEFAULT_TIMEOUT_S
+    if not math.isfinite(timeout_seconds_value) or timeout_seconds_value <= 0:
         timeout_seconds_value = _DEFAULT_TIMEOUT_S
     timeout_ms = max(1, round(timeout_seconds_value * 1000))
     # Postgres read stages are strictly bounded by the remaining wall time:

@@ -331,8 +331,13 @@ def test_point_baseline_hydration_is_scoped_to_the_named_points():
             "REMOVE n.ep_alpha, n.ep_beta, n.baseline_set",
             params={"ids": [target["id"], bystander["id"]]})
 
+        zero_query_graph = SimpleNamespace(
+            _query=lambda *a, **k: pytest.fail(
+                "empty point_ids must not query the graph"),
+            query=lambda *a, **k: pytest.fail(
+                "empty point_ids must not query the graph"))
         assert _hydrate_rebuilt_point_baselines(
-            proj.g, point_ids=[]) == {
+            zero_query_graph, point_ids=[]) == {
                 "author_set": 0, "system_default": 0,
                 "derived_judgement": 0}
 
@@ -498,11 +503,16 @@ def test_fault_in_missing_admission_cooldown_and_recency_stamp(
                                        hit_props=hit_props)
             third = _fault_in_missing(sdk, "point", [hot_key],
                                       hit_props=hit_props)
+            fourth = _fault_in_missing(sdk, "point", [hot_key],
+                                       hit_props=hit_props)
             assert second[hot_key]["residency"] == "faulted-in"
             assert third[hot_key]["residency"] == "faulted-in"
+            assert fourth[hot_key]["residency"] == "faulted-in"
 
-        # 1st touch schedules 0; 2nd promotes 1; 3rd is suppressed by cooldown.
-        assert scheduled == [0, 1, 0], scheduled
+        # 1st touch schedules 0; 2nd promotes 1; 3rd repopulates touches (len 1);
+        # 4th reaches min_touches=2 inside the 60 s cooldown — only the cooldown
+        # guard suppresses it.
+        assert scheduled == [0, 1, 0, 0], scheduled
 
         # The background promotion lands the node and stamps its recency.
         deadline = time.time() + 8.0
@@ -634,6 +644,42 @@ def test_non_positive_admission_window_falls_back_to_default(monkeypatch):
     for raw in ("0", "-5"):
         monkeypatch.setenv(cache_rehydrate.REHYDRATE_WINDOW_S_ENV, raw)
         assert cache_rehydrate.window_seconds() == cache_rehydrate._DEFAULT_WINDOW_S
+
+
+def test_non_finite_env_overrides_fall_back_to_defaults(monkeypatch):
+    """Non-finite env values must not reach int()/round() and overflow."""
+    for raw in ("inf", "-inf", "nan", "1e999"):
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_WINDOW_S_ENV, raw)
+        assert (cache_rehydrate.window_seconds()
+                == cache_rehydrate._DEFAULT_WINDOW_S)
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_COOLDOWN_S_ENV, raw)
+        assert (cache_rehydrate.cooldown_seconds()
+                == cache_rehydrate._DEFAULT_COOLDOWN_S)
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_TIMEOUT_S_ENV, raw)
+        assert (cache_rehydrate.timeout_seconds()
+                == cache_rehydrate._DEFAULT_TIMEOUT_S)
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_MIN_TOUCHES_ENV, raw)
+        assert (cache_rehydrate.min_touches_config()
+                == cache_rehydrate._DEFAULT_MIN_TOUCHES)
+
+    # An explicit non-finite timeout_s must fall back to the default rather than
+    # overflow `round(inf * 1000)`.
+    sdk = _fresh_sdk()
+    try:
+        seed_key = "p-inf-timeout-16698"
+        record = _FakeRecord(
+            rows={("Point", seed_key): _point_row(seed_key, "inf claim")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setattr(cache_rehydrate, "_monotonic", lambda: 0.0)
+        res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Point", key=seed_key, timeout_s=float("inf"))
+        assert res.hydrated is True
+        tightened = [ps for text, ps in record.sql
+                     if "set_config('statement_timeout'" in text]
+        assert tightened and tightened[0] == ("1500",), tightened
+    finally:
+        sdk.close()
 
 
 def test_fault_in_missing_record_read_path_admits_on_second_touch(monkeypatch):
