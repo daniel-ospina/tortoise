@@ -362,13 +362,15 @@ def _signal_contradicts_official(
     ref = sig_props.get("contradicts")
     if isinstance(ref, str) and ref.strip():
         ref_clean = ref.strip()
+        # A bare system name is deliberately NOT a target: naming only the
+        # system would contradict every entity bound to it.
         targets = {
             str(binding.get("external_id") or ""),
             str(entity_id or ""),
-            str(binding.get("system_name") or ""),
             f"{binding.get('system_name')}:{binding.get('external_id')}",
             f"{binding.get('system_key')}:{binding.get('external_id')}",
         }
+        targets.discard("")
         if ref_clean in targets:
             return True
 
@@ -911,7 +913,7 @@ def list_drift_queue(
 
     proj = sdk._get_proj()
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
-    cap = max(1, min(int(limit or 50), 200))
+    cap = max(1, min(int(50 if limit is None else limit), 200))
 
     rows = proj.g.ro_query(
         "MATCH (n) "
@@ -1118,9 +1120,16 @@ def perform_drift_writeback(
             f"writeback adapter for {binding['system_name']!r} failed: {exc}"
         ) from exc
 
-    confirmed = bool(adapter_result.get("confirmed"))
+    # Strict booleans only: bool("false") is True, and a malformed adapter
+    # must never fail open into a reconverged state.
+    confirmed = adapter_result.get("confirmed") is True
     mode = str(adapter_result.get("mode") or ("dry_run" if adapter is _default_dry_run_writeback else "adapter"))
-    dry_run = bool(adapter_result.get("dry_run", adapter is _default_dry_run_writeback))
+    raw_dry = adapter_result.get("dry_run")
+    dry_run = (
+        raw_dry
+        if isinstance(raw_dry, bool)
+        else (adapter is _default_dry_run_writeback)
+    )
     new_last_synced = (
         str(adapter_result.get("synced_at") or adapter_result.get("last_synced_at") or requested_at)
         if confirmed
@@ -1331,26 +1340,6 @@ def restore_drift(
     }
 
 
-def strip_hidden_drift_props(
-    props: dict[str, Any],
-    *,
-    visibility: Any = None,
-    visible_ids: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """Strip persisted drift reconciliation props from raw payloads whenever a
-    caller-visibility scope is active (#16596 / perm-d7)."""
-    if not any(k in props for k in DRIFT_STATE_PROPS):
-        return props
-    vis_set = resolve_visible_ids(
-        frozenset(visible_ids) if visible_ids is not None else None
-    )
-    if vis_set is None:
-        vis_set = current_ep_visibility_scope()
-    if visibility is None and vis_set is None:
-        return props
-    return {k: v for k, v in props.items() if k not in DRIFT_STATE_PROPS}
-
-
 __all__ = [
     "CANONICAL_BINDING_PROPS",
     "DRIFT_ACTION_PROPS",
@@ -1370,7 +1359,6 @@ __all__ = [
     "reset_writeback_adapters",
     "restore_drift",
     "set_drift_snooze",
-    "strip_hidden_drift_props",
     "unregister_canonical_system",
     "unregister_writeback_adapter",
 ]

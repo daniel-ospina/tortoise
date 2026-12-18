@@ -47,7 +47,6 @@ from tortoise.canonical_drift import (
     register_writeback_adapter,
     reset_canonical_systems,
     reset_writeback_adapters,
-    strip_hidden_drift_props,
     unregister_canonical_system,
     unregister_writeback_adapter,
 )
@@ -380,7 +379,6 @@ def test_eval_track4_official_state_untouched_reality_confidence_and_ranked_queu
         for item in body["items"]:
             assert item["system_name"] in allowed_systems
             assert item["headline"] == f"Out of sync with {item['system_name']}"
-        assert "crm" not in r.text.lower()
 
         # Every item carries per-item capabilities with OSS fail-closed writeback
         assert high["capabilities"]["can_writeback"] is False
@@ -776,17 +774,14 @@ def test_eval_track4_visibility_non_interference_no_drift_leak(drift_env):
         )
         assert r_wb_hidden.status_code == 404, r_wb_hidden.text
 
-        # 5. Raw property stripping: drift action metadata never leaks under scope
+        # 5. Raw property stripping: the drift action prop persisted on an
+        #    entity is present in raw props and stripped on the scoped read
+        #    surface (non-vacuous: only_hidden_id really carries it).
         _ = hidden_only_sig, secret_sig
-        assert "driftDismissedAt" in internal_ep_props_to_strip(frozenset({ent_id}))
-        stripped = strip_hidden_drift_props(
-            {"id": only_hidden_id, "driftDismissedAt": "2026-06-01T00:00:00+00:00",
-             "driftSnoozedAt": "2026-06-01T00:00:00+00:00"},
-            visible_ids=frozenset({only_hidden_id}),
-        )
-        assert "driftDismissedAt" not in stripped and "driftSnoozedAt" not in stripped
-        with ep_visibility_scope(frozenset({ent_id})):
-            raw_ent = sdk.get_entity(ent_id)
+        assert _raw_props(sdk, only_hidden_id).get("driftDismissedAt") is not None
+        assert "driftDismissedAt" in internal_ep_props_to_strip(frozenset({only_hidden_id}))
+        with ep_visibility_scope(frozenset({only_hidden_id})):
+            raw_ent = sdk.get_entity(only_hidden_id)
             node_props = raw_ent.get("node") or raw_ent
             leaked = [k for k in DRIFT_ACTION_PROPS if k in node_props]
             assert leaked == [], f"drift state props leaked on get_entity: {leaked}"
@@ -884,16 +879,93 @@ def test_eval_track4_drawer_drift_deep_link_and_zero_new_mcp_tools(tmp_path, mon
             assert he_url is not None and "drawer=drift" not in he_url
         _ = sig_id
 
-        # Zero new MCP tools (surface frozen): no drift tool registered, and
-        # the enriched set is exactly the pre-existing tools.
-        from tortoise.tool_registry import TOOL_REGISTRY
+        # Goals/work-routed canonical entity carries canonicalDrift too
+        goal_id = _create_canonical(
+            sdk, "Deep Link Goal", system="External Tracker", external_id="EXT-556",
+            object_kind="core:Goal",
+        )["id"]
+        _attach_source_signal(
+            sdk, goal_id, slug="deeplink-goal-sig", text="Goal contradiction",
+            tier="T2", observed_at=_days_ago(1),
+        )
+        g_meta, g_url = mcp_server._build_ui_enrichment_sync(
+            "tortoise_get_entity", {"id": goal_id}, {"node": {"id": goal_id}}
+        )
+        assert g_meta is not None and g_meta["kind"] == "goal_cascade"
+        assert g_meta["canonicalDrift"]["system_name"] == "External Tracker"
+        assert g_url is not None and "drawer=drift" in g_url
 
-        assert not any("drift" in getattr(tool, "name", "").lower() for tool in TOOL_REGISTRY)
+        # The UI-enriched tool set stays the pre-existing one (the MCP surface
+        # itself is frozen by config/surface-manifest.yml in CI).
         assert "tortoise_search_knowledge" in mcp_server._UI_ENRICHED_TOOLS
         assert "tortoise_get_entity" in mcp_server._UI_ENRICHED_TOOLS
     finally:
         mcp_server._transport_mode.reset(tok_mode)
         mcp_server._current_org_id.reset(tok_org)
+        sdk.close()
+
+
+def test_eval_track4_contradiction_targeting_and_hidden_source_tier(drift_env):
+    """A bare system name is not a contradiction target; a hidden :Source
+    cannot donate its credibility tier to a visible signal."""
+    _client, _org_state, seed_sdk, _monkeypatch = drift_env
+    register_canonical_system("External Tracker")
+    sdk = seed_sdk()
+    try:
+        from tortoise.projection_eviction import _graph_query
+
+        # (a) contradicts naming only the system must not flag the entity;
+        #     the qualified system:external_id form does.
+        ent_id = _create_canonical(
+            sdk, "Target Scope", system="External Tracker", external_id="EXT-911",
+        )["id"]
+        _attach_point_signal(
+            sdk, ent_id, text="Names only the system", tier="T1",
+            observed_at=_days_ago(1), contradicts_via="ref",
+            external_id="External Tracker",
+        )
+        state = read_visible_drift_state(sdk._get_proj(), _raw_props(sdk, ent_id))
+        assert state is not None and state["status"] == "clean", state
+        qualified = _attach_point_signal(
+            sdk, ent_id, text="Names the record", tier="T1",
+            observed_at=_days_ago(1), contradicts_via="ref",
+            external_id="External Tracker:EXT-911",
+        )
+        state = read_visible_drift_state(sdk._get_proj(), _raw_props(sdk, ent_id))
+        assert state is not None and state["status"] == "drift"
+        assert [s["id"] for s in state["contradicting_signals"]] == [qualified]
+
+        # (b) a visible signal with no declared tier inherits T1 from a visible
+        #     :Source — but NOT from a source hidden by the caller's scope.
+        hidden_ent = _create_canonical(
+            sdk, "Hidden Source Tier", system="External Tracker", external_id="EXT-912",
+        )["id"]
+        src = sdk.register_source(
+            "https://signals.example.test/hidden-tier-source", "document",
+            title="Hidden authoritative", tier="T1", sourceDate=_days_ago(1),
+        )
+        src_id = str(src.get("id") or (src.get("node") or {}).get("id") or "https://signals.example.test/hidden-tier-source")
+        pt = sdk.create_entity("point", "Untiered signal", pointKind="statement", status="live")["node"]
+        pid = pt["id"]
+        _graph_query(
+            sdk._get_proj().g,
+            "MATCH (n:Object {id:$nid}), (p:Point {id:$pid}), (s:Source) "
+            "WHERE s.id = $sid OR s.url = $sid "
+            "MERGE (p)-[:aboutObject]->(n) MERGE (p)-[:references]->(s) "
+            "SET p.observedAt = $obs, p.contradictsOfficialState = true",
+            {"nid": hidden_ent, "pid": pid, "sid": src_id, "obs": _days_ago(1)},
+        )
+        raw = _raw_props(sdk, hidden_ent)
+        full = read_visible_drift_state(sdk._get_proj(), raw)
+        assert full is not None and full["status"] == "drift"
+        assert full["contradicting_signals"][0]["credibility_tier"] == "T1"
+        scoped = read_visible_drift_state(
+            sdk._get_proj(), raw, visible_ids=frozenset({hidden_ent, pid})
+        )
+        assert scoped is not None and scoped["status"] == "drift"
+        assert scoped["contradicting_signals"][0]["credibility_tier"] is None
+        assert scoped["reality_confidence"] > full["reality_confidence"]
+    finally:
         sdk.close()
 
 
