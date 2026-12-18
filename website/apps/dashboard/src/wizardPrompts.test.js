@@ -130,10 +130,26 @@ test('#4880: the rendered wizard copy matches the committed snapshot', () => {
     + 'if the copy change is intended, regenerate the snapshot and have it reviewed')
   assert.deepEqual(renderedSeparate, snapshot.promptsSeparate,
     'the rendered SEPARATE-key-mode prompts drifted from the snapshot')
-  assert.equal(snapshot.workflows, wizardWorkflowsText(KEY, 'included'),
+  const ORG = 'abcdef0123456789abcdef0123'
+  // main.jsx:10235 renders the workflows prompt with the signed-in org id.
+  assert.equal(snapshot.workflows, wizardWorkflowsText('', 'included', ORG),
     'the rendered workflows prompt drifted from the snapshot')
-  assert.equal(snapshot.workflowsSeparate, wizardWorkflowsText(KEY, 'separate'),
+  assert.equal(snapshot.workflowsSeparate, wizardWorkflowsText('', 'separate', ORG),
     'the rendered separate-mode workflows prompt drifted from the snapshot')
+  assert.equal(snapshot.frictionReportLine, FRICTION_REPORT_LINE,
+    'the rendered friction-report cue drifted from the snapshot')
+  assert.deepEqual(snapshot.oauthFirstLocalSetup,
+    Object.fromEntries(HARNESS_OAUTH_FIRST.map((leaf) => [leaf, {
+      included: localCaptureSetupText(leaf, KEY, 'included'),
+      separate: localCaptureSetupText(leaf, KEY, 'separate'),
+    }])), 'the OAuth-first local capture prompts drifted from the snapshot')
+  assert.deepEqual(snapshot.oauthFirstNotes,
+    { oauth: OAUTH_FIRST_NOTES, local: LOCAL_CAPTURE_NOTES },
+    'the OAuth-first notes drifted from the snapshot')
+  assert.deepEqual(snapshot.oauthOrganizationCheck,
+    Object.fromEntries([...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt'].map((leaf) => [
+      leaf, wizardPromptText(leaf, 2, KEY, 'included', ORG),
+    ])), 'the signed-in Organization check drifted from the snapshot')
   assert.equal(snapshot.onboardingInstructions, ONBOARDING_INSTRUCTIONS,
     'the shared onboarding sentence drifted from the snapshot')
   assert.deepEqual(snapshot.captions, WIZARD_CAPTIONS,
@@ -162,36 +178,15 @@ test('#4880: the rendered wizard copy matches the committed snapshot', () => {
     separate: antigravityLocalSetupText(KEY, 'separate'),
   }, 'the optional Antigravity local prompt drifted from the snapshot')
   // The ordinary prompts above cover the manual confirmation fallback.
-  const org = 'abcdef0123456789abcdef0123'
   assert.deepEqual(snapshot.antigravityOrganizationCheck, {
-    included: wizardPromptText('antigravity', 2, KEY, 'included', org),
-    separate: wizardPromptText('antigravity', 2, KEY, 'separate', org),
+    included: wizardPromptText('antigravity', 2, KEY, 'included', ORG),
+    separate: wizardPromptText('antigravity', 2, KEY, 'separate', ORG),
   }, 'the signed-in Organization check drifted from the snapshot')
   assert.deepEqual(snapshot.antigravityNotes,
     { oauth: ANTIGRAVITY_OAUTH_NOTE, local: ANTIGRAVITY_LOCAL_NOTE },
     'the Antigravity notes drifted from the snapshot')
   assert.deepEqual(snapshot.wizardLede, WIZARD_LEDE,
     'the connect-step lede copy drifted from the snapshot')
-  assert.equal(snapshot.frictionReportLine, FRICTION_REPORT_LINE,
-    'the friction-report cue drifted from the snapshot')
-  const oauthLocalSetup = {}
-  for (const leaf of HARNESS_OAUTH_FIRST) {
-    oauthLocalSetup[leaf] = {
-      included: localCaptureSetupText(leaf, KEY, 'included'),
-      separate: localCaptureSetupText(leaf, KEY, 'separate'),
-    }
-  }
-  assert.deepEqual(snapshot.oauthFirstLocalSetup, oauthLocalSetup,
-    'the OAuth-first optional local-capture prompts drifted from the snapshot')
-  assert.deepEqual(snapshot.oauthFirstNotes,
-    { oauth: OAUTH_FIRST_NOTES, local: LOCAL_CAPTURE_NOTES },
-    'the OAuth-first notes drifted from the snapshot')
-  const oauthOrgCheck = {}
-  for (const leaf of [...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt']) {
-    oauthOrgCheck[leaf] = wizardPromptText(leaf, 2, KEY, 'included', org)
-  }
-  assert.deepEqual(snapshot.oauthOrganizationCheck, oauthOrgCheck,
-    'the signed-in Organization check prompts drifted from the snapshot')
 })
 
 // ── 2. The surface set ─────────────────────────────────────────────────────

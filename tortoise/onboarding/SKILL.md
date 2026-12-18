@@ -562,10 +562,11 @@ Sign in to Tortoise, pick your Organization, and click **Authorize**. On Windows
 
 **Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `/etc/codex/skills` (machine-wide admin location). Download the three `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
-**Optional API-key fallback / local capture (macOS/Linux):** if OAuth is unavailable on an older Codex build or when opting into local capture hooks, use `bearer_token_env_var = "TORTOISE_API_KEY"` (never paste literal keys into committed files):
+**Optional API-key fallback (older Codex builds only, macOS/Linux):** if OAuth is unavailable on an older Codex build, use `bearer_token_env_var = "TORTOISE_API_KEY"` (never paste literal keys into committed files):
 
 - **Password manager / secret store (required in separate-key mode):** save `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret store and launch Codex via `op run --env-file=<file> -- codex` (where `<file>` maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, or read it directly if you already have secret-store access). **Never append `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** when in separate-key mode.
-- **CLI credential file for optional local capture:** `tortoise init --api-key <key> --global` (`0600` permissions), leaving the OAuth MCP entry key-free.
+
+**Optional: local session capture** does not need that bearer entry — capture reads the CLI credential from `tortoise init --api-key <key> --global` (`0600` permissions, `~/.tortoise/credentials.json`) or `TORTOISE_API_KEY` in the launch environment, and `[mcp_servers.tortoise]` stays on OAuth.
 
 Verify with `codex mcp list`, then check `/skills` in a Codex session.
 
@@ -591,23 +592,33 @@ are written by the product's own installer, so prefer it over hand-editing:
 
 ```bash
 # Writes mcp_servers.tortoise (auth: oauth, no credential) and the plugin at
-# $HERMES_HOME/plugins/tortoise-volunteer/ — the tools AND the capture half.
+# $HERMES_HOME/plugins/tortoise-volunteer/ — the tools, and the capture half
+# stays INERT until enabled below (Hermes plugins are opt-in).
 # It does NOT install the reusable skills; that is the step below.
 tortoise install hermes
 # The three reusable capabilities, into $HERMES_HOME/skills (Hermes' own
 # "primary directory and source of truth" for skills, docs
 # user-guide/features/skills):
 curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
-# Optional local capture. It writes the MCP entry only when the config has none
-# of ours — an entry that is already ours is left exactly as it is:
+```
+
+Restart Hermes from a new shell and validate with `hermes mcp list`.
+
+**Optional: local session capture (off until opted in):** store the capture
+credential first — the Hermes plugin reads `TORTOISE_API_KEY` from the launching
+environment or `MCP_TORTOISE_API_KEY` from `$HERMES_HOME/.env` (never paste the
+key into `config.yaml`). Then install and enable the plugin:
+
+```bash
+# Writes the MCP entry only when the config has none of ours — an entry that is
+# already ours is left exactly as it is:
 tortoise record on --harness hermes
 # Hermes plugins are opt-in: without enabling it the plugin is only discovered,
 # never loaded:
 hermes plugins enable tortoise-volunteer
 ```
 
-Restart Hermes from a new shell and validate with
-`hermes plugins doctor --ci` / `hermes mcp list`.
+Restart Hermes from a new shell and validate with `hermes plugins doctor --ci`.
 
 **Optional API-key fallback (separate-key mode):** the key is stored in
 `$HERMES_HOME/.env` as `MCP_TORTOISE_API_KEY` — never paste the key into
