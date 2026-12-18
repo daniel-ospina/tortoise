@@ -11298,7 +11298,13 @@ _AS_ROLE_PREDICATIVE_RE = re.compile(
     r"(\b(?:" + "|".join(_AS_ROLE_VERBS) + r")\b"
     r"(?:(?![,;:!?]|\b(?:and|or|but|yet|so|then)\b)[^.;!?]){0,40}?)"
     r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\s+"
-    r"(?:[a-z-]+\s+){0,2}(?:" + "|".join(_AS_ROLE_NOUNS) + r")\b)")
+    r"(?:[a-z-]+\s+){0,2}(?:" + "|".join(_AS_ROLE_NOUNS) + r")\b"
+    # The role noun must END the role phrase: a clause predicate after it
+    # (`as our model predicts`, `as our standard requires`) is the #5139
+    # connective, not a predicative role.
+    r"(?=\s*(?:$|[.,;:!?—–)\]]"
+    r"|\b(?:and|or|but|yet|so|then|in|on|at|for|with|from|by|to|of|as"
+    r"|that|which|who)\b)))")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
     r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b)")
 
@@ -12124,7 +12130,7 @@ def _marker_scope(content: str, *, fold_pronouns: bool = False,
 #: so an operand is never truncated before the words that differ.
 _MARKER_CLAUSE_BREAK_RE = re.compile(r"[,;:!?—–]|\s-\s|\.")
 _MARKER_DOTTED_ABBREV_RE = re.compile(r"(?:[A-Za-z]{1,4}\.){2,}")
-_MARKER_NUMERIC_SEP_RE = re.compile(r"(?<=\d)[.:](?=\d)")
+_MARKER_NUMERIC_SEP_RE = re.compile(r"(?<=\d)[,.:](?=\d)")
 _MARKER_PHRASE_TOKENS: tuple[tuple[str, ...], ...] = tuple(
     tuple(_guard_token_seq(p)) for p in _CONDITION_PHRASES)
 
@@ -12132,8 +12138,13 @@ _MARKER_PHRASE_TOKENS: tuple[tuple[str, ...], ...] = tuple(
 def _split_marker_clauses(text: str) -> list[str]:
     masked = _MARKER_DOTTED_ABBREV_RE.sub(
         lambda m: m.group(0).replace(".", "\x00"), text)
-    masked = _MARKER_NUMERIC_SEP_RE.sub("\x00", masked)
-    return [p.replace("\x00", ".")
+    # Protect thousands separators and clock separators BEFORE splitting: a
+    # comma inside `1,000` or a colon inside `6:30` is not a clause boundary.
+    masked = _MARKER_NUMERIC_SEP_RE.sub(
+        lambda m: {".": "\x00", ":": "\x02", ",": "\x01"}[m.group(1)],
+        masked)
+    return [p.replace("\x00", ".").replace("\x01", ",")
+            .replace("\x02", ":")
             for p in _MARKER_CLAUSE_BREAK_RE.split(masked)]
 
 
@@ -13185,7 +13196,7 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
         return "no_entity"
     if not attribute_ok:
         return "no_attribute"
-    if identity:
+    if identity and fold_difference is not None:
         return "identity"
     if not later:
         return "not_later"
@@ -13206,7 +13217,8 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
         return "attachments"
     if not ((sig_equal and (tier_a or bool(mentions)) and gate)
             or (overlap >= NOOP_MIN_OVERLAP and (gate or difference is None))
-            or _subset_fold_band(str(prior.get("content") or ""), content)):
+            or (_subset_fold_band(str(prior.get("content") or ""), content)
+                and (gate or difference is None))):
         return "below_noop_band"
     # Unreachable while the fold arms above mirror the classifier's: a pair that
     # clears both is a NOOP, and a NOOP publishes no near-miss. Kept as the total
@@ -13236,19 +13248,53 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
 
 
 def noop_fold_allowed(old_content: str, content: str, *,
-                      overlap: float | None = None) -> bool:
+                      overlap: float | None = None, gate: bool = True,
+                      boundary_difference: str | None = None) -> bool:
     """The lexical NOOP fold gate shared by the classifier and
     ``dedup_service.canonical_fold`` (#14691 review).
 
     One gate, so the in-capture seam (``rephrase_hit``), the batch normaliser
-    and the against-store classifier cannot disagree about the same pair.
+    and the against-store classifier cannot disagree about the same pair. A
+    caller that carries entity/attribute gate metadata passes ``gate`` and
+    ``boundary_difference``; `canonical_fold` has no row metadata and uses the
+    default (undetermined → gate open), matching the classifier's own
+    no-mention/no-key case.
     """
     if _noop_fold_difference(old_content, content) is not None:
         return False
     if overlap is None:
         overlap = _token_overlap(old_content, content)
-    return bool(overlap >= NOOP_MIN_OVERLAP
-                or _subset_fold_band(old_content, content))
+    band = gate or boundary_difference is None
+    return bool((overlap >= NOOP_MIN_OVERLAP and band)
+                or (_subset_fold_band(old_content, content) and band))
+
+
+def _noop_multi_site_substitution(a: str, b: str) -> bool:
+    """Multi-site / unequal disjoint substitution at the NOOP rung (#14691).
+
+    Closes two shapes the fold guard's dropped two-way arm exposed while
+    keeping the committed paraphrase fixtures folding: two replace sites where
+    one expands a single token (`widgets` → `gadgets and tools`), and a single
+    unequal multi-token replacement with no shared token.
+    """
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb:
+        return False
+    blocks: list[tuple[int, int, list[str], list[str]]] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+            None, sa, sb, autojunk=False).get_opcodes():
+        if tag == "replace":
+            blocks.append((i2 - i1, j2 - j1, sa[i1:i2], sb[j1:j2]))
+    if not blocks:
+        return False
+    if len(blocks) >= 2 and any(ra == 1 and rb >= 2
+                               for ra, rb, _ta, _tb in blocks):
+        return True
+    if len(blocks) == 1:
+        ra, rb, ta, tb = blocks[0]
+        return bool(ra >= 2 and rb >= 2 and ra != rb
+                    and not (set(ta) & set(tb)))
+    return False
 
 
 def _noop_fold_difference(old_content: str, content: str) -> str | None:
@@ -13268,6 +13314,8 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
     Everything else the hard guard refuses stays refused.
     """
     if _marker_free_pronoun_resubjection(old_content, content):
+        return "substituted_content"
+    if _noop_multi_site_substitution(old_content, content):
         return "substituted_content"
     hard = hard_never_across_difference(old_content, content)
     if hard != "substituted_content":
@@ -13496,9 +13544,11 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, mode)
         elif (_subset_fold_band(old_content, content)
+              and (gate or difference is None)
               and (best_noop is None or ov > best_noop[0])):
             # #14691 directional/subset band: candidate content is carried by
-            # the prior (fold guard clean, attachments preserved above).
+            # the prior (fold guard clean, attachments preserved above). Gated
+            # like the overlap arm so a gate-refused pair is not promoted.
             best_noop = (ov, p, "subset_band")
 
     if best_update is not None:

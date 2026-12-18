@@ -123,7 +123,15 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         ("we ship so-long-as the build pipeline passes",
          "we ship so-long-as the tests pass"),
         ("we ship as our build passes", "we ship or our build passes"),
+        ("we use the data as our model predicts",
+         "we use the data and our model predicts"),
         ("our rollout plan is approved", "my approved rollout plan"),
+        ("we did not ship 1,000 units",
+         "we did not ship 1,000 crates and boxes"),
+        ("we ship widgets to Europe and store crates",
+         "we ship gadgets and tools to Europe and store boxes"),
+        ("we do not ship widgets, we sell red units",
+         "we do not ship widgets, we sell blue crates and boxes"),
         ("delivery capacity and the binding limit are set by the wholesale "
          "licence network partners and regional teams in the northern area",
          "delivery capacity binding limit"),
@@ -138,6 +146,22 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
     assert v2.supersede_allowed(
         "the cache is not the problem",
         "the cache is not the problem in staging") is False
+
+    # The in-capture seam and the against-store classifier agree on a
+    # gate-refused paraphrase, and an attachment refusal is reported as such.
+    goal_prior = ("The growth goal depends on the delivery partner continuing "
+                  "to provide morning slots.")
+    goal_cand = ("The growth goal depends on the delivery partner keeping the "
+                 "morning slots.")
+    assert v2.classify_consolidation(
+        {"content": goal_cand},
+        [{"id": "pt", "content": goal_prior}]).decision == "NOOP"
+    assert svc.canonical_fold(goal_prior, goal_cand)[0] is True
+    wider = v2.classify_consolidation(
+        {"content": goal_cand, "about_entities": ["A", "B"]},
+        [{"id": "pt", "content": goal_prior, "about_entities": ["A"]}])
+    assert wider.decision == "ADD"
+    assert wider.near_miss["refused"] == "attachments"
 
 
 def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
@@ -253,11 +277,14 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "No Country for Old Men", "No 10 Garden",
                    "first delivery with a validated cold-chain certificate",
                    "last will and testament", "no-show fee", "can opener",
-                   "will smith"):
+                   "will smith", "Sales Dept.", "Order No.", "Acme Bros.",
+                   "Berlin Mfg."):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved",
                        "No Capital Spend Approved This Quarter",
-                       "Do Not Ship This Widget"):
+                       "Do Not Ship This Widget", "Can We Ship This Widget",
+                       "Will We Approve This Spend",
+                       "Should We Buy More Stock"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
 
     # A pack-authored kind is never claim-shape-gated, even when its local name

@@ -763,6 +763,13 @@ def _claim_body_after_leading(tokens: list[str]) -> bool:
 _CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
     "ltd.", "inc.", "co.", "corp.", "plc.", "llc.", "jr.", "sr.", "st.",
 })
+#: Common non-corporate name abbreviations that end with a period but are not
+#: terminal sentence punctuation (`Sales Dept.`, `Order No.`, `Acme Bros.`).
+_CLAIM_NAME_ABBREV: frozenset[str] = frozenset({
+    "dept.", "no.", "bros.", "mfg.", "mr.", "mrs.", "ms.", "dr.",
+    "prof.", "univ.", "assoc.", "intl.", "natl.", "bldg.", "ave.",
+    "rd.", "hq.", "pty.", "sa.", "nv.", "gmbh.",
+})
 
 
 def is_claim_shaped_entity_name(name: object) -> bool:
@@ -789,7 +796,9 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     # are stylised names (`Yahoo!`) and dotted abbreviations (`Ph.D.`, `U.S.`)
     # are not sentence ends.
     if (re.search(r"[.;]\s*$", raw)
-            and last_word not in _CLAIM_LEGAL_ABBREV and not _dotted_abbrev):
+            and last_word not in _CLAIM_LEGAL_ABBREV
+            and last_word not in _CLAIM_NAME_ABBREV
+            and not _dotted_abbrev):
         return True
     tokens = _TOKEN_RE.findall(norm)
     if not tokens:
@@ -808,6 +817,14 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     if (tokens[0] in _CLAIM_LEADING_BLOCK and first_lower
             and len(tokens) >= 3 and first_lexeme in _CLAIM_LEADING_BLOCK
             and _claim_body_after_leading(tokens)):
+        return True
+    # A Title-Case modal followed by a pronoun subject is a clause
+    # (`Can We Ship This Widget`); a proper name's modal is not followed by a
+    # pronoun (`May the Force`, `Will Smith`).
+    if (len(raw_words) >= 3 and not first_lower
+            and raw_words[0].lower() in _CLAIM_MODALS
+            and raw_words[1].lower() in {"i", "we", "you", "they", "he",
+                                         "she", "it"}):
         return True
     for idx, t in enumerate(tokens):
         if t not in _CLAIM_FINITE_PREDICATE:
