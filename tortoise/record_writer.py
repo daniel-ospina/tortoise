@@ -2367,14 +2367,18 @@ class RecordWriter:
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
             seeded_cache_key = ""
-            # Seeding shares the record transaction (#15783). If provisioning
-            # cannot start (e.g. a handle without a cursor), still run replay
-            # so an invalid plan can report plan_refused. A database error
-            # during seeding aborts this transaction, so replay cannot commit:
-            # the seed error itself is re-raised (never a replay into the
-            # downstream 25P02), which keeps its real cause on the failure
-            # counter and lets retryable seed aborts (40001/40P01/57014) reach
-            # the bounded retry (#15094).
+            # Seeding shares the record transaction (#15783), but is isolated
+            # in a PostgreSQL SAVEPOINT (`tortoise_skos_seed`) so a best-effort
+            # seed SQL failure cannot abort the enclosing transaction and lose
+            # the record write with InFailedSqlTransaction/25P02 (#15094).
+            # This OVERRIDES the original #15783 instruction that seeding share
+            # the transaction unguarded — recorded at #15783#issuecomment-7851454026
+            # (2026-12-18, matching #12781/#14002). On failure the savepoint is
+            # rolled back, the tenant is left unmarked for retry, and replay
+            # proceeds on the healthy transaction.
+            #
+            # If provisioning cannot start (e.g. a handle without a cursor),
+            # still run replay so an invalid plan can report plan_refused.
             #
             # #16502: seeding now runs for EVERY way a target reaches the seam
             # — default connect, a custom ``connect`` hook AND an explicit
@@ -2396,46 +2400,76 @@ class RecordWriter:
             # or right below once this write succeeds when a direct caller
             # explicitly passed defer_seed_mark=False on a writer-owned conn.
             mark_on_success = conn is None and not defer_seed_mark
-            try:
-                ensure_record_type_schemes_seeded(
-                    target, org_id=org_id, graph_id=graph_id,
-                    cache_key=seed_cache_key,
-                    defer_mark=True,
-                )
-                seeded_cache_key = seed_cache_key
-            except _SeedConnectionUnsupported as seed_exc:
-                # A generic stub/double (a unit-test fake) has no Postgres
-                # driver identity; provisioning is best-effort, so the write
-                # below (and the replay) proceeds untouched. WARN (not DEBUG)
-                # so a real custom connect= wrapper that hides the driver is
-                # visible instead of a silent seeding skip.
-                _logger.warning(
-                    "SKOS Type Scheme seeding skipped for %s/%s: %s "
-                    "— the write proceeds, but this tenant's core vocabulary "
-                    "stays unseeded until the target exposes its driver connection",
-                    org_id, graph_id, seed_exc,
-                )
-            except Exception as seed_exc:
-                if _seed_failure_aborted_transaction(seed_exc):
-                    # The shared transaction is aborted; replay would only
-                    # raise a masking 25P02. Propagate the real failure so the
-                    # counter names it and a retryable abort is retried.
+            savepoint_open = False
+            seed_skipped = False
+            if _seed_savepoint_supported(target):
+                try:
+                    with target.cursor() as sp_cur:
+                        sp_cur.execute(f"SAVEPOINT {_SKOS_SEED_SAVEPOINT}")
+                    savepoint_open = True
+                except Exception as sp_exc:
+                    # Cannot isolate seed SQL: skip seeding rather than run it
+                    # unsavepointed and risk aborting the record transaction.
+                    # If the connection itself is broken, replay below reports
+                    # its real fault.
+                    seed_skipped = True
                     _logger.warning(
-                        "SKOS Type Scheme seeding aborted the record "
-                        "transaction for %s/%s (%s: %s) — the write reports "
-                        "this cause instead of the masked "
-                        "InFailedSqlTransaction/25P02 a replay would raise",
-                        org_id, graph_id, type(seed_exc).__name__, seed_exc,
+                        "SKOS Type Scheme seeding skipped for %s/%s: could "
+                        "not open SAVEPOINT %s (%s: %s) — the record write "
+                        "proceeds, and the vocabulary is retried on the next "
+                        "write",
+                        org_id, graph_id, _SKOS_SEED_SAVEPOINT,
+                        type(sp_exc).__name__, _bounded_cause(sp_exc),
                     )
-                    raise
-                # Provisioning is best-effort; the write below is what this
-                # call is FOR, and a pre-SQL seed failure has aborted nothing.
-                _logger.warning(
-                    "SKOS Type Scheme seeding did not run for %s/%s (%s: %s) "
-                    "— the record write proceeds, and the vocabulary is "
-                    "retried on the next write",
-                    org_id, graph_id, type(seed_exc).__name__, seed_exc,
-                )
+            if not seed_skipped:
+                try:
+                    ensure_record_type_schemes_seeded(
+                        target, org_id=org_id, graph_id=graph_id,
+                        cache_key=seed_cache_key,
+                        defer_mark=True,
+                    )
+                except _SeedConnectionUnsupported as seed_exc:
+                    if savepoint_open:
+                        _close_skos_seed_savepoint(
+                            target, rollback=False,
+                            org_id=org_id, graph_id=graph_id,
+                        )
+                    # A generic stub/double (a unit-test fake) has no Postgres
+                    # driver identity; provisioning is best-effort, so the write
+                    # below (and the replay) proceeds untouched. WARN (not DEBUG)
+                    # so a real custom connect= wrapper that hides the driver is
+                    # visible instead of a silent seeding skip.
+                    _logger.warning(
+                        "SKOS Type Scheme seeding skipped for %s/%s (%s: %s) "
+                        "— the write proceeds, but this tenant's core vocabulary "
+                        "stays unseeded until the target exposes its driver "
+                        "connection",
+                        org_id, graph_id, type(seed_exc).__name__,
+                        _bounded_cause(seed_exc),
+                    )
+                except Exception as seed_exc:
+                    if savepoint_open:
+                        _close_skos_seed_savepoint(
+                            target, rollback=True,
+                            org_id=org_id, graph_id=graph_id,
+                        )
+                    # Provisioning is best-effort; the write below is what this
+                    # call is FOR. The savepoint rollback leaves the transaction
+                    # healthy for replay, the tenant stays unmarked so the next
+                    # write retries, and the real (bounded) cause is logged.
+                    _logger.warning(
+                        "SKOS Type Scheme seeding failed for %s/%s (%s: %s) "
+                        "— %sthe record write proceeds, and the vocabulary is "
+                        "retried on the next write",
+                        org_id, graph_id, type(seed_exc).__name__,
+                        _bounded_cause(seed_exc),
+                        "the savepoint was rolled back; " if savepoint_open else "",
+                    )
+                else:
+                    if not savepoint_open or _close_skos_seed_savepoint(
+                            target, rollback=False,
+                            org_id=org_id, graph_id=graph_id):
+                        seeded_cache_key = seed_cache_key
             report = record_projection.replay(
                 records, target, org_id=org_id, graph_id=graph_id,
                 start_seq=first_seq, position=position, allocate=allocate,
@@ -4304,33 +4338,65 @@ def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
         return None
 
 
-def _seed_failure_aborted_transaction(exc: BaseException) -> bool:
-    """Did this seeding failure come from SQL that aborted the record txn?
+#: Savepoint isolating best-effort SKOS Type Scheme seeding inside the
+#: record transaction (#15094). `RELEASE` on success; `ROLLBACK TO` + `RELEASE`
+#: on error so the enclosing transaction stays usable for the record replay.
+_SKOS_SEED_SAVEPOINT = "tortoise_skos_seed"
 
-    Seeding shares the record transaction (#15783 / #16502), and PostgreSQL
-    aborts a transaction on the first statement error. A seeding failure that
-    carries a driver SQLSTATE (``pgcode``/``sqlstate``, read from the chain —
-    never the message) therefore means the shared transaction is aborted and
-    replay cannot commit. Re-running replay there only raises the downstream
-    ``InFailedSqlTransaction/25P02`` (the ``set_config`` prologue), which masks
-    the real seed error on the failure counter and bypasses
-    :func:`_retryable_cause` (#15094).
 
-    A seed failure without a SQLSTATE (e.g. ``_SeedConnectionUnsupported`` or a
-    pre-SQL plan/manifest error) has not aborted anything, so the write still
-    runs replay and an invalid plan can report ``plan_refused`` (the #15783
-    owner decision: a seed failure before SQL may still allow plan evaluation).
+def _seed_savepoint_supported(target: Any) -> bool:
+    """Whether best-effort SKOS seeding can run under a PostgreSQL SAVEPOINT.
+
+    A `SAVEPOINT` requires a real transaction block: on an autocommit connection
+    PostgreSQL refuses it (`25P01`) and a seed statement failure aborts nothing
+    a caller owns. Pure unit-test doubles have no driver identity (the same
+    `_has_driver_identity` guard `skos_type_seeder` uses to skip seeding), so
+    they are left untouched rather than having savepoint statements recorded
+    into their pinned statement sets.
     """
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen and len(seen) <= 8:
-        seen.add(id(current))
-        code = (getattr(current, "pgcode", None)
-                or getattr(current, "sqlstate", None))
-        if isinstance(code, str) and code:
-            return True
-        current = current.__cause__ or current.__context__
-    return False
+    try:
+        from .skos_type_seeder import _has_driver_identity
+
+        if not _has_driver_identity(target):
+            return False
+        if not callable(getattr(target, "cursor", None)):
+            return False
+        return not bool(getattr(target, "autocommit", False))
+    except Exception:  # noqa: BLE001, RUF100 — capability probe; unknown => skip
+        return False
+
+
+def _close_skos_seed_savepoint(
+    target: Any, *, rollback: bool, org_id: str, graph_id: str,
+) -> bool:
+    """Release the seed savepoint, optionally rolling back to it first.
+
+    Returns True only when every statement succeeded. A failure here is logged
+    and swallowed: the seed error (or a dead connection that replay below will
+    report) must not be masked by cleanup bookkeeping. On failure the caller
+    leaves the tenant unmarked so the next write retries seeding.
+    """
+    statements = []
+    if rollback:
+        statements.append(
+            f"ROLLBACK TO SAVEPOINT {_SKOS_SEED_SAVEPOINT}")
+    statements.append(f"RELEASE SAVEPOINT {_SKOS_SEED_SAVEPOINT}")
+    ok = True
+    for statement in statements:
+        try:
+            with target.cursor() as cur:
+                cur.execute(statement)
+        except Exception as exc:  # noqa: BLE001, RUF100
+            ok = False
+            _logger.warning(
+                "SKOS Type Scheme seeding: could not issue `%s` for %s/%s "
+                "(%s: %s) — the record transaction may be aborted; the "
+                "record write below proceeds and reports the connection's "
+                "own fault if it is unusable",
+                statement, org_id, graph_id, type(exc).__name__,
+                _bounded_cause(exc),
+            )
+    return ok
 
 
 def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:

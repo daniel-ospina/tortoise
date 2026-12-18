@@ -923,20 +923,18 @@ class _SeedAbort(Exception):
         self.pgcode = sqlstate
 
 
-def test_record_writer_surfaces_seed_sql_cause_and_retries_retryable_abort(
+def test_record_writer_isolates_seed_sql_failure_in_savepoint(
         monkeypatch) -> None:
-    """#15094: a seed SQL error that aborts the shared record transaction must
-    surface its real cause (not the downstream 25P02 replay failure) and a
-    retryable seed abort must reach the bounded retry.
+    """#15094: a seed SQL error is isolated in a SAVEPOINT, leaving the record
+    transaction healthy so ``record_projection.replay`` applies and commits.
 
-    Seeding shares the record transaction (#15783). Postgres aborts that
-    transaction on the first seed statement error, so calling
-    ``record_projection.replay`` anyway raises ``InFailedSqlTransaction/25P02``
-    at ``set_config``, masking the real cause on ``/health`` and classifying it
-    as non-retryable. A seed failure without a SQLSTATE aborted nothing, so
-    replay still runs and an invalid plan can report ``plan_refused`` (the
-    #15783 owner decision).
+    This overrides #15783's unguarded shared-transaction seeding per the
+    recorded OVERRIDES relay (#15783#issuecomment-7851454026, 2026-12-18): the
+    seed failure keeps the tenant unmarked for retry and the real cause is
+    logged, but no longer aborts the record write with 25P02. A pre-SQL seed
+    failure still runs replay so an invalid plan can report ``plan_refused``.
     """
+    from tests.test_record_writer_seam import FakeConnection
     from tortoise import monitoring
 
     dsn = "postgresql://probe:probe@record.invalid:5432/probe"
@@ -947,29 +945,19 @@ def test_record_writer_surfaces_seed_sql_cause_and_retries_retryable_abort(
     monkeypatch.setattr(rw, "LIVE_WRITE_RETRY_BACKOFF_SECONDS", 0.0)
     monkeypatch.setattr(rw, "_breaker_open_until", 0.0, raising=False)
     monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
+    monkeypatch.setattr(rw, "_measure_written_bytes", lambda *_a, **_kw: None)
 
-    class _Conn:
+    class _Conn(FakeConnection):
         def __init__(self) -> None:
-            self.commits = 0
+            super().__init__()
+            self.info = object()
 
-        def commit(self) -> None:
-            self.commits += 1
-
-        def rollback(self) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
-    for sqlstate, expected_calls, expected_cause, expected_retries in (
-        ("57014", rw.LIVE_WRITE_MAX_ATTEMPTS, "_SeedAbort/57014",
-         {"retrying": rw.LIVE_WRITE_MAX_ATTEMPTS - 1, "exhausted": 1}),
-        ("42601", 1, "_SeedAbort/42601", {}),
-    ):
+    for sqlstate in ("57014", "42601"):
         monitoring.clear_record_write_failure_counters()
         monitoring.clear_record_last_refusal()
         seed_calls: list[int] = []
         replay_calls: list[int] = []
+        conn = _Conn()
 
         def _seed(*_a, _sqlstate=sqlstate, _calls=seed_calls, **_kw):
             _calls.append(1)
@@ -977,36 +965,35 @@ def test_record_writer_surfaces_seed_sql_cause_and_retries_retryable_abort(
 
         def _replay(*_a, _calls=replay_calls, **_kw):
             _calls.append(1)
-            raise _SeedAbort("25P02", "set_config on aborted transaction")
+            return SimpleNamespace(
+                events=1, statements=1, first_seq=1, last_seq=1)
 
         monkeypatch.setattr(seeder, "ensure_record_type_schemes_seeded", _seed)
         monkeypatch.setattr(rw.record_projection, "replay", _replay)
-        monkeypatch.setattr(rw, "_default_connect", lambda _dsn: _Conn())
+        monkeypatch.setattr(rw, "_default_connect", lambda _dsn, _c=conn: _c)
 
         result = rw.write_live_record(
-            RECORD, tenant=(ORG, GRAPH), seq=None,
-            allocate=True, journal_skipped=True,
-        )
+            RECORD, tenant=(ORG, GRAPH), seq=1, allocate=False)
 
-        assert result is not None and result.refusal == "write_failed", result
-        assert replay_calls == [], (
-            "replay ran on the transaction the seed SQL error had already "
-            "aborted, which would mask the cause as 25P02")
-        assert len(seed_calls) == expected_calls, (sqlstate, len(seed_calls))
-        assert monitoring.record_refusing()["cause"] == expected_cause, (
-            monitoring.record_refusing())
-        assert monitoring.record_write_failure_cause_counts() == {
-            expected_cause: 1}, monitoring.record_write_failure_cause_counts()
-        assert monitoring.record_write_retry_outcome_counts() == {
-            "retrying": expected_retries.get("retrying", 0),
-            "recovered": 0,
-            "exhausted": expected_retries.get("exhausted", 0),
-        }
+        assert result is not None and result.applied, result
+        assert result.seed_cache_key == ""
+        assert seed_calls == [1]
+        assert replay_calls == [1]
+        sqls = [sql for sql, _ in conn.executed]
+        assert sqls.count("SAVEPOINT tortoise_skos_seed") == 1
+        assert sqls.count("ROLLBACK TO SAVEPOINT tortoise_skos_seed") == 1
+        assert sqls.count("RELEASE SAVEPOINT tortoise_skos_seed") == 1
+        assert sqls.index("SAVEPOINT tortoise_skos_seed") < sqls.index(
+            "ROLLBACK TO SAVEPOINT tortoise_skos_seed") < sqls.index(
+            "RELEASE SAVEPOINT tortoise_skos_seed")
+        assert (dsn, ORG, GRAPH) not in seeder._SEEDED_RECORD_TENANTS
+        assert monitoring.record_write_failure_cause_counts() == {}
 
-    # Pre-SQL seed failure: no SQLSTATE, nothing aborted -> replay still runs.
+    # Pre-SQL seed failure: nothing aborted -> replay still runs.
     monitoring.clear_record_write_failure_counters()
     monitoring.clear_record_last_refusal()
     replay_calls = []
+    conn = _Conn()
     monkeypatch.setattr(
         seeder, "ensure_record_type_schemes_seeded",
         lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("no cursor")),
@@ -1016,13 +1003,13 @@ def test_record_writer_surfaces_seed_sql_cause_and_retries_retryable_abort(
         lambda *_a, **_kw: (replay_calls.append(1) or SimpleNamespace(
             events=1, statements=1, first_seq=1, last_seq=1)),
     )
-    monkeypatch.setattr(rw, "_measure_written_bytes", lambda *_a, **_kw: None)
-    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: _Conn())
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn, _c=conn: _c)
 
     applied = rw.write_live_record(
         RECORD, tenant=(ORG, GRAPH), seq=1, allocate=False)
 
     assert applied is not None and applied.applied, applied
+    assert applied.seed_cache_key == ""
     assert replay_calls == [1], (
         "a pre-SQL seed failure aborted nothing; replay must still run so an "
         "invalid plan can report plan_refused (#15783)")
