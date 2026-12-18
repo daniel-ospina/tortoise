@@ -403,7 +403,8 @@ moves. The second run is a reproduction and is not committed; the committed arti
 
 ⚠️ **And this corpus is LIVE.** `~/.tortoise/session-events/*.jsonl` is appended to by the sessions
 working on this box, so the harvest's absolute counts move between cuts (`definite` names
-257,328 → 230,041 between the previous cut and this one) and the `:Object` curve with them. That is a real
+233,173 → 257,328 → 230,041 across the previous published cut, the intermediate cut in this PR, and
+this one) and the `:Object` curve with them. That is a real
 reading of a live corpus rather than a reproducibility claim, and it is why the conclusions in
 §3–§7 rest on gaps of tens of points and never on a decimal.
 
@@ -419,7 +420,7 @@ in the artifact — the `:Point` peak quoted under the wrong doubling interval, 
 column printed for both — fails the pin. ⚠️ **What the pins do NOT cover, so this paragraph is not
 read as more than it is:** the membership arms check `x.y %` and `x.y pp` figures against the set of values
 the artifact renders, and the table arms recompute every cell of every FIGURE table. A prose **size**
-(`≈1.2 GB`, `1172 MB`) is therefore **not** pinned — and the size sentence is exactly the form `#13989`
+(`≈1.3 GB`, `1275 MB`) is therefore **not** pinned — and the size sentence is exactly the form `#13989`
 receives the answer in. Nor does membership catch a wrong prose `%` that coincides with another cell's
 value; that class is caught by recomputing the cell, not by membership. It cannot re-derive a run —
 only a re-run can — and nothing here claims otherwise.
