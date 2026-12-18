@@ -429,6 +429,7 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     from tortoise.pack_registry import (  # noqa: I001
         PackRegistry,
         default_packs_dir,
+        load_pack_yaml,
         normalize_concepts_ontology,
     )
     import yaml
@@ -438,6 +439,13 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     reg = PackRegistry(packs_dir)
     reg.load_all()
     ns_files = {}
+    # #10354: ONE parse per catalog manifest per compile. The loops below used
+    # to re-read and re-parse the SAME file three more times (and the fast
+    # SAFE loader replaces the pure-Python one) — the cold compile was 2.18 s
+    # of a 3.64 s first point write on a fresh process, inside the 10 s
+    # transport wait bound. Parsed bodies are read-only here: every loop below
+    # only reads keys off them.
+    ns_raw: dict[str, dict] = {}
     # NOTE: glob order intentionally NOT sorted — the flag-off S2 prompt and
     # verbose master render must stay byte-identical to main on the same
     # platform, and the pack-manifest glob order (readdir-dependent) is the
@@ -445,9 +453,10 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     # downstream: KindIndex.build sorts the kind names, render_s2_prompt
     # sorts the pack-namespace set.
     for mf in packs_dir.glob("*/manifest.yaml"):
-        d = yaml.safe_load(mf.read_text()) or {}
+        d = load_pack_yaml(mf.read_text()) or {}
         if d.get("namespace"):
             ns_files[d["namespace"]] = mf
+            ns_raw[d["namespace"]] = d
     kinds = {}
     #: #14936: the pack-DECLARED ``documentKinds`` axis, per namespace — the ONE
     #: declaration that says a kind labels a whole DOCUMENT (:Source) rather than a
@@ -463,7 +472,7 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     for ns, _ in reg.packs.items():
         if _gate is not None and ns not in _gate:
             continue
-        raw = yaml.safe_load(ns_files[ns].read_text()) or {}
+        raw = ns_raw[ns]
         raw_onto = raw.get("ontology") or {}
         onto = normalize_concepts_ontology(raw_onto, ns) if isinstance(raw_onto, dict) else {}
         # A kind declared on BOTH axes is not document-only (no shipped pack does
@@ -515,10 +524,10 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     #: KIND (not by declaring namespace) and merged across packs, because the
     #: closure that consumes it walks kinds: see ``_relation_endpoint_refs``.
     pack_refs: dict = {}
-    for ns, path in ns_files.items():
+    for ns in ns_files:
         if _gate is not None and ns not in _gate:
             continue
-        raw = yaml.safe_load(path.read_text()) or {}
+        raw = ns_raw[ns]
         g = (raw.get("ontology") or {}).get("memory_granularity")
         if g:
             granularity[ns] = g

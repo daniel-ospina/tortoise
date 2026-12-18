@@ -10102,6 +10102,10 @@ surfaces:
   # an instance of it, not a second report (#11258).
   - test_pack_hierarchy_11001.py
   - test_pack_kinds.py
+  # #10354: the cold pack-catalog compile — the SAFE fast YAML loader and the
+  # one-parse-per-manifest loop, whose 43 pure-Python parses were 2.18 s of the
+  # hosted-e2e first point write's 3.64 s (inside the 10 s wait bound).
+  - test_10354_pack_catalog_compile.py
   - test_pack_registry_gaps.py
   # #11656: the declared-relation INVENTORY SHAPE the endpoint-kind-binding scope cites — mechanism set,
   # routing, `hasPart` once, repeated-predicate multiplicities, naive-D3 lists, the 6 shipped hierarchies.
