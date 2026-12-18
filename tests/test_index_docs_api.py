@@ -1067,3 +1067,1406 @@ def test_legacy_unqualified_corpus_cleaned(provisioned, mock_github,
         "the legacy unqualified docs/ dir must be removed"
     assert not legacy_manifest.exists(), \
         "the legacy unqualified manifest must be removed"
+
+
+def test_docs_job_extracts_curated_scopes_incrementally_under_budget(
+        provisioned, ingest_base, monkeypatch):
+    """#16034: hosted /v1/index/docs wires curated path_scopes + incremental,
+    quota-bounded extractor_v2 document extraction end-to-end.
+
+    Zero-budget staging stays Sources-only (0 LLM) without failing; an opt-in
+    curated scope list extracts the changed docs through the token-metered v2
+    mock into live, searchable Points with corpus:// extractedFrom provenance
+    and records capture token spend; unchanged rerun costs 0 LLM/0 spend; a
+    changed blob under an exhausted budget stays pending with 0 over-budget
+    graph writes and extracts cleanly once the budget is raised; another org
+    cannot consume this org's allowance or see its claims.
+    """
+    import tortoise.metering as metering_mod
+    import tortoise.sdk as sdk_mod
+    from tortoise.hosted_api import get_current_org
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    files = {
+        "docs/guide.md": (
+            "# Docs Guide\n"
+            "Enterprise teams require annual seat pricing with SSO included.\n"
+        ),
+        "README.md": (
+            "# Readme\n"
+            "Platform Team owns the billing strategy for every plan.\n"
+        ),
+        "adr/0001.md": (
+            "---\n"
+            "title: ADR 0001 Pricing Decision\n"
+            "type: decisionDoc\n"
+            "---\n"
+            "# ADR 0001\n"
+            "We decided to use predictable seat pricing for all enterprise plans.\n"
+        ),
+        "handoffs/ops.md": (
+            "# Handoff Ops\n"
+            "On-call runbooks cover the billing strategy rollout.\n"
+        ),
+        "src/other.md": (
+            "# Source Other\n"
+            "This file must never be indexed or extracted.\n"
+        ),
+    }
+    entries = []
+    blobs: dict[str, bytes] = {}
+    shas: dict[str, str] = {}
+    for path, body in files.items():
+        data = body.encode("utf-8")
+        entry = gh_docs_entry(path, data=data)
+        entries.append(entry)
+        blobs[entry["sha"]] = data
+        shas[path] = entry["sha"]
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "tree-v1", "entries": entries}}},
+        blobs=blobs)
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+
+    model_state = {"calls": 0, "burn": False}
+
+    class _TokenDocModel(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            model_state["calls"] += 1
+            text = super().complete(
+                system=system, user=user, max_tokens=max_tokens)
+            if model_state["burn"]:
+                self.last_prompt_tokens = 100_000
+                self.last_completion_tokens = 100_000
+            else:
+                self.last_prompt_tokens = max(1, len(system) + len(user))
+                self.last_completion_tokens = max(1, len(text) // 4)
+            self.last_cost_usd = 0.0
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _TokenDocModel)
+
+    spend = {"calls": 0, "tokens_in": 0, "tokens_out": 0}
+    real_record = metering_mod.record_capture_usage
+
+    def _recording_usage(*args, **kwargs):
+        spend["calls"] += 1
+        spend["tokens_in"] += int(kwargs.get("tokens_in") or 0)
+        spend["tokens_out"] += int(kwargs.get("tokens_out") or 0)
+        return real_record(*args, **kwargs)
+
+    monkeypatch.setattr(
+        metering_mod, "record_capture_usage", _recording_usage)
+
+    org_id = provisioned.org_id
+
+    # 1. Zero-budget fail-closed: stages docs/guide.md, extracts 0, 0 LLM calls.
+    r = provisioned.tc.post("/v1/index/docs", json={
+        "org": "acme", "repo": "repo1"})
+    assert r.status_code == 200, r.text
+    body = _poll_until(provisioned.tc, r.json()["job_id"], "completed")
+    assert body["documents_indexed"] == 1, body
+    assert body["documents_extracted"] == 0, body
+    assert body["documents_pending"] >= 1, body
+    assert model_state["calls"] == 0, "zero allowance must make 0 LLM calls"
+    sdk_zero = _team_sdk(provisioned)
+    try:
+        from tortoise.file_indexer import derive_document_id
+        org_root = GitHubDocsIndexer.org_root(org_id)
+        guide_doc_id = derive_document_id(
+            org_root / "acme" / "repo1" / "main" / "docs" / "guide.md",
+            org_root)
+        guide_state = sdk_zero._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+            "RETURN s.needs_extraction",
+            params={"did": guide_doc_id}).result_set
+        assert guide_state and guide_state[0][0] is True, guide_state
+    finally:
+        sdk_zero.close()
+
+    # 2. Invalid scope is refused; funded curated scopes extract 4 docs only.
+    bad = provisioned.tc.post("/v1/index/docs", json={
+        "org": "acme", "repo": "repo1", "path_scopes": ["src"]})
+    assert bad.status_code == 400, bad.text
+
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", json.dumps({org_id: 1_000_000}))
+    curated = ["docs", "readme", "adr", "handoffs"]
+    r2 = provisioned.tc.post("/v1/index/docs", json={
+        "org": "acme", "repo": "repo1", "path_scopes": curated})
+    assert r2.status_code == 200, r2.text
+    body2 = _poll_until(provisioned.tc, r2.json()["job_id"], "completed")
+    assert body2["documents_extracted"] == 4, body2
+    assert body2["extraction_failures"] == 0, body2
+    assert body2["documents_pending"] == 0, body2
+    assert _docs_count(provisioned) == 4
+    assert model_state["calls"] > 0
+    assert not any(shas["src/other.md"] in str(req.url)
+                   for req in transport.requests), \
+        "src/other.md must never be fetched under curated scopes"
+
+    sdk_a = _team_sdk(provisioned)
+    try:
+        point_rows = sdk_a._get_proj().g.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(s:Source) "
+            "WHERE s.url STARTS WITH 'corpus://' "
+            "RETURN p.id, p.status, s.url, p.content").result_set
+        assert len(point_rows) >= 4, point_rows
+        assert all(row[1] == "live" for row in point_rows), point_rows
+        urls = {row[2] for row in point_rows}
+        for rel in ("docs/guide.md", "README.md", "adr/0001.md",
+                    "handoffs/ops.md"):
+            assert any(url.endswith(rel) for url in urls), (rel, urls)
+        assert not any("must never be indexed" in str(row) for row in point_rows)
+        from tortoise.file_indexer import derive_document_id
+        org_root = GitHubDocsIndexer.org_root(org_id)
+        adr_doc_id_check = derive_document_id(
+            org_root / "acme" / "repo1" / "main" / "adr" / "0001.md",
+            org_root)
+        adr_meta = sdk_a._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+            "RETURN s.title, s.documentKind, s.sourceKind",
+            params={"did": adr_doc_id_check}).result_set
+        assert adr_meta and adr_meta[0][0] == "ADR 0001 Pricing Decision", adr_meta
+        assert adr_meta and adr_meta[0][1] == "decisionDoc", adr_meta
+        # #16034 review P3: sourceKind is the type axis ('document'); the
+        # genre (documentKind) never leaks onto it.
+        assert adr_meta and adr_meta[0][2] == "document", adr_meta
+        hits = sdk_a.search_knowledge(
+            query="annual seat pricing", entity_type="point")
+        hit_rows = hits.get("results", hits) if isinstance(hits, dict) else hits
+        hit_ids = {row.get("id") for row in hit_rows if isinstance(row, dict)}
+        assert hit_ids & {row[0] for row in point_rows}, (hit_ids, point_rows)
+    finally:
+        sdk_a.close()
+    assert spend["calls"] > 0 and spend["tokens_in"] > 0
+    usage = metering_mod.get_capture_usage(org_id)
+    assert usage["measured"] is True and usage["capture_tokens_total"] > 0, usage
+
+    # 3. Identical unchanged rerun: 0 LLM calls, 0 additional spend.
+    calls_before = model_state["calls"]
+    spend_before = dict(spend)
+    usage_before = usage["capture_tokens_total"]
+    r3 = provisioned.tc.post("/v1/index/docs", json={
+        "org": "acme", "repo": "repo1", "path_scopes": curated})
+    body3 = _poll_until(provisioned.tc, r3.json()["job_id"], "completed")
+    assert body3["documents_extracted"] == 0, body3
+    assert body3["documents_pending"] == 0, body3
+    assert model_state["calls"] == calls_before
+    assert spend == spend_before
+    assert metering_mod.get_capture_usage(org_id)["capture_tokens_total"] == \
+        usage_before
+
+    # 4. Changed blob + exhausted budget leaves the doc pending with 0 writes.
+    new_adr = (
+        b"# ADR 0001\n"
+        b"Amended: annual seat pricing includes audit logs for enterprise teams.\n"
+    )
+    new_entry = gh_docs_entry("adr/0001.md", data=new_adr)
+    entries = [new_entry if e["path"] == "adr/0001.md" else e for e in entries]
+    blobs[new_entry["sha"]] = new_adr
+    transport.blobs[new_entry["sha"]] = new_adr
+    transport.trees["acme/repo1"]["main"] = {
+        "sha": "tree-v2", "entries": entries}
+
+    used = metering_mod.get_capture_usage(org_id)["capture_tokens_total"]
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: used + 150_000}))
+    model_state["burn"] = True
+    sdk_a = _team_sdk(provisioned)
+    try:
+        points_before = sdk_a._get_proj().g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0]
+    finally:
+        sdk_a.close()
+    r4 = provisioned.tc.post("/v1/index/docs", json={
+        "org": "acme", "repo": "repo1", "path_scopes": curated})
+    body4 = _poll_until(provisioned.tc, r4.json()["job_id"], "completed")
+    assert model_state["calls"] > calls_before, (
+        "burn call should run inside remaining budget before post-call gate")
+    assert body4["documents_extracted"] == 0, body4
+    assert body4["documents_pending"] >= 1, body4
+    sdk_a = _team_sdk(provisioned)
+    try:
+        points_after_burn = sdk_a._get_proj().g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0]
+        assert points_after_burn == points_before, (
+            "exhausted budget must make 0 over-budget graph writes")
+        from tortoise.file_indexer import derive_document_id
+        org_root = GitHubDocsIndexer.org_root(org_id)
+        adr_doc_id = derive_document_id(
+            org_root / "acme" / "repo1" / "main" / "adr" / "0001.md",
+            org_root)
+        adr_state = sdk_a._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+            "RETURN s.needs_extraction",
+            params={"did": adr_doc_id}).result_set
+        assert adr_state and adr_state[0][0] is True, adr_state
+    finally:
+        sdk_a.close()
+
+    # Raise the budget: only the pending changed file extracts cleanly.
+    model_state["burn"] = False
+    used_after_burn = metering_mod.get_capture_usage(
+        org_id)["capture_tokens_total"]
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: used_after_burn + 1_000_000}))
+    calls_before_retry = model_state["calls"]
+    r5 = provisioned.tc.post("/v1/index/docs", json={
+        "org": "acme", "repo": "repo1", "path_scopes": curated})
+    body5 = _poll_until(provisioned.tc, r5.json()["job_id"], "completed")
+    assert body5["documents_extracted"] == 1, body5
+    assert body5["documents_pending"] == 0, body5
+    assert model_state["calls"] > calls_before_retry
+    sdk_a = _team_sdk(provisioned)
+    try:
+        adr_state = sdk_a._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+            "RETURN s.needs_extraction",
+            params={"did": adr_doc_id}).result_set
+        assert adr_state and adr_state[0][0] is False, adr_state
+        hits = sdk_a.search_knowledge(
+            query="audit logs annual seat pricing", entity_type="point")
+        hit_rows = hits.get("results", hits) if isinstance(hits, dict) else hits
+        texts = {str(row.get("content") or "") for row in hit_rows
+                 if isinstance(row, dict)}
+        assert any("audit logs" in t for t in texts), texts
+    finally:
+        sdk_a.close()
+
+    # 5. Tenant isolation: Org B (0 grant) spends nothing and sees no Org A claims.
+    org_b = f"test-docs-other-{os.urandom(4).hex()}"
+    _provision(provisioned.db_path, org_id=org_b)
+    orig_override = app.dependency_overrides[get_current_org]
+    base_org = orig_override()
+    org_b_org = {**base_org, "org_id": org_b}
+    app.dependency_overrides[get_current_org] = lambda: org_b_org
+    try:
+        calls_before_b = model_state["calls"]
+        rb = provisioned.tc.post("/v1/index/docs", json={
+            "org": "acme", "repo": "repo1", "path_scopes": curated})
+        assert rb.status_code == 200, rb.text
+        body_b = _poll_until(provisioned.tc, rb.json()["job_id"], "completed")
+        assert body_b["documents_extracted"] == 0, body_b
+        assert body_b["documents_pending"] >= 1, body_b
+        assert model_state["calls"] == calls_before_b
+        from tortoise.document_budget import remaining_document_tokens
+        from tortoise.quota import resolve_org_limits
+        assert remaining_document_tokens(org_b, resolve_org_limits(org_b)) == 0
+        assert remaining_document_tokens(org_id, resolve_org_limits(org_id)) > 0
+        # #16034 review P3: an explicit None token cap stays fail-closed (0),
+        # never a silent unlimited document-extraction job.
+        assert remaining_document_tokens(
+            org_id, {"max_extraction_tokens": None}) == 0
+        sdk_b = TortoiseSDK(db_path=provisioned.db_path, namespace=org_b)
+        try:
+            b_points = sdk_b._get_proj().g.ro_query(
+                "MATCH (p:Point) RETURN count(p)").result_set[0][0]
+            assert b_points == 0, "Org B must not see Org A's extracted claims"
+        finally:
+            sdk_b.close()
+    finally:
+        app.dependency_overrides[get_current_org] = orig_override
+
+
+def test_docs_job_selection_conflict_is_retryable_not_reused(
+        provisioned, mock_github, monkeypatch):
+    """#16034 review P2-1: the docs single-flight reuses IDENTICAL work only.
+
+    Recorded decision (#16034 comment 7689564549): *"Reuse identical work. If
+    a different selection is in flight, let the current job finish and make
+    the new choice visibly pending or retryable. Never report the first job
+    as success for the second, or start two concurrent walks."*
+
+    An identical selection (absent path_scopes == explicit ["docs"]) reuses
+    the live job; a request whose repos or path_scopes DIFFER is refused
+    with 409 + Retry-After — never answered with the in-flight job's id —
+    and the job entry stamps the selection it actually runs so the status
+    readback names it.
+    """
+    import asyncio
+    import threading
+
+    import tortoise.hosted_api as ha
+
+    release = threading.Event()
+
+    async def _hold_run(job_id, org_id, gh_org, scopes, *,
+                        path_scopes=None):
+        await asyncio.to_thread(release.wait, 10)
+
+    monkeypatch.setattr(ha, "_run_docs_indexing", _hold_run)
+    job1 = None
+    try:
+        r1 = provisioned.tc.post("/v1/index/docs", json={"org": "acme"})
+        assert r1.status_code == 200, r1.text
+        job1 = r1.json()["job_id"]
+
+        # identical selection (absent == explicit ["docs"]) reuses the job
+        r_same = provisioned.tc.post("/v1/index/docs", json={
+            "org": "acme", "path_scopes": ["docs"]})
+        assert r_same.status_code == 200, r_same.text
+        assert r_same.json()["job_id"] == job1
+
+        # a DIFFERENT path selection is visibly retryable, not reused
+        r_diff = provisioned.tc.post("/v1/index/docs", json={
+            "org": "acme", "path_scopes": ["docs", "readme"]})
+        assert r_diff.status_code == 409, r_diff.text
+        assert job1 in r_diff.json().get("detail", ""), r_diff.json()
+        assert r_diff.headers.get("retry-after")
+
+        # a DIFFERENT repo scope is refused the same way
+        r_repos = provisioned.tc.post("/v1/index/docs", json={
+            "org": "acme", "repos": [{"repo": "repo2"}]})
+        assert r_repos.status_code == 409, r_repos.text
+        assert job1 in r_repos.json().get("detail", ""), r_repos.json()
+
+        # exactly ONE docs job was minted (no second concurrent walk)
+        docs_jobs = [j for j in ha._INDEX_JOBS.values()
+                     if j.get("org_id") == provisioned.org_id
+                     and j.get("kind") == "docs"]
+        assert len(docs_jobs) == 1, docs_jobs
+
+        # the status readback names the selection the live job actually runs
+        status = provisioned.tc.get(f"/v1/index/docs/{job1}")
+        assert status.status_code == 200, status.text
+        body = status.json()
+        assert body["path_scopes"] == ["docs"], body
+        assert body["scopes"] is None, body
+        assert body["status"] == "started", body
+    finally:
+        release.set()
+        if job1 is not None and job1 in ha._INDEX_JOBS:
+            ha._INDEX_JOBS[job1]["status"] = "completed"
+
+
+def test_docs_job_provider_error_counts_failure_and_continues(
+        provisioned, ingest_base, monkeypatch, caplog):
+    """#16034 review P2: per-document size/provider errors do not abort the
+    job as metering failures.
+
+    One staged document exceeds ``MAX_INGEST_TEXT_BYTES`` (100 KB, below
+    ``MAX_DOCS_BLOB_BYTES = 1 MiB``) and raises a size refusal before any
+    write, a second document's model call raises ``RuntimeError("upstream
+    503")``, and a third valid document follows them. The job must finish
+    ``completed`` with ``extraction_failures == 2``, the upstream error in
+    ``errors``, both failing documents pending, and the third document still
+    extracted (not mass-stranded with ``"usage unavailable"``).
+    """
+    import tortoise.sdk as sdk_mod
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    files = {
+        "docs/00-oversize.md": "# Oversize\n" + ("word " * 25_000),
+        "docs/a-bad.md": (
+            "# Bad\nBOOM marker so the model call for this file fails.\n"
+        ),
+        "docs/b-good.md": (
+            "# Good\n"
+            "Enterprise teams require annual seat pricing with SSO included.\n"
+        ),
+    }
+    entries = []
+    blobs: dict[str, bytes] = {}
+    for path, body in files.items():
+        data = body.encode("utf-8")
+        entry = gh_docs_entry(path, data=data)
+        entries.append(entry)
+        blobs[entry["sha"]] = data
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "tree-err", "entries": entries}}},
+        blobs=blobs)
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 1_000_000}))
+
+    class _BoomOnMarkerModel(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            if "BOOM" in (user or ""):
+                raise RuntimeError("upstream 503")
+            text = super().complete(
+                system=system, user=user, max_tokens=max_tokens)
+            self.last_prompt_tokens = max(1, len(system) + len(user))
+            self.last_completion_tokens = max(1, len(text) // 4)
+            self.last_cost_usd = 0.0
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _BoomOnMarkerModel)
+
+    with caplog.at_level("WARNING"):
+        r = provisioned.tc.post("/v1/index/docs", json={
+            "org": "acme", "repo": "repo1"})
+        assert r.status_code == 200, r.text
+        body = _poll_until(provisioned.tc, r.json()["job_id"], "completed")
+    assert body["status"] == "completed", body
+    assert body["documents_extracted"] == 1, body
+    assert body["extraction_failures"] == 2, body
+    assert body["documents_pending"] >= 2, body
+    joined = " ".join(str(e) for e in body["errors"])
+    assert "Document extraction failed" in joined, body["errors"]
+    assert "err_" in joined, body["errors"]
+    assert "upstream 503" not in joined, body["errors"]
+    assert "RuntimeError" not in joined, body["errors"]
+    assert "usage unavailable" not in joined, body["errors"]
+    assert "upstream 503" in caplog.text, caplog.text
+    sdk_err = _team_sdk(provisioned)
+    try:
+        from tortoise.file_indexer import derive_document_id
+        org_root = GitHubDocsIndexer.org_root(provisioned.org_id)
+        oversize_did = derive_document_id(
+            org_root / "acme" / "repo1" / "main" / "docs" / "00-oversize.md",
+            org_root,
+        )
+        oversize_state = sdk_err._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+            "RETURN s.needs_extraction",
+            params={"did": oversize_did},
+        ).result_set
+        assert oversize_state and oversize_state[0][0] is True, oversize_state
+    finally:
+        sdk_err.close()
+
+
+def test_document_budget_malformed_usage_fails_closed(tmp_path, monkeypatch):
+    """#16034 review P2/P3: raising token counts mark ``DocumentBudget``
+    ``unmeasured``, block partial multi-piece graph writes, and report usage
+    unavailability instead of budget exhaustion when ``errors`` is empty."""
+    from tortoise.document_budget import DocumentBudget
+    from tortoise.sdk import _V2SessionMock
+
+    class _RawUsageModel:
+        def __init__(self, prompt_tok, completion_tok):
+            self.last_prompt_tokens = prompt_tok
+            self.last_completion_tokens = completion_tok
+
+        def complete(self, *, system, user, max_tokens=None):
+            return '{"points": [], "entities": [], "events": [], "operators": []}'
+
+    usage_calls: list[tuple[int, int]] = []
+    nan_budget = DocumentBudget(
+        _RawUsageModel(float("nan"), 1), 10_000,
+        on_usage=lambda _m, p, c: usage_calls.append((p, c)),
+    )
+    with pytest.raises(ValueError):
+        nan_budget.complete(system="sys", user="usr")
+    assert nan_budget.unmeasured is True
+    assert usage_calls == []
+
+    bad_type_budget = DocumentBudget(
+        _RawUsageModel(10, {"bad": 1}), 10_000,
+        on_usage=lambda _m, p, c: usage_calls.append((p, c)),
+    )
+    with pytest.raises(TypeError):
+        bad_type_budget.complete(system="sys", user="usr")
+    assert bad_type_budget.unmeasured is True
+    assert usage_calls == []
+
+    # #16588 review P3: incoming=0 with a non-empty prompt is unmeasured,
+    # whereas incoming>0 with outgoing=0 is a valid metered zero-completion call.
+    from tortoise.document_budget import DocumentBudgetUnmeasured
+    zero_prompt_budget = DocumentBudget(
+        _RawUsageModel(0, 1), 10_000,
+        on_usage=lambda _m, p, c: usage_calls.append((p, c)),
+    )
+    with pytest.raises(DocumentBudgetUnmeasured):
+        zero_prompt_budget.complete(system="sys", user="usr")
+    assert zero_prompt_budget.unmeasured is True
+    assert usage_calls == []
+
+    zero_out_budget = DocumentBudget(
+        _RawUsageModel(10, 0), 10_000,
+        on_usage=lambda _m, p, c: usage_calls.append((p, c)),
+    )
+    zero_out_budget.complete(system="sys", user="usr")
+    assert zero_out_budget.unmeasured is False
+    assert usage_calls == [(10, 0)]
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.delenv("TORTOISE_DOCUMENT_FINGERPRINT", raising=False)
+
+    class _MultiPieceMalformedUsageModel(_V2SessionMock):
+        def __init__(self):
+            super().__init__()
+            self.document_mode = True
+            self.calls = 0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+            self.last_cost_usd = 0.0
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.calls += 1
+            text = super().complete(
+                system=system, user=user, max_tokens=max_tokens)
+            if self.calls == 1:
+                self.last_prompt_tokens = 12
+                self.last_completion_tokens = 6
+            else:
+                self.last_prompt_tokens = float("nan")
+                self.last_completion_tokens = 6
+            return text
+
+    multi_usage: list[tuple[int, int]] = []
+    doc_text = (
+        "## Piece One\n"
+        + ("Enterprise annual seats are billed upfront with SSO support. " * 10)
+        + "\n\n## Piece Two\n"
+        "Malformed token telemetry on the second piece must fail closed.\n"
+    )
+    sdk = TortoiseSDK(db_path=str(tmp_path / "budget-nan.db"))
+    try:
+        extracted, meta = sdk._extract_session_v2(
+            [{"role": "user", "content": doc_text}],
+            "doc-nan",
+            "2026-01-01T00:00:00Z",
+            extract_mode="document",
+            piece_chars=500,
+            source_url="https://docs.example.com/nan",
+            model_override=_MultiPieceMalformedUsageModel(),
+            token_budget=500_000,
+            on_usage=lambda _m, p, c: multi_usage.append((p, c)),
+        )
+        assert extracted == [], extracted
+        assert meta["budget_unmeasured"] is True, meta
+        assert meta["budget_exhausted"] is False, meta
+        assert len(multi_usage) == 1, multi_usage
+        point_count = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point) RETURN count(p)"
+        ).result_set[0][0]
+        assert point_count == 0, "unmeasured piece-2 leaked piece-1 writes"
+
+        # P3: empty errors + budget.unmeasured reports usage unavailable.
+        import tortoise.extractor_v2 as ev2
+
+        def _fake_extract(model, *_a, **_kw):
+            model.unmeasured = True
+            return {"payload": {}, "errors": [], "warnings": []}
+
+        monkeypatch.setattr(ev2, "extract_session_v2", _fake_extract)
+        extracted_p3, meta_p3 = sdk._extract_session_v2(
+            [{"role": "user", "content": "Short doc text."}],
+            "doc-unmeasured-p3",
+            "2026-01-01T00:00:00Z",
+            extract_mode="document",
+            token_budget=500_000,
+        )
+        assert extracted_p3 == []
+        assert meta_p3["budget_unmeasured"] is True, meta_p3
+        assert meta_p3["budget_exhausted"] is False, meta_p3
+        assert meta_p3["errors"] == [], meta_p3
+        assert any(
+            "usage unavailable" in str(w) for w in meta_p3["warnings"]
+        ), meta_p3
+    finally:
+        sdk.close()
+
+
+def test_document_budget_stop_is_not_retried_by_complete(monkeypatch):
+    """#16034 review P2: a DocumentBudgetStopped is a designed deferral, not a
+    transient provider error — ``_complete`` must raise it on the first
+    attempt instead of retrying with backoff sleeps."""
+    import tortoise.extractor_v2 as ev2
+    from tortoise.document_budget import DocumentBudgetExhausted
+
+    monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+
+    class _StopModel:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.calls += 1
+            raise DocumentBudgetExhausted("Document extraction token budget exhausted")
+
+    model = _StopModel()
+    with pytest.raises(DocumentBudgetExhausted):
+        ev2._complete(model, "sys", "usr", retries=2)
+    assert model.calls == 1, (
+        "a budget stop is a deferral, not a retryable provider failure; "
+        f"_complete attempted it {model.calls} times")
+
+
+def test_docs_job_budget_deferral_halts_walk(
+        provisioned, ingest_base, monkeypatch):
+    """#16034 review P2: a pre-call token-budget deferral (remaining > 0 but
+    too small to send) must halt the hosted extraction walk instead of
+    re-attempting every remaining staged document with backoff sleeps."""
+    from tortoise.document_budget import DocumentBudget
+
+    files = {
+        "docs/a.md": "# A\nEnterprise annual seat pricing with SSO included.\n",
+        "docs/b.md": "# B\nPlatform Team owns the billing strategy.\n",
+        "docs/c.md": "# C\nOn-call runbooks cover the billing rollout.\n",
+    }
+    entries = []
+    blobs: dict[str, bytes] = {}
+    for path, body in files.items():
+        data = body.encode("utf-8")
+        entry = gh_docs_entry(path, data=data)
+        entries.append(entry)
+        blobs[entry["sha"]] = data
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "tree-budget", "entries": entries}}},
+        blobs=blobs)
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    # Positive but smaller than the S2 system prompt: the pre-call gate defers
+    # without spending anything, so remaining_document_tokens stays > 0.
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 10}))
+    import tortoise.extractor_v2 as ev2
+
+    monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+
+    calls = {"complete": 0}
+    orig_complete = DocumentBudget.complete
+
+    def _counting_complete(self, *, system, user, max_tokens=None):
+        calls["complete"] += 1
+        return orig_complete(
+            self, system=system, user=user, max_tokens=max_tokens)
+
+    monkeypatch.setattr(DocumentBudget, "complete", _counting_complete)
+
+    r = provisioned.tc.post("/v1/index/docs", json={
+        "org": "acme", "repo": "repo1"})
+    assert r.status_code == 200, r.text
+    body = _poll_until(provisioned.tc, r.json()["job_id"], "completed")
+    assert body["status"] == "completed", body
+    assert body["documents_extracted"] == 0, body
+    assert body["documents_pending"] >= 3, body
+    assert body["extraction_failures"] == 0, body
+    assert calls["complete"] == 1, (
+        "a budget deferral must halt the walk after the first document, "
+        f"not re-attempt every remaining doc (saw {calls['complete']})")
+
+
+def test_ingest_document_text_keeps_source_kind_and_document_kind_distinct(
+        tmp_path, monkeypatch):
+    """#16034 review P3: preserving a document's genre must not write it as
+    the :Source's sourceKind (§4.4 type vs genre axes)."""
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "doc-kind.db"))
+    try:
+        res = sdk._ingest_document_text(
+            "# Decision\nUse seat pricing for all enterprise teams.",
+            source_url="https://docs.example.com/adr-kind",
+            source_kind="document",
+            document_kind="decisionDoc",
+        )
+        assert res["status"] == "extracted", res
+        row = sdk._get_proj().g.ro_query(
+            "MATCH (s:Source {url: $u}) RETURN s.sourceKind, s.documentKind",
+            params={"u": "https://docs.example.com/adr-kind"},
+        ).result_set
+        assert row and row[0][0] == "document", row
+        assert row and row[0][1] == "decisionDoc", row
+    finally:
+        sdk.close()
+
+
+def test_document_budget_stop_is_deferral_not_extraction_failure(
+        tmp_path, monkeypatch):
+    """#16034 review P2: a token-budget stop is a designed deferral — zero
+    ``failed_sections``, zero points, and warnings name the deferral rather
+    than a pseudo extraction failure (never counted as ``extraction_failures``)."""
+    from tortoise.sdk import _V2SessionMock
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.delenv("TORTOISE_DOCUMENT_FINGERPRINT", raising=False)
+
+    class _BurnOnFirstPiece(_V2SessionMock):
+        def __init__(self):
+            super().__init__()
+            self.document_mode = True
+            self.calls = 0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+            self.last_cost_usd = 0.0
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.calls += 1
+            text = super().complete(
+                system=system, user=user, max_tokens=max_tokens)
+            self.last_prompt_tokens = 100_000
+            self.last_completion_tokens = 100_000
+            return text
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "budget-stop.db"))
+    try:
+        long_doc = (
+            "## One\n"
+            + ("Enterprise annual seats are billed upfront with SSO support. "
+               * 12)
+            + "\n\n## Two\n"
+            "Second piece must never be reported as a failed section.\n"
+        )
+        model = _BurnOnFirstPiece()
+        res = sdk._ingest_document_text(
+            long_doc,
+            source_url="https://docs.example.com/budget-stop",
+            token_budget=60_000,
+            piece_chars=500,
+            point_model=model,
+        )
+        assert res["status"] == "stored_pending", res
+        assert res["failed_sections"] == [], res
+        assert res["points"] == 0, res
+        warnings_text = " ".join(str(w) for w in res["warnings"])
+        assert "deferred: token allowance exhausted" in warnings_text, res
+        assert "failed extraction" not in warnings_text, res
+        points = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point) RETURN count(p)"
+        ).result_set[0][0]
+        assert points == 0, "budget stop must write no over-budget points"
+    finally:
+        sdk.close()
+
+
+def test_docs_indexing_offloads_extraction_under_background_capture_lane(
+        provisioned, ingest_base, monkeypatch):
+    """#16684/#16034: _run_docs_indexing runs under @_background_capture_embeds_async
+    so offloaded extraction work inherits PRIORITY_LANE_BACKGROUND."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.embed_seam import (
+        PRIORITY_LANE_BACKGROUND,
+        PRIORITY_LANE_INTERACTIVE_WRITE,
+        current_write_priority_lane,
+    )
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    data = b"# Docs Guide\nEnterprise teams use annual contracts.\n"
+    entry = gh_docs_entry("docs/guide.md", data=data)
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "tree-v1", "entries": [entry]}}},
+        blobs={entry["sha"]: data},
+    )
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 1_000_000}),
+    )
+
+    class _MeasuredMock(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            text = super().complete(
+                system=system, user=user, max_tokens=max_tokens)
+            self.last_prompt_tokens = max(1, len(system) + len(user))
+            self.last_completion_tokens = max(1, len(text) // 4)
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _MeasuredMock)
+
+    observed_lanes: list[str] = []
+    orig_ingest = TortoiseSDK._ingest_document_text
+
+    def _recording_ingest(self, *args, **kwargs):
+        observed_lanes.append(current_write_priority_lane())
+        return orig_ingest(self, *args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_ingest_document_text", _recording_ingest)
+    assert current_write_priority_lane() == PRIORITY_LANE_INTERACTIVE_WRITE
+
+    resp = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+    assert resp.status_code == 200, resp.text
+    body = _poll_until(provisioned.tc, resp.json()["job_id"], "completed")
+    assert body["documents_extracted"] == 1, body
+    assert body["extraction_failures"] == 0, body
+    assert observed_lanes == [PRIORITY_LANE_BACKGROUND], observed_lanes
+    assert current_write_priority_lane() == PRIORITY_LANE_INTERACTIVE_WRITE
+
+
+def test_document_budget_governs_connection_dispatch_classify_and_event_provenance(
+        tmp_path, monkeypatch):
+    """#16034 review P1/P2: connection_dispatch, kind_classifier, and post-S2
+    halting honor DocumentBudget + usage metering, and document-mode Events omit
+    synthetic sessionId / is_episodic=True."""
+    import tortoise.extractor_v2 as ev2
+    import tortoise.llm_choice as llm_choice
+    import tortoise.s2_decision_seam as s2_seam
+    import tortoise.sdk as sdk_mod
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "1")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "1")
+    monkeypatch.setenv("TORTOISE_S2_DECISION_SEAM", "1")
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
+    monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
+    monkeypatch.delenv("TORTOISE_DOCUMENT_FINGERPRINT", raising=False)
+    monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+    monkeypatch.setattr(ev2, "_s2_seam_armed", lambda: True)
+
+    def _forbid_unbudgeted(*args, **kwargs):
+        raise AssertionError("unbudgeted model constructed outside DocumentBudget")
+
+    monkeypatch.setattr(llm_choice, "_build", _forbid_unbudgeted)
+    monkeypatch.setattr(ev2, "_arm_s3_decider", _forbid_unbudgeted)
+    monkeypatch.setattr(s2_seam, "vet_arbiter", _forbid_unbudgeted)
+    monkeypatch.setattr(s2_seam, "classify_decider", _forbid_unbudgeted)
+
+    class _MeasuredEntityEventMock(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            if "GRAPH MAPPER" in system:
+                payload = {
+                    "entities": [
+                        {"name": "Acme Corp", "kind": "core:organization",
+                         "lifecycle": "created"},
+                        {"name": "Platform Team", "kind": "core:team",
+                         "lifecycle": "created"},
+                    ],
+                    "events": [
+                        {"content": "Acme Corp formed Platform Team",
+                         "eventKind": "core:occurrence",
+                         "about_entities": ["Acme Corp", "Platform Team"]},
+                    ],
+                    "points": [
+                        {"content": "Platform Team belongs to Acme Corp.",
+                         "quote": "Platform Team belongs to Acme Corp.",
+                         "pointKind": "statement",
+                         "about_entities": ["Acme Corp", "Platform Team"]},
+                    ],
+                    "operators": [],
+                }
+                text = json.dumps(payload)
+            elif "ENTITY RESOLUTION" in system:
+                text = self._resolution_answer(user)
+            else:
+                text = "none"
+            self.last_prompt_tokens = max(1, len(system) + len(user))
+            self.last_completion_tokens = max(1, len(text))
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _MeasuredEntityEventMock)
+
+    usage_events: list[tuple[int, int]] = []
+
+    def _on_usage(_model, pt, ct):
+        usage_events.append((pt, ct))
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "doc-entity-event.db"))
+    try:
+        res = sdk._ingest_document_text(
+            "Platform Team belongs to Acme Corp.",
+            source_url="https://docs.example.com/org-chart",
+            token_budget=500_000,
+            on_usage=_on_usage,
+        )
+        assert res["status"] == "extracted", res
+        assert usage_events, "expected DocumentBudget on_usage callbacks"
+        ev_rows = sdk._get_proj().g.ro_query(
+            "MATCH (e:Event) RETURN e.sessionId, e.is_episodic"
+        ).result_set
+        assert ev_rows, "expected extracted :Event node"
+        assert all(r[0] is None and r[1] is None for r in ev_rows), ev_rows
+
+        # Exhaust budget after piece 1 while piece 2 would normally continue:
+        # classify / connection_dispatch must halt cleanly with 0 failed_sections.
+        long_doc = (
+            ("Platform Team belongs to Acme Corp. " * 40)
+            + "\n\n"
+            + ("Second section discusses annual seat pricing. " * 80)
+        )
+        probe_calls: list[int] = []
+
+        def _probe_usage(_model, pt, ct):
+            probe_calls.append(pt + ct)
+
+        # Piece 1 needs ~piece_chars (1500) more prompt room than the short doc,
+        # while +3000 total leaves too little for a second S2 call (~>15k system).
+        tight_budget = usage_events[0][0] + usage_events[0][1] + 3_000
+        res_tight = sdk._ingest_document_text(
+            long_doc,
+            source_url="https://docs.example.com/org-chart-tight",
+            piece_chars=1500,
+            token_budget=tight_budget,
+            on_usage=_probe_usage,
+        )
+        assert probe_calls, "piece 1 should spend budget before exhaustion"
+        assert res_tight.get("budget_exhausted") is True, res_tight
+        assert res_tight.get("failed_sections") == [], res_tight
+    finally:
+        sdk.close()
+
+
+def test_docs_job_metering_fault_halts_subsequent_repos(
+        provisioned, ingest_base, monkeypatch):
+    """#16034 review P2: budget_unmeasured in repo 1 sets extraction_halted
+    across subsequent repos in the same /v1/index/docs job."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    d1 = b"# Repo 1\nEnterprise teams use annual contracts.\n"
+    d2 = b"# Repo 2\nPlatform teams manage production alerts.\n"
+    e1 = gh_docs_entry("docs/one.md", data=d1)
+    e2 = gh_docs_entry("docs/two.md", data=d2)
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1", "acme/repo2"],
+        trees={
+            "acme/repo1": {"main": {"sha": "t1", "entries": [e1]}},
+            "acme/repo2": {"main": {"sha": "t2", "entries": [e2]}},
+        },
+        blobs={e1["sha"]: d1, e2["sha"]: d2},
+    )
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 1_000_000}),
+    )
+
+    llm_calls: list[str] = []
+
+    class _UnmeasuredMock(_OrigV2Mock):
+        def complete(self, *, system, user, max_tokens=None):
+            llm_calls.append(user)
+            return super().complete(system=system, user=user, max_tokens=max_tokens)
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _UnmeasuredMock)
+
+    resp = provisioned.tc.post("/v1/index/docs", json={"org": "acme"})
+    assert resp.status_code == 200, resp.text
+    body = _poll_until(provisioned.tc, resp.json()["job_id"], "completed")
+    assert body["documents_indexed"] == 2, body
+    assert body["documents_extracted"] == 0, body
+    assert body["documents_pending"] == 2, body
+    assert body["extraction_failures"] == 1, body
+    assert len(llm_calls) == 1, (
+        f"metering fault in repo 1 must halt repo 2 (saw {len(llm_calls)} calls)"
+    )
+    sdk_chk = _team_sdk(provisioned)
+    try:
+        from tortoise.file_indexer import derive_document_id
+        org_root = GitHubDocsIndexer.org_root(provisioned.org_id)
+        d2_id = derive_document_id(
+            org_root / "acme" / "repo2" / "main" / "docs" / "two.md", org_root
+        )
+        row = sdk_chk._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+            "RETURN s.needs_extraction",
+            params={"did": d2_id},
+        ).result_set
+        assert row and row[0][0] is True, row
+    finally:
+        sdk_chk.close()
+
+
+def test_document_budget_escalation_abort_and_prehalted_entity_resolution(monkeypatch):
+    """#16034 review P2: length-truncation escalation hitting DocumentBudget
+    propagates DocumentBudgetExhausted instead of converting it to _ParseError,
+    and pre-halted resolve_entities holds unmatched entities cleanly."""
+    import pytest
+
+    import tortoise.extractor_v2 as ev2
+    from tortoise.document_budget import DocumentBudget, DocumentBudgetExhausted
+
+    monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+
+    class _TruncatingOnceModel:
+        def __init__(self):
+            self.last_prompt_tokens = 200
+            self.last_completion_tokens = 100
+            self.last_finish_reason = "stop"
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.last_finish_reason = "length"
+            return "{"  # unparseable truncated JSON; triggers escalation
+
+    sys_p = "sys"
+    usr_p = "usr"
+    # Allow base attempt (output = 400 - 3 - 3 - 64 = 330 >= 1), then leave
+    # 400 - 300 = 100 so escalation (output = 100 - 3 - 3 - 64 = 30 -> wait need <1: 350 - 300 = 50 -> 50 - 70 = -20 < 1).
+    budget = DocumentBudget(_TruncatingOnceModel(), token_budget=350)
+    with pytest.raises(DocumentBudgetExhausted):
+        ev2._complete_parsed(
+            budget, sys_p, usr_p, max_tokens=200, escalate=True, stats={}
+        )
+
+    assert budget.exhausted is True
+    res = ev2.resolve_entities(
+        [{"name": "Acme", "kind": "core:organization"}],
+        {"entities": [{"id": "obj-1", "name": "Acme Corp", "kind": "core:organization"}]},
+        model=budget,
+    )
+    assert res["new"] == [], res
+    assert [h["name"] for h in res["held"]] == ["Acme"], res
+    assert res["held"][0]["reason"] == ev2.HOLD_DISAMBIGUATION_UNDECIDED, res
+
+
+def test_docs_job_reports_section_failure_before_mid_doc_budget_stop_and_zero_budget_schema(
+        provisioned, ingest_base, monkeypatch, caplog):
+    """#16034 review P2/P3: token_budget=0 includes structured budget/mode keys,
+    and a real section error before mid-doc DocumentBudgetExhausted surfaces on
+    hosted job extraction_failures/errors instead of being dropped under
+    stored_pending."""
+    import tortoise.extractor_v2 as ev2
+    import tortoise.sdk as sdk_mod
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+
+    sdk0 = _team_sdk(provisioned)
+    try:
+        zero_res = sdk0._ingest_document_text(
+            "Hello world.",
+            source_url="https://docs.example.com/zero-cap",
+            token_budget=0,
+        )
+        assert zero_res["status"] == "stored_pending", zero_res
+        assert zero_res["budget_exhausted"] is True, zero_res
+        assert zero_res["budget_unmeasured"] is False, zero_res
+        assert zero_res["extract_mode"] == "document", zero_res
+        assert zero_res["entities_written"] == 0, zero_res
+        assert zero_res["operator_ids"] == [], zero_res
+    finally:
+        sdk0.close()
+
+    para1 = "SectionOneMarker " + ("Alpha requirement text. " * 200)
+    para2 = "SectionTwoBurn " + ("Beta pricing details. " * 200)
+    para3 = "SectionThreeTail " + ("Gamma rollout notes. " * 200)
+    doc_bytes = (para1 + "\n\n" + para2 + "\n\n" + para3).encode("utf-8")
+    entry = gh_docs_entry("docs/partial-fail-budget.md", data=doc_bytes)
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "t-partial", "entries": [entry]}}},
+        blobs={entry["sha"]: doc_bytes},
+    )
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 100_000}),
+    )
+
+    class _FailThenBurnModel(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            if "SectionOneMarker" in (user or ""):
+                raise RuntimeError("piece1 503")
+            text = super().complete(system=system, user=user, max_tokens=max_tokens)
+            if "SectionTwoBurn" in (user or ""):
+                self.last_prompt_tokens = 100_000
+                self.last_completion_tokens = 100_000
+            else:
+                self.last_prompt_tokens = max(1, len(system) + len(user))
+                self.last_completion_tokens = max(1, len(text))
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _FailThenBurnModel)
+
+    with caplog.at_level("WARNING"):
+        resp = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+        assert resp.status_code == 200, resp.text
+        body = _poll_until(provisioned.tc, resp.json()["job_id"], "completed")
+    assert body["documents_extracted"] == 0, body
+    assert body["documents_pending"] >= 1, body
+    assert body["extraction_failures"] == 1, body
+    joined = " ".join(str(e) for e in body["errors"])
+    assert "Document extraction failed" in joined, body["errors"]
+    assert "err_" in joined, body["errors"]
+    assert "piece1 503" not in joined, body["errors"]
+    assert "RuntimeError" not in joined, body["errors"]
+    assert "piece1 503" in caplog.text, caplog.text
+
+
+def test_docs_job_preserves_frontmatter_and_stored_metadata_across_pending_extract_and_read_error(
+        provisioned, ingest_base, monkeypatch):
+    """#16588 review P2: /v1/index/docs preserves frontmatter topics/domain/title/kind
+    across zero-budget pending marking and extraction, and never overwrites stored
+    title/documentKind/topics/summary/_searchText when _doc_source_states fails."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.file_indexer import derive_document_id
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.delenv("TORTOISE_DOCUMENT_FINGERPRINT", raising=False)
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+
+    auth_adr_bytes = (
+        b"---\n"
+        b"title: Auth Architecture\n"
+        b"type: adr\n"
+        b'topics: ["oauth", "sso"]\n'
+        b"domain: security\n"
+        b"---\n"
+        b"# Auth\n"
+        b"All API clients use OAuth 2.0 with SSO enabled across workspaces.\n"
+    )
+    plain_note_bytes = (
+        b"Workspace billing notes cover retention and invoice reconciliation.\n"
+    )
+    entries = [
+        gh_docs_entry("docs/auth-adr.md", data=auth_adr_bytes),
+        gh_docs_entry("docs/plain-note.md", data=plain_note_bytes),
+    ]
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "tree-v1", "entries": entries}}},
+        blobs={
+            entries[0]["sha"]: auth_adr_bytes,
+            entries[1]["sha"]: plain_note_bytes,
+        },
+    )
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+
+    class _MeteredV2Mock(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            text = super().complete(system=system, user=user, max_tokens=max_tokens)
+            self.last_prompt_tokens = max(1, len(system) + len(user))
+            self.last_completion_tokens = max(1, len(text))
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _MeteredV2Mock)
+
+    org_root = GitHubDocsIndexer.org_root(provisioned.org_id)
+    adr_did = derive_document_id(
+        org_root / "acme" / "repo1" / "main" / "docs" / "auth-adr.md",
+        org_root,
+    )
+    plain_did = derive_document_id(
+        org_root / "acme" / "repo1" / "main" / "docs" / "plain-note.md",
+        org_root,
+    )
+
+    def _read_source_meta(did: str):
+        sdk_chk = _team_sdk(provisioned)
+        try:
+            rows = sdk_chk._get_proj().g.ro_query(
+                "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+                "RETURN s.needs_extraction, s.title, s.documentKind, "
+                "s.topics, s.domain, s.summary, s._searchText",
+                params={"did": did},
+            ).result_set
+            assert rows, f"expected :Source for {did}"
+            return rows[0]
+        finally:
+            sdk_chk.close()
+
+    # Part A1: zero-budget run marks both pending while preserving frontmatter metadata.
+    r1 = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+    assert r1.status_code == 200, r1.text
+    b1 = _poll_until(provisioned.tc, r1.json()["job_id"], "completed")
+    assert b1["documents_pending"] >= 1, b1
+
+    adr_pending = _read_source_meta(adr_did)
+    assert adr_pending[0] is True, adr_pending
+    assert adr_pending[1] == "Auth Architecture", adr_pending
+    assert adr_pending[2] == "adr", adr_pending
+    assert list(adr_pending[3] or []) == ["oauth", "sso"], adr_pending
+    assert adr_pending[4] == "security", adr_pending
+    assert "oauth" in str(adr_pending[6] or "").lower(), adr_pending
+    assert "sso" in str(adr_pending[6] or "").lower(), adr_pending
+
+    # Part A2: funded extraction clears needs_extraction and keeps frontmatter metadata.
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 1_000_000}),
+    )
+    r2 = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+    assert r2.status_code == 200, r2.text
+    b2 = _poll_until(provisioned.tc, r2.json()["job_id"], "completed")
+    assert b2["documents_extracted"] == 2, b2
+    assert b2["documents_pending"] == 0, b2
+
+    adr_done = _read_source_meta(adr_did)
+    assert adr_done[0] is False, adr_done
+    assert adr_done[1] == "Auth Architecture", adr_done
+    assert adr_done[2] == "adr", adr_done
+    assert list(adr_done[3] or []) == ["oauth", "sso"], adr_done
+    assert adr_done[4] == "security", adr_done
+    assert "oauth" in str(adr_done[6] or "").lower(), adr_done
+    assert "sso" in str(adr_done[6] or "").lower(), adr_done
+
+    # Part B: transient ro_query error during zero-budget re-run must not clobber
+    # custom stored metadata on plain-note.md with stem/'brief'/[].
+    sdk_seed = _team_sdk(provisioned)
+    try:
+        from tortoise.api import EventAPI
+        from tortoise.ids import ulid
+        from tortoise.sdk import _InMemoryEventLog
+
+        row_url = sdk_seed._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.id = $did OR s.url = $did RETURN s.url",
+            params={"did": plain_did},
+        ).result_set
+        plain_url = row_url[0][0] if row_url and row_url[0] else plain_did
+        log_seed = sdk_seed._get_event_log() or _InMemoryEventLog()
+        api_seed = EventAPI(
+            log_seed,
+            initiated_by="extractor",
+            agent_id="hosted-docs-index",
+            projection=sdk_seed._get_proj(),
+        )
+        api_seed.add_document(
+            doc_id=plain_did,
+            title="Custom Stored Title",
+            document_kind="decisionDoc",
+            topics=["billing", "retention"],
+            summary="Stored executive summary",
+            event_id=str(ulid()),
+            needs_extraction=False,
+            source_url=plain_url,
+            suppress_embedding=True,
+        )
+    finally:
+        sdk_seed.close()
+
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+    from tortoise.projection import _GuardedGraph
+
+    fail_state = {"active": True, "attempts": 0}
+    orig_ro = _GuardedGraph.ro_query
+
+    def _flaky_ro(self, cypher, *args, **kwargs):
+        if fail_state["active"] and "s.id IN $ids" in str(cypher):
+            fail_state["attempts"] += 1
+            raise RuntimeError("transient graph read error")
+        return orig_ro(self, cypher, *args, **kwargs)
+
+    monkeypatch.setattr(_GuardedGraph, "ro_query", _flaky_ro)
+    r3 = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+    assert r3.status_code == 200, r3.text
+    _poll_until(provisioned.tc, r3.json()["job_id"], "completed")
+    fail_state["active"] = False
+    assert fail_state["attempts"] >= 1, fail_state
+
+    plain_after = _read_source_meta(plain_did)
+    assert plain_after[1] == "Custom Stored Title", plain_after
+    assert plain_after[2] == "decisionDoc", plain_after
+    assert list(plain_after[3] or []) == ["billing", "retention"], plain_after
+    assert plain_after[5] == "Stored executive summary", plain_after
+    assert "billing" in str(plain_after[6] or "").lower(), plain_after
+    assert "retention" in str(plain_after[6] or "").lower(), plain_after

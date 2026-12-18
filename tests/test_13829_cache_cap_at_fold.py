@@ -2949,6 +2949,9 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("ingest_graph_bundle", "_check_org_limit_off_loop", "'points'"),
         ("public_demo", "_check_org_limit", "'points'"),
         ("_run_docs_indexing", "enforce_org_limit", "'documents'"),
+        # #16034: the docs job checks POINTS capacity before extracting a
+        # non-skipped staged document through extractor_v2.
+        ("_run_docs_indexing", "enforce_org_limit", "'points'"),
     }
 
     # Each Slice 2 REST handler must thread the returned denial into its worker

@@ -333,7 +333,11 @@ _INSTALLING_OPENERS = frozenset({"_data_sdk", "_data_sdk_offloaded",
                                  # So it is an INSTALLING opener like its three
                                  # neighbours, and its call sites are construction
                                  # sites (the site set is `_SDK_OPENERS` + this).
-                                 "_capture_intake_open_sdk"})
+                                 "_capture_intake_open_sdk",
+                                 # #15703: the sense-making route wrapper delegates
+                                 # to `_data_sdk_offloaded`, which installs the
+                                 # request's record tenant before returning.
+                                 "_data_sdk_for_route"})
 #: The openers that return an SDK with NO record tenant installed on it. Every
 #: one of these is a real SDK handle, so a write through it without a later
 #: `_TENANT_INSTALLERS` call is exactly the unbound write this file exists to
@@ -422,6 +426,9 @@ _NOT_A_LANE_OPENER = frozenset({
     # construction site (`_gate_sdk_for`, above). Also on `origin/main` only
     # (#10723 review F1).
     "_resolve_count_sdk",
+    # #13173: takes an SDK handle and returns a graph-identity string — it
+    # opens nothing, so it is a by-name-match helper, not an opener.
+    "graph_identity_for_sdk",
 })
 
 #: The same, for CLASS-SCOPED opener methods. A method is scoped to its class, so

@@ -338,7 +338,8 @@ def near_dup_merge(candidate: dict, prior: dict, *, overlap: float,
     )
 
 
-def apply_merge_union(proj: Any, record: dict, *, session_id: str,
+def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
+                      source_url: str | None = None,
                       sdk: Any = None,
                       subject_names: Any = frozenset()) -> dict:
     """Execute one fusion against a live graph: union the attachments, keep the
@@ -478,24 +479,42 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str,
     if not point_id:
         out["warnings"].append("merge record names no surviving point")
         return out
-    try:
-        # ⚠️ COUNT the edge, do not count the attempt. A bare `MERGE` after a
-        # `MATCH` that resolves nothing is a silent no-op — returning 1 for it
-        # would report a containment that does not exist, which is the
-        # false-PASS shape this whole mechanism has to avoid. `RETURN count(*)`
-        # is 1 only when both endpoints matched and the edge is there.
-        rows = proj.g.query(
-            "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-            "MERGE (s)-[:CONTAINS]->(p) RETURN count(*)",
-            params={"sid": session_id, "pid": point_id}).result_set
-        out["contained"] = int(rows[0][0]) if rows and rows[0] else 0
-        if not out["contained"]:
+    if session_id is not None:
+        try:
+            # ⚠️ COUNT the edge, do not count the attempt. A bare `MERGE` after a
+            # `MATCH` that resolves nothing is a silent no-op — returning 1 for it
+            # would report a containment that does not exist, which is the
+            # false-PASS shape this whole mechanism has to avoid. `RETURN count(*)`
+            # is 1 only when both endpoints matched and the edge is there.
+            rows = proj.g.query(
+                "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
+                "MERGE (s)-[:CONTAINS]->(p) RETURN count(*)",
+                params={"sid": session_id, "pid": point_id}).result_set
+            out["contained"] = int(rows[0][0]) if rows and rows[0] else 0
+            if not out["contained"]:
+                out["warnings"].append(
+                    f"merge survivor {point_id} or session {session_id} is "
+                    "absent — no provenance edge written")
+        except Exception as e:  # noqa: BLE001, RUF100 — additive, never blocking
             out["warnings"].append(
-                f"merge survivor {point_id} or session {session_id} is "
-                "absent — no provenance edge written")
-    except Exception as e:  # noqa: BLE001, RUF100 — additive, never blocking
-        out["warnings"].append(
-            f"merge CONTAINS edge failed ({type(e).__name__}: {e})")
+                f"merge CONTAINS edge failed ({type(e).__name__}: {e})")
+    elif source_url and sdk is not None:
+        try:
+            rows = proj.g.ro_query(
+                "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) "
+                "RETURN s.url",
+                params={"pid": point_id}).result_set
+            existing_sources = sorted(
+                {str(r[0]) for r in rows if r and r[0]})
+            missing = (
+                [source_url] if source_url not in existing_sources else [])
+            if missing:
+                sdk._fold_source_evidence(
+                    point_id, existing_sources, missing)
+        except Exception as e:  # noqa: BLE001, RUF100 — additive, never blocking
+            out["warnings"].append(
+                f"merge source provenance failed "
+                f"({type(e).__name__}: {e})")
 
     # Lazy import: `session_link` pulls the projection package, and this module
     # is imported by `extractor_v2` (whose import cost sits on every capture).

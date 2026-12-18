@@ -241,6 +241,7 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/hosted_api.py", "_seed_demo_sync", "points"),
     ("tortoise/hosted_api.py", "_run_docs_indexing", "documents"),
     ("tortoise/hosted_api.py", "_docs_quota_check", "documents"),
+    ("tortoise/hosted_api.py", "_points_quota_check", "points"),
     # #15164 (#14919): the REST ingest route — `ingest_graph_bundle` gates the
     # caller's `points` resource before it writes (the same shape as `/v1/points`
     # and the capture path), so it is a WRITE door, not a read one. Declared here

@@ -1769,6 +1769,18 @@ def _value_gate_enabled() -> bool:
     return _value_gate.value_gate_enabled()
 
 
+def _is_document_budget(model: Any) -> bool:
+    from tortoise.document_budget import DocumentBudget
+    return isinstance(model, DocumentBudget)
+
+
+def _document_budget_halted(model: Any) -> bool:
+    from tortoise.document_budget import DocumentBudget
+    return isinstance(model, DocumentBudget) and bool(
+        model.exhausted or model.unmeasured
+    )
+
+
 def _default_kind_classifier(model, installed_namespaces=None):
     """The default classify-later classifier (built lazily — index build is
     the first-use cost; the EmbeddingModel singleton is shared, never
@@ -1785,7 +1797,8 @@ def _default_kind_classifier(model, installed_namespaces=None):
     _desc = {k: v for k, v in (_master.get("pack_kinds") or {}).items() if isinstance(v, str)}
     _desc.update({k: v for k, v in (_master.get("points") or {}).items() if isinstance(v, str)})
     return KindClassifier(model=model, installed_namespaces=installed_namespaces,
-                          tail_decider=_s2_seam_tail_decider(),
+                          tail_decider=(None if _is_document_budget(model)
+                                        else _s2_seam_tail_decider()),
                           descriptions=_desc, widen_tail=True,
                           adjudicate_when_top1_in=frozenset({"statement"}))
 
@@ -3184,6 +3197,9 @@ def _complete_parsed(model, system: str, user: str, *,
                         total_retries += int(stats.get("retries") or 0)
                         stats["attempts"] = total_attempts
                         stats["retries"] = total_retries
+                    from tortoise.document_budget import DocumentBudgetStopped
+                    if isinstance(e, DocumentBudgetStopped):
+                        raise
                     head = (_parse_canonical_strict(retained_response)
                             or _longest_valid_prefix(retained_response))
                     if head is None:
@@ -9016,6 +9032,7 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     # Phase 2 — bounded LLM fallback for the unmatched/ambiguous remainder
     if model is not None and existing and unmatched:
         disambiguation_ran = True
+    if model is not None and existing and unmatched and not _document_budget_halted(model):
         try:
             prompt = _resolution_prompt(
                 existing, [u["name"] for u in unmatched],
@@ -9135,12 +9152,16 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                                 "mode": "llm",
                                 "band": verdict["band"]})
         except Exception as e:  # noqa: BLE001, RUF100 — degrade, never block
-            disambiguation_failed = True
-            warnings.append(
-                f"entity-resolution LLM fallback failed "
-                f"({type(e).__name__}: {e}) — the candidates it was asked to "
-                "decide are HELD for a later run (§4.4 I1: held, not "
-                "asserted new)")
+            from tortoise.document_budget import DocumentBudgetStopped
+            if isinstance(e, DocumentBudgetStopped):
+                pass
+            else:
+                disambiguation_failed = True
+                warnings.append(
+                    f"entity-resolution LLM fallback failed "
+                    f"({type(e).__name__}: {e}) — the candidates it was asked to "
+                    "decide are HELD for a later run (§4.4 I1: held, not "
+                    "asserted new)")
     # ── the disposition of every UNMATCHED candidate (#11653) ─────────────
     _resolved_kind_norms = {
         (_norm(k), _full_kind(kd)) for (k, kd) in resolved_by_kind
@@ -19293,7 +19314,7 @@ def _mentions_for_claim(embed_list: dict, content: str,
 
 
 def _run_vet_pass(embed_list: dict, narrative: str, *, arbiter=None,
-                  prior: dict | None = None
+                  prior: dict | None = None, allow_seam: bool = True
                   ) -> tuple[dict, dict, list[str], dict]:
     """One S2.2 VET pass (#5005) — never raises.
 
@@ -19312,8 +19333,9 @@ def _run_vet_pass(embed_list: dict, narrative: str, *, arbiter=None,
     if not embed_list:
         return embed_list, {}, [], {}
     try:
-        out = _vet_gate.vet_candidates(embed_list, narrative=narrative,
-                                       arbiter=_s2_seam_arbiter(arbiter))
+        out = _vet_gate.vet_candidates(
+            embed_list, narrative=narrative,
+            arbiter=_s2_seam_arbiter(arbiter, allow_seam=allow_seam))
         new_list, apply_warnings = _vet_gate.apply_vet(
             embed_list, out["decisions"], prior=prior)
         stats = {
@@ -19548,7 +19570,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        kind_classifier=None,
                        vet_arbiter=None,
                        extract_mode: str = "session",
-                       piece_chars: int = 6000) -> dict:
+                       piece_chars: int = 6000,
+                       source_url: str | None = None) -> dict:
     """The v2 production entry: conversation → S1 (chunked+compiled) → S2 →
     S3 (real-backend search) → S4 (gap review) → S5 (embed execution).
 
@@ -20009,7 +20032,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # (round 9; measured `candidates: 0`, `flagged_total: 1`).
             gap_fill_stats["skipped"] = ("no story" if not story
                                          else "empty embed_list")
-    if gap_fill_stats.get("armed") and not gap_fill_stats.get("skipped"):
+    if gap_fill_stats.get("armed") and not gap_fill_stats.get("skipped") \
+            and not _document_budget_halted(model):
         try:
             gaps = _vet_gate.partial_gaps(embed_list, story)
             gap_fill_stats.update({
@@ -20160,10 +20184,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     # warning.
                     gap_fill_stats["added_items"] = 0
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
-            errors.append(f"gap-fill failed: {type(e).__name__}: {e} — "
-                          "kept S2 output")
-            _bump_census(error_census, e)
-            gap_fill_stats["error"] = f"{type(e).__name__}: {e}"
+            from tortoise.document_budget import DocumentBudgetStopped
+            if not isinstance(e, DocumentBudgetStopped):
+                errors.append(f"gap-fill failed: {type(e).__name__}: {e} — "
+                              "kept S2 output")
+                _bump_census(error_census, e)
+                gap_fill_stats["error"] = f"{type(e).__name__}: {e}"
     # OUTSIDE the except, so a raise cannot lose the billed attempts.
     if gap_stage_stats:
         _rollup_llm(llm_stats, gap_stage_stats, "gap_fill")
@@ -20181,7 +20207,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     s2_classify_stats: dict = {}
     s2_classify_warnings: list[str] = []
     s2_assignments: dict = {}
-    if classify_later and embed_list:
+    if classify_later and embed_list and not _document_budget_halted(model):
         try:
             items = _collect_classify_items(embed_list)
             if items:
@@ -20198,8 +20224,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 if usage:
                     _rollup_llm(llm_stats, usage, "classify")
         except Exception as e:  # never block capture (P1)
-            errors.append(f"classify(S2) failed: {type(e).__name__}: {e}")
-            _bump_census_class(error_census, "classify_error")
+            from tortoise.document_budget import DocumentBudgetStopped
+            if not isinstance(e, DocumentBudgetStopped):
+                errors.append(f"classify(S2) failed: {type(e).__name__}: {e}")
+                _bump_census_class(error_census, "classify_error")
 
     # ── S3: search the graph (real backend, graceful degradation) ──────────
     search = search_graph(sdk, embed_list, story, session_id=session_id)
@@ -20317,9 +20345,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             vet_warnings.append(
                 f"referentiality selection (union) failed "
                 f"({type(e).__name__}: {e}) — candidates kept (fail-open)")
-    if vet_enabled and complete_list:
+    if vet_enabled and complete_list and not _document_budget_halted(model):
         complete_list, vet_union_stats, _w, _ = _run_vet_pass(
-            complete_list, story, arbiter=vet_arbiter, prior=vet_s2_pool)
+            complete_list, story, arbiter=vet_arbiter, prior=vet_s2_pool,
+            allow_seam=not _is_document_budget(model))
         vet_warnings.extend(_w)
 
     # ── classify-later post-merge pass (#1695 Task 5): E4 + kind-preservation
@@ -20332,7 +20361,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     union_classify_warnings: list[str] = []
     restamp_overrides = 0
     slot_rekeys = 0
-    if classify_later and complete_list:
+    if classify_later and complete_list and not _document_budget_halted(model):
         s2_kind_register = _s2_kind_register(embed_list, s2_assignments)
         try:
             restamp_warnings: list[str] = []
@@ -20354,8 +20383,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     _rollup_llm(llm_stats, usage, "classify")
             slot_rekeys = _rekey_slots(complete_list)
         except Exception as e:  # never block capture (P1)
-            errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
-            _bump_census_class(error_census, "classify_error")
+            from tortoise.document_budget import DocumentBudgetStopped
+            if not isinstance(e, DocumentBudgetStopped):
+                errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
+                _bump_census_class(error_census, "classify_error")
 
     # ── batch normalisation (#14910 stage 1) — the "both new" fix ────────
     # The batch is ONE DOCUMENT (`batch_normalise.BATCH_BOUNDARY`). Before the
@@ -20481,7 +20512,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _adm = admit_entities(
                 complete_list,
                 universe=declared_kind_universe(active=_installed),
-                source=f"session:{session_id}",
+                source=(source_url or f"session:{session_id}"),
                 edus=edus,
                 alias_origins=_alias_origins,
                 transcript_in_prompt=_transcript_in_prompt)
@@ -20793,7 +20824,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             complete_list, edus, session_id=session_id, warnings=_stamp_warnings)
     if _stamp_warnings:
         connection_dispatch.setdefault("warnings", []).extend(_stamp_warnings)
-    if complete_list and (complete_list.get("entities") or []):
+    if complete_list and (complete_list.get("entities") or []) \
+            and not _document_budget_halted(model):
         # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
         # review). The dict above is REBOUND from `_cd` a few lines below, so a
         # warning appended to it was discarded — measured: with `as_escalate` patched
@@ -20843,7 +20875,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # answered nothing — the same answer for two different worlds ("no key"
             # vs "the model declined"), which is exactly what `is_available` exists to
             # separate. It spends nothing and contacts nothing.
-            _s3_decider, _jev_available, _jev_arm_warnings = _arm_s3_decider()
+            if _is_document_budget(model):
+                _s3_decider, _jev_available, _jev_arm_warnings = None, False, []
+                if _s3_dispatch_jev_enabled():
+                    _jev_arm_warnings.append(
+                        "connection dispatch: TORTOISE_S3_DISPATCH_JEV is skipped under "
+                        "DocumentBudget because it cannot share the token meter")
+            else:
+                _s3_decider, _jev_available, _jev_arm_warnings = _arm_s3_decider()
             _arm_warnings.extend(_jev_arm_warnings)
             # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
             # own flag (`_s3_dispatch_escalate_enabled`). ⛔ ARMED BY DEFAULT since the
@@ -20871,7 +20910,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 try:
                     from tortoise.llm_choice import as_escalate
 
-                    _s3_escalate = as_escalate(stats=_s3_escalate_stats)
+                    _s3_escalate = as_escalate(
+                        model=(model if _is_document_budget(model) else None),
+                        stats=_s3_escalate_stats)
                 except Exception as _esc_exc:
                     _arm_warnings.append(
                         "connection dispatch: the escalate rung could not be armed "
@@ -20945,11 +20986,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 complete_list["supersede_pairs"] = list(
                     complete_list.get("supersede_pairs") or ()) + _new_sup
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
-            errors.append(
-                f"connection dispatch failed: {type(e).__name__}: {e} — no "
-                "type-dispatched connection was proposed for this capture "
-                "(pre-#14910 stage-3 behaviour)")
-            _bump_census_class(error_census, "connection_dispatch_failed")
+            from tortoise.document_budget import DocumentBudgetStopped
+            if not isinstance(e, DocumentBudgetStopped):
+                errors.append(
+                    f"connection dispatch failed: {type(e).__name__}: {e} — no "
+                    "type-dispatched connection was proposed for this capture "
+                    "(pre-#14910 stage-3 behaviour)")
+                _bump_census_class(error_census, "connection_dispatch_failed")
 
     # ── `#15635` / `#15701`: the dispatch rungs' spend reaches the SESSION row ─
     # ⛔ OUTSIDE the try/except above, deliberately: a dispatch that raised after its
@@ -21301,7 +21344,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         _bump_census_class(error_census, "chain_completeness_failed")
 
     # ── S5: embed execution (deterministic) ────────────────────────────────
-    if not complete_list:
+    if not complete_list and not _document_budget_halted(model):
         errors.append("no embed list produced (S2/S4 empty) — nothing to embed")
         # D1 (#1746): deterministic class for the previously-uncensused
         # empty-embed-list path.
@@ -22059,6 +22102,14 @@ def _is_fatal_error(e: BaseException) -> bool:
     output budget into hidden reasoning and collapses again; it would only add
     spend to a call that already returned nothing."""
     if isinstance(e, _ReasoningCollapse):
+        return True
+    from tortoise.document_budget import DocumentBudgetStopped
+    if isinstance(e, DocumentBudgetStopped):
+        # #16034 review P2: a token-budget stop (pre-call exhaustion,
+        # unmeasurable usage, concurrent call) is a designed deferral /
+        # fail-closed stop, not a transient provider failure. Retrying resends
+        # the same prompt into the same refusal and only buys backoff sleeps
+        # and journal churn per document — stop on the first attempt.
         return True
     try:
         from tortoise.model_adapters import is_fatal
@@ -24050,7 +24101,8 @@ def _renarrate_trigger(batch: dict | None, metrics: dict | None,
     return None
 
 
-def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter):
+def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter,
+                      allow_seam: bool = True):
     """S2.2 referentiality → S2.2 VET over ONE arm's S2 output. Never raises.
 
     #14936: lifted out of :func:`_arm_extract` so document mode's MERGED list
@@ -24101,7 +24153,7 @@ def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter):
     pre_vet_list = embed_list
     if vet_enabled and embed_list:
         embed_list, vet_s2_stats, _w, vet_s2_pool = _run_vet_pass(
-            embed_list, story, arbiter=vet_arbiter)
+            embed_list, story, arbiter=vet_arbiter, allow_seam=allow_seam)
         warnings_out.extend(_w)
         # What VET APPLIED, not what it decided: `apply_vet` downgrades a
         # DISCARD to KEEP for a still-referenced entity, so the verdict count
@@ -24195,9 +24247,13 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
 
     # The batch signal is read from the S2 output itself, so it exists even
     # when every switch leaves VET off-path — see `_mentions_and_vet`.
+    _arm_vet = bool(vet_enabled) and not _document_budget_halted(model)
     (embed_list, mention_stats, warnings_out, vet_s2_stats, vet_s2_pool,
      applied_discards, batch) = _mentions_and_vet(
-        embed_list, story, vet_enabled=vet_enabled, vet_arbiter=vet_arbiter)
+        embed_list, story,
+        vet_enabled=_arm_vet,
+        vet_arbiter=(vet_arbiter if _arm_vet else None),
+        allow_seam=not _is_document_budget(model))
 
     return {
         "story": story,
@@ -24270,6 +24326,18 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
                 stats=stage_stats, core_only=classify_later,
                 extract_mode="document"))
         except Exception as e:  # per-piece failure is non-fatal, like a chunk
+            from tortoise.document_budget import DocumentBudgetStopped
+            if isinstance(e, DocumentBudgetStopped):
+                # #16034 review P2: the document token budget stopped the
+                # call (allowance exhausted / usage unmeasurable / concurrent
+                # call). That is a designed deferral or fail-closed stop, NOT
+                # a provider or extraction failure: do not count it on
+                # pieces_failed, do not write a pseudo-error into ``errors``
+                # (which became ``failed_sections`` for direct callers), and
+                # stop the remaining pieces — the budget cannot resume.
+                _rollup_llm(llm_stats, stage_stats, "s2")
+                _rollup_recovery(recovery_stats, stage_stats)
+                break
             pieces_raised += 1
             pieces_failed += 1
             errors.append(
@@ -24304,9 +24372,13 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     # warnings here, never dropped silently.
     fold_notes: list[str] = []
     embed_list = _merge_piece_embeds(piece_embeds, fold_notes=fold_notes)
+    _arm_vet = bool(vet_enabled) and not _document_budget_halted(model)
     (embed_list, mention_stats, warnings_out, vet_s2_stats, vet_s2_pool,
      applied_discards, batch) = _mentions_and_vet(
-        embed_list, full_text, vet_enabled=vet_enabled, vet_arbiter=vet_arbiter)
+        embed_list, full_text,
+        vet_enabled=_arm_vet,
+        vet_arbiter=(vet_arbiter if _arm_vet else None),
+        allow_seam=not _is_document_budget(model))
 
     return {
         "story": full_text,
@@ -24530,7 +24602,7 @@ def _s2_seam_armed() -> bool:
     return s2_decision_seam.seam_enabled()
 
 
-def _s2_seam_arbiter(injected):
+def _s2_seam_arbiter(injected, *, allow_seam: bool = True):
     """Which S2.2 arbiter a pass uses: **injected > armed > none**.
 
     An explicitly injected arbiter always wins (tests and the capstone probes drive
@@ -24541,7 +24613,7 @@ def _s2_seam_arbiter(injected):
     """
     if injected is not None:
         return injected
-    if not _s2_seam_armed():
+    if not allow_seam or not _s2_seam_armed():
         return None
     from tortoise import s2_decision_seam
 
