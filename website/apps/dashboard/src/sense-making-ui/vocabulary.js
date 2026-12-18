@@ -83,6 +83,11 @@ const BANNED_UI_LABEL_TOKENS = new Set([
   't2',
   't3',
   't4',
+  'voi',
+  'voiscore',
+  'ep',
+  'consolidationclarify',
+  'patternkey',
 ])
 
 const MEASUREMENT_LABELS = {
@@ -329,4 +334,42 @@ export function plainSignalCredibilityLabel(tier) {
   if (clean === 't3' || clean === 'low') return 'Supporting note'
   if (clean === 't4' || clean === 'unverified') return 'Unverified note'
   return null
+}
+
+const CLARIFY_KIND_LABELS = {
+  merge_entities: 'Possible duplicate',
+  bridge_to_spine: 'Suggested connection',
+  promote_claim: 'Suggested update',
+}
+
+export function clarifyKindLabel(kind) {
+  const key = String(kind || '').trim().toLowerCase()
+  return CLARIFY_KIND_LABELS[key] || 'Suggested improvement'
+}
+
+export function clarifyConfidenceBadge(confidence) {
+  if (typeof confidence !== 'number' || Number.isNaN(confidence)) {
+    return { label: 'Needs your input', tone: 'warn', isHigh: false }
+  }
+  const pct = Math.round(Math.max(0, Math.min(1, confidence)) * 100)
+  if (confidence >= 0.85) {
+    return { label: `High confidence (${pct}%)`, tone: 'good', isHigh: true }
+  }
+  return { label: `Needs your input (${pct}%)`, tone: 'warn', isHigh: false }
+}
+
+export function clarifyBatchAcceptLabel(count) {
+  return `Accept high-confidence (${count})`
+}
+
+export function clarifySubtitle() {
+  return 'Top questions where your input sharpens the map.'
+}
+
+export function clarifyEmptyMessage() {
+  return 'Everything looks clear — no open questions waiting for your input.'
+}
+
+export function clarifyReadOnlyNote() {
+  return 'Read-only view — accepting, snoozing, or dismissing questions requires a contributor or owner role.'
 }

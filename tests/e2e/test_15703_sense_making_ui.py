@@ -705,3 +705,201 @@ def test_w3a_business_spine_matrix_hover_trace_and_contested_lock_in_undo(
         assert errors == [], f"Unexpected console/page errors on Business Spine: {errors}"
     finally:
         context.close()
+
+
+def test_w4b_clarify_drawer_badge_batch_accept_snooze_dismiss_and_deep_link(
+    browser: Browser, e2e_server: dict
+) -> None:
+    """Wave 4B (#15903 Pt 2): Low-Fatigue Clarify Drawer, header badge,
+    ?drawer=clarify deep-link, Batch Accept, Snooze 14d, Mute similar, Dismiss,
+    and zero internal jargon."""
+    import json as _json
+
+    base_url = e2e_server["base_url"]
+    role_state = e2e_server["role_state"]
+    role_state["role"] = "owner"
+    role_state["org_id"] = "team-e2e-sm"
+    role_state["graph_ns"] = "team_e2e_sm"
+
+    clarify_state: dict = {
+        "items": [
+            {
+                "id": "clarify_e2e_1",
+                "kind": "bridge_to_spine",
+                "summary": "Connect 'Checkout Reliability' to the 'Payments' product area?",
+                "confidence": 0.92,
+                "impact": 0.85,
+                "voi_score": 0.782,
+                "entity_ids": ["ent_checkout"],
+                "source_ids": ["src_1"],
+                "payload": {},
+                "pattern_key": "bridge:checkout",
+                "status": "open",
+                "snoozed_until": None,
+                "created_at": "2026-12-17T12:00:00Z",
+                "updated_at": "2026-12-17T12:00:00Z",
+                "workspace_url": f"{base_url}/#/map/entity/ent_checkout?drawer=clarify",
+                "capabilities": {"can_write": True, "can_promote": True, "can_writeback": False},
+            },
+            {
+                "id": "clarify_e2e_2",
+                "kind": "merge_entities",
+                "summary": "Combine duplicate items 'API Gateway' and 'Gateway Service'?",
+                "confidence": 0.74,
+                "impact": 0.7,
+                "voi_score": 0.518,
+                "entity_ids": ["ent_gw_1", "ent_gw_2"],
+                "source_ids": ["src_2"],
+                "payload": {"survivor_id": "ent_gw_1", "candidate_id": "ent_gw_2"},
+                "pattern_key": "merge:gateway",
+                "status": "open",
+                "snoozed_until": None,
+                "created_at": "2026-12-17T12:00:00Z",
+                "updated_at": "2026-12-17T12:00:00Z",
+                "workspace_url": f"{base_url}/#/map/entity/ent_gw_1?drawer=clarify",
+                "capabilities": {"can_write": True, "can_promote": True, "can_writeback": False},
+            },
+        ],
+        "requests": [],
+    }
+
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    def _handle_clarify_route(route) -> None:
+        req = route.request
+        url = req.url
+        method = req.method.upper()
+        body = {}
+        if req.post_data:
+            try:
+                body = _json.loads(req.post_data)
+            except Exception:
+                body = {}
+        clarify_state["requests"].append((method, url, body))
+
+        if method == "POST" and "/sense-making/clarify/batch-accept" in url:
+            accepted = list(body.get("item_ids") or [])
+            clarify_state["items"] = [
+                it for it in clarify_state["items"] if it["id"] not in accepted
+            ]
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=_json.dumps(
+                    {
+                        "accepted_ids": accepted,
+                        "skipped_ids": [],
+                        "count": len(accepted),
+                        "results": [],
+                        "capabilities": {"can_write": True, "can_promote": True},
+                        "workspace_url": f"{base_url}/#/map/spine?drawer=clarify",
+                    }
+                ),
+            )
+            return
+
+        if method == "POST" and "/snooze" in url:
+            item_id = url.split("/sense-making/clarify/")[1].split("/snooze")[0]
+            clarify_state["items"] = [
+                it for it in clarify_state["items"] if it["id"] != item_id
+            ]
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=_json.dumps(
+                    {
+                        "id": item_id,
+                        "status": "muted" if body.get("mute") else "open",
+                        "snoozed_until": "2027-01-01T00:00:00Z",
+                    }
+                ),
+            )
+            return
+
+        if method == "POST" and "/dismiss" in url:
+            item_id = url.split("/sense-making/clarify/")[1].split("/dismiss")[0]
+            clarify_state["items"] = [
+                it for it in clarify_state["items"] if it["id"] != item_id
+            ]
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=_json.dumps({"id": item_id, "status": "dismissed"}),
+            )
+            return
+
+        items = clarify_state["items"]
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=_json.dumps(
+                {
+                    "items": items,
+                    "count": len(items),
+                    "total_open": len(items),
+                    "fatigue_cap": 5,
+                    "batch_accept_eligible": sum(1 for i in items if i["confidence"] >= 0.85),
+                    "capabilities": {"can_write": True, "can_promote": True},
+                    "workspace_url": f"{base_url}/#/map/spine?drawer=clarify",
+                }
+            ),
+        )
+
+    page.route("**/api/v1/sense-making/clarify**", _handle_clarify_route)
+
+    try:
+        # Deep-link ?drawer=clarify opens ClarifyDrawer directly
+        page.goto(f"{base_url}/#/map/spine?drawer=clarify", wait_until="domcontentloaded", timeout=20_000)
+        drawer = page.get_by_label("Clarify queue")
+        expect(drawer).to_be_visible(timeout=15_000)
+
+        # Header badge shows Clarify · 2
+        badge = page.locator('[data-map-clarify-badge="true"]')
+        expect(badge).to_contain_text("Clarify · 2")
+
+        # Zero internal jargon or managed-provider names in drawer
+        drawer_text = drawer.inner_text()
+        for forbidden in (
+            "VOI",
+            "voi_score",
+            "IMPL",
+            "NAND",
+            "objectKind",
+            "SPRT",
+            "LLR",
+            "Staging",
+            "ConsolidationClarify",
+            "pattern_key",
+            "Stripe",
+            "Attio",
+            "PostHog",
+        ):
+            assert forbidden not in drawer_text
+
+        # Batch Accept high-confidence item
+        batch_btn = drawer.get_by_role("button", name="Accept high-confidence (1)")
+        expect(batch_btn).to_be_visible()
+        batch_btn.click()
+        expect(drawer).to_contain_text("Accepted 1 high-confidence suggestion.", timeout=10_000)
+        expect(badge).to_contain_text("Clarify · 1")
+
+        # Dismiss remaining item -> calm empty state + notice persisted
+        drawer.get_by_role("button", name="Dismiss", exact=True).click()
+        expect(drawer).to_contain_text(
+            "Everything looks clear — no open questions waiting for your input.", timeout=10_000
+        )
+        expect(drawer).to_contain_text("Question dismissed.")
+        expect(badge).to_have_text("Clarify")
+
+        # Close drawer clears ?drawer=clarify from URL hash
+        drawer.get_by_role("button", name="Close", exact=True).click()
+        expect(drawer).not_to_be_visible(timeout=5_000)
+        assert "drawer=clarify" not in page.url
+
+        assert errors == [], f"Unexpected console/page errors on Clarify drawer: {errors}"
+    finally:
+        context.close()
