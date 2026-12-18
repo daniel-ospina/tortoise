@@ -5263,6 +5263,7 @@ jobs:
             tests/test_14002_record_only_journal.py \
             tests/test_14582_creation_hook.py \
             tests/test_9558_record_write_cost.py \
+            tests/test_15094_skos_seed_savepoint.py \
             tests/test_13094_graphevent_record_home.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
