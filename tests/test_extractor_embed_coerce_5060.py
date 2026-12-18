@@ -112,8 +112,12 @@ class TestMitigatesWarningCoerces5060:
         return {
             "points": [{"content": "12345", "pointKind": "statement"},
                        {"content": "dst point", "pointKind": "statement"}],
-            "operators": [{"src": 12345, "dst": "dst point",
-                           "op_type": "MITIGATES", "strength": strength}],
+            "operators": [{
+                "src": 12345, "dst": "dst point",
+                "op_type": "MITIGATES", "strength": strength,
+                "target_edge": {"src": "12345", "dst": "dst point",
+                                "op_type": "IMPL"},
+            }],
         }
 
     def test_non_numeric_strength_returns_a_payload(self):
@@ -144,8 +148,12 @@ class TestMitigatesWarningCoerces5060:
         out = _embed({
             "points": [{"content": src_value, "pointKind": "statement"},
                        {"content": dst_value, "pointKind": "statement"}],
-            "operators": [{"src": src_value, "dst": dst_value,
-                           "op_type": "MITIGATES", "strength": strength}],
+            "operators": [{
+                "src": src_value, "dst": dst_value,
+                "op_type": "MITIGATES", "strength": strength,
+                "target_edge": {"src": src_value, "dst": dst_value,
+                                "op_type": "IMPL"},
+            }],
         })
         assert any(f"('{src_value[:40]}'→'{dst_value[:40]}')" in w
                    for w in out["warnings"]), out["warnings"]
@@ -224,8 +232,12 @@ class TestEveryReportLaneCoerces5060:
         out = _embed({
             "points": [{"content": str(src_value), "pointKind": "statement"},
                        {"content": str(dst_value), "pointKind": "statement"}],
-            "operators": [{"src": src_value, "dst": dst_value,
-                           "op_type": "MITIGATES", "strength": strength}],
+            "operators": [{
+                "src": src_value, "dst": dst_value,
+                "op_type": "MITIGATES", "strength": strength,
+                "target_edge": {"src": str(src_value), "dst": str(dst_value),
+                                "op_type": "IMPL"},
+            }],
         })
         assert out["payload"] is not None
         label = ("MITIGATES strength 'n/a' not numeric" if strength == "n/a"
