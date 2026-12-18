@@ -12670,6 +12670,80 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _point_content_revision(proj, point_id: str, props: dict
+                            ) -> tuple[dict, dict, bool, bool]:
+    """Apply a `:Point` content revision's derived fields to `props`.
+
+    The property bag behind `update_knowledge(id, content=...)` updates a Point
+    through `_update_entity`, not through the dedicated `_update_point` door.
+    A content edit therefore has to carry the same three derived values and the
+    same record payload the dedicated door does (#15103):
+
+    * `content_hash` is a pure function of `content` (#2795 D2 / #1904), so a
+      stale hash after a content edit is wrong by definition;
+    * the derived `embedding` is re-encoded from the new text (#4208) — a vector
+      for the previous text is worse than no vector;
+    * the derived identifier aliases in `search_keys` are revised (#10203), and
+      the record is given a `PointRevised` carrying `new_content` so the
+      Postgres row (the system of record, §2.0) observes the revision.
+
+    Returns `(props, journal_extra, derived_embedding, derived_search_keys)`.
+    `props` is a COPY when the content key is present; `journal_extra` is the
+    payload fragment (`new_content`, `updatedAt`) for the `PointRevised`
+    record, and the two booleans say which of the derived fields must be kept
+    out of any generic journal state because the replay fold recomputes them.
+
+    `content=None` is the #5240 no-op boundary (no content edit), and a
+    non-`str` content is refused here rather than crashing a frame away. Calls
+    with no content key pay nothing and return the caller's dict unchanged.
+    """
+    if "content" not in props:
+        return props, {}, False, False
+    content = props["content"]
+    if content is None:
+        return {k: v for k, v in props.items() if k != "content"}, {}, False, False
+    if not isinstance(content, str):
+        raise TypeError(
+            "update_knowledge: content must be a str (or None for no content "
+            f"edit), got {type(content).__name__}")
+    out = dict(props)
+    out["content_hash"] = _content_hash(content)
+    derived_search_keys = False
+    if _identifier_tokens_enabled():
+        if "search_keys" in out and out["search_keys"] is None:
+            derived_search_keys = False  # caller-owned CLEAR (#10203)
+        else:
+            prev = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.content, n.search_keys",
+                params={"id": point_id},
+            ).result_set
+            old_content, old_keys = prev[0] if prev else (None, None)
+            caller_keys = out.get("search_keys")
+            out["search_keys"] = _revise_identifier_aliases(
+                new_content=content,
+                old_content=old_content,
+                old_search_keys=old_keys,
+                caller_search_keys=caller_keys,
+            )
+            derived_search_keys = caller_keys is None
+    derived_embedding_flag = False
+    if "embedding" not in out:
+        try:
+            out["embedding"] = (
+                derived_embedding.encode(
+                    content, proj.required_embedding_dim, bounded=True)
+                if content else None)
+        except Exception:
+            out["embedding"] = None
+        derived_embedding_flag = True
+        out["embedding_verbatim"] = None
+        out["embeddingText"] = None
+    updated_at = _now_iso()
+    out["updatedAt"] = updated_at
+    return out, {"new_content": content, "updatedAt": updated_at}, \
+        derived_embedding_flag, derived_search_keys
+
+
 def _content_candidate_resolution(cands, content: str,
                                   kind: str
                                   ) -> tuple[str | None, bool, frozenset[str]]:
@@ -39783,7 +39857,19 @@ class TortoiseSDK:
                 **strip_internal_ep_props(answer.props or {}),
                 RESIDENCY_FIELD: RESIDENCY_NOT_HOT,
             }
-        return strip_internal_ep_props(dict(answer.props)) if answer.props else {}
+        if answer.props:
+            props = dict(answer.props)
+            if answer.served_from == "record" and isinstance(
+                    props.get("content"), str):
+                # #2795 D2: `content_hash` is refused as a stored column (a pure
+                # function of `content`), so the record-served door re-derives
+                # it with the writer's own function — the same rule the hosted
+                # REST route applies (`hosted_api.get_point`). Without it a
+                # record answer loses the field to the carve-out while a cache
+                # answer carries it.
+                props.setdefault("content_hash", _content_hash(props["content"]))
+            return strip_internal_ep_props(props)
+        return {}
 
     # ── #4282 Phase 2 read/query containers (#11609) ──────────────
     #
@@ -74184,6 +74270,22 @@ class TortoiseSDK:
                         if point_props is props:
                             point_props = dict(props)
                         point_props["confidence"] = None
+                    # #15103: a `:Point` content edit through THIS door must
+                    # recompute the content-derived fields (#1904 hash, #4208
+                    # vector, #10203 aliases) and JOURNAL a PointRevised carrying
+                    # `new_content` — the dedicated `_update_point` door already
+                    # does, and without it the live cache kept the creation hash
+                    # while the Postgres record (the truth store) never saw the
+                    # revision, so `get_entity(servedFrom=record)` answered the
+                    # PREVIOUS content and updatedAt. `updatedAt` is stamped in
+                    # the same revision so the record and cache agree on when the
+                    # write happened.
+                    _pt_content_journal: dict = {}
+                    _pt_derived_embedding = False
+                    _pt_derived_search_keys = False
+                    point_props, _pt_content_journal, \
+                        _pt_derived_embedding, _pt_derived_search_keys = \
+                        _point_content_revision(proj, id_val, point_props)
                     # #11702 cycle 32: the belief props this door APPLIES must
                     # also be the ones it JOURNALS. `journaled_updates` above is
                     # the annotator set plus `mentions`; neither the caller's
@@ -74231,14 +74333,37 @@ class TortoiseSDK:
                     _pt_kcid = point_props.get("kindConceptId") or point_props.get("kind_concept_id")
                     if isinstance(_pt_kcid, str) and _pt_kcid.strip():
                         journaled_updates["kindConceptId"] = _pt_kcid
+                    _pt_write_props = point_props
+                    if _pt_derived_embedding:
+                        # The derived vector is SERVER-owned: keep it out of the
+                        # bare map-merge and write it through the ONE typed
+                        # clear-then-set seam below (#4520), exactly as
+                        # `_update_point` does (#4208).
+                        _pt_write_props = {
+                            k: v for k, v in point_props.items()
+                            if k != EMBEDDING_PROPERTY}
                     for match_prop in id_keys:
                         res = proj.g.query(
                             f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $p "
                             "RETURN count(n)",
-                            params={"id": id_val, "p": point_props},
+                            params={"id": id_val, "p": _pt_write_props},
                         )
                         if res.result_set and res.result_set[0][0]:
                             break
+                    if (_pt_derived_embedding and res.result_set
+                            and res.result_set[0][0]):
+                        proj.g.query(
+                            f"MATCH (n:Point {{{match_prop}:$id}}) "
+                            + clear_then_set_prefix("n")
+                            + "SET " + set_embedding_clause(
+                                "n", preserve_on_null=False)
+                            + " RETURN count(n)",
+                            params={
+                                "id": id_val,
+                                EMBEDDING_PROPERTY:
+                                    point_props.get(EMBEDDING_PROPERTY),
+                            },
+                        )
                     # #10122: POINT-gated, and only once the write LANDED. This
                     # surface reaches every label, and `name` IS indexed on
                     # Subject/Object/Event — warning before the match would both
@@ -74316,10 +74441,11 @@ class TortoiseSDK:
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).
-                    if ((journaled_updates or belief_updates) and res.result_set
-                            and res.result_set[0][0]):
+                    if ((journaled_updates or belief_updates or _pt_content_journal)
+                            and res.result_set and res.result_set[0][0]):
                         self._emit_event("PointRevised", id=_journal_id,
                                          _skos_inferred=["kind"] if _rk_pt_cid else None,
+                                         **_pt_content_journal,
                                          **journaled_updates, **belief_updates)
                     # #15708: a Point's `aliases` is the ONE prop this door writes
                     # that `PointRevised` does not fold, so without this the value
@@ -82325,6 +82451,12 @@ class TortoiseSDK:
         # that reader's other arm. Idempotent when the cache side already
         # answered in record form.
         payload = _decode_entity_json_record_props(dict(answer.props))
+        if answer.served_from == "record" and answer.matched_label == "Point" \
+                and isinstance(payload.get("content"), str):
+            # #2795 D2: same derived-on-read rule the point door applies — the
+            # record refuses `content_hash` as a stored column, so a record
+            # answer re-derives it from the content it is serving.
+            payload.setdefault("content_hash", _content_hash(payload["content"]))
         if not _payload_visible(payload):
             return {}
         if (tenant is not None and answer.served_from == "record"
