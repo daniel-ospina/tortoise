@@ -763,6 +763,25 @@ def test_ingest_document_text_preserves_stored_topics_and_forwards_warnings(
         assert row2[0][2] == "Identity overview", row2
         assert "oauth" in str(row2[0][3] or "").lower(), row2
         assert "sso" in str(row2[0][3] or "").lower(), row2
+
+        # #16588 review P3: when doc_id is passed, skipped_already_processed
+        # returns effective_url (source_url), not the raw node id.
+        skip_url = "corpus://acme-docs/auth-plan.md"
+        first_doc = sdk._ingest_document_text(
+            "Skipped-check auth plan v1.",
+            title="Skipped Auth Plan",
+            source_url=skip_url,
+            doc_id="doc_custom_skip_url",
+        )
+        assert first_doc["status"] == "extracted", first_doc
+        res_skip = sdk._ingest_document_text(
+            "Skipped-check auth plan v1.",
+            title="Skipped Auth Plan",
+            source_url=skip_url,
+            doc_id="doc_custom_skip_url",
+        )
+        assert res_skip["status"] == "skipped_already_processed", res_skip
+        assert res_skip["source_url"] == skip_url, res_skip
     finally:
         ms._transport_mode.reset(tok)
         sdk.close()

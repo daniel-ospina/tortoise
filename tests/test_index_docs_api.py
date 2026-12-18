@@ -1462,7 +1462,7 @@ def test_docs_job_selection_conflict_is_retryable_not_reused(
 
 
 def test_docs_job_provider_error_counts_failure_and_continues(
-        provisioned, ingest_base, monkeypatch):
+        provisioned, ingest_base, monkeypatch, caplog):
     """#16034 review P2: per-document size/provider errors do not abort the
     job as metering failures.
 
@@ -1534,17 +1534,22 @@ def test_docs_job_provider_error_counts_failure_and_continues(
 
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _BoomOnMarkerModel)
 
-    r = provisioned.tc.post("/v1/index/docs", json={
-        "org": "acme", "repo": "repo1"})
-    assert r.status_code == 200, r.text
-    body = _poll_until(provisioned.tc, r.json()["job_id"], "completed")
+    with caplog.at_level("WARNING"):
+        r = provisioned.tc.post("/v1/index/docs", json={
+            "org": "acme", "repo": "repo1"})
+        assert r.status_code == 200, r.text
+        body = _poll_until(provisioned.tc, r.json()["job_id"], "completed")
     assert body["status"] == "completed", body
     assert body["documents_extracted"] == 1, body
     assert body["extraction_failures"] == 2, body
     assert body["documents_pending"] >= 2, body
     joined = " ".join(str(e) for e in body["errors"])
-    assert "upstream 503" in joined, body["errors"]
+    assert "Document extraction failed" in joined, body["errors"]
+    assert "err_" in joined, body["errors"]
+    assert "upstream 503" not in joined, body["errors"]
+    assert "RuntimeError" not in joined, body["errors"]
     assert "usage unavailable" not in joined, body["errors"]
+    assert "upstream 503" in caplog.text, caplog.text
     sdk_err = _team_sdk(provisioned)
     try:
         from tortoise.file_indexer import derive_document_id
@@ -2188,7 +2193,7 @@ def test_document_budget_escalation_abort_and_prehalted_entity_resolution(monkey
 
 
 def test_docs_job_reports_section_failure_before_mid_doc_budget_stop_and_zero_budget_schema(
-        provisioned, ingest_base, monkeypatch):
+        provisioned, ingest_base, monkeypatch, caplog):
     """#16034 review P2/P3: token_budget=0 includes structured budget/mode keys,
     and a real section error before mid-doc DocumentBudgetExhausted surfaces on
     hosted job extraction_failures/errors instead of being dropped under
@@ -2265,14 +2270,19 @@ def test_docs_job_reports_section_failure_before_mid_doc_budget_stop_and_zero_bu
 
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _FailThenBurnModel)
 
-    resp = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
-    assert resp.status_code == 200, resp.text
-    body = _poll_until(provisioned.tc, resp.json()["job_id"], "completed")
+    with caplog.at_level("WARNING"):
+        resp = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+        assert resp.status_code == 200, resp.text
+        body = _poll_until(provisioned.tc, resp.json()["job_id"], "completed")
     assert body["documents_extracted"] == 0, body
     assert body["documents_pending"] >= 1, body
     assert body["extraction_failures"] == 1, body
     joined = " ".join(str(e) for e in body["errors"])
-    assert "piece1 503" in joined, body["errors"]
+    assert "Document extraction failed" in joined, body["errors"]
+    assert "err_" in joined, body["errors"]
+    assert "piece1 503" not in joined, body["errors"]
+    assert "RuntimeError" not in joined, body["errors"]
+    assert "piece1 503" in caplog.text, caplog.text
 
 
 def test_docs_job_preserves_frontmatter_and_stored_metadata_across_pending_extract_and_read_error(

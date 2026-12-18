@@ -27727,22 +27727,37 @@ class TortoiseSDK:
         default on purpose: this method has callers on both capture lanes, and a
         mode is a caller's choice, never something inferred here.
 
-        #16034: ``source_url`` carries the ORIGINAL document source through the
-        shared writer. When set, extracted points link ``extractedFrom`` to
-        that source (never a fabricated ``session:`` provenance), no
-        ``(Session)-[:CONTAINS]->(Point)`` edge is written, and the session
-        Rung-0 document fingerprint is disabled (document idempotency is
-        URL+contentHash in ``_ingest_document_text``).
+        #16034: document-mode behaviour is keyed on ``extract_mode == "document"``
+        (never inferred from ``source_url`` alone). When active, extracted points
+        link ``extractedFrom`` to ``source_url`` — falling back to a
+        content-addressed ``urn:tortoise:doc:<hash16>`` when omitted — never a
+        fabricated ``session:`` provenance, no ``(Session)-[:CONTAINS]->(Point)``
+        edge is written, and the session Rung-0 document fingerprint is disabled
+        (document idempotency is URL+contentHash in ``_ingest_document_text``).
         """
-        document_source = (source_url or "").strip() or None
-        is_document = bool(document_source)
-        source_key = document_source or f"session:{session_id}"
-        point_session_id = None if is_document else session_id
+        is_document = (extract_mode == "document")
         if is_document:
+            document_source = (source_url or "").strip() or None
+            if document_source is None:
+                from tortoise.ids import content_hash
+                raw_doc_text = "\n".join(
+                    str(m.get("content") or "")
+                    for m in conversation
+                    if isinstance(m, dict)
+                )
+                document_source = (
+                    f"urn:tortoise:doc:{content_hash(raw_doc_text)[:16]}"
+                )
+            source_key = document_source
+            point_session_id = None
             # Document idempotency is URL+contentHash in _ingest_document_text;
             # the session Rung-0 fingerprint only restores Points and would
             # skip typed entities/relations for a second document.
             document_fingerprint = False
+        else:
+            document_source = None
+            source_key = f"session:{session_id}"
+            point_session_id = session_id
         # #1530: the inner gate checks exactly what the adapter consumes —
         # a routing-usable key (DEEPSEEK/OPENROUTER via resolve_extractor_provider)
         # or the mock seam. resolve_extractor_provider() itself raises ValueError
@@ -82311,7 +82326,10 @@ class TortoiseSDK:
                 )
                 if stored_hash == doc_hash and stored_needs is False:
                     return {
-                        "source_url": matched_url or effective_url,
+                        "source_url": (
+                            effective_url if requested_doc_id
+                            else (matched_url or effective_url)
+                        ),
                         "title": scrubbed_title,
                         "status": "skipped_already_processed",
                         "points": 0,

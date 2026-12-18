@@ -58722,6 +58722,19 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             return await _docs_off_loop(
                 _mark_pending_batch_sync, recs, states, read_ok)
 
+        def _record_extract_error(
+                surface: str, raw: str, *, prefix: str) -> None:
+            ref = record_hosted_fault(
+                surface=surface,
+                raw=raw,
+                org_id=org_id,
+                extra_tags={"job_id": job_id},
+                level="warning",
+            )
+            totals["errors"].append(
+                f"{prefix} ({ref}). Quote the reference if you report this."
+            )
+
         async def _extract_staged(records: list[dict]) -> None:
             nonlocal extraction_halted
             records = [r for r in records if r.get("staged_path")]
@@ -58731,6 +58744,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                 states, states_ok = await _doc_states(records)
                 totals["documents_pending"] += await _mark_pending_batch(
                     records, states, read_ok=states_ok)
+                _job(documents_pending=totals["documents_pending"])
                 return
             remaining = await _docs_off_loop(
                 remaining_document_tokens, org_id, limits)
@@ -58759,6 +58773,8 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             async def _mark_pending_from(start: int) -> None:
                 totals["documents_pending"] += await _mark_pending_batch(
                     records[start:], states, read_ok=states_ok)
+                _job(documents_pending=totals["documents_pending"],
+                     quota_hit=totals["quota_hit"])
 
             for idx, rec in enumerate(records):
                 if _INDEX_JOB_OWNERS.get(job_id) != owner:
@@ -58782,6 +58798,9 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                         rec, states, read_ok=states_ok)
                     totals["extraction_failures"] += 1
                     totals["documents_pending"] += 1
+                    _job(documents_extracted=totals["documents_extracted"],
+                         documents_pending=totals["documents_pending"],
+                         extraction_failures=totals["extraction_failures"])
                     continue
                 if (st and st.get("content_hash") == doc_hash
                         and st.get("needs_extraction") is False):
@@ -58857,8 +58876,21 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                          extraction_failures=totals["extraction_failures"])
                     continue
                 status = str(extract_res.get("status") or "")
+                failed_text = "; ".join(
+                    str(w) for w in (extract_res.get("failed_sections") or [])
+                    if w
+                )
                 warn_text = " ".join(
-                    str(w) for w in (extract_res.get("warnings") or []))
+                    str(w) for w in (extract_res.get("warnings") or []) if w
+                )
+                # Put failed_sections ahead of advisory pipeline warnings so
+                # record_hosted_fault's 500-char log cap never truncates the
+                # actual error before it is recorded.
+                err_detail = (
+                    f"{failed_text} | {warn_text}"
+                    if (failed_text and warn_text)
+                    else (failed_text or warn_text)
+                )
                 # #16034 review P2-2: distinguish a METERING fault (usage
                 # unreadable — fail closed and stop the remaining documents)
                 # from a per-document extraction failure (count it, keep the
@@ -58884,20 +58916,31 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                         # read: that is an extraction failure with a reason,
                         # not a silent pending document.
                         totals["extraction_failures"] += 1
-                        if warn_text:
-                            totals["errors"].append(warn_text)
+                        _record_extract_error(
+                            "docs_index_extract_meter",
+                            err_detail or "document extraction metering failed",
+                            prefix=("Document extraction paused due to a "
+                                    "metering error"),
+                        )
                         meter_failed = True
                         extraction_halted = True
                     elif extract_res.get("failed_sections"):
                         totals["extraction_failures"] += 1
-                        if warn_text:
-                            totals["errors"].append(warn_text)
+                        _record_extract_error(
+                            "docs_index_extract",
+                            err_detail or f"document extraction {status}",
+                            prefix="Document extraction failed",
+                        )
                 elif status in ("failed", "partial"):
                     totals["documents_pending"] += 1
                     if meter_lost:
                         totals["extraction_failures"] += 1
-                        if warn_text:
-                            totals["errors"].append(warn_text)
+                        _record_extract_error(
+                            "docs_index_extract_meter",
+                            err_detail or "document extraction metering failed",
+                            prefix=("Document extraction paused due to a "
+                                    "metering error"),
+                        )
                         meter_failed = True
                         extraction_halted = True
                     elif budget_stopped and not extract_res.get(
@@ -58908,8 +58951,11 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                         pass
                     else:
                         totals["extraction_failures"] += 1
-                        if warn_text:
-                            totals["errors"].append(warn_text)
+                        _record_extract_error(
+                            "docs_index_extract",
+                            err_detail or f"document extraction {status}",
+                            prefix="Document extraction failed",
+                        )
                 else:
                     totals["documents_pending"] += 1
                 if status in ("extracted", "skipped_already_processed"):

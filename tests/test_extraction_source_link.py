@@ -136,3 +136,62 @@ def test_every_extraction_write_links_the_session_it_was_drawn_from(
         )
     finally:
         sdk_doc.close()
+
+    # #16588 review P3: document mode is keyed on extract_mode == "document"
+    # (never inferred from source_url presence). Without source_url, document mode
+    # mints urn:tortoise:doc:<hash16> provenance; session mode with source_url
+    # still writes session:<sid> + (:Session)-[:CONTAINS]->(:Point).
+    sdk_doc_no_url = TortoiseSDK(db_path=str(tmp_path / "doc-no-url.db"))
+    try:
+        doc_sid_2 = "doc-no-url-test"
+        _seed_session(sdk_doc_no_url, doc_sid_2)
+        extracted_doc_2, _ = sdk_doc_no_url._extract_session_v2(
+            [{"role": "user", "content": "Annual contracts include audit exports."}],
+            session_id=doc_sid_2,
+            now=now_iso,
+            master=build_master_list(sdk_doc_no_url),
+            extract_mode="document",
+        )
+        assert extracted_doc_2, "expected Point in document mode without source_url"
+        rows_2 = sdk_doc_no_url._get_proj().g.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(src:Source) "
+            "RETURN p.id, src.url"
+        ).result_set
+        assert rows_2 and all(
+            str(r[1]).startswith("urn:tortoise:doc:") for r in rows_2
+        ), rows_2
+        contains_2 = sdk_doc_no_url._get_proj().g.ro_query(
+            "MATCH (s:Session {id: $sid})-[:CONTAINS]->(p:Point) RETURN count(p)",
+            params={"sid": doc_sid_2},
+        ).result_set[0][0]
+        assert contains_2 == 0, contains_2
+    finally:
+        sdk_doc_no_url.close()
+
+    sdk_sess_with_url = TortoiseSDK(db_path=str(tmp_path / "sess-with-url.db"))
+    try:
+        sess_sid_2 = "sess-with-url-test"
+        _seed_session(sdk_sess_with_url, sess_sid_2)
+        extracted_sess_2, _ = sdk_sess_with_url._extract_session_v2(
+            [{"role": "user", "content": "We decided to rotate API tokens weekly."}],
+            session_id=sess_sid_2,
+            now=now_iso,
+            master=build_master_list(sdk_sess_with_url),
+            extract_mode="session",
+            source_url="https://docs.example.com/ignored-in-session-mode",
+        )
+        assert extracted_sess_2, "expected Point in session mode with source_url"
+        rows_3 = sdk_sess_with_url._get_proj().g.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(src:Source) "
+            "RETURN p.id, src.url"
+        ).result_set
+        assert rows_3 and all(
+            r[1] == f"session:{sess_sid_2}" for r in rows_3
+        ), rows_3
+        contains_3 = sdk_sess_with_url._get_proj().g.ro_query(
+            "MATCH (s:Session {id: $sid})-[:CONTAINS]->(p:Point) RETURN count(p)",
+            params={"sid": sess_sid_2},
+        ).result_set[0][0]
+        assert contains_3 == len(extracted_sess_2), (contains_3, len(extracted_sess_2))
+    finally:
+        sdk_sess_with_url.close()
