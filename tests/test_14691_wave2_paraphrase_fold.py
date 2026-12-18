@@ -62,6 +62,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship if the build passes by six pm"),
         ("we ship if the build passes and we test",
          "we ship if the build passes, and we test"),
+        ("we ship this widget to Europe in 3 days",
+         "we ship the widget to Europe in 3 days"),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -117,6 +119,10 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         ("the deploy failed in staging",
          "the deploy failed in production region"),
         ("we ship to northern europe", "we ship to asia"),
+        ("the client approved the blue widget plan in the northern region",
+         "the client rejected the blue widget plan quickly in the northern region"),
+        ("we shipped the order in the morning and the client confirmed receipt",
+         "we cancelled the order quickly in the morning and the client confirmed receipt"),
         ("we choose ColdPath Logistics as our delivery partner",
          "we choose ColdPath Logistics or our delivery partner"),
         ("we keep NordicFreight as our delivery partner",
