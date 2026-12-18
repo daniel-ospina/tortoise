@@ -1,0 +1,21 @@
+{
+  "name": "premise-labs",
+  "interface": {
+    "displayName": "Premise Labs"
+  },
+  "plugins": [
+    {
+      "name": "tortoise",
+      "source": {
+        "source": "local",
+        "path": "./plugins/tortoise"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity",
+      "description": "Persistent, epistemically-weighted memory for Codex: the Tortoise MCP server, the three Tortoise skills, and the session-capture hooks in one installable unit."
+    }
+  ]
+}
