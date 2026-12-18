@@ -71,7 +71,10 @@ if argv[:3] == ["api", "-X", "POST"] and (argv[3].endswith("/cancel")
                                                  or argv[3].endswith("/force-cancel")):
     if argv[3].endswith("/cancel") and os.path.exists(os.path.join(fx, "cancel.fail")):
         emit("HTTP 403: Resource not accessible by integration", 1)
-    if argv[3].endswith("/cancel") and os.path.exists(os.path.join(fx, "cancel.terminal")):
+    if argv[3].endswith("/cancel") and (
+            os.path.exists(os.path.join(fx, "cancel.terminal"))
+            or os.path.exists(os.path.join(
+                fx, "cancel-terminal-%s" % argv[3].split("/")[-2]))):
         emit("HTTP 409: Cannot cancel a workflow run that is completed", 1)
     if argv[3].endswith("/force-cancel") and os.path.exists(os.path.join(fx, "force.fail")):
         open(os.path.join(fx, "forcefailed.ids"), "a").write(
@@ -1385,6 +1388,31 @@ def test_release_survives_a_post_transport_failure_and_a_force_cancel_race(monke
     rec = mod.release("o/r", 123)
     assert rec["force_cancel_rc"] == 1
     assert rec["settled"] is True and rec["final_status"] == "completed"
+
+
+def test_sweep_a_terminal_refusal_does_not_starve_the_cancellable_holder(fixture):
+    """#12906 + #10905: a frozen zero-job run whose /cancel is refused TERMINALLY
+    stays in the feed forever. Charging it against --max could let frozen rows
+    occupy every pass and never reach the real holder — a terminal refusal must
+    not consume the budget (the pass is bounded by SWEEP_MAX_CEILING)."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    # 5001 ranks FIRST (it MOVED — band 0) so it hits the terminal refusal before
+    # 5003 (never moved — band 1); the budget must then still reach 5003.
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD, created="2026-12-18T19:00:00Z",
+                                   updated="2026-12-18T19:05:00Z"),
+                          _run_row(5003, sha=HEAD_OLD, created="2026-12-18T20:00:00Z")],
+                [_live_pending()])
+    for rid in (5001, 5003):
+        fixture.apply(f"run-{rid}.json", dict(_run_meta(sha=HEAD_OLD), id=rid))
+        fixture.apply(f"jobs-{rid}.json", {"total_count": 0, "jobs": []})
+    fixture.touch("cancel-terminal-5001")
+    fixture.touch("complete-on-cancel")
+    r = guard(fixture, "--sweep", "--apply", "--max", "1", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["evaluated"] == 2, "the frozen refusal did not consume the budget"
+    assert payload["cancelled"] == [5003], payload
+    assert fixture.cancelled() == ["5003"]
 
 
 def test_sweep_bound_by_max_and_usage_errors(fixture):

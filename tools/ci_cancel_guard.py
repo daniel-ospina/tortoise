@@ -121,6 +121,8 @@ Usage:
                  --max (default SWEEP_DEFAULT_MAX, ceiling SWEEP_MAX_CEILING) per
                  pass. `--fake-elapsed` is refused with `--sweep`.
   --max N        the number of candidate runs one --sweep pass may evaluate
+                 (a terminal /cancel refusal does not consume this budget; a
+                 pass evaluates at most SWEEP_MAX_CEILING candidates total)
   --repo         owner/name (default: this repo)
   --max-age S    the comparison window in seconds (default 60; do not raise it
                  to make a slow read pass — re-measure instead). A value above
@@ -942,16 +944,25 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
               file=sys.stderr)
         return 2
     candidates = sweep_candidates(rows, prs, repo)
-    selected = candidates[:max_runs]
     records: list[dict[str, Any]] = []
     saw_unreadable = False
     post_failed = False
-    for row in selected:
+    charged = 0
+    # A candidate whose /cancel the API refuses as TERMINAL (the frozen zero-job
+    # residue, #12906) CANNOT be released and stays in the queued feed. Charging
+    # it against --max would let the oldest `max_runs` frozen rows occupy every
+    # pass forever and starve the cancellable holder the sweep exists for. A
+    # terminal refusal therefore does not consume the --max budget — the pass is
+    # bounded by the SWEEP_MAX_CEILING total evaluations instead.
+    for row in candidates:
+        if charged >= max_runs or len(records) >= SWEEP_MAX_CEILING:
+            break
         run_id = row["id"]
         try:
             verdict, detail, elapsed, measured = evaluate(repo, run_id, max_age)
         except Unreadable as exc:
             saw_unreadable = True
+            charged += 1
             records.append({"run": run_id, "verdict": "UNREADABLE", "why": str(exc)})
             continue
         if verdict == "PERMIT" and elapsed >= max_age:
@@ -978,11 +989,13 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
                 # concurrency group, so this is NOT a successful release.
                 post_failed = True
         records.append(rec)
+        if not rec.get("terminal_refusal"):
+            charged += 1
     payload = {
         "sweep": True,
         "feed_truncated": truncated,
         "candidates": len(candidates),
-        "evaluated": len(selected),
+        "evaluated": len(records),
         "permitted": sum(1 for r in records if r.get("verdict") == "PERMIT"),
         "cancelled": [r["run"] for r in records
                       if r.get("verdict") == "PERMIT" and r.get("applied")],
@@ -992,7 +1005,7 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         "records": records,
     }
     lines = [f"ci_cancel_guard sweep: {len(candidates)} candidate(s), "
-             f"{len(selected)} evaluated, {payload['permitted']} permitted, "
+             f"{payload['evaluated']} evaluated, {payload['permitted']} permitted, "
              f"{len(payload['cancelled'])} cancelled-and-observed-completed, "
              f"{len(payload['unsettled'])} accepted-but-unsettled"
              + (" [feed TRUNCATED — more runs than one page]" if truncated else "")]
