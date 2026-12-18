@@ -524,11 +524,15 @@ def test_legacy_body_without_ids_resolves_graph_from_control_plane(
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
 
     class _CP:
-        def query(self, table, select=None, filters=None):
+        def query_with_total(self, table, select=None, filters=None,
+                             count_exact=False, limit=None):
             assert table == "graphs"
             assert ("org_id", "eq", ORG_ID) in filters
             assert ("namespace", "eq", GRAPH_NAME) in filters
-            return [{"id": GRAPH_ID}]
+            assert ("status", "eq", "active") in filters
+            assert count_exact is True and limit == 2
+            return ([{"id": GRAPH_ID, "namespace": GRAPH_NAME,
+                      "status": "active"}], 1)
 
     monkeypatch.setattr(supabase_control, "get_control_plane", lambda: _CP())
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
@@ -546,6 +550,24 @@ def test_legacy_body_without_ids_resolves_graph_from_control_plane(
 
     assert ha._capture_intake_enrol_sync() == 1
     assert set(db.rows) == {(ORG_ID, GRAPH_ID, "item_legacy")}
+
+
+def test_legacy_graph_lookup_refuses_duplicate_or_retired_namespace(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A namespace with != 1 active owner must not bind a record tenant."""
+    import tortoise.supabase_control as supabase_control
+
+    class _CP:
+        def query_with_total(self, table, select=None, filters=None,
+                             count_exact=False, limit=None):
+            return ([{"id": GRAPH_ID, "namespace": "ns_dup",
+                      "status": "active"},
+                     {"id": "g_other", "namespace": "ns_dup",
+                      "status": "active"}], 2)
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(supabase_control, "get_control_plane", lambda: _CP())
+    assert ha._capture_intake_legacy_graph_ids("org_dup", "ns_dup") == {}
 
 
 def test_graph_less_legacy_body_keeps_promoted_default_namespace(

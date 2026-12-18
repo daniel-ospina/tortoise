@@ -610,6 +610,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     cutoff = float(now) - max(0.0, float(grace_s))
     cap = max(1, int(limit))
     enrolled: list[dict] = []
+    entries: list[tuple[dict, str, str, str, str | None, float]] = []
     for path, mtime in staged_body_paths(root):
         if float(mtime) > cutoff:
             continue
@@ -626,8 +627,16 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                  else None)
         if not item_id or not org_id:
             continue
-        if seen is not None:
+        entries.append((meta, path, item_id, org_id, graph, mtime))
+    # ⛔ SEEN BEFORE THE EXISTENCE CHECK — FOR THE WHOLE PASS (#14712). A caller
+    # that resolves the tenant from envelope headers (`hosted_api`'s enrolment)
+    # must have seen EVERY body before any `existing_ids` read, or an older
+    # body that names no graph id is asked about before the newer body that
+    # names it. One header read per body, and one `seen` sweep before the walk.
+    if seen is not None:
+        for meta, _path, _item_id, _org_id, _graph, _mtime in entries:
             seen(meta)
+    for meta, path, item_id, org_id, graph, mtime in entries:
         # ⛔ THE EXISTENCE CHECK COMES BEFORE THE BUDGET, THE HASH AND THE PUT:
         # an already-indexed body costs one header read and nothing else.
         if existing_ids is not None:

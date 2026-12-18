@@ -2648,13 +2648,7 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     enrol_staged_bodies as _enrol_staged_bodies,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
-    read_staged_meta as _read_staged_meta,
-)
-from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     rearm_delay_s as _capture_intake_rearm_delay_s,
-)
-from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
-    staged_body_paths as _staged_body_paths,
 )
 
 #: Process-wide counters (observability only). The QUEUE is per tenant, so one
@@ -2939,6 +2933,10 @@ def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     """
     name = org.get(_INTAKE_GRAPH_NAME_KEY)
     if name:
+        # Resolve the arming probe BEFORE constructing the SDK: a malformed
+        # TORTOISE_RECORD_DSN raises IntakeStoreUnavailable here, and a probe
+        # after `_make_sdk` would leak the handle the caller never receives.
+        armed = _capture_intake_record_armed()
         sdk = _make_sdk(graph_name=str(name))
         # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1,
         # #14712). `_make_sdk` alone leaves the SDK with NO record tenant, so on
@@ -2953,8 +2951,13 @@ def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
         # stay byte-identical: binding `_record_tenant` there would change SDK
         # state (and read-tenant attribution) on a deployment that has no record
         # at all.
-        if _capture_intake_record_armed():
-            _bind_record_tenant(sdk, org)
+        if armed:
+            try:
+                _bind_record_tenant(sdk, org)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    sdk.close()
+                raise
         return sdk
     return _data_sdk(org)
 
@@ -3387,6 +3390,11 @@ async def _capture_intake_sweep(interval: float) -> None:
                 _logger.exception("capture intake sweep: kick failed for %s", key)
 
 
+_CAPTURE_INTAKE_LEGACY_TENANT_CACHE: dict[
+    tuple[str, str | None], tuple[float, dict[str, str]]] = {}
+_CAPTURE_INTAKE_LEGACY_TENANT_TTL_S = 300.0
+
+
 def _capture_intake_legacy_graph_ids(
         org_id: str, graph: str | None) -> dict[str, str]:
     """Resolve a legacy envelope's record tenant from the control plane.
@@ -3398,8 +3406,15 @@ def _capture_intake_legacy_graph_ids(
     `(org_id, namespace=graph)` (never derive it from the name); when the
     envelope carries no graph name, use the org's active default row.
 
+    The namespace lookup requires EXACTLY ONE active row (`status='active'`,
+    `count_exact` total == 1): a tombstoned/duplicate same-named graph must not
+    bind the accepted turn to a dead or wrong record tenant while the SDK opens
+    the namespace's live graph.
+
     Fail-soft `{}`: an unreadable control plane leaves the tenant unnamed and
-    the next sweep retries; the record write path still fails closed.
+    the next sweep retries; the record write path still fails closed. Successful
+    resolutions are cached for `_CAPTURE_INTAKE_LEGACY_TENANT_TTL_S` so a legacy
+    body still on disk does not make one control-plane call per sweep.
     """
     from tortoise.supabase_control import (
         default_graph_row_for,
@@ -3409,31 +3424,54 @@ def _capture_intake_legacy_graph_ids(
 
     if not org_id or not is_supabase_enabled():
         return {}
+    cache_key = (org_id, graph)
+    now = time.monotonic()
+    cached = _CAPTURE_INTAKE_LEGACY_TENANT_CACHE.get(cache_key)
+    if (cached is not None
+            and now - cached[0] < _CAPTURE_INTAKE_LEGACY_TENANT_TTL_S):
+        return dict(cached[1])
+    resolved: dict[str, str] = {}
     try:
         cp = get_control_plane()
         if graph:
-            rows = cp.query(
-                "graphs", select=["id"],
-                filters=[("org_id", "eq", org_id),
-                         ("namespace", "eq", graph)])
+            filters = [("org_id", "eq", org_id),
+                       ("namespace", "eq", graph),
+                       ("status", "eq", "active")]
+            query_with_total = getattr(cp, "query_with_total", None)
+            if callable(query_with_total):
+                rows, total = query_with_total(
+                    "graphs", select=["id", "namespace", "status"],
+                    filters=filters, count_exact=True, limit=2)
+                if type(total) is not int or total != 1 or len(rows) != 1:
+                    rows = []
+            else:
+                rows = cp.query(
+                    "graphs", select=["id", "namespace", "status"],
+                    filters=filters)
+                if len(rows) != 1:
+                    rows = []
             if rows:
-                graph_id = rows[0].get("id")
-                if graph_id:
-                    return {"graph_id": str(graph_id)}
-            return {}
-        row = default_graph_row_for(cp, org_id)
-        if row and row.get("id"):
-            resolved = {"default_graph_id": str(row["id"])}
-            # Preserve the default row's NAMESPACE so a promoted default (#10180)
-            # opens the graph its record tenant names, not the demoted one.
-            if row.get("namespace"):
-                resolved["graph_namespace"] = str(row["namespace"])
-            return resolved
+                row = rows[0]
+                graph_id = row.get("id")
+                if (graph_id and row.get("status") in (None, "active")):
+                    resolved = {"graph_id": str(graph_id)}
+        else:
+            row = default_graph_row_for(cp, org_id)
+            if row and row.get("id"):
+                resolved = {"default_graph_id": str(row["id"])}
+                # Preserve the default row's NAMESPACE so a promoted default
+                # (#10180) opens the graph its record tenant names, not the
+                # demoted one.
+                if row.get("namespace"):
+                    resolved["graph_namespace"] = str(row["namespace"])
     except Exception as exc:  # fail-closed, retried next pass
         _logger.warning(
             "capture intake legacy tenant lookup failed for %s (graph %r): "
             "%s", org_id, graph, type(exc).__name__)
-    return {}
+        return {}
+    if resolved:
+        _CAPTURE_INTAKE_LEGACY_TENANT_CACHE[cache_key] = (now, dict(resolved))
+    return resolved
 
 
 def _capture_intake_recovered_org(org_id: str, graph: str | None,
@@ -3532,16 +3570,12 @@ def _capture_intake_enrol_sync() -> int:
 
     known_cache: dict[tuple[str, str | None], set[str] | None] = {}
 
-    # ⛔ HEADER PRE-PASS BEFORE THE ENROL WALK. A legacy staged body without
-    # `graph_id`/`default_graph_id` may be OLDER than the body that names the
-    # tenant. `enrol_staged_bodies` reads bodies oldest-first and calls
-    # `existing_ids` as it goes: if the oldest body arrives before any body has
-    # named the tenant, `_known_ids` cannot open the armed record store and
-    # answers `None`, which makes the walk SKIP that body for the pass — and
-    # because it stays the oldest, every later pass skipped it again (a
-    # permanent silent loss of an accepted turn). Reading the headers first
-    # populates `tenancy` for every eligible body, so the tenant is known before
-    # any index read — the same grace cutoff as the walk below.
+    # ⛔ `enrol_staged_bodies` calls `seen` for EVERY eligible body before any
+    # `existing_ids` read (two-phase walk), so `tenancy` is populated for the
+    # whole pass before the first index read. A legacy body (no graph ids) that
+    # is OLDER than the body naming the tenant therefore resolves the tenant
+    # too; if no body names one, `_known_ids` resolves it once from the control
+    # plane (never per body, and cached across passes).
 
     def _known_ids(org_id: str, graph: str | None) -> set[str] | None:
         """The item ids this tenant's index already holds, or None if unreadable.
@@ -3553,7 +3587,9 @@ def _capture_intake_enrol_sync() -> int:
         key = (org_id, graph)
         if key in known_cache:
             return known_cache[key]
-        box = tenancy.get((org_id, graph), {})
+        box = tenancy.setdefault((org_id, graph), {})
+        if not (box.get("graph_id") or box.get("default_graph_id")):
+            box.update(_capture_intake_legacy_graph_ids(org_id, graph))
         sdk = None
         ids: set[str] | None
         recovered = _capture_intake_recovered_org(org_id, graph, box)
@@ -3569,39 +3605,18 @@ def _capture_intake_enrol_sync() -> int:
             if sdk is not None:
                 with contextlib.suppress(Exception):
                     sdk.close()
-        # The header pre-pass above has already collected every eligible body's
-        # tenant, so a `None` here is a verdict for the whole pass — cache it
+        # `tenancy` already carries every eligible body's tenant (two-phase
+        # walk), so a `None` here is a verdict for the whole pass — cache it
         # (one read per tenant per pass, never one retry per body).
         known_cache[key] = ids
         return ids
-
-    now = time.time()
-    cutoff = now - max(0.0, float(_CAPTURE_INTAKE_ENROL_GRACE_S))
-    for path, mtime in _staged_body_paths(root):
-        if float(mtime) > cutoff:
-            continue
-        try:
-            meta = _read_staged_meta(path)
-        except _StagedBodyUnavailable:
-            # An unreadable header is skipped by the walk too; it stays on disk.
-            continue
-        # The same non-empty id guard the walk applies before `seen(meta)`:
-        # a readable header with no item_id/org_id must not register a bogus
-        # `""`/`:graph` tenant for the sweep.
-        if not str(meta.get("item_id") or "") or not str(meta.get("org_id") or ""):
-            continue
-        _seen(meta)
-    for (org_id, graph), box in tenancy.items():
-        if box.get("graph_id") or box.get("default_graph_id"):
-            continue
-        box.update(_capture_intake_legacy_graph_ids(org_id, graph))
 
     # One share of the pass's budget per tenant would need a tenant list we do
     # not have; the limit is global and the ordering is oldest-first, so a
     # backlog drains oldest-mtime-first over successive passes — and only NEW
     # bodies count against it.
     _enrol_staged_bodies(
-        root, _bucket, now=now,
+        root, _bucket, now=time.time(),
         grace_s=_CAPTURE_INTAKE_ENROL_GRACE_S,
         limit=_CAPTURE_INTAKE_ENROL_LIMIT,
         existing_ids=_known_ids, seen=_seen)
