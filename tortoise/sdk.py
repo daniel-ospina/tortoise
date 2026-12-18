@@ -29031,13 +29031,18 @@ class TortoiseSDK:
                 # topic-only aboutObject edges via EntityLinked (skipping
                 # Subject targets per #1370-D1 — the binder owns gated
                 # aboutSubject; never inferring actor or chosen option — #15676).
+                event_props: dict = {
+                    "content": content,
+                    "about_entities": list(ev.get("about_entities") or []),
+                }
+                if not is_document:
+                    event_props["sessionId"] = session_id
                 self._create_event(
                     content[:80],
                     str(ev.get("eventKind", "core:occurrence")).rsplit(":", 1)[-1],
-                    sessionId=session_id, is_episodic=True,
+                    is_episodic=(None if is_document else True),
                     _server_id=ev_id or None,
-                    content=content,
-                    about_entities=list(ev.get("about_entities") or []),
+                    **event_props,
                 )
             except Exception as exc:  # noqa: BLE001, RUF100 — non-fatal like
                 # the entity loop above: an event write failure is

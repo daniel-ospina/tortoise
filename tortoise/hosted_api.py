@@ -58678,6 +58678,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     # 1 MiB) must not flip `meter_failed`: metering faults surface
                     # via `extract_res["budget_unmeasured"]`, while one oversized
                     # or failing doc counts once and the loop continues.
+                    await _mark_needs_extraction(rec, states)
                     totals["extraction_failures"] += 1
                     totals["documents_pending"] += 1
                     totals["errors"].append(hosted_job_failure(
@@ -58718,6 +58719,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                         if warn_text:
                             totals["errors"].append(warn_text)
                         meter_failed = True
+                        extraction_halted = True
                 elif status in ("failed", "partial"):
                     totals["documents_pending"] += 1
                     if meter_lost:
@@ -58725,6 +58727,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                         if warn_text:
                             totals["errors"].append(warn_text)
                         meter_failed = True
+                        extraction_halted = True
                     elif budget_stopped and not extract_res.get(
                             "failed_sections"):
                         # Budget deferral (partial writes, nothing actually
