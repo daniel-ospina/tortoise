@@ -30,6 +30,7 @@ WHAT IS PINNED HERE
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -103,9 +104,18 @@ def test_compact_changes_only_the_layout(monkeypatch):
     assert json.dumps(embed, indent=1) in indented
     assert json.dumps(embed, separators=(",", ":")) in compact
     # …and nothing but that region moved: removing the serialization from each
-    # render leaves the same prompt body.
-    assert indented.replace(json.dumps(embed, indent=1), "@@LIST@@") == \
-        compact.replace(json.dumps(embed, separators=(",", ":")), "@@LIST@@")
+    # render leaves the same prompt body. Since #10365 the embed list rides the
+    # untrusted-data envelope, whose boundary NONCE is derived from the body it
+    # governs — so the two layouts legitimately carry different marker nonces.
+    # Normalise the nonces (same slug, still one envelope each) before the
+    # nothing-else-moved comparison.
+    def _normalised(prompt: str, serialized: str) -> str:
+        out = prompt.replace(serialized, "@@LIST@@")
+        return re.sub(r"(<<<(?:BEGIN|END)-UNTRUSTED-S2-EMBED-LIST-)[0-9a-f]{16}(>>>)",
+                      r"\1NONCE\2", out)
+
+    assert _normalised(indented, json.dumps(embed, indent=1)) == \
+        _normalised(compact, json.dumps(embed, separators=(",", ":")))
 
 
 def test_the_layout_flag_is_read_at_call_time(monkeypatch):

@@ -5966,8 +5966,19 @@ def render_s4_prompt(story: str, search: dict, embed_list: dict,
         "master_list": _render_master(master, story, core_only=core_only),
         "chains_text": chains,
         "anti_routine": _s2s4_rules(master, core_only=core_only),
-        "search_results": _render_search_results(search),
-        "embed_list_json": json.dumps(embed_list, **_embed_json_kwargs()),
+        # #10365: the two GRAPH/SESSION-DERIVED regions #10311's map left raw
+        # — `{search_results}` (rows read back out of the graph, so a point's
+        # content that once landed there is re-injected upstream of the seam)
+        # and `{embed_list_json}` (S2's output, whose `quote` fields are
+        # verbatim session text) — ride the SAME envelope as `{story}` and the
+        # transcript. The bodies stay BYTE-UNCHANGED inside the block (the
+        # search rows keep their shape, the embed list still parses as JSON),
+        # and the single `_fill_template` pass above means no region's output
+        # can be re-scanned as template.
+        "search_results": _render_untrusted_block(
+            "S3 GRAPH SEARCH RESULTS", _render_search_results(search)),
+        "embed_list_json": _render_untrusted_block(
+            "S2 EMBED LIST", json.dumps(embed_list, **_embed_json_kwargs())),
         "date_anchor": _date_anchor(session_date, include_emission_rules=True),
         "output_contract": contract,
         # #10311: the STORY is verbatim session narrative, so it is the second
