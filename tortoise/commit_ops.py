@@ -1744,6 +1744,18 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
              f"or terminal Subjects (no visible successor under that name)")
         _skip(ref, supersedes_by, "no visible successor")
         return False
+    # #16672 (Wave 2C.2): evaluate 3-band probabilistic supersession before
+    # folding a guarded/established Subject to terminal status.
+    _succ_id = str(_visible_successors[0][0])
+    from tortoise.probabilistic_supersession import (
+        evaluate_and_record_supersession,
+        stamp_settled_supersession,
+    )
+    _should_settle, _prob_meta = evaluate_and_record_supersession(
+        sdk, str(target_id), _succ_id, label="Subject",
+    )
+    if not _should_settle:
+        return True
     # ── the write: ONE journaled path, live == journal == replay ─────────
     # The stamp is minted HERE and carried in the journaled `state` map, so
     # replay restores the ORIGINAL instant verbatim instead of a rebuild-time
@@ -1813,6 +1825,7 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
              f"next write")
         _skip(ref, supersedes_by, f"journal append failed: {exc}")
         return False
+    stamp_settled_supersession(proj, str(target_id), _succ_id, _prob_meta)
     return True
 
 
@@ -2723,6 +2736,19 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
                  f"visible successor under that name)")
             _skip(ref, supersedes_by, "no visible successor")
             continue
+        # #16672 (Wave 2C.2): evaluate 3-band probabilistic supersession before
+        # folding a guarded/established Object to terminal status.
+        _succ_obj_id = str(_visible_successors[0][0])
+        from tortoise.probabilistic_supersession import (
+            evaluate_and_record_supersession,
+            stamp_settled_supersession,
+        )
+        _should_settle_obj, _prob_obj_meta = evaluate_and_record_supersession(
+            sdk, str(obj_id), _succ_obj_id, label="Object",
+        )
+        if not _should_settle_obj:
+            applied += 1
+            continue
         try:
             # id-style emission: id + ALL extra kwargs ride the JSONL line
             # (event.update(extra), sdk._emit_event #548) AND ObjectSuperseded
@@ -2786,6 +2812,7 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
                     _skip(ref, supersedes_by,
                           "fold lost a concurrent race")
             else:
+                stamp_settled_supersession(proj, str(obj_id), _succ_obj_id, _prob_obj_meta)
                 applied += 1
         except Exception as exc:
             warn(f"ObjectSuperseded emit/fold failed for {obj_name!r}: {exc}")

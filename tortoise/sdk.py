@@ -33518,7 +33518,8 @@ class TortoiseSDK:
             )
 
     def _supersede_entity(self, label: str, old_id: str, new_id: str,
-                          *, dry_run: bool = False) -> dict:
+                          *, dry_run: bool = False,
+                          _bypass_probabilistic_gate: bool = False) -> dict:
         """The per-family supersession for ``:Object`` / ``:Subject`` (#12592).
 
         Writes the coherent pair through the ONE entity write path, so the
@@ -33799,6 +33800,18 @@ class TortoiseSDK:
             return {"superseded": True, "id": old_id, "label": label,
                     "superseded_by": successor_name, "superseded_at": instant,
                     "rows": old["rows"]}
+        _prob_meta: dict | None = None
+        if not _bypass_probabilistic_gate:
+            from .probabilistic_supersession import (
+                evaluate_and_record_supersession,
+                stamp_settled_supersession,
+            )
+            _should_settle, _prob_res = evaluate_and_record_supersession(
+                self, old_id, new_id, label=label,
+            )
+            if not _should_settle:
+                return _prob_res
+            _prob_meta = _prob_res
         applied = self.update_knowledge(
             old_id, status=_SUPERSEDED_STATUS,
             supersededBy=successor_name, supersededAt=instant, **_alignment)
@@ -33811,13 +33824,23 @@ class TortoiseSDK:
                 f"nothing was superseded (a concurrent delete, or the row moved). "
                 f"Re-read the row and re-send."
             )
-        return {"superseded": True, "id": old_id, "label": label,
-                "superseded_by": successor_name, "superseded_at": instant}
+        out = {"superseded": True, "id": old_id, "label": label,
+               "superseded_by": successor_name, "superseded_at": instant}
+        if _prob_meta is not None:
+            stamp_settled_supersession(proj, old_id, new_id, _prob_meta)
+            out.update({
+                "band": _prob_meta["band"],
+                "band_label": _prob_meta["band_label"],
+                "transition_id": _prob_meta["transition_id"],
+                "should_stop_verifying": True,
+            })
+        return out
 
     @_declares_live_write_lane("supersede_point")
     def _supersede_point(self, old_id: str, new_id: str,
                         *, valid_from: str | None = None,
-                        valid_to_precision: str | None = None) -> dict:
+                        valid_to_precision: str | None = None,
+                        _bypass_probabilistic_gate: bool = False) -> dict:
         """Atomically replace old Point with new — CORRECTS edge + outdated flag + edge transfer.
 
         §17.1 LANE (#9124): JOURNAL-FIRST, declared — with ONE stated residual
@@ -33997,6 +34020,18 @@ class TortoiseSDK:
                 _supersede_classes.get(old_id)):
             raise ValueError(_claim_class.supersede_refusal(
                 old_id=old_id, new_id=new_id))
+        _prob_point_meta: dict | None = None
+        if not _bypass_probabilistic_gate:
+            from .probabilistic_supersession import (
+                evaluate_and_record_supersession,
+                stamp_settled_supersession,
+            )
+            _should_settle, _prob_res = evaluate_and_record_supersession(
+                self, old_id, new_id, label="Point",
+            )
+            if not _should_settle:
+                return _prob_res
+            _prob_point_meta = _prob_res
         # 0. #329: collect + validate ALL edge types BEFORE any mutation.
         #    The edge types are interpolated into query structure (no params
         #    possible) — an unvalidated type (e.g. from a crafted edge) is a
@@ -35562,12 +35597,21 @@ class TortoiseSDK:
         self._get_ep().invalidate_factor_messages([old_id, new_id])
         self._mark_dirty([old_id, new_id])
 
-        return {
+        out = {
             "invalidated": True,
             "id": old_id,
             "corrected_by": new_id,
             "edges_transferred": transferred,
         }
+        if _prob_point_meta is not None:
+            stamp_settled_supersession(proj, old_id, new_id, _prob_point_meta)
+            out.update({
+                "band": _prob_point_meta["band"],
+                "band_label": _prob_point_meta["band_label"],
+                "transition_id": _prob_point_meta["transition_id"],
+                "should_stop_verifying": True,
+            })
+        return out
 
     @_declares_live_write_lane("retract_point")
     def _retract_point(self, id: str, *, valid_to: str | None = None) -> dict:

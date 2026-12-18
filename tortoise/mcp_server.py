@@ -6867,9 +6867,34 @@ def tortoise_supersede(old_id: str, new_id: str, transfer_edges: bool | None = N
     if dry_run:
         return _safe(_preview_supersede, _get_org_sdk(),
                      old_id, new_id, transfer_edges)
-    return _safe(_quota_gated(_get_org_sdk().supersede_knowledge, "points",
-                              truth_carried=True),
-                 old_id, new_id, transfer_edges=transfer_edges)
+    res = _safe(_quota_gated(_get_org_sdk().supersede_knowledge, "points",
+                             truth_carried=True),
+                old_id, new_id, transfer_edges=transfer_edges)
+    if isinstance(res, dict) and not res.get("error"):
+        try:
+            from tortoise import sense_making
+            from tortoise.ep_visibility import current_ep_visibility_scope, is_id_visible
+
+            target_id = str(res.get("id") or res.get("old_id") or old_id)
+            vis_set = current_ep_visibility_scope()
+            if vis_set is None or (
+                is_id_visible(target_id, vis_set) and is_id_visible(str(new_id), vis_set)
+            ):
+                org_id = _current_org_id.get()
+                graph_id = _current_graph_id.get()
+                hosted = bool(org_id and org_id != SELFHOST_ORG_ID)
+                ws_url = sense_making.build_workspace_url(
+                    "entity",
+                    target_id,
+                    graph_id=graph_id,
+                    drawer="supersession",
+                    hosted=hosted,
+                )
+                if ws_url:
+                    res = {**res, "workspace_url": ws_url}
+        except Exception:
+            pass
+    return res
 
 
 def tortoise_retract_point(id: str, dry_run: bool = False) -> dict:
@@ -14855,6 +14880,7 @@ _UI_ENRICHED_TOOLS = frozenset({
     "tortoise_record_decision",
     "tortoise_search_knowledge",
     "tortoise_graph_overview",
+    "tortoise_supersede_knowledge",
 })
 
 _MCP_WORK_BARE_KINDS = frozenset({
@@ -15165,9 +15191,43 @@ def _build_ui_enrichment_sync(
                     raw_props=row,
                     registry=reg,
                 )
+                # #16672 (Wave 2C.2): surface ?drawer=supersession only when a
+                # caller-visible contested supersession exists on the hit.
+                sup_drawer: str | None = None
+                sup_meta: dict[str, Any] | None = None
+                try:
+                    from tortoise.probabilistic_supersession import (
+                        BAND_LIKELY_SUPERSEDED,
+                        BAND_UNVERIFIED_CHALLENGE,
+                        read_visible_supersession_state,
+                    )
+                    _proj = _get_org_sdk()._get_proj()
+                    _resolved_sup = sense_making._ro_resolve_entity(_proj.g, cand_id)
+                    if _resolved_sup is not None:
+                        _sup_state = read_visible_supersession_state(
+                            _proj, _resolved_sup[1] or {}, visibility=visibility
+                        )
+                        if _sup_state and _sup_state.get("band") in (
+                            BAND_UNVERIFIED_CHALLENGE,
+                            BAND_LIKELY_SUPERSEDED,
+                        ):
+                            sup_drawer = "supersession"
+                            sup_meta = _sup_state
+                except Exception:
+                    pass
                 ws_url = sense_making.build_workspace_url(
-                    s_route, cand_id, graph_id=graph_id, hosted=hosted
+                    s_route,
+                    cand_id,
+                    graph_id=graph_id,
+                    drawer=sup_drawer,
+                    hosted=hosted,
                 )
+                if sup_meta is not None:
+                    return {
+                        "kind": "contested_supersession",
+                        "supersession": sup_meta,
+                        "workspaceUrl": ws_url,
+                    }, ws_url
                 return None, ws_url
         arg_kind = (arguments or {}).get("kind")
         if isinstance(arg_kind, str) and arg_kind.strip():
@@ -15208,6 +15268,66 @@ def _build_ui_enrichment_sync(
             )
             return None, ws_url
         return None, None
+
+    if name == "tortoise_supersede_knowledge":
+        target_id = (
+            payload.get("id")
+            or payload.get("old_id")
+            or (arguments or {}).get("old_id")
+        )
+        cand_id = (
+            payload.get("new_id")
+            or payload.get("corrected_by")
+            or (arguments or {}).get("new_id")
+        )
+        if not isinstance(target_id, str) or not target_id:
+            return None, None
+        from tortoise.ep_visibility import current_ep_visibility_scope, is_id_visible
+
+        vis_set = current_ep_visibility_scope()
+        if visibility is not None and not sense_making._admit_node(visibility, target_id):
+            return None, None
+        if vis_set is not None and not is_id_visible(target_id, vis_set):
+            return None, None
+        if isinstance(cand_id, str) and cand_id:
+            if visibility is not None and not sense_making._admit_node(visibility, cand_id):
+                return None, None
+            if vis_set is not None and not is_id_visible(cand_id, vis_set):
+                return None, None
+        s_route: Literal["goals", "work", "decisions", "entity"] = "entity"
+        try:
+            reg = sense_making._safe_registry()
+            resolved = sense_making._ro_resolve_entity(_get_org_sdk()._get_proj().g, target_id)
+            if resolved is not None:
+                r_lbls, r_props = resolved
+                proj_row = sense_making._project_node(r_props, r_lbls, registry=reg)
+                s_route = _classify_workspace_route_kind(
+                    proj_row["kind"],
+                    layer=proj_row["layer"],
+                    raw_props=r_props,
+                    registry=reg,
+                )
+        except Exception:
+            pass
+        ws_url = sense_making.build_workspace_url(
+            s_route,
+            target_id,
+            graph_id=graph_id,
+            drawer="supersession",
+            hosted=hosted,
+        )
+        ui_meta: dict[str, Any] | None = None
+        if payload.get("band"):
+            ui_meta = {
+                "kind": "supersession_transition",
+                "band": payload.get("band"),
+                "band_label": payload.get("band_label"),
+                "transition_id": payload.get("transition_id"),
+                "old_id": target_id,
+                "new_id": cand_id,
+                "workspaceUrl": ws_url,
+            }
+        return ui_meta, ws_url
 
     return None, None
 
