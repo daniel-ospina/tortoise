@@ -26389,6 +26389,8 @@ def _record_vocabulary_gap(absorbed: list[str]) -> None:
     a line above `def extract_session_v2(` — the #7949 bundle's cites are typed
     against those line numbers, and every line added there re-stales them.
     """
+    if not absorbed:
+        return
     with contextlib.suppress(Exception):  # observability never decides
         _VOCABULARY_GAPS.record(absorbed)
         # #10626: and the RUN-level ledger, when a run is executing in this

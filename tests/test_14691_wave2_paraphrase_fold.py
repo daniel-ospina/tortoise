@@ -259,6 +259,13 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         [{"id": "pt", "content": goal_prior, "about_entities": ["A"]}])
     assert wider.decision == "ADD"
     assert wider.near_miss["refused"] == "attachments"
+    # The classifier records the absorbed census ONCE for a boundary-clean NOOP.
+    v2.reset_vocabulary_gap_census()
+    assert v2.classify_consolidation(
+        {"content": "the team meets weekly"},
+        [{"id": "pt", "content": "the team meets weekly in main office"}]
+    ).decision == "NOOP"
+    assert v2.vocabulary_gap_snapshot()["fold_decisions"] == 1
 
 
 def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
@@ -284,6 +291,15 @@ def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
         {"content": single_cand},
         [{"id": "pt", "content": single_prior}]).decision == "NOOP"
     assert svc.canonical_fold(single_prior, single_cand)[0] is True
+    # Single-value additive broadening is refused consistently by the
+    # classifier, canonical_fold and the in-capture seam.
+    cutoff_prior, cutoff_cand = "the cutoff is 6pm", "the order cutoff time is six pm"
+    assert v2.classify_consolidation(
+        {"content": cutoff_cand},
+        [{"id": "pt", "content": cutoff_prior}]).decision == "ADD"
+    assert svc.canonical_fold(cutoff_prior, cutoff_cand)[0] is False
+    assert dedup_classify.rephrase_hit(
+        [("pt", cutoff_prior)], cutoff_cand) is None
 
     query = v2._candidate_query_text("point", candidate)
     assert len(query) <= v2._QUERY_TEXT_WIDTH["point"]
@@ -403,7 +419,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                        "Is the flag off", "Was the deploy successful",
                        "Are we shipping", "Did the deploy fail",
                        "Marta Reyes owns delivery scheduling",
-                       "delivery scheduled for tomorrow"):
+                       "delivery scheduled for tomorrow",
+                       "capital spend approved", "delivery slot approved",
+                       "ColdPath Logistics offers a 9pm cutoff"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
 
     # A pack-authored kind is never claim-shape-gated, even when its local name

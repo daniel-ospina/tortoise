@@ -956,7 +956,7 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     # certificate`, `with a validated ...`) is not.
     if len(content_tokens) >= 3:
         for i, t in enumerate(tokens):
-            if i == 0 or i + 1 >= len(tokens):
+            if i == 0:
                 continue
             if tokens[i - 1] in {"a", "an", "the"}:
                 continue
@@ -964,12 +964,18 @@ def is_claim_shaped_entity_name(name: object) -> bool:
                     or (t in _CLAIM_IRREGULAR_PARTICIPLES
                         and t not in _CLAIM_TITLE_NOUN_HOMOGRAPHS)):
                 return True
-    # A capitalised subject followed by a lowercase lexical predicate and a
-    # remaining object (`Marta Reyes owns delivery scheduling`) is a clause.
+    # A capitalised subject followed by a lowercase lexical predicate
+    # (`Marta Reyes owns delivery scheduling`) or a third-person-singular verb
+    # with a following phrase (`ColdPath Logistics offers a 9pm cutoff`) is a
+    # clause.
     if raw_words and raw_words[0][:1].isupper():
         for i, w in enumerate(raw_words):
-            if (i > 0 and i < len(raw_words) - 1 and w.islower()
-                    and w in _CLAIM_LEXICAL_PREDICATES):
+            if i == 0 or not w.islower():
+                continue
+            if w in _CLAIM_LEXICAL_PREDICATES and i < len(raw_words) - 1:
+                return True
+            if (w.endswith("s") and not w.endswith("ss") and len(w) > 3
+                    and i + 2 < len(raw_words)):
                 return True
     # A Title-Case claim with a leading negator and a participial predicate
     # (`No Capital Spend Approved`) still reads as a clause. Only DECLARED
