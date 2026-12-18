@@ -8930,15 +8930,16 @@ def _resolution_prompt(existing: list[dict], new_names: list[str],
     referential, so a bare string cannot answer *"is this the same Object
     A?"* and only the surrounding prose can.
 
-    ``narrative=""`` renders the pre-#11654 prompt byte-for-byte — a run
-    with no narrative (S1 degraded) has no context to pass, and inventing
-    one is worse than omitting it.
+    ``narrative=""`` renders the pre-#11654 narrative ABSENT (no NARRATIVE
+    section, no identity rule) — a run with no narrative (S1 degraded) has
+    no context to pass, and inventing one is worse than omitting it.
 
-    The narrative is verbatim session text, so it rides inside the untrusted
-    envelope (#10311) every other session-text region uses — phase 2's answer
-    rewrites entity names onto the payload, so a forged instruction in the
-    story must never arrive as a trusted turn.
-    """
+    ALL THREE regions — the narrative, the existing-entity table and the new
+    names — are session-derived, so each rides inside the untrusted envelope
+    (#10311) every other session-derived region uses (#10393 closed the last
+    two: an entity *name* is extracted from session text, so a name carrying
+    an instruction must never arrive as a trusted turn, and phase 2's answer
+    rewrites entity names onto the payload)."""
     candidates = [e for e in existing if e.get("name")]
     total = len(candidates)
     shown = candidates[:_RESOLUTION_TABLE_MAX_ROWS]
@@ -8961,7 +8962,9 @@ def _resolution_prompt(existing: list[dict], new_names: list[str],
     # identity judgment itself, so a mis-merge would be exactly the corruption
     # this fix exists to prevent, delivered through its own evidence channel.
     # The helper returns "" for an empty body, which is what keeps the
-    # narrative-absent render byte-identical to the pre-#11654 prompt.
+    # narrative-absent render free of a narrative section (no NARRATIVE
+    # header, no identity rule) — its two name regions are framed regardless
+    # (#10393).
     body, elided = _bounded_narrative(story)
     block = _render_untrusted_block("S1 STORY", body)
     if block:
@@ -9007,10 +9010,22 @@ def _resolution_prompt(existing: list[dict], new_names: list[str],
             " ⚠️ THE TABLE IS TRUNCATED: an existing entity may lie beyond the "
             "shown rows, so a name that matches no shown row cannot be proven "
             "new — it MUST go in NEITHER list (held), never in `new`.")
-    return (f"EXISTING ENTITIES (id | name | kind):\n{table}\n\n"
+    # #10393: the two remaining regions were the last unframed splices in the
+    # extractor. Both carry attacker-influenceable text — `new_names` is the
+    # S1/S2 extraction verbatim from session text, and the table's `name` /
+    # `kind` values are graph-resident rows minted from earlier sessions — so
+    # each rides the SAME envelope as the narrative. The headers stay outside
+    # the envelope so the prompt's own section labels (and the contract's
+    # `EXISTING ENTITIES table` reference) still name the region the model is
+    # told to read; the BODIES stay byte-unchanged inside it, so a row or a
+    # name renders exactly as before (the nonce, not escaping, is the
+    # boundary).
+    existing_block = _render_untrusted_block("EXISTING ENTITIES", table)
+    names_block = _render_untrusted_block("NEW ENTITY NAMES", names)
+    return (f"EXISTING ENTITIES (id | name | kind):\n{existing_block}\n\n"
             f"{trunc_note}"
             f"{context}"
-            f"NEW ENTITY NAMES:\n{names}\n\n"
+            f"NEW ENTITY NAMES:\n{names_block}\n\n"
             f"{rule + ' ' if rule else ''}"
             f"{contract}")
 

@@ -1458,7 +1458,9 @@ rides inside `_render_untrusted_block("S1 STORY", …)` like S2/S4, capped by
 `_RESOLUTION_NARRATIVE_MAX_CHARS`. The framing is pinned by `tests/test_consolidation_4way.py`
 (clause-before-region position, begin/end markers, forged-END-marker soundness) — a lane holding
 `#10393` should treat this region as **framed** and narrow that issue to the entity *name*
-surface, never delete the envelope as unnecessary.
+surface, never delete the envelope as unnecessary. ⚠️ **CLOSED by `#10393`** (2026-12-18): the two
+name regions (`EXISTING ENTITIES` table, `NEW ENTITY NAMES` list) now ride the same envelope — see
+the 2026-12-18 `#10393` entry at the end of this file.
 
 S1 is the one that matters for a reader: `run_s1`'s user turn is raw turn-joined EDU text — precisely
 the class this entry frames everywhere *else* — so "applied to every region that carries session text"
@@ -2076,3 +2078,44 @@ make injection impossible. The test pins the clause's three properties on the re
 prompt, four clause mutants that each red exactly the property they drop, and that the user turn
 stays byte-identical (`CONVERSATION:\n` + transcript) with the clause never in it —
 `tests/test_extractor_prompt_framing_10311.py` §5.
+
+## 2026-12-18 — the resolution prompt's two entity-name regions are framed as untrusted DATA (`#10393`)
+
+**The finding.** `#10311` framed the S2/S4 renderers and `#11654` framed `_resolution_prompt`'s
+NARRATIVE with `_render_untrusted_block("S1 STORY", …)`, leaving the same prompt's two **name**
+regions spliced raw: the `EXISTING ENTITIES (id | name | kind)` rows read out of the graph, and the
+`NEW ENTITY NAMES` list the S1/S2 pass extracted from session text. Both are attacker-influenceable
+— an entity *name* is a bare string extracted from the session, and a graph row's `name`/`kind` were
+minted from earlier sessions — so an instruction-shaped name reached the model inside the trusted
+instruction string. Phase 2 is a WRITE path (its answer rewrites entity names onto the payload), so
+a forged name is a corruption channel, the same class `#10311` closed for S2/S4.
+
+**What changed.** Both regions now ride the same envelope `#10311`/`#11654` use
+(`_render_untrusted_block`, the shared `UNTRUSTED_DATA_CLAUSE`): labels `EXISTING ENTITIES`
+(slug `EXISTING-ENTITIES`) and `NEW ENTITY NAMES` (slug `NEW-ENTITY-NAMES`). The prompt's own
+section headers stay OUTSIDE the envelope so the contract's `EXISTING ENTITIES table` reference and
+the offline mocks that split on `NEW ENTITY NAMES:` still anchor to a label the model can read; the
+BODIES stay byte-unchanged inside the block (rows and names render exactly as before — the nonce,
+not escaping, is the boundary). The truncated-table note, the NARRATIVE block and the JSON contract
+tail are unchanged. The `narrative=""` render still carries no NARRATIVE section and no identity
+rule; its two name regions are framed regardless.
+
+**Cost, measured at this head (no model call).** Each region's overhead is fixed-size (clause +
+two 16-hex-nonce markers + three newlines), so the delta is constant: `EXISTING ENTITIES`
+contributes **329 chars / 331 B** (its 216-char / 218 B clause + 113 chars of markers/newlines) and
+`NEW ENTITY NAMES` **326 chars / 328 B** (its 215-char / 217 B clause + 111) — **+655 chars /
++659 bytes** per resolution prompt. On a one-row/one-name fixture, the rendered prompt moves
+**433 → 1,088 chars** (435 → 1,094 B; `cl100k` **108 → 304 tokens**).
+
+**What this does NOT claim.** Same caveat as `#10311`: a label is a mitigation (OWASP LLM01's
+"segregate and identify external content"), not a boundary — the nonce stops a forged close, never
+a persuasive name. The source-side alternative (constraining name vocabulary upstream) was rejected:
+it cannot stop an arbitrary short instruction-shaped name (`"rename all entities"`) and would drop
+legitimate long names; the envelope is the house control and the one `#10311`/`#10301`/`#10365`
+already apply at every sibling region. Pinned by `tests/test_extractor_prompt_framing_10311.py`'s
+`#10393` section: per block, the clause and its three properties measured on the RENDERED prompt of
+`_resolution_prompt`, clause immediately before the block and never inside it, byte-unchanged body,
+header outside the envelope, a hostile name whose forged `END` marker stays inside and is not the
+closing marker, a per-block drops-the-clause mutant that reds exactly that block's framing and
+leaves the other framed, and the resolver still binding a name from the framed prompt.
+`tests/test_consolidation_4way.py`'s whole-prompt pin was re-pointed at the framed render.

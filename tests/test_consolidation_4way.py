@@ -544,7 +544,7 @@ class TestResolutionNarrative:
         assert "obj_michael" in prompt and "Michael" in prompt
         assert '"resolutions"' in prompt and "resolves_to" in prompt
 
-    def test_no_narrative_renders_the_pre_11654_prompt(self):
+    def test_no_narrative_renders_no_narrative_section(self):
         """An empty narrative changes NOTHING (S1 degraded has no context
         to pass, and inventing one is worse than omitting it)."""
         explicit = v2._resolution_prompt(self._existing(), ["Mike"],
@@ -561,10 +561,17 @@ class TestResolutionNarrative:
         # text. The pin is the WHOLE contract, deliberately: a partial pin is
         # what let the "ambiguous"/"omit" phrases be satisfied by prose the
         # narrative change never touched (review round 4).
+        #
+        # #10393: the two name regions are framed now (both carry
+        # session-derived text), so the blocks below are composed with the
+        # shipped envelope helper; the contract tail stays pinned literally.
         assert default == (
             "EXISTING ENTITIES (id | name | kind):\n"
-            "- obj_michael | Michael | core:person\n\n"
-            "NEW ENTITY NAMES:\n- Mike\n\n"
+            + v2._render_untrusted_block(
+                "EXISTING ENTITIES", "- obj_michael | Michael | core:person")
+            + "\n\nNEW ENTITY NAMES:\n"
+            + v2._render_untrusted_block("NEW ENTITY NAMES", "- Mike")
+            + "\n\n"
             "Return {\"resolutions\":[{\"name\": ..., \"resolves_to\": "
             "existing-id-or-name}], \"new\": [names that are NOT any "
             "existing entity]} — every resolution must match an id or "
