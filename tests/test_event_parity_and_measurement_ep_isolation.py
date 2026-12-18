@@ -205,21 +205,32 @@ def test_definitional_measurement_links_stay_ep_inert_on_operator_affected_and_c
     stale_conf = float(_node_row(sdk, goal2)["props"]["confidence"])
     assert stale_conf == pytest.approx(clean_conf, rel=1e-4, abs=1e-6)
 
-    # When the far endpoint IS affected through its own real factor, a stale
-    # forward message on the measurement edge must still be ignored.
-    ind2_ev = sdk.create_entity(
-        "point", "Indicator2 evidence", status="live"
+    # The forward-message probe anchors on `o:Point`, so a direct
+    # `measuredBy` edge between two :Point nodes must also ignore a stale
+    # persisted message when the destination is affected through its own factor.
+    p_src = sdk.create_entity(
+        "point", "Measurement source point", status="live"
     )["node"]["id"]
-    sdk._set_point_baseline(ind2_ev, 9.0, 1.0)
-    sdk._create_operator("IMPL", ind2_ev, [ind2], direction="bidirectional")
+    p_dst = sdk.create_entity(
+        "point", "Measurement target point", status="live"
+    )["node"]["id"]
+    p_ev = sdk.create_entity(
+        "point", "Measurement target evidence", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(p_ev, 9.0, 1.0)
+    sdk._create_operator("IMPL", p_ev, [p_dst], direction="bidirectional")
+    sdk.link_entities("measuredBy", p_src, p_dst)
+    sdk._get_ep().run([p_dst], max_hops=2)
+    p_clean = float(_node_row(sdk, p_dst)["props"]["confidence"])
     _graph_query(
         sdk._get_proj().g,
         "MATCH (a)-[r]->(b) WHERE a.id = $a AND b.id = $b AND r.label = 'measuredBy' "
-        "SET r.msg_alpha = 0.01, r.msg_beta = 20.0",
-        {"a": goal2, "b": ind2},
+        "SET r.msg_alpha = 3.0, r.msg_beta = 0.2",
+        {"a": p_src, "b": p_dst},
     )
-    sdk._get_ep().run([ind2], max_hops=2)
-    assert float(_node_row(sdk, ind2)["props"]["confidence"]) > 0.7
+    sdk._get_ep().run([p_dst], max_hops=2)
+    p_stale = float(_node_row(sdk, p_dst)["props"]["confidence"])
+    assert p_stale == pytest.approx(p_clean, rel=1e-4, abs=1e-6)
 
 
 # ── 2. Decision Event (eventId-keyed) groundedness parity ────────────────────
