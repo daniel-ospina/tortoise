@@ -144,6 +144,7 @@ __all__ = [
     "IntakeState",
     "IntakeStoreUnavailable",
     "MemoryIntakeStore",
+    "RecordIntakeStore",
     "StagedBodyUnavailable",
     "capture_intake_stage_root",
     "enrol_staged_bodies",
@@ -1266,6 +1267,349 @@ def _row_dict(row: Any) -> dict:
     if isinstance(row, Mapping):
         return dict(row)
     return dict(zip(_ROW_COLUMNS, list(row), strict=False))
+
+
+# ── the RECORD store (#14712) ─────────────────────────────────────────────
+#
+# PostgreSQL SQL, not Cypher: the intake row is now a durable RECORD row, so
+# the accepted-but-unprocessed queue survives a FalkorDB wipe/rebuild. One
+# statement per protocol method; `claim_next` uses a single `SELECT ... FOR
+# UPDATE SKIP LOCKED` + `UPDATE ... FROM` so two drains cannot claim the same
+# item. No mutating `proj.g.query` call appears anywhere in this store.
+_RECORD_SELECT_COLUMNS = ", ".join(f"i.{column}" for column in _ROW_COLUMNS)
+
+_RECORD_PUT_SQL = (
+    "INSERT INTO public.capture_intake "
+    "(org_id, graph_id, item_id, graph, session_id, staged_path, "
+    " content_sha256, enqueued_at, attempts, state, last_error, failed_at, "
+    " rearms, claimed_at, next_attempt_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT (org_id, graph_id, item_id) DO NOTHING"
+)
+
+_RECORD_ITEM_IDS_SQL = (
+    "SELECT item_id FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s"
+)
+
+_RECORD_CLAIM_SQL = (
+    "WITH next_item AS ( "
+    "  SELECT item_id FROM public.capture_intake "
+    "  WHERE org_id = %s AND graph_id = %s AND state = %s "
+    "    AND (next_attempt_at IS NULL OR next_attempt_at <= %s) "
+    "  ORDER BY enqueued_at ASC, item_id ASC "
+    "  LIMIT 1 FOR UPDATE SKIP LOCKED "
+    ") "
+    "UPDATE public.capture_intake AS i "
+    "SET state = %s, claimed_at = %s, "
+    "    attempts = COALESCE(i.attempts, 0) + 1 "
+    "FROM next_item AS n "
+    "WHERE i.org_id = %s AND i.graph_id = %s AND i.item_id = n.item_id "
+    "RETURNING " + _RECORD_SELECT_COLUMNS
+)
+
+_RECORD_COMPLETE_SQL = (
+    "DELETE FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s AND item_id = %s"
+)
+
+_RECORD_RELEASE_SQL = (
+    "UPDATE public.capture_intake "
+    "SET state = %s, last_error = %s, claimed_at = NULL, "
+    "    next_attempt_at = %s, failed_at = %s, "
+    "    attempts = CASE WHEN %s::boolean AND COALESCE(attempts, 0) > 0 "
+    "                    THEN COALESCE(attempts, 0) - 1 "
+    "                    ELSE COALESCE(attempts, 0) END "
+    "WHERE org_id = %s AND graph_id = %s AND item_id = %s"
+)
+
+_RECORD_DEPTH_SQL = (
+    "SELECT count(*) FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s AND state = %s"
+)
+
+_RECORD_OLDEST_SQL = (
+    "SELECT min(enqueued_at) FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s AND state = %s"
+)
+
+_RECORD_ROWS_SQL = (
+    "SELECT " + _RECORD_SELECT_COLUMNS + " FROM public.capture_intake AS i "
+    "WHERE i.org_id = %s AND i.graph_id = %s AND i.state = %s "
+    "ORDER BY i.item_id ASC LIMIT %s"
+)
+_RECORD_ROWS_ALL_SQL = (
+    "SELECT " + _RECORD_SELECT_COLUMNS + " FROM public.capture_intake AS i "
+    "WHERE i.org_id = %s AND i.graph_id = %s "
+    "ORDER BY i.item_id ASC LIMIT %s"
+)
+
+_RECORD_SESSION_SQL = (
+    "SELECT " + _RECORD_SELECT_COLUMNS + " FROM public.capture_intake AS i "
+    "WHERE i.org_id = %s AND i.graph_id = %s AND i.session_id = %s "
+    "ORDER BY CASE WHEN i.state = %s THEN 1 ELSE 0 END ASC, "
+    "         i.item_id ASC LIMIT 1"
+)
+
+_RECORD_RECLAIM_SQL = (
+    "WITH reclaimed AS ( "
+    "  UPDATE public.capture_intake "
+    "  SET state = %s, claimed_at = NULL, next_attempt_at = NULL, "
+    "      failed_at = NULL, last_error = %s "
+    "  WHERE org_id = %s AND graph_id = %s AND state = %s "
+    "    AND claimed_at IS NOT NULL AND claimed_at <= %s "
+    "  RETURNING 1 "
+    ") SELECT count(*) FROM reclaimed"
+)
+
+_RECORD_REARM_ELIGIBLE_SQL = (
+    "SELECT item_id FROM public.capture_intake "
+    "WHERE org_id = %s AND graph_id = %s AND state = %s "
+    "  AND failed_at IS NOT NULL "
+    "  AND ((COALESCE(rearms, 0) < %s AND failed_at <= %s) "
+    "    OR (COALESCE(rearms, 0) >= %s AND failed_at <= %s)) "
+    "ORDER BY failed_at ASC, item_id ASC "
+)
+_RECORD_REARM_WRITE_SQL = (
+    "), updated AS ( "
+    "  UPDATE public.capture_intake AS i "
+    "  SET state = %s, attempts = 0, claimed_at = NULL, next_attempt_at = %s, "
+    "      failed_at = NULL, rearms = COALESCE(i.rearms, 0) + 1, "
+    "      last_rearmed_at = %s "
+    "  FROM eligible AS e "
+    "  WHERE i.org_id = %s AND i.graph_id = %s AND i.item_id = e.item_id "
+    "  RETURNING 1 "
+    ") SELECT count(*) FROM updated"
+)
+
+
+def _record_row_to_dict(row: Any) -> dict:
+    """Normalise a psycopg row to the `_row_dict` column-order dict."""
+    if isinstance(row, Mapping):
+        return dict(row)
+    return dict(zip(_ROW_COLUMNS, list(row), strict=False))
+
+
+class RecordIntakeStore:
+    """The DURABLE record-backed store for the capture intake queue (#14712).
+
+    One row per accepted capture in `public.capture_intake`, scoped by the
+    record tenant `(org_id, graph_id)`. This is the store production selects
+    when the record is armed; a graph-only deployment keeps `GraphIntakeStore`.
+
+    Every operation opens a connection (an injected `connect`/`connection` for
+    tests, or `record_serve.open_record()` in production), installs the record's
+    tenant scope through `record_projection.scope_connection` (so the RLS
+    policies see `app.current_org_id` and the role posture is verified), runs
+    ONE parameterized statement, and commits. `claim_next` is atomic across
+    workers via `SELECT ... FOR UPDATE SKIP LOCKED` inside one UPDATE statement.
+    """
+
+    def __init__(self, org_id: str, graph_id: str, *,
+                 connect: Callable[[], Any] | None = None,
+                 connection: Any | None = None,
+                 dsn: str | None = None,
+                 label: str = CAPTURE_INTAKE_LABEL,
+                 scope_fn: Callable[[Any, str], Any] | None = None) -> None:
+        if not (isinstance(org_id, str) and org_id):
+            raise ValueError("RecordIntakeStore needs a non-empty org_id")
+        if not (isinstance(graph_id, str) and graph_id):
+            raise ValueError("RecordIntakeStore needs a non-empty graph_id")
+        self.org_id = org_id
+        self.graph_id = graph_id
+        self.label = label
+        self._connect = connect
+        self._connection = connection
+        self._dsn = dsn
+        self._scope_fn = scope_fn
+
+    # ── connection / transaction seam ──────────────────────────────────────
+    def _scope_cursor(self, conn: Any) -> Any:
+        if self._scope_fn is not None:
+            return self._scope_fn(conn, self.org_id)
+        from tortoise.record_projection import scope_connection
+
+        return scope_connection(conn, self.org_id)
+
+    def _open_connection(self) -> Any:
+        if self._connection is not None:
+            return self._connection
+        if self._connect is not None:
+            return self._connect()
+        from tortoise.record_serve import open_record
+
+        return open_record(self._dsn)
+
+    def _execute(self, sql: str, params: tuple[Any, ...], *,
+                 fetch_all: bool = False, fetch_one: bool = False) -> Any:
+        conn = None
+        cur = None
+        try:
+            conn = self._open_connection()
+            cur = self._scope_cursor(conn)
+            cur.execute(sql, params)
+            if fetch_all:
+                rows = cur.fetchall() or []
+            elif fetch_one:
+                rows = cur.fetchone()
+            else:
+                rows = None
+            commit = getattr(conn, "commit", None)
+            if callable(commit):
+                commit()
+            return rows
+        except IntakeStoreUnavailable:
+            raise
+        except Exception as exc:
+            if conn is not None:
+                rollback = getattr(conn, "rollback", None)
+                if callable(rollback):
+                    with contextlib.suppress(Exception):
+                        rollback()
+            raise IntakeStoreUnavailable(
+                f"capture intake record store failed: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        finally:
+            if cur is not None:
+                with contextlib.suppress(Exception):
+                    cur.close()
+            if conn is not None and self._connection is None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+
+    # ── the IntakeStore protocol ───────────────────────────────────────────
+    def put(self, item: CaptureIntakeItem) -> None:
+        self.put_row(item.as_row())
+
+    def put_row(self, row: Mapping[str, Any]) -> None:
+        """Insert a row IF ABSENT — never a reset (the enrol path's shape)."""
+        row_org = row.get("org_id")
+        if row_org is not None and str(row_org) != self.org_id:
+            raise IntakeStoreUnavailable(
+                "capture intake row org_id does not match the record tenant"
+            )
+        item_id = str(row.get("item_id") or "")
+        if not item_id:
+            raise IntakeStoreUnavailable("capture intake row has no item_id")
+        failed_at = row.get("failed_at")
+        self._execute(_RECORD_PUT_SQL, (
+            self.org_id,
+            self.graph_id,
+            item_id,
+            (str(row["graph"]) if row.get("graph") is not None else None),
+            str(row.get("session_id") or ""),
+            str(row.get("staged_path") or ""),
+            str(row.get("content_sha256") or ""),
+            float(row.get("enqueued_at") or 0.0),
+            int(row.get("attempts") or 0),
+            str(row.get("state") or IntakeState.QUEUED.value),
+            (str(row["last_error"])
+             if row.get("last_error") is not None else None),
+            float(failed_at) if failed_at is not None else None,
+            int(row.get("rearms") or 0),
+            (float(row["claimed_at"]) if row.get("claimed_at") is not None
+             else None),
+            (float(row["next_attempt_at"])
+             if row.get("next_attempt_at") is not None else None),
+        ))
+
+    def item_ids(self) -> set[str]:
+        rows = self._execute(
+            _RECORD_ITEM_IDS_SQL, (self.org_id, self.graph_id), fetch_all=True)
+        return {str(r[0]) for r in rows if r and r[0] is not None}
+
+    def claim_next(self, now: float) -> CaptureIntakeItem | None:
+        row = self._execute(_RECORD_CLAIM_SQL, (
+            self.org_id, self.graph_id, IntakeState.QUEUED.value, float(now),
+            IntakeState.EXTRACTING.value, float(now), self.org_id, self.graph_id,
+        ), fetch_one=True)
+        if not row:
+            return None
+        return _item_from_row(_record_row_to_dict(row))
+
+    def complete(self, item_id: str) -> None:
+        self._execute(_RECORD_COMPLETE_SQL,
+                      (self.org_id, self.graph_id, item_id))
+
+    def release(self, item_id: str, *, error: str, now: float,
+                next_attempt_at: float | None, terminal: bool,
+                refund_attempt: bool = False) -> None:
+        self._execute(_RECORD_RELEASE_SQL, (
+            (IntakeState.FAILED.value if terminal else IntakeState.QUEUED.value),
+            error,
+            next_attempt_at,
+            float(now) if terminal else None,
+            bool(refund_attempt),
+            self.org_id, self.graph_id, item_id,
+        ))
+
+    def depth(self) -> int:
+        row = self._execute(_RECORD_DEPTH_SQL, (
+            self.org_id, self.graph_id, IntakeState.QUEUED.value), fetch_one=True)
+        return int(row[0]) if row and row[0] is not None else 0
+
+    def oldest_queued_at(self) -> float | None:
+        row = self._execute(_RECORD_OLDEST_SQL, (
+            self.org_id, self.graph_id, IntakeState.QUEUED.value), fetch_one=True)
+        if not row or row[0] is None:
+            return None
+        return float(row[0])
+
+    def rows(self, *, state: str | None = None,
+             limit: int = 100) -> list[CaptureIntakeItem]:
+        if state is None:
+            rows = self._execute(
+                _RECORD_ROWS_ALL_SQL,
+                (self.org_id, self.graph_id, int(limit)), fetch_all=True)
+        else:
+            rows = self._execute(
+                _RECORD_ROWS_SQL,
+                (self.org_id, self.graph_id, state, int(limit)),
+                fetch_all=True)
+        return [_item_from_row(_record_row_to_dict(r)) for r in rows]
+
+    def session_item(self, session_id: str) -> CaptureIntakeItem | None:
+        row = self._execute(_RECORD_SESSION_SQL, (
+            self.org_id, self.graph_id, session_id,
+            IntakeState.FAILED.value,
+        ), fetch_one=True)
+        if not row:
+            return None
+        return _item_from_row(_record_row_to_dict(row))
+
+    def reclaim_stale(self, now: float,
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int:
+        row = self._execute(_RECORD_RECLAIM_SQL, (
+            IntakeState.QUEUED.value,
+            "previous drain stopped before this item finished (claim reclaimed)",
+            self.org_id, self.graph_id, IntakeState.EXTRACTING.value,
+            float(now) - float(after_s),
+        ), fetch_one=True)
+        return int(row[0]) if row and row[0] is not None else 0
+
+    def rearm_failed(self, now: float,
+                     limit: int | None = None) -> int:
+        eligible_sql = _RECORD_REARM_ELIGIBLE_SQL
+        params: list[Any] = [
+            self.org_id, self.graph_id, IntakeState.FAILED.value,
+            CAPTURE_INTAKE_REARM_FAST_TIERS,
+            float(now) - CAPTURE_INTAKE_REARM_AFTER_S,
+            CAPTURE_INTAKE_REARM_FAST_TIERS,
+            float(now) - CAPTURE_INTAKE_REARM_SLOW_AFTER_S,
+        ]
+        if limit is not None:
+            eligible_sql = eligible_sql + "LIMIT %s "
+            params.append(max(0, int(limit)))
+        eligible_sql = eligible_sql + "FOR UPDATE SKIP LOCKED "
+        sql = ("WITH eligible AS ( " + eligible_sql
+               + _RECORD_REARM_WRITE_SQL)
+        params.extend([
+            IntakeState.QUEUED.value, float(now), float(now),
+            self.org_id, self.graph_id,
+        ])
+        row = self._execute(sql, tuple(params), fetch_one=True)
+        return int(row[0]) if row and row[0] is not None else 0
 
 
 @dataclass

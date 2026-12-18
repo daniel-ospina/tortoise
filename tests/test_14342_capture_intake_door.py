@@ -1570,6 +1570,10 @@ def test_the_recovered_tenant_binds_the_same_record_tenant_and_graph(
     from tortoise.record_writer import record_tenant_for
 
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    # #14712: the recovered-tenant bind happens only when the record is ARMED;
+    # arm it for this test (shape-only DSN — no connect is made here).
+    monkeypatch.setenv("TORTOISE_RECORD_DSN",
+                       "postgresql://tortoise_record_app:pw@db.example.test:5432/record")
 
     graph_id = "g_0123456789abcdef"
     graph = f"org_1_{graph_id}"

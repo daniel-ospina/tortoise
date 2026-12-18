@@ -240,6 +240,7 @@ MIGRATIONS = [
     "20261217010000_record_lexical_rls_search_rpc.sql",
     "20261217030000_record_lifecycle_events_rls_rpc.sql",
     "20261218000000_record_source_stub_completion.sql",
+    "20261218000000_record_capture_intake.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

@@ -1,0 +1,524 @@
+"""#14712 — the capture intake queue is RECORD-backed and survives a graph wipe.
+
+`tests/test_capture_intake.py` pins the queue policy on a memory/graph store.
+This file pins the two defects #14712 owns:
+
+* an accepted capture row lives in Postgres (`public.capture_intake`), not in
+  the derived FalkorDB cache, so a graph wipe/rebuild cannot drop it — and
+  `RecordIntakeStore` issues zero mutating `proj.g.query` calls;
+* a recovered-tenant drain binds `sdk._record_tenant` when the record is armed
+  (so the drained turn lands in the system of record) and leaves an unarmed
+  graph-only deployment unchanged.
+
+The Postgres adapter below is an in-memory fake implementing the exact SQL
+statements `RecordIntakeStore` issues (plus the tenant-scope prologue), so the
+suite runs without a live Postgres in the cell. The migration's own fail-closed
+RLS clauses and the claim index are asserted statically.
+"""
+
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+
+import pytest
+
+import tortoise.hosted_api as ha
+from tortoise import capture_intake as ci
+from tortoise import record_serve
+
+ORG_ID = "org_14712"
+GRAPH_ID = "g_14712_0123456789abcdef"
+GRAPH_NAME = "org_14712_g_14712"
+# A valid DSN shape (host present) — never connected because `open_record` is
+# replaced by the in-memory fake in these tests.
+RECORD_DSN = "postgresql://tortoise_record_app:pw@db.example.test:5432/record"
+
+_ROW_KEYS = (
+    "item_id", "org_id", "graph", "session_id", "staged_path",
+    "content_sha256", "enqueued_at", "attempts", "state", "last_error",
+    "failed_at", "rearms",
+)
+
+
+class _FakeCursor:
+    def __init__(self, db: _FakeDB, conn: _FakeConn) -> None:
+        self.db = db
+        self.conn = conn
+        self._rows: list | None = None
+        self._one: tuple | None = None
+
+    def execute(self, sql: str, params=()) -> None:
+        sql = " ".join(str(sql).split())
+        params = tuple(params or ())
+        self.db.executed.append((sql, params))
+        self._rows = None
+        self._one = None
+
+        if "set_config('app.current_org_id'" in sql:
+            self.conn.scope_org = params[0]
+            return
+        if "AS bypassing" in sql:
+            self._one = (self.conn.scope_org, False)
+            return
+        if sql.startswith("INSERT INTO public.capture_intake"):
+            (org_id, graph_id, item_id, graph, session_id, staged_path,
+             content_sha256, enqueued_at, attempts, state, last_error,
+             failed_at, rearms, claimed_at, next_attempt_at) = params
+            self._enforce_scope(org_id)
+            key = (org_id, graph_id, item_id)
+            if key not in self.db.rows:
+                self.db.rows[key] = {
+                    "org_id": org_id, "graph_id": graph_id, "item_id": item_id,
+                    "graph": graph, "session_id": session_id,
+                    "staged_path": staged_path, "content_sha256": content_sha256,
+                    "enqueued_at": enqueued_at, "attempts": attempts,
+                    "state": state, "last_error": last_error,
+                    "failed_at": failed_at, "rearms": rearms,
+                    "claimed_at": claimed_at, "next_attempt_at": next_attempt_at,
+                    "last_rearmed_at": None,
+                }
+            return
+        if "WITH next_item AS" in sql:
+            (org_id, graph_id, queued, now, extracting, _now2,
+             org2, graph2) = params
+            self._enforce_scope(org_id)
+            candidates = [
+                row for row in self.db.rows.values()
+                if row["org_id"] == org2 and row["graph_id"] == graph2
+                and row["state"] == queued
+                and (row["next_attempt_at"] is None
+                     or row["next_attempt_at"] <= now)
+            ]
+            candidates.sort(key=lambda r: (r["enqueued_at"], r["item_id"]))
+            if not candidates:
+                return
+            row = candidates[0]
+            row["state"] = extracting
+            row["claimed_at"] = now
+            row["attempts"] = int(row["attempts"] or 0) + 1
+            self._one = tuple(row.get(name) for name in _ROW_KEYS)
+            return
+        if sql.startswith("DELETE FROM public.capture_intake"):
+            org_id, graph_id, item_id = params
+            self._enforce_scope(org_id)
+            self.db.rows.pop((org_id, graph_id, item_id), None)
+            return
+        if "CASE WHEN %s::boolean" in sql:
+            (state, error, next_attempt_at, failed_at, refund,
+             org_id, graph_id, item_id) = params
+            self._enforce_scope(org_id)
+            row = self.db.rows.get((org_id, graph_id, item_id))
+            if row is not None:
+                row["state"] = state
+                row["last_error"] = error
+                row["claimed_at"] = None
+                row["next_attempt_at"] = next_attempt_at
+                row["failed_at"] = failed_at
+                if refund and int(row["attempts"] or 0) > 0:
+                    row["attempts"] = int(row["attempts"]) - 1
+            return
+        if "FROM reclaimed" in sql:
+            queued, error, org_id, graph_id, extracting, cutoff = params
+            self._enforce_scope(org_id)
+            count = 0
+            for row in self.db.rows.values():
+                if (row["org_id"] == org_id and row["graph_id"] == graph_id
+                        and row["state"] == extracting
+                        and row["claimed_at"] is not None
+                        and row["claimed_at"] <= cutoff):
+                    row["state"] = queued
+                    row["claimed_at"] = None
+                    row["next_attempt_at"] = None
+                    row["failed_at"] = None
+                    row["last_error"] = error
+                    count += 1
+            self._one = (count,)
+            return
+        if "WITH eligible AS" in sql:
+            base = params[:7]
+            (org_id, graph_id, failed, fast_tiers, cutoff_fast,
+             _fast_tiers_2, cutoff_slow) = base
+            limit = params[7] if "LIMIT %s" in sql else None
+            tail = params[8:] if limit is not None else params[7:]
+            queued, now, now2, org2, graph2 = tail[:5]
+            self._enforce_scope(org_id)
+            eligible = []
+            for row in self.db.rows.values():
+                if (row["org_id"] != org2 or row["graph_id"] != graph2
+                        or row["state"] != failed or row["failed_at"] is None):
+                    continue
+                rearms = int(row["rearms"] or 0)
+                cutoff = cutoff_slow if rearms >= fast_tiers else cutoff_fast
+                if float(row["failed_at"]) <= cutoff:
+                    eligible.append(row)
+            eligible.sort(key=lambda r: (r["failed_at"], r["item_id"]))
+            if limit is not None:
+                eligible = eligible[:max(0, int(limit))]
+            for row in eligible:
+                row["state"] = queued
+                row["attempts"] = 0
+                row["claimed_at"] = None
+                row["next_attempt_at"] = now
+                row["failed_at"] = None
+                row["rearms"] = int(row["rearms"] or 0) + 1
+                row["last_rearmed_at"] = now2
+            self._one = (len(eligible),)
+            return
+        if "SELECT count(*) FROM public.capture_intake" in sql:
+            org_id, graph_id, queued = params
+            self._enforce_scope(org_id)
+            count = sum(
+                1 for row in self.db.rows.values()
+                if row["org_id"] == org_id and row["graph_id"] == graph_id
+                and row["state"] == queued
+            )
+            self._one = (count,)
+            return
+        if "SELECT min(enqueued_at)" in sql:
+            org_id, graph_id, queued = params
+            self._enforce_scope(org_id)
+            values = [
+                row["enqueued_at"] for row in self.db.rows.values()
+                if row["org_id"] == org_id and row["graph_id"] == graph_id
+                and row["state"] == queued
+            ]
+            self._one = (min(values) if values else None,)
+            return
+        if sql.startswith("SELECT item_id FROM public.capture_intake"):
+            org_id, graph_id = params
+            self._enforce_scope(org_id)
+            self._rows = [
+                (row["item_id"],) for row in self.db.rows.values()
+                if row["org_id"] == org_id and row["graph_id"] == graph_id
+            ]
+            return
+        if "ORDER BY CASE WHEN i.state = %s" in sql:
+            org_id, graph_id, session_id, failed = params
+            self._enforce_scope(org_id)
+            candidates = [
+                row for row in self.db.rows.values()
+                if row["org_id"] == org_id and row["graph_id"] == graph_id
+                and row["session_id"] == session_id
+            ]
+            candidates.sort(
+                key=lambda r: (1 if r["state"] == failed else 0, r["item_id"]))
+            if candidates:
+                self._one = tuple(candidates[0].get(n) for n in _ROW_KEYS)
+            return
+        if "FROM public.capture_intake AS i" in sql:
+            if "AND i.state = %s" in sql:
+                org_id, graph_id, state, limit = params
+            else:
+                org_id, graph_id, limit = params
+                state = None
+            self._enforce_scope(org_id)
+            rows = [
+                row for row in self.db.rows.values()
+                if row["org_id"] == org_id and row["graph_id"] == graph_id
+                and (state is None or row["state"] == state)
+            ]
+            rows.sort(key=lambda r: r["item_id"])
+            self._rows = [
+                tuple(row.get(n) for n in _ROW_KEYS)
+                for row in rows[:max(0, int(limit))]
+            ]
+            return
+        raise AssertionError(f"fake record DB did not understand SQL: {sql}")
+
+    def _enforce_scope(self, org_id: str) -> None:
+        if self.conn.scope_org != org_id:
+            raise RuntimeError(
+                f"RLS scope mismatch: connection scoped to "
+                f"{self.conn.scope_org!r}, row for {org_id!r}"
+            )
+
+    def fetchall(self) -> list:
+        return list(self._rows or [])
+
+    def fetchone(self):
+        return self._one
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeConn:
+    def __init__(self, db: _FakeDB) -> None:
+        self.db = db
+        self.scope_org: str | None = None
+
+    def cursor(self) -> _FakeCursor:
+        return _FakeCursor(self.db, self)
+
+    def commit(self) -> None:
+        self.db.commits += 1
+
+    def rollback(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeDB:
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str, str], dict] = {}
+        self.executed: list[tuple[str, tuple]] = []
+        self.commits = 0
+        self._conn = _FakeConn(self)
+
+    def connect(self) -> _FakeConn:
+        return self._conn
+
+
+class _Clock:
+    def __init__(self, t: float = 1_800_000_000.0) -> None:
+        self.t = t
+        self._step = 0
+
+    def __call__(self) -> float:
+        # Strictly increasing so FIFO order is deterministic per item_id.
+        self._step += 1
+        return self.t + self._step * 0.001
+
+    def advance(self, dt: float) -> None:
+        self.t += dt
+
+
+class _FakeSDK:
+    _record_tenant = None
+
+    def __init__(self, **kw) -> None:
+        self.opened = kw
+
+    def _bind_record_tenant(self, org_id: str, graph_id: str) -> None:
+        self._record_tenant = (org_id, graph_id)
+
+    def close(self) -> None:
+        pass
+
+
+def _record_store(db: _FakeDB) -> ci.RecordIntakeStore:
+    return ci.RecordIntakeStore(
+        ORG_ID, GRAPH_ID, connect=db.connect, scope_fn=None)
+
+
+# ── (a) N=8 accepted → graph wipe → N/N drained, record tenant bound ────────
+
+def test_eight_over_capacity_captures_survive_graph_wipe_and_drain(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import tortoise.supabase_control as supabase_control
+
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+
+    db = _FakeDB()
+    clock = _Clock()
+    staging = tmp_path / "staging"
+    store = _record_store(db)
+    queue = ci.CaptureIntake(
+        store=store, now=clock, stage_root=(lambda: str(staging)))
+
+    n = 8
+    for i in range(n):
+        acceptance = queue.accept(
+            org_id=ORG_ID, graph=GRAPH_NAME, session_id=f"s{i}",
+            payload={
+                "session_id": f"s{i}",
+                "harness": "pi",
+                "conversation": [{"role": "user", "content": f"turn-{i}"}],
+            },
+            graph_id=GRAPH_ID,
+        )
+        assert acceptance.item_id
+    assert len(db.rows) == n
+    assert store.depth() == n
+
+    # Simulate the derived FalkorDB cache being wiped/rebuilt: the graph copy
+    # of `:CaptureIntake` would have been here; the record rows are untouched.
+    graph_cache: dict = {}
+    graph_cache.clear()
+    assert len(db.rows) == n, "the graph wipe touched the record store"
+
+    # A recovered-tenant drain opens an SDK whose record tenant is bound from
+    # the envelope's resolved graph id.
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _FakeSDK(**kw))
+    recovered = ha._capture_intake_recovered_org(
+        ORG_ID, GRAPH_NAME, {"graph_id": GRAPH_ID})
+    sdk = ha._capture_intake_open_sdk(recovered)
+    assert sdk._record_tenant == (ORG_ID, GRAPH_ID)
+
+    processed: list[tuple[str, str, tuple[str, str]]] = []
+    while True:
+        item = queue.next_item()
+        if item is None:
+            break
+        body = queue.body(item)
+        processed.append((
+            item.session_id,
+            body["conversation"][0]["content"],
+            sdk._record_tenant,
+        ))
+        queue.finish(item)
+
+    assert len(processed) == n, f"processed {len(processed)}/{n}"
+    assert sorted(sid for sid, _text, _tenant in processed) == \
+        sorted(f"s{i}" for i in range(n))
+    assert {text for _sid, text, _tenant in processed} == \
+        {f"turn-{i}" for i in range(n)}
+    assert all(tenant == (ORG_ID, GRAPH_ID)
+               for _sid, _text, tenant in processed)
+    assert db.rows == {}
+    assert queue.stats()["completed"] == n
+
+
+# ── (b) zero mutating graph queries from RecordIntakeStore / accept path ────
+
+class _RecordingGraph:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def query(self, cypher: str, params=None):
+        self.calls.append((cypher, dict(params or {})))
+
+        class _Result:
+            def __init__(self) -> None:
+                self.result_set: list = []
+
+        return _Result()
+
+
+class _Proj:
+    def __init__(self) -> None:
+        self._record_tenant = (ORG_ID, GRAPH_ID)
+        self.g = _RecordingGraph()
+
+
+def test_record_store_and_accept_path_issue_zero_mutating_graph_queries(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    db = _FakeDB()
+    monkeypatch.setattr(record_serve, "open_record",
+                        lambda record_dsn=None, *a, **kw: db.connect())
+
+    proj = _Proj()
+    queue = ha._capture_intake_for_proj(proj)
+    assert isinstance(queue.store, ci.RecordIntakeStore)
+    clock = _Clock()
+    queue.now = clock
+    queue.stage_root = lambda: str(tmp_path / "staging")
+
+    queue.accept(
+        org_id=ORG_ID, graph=GRAPH_NAME, session_id="s1",
+        payload={"session_id": "s1",
+                 "conversation": [{"role": "user", "content": "hi"}]},
+        graph_id=GRAPH_ID,
+    )
+    item = queue.next_item()
+    assert item is not None
+    queue.defer(item, "capacity", delay_s=30)
+    assert queue.reclaim() == 0
+    clock.advance(60)
+    item = queue.next_item()
+    assert item is not None and item.attempts == 1
+    assert queue.store.reclaim_stale(clock() + 10_000) == 1
+    item = queue.next_item()
+    assert item is not None
+    queue.park(item, "quota")
+    assert queue.store.session_item("s1") is not None
+    clock.advance(ci.CAPTURE_INTAKE_REARM_AFTER_S + 1)
+    assert queue.rearm() == 1
+    item = queue.next_item()
+    assert item is not None
+    queue.finish(item)
+
+    assert proj.g.calls == [], (
+        "the record-backed intake path issued a graph query — the row must not "
+        f"touch proj.g.query: {proj.g.calls}")
+
+    # Static: RecordIntakeStore/SQL hold no Cypher writes or graph handle.
+    source = inspect.getsource(ci.RecordIntakeStore)
+    sql_source = "\n".join(
+        getattr(ci, name) for name in dir(ci)
+        if name.startswith("_RECORD_") and name.endswith("_SQL"))
+    combined = source + "\n" + sql_source
+    for forbidden in ("MERGE (", "MATCH (", "DETACH DELETE", ".query(",
+                      "proj.g", "_graph_query_seam"):
+        assert forbidden not in combined, (
+            f"RecordIntakeStore carries a graph/Cypher reference: {forbidden!r}")
+    assert "FOR UPDATE SKIP LOCKED" in ci._RECORD_CLAIM_SQL
+
+
+# ── (c) recovered drain binds _record_tenant only when record is armed ──────
+
+def test_recovered_drain_binds_record_tenant_only_when_record_is_armed(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import tortoise.supabase_control as supabase_control
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _FakeSDK(**kw))
+    recovered = ha._capture_intake_recovered_org(
+        ORG_ID, GRAPH_NAME, {"graph_id": GRAPH_ID})
+
+    # Unarmed graph-only deployment: no bind, no change from pre-#14712.
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    unarmed_sdk = ha._capture_intake_open_sdk(recovered)
+    assert unarmed_sdk._record_tenant is None, (
+        "an unarmed graph-only deployment had _record_tenant bound — its "
+        "behaviour must stay unchanged")
+    unarmed_proj = _Proj()
+    unarmed_store = ha._capture_intake_store_for_proj(unarmed_proj)
+    assert isinstance(unarmed_store, ci.GraphIntakeStore)
+
+    # Armed record deployment: recovered drain binds the request's tenant.
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    armed_sdk = ha._capture_intake_open_sdk(recovered)
+    assert armed_sdk._record_tenant == (ORG_ID, GRAPH_ID), (
+        "an armed recovered-tenant drain did not bind _record_tenant — its "
+        "turn would land in FalkorDB and never in the record")
+    armed_proj = _Proj()
+    armed_store = ha._capture_intake_store_for_proj(armed_proj)
+    assert isinstance(armed_store, ci.RecordIntakeStore)
+    assert (armed_store.org_id, armed_store.graph_id) == (ORG_ID, GRAPH_ID)
+
+
+# ── migration syntax / fail-closed RLS / claim index ────────────────────────
+
+def test_migration_declares_fail_closed_rls_and_claim_index() -> None:
+    root = Path(__file__).resolve().parent.parent
+    mig_dir = root / "supabase" / "migrations"
+    name = "20261218000000_record_capture_intake.sql"
+    path = mig_dir / name
+    text = path.read_text(encoding="utf-8")
+
+    assert "CREATE TABLE IF NOT EXISTS public.capture_intake" in text
+    for column in (
+        "org_id", "graph_id", "item_id", "graph", "session_id", "staged_path",
+        "content_sha256", "enqueued_at", "attempts", "state", "last_error",
+        "failed_at", "rearms", "claimed_at", "next_attempt_at",
+    ):
+        assert column in text, f"migration missing column {column}"
+    assert "PRIMARY KEY (org_id, graph_id, item_id)" in text
+    assert "ENABLE ROW LEVEL SECURITY" in text
+    assert "FORCE ROW LEVEL SECURITY" in text
+    assert "NULLIF(pg_catalog.current_setting('app.current_org_id', true), '')" \
+        in text
+    assert "REVOKE ALL ON public.capture_intake FROM PUBLIC, anon, authenticated" \
+        in text
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON public.capture_intake " \
+        "TO tortoise_record_app" in text
+    assert "WHERE state = 'queued'" in text
+    app_policy = text.split(
+        "CREATE POLICY capture_intake_app_tenant ON public.capture_intake", 1)[1]
+    assert "USING (" in app_policy and "WITH CHECK (" in app_policy
+    assert "app.current_org_id" in app_policy
+
+    # Timestamp ordering: strictly newer than every other migration on disk.
+    stamps = sorted(
+        p.name.split("_", 1)[0] for p in mig_dir.glob("*.sql")
+        if p.name != name
+    )
+    assert name.split("_", 1)[0] > max(stamps), (
+        "the new migration's timestamp must be strictly newer than the latest "
+        "migration on disk")

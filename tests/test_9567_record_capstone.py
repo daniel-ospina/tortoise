@@ -124,6 +124,7 @@ CLIENT_IMAGES = ("mirror.gcr.io/postgres:16", "postgres:16")
 #: is here because D8 restores the record: a dump without the counter returns a
 #: populated `journal_event` and an allocator that restarts at 1 (round-1 B3).
 RECORD_TABLES_DECLARED = (
+    "capture_intake",
     "concept",
     "concept_scheme",
     "event",

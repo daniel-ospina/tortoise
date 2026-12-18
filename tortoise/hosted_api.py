@@ -2636,6 +2636,9 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     IntakeStoreUnavailable as _IntakeStoreUnavailable,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    RecordIntakeStore as _RecordIntakeStore,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     StagedBodyUnavailable as _StagedBodyUnavailable,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
@@ -2852,9 +2855,57 @@ def _graph_query_seam(proj):
     return proj.g.query
 
 
+def _capture_intake_record_dsn() -> str | None:
+    """The armed record DSN for the intake store, or None when unarmed.
+
+    Resolution is the record's own (`record_writer.record_dsn`): unset/blank ⇒
+    unarmed ⇒ the graph store keeps serving graph-only deployments unchanged.
+    A configured-but-malformed DSN is a misconfiguration, not "unarmed" — it is
+    normalised to `IntakeStoreUnavailable` so the door fails closed instead of
+    silently writing accepted turns to the cache a rebuild drops (#14712).
+    """
+    from tortoise import record_writer
+
+    try:
+        return record_writer.record_dsn()
+    except Exception as exc:  # noqa: BLE001, RUF100 - ONE fault class for callers
+        raise _IntakeStoreUnavailable(
+            f"capture intake record DSN is unusable: {type(exc).__name__}"
+        ) from exc
+
+
+def _capture_intake_record_armed() -> bool:
+    """True when the Postgres record is armed for the intake queue."""
+    return _capture_intake_record_dsn() is not None
+
+
+def _capture_intake_store_for_proj(proj):
+    """The intake store for this projection: RECORD when armed, else GRAPH.
+
+    `RecordIntakeStore` is selected only on an armed record deployment and
+    requires the projection's bound `(org_id, graph_id)` tenant (RLS scope).
+    An unarmed deployment keeps `GraphIntakeStore` byte-for-byte (#14712).
+    """
+    dsn = _capture_intake_record_dsn()
+    if dsn is None:
+        return _GraphIntakeStore(_graph_query_seam(proj))
+    from tortoise import record_writer
+
+    tenant = getattr(proj, "_record_tenant", None)
+    if not record_writer.is_usable_tenant(tenant):
+        tenant = record_writer.record_tenant_effective(tenant)
+    if not record_writer.is_usable_tenant(tenant):
+        raise _IntakeStoreUnavailable(
+            "capture intake record store unavailable: the record is armed but "
+            "no (org_id, graph_id) record tenant is bound to this projection"
+        )
+    return _RecordIntakeStore(org_id=str(tenant[0]), graph_id=str(tenant[1]),
+                              dsn=dsn)
+
+
 def _capture_intake_for_proj(proj) -> _CaptureIntakeQueue:
     """A queue over THIS tenant's index. Cheap: the store holds no handle."""
-    return _CaptureIntakeQueue(store=_GraphIntakeStore(_graph_query_seam(proj)),
+    return _CaptureIntakeQueue(store=_capture_intake_store_for_proj(proj),
                               counters=_CAPTURE_INTAKE_COUNTERS,
                               stage_root=_capture_intake_stage_root)
 
@@ -2883,15 +2934,21 @@ def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     name = org.get(_INTAKE_GRAPH_NAME_KEY)
     if name:
         sdk = _make_sdk(graph_name=str(name))
-        # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1).
-        # `_make_sdk` alone leaves the SDK with NO record tenant, so on an armed
-        # hosted box every write a drain makes is refused `no_tenant`: the turn
-        # lands in FalkorDB and never in the Postgres system of record — the
-        # half-write STORAGE-ARCHITECTURE §2.0 forbids. The ids it binds from are
-        # the ACCEPTING REQUEST's own resolution, carried in the envelope
-        # (`graph_id`, `default_graph_id`) — never a credential, and never a
-        # second resolver running without one.
-        _bind_record_tenant(sdk, org)
+        # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1,
+        # #14712). `_make_sdk` alone leaves the SDK with NO record tenant, so on
+        # an armed hosted box every write a drain makes is refused `no_tenant`:
+        # the turn lands in FalkorDB and never in the Postgres system of record
+        # — the half-write STORAGE-ARCHITECTURE §2.0 forbids. The ids it binds
+        # from are the ACCEPTING REQUEST's own resolution, carried in the
+        # envelope (`graph_id`, `default_graph_id`) — never a credential, and
+        # never a second resolver running without one.
+        #
+        # ⛔ ONLY WHEN THE RECORD IS ARMED. An unarmed graph-only deployment must
+        # stay byte-identical: binding `_record_tenant` there would change SDK
+        # state (and read-tenant attribution) on a deployment that has no record
+        # at all.
+        if _capture_intake_record_armed():
+            _bind_record_tenant(sdk, org)
         return sdk
     return _data_sdk(org)
 
@@ -3124,8 +3181,8 @@ def _capture_intake_status_sync(org: dict, session_id: str) -> dict | None:
     sdk = None
     try:
         sdk = _data_sdk(org)
-        item = _GraphIntakeStore(
-            _graph_query_seam(sdk._get_proj())).session_item(session_id)
+        item = _capture_intake_store_for_proj(
+            sdk._get_proj()).session_item(session_id)
         if item is None:
             return None
         return {
@@ -3430,10 +3487,11 @@ def _capture_intake_enrol_sync() -> int:
             return known_cache[key]
         sdk = None
         ids: set[str] | None
+        recovered = _capture_intake_recovered_org(
+            org_id, graph, tenancy.get((org_id, graph), {}))
         try:
-            sdk = (_make_sdk(graph_name=graph) if graph
-                   else _data_sdk({"org_id": org_id}))
-            ids = _GraphIntakeStore(_graph_query_seam(sdk._get_proj())).item_ids()
+            sdk = _capture_intake_open_sdk(recovered)
+            ids = _capture_intake_for_proj(sdk._get_proj()).store.item_ids()
         except Exception:  # noqa: BLE001, RUF100 - retried on the next pass
             _logger.exception(
                 "capture intake enrolment: could not read the index for %s "
@@ -3459,9 +3517,10 @@ def _capture_intake_enrol_sync() -> int:
     for (org_id, graph), rows in grouped.items():
         sdk = None
         try:
-            sdk = (_make_sdk(graph_name=graph) if graph
-                   else _data_sdk({"org_id": org_id}))
-            store = _GraphIntakeStore(_graph_query_seam(sdk._get_proj()))
+            recovered = _capture_intake_recovered_org(
+                org_id, graph, tenancy.get((org_id, graph), {}))
+            sdk = _capture_intake_open_sdk(recovered)
+            store = _capture_intake_for_proj(sdk._get_proj()).store
             for row in rows:
                 store.put_row(row)
                 total += 1

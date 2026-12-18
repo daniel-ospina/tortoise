@@ -498,6 +498,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # suppress the creator-only `version`/`externalId` defaults on a stub
     # completion.
     "20261218000000_record_source_stub_completion.sql",
+    # #14712 — the capture intake queue's record home: `public.capture_intake`
+    # carries the accepted-but-unprocessed capture INDEX (staged-body pointer +
+    # fingerprint, never turn text) in Postgres so a graph rebuild/replay cannot
+    # drop an accepted turn. Contributes the table's columns; listed for the
+    # registry closure pinned by `tests/test_9231_record_migrations_trigger.py`.
+    "20261218000000_record_capture_intake.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -647,6 +653,11 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation tables.
     "concept_scheme",
     "concept",
+    # #14712 — the capture intake queue's durable record table. NOT a node
+    # table: it holds the queue row (staged-body pointer + fingerprint) for one
+    # accepted-but-unprocessed capture. Listed here so the dump/restore, the RLS
+    # posture read, the pre-backup counts and `table_columns()` all know it.
+    "capture_intake",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
