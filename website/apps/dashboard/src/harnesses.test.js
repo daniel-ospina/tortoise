@@ -33,7 +33,7 @@ import {
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
   HARNESS_OAUTH_FIRST, HARNESS_OAUTH_FIRST_LOCAL_LANE, harnessMcpKeyless,
   connectKeyBlockLeaf, allMcpKeyless, recordingBlockLeaf,
-  localLaneSelected, groupOwnsKeyAffordance,
+  localLaneSelected, groupOwnsKeyAffordance, localLaneKeyOwner,
 } from './harnesses.js'
 
 const KEY = 'tt_w2_test_key'
@@ -165,29 +165,34 @@ test('#16016: a local choice applies only to the chosen team and a supported age
   }
 })
 
-test('#16016: the key affordance is reachable on an Antigravity-only page', () => {
+test('#16016: the key affordance is reachable on an Antigravity-only page and single-owner on multi-select', () => {
   // The page has ONE key affordance. A keyed leaf owns it; when NO ticked leaf
-  // needs a key, the optional lane owns it — otherwise the lane's only key path
-  // renders `harnessDisplayName(null)` and nothing else (three PROVE reviewers
-  // found exactly that dead end).
-  assert.equal(groupOwnsKeyAffordance('antigravity', null, true), true,
+  // needs a key, exactly ONE OAuth-first lane-on leaf owns it — otherwise the
+  // lane's only key path renders `harnessDisplayName(null)` and nothing else
+  // (three PROVE reviewers found exactly that dead end).
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, 'antigravity'), true,
     'keyless page + lane on: this group must render the mint/paste affordance')
-  assert.equal(groupOwnsKeyAffordance('antigravity', null, false), false,
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, null), false,
     'lane off: no key is requested')
-  assert.equal(groupOwnsKeyAffordance('antigravity', 'cursor', true), false,
+  assert.equal(groupOwnsKeyAffordance('antigravity', 'cursor', 'antigravity'), false,
     'mixed page: the keyed leaf owns it, this group only points at it')
-  assert.equal(groupOwnsKeyAffordance('cursor', 'cursor', false), true,
+  assert.equal(groupOwnsKeyAffordance('cursor', 'cursor', null), true,
     'the keyed owner renders it, exactly as before')
-  assert.equal(groupOwnsKeyAffordance('codex', 'cursor', false), false)
-  // The two answers are mutually exclusive for every leaf set, which is the
-  // no-duplicate property R2 rests on.
-  for (const [owner, lane] of [[null, true], [null, false], ['cursor', true], ['cursor', false]]) {
-    // A leaf with no local lane is never "lane on" — the caller passes its own
-    // effective state, exactly as main.jsx does.
-    const owners = ['antigravity', 'cursor'].filter(
-      (leaf) => groupOwnsKeyAffordance(leaf, owner, leaf === 'antigravity' && lane))
-    assert.equal(owners.length, owner === null ? (lane ? 1 : 0) : 1,
-      `owner=${owner} lane=${lane}: exactly one (or zero) group renders the affordance`)
+  assert.equal(groupOwnsKeyAffordance('codex', 'cursor', null), false)
+  // Multi-select: TWO OAuth-first lanes on, no keyed leaf -> ONE owner, so
+  // `#wizard-paste-row` stays unique in the document (#15764 invariant).
+  const laneOnBoth = (leaf) => leaf === 'antigravity' || leaf === 'claude'
+  assert.equal(localLaneKeyOwner(['antigravity', 'claude'], laneOnBoth), 'antigravity')
+  assert.equal(localLaneKeyOwner(['antigravity', 'claude'], () => false), null)
+  assert.equal(localLaneKeyOwner(['claude', 'antigravity'], laneOnBoth), 'claude',
+    'tick order decides the single owner')
+  for (const [owner, lanes] of [[null, () => false], [null, laneOnBoth], ['cursor', laneOnBoth], ['cursor', () => false]]) {
+    const laneOwner = localLaneKeyOwner(['antigravity', 'claude', 'cursor'], lanes)
+    const owners = ['antigravity', 'claude', 'cursor'].filter(
+      (leaf) => groupOwnsKeyAffordance(leaf, owner, laneOwner))
+    const expected = owner !== null ? 1 : (laneOwner ? 1 : 0)
+    assert.equal(owners.length, expected,
+      `owner=${owner} laneOwner=${laneOwner}: exactly one (or zero) group renders the affordance`)
   }
 })
 

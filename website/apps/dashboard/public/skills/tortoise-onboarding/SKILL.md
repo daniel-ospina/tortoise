@@ -419,17 +419,43 @@ which stored secret supplies `TORTOISE_API_KEY`.
 
 ### Claude Code (self-install)
 
-> **Prefer `tortoise onboard --harness claude`** — it registers the
-> credential-free stdio bridge and verifies with a live call. The recipe below is
-> the hand path when the installer cannot run, and it uses Claude Code's own
-> `${VAR}` expansion in a header: that value is captured when the client starts,
-> so a re-minted or rotated key is not picked up until a restart, and an unset one
-> expands to an empty bearer. The bridge has neither problem — and pairs cleanly
-> with password-manager environment injection
-> (`op run --env-file=<file> -- claude`), because no key is ever written into a
-> config file or shell profile.
+**Preferred (OAuth, no API key — #16779):** install the Tortoise plugin, which
+registers the hosted MCP server over OAuth, the three Tortoise skills, and the
+session-capture hooks:
 
-Provide `TORTOISE_API_KEY` via **either** route:
+```bash
+claude plugin marketplace add daniel-ospina/tortoise
+claude plugin install tortoise@premise-labs
+```
+
+(In a Claude Code session, run `/plugin marketplace add daniel-ospina/tortoise`
+and `/plugin install tortoise@premise-labs`.) Sign in to Tortoise, pick your
+Organization, and click **Authorize** when Claude Code prompts (or run `/mcp`).
+Capture (filing sessions to Tortoise) is OFF until this machine opts in: it
+needs the tortoise CLI (`uv tool install tortoise-graph`), a Tortoise
+credential for that CLI, and `export TORTOISE_CAPTURE=1`. A credential alone
+never enables capture, and until then the hooks file nothing.
+
+**Manual OAuth fallback (also keyless — no API key needed):**
+
+```bash
+claude mcp add --transport http tortoise https://api.premiselabs.co/mcp
+```
+
+Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`,
+`tortoise-file-finding`) into `~/.claude/skills/<name>/SKILL.md` by downloading
+each `SKILL.md` directly from
+`https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS,
+and Linux without bash; on macOS/Linux you may also run
+`curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude`).
+
+**Optional API-key fallback / local session capture (separate-key mode):**
+`tortoise onboard --harness claude` registers the credential-free stdio bridge
+and verifies with a live call. The hand path below is the fallback when the
+installer cannot run, and it uses Claude Code's own `${VAR}` expansion in a
+header: that value is captured when the client starts, so a re-minted or
+rotated key is not picked up until a restart, and an unset one expands to an
+empty bearer. Provide `TORTOISE_API_KEY` via **either** route:
 
 - **Password manager / secret store (required when keeping the key separate from
   prompt or shell profiles):** save `TORTOISE_API_KEY` in your password manager
@@ -547,26 +573,36 @@ Hermes (Nous Research) keeps its whole state tree under `$HERMES_HOME`
 `state.db`, and the plugins in `plugins/`. Both halves of the Tortoise seam
 are written by the product's own installer, so prefer it over hand-editing:
 
+**Preferred (OAuth, no API key — #16780):**
+
 ```bash
-# Writes mcp_servers.tortoise (auth: oauth by default) and the plugin at
+# Writes mcp_servers.tortoise (auth: oauth, no credential) and the plugin at
 # $HERMES_HOME/plugins/tortoise-volunteer/ — the tools AND the capture half.
 # It does NOT install the reusable skills; that is the step below.
-export TORTOISE_API_KEY=tt_YOUR_KEY
-tortoise install hermes --api-key "$TORTOISE_API_KEY"
+tortoise install hermes
 # The three reusable capabilities, into $HERMES_HOME/skills (Hermes' own
 # "primary directory and source of truth" for skills, docs
 # user-guide/features/skills):
 curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
-# Capture on its own. It writes the MCP entry only when the config has none
+# Optional local capture. It writes the MCP entry only when the config has none
 # of ours — an entry that is already ours is left exactly as it is:
 tortoise record on --harness hermes
+# Hermes plugins are opt-in: without enabling it the plugin is only discovered,
+# never loaded:
+hermes plugins enable tortoise-volunteer
 ```
 
-The bearer form puts the token in `$HERMES_HOME/.env` as
-`MCP_TORTOISE_API_KEY` and leaves only a `${MCP_TORTOISE_API_KEY}` reference in
-`config.yaml` — never paste the key into the config file. Omitting
-`--api-key` writes the OAuth form instead (`auth: oauth`, no credential at
-all), which is the right shape for a member who holds no key of their own.
+Restart Hermes from a new shell and validate with
+`hermes plugins doctor --ci` / `hermes mcp list`.
+
+**Optional API-key fallback (separate-key mode):** the bearer form puts the
+token in `$HERMES_HOME/.env` as `MCP_TORTOISE_API_KEY` and leaves only a
+`${MCP_TORTOISE_API_KEY}` reference in `config.yaml` — never paste the key into
+the config file. Install the bearer form with
+`export TORTOISE_API_KEY=tt_YOUR_KEY; tortoise install hermes --api-key "$TORTOISE_API_KEY"`
+(never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc` in separate-key
+mode). Omitting `--api-key` writes the OAuth form (`auth: oauth`, no credential
+at all), which is the right shape for a member who holds no key of their own.
 **Password manager / secret store (separate-key mode):** when the user selected
 "Key separate from prompt" or asked to keep the key in their password manager,
 **never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** — either use the
@@ -646,7 +682,7 @@ Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Anti
 }
 ```
 
-The dashboard's Antigravity connection starts on this MCP-only path. The CLI, the skills and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the capture install in §5 unless the user asked for the local lane.
+The dashboard's Antigravity connection starts on this OAuth-first path and includes the three Tortoise skills in Tier 1 (owner Decision 1A — skills are static markdown files needing no secrets): download each `SKILL.md` (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `.agents/skills/<name>/SKILL.md` (Antigravity's default workspace skill root) or `~/.gemini/config/skills/<name>/SKILL.md` (global). The CLI and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the CLI or capture install in §5 unless the user asked for the local lane.
 
 **Full setup with CLI + optional session capture hooks:**
 Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection; when the user keeps their key in a password manager or chose "Key separate from prompt", inject `TORTOISE_API_KEY` into the launch environment via their password manager / secret store — e.g. `op run --env-file=<file> -- ...` with `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>` — and **never write it to `~/.zshrc` or `~/.bashrc`**):

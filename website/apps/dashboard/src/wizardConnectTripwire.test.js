@@ -2647,7 +2647,7 @@ test('#16016: local setup requires a personal choice even if organization hooks 
   const { transformWithEsbuild } = await import('vite')
   const React = await import('react')
   const { renderToStaticMarkup } = await import('react-dom/server')
-  const { groupOwnsKeyAffordance, localLaneSelected } = await import('./harnesses.js')
+  const { groupOwnsKeyAffordance, localLaneKeyOwner, localLaneSelected } = await import('./harnesses.js')
   const { LOCAL_CAPTURE_NOTES, OAUTH_FIRST_NOTES, localCaptureSetupText } = await import('./wizardPrompts.js')
   const nodes = [...parentMapOf(parseModule(mainJsx)).keys()]
   const arm = nodes.find(n => n.type === 'ConditionalExpression'
@@ -2655,7 +2655,7 @@ test('#16016: local setup requires a personal choice even if organization hooks 
     && n.consequent.type === 'JSXFragment')?.consequent
   assert.ok(arm, 'the unified isOAuthFirst JSX arm must exist')
   const bindings = ['agentDriven2Step', 'keyModeToggleable', 'keyModePills',
-    'keyRowVisible', 'keyDisplayRow', 'wizardLocalLaneOn', 'KEY_VISIBILITY_NOTE'].map(name => {
+    'keyRowVisible', 'keyDisplayRow', 'wizardLocalLaneOn', 'wizardLocalLaneKeyOwner', 'KEY_VISIBILITY_NOTE'].map(name => {
     const binding = nodes.find(n => n.type === 'VariableDeclarator' && n.id.name === name)
     return 'const ' + mainJsx.slice(binding.start, binding.end) + ';'
   })
@@ -2666,8 +2666,8 @@ test('#16016: local setup requires a personal choice even if organization hooks 
     const render = (key, mode = 'separate', owner = null, currentOrgId = 'team-a') => {
       const copied = []
       const props = {
-        React, WIZARD_CAPTIONS, groupOwnsKeyAffordance, localCaptureSetupText,
-        OAUTH_FIRST_NOTES, LOCAL_CAPTURE_NOTES,
+        React, WIZARD_CAPTIONS, groupOwnsKeyAffordance, localLaneKeyOwner, localCaptureSetupText,
+        OAUTH_FIRST_NOTES, LOCAL_CAPTURE_NOTES, wizardHarnesses: [leaf],
         WizardBlock: ({ children }) => children, WizardPromptCard: ({ label, text }) => { copied.push(text); return label },
         nextBlockStep: () => 1, procedureTitle: '', procedure: 'Hosted', procedureTail: null,
         leaf, displayName, wizardLocalLanes: lanes, localLaneSelected, currentOrgId, harnessKey: key,

@@ -17,7 +17,7 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_OAUTH_FIRST, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, allMcpKeyless, canObserveHarness, connectKeyBlockLeaf, groupOwnsKeyAffordance, harnessDisplayName, harnessFamilyOf, harnessMcpKeyless, localLaneSelected, nextWizardFamilyOpen, recordingBlockLeaf, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_OAUTH_FIRST, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, allMcpKeyless, canObserveHarness, connectKeyBlockLeaf, groupOwnsKeyAffordance, harnessDisplayName, localLaneKeyOwner, harnessFamilyOf, harnessMcpKeyless, localLaneSelected, nextWizardFamilyOpen, recordingBlockLeaf, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
@@ -3110,6 +3110,10 @@ function claimIntentInFlight() {
   // the render too, so a team switch cannot flash the previous team's key row.
   const [wizardLocalLanes, setWizardLocalLanes] = React.useState({})
   const wizardLocalLaneOn = (leaf) => localLaneSelected(wizardLocalLanes[leaf], leaf, currentOrgId)
+  // #16016/#15764: the one OAuth-first lane-on leaf that owns the key affordance
+  // when no ticked leaf needs a key. Derived once so multi-select cannot render
+  // `#wizard-paste-row` twice.
+  const wizardLocalLaneKeyOwner = localLaneKeyOwner(wizardHarnesses, wizardLocalLaneOn)
   React.useEffect(() => {
     setWizardLocalLanes({})
   }, [welcomeMode, authed, currentOrgId])
@@ -10368,7 +10372,7 @@ function claimIntentInFlight() {
                                         label={WIZARD_CAPTIONS.localSetupLabel} region={displayName}
                                         onCopied={() => wizardBeacon(leaf, 'prompt')} />
                                     </>
-                                  ) : groupOwnsKeyAffordance(leaf, keyBlockLeaf, wizardLocalLaneOn(leaf)) ? (
+                                  ) : groupOwnsKeyAffordance(leaf, keyBlockLeaf, wizardLocalLaneKeyOwner) ? (
                                     wizardKeyAffordance
                                   ) : (
                                     keyBlockLeaf === null ? null : (

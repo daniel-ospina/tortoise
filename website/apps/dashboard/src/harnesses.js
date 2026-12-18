@@ -1309,16 +1309,26 @@ export function localLaneSelected(choice, leaf, currentOrgId) {
   return Boolean(HARNESS_OAUTH_FIRST_LOCAL_LANE[leaf] && choice && choice.orgId === currentOrgId)
 }
 
+// When no ticked leaf needs a key (`keyOwner === null`), the page's single key
+// affordance belongs to the FIRST ticked OAuth-FIRST leaf whose optional local
+// lane is ON. Deriving one owner (not a per-group boolean) keeps `#wizard-paste-row`
+// unique under multi-select: with two OAuth-first lanes enabled, a per-group
+// answer rendered the affordance twice (#15764 invariant).
+export function localLaneKeyOwner(leaves, localLaneOn = () => false) {
+  return leaves.find(leaf => HARNESS_OAUTH_FIRST_LOCAL_LANE[leaf] && localLaneOn(leaf)) || null
+}
+
 // Does THIS group render the page's single key affordance? A keyed leaf owns it,
-// and when NO ticked leaf needs a key (`keyOwner === null`) an OAuth-FIRST lane
-// that is ON owns it — the page then has no other affordance, so there is nothing
+// and when NO ticked leaf needs a key (`keyOwner === null`) exactly ONE OAuth-FIRST
+// lane-on leaf owns it — the page then has no other affordance, so there is nothing
 // to duplicate. Without that second arm the optional lane's ONLY key path was
 // unreachable for the Antigravity-only selection: the gate read
 // `leaf === keyBlockLeaf` against `null` and rendered a sentence naming no leaf
 // (found independently by three PROVE reviewers, #16016).
-export function groupOwnsKeyAffordance(leaf, keyOwner, localLaneOn = false) {
+export function groupOwnsKeyAffordance(leaf, keyOwner, localLaneOwner = null) {
   if (keyOwner !== null && keyOwner !== undefined) return leaf === keyOwner
-  return Boolean(localLaneOn)
+  if (localLaneOwner === null || localLaneOwner === undefined) return false
+  return leaf === localLaneOwner
 }
 
 // The ONE config-writing leaf still rendered as a single paste-able block.
