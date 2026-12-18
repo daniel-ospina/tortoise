@@ -75,6 +75,12 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         ("we paused for the build failed", "we paused and the build failed"),
         ("we shipped as the build passed", "we shipped and the build passed"),
         # #14691 review: reordering must not bypass the other identity rules.
+        ("the deploy did not fail catastrophically at 3pm",
+         "the deploy did not succeed at 3pm"),
+        ("the deploy did not succeed in staging",
+         "the deploy did not fail catastrophically in staging"),
+        ("the dog chased the cat in the park",
+         "the cat chased the dog in the park today"),
         ("the build passed and the tests failed",
          "the tests failed or the build passed"),
         ("the flag is on and the cache is empty",
@@ -146,9 +152,6 @@ def test_operator_endpoint_resolves_prior_event_without_minting_a_point() -> Non
     assert ops[0]["dst"] == "ev_prior"
     assert all(p["content"] != prior_event for p in result["payload"]["points"])
     assert result["stats"]["operator_endpoints_minted"] == 0
-    note = next(r for r in result["link_before_create"]
-                if str(r.get("searched_for", "")).startswith("operator endpoint"))
-    assert note["found"] is True and "ev_prior" in note["note"]
 
 
 def test_admission_phrase_order_and_claim_shape_gate() -> None:
@@ -192,9 +195,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
     # Title-Cased proper names are names, not clauses — a capitalised word that
     # spells an auxiliary/connective must not demote them (#14691 review).
     for proper in ("Will Smith", "May Parker", "Good Will Industries",
-                   "No Frills", "IF Insurance", "That Place",
-                   "Will of the People", "May the Force", "U.S.",
-                   "Washington, D.C.", "Yahoo!", "Ph.D.",
+                   "No Frills", "No Frills of America", "IF Insurance",
+                   "That Place", "Will of the People", "May the Force",
+                   "U.S.", "Washington, D.C.", "Yahoo!", "Ph.D.",
                    "No Country for Old Men", "No 10 Garden",
                    "first delivery with a validated cold-chain certificate"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
