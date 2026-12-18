@@ -3076,11 +3076,12 @@ async def post_clarify_batch_accept(
             else BATCH_ACCEPT_CONFIDENCE_FLOOR
         )
 
-        # Gate merge/promotion items on promotion authority before mutating
+        # Gate merge/promotion items on promotion authority across the EXACT
+        # candidate set (no truncation mismatch) and EVERY mutated entity ID.
         visible_queue = list_clarify_queue(
             sdk,
             visibility=visibility,
-            limit=200,
+            limit=None,
             include_snoozed=False,
             graph_id=scoped_org.get("graph_id"),
             hosted=True,
@@ -3096,17 +3097,30 @@ async def post_clarify_batch_accept(
         ]
         for it in target_items:
             if it.get("kind") == "merge_entities":
-                eids = it.get("entity_ids") or ()
-                if eids:
-                    _require_promote_capability(scoped_org, capabilities, eids[0])
+                gate_ids: list[str] = []
+                for eid in it.get("entity_ids") or ():
+                    if isinstance(eid, str) and eid and eid not in gate_ids:
+                        gate_ids.append(eid)
+                payload = it.get("payload")
+                if isinstance(payload, dict):
+                    for key in ("survivor_id", "candidate_id"):
+                        val = payload.get(key)
+                        if isinstance(val, str) and val and val not in gate_ids:
+                            gate_ids.append(val)
+                for eid in gate_ids:
+                    _require_promote_capability(scoped_org, capabilities, eid)
 
-        res = batch_accept_clarify_items(
-            sdk,
-            item_ids=explicit_ids,
-            min_confidence=min_conf,
-            visibility=visibility,
-            actor_id=scoped_org.get("actor_user_id"),
-        )
+        target_ids = [it["id"] for it in target_items]
+        if target_ids:
+            res = batch_accept_clarify_items(
+                sdk,
+                item_ids=target_ids,
+                min_confidence=min_conf,
+                visibility=visibility,
+                actor_id=scoped_org.get("actor_user_id"),
+            )
+        else:
+            res = {"accepted_ids": [], "skipped_ids": [], "count": 0, "results": []}
         ws_url = build_workspace_url(
             "data-model",
             None,

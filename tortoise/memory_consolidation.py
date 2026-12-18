@@ -43,6 +43,7 @@ from typing import Any
 
 from .ep_visibility import current_ep_visibility_scope, is_id_visible
 from .probabilistic_supersession import fetch_node_grounding
+from .projection_eviction import _graph_query
 from .ranking import GROUNDING_STAGE_ESTABLISHED
 
 # ── Constants ────────────────────────────────────────────────────────────────
@@ -220,7 +221,7 @@ class ConsolidationBudget:
 
     max_nodes: int = 200
     max_proposals: int = 25
-    max_clarify_items: int = DEFAULT_FATIGUE_CAP
+    max_clarify_items: int = 50
     max_tokens_per_cycle: int = 0
     monthly_cost_cap_usd: float = DEFAULT_MONTHLY_COST_CAP_USD
     cost_per_1k_tokens_usd: float = DEFAULT_COST_PER_1K_TOKENS_USD
@@ -340,21 +341,38 @@ def _is_id_admitted(node_id: str, *, visibility: Any = None) -> bool:
     return not (scope is not None and not is_id_visible(node_id, scope))
 
 
+_PAYLOAD_ID_KEYS: tuple[str, ...] = (
+    "candidate_id",
+    "survivor_id",
+    "from_id",
+    "to_id",
+    "claim_id",
+    "target_id",
+)
+
+
 def _is_clarify_item_visible(item: Mapping[str, Any], *, visibility: Any = None) -> bool:
-    """Return True iff EVERY entity_id and source_id on the Clarify item is caller-visible."""
+    """Return True iff EVERY entity_id, source_id, and payload target ID on the
+    Clarify item is caller-visible (failing closed if no references exist under
+    an active visibility scope)."""
     if visibility is None and current_ep_visibility_scope() is None:
         return True
-    entity_ids = item.get("entity_ids") or ()
-    source_ids = item.get("source_ids") or ()
-    if not entity_ids and not source_ids:
-        return True
-    for eid in entity_ids:
-        if isinstance(eid, str) and eid and not _is_id_admitted(eid, visibility=visibility):
-            return False
-    for sid in source_ids:
-        if isinstance(sid, str) and sid and not _is_id_admitted(sid, visibility=visibility):
-            return False
-    return True
+    refs: list[str] = []
+    for eid in item.get("entity_ids") or ():
+        if isinstance(eid, str) and eid:
+            refs.append(eid)
+    for sid in item.get("source_ids") or ():
+        if isinstance(sid, str) and sid:
+            refs.append(sid)
+    payload = item.get("payload")
+    if isinstance(payload, Mapping):
+        for key in _PAYLOAD_ID_KEYS:
+            val = payload.get(key)
+            if isinstance(val, str) and val:
+                refs.append(val)
+    if not refs:
+        return False
+    return all(_is_id_admitted(rid, visibility=visibility) for rid in refs)
 
 
 def _parse_json_list(raw: Any) -> list[str]:
@@ -463,22 +481,28 @@ def ensure_consolidation_source(sdk: Any) -> str:
     raise RuntimeError("Failed to register consolidation agent :Source")
 
 
+_ALLOWED_CITE_LABELS = frozenset({"Object", "Subject", "Point", "Event"})
+
+
 def _cite_agent_source(
     sdk: Any,
     node_id: str,
     agent_source_id: str,
     *,
     edge_type: str = "references",
+    node_label: str = "Object",
 ) -> None:
     """Ensure a provenance edge ``(node)-[:references|extractedFrom]->(agent_source)`` exists."""
     proj = sdk._get_proj()
     rel = "extractedFrom" if edge_type == "extractedFrom" else "references"
-    proj.g.query(
-        f"MATCH (n), (s:Source) "
+    label = node_label if node_label in _ALLOWED_CITE_LABELS else "Object"
+    _graph_query(
+        proj.g,
+        f"MATCH (n:{label}), (s:Source) "
         f"WHERE n.id = $nid AND s.id = $sid "
         f"MERGE (n)-[r:{rel}]->(s) "
         f"SET r.consolidatedBy = 'memory_consolidation'",
-        params={"nid": node_id, "sid": agent_source_id},
+        {"nid": node_id, "sid": agent_source_id},
     )
 
 
@@ -621,7 +645,8 @@ def _upsert_clarify_item(
                     "skipped_existing": True,
                 }, False
 
-    proj.g.query(
+    _graph_query(
+        proj.g,
         "MERGE (c:ConsolidationClarify {id: $cid}) "
         "SET c.kind = $kind, "
         "    c.summary = $summary, "
@@ -636,7 +661,7 @@ def _upsert_clarify_item(
         "    c.snoozedUntil = coalesce(c.snoozedUntil, ''), "
         "    c.createdAt = coalesce(c.createdAt, $now_iso), "
         "    c.updatedAt = $now_iso",
-        params={
+        {
             "cid": item_id,
             "kind": kind,
             "summary": summary,
@@ -714,7 +739,7 @@ def list_clarify_queue(
     sdk: Any,
     *,
     visibility: Any = None,
-    limit: int = DEFAULT_FATIGUE_CAP,
+    limit: int | None = DEFAULT_FATIGUE_CAP,
     include_snoozed: bool = False,
     graph_id: str | None = None,
     hosted: bool = False,
@@ -724,7 +749,7 @@ def list_clarify_queue(
     """Return caller-visible VOI-ranked Clarify items respecting fatigue cap & snooze."""
     proj = sdk._get_proj()
     ref_now = _now_utc(now)
-    cap = max(0, int(limit))
+    cap = None if limit is None else max(0, int(limit))
 
     rows = proj.g.ro_query(
         "MATCH (c:ConsolidationClarify) "
@@ -753,7 +778,11 @@ def list_clarify_queue(
         key=lambda x: (-float(x["voi_score"]), -float(x["impact"]), str(x["id"]))
     )
     total_open = len(visible_open)
-    surfaced = visible_open[:cap] if cap > 0 else []
+    surfaced = (
+        list(visible_open)
+        if cap is None
+        else (visible_open[:cap] if cap > 0 else [])
+    )
     batch_eligible = sum(
         1 for it in surfaced if float(it["confidence"]) >= BATCH_ACCEPT_CONFIDENCE_FLOOR
     )
@@ -762,7 +791,7 @@ def list_clarify_queue(
         "items": surfaced,
         "count": len(surfaced),
         "total_open": total_open,
-        "fatigue_cap": cap,
+        "fatigue_cap": cap if cap is not None else total_open,
         "batch_accept_eligible": batch_eligible,
     }
 
@@ -792,7 +821,7 @@ def _apply_clarify_action(
         if not from_id or not to_id:
             raise ValueError("spine_bridge payload missing from_id or to_id")
         sdk.link_entities(predicate, from_id, to_id)
-        _cite_agent_source(sdk, from_id, agent_source_id, edge_type="references")
+        _cite_agent_source(sdk, from_id, agent_source_id, edge_type="references", node_label="Object")
         return {"action": "spine_bridge", "from_id": from_id, "to_id": to_id, "predicate": predicate}
 
     if kind == "link_claim":
@@ -802,7 +831,7 @@ def _apply_clarify_action(
         if not claim_id or not target_id:
             raise ValueError("link_claim payload missing claim_id or target_id")
         sdk.link_entities(relation, claim_id, target_id)
-        _cite_agent_source(sdk, claim_id, agent_source_id, edge_type="references")
+        _cite_agent_source(sdk, claim_id, agent_source_id, edge_type="references", node_label="Point")
         return {"action": "link_claim", "claim_id": claim_id, "target_id": target_id, "relation": relation}
 
     raise ValueError(f"Unsupported Clarify item kind: {kind!r}")
@@ -856,10 +885,11 @@ def batch_accept_clarify_items(
             action_res = _apply_clarify_action(
                 sdk, item, agent_source_id=agent_source_id or ""
             )
-            proj.g.query(
+            _graph_query(
+                proj.g,
                 "MATCH (c:ConsolidationClarify {id: $cid}) "
                 "SET c.status = 'accepted', c.updatedAt = $now_iso, c.acceptedBy = $actor",
-                params={"cid": item["id"], "now_iso": now_iso, "actor": actor_id or ""},
+                {"cid": item["id"], "now_iso": now_iso, "actor": actor_id or ""},
             )
             accepted_ids.append(item["id"])
             results.append({"id": item["id"], **action_res})
@@ -910,20 +940,22 @@ def snooze_clarify_item(
     now_iso = ref_now.isoformat()
 
     if mute:
-        proj.g.query(
+        _graph_query(
+            proj.g,
             "MATCH (c:ConsolidationClarify {id: $cid}) "
             "SET c.status = 'muted', c.updatedAt = $now_iso",
-            params={"cid": item_id, "now_iso": now_iso},
+            {"cid": item_id, "now_iso": now_iso},
         )
         item["status"] = "muted"
         item["updated_at"] = now_iso
         return item
 
     snoozed_until = (ref_now + timedelta(days=int(days))).isoformat()
-    proj.g.query(
+    _graph_query(
+        proj.g,
         "MATCH (c:ConsolidationClarify {id: $cid}) "
         "SET c.snoozedUntil = $until, c.updatedAt = $now_iso",
-        params={"cid": item_id, "until": snoozed_until, "now_iso": now_iso},
+        {"cid": item_id, "until": snoozed_until, "now_iso": now_iso},
     )
     item["snoozed_until"] = snoozed_until
     item["updated_at"] = now_iso
@@ -941,10 +973,11 @@ def dismiss_clarify_item(
     proj = sdk._get_proj()
     item = _load_visible_clarify_item(proj, item_id, visibility=visibility)
     now_iso = _now_utc(now).isoformat()
-    proj.g.query(
+    _graph_query(
+        proj.g,
         "MATCH (c:ConsolidationClarify {id: $cid}) "
         "SET c.status = 'dismissed', c.updatedAt = $now_iso",
-        params={"cid": item_id, "now_iso": now_iso},
+        {"cid": item_id, "now_iso": now_iso},
     )
     item["status"] = "dismissed"
     item["updated_at"] = now_iso
@@ -1220,6 +1253,8 @@ def run_consolidation_cycle(
                     "payload": payload,
                     "status": "open",
                 })
+            elif len(queued_clarify) >= cfg.max_clarify_items:
+                budget_capped = True
             else:
                 item_dict, active = _upsert_clarify_item(
                     proj,
@@ -1317,6 +1352,8 @@ def run_consolidation_cycle(
                     "payload": payload,
                     "status": "open",
                 })
+            elif len(queued_clarify) >= cfg.max_clarify_items:
+                budget_capped = True
             else:
                 item_dict, active = _upsert_clarify_item(
                     proj,
@@ -1338,7 +1375,7 @@ def run_consolidation_cycle(
             if not dry_run:
                 sid = _ensure_source()
                 sdk.link_entities(best_pred, from_node["id"], to_node["id"])
-                _cite_agent_source(sdk, src["id"], sid, edge_type="references")
+                _cite_agent_source(sdk, src["id"], sid, edge_type="references", node_label="Object")
                 existing_pairs.add((from_node["id"], to_node["id"]))
                 existing_pairs.add((to_node["id"], from_node["id"]))
                 neighbors.setdefault(from_node["id"], set()).add(to_node["id"])
@@ -1409,6 +1446,8 @@ def run_consolidation_cycle(
                     "payload": payload,
                     "status": "open",
                 })
+            elif len(queued_clarify) >= cfg.max_clarify_items:
+                budget_capped = True
             else:
                 item_dict, active = _upsert_clarify_item(
                     proj,
@@ -1430,7 +1469,7 @@ def run_consolidation_cycle(
             if not dry_run:
                 sid = _ensure_source()
                 sdk.link_entities("aboutObject", claim["id"], best_ent["id"])
-                _cite_agent_source(sdk, claim["id"], sid, edge_type="references")
+                _cite_agent_source(sdk, claim["id"], sid, edge_type="references", node_label="Point")
             written_proposals.append({
                 "kind": "link_claim",
                 "relation": "aboutObject",

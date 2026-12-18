@@ -194,8 +194,8 @@ def test_eval_track_5_connectedness_provenance_and_ep_isolation(consolidation_en
         def _forbid_dream(*_a, **_kw):
             raise AssertionError("memory_consolidation must NEVER invoke dream.py / EP loop")
 
-        monkeypatch.setattr(sdk, "dream", _forbid_dream, raising=False)
-        monkeypatch.setattr(dream_mod.Dreamer, "dream", _forbid_dream, raising=False)
+        monkeypatch.setattr(sdk, "_dream", _forbid_dream, raising=False)
+        monkeypatch.setattr(dream_mod.Dreamer, "__init__", _forbid_dream, raising=False)
         monkeypatch.setattr(dream_mod.Dreamer, "dream_all", _forbid_dream, raising=False)
 
         # Run decoupled consolidation cycle (deterministic-first, 0 tokens, <$9/mo cap)
@@ -360,15 +360,39 @@ def test_clarify_rest_routes_fatigue_cap_snooze_batch_accept_and_visibility(
         assert set(it["entity_ids"]).issubset(set(extra_pairs[0]))
     assert ids["product"] not in {e for it in vis_items for e in it["entity_ids"]}
 
-    # Snoozing a hidden item fails closed with 404
+    # Snoozing or dismissing a hidden item fails closed with 404, and batch-accept skips hidden items
     r_hidden_snooze = client.post(f"/v1/sense-making/clarify/{first_item_id}/snooze")
     assert r_hidden_snooze.status_code == 404
+    r_hidden_dismiss = client.post(f"/v1/sense-making/clarify/{first_item_id}/dismiss")
+    assert r_hidden_dismiss.status_code == 404
+    r_hidden_batch = client.post(
+        "/v1/sense-making/clarify/batch-accept",
+        json={"item_ids": [first_item_id]},
+    )
+    assert r_hidden_batch.status_code == 200
+    assert first_item_id not in r_hidden_batch.json()["accepted_ids"]
 
-    # Restore full visibility and test batch-accept on >= 0.70 (or explicit high-conf) items
+    # Restore full visibility and verify PromotionAuthorityPolicy gates candidate_id (eids[1]) too
     monkeypatch.setattr(sm_routes, "_resolve_read_visibility", lambda _org: None)
     r_open = client.get("/v1/sense-making/clarify?limit=50").json()["items"]
     assert len(r_open) >= 1
-    target_id = r_open[0]["id"]
+    target_item = r_open[0]
+    target_id = target_item["id"]
+    survivor_only = target_item["payload"]["survivor_id"]
+
+    class _SurvivorOnlyPromotion:
+        def can_promote(self, entity_id: str) -> bool:
+            return entity_id == survivor_only
+
+    monkeypatch.setattr(sm_routes, "_resolve_promotion_authority", lambda _o: _SurvivorOnlyPromotion())
+    r_denied_cand = client.post(
+        "/v1/sense-making/clarify/batch-accept",
+        json={"item_ids": [target_id]},
+    )
+    assert r_denied_cand.status_code == 403
+    assert "INSUFFICIENT_PROMOTION_AUTHORITY" in r_denied_cand.text
+    monkeypatch.setattr(sm_routes, "_resolve_promotion_authority", lambda _o: None)
+
     r_accept = client.post(
         "/v1/sense-making/clarify/batch-accept",
         json={"item_ids": [target_id]},
