@@ -541,6 +541,13 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # file would answer `42703 UndefinedColumn` on a Source record row.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261218000000_record_source_stub_completion.sql", None),
+    # #14712 — `public.capture_intake` (the durable capture intake queue row).
+    # Re-apply safe by construction: `CREATE TABLE/INDEX IF NOT EXISTS`,
+    # idempotent `ENABLE/FORCE ROW LEVEL SECURITY`, `REVOKE`/`GRANT`, and
+    # `DROP POLICY IF EXISTS` + `CREATE POLICY`. `creates`-conditional like the
+    # binding tables: a single transaction creates the table and its policy.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261218000100_record_capture_intake.sql", "public.capture_intake"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

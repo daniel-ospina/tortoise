@@ -821,7 +821,12 @@ def test_every_app_policy_binds_reads_and_writes_to_the_same_guc() -> None:
         r"FOR ALL TO tortoise_record_app\s+(.*?);",
         text, re.DOTALL,
     )
-    predicate = f"org_id = current_setting('{rp.TENANT_GUC}', true)"
+    predicates = (
+        f"org_id = current_setting('{rp.TENANT_GUC}', true)",
+        # #14712: fail-closed spelling for newer record tables — NULLIF turns a
+        # missing/empty GUC into NULL so the predicate matches no tenant.
+        f"org_id = NULLIF(pg_catalog.current_setting('{rp.TENANT_GUC}', true), '')",
+    )
 
     # ⛔ PER TABLE, NOT A COUNT (#12894). The source is now the UNION of the
     # record migrations, and a table may legitimately be policied in more than
@@ -845,11 +850,14 @@ def test_every_app_policy_binds_reads_and_writes_to_the_same_guc() -> None:
     )
     for table, entries in by_table.items():
         for name, body in entries:
-            assert f"USING ({predicate})" in body, (
-                f"{name} ({table}): USING is not the tenant predicate")
-            assert f"WITH CHECK ({predicate})" in body, (
-                f"{name} ({table}): WITH CHECK is missing or uses a different "
-                f"predicate")
+            # The SAME spelling must appear in BOTH clauses: accepting one
+            # predicate for USING and a different one for WITH CHECK would let
+            # the read and write boundaries drift apart.
+            assert any(f"USING ({predicate})" in body
+                       and f"WITH CHECK ({predicate})" in body
+                       for predicate in predicates), (
+                f"{name} ({table}): USING and WITH CHECK do not bind the same "
+                f"tenant predicate")
 
 
 def test_the_app_role_is_non_bypass_and_reasserted_on_every_apply() -> None:
