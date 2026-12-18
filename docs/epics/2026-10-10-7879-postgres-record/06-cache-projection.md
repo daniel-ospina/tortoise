@@ -276,13 +276,16 @@ wrong twice here, `#12015` review):
    on FalkorDB,
    `SET r += {embedding: null}` does clear the property, so either shape could be
    built; neither is built today.
-2. **A full `record-restore` clears it, but is not an operator remedy on production**:
-   L2's `_assert_test_graph` refuses a server graph whose name does not start
-   `test_`/`tortoise_test`, which is every production cache. It is a remedy for a
-   disposable test graph and for embedded mode (which needs the per-call token).
-3. So on a production cache **no shipped route clears this residue** — the one route that
-   would, (2)'s full `record-restore`, is exactly the route (2) shows is refused on a
-   production graph, so it is not a remedy here. An operator clears the property
+2. **A full `record-restore` clears it, but on an unconfirmed production graph is
+   not an operator remedy**: L2's `_assert_test_graph` refuses a server graph whose
+   name does not start `test_`/`tortoise_test` unless the operator passes the exact
+   resolved graph name with `--confirm-production-graph <EXACT_GRAPH_NAME>` /
+   `allow_production_graph` (#16802, audit WARNING). It is a remedy for a disposable
+   test graph and for embedded mode (which needs the per-call token); on a production
+   cache only the exact-name confirmed restore admits it.
+3. So on an **unconfirmed** production cache **no shipped route clears this residue** —
+   the one route that would, (2)'s full `record-restore`, is refused there unless the
+   operator confirms the exact graph name. An operator clears the property
    explicitly (`MATCH ()-[r:TYPE]->() REMOVE r.embedding`). The residue is reported, not
    promised away — the same shape
    §0.5b carries for nodes, where the module says "its write is additive … anything

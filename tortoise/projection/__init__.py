@@ -23725,23 +23725,28 @@ class FalkorProjection(
         name = self._graph_name if graph_name is None else graph_name
         # A name that is not even a string cannot be shown to be disposable, so
         # it is refused rather than raising ``AttributeError`` somewhere later.
-        if not isinstance(name, str) or not name.startswith(
-                ("test_", "tortoise_test")):
+        # Exact `type(...) is str` + unbound `str` methods (#12907): a lying
+        # `str` subclass overriding `startswith`/`__eq__` must not be able to
+        # satisfy the test-prefix or exact-name checks.
+        if type(name) is not str or not str.startswith(
+                name, ("test_", "tortoise_test")):
             # An operator-confirmed production target is allowed ONLY by exact
             # string equality with the resolved graph name: no wildcards, no
             # prefix matches, no booleans, no whitespace tricks, and no
             # env-var/implicit bypass. Without that confirmation the default
             # remains 100% fail-closed (#2944).
-            if (isinstance(name, str)
-                    and isinstance(allow_production_graph, str)
+            if (type(name) is str
+                    and type(allow_production_graph) is str
                     and bool(allow_production_graph.strip())
-                    and allow_production_graph == name):
+                    and str.__eq__(allow_production_graph, name) is True):
                 return True
             msg = (
                 f"Graph guard: operation blocked on non-test graph "
                 f"'{name}'. "
                 f"{reason} — destructive bulk ops require a graph name starting "
-                f"with 'test_' or 'tortoise_test'."
+                f"with 'test_' or 'tortoise_test', or an explicit exact-name "
+                f"operator confirmation (--confirm-production-graph "
+                f"<EXACT_GRAPH_NAME> / allow_production_graph)."
             ).rstrip()
             raise RuntimeError(msg)
         return False

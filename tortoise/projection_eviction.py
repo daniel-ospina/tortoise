@@ -932,9 +932,11 @@ def _declare_partial_residency(graph: Any) -> None:
     the nodes and reset the marker (infra-runbook §9a, #16070).
     A record projection DOES re-declare COMPLETE
     (`cache_projection.declaration_for`), but the bulk path to it
-    (`record-restore` / `rebuild_from_record`) refuses a graph whose name is not
-    `test_*`/`tortoise_test` (`rebuild_from_record` calls the projection's
-    `_assert_test_graph`).
+    (`record-restore` / `rebuild_from_record`) refuses an unconfirmed graph whose
+    name is not `test_*`/`tortoise_test` (`rebuild_from_record` calls the
+    projection's `_assert_test_graph`; an exact-name operator confirmation
+    `allow_production_graph` / `--confirm-production-graph` admits a production
+    name, #16802).
     """
     from .residency import (
         COVERAGE_PARTIAL,

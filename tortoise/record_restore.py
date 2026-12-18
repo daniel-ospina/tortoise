@@ -508,9 +508,12 @@ def validate_production_confirmation(allow_production_graph: str | None,
     """
     if allow_production_graph is None:
         return
-    if (not isinstance(allow_production_graph, str)
-            or not bool(allow_production_graph.strip())
-            or allow_production_graph != cache_graph):
+    # Exact `type(...) is str` + `str.__eq__` (#12907): a lying `str`
+    # subclass overriding `__eq__` must not be able to satisfy exact equality.
+    if (type(allow_production_graph) is not str
+            or type(cache_graph) is not str
+            or not allow_production_graph.strip()
+            or str.__eq__(allow_production_graph, cache_graph) is not True):
         raise RestoreRefused(
             f"--confirm-production-graph must be the EXACT cache graph name "
             f"{cache_graph!r} (string equality; empty, whitespace, wildcard "
@@ -559,9 +562,12 @@ def _ask_the_wipe_guard(project: Any, cache_graph: str,
                   allow_production_graph=allow_production_graph)
     except RuntimeError as e:
         raise RestoreRefused(
-            f"the cache refused the restore: {e} — the operator's next step is "
-            f"a decision about this graph's disposability (#2944's "
-            f"disposable-graph registry), not a retry") from e
+            f"the cache refused the restore: {e} — an unconfirmed production "
+            f"graph is refused by #2944's L2 guard; if {cache_graph!r} is the "
+            f"intended target, pass the exact name with "
+            f"`--confirm-production-graph {cache_graph}` (API "
+            f"`allow_production_graph={cache_graph!r}`); otherwise this is a "
+            f"decision about the graph's disposability, not a retry") from e
 
 
 def refuse_unrestorable_source(view: Any, *, org_id: str, graph_id: str,

@@ -89,6 +89,22 @@ class _FakeConn:
         self.closed = True
 
 
+class _LyingStr(str):
+    """A `str` subclass whose equality/prefix checks always say yes (#12907)."""
+
+    def __eq__(self, other):
+        return True
+
+    def __ne__(self, other):
+        return False
+
+    def __hash__(self):
+        return str.__hash__(self)
+
+    def startswith(self, prefix, *args):
+        return True
+
+
 def _drive_cli(monkeypatch, projection, *, extra_args=()):
     from tortoise import __main__ as cli
 
@@ -146,7 +162,7 @@ class _NonClosingDB:
 @pytest.mark.parametrize(
     "confirmation",
     [None, "", "   ", "*", "org_prod", "org_other", " org_prod_123 ",
-     "org_prod_123*", True],
+     "org_prod_123*", True, _LyingStr("garbage")],
 )
 def test_unconfirmed_or_inexact_production_confirmation_refuses_pre_wipe(
         confirmation):
@@ -234,9 +250,10 @@ def test_production_confirmation_is_scoped_to_the_wipe_and_always_reset():
             if self.fail:
                 raise RuntimeError("wipe failed")
 
-    # The guard itself refuses every inexact non-None value pre-wipe.
+    # The guard itself refuses every inexact non-None value pre-wipe,
+    # including a lying `str` subclass whose __eq__ always says yes (#12907).
     for bad in ("org_prod", "org_other", " org_prod_123 ", "org_prod_123*",
-                "", "   ", True):
+                "", "   ", True, _LyingStr("garbage")):
         proj.g = _G()
         with pytest.raises(RuntimeError):
             proj._wipe_all_nodes(confirm_destructive=True, operation="test",
@@ -257,6 +274,16 @@ def test_production_confirmation_is_scoped_to_the_wipe_and_always_reset():
                              allow_production_graph=PRODUCTION_GRAPH)
     assert seen == [PRODUCTION_GRAPH]
     assert _PRODUCTION_WIPE_CONFIRMATION.get() is None
+
+    # A lying `str` subclass for the GRAPH NAME cannot fake the test prefix or
+    # the exact-match confirmation (#12907).
+    seen.clear()
+    proj._graph_name = _LyingStr(PRODUCTION_GRAPH)
+    proj.g = _G()
+    with pytest.raises(RuntimeError):
+        proj._wipe_all_nodes(confirm_destructive=True, operation="test",
+                             allow_production_graph=_LyingStr(PRODUCTION_GRAPH))
+    assert seen == []
 
 
 def test_live_production_restore_requires_exact_confirmation(
