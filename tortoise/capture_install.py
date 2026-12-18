@@ -1581,7 +1581,8 @@ def _install_script(dst: Path, payload: bytes, *, dry_run: bool,
       replace it (exactly as ``tortoise hooks upgrade`` does).
     """
     if _is_regular_unchanged(dst, payload):
-        if hook_install._has_owner_exec_bit(dst.stat().st_mode):
+        if (not hook_install._artifact_requires_exec_bit(dst.name)
+                or hook_install._has_owner_exec_bit(dst.stat().st_mode)):
             return False
         repaired = (dst.stat().st_mode & 0o777) | stat.S_IXUSR
         if dry_run:

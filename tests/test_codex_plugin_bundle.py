@@ -73,6 +73,21 @@ def test_manifest_declares_a_valid_name_metadata_and_components():
     assert (PLUGIN_DIR / manifest["mcpServers"]).resolve() == MCP_CONFIG.resolve()
 
 
+def test_manifest_overrides_default_hooks_discovery():
+    """Codex discovers ``hooks/hooks.json`` when the manifest defines no
+    ``hooks``; this plugin root's file is the CLAUDE capture seam, so the
+    Codex manifest must declare ``hooks`` explicitly to replace that default
+    and run no Claude hooks (``--harness claude``) inside Codex."""
+    manifest = _load(MANIFEST)
+    assert "hooks" in manifest, (
+        "the Codex manifest must declare `hooks` explicitly — otherwise Codex "
+        "loads plugins/tortoise/hooks/hooks.json, which is the Claude seam")
+    assert manifest["hooks"] == {}, manifest["hooks"]
+    claude_hooks = _load(PLUGIN_DIR / "hooks" / "hooks.json")
+    assert "hooks" in claude_hooks, (
+        "hooks/hooks.json is the Claude seam this override exists to avoid")
+
+
 def test_manifest_version_tracks_the_package_version():
     import tomllib
 

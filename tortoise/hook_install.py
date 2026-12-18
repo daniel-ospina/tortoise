@@ -3004,6 +3004,19 @@ def _has_owner_exec_bit(st_mode: int) -> bool:
     return bool(st_mode & stat.S_IXUSR)
 
 
+def _artifact_requires_exec_bit(name: str) -> bool:
+    """Whether the harness executes this artifact directly, so its OWNER exec
+    bit is part of the install contract.
+
+    A Windows companion (``.ps1``) is invoked as ``powershell.exe -File
+    <path>`` — never executed directly — and Windows ``st_mode`` carries no
+    POSIX exec bits while ``os.chmod`` cannot set them (#16787): grading a
+    ``.ps1`` with ``_has_owner_exec_bit`` made ``detect_install`` never clean
+    and ``install_capture`` never idempotent on the platform it targets.
+    """
+    return Path(name).suffix.lower() != ".ps1"
+
+
 def _target_mode(installed: Path) -> int:
     """Mode for a rewritten hook: 0755 for a fresh copy, else the existing
     mode plus exec bits (a script installed 0700 stays 0700, not 0755)."""
@@ -3683,7 +3696,8 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
                     f"{installed} is not readable — chmod it so the hook can run",
                     script=script_name,
                 ))
-            if not _has_owner_exec_bit(installed.stat().st_mode):
+            if (_artifact_requires_exec_bit(script_name)
+                    and not _has_owner_exec_bit(installed.stat().st_mode)):
                 # The exec-bit check applies to symlinks too: `stat` follows the
                 # link, and an unexecutable target cannot be run by the harness.
                 # Upgrade cannot repair a symlink (it refuses them), so this kind
@@ -4426,6 +4440,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         )
         missing_exec = (
             installed.exists()
+            and _artifact_requires_exec_bit(name)
             and not _has_owner_exec_bit(installed.stat().st_mode)
         )
         if found is not None and found > expected:

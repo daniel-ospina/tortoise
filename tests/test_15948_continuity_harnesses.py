@@ -301,8 +301,8 @@ def test_all_eight_harnesses_lockstep_contract_versions():
     """Lockstep contract versions across all 8 harnesses + plugin mirror parity."""
     expected = {
         "claude": 14,
-        "codex": 6,
-        "cursor": 7,
+        "codex": 7,
+        "cursor": 8,
         "pi": 42,
         "openclaw": 4,
         "hermes": 4,

@@ -197,6 +197,28 @@ def test_cursor_install_registers_session_start_flat_idempotently(
     assert settings["capture"]["harnesses"]["cursor"] is True
 
 
+def test_codex_ps1_companion_needs_no_exec_bit(tmp_path, monkeypatch):
+    """The Windows companion runs via `powershell.exe -File`, never executed
+    directly, so a missing POSIX exec bit is not drift.
+
+    Simulated by clearing the exec bits on the installed `.ps1` — Windows
+    `st_mode` carries none and `os.chmod` cannot set them. `detect_install`
+    must stay clean and re-install must be a no-op, not an endless
+    "restored the exec bit" loop."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    assert install_capture("codex", home=home).ok
+    root = home / ".codex"
+    ps1 = root / "hooks" / "tortoise-session-start.ps1"
+    os.chmod(ps1, 0o644)
+
+    assert hook_install.detect_install(root, "codex") == []
+    again = install_capture("codex", home=home)
+    assert again.ok and again.changed is False, again.actions
+    assert not (ps1.stat().st_mode & 0o111)
+
+
 def test_windows_ps1_companion_declares_the_same_contract_and_probe():
     text = CODEX_START_PS1.read_text(encoding="utf-8")
     assert text.startswith("# tortoise-hook-version: 7\n")
