@@ -1889,10 +1889,11 @@ def queue_congestion_apart_from_measured(queue) -> bool | None:
     pending/requested leg) one or more runs were PROVED unborn, which makes `OK`
     unavailable and excludes each proved run from the wait population. In the unborn
     shape live waiters MAY remain (the mixed shape): there the reading was `OK` before
-    the conversion, so by construction it carries no witness of its own (`starved` /
-    `backlogged` share the `min_age_seconds` threshold, so no live waiter reaches the
-    witness set when the verdict was `OK`); in the all-unborn shape `wait_runs` is
-    empty. In neither shape does an independent witness exist. `congests_pr` stays
+    the conversion, so by construction it carries no witness of its own (the witness
+    threshold tracks the clause that gates `OK` — `min_age_seconds` when `pr_running
+    == 0`, `max_pr_wait_seconds` otherwise — so no live waiter reaches the witness
+    set when the verdict was `OK`); in the all-unborn shape `wait_runs` is empty. In
+    neither shape does an independent witness exist. `congests_pr` stays
     `None` for the same readings, so no REPO-WIDE destructive act is authorised on the
     strength of an exclusion — only the per-run exemption, which exists precisely to
     break this deadlock.

@@ -1554,9 +1554,12 @@ class QueueHealth:
             if (self.verdict == PR_NEVER_DISPATCHED and self.pr_never_dispatched
                     and not self.truncated and not self.pending_truncated):
                 return False
-            # The unborn analogue (#10647): a NO-VERDICT-WILL-ARRIVE reading's only
-            # waiters are PROVED unborn (the mirror of never-dispatched on the other
-            # leg), so nothing independent of the target witnesses congestion.
+            # The unborn analogue (#10647): a NO-VERDICT-WILL-ARRIVE reading's waiters
+            # are either PROVED unborn (the all-unborn shape) or live waiters that
+            # cannot be witnesses (the mixed shape came from an `OK` reading, so every
+            # live waiter sits below the witness threshold — `min_age_seconds` when
+            # `pr_running == 0`, `max_pr_wait_seconds` otherwise); nothing independent
+            # of the target witnesses congestion.
             if (self.verdict == NO_VERDICT_WILL_ARRIVE and self.pr_no_verdict
                     and not self.truncated and not self.pending_truncated):
                 return False
