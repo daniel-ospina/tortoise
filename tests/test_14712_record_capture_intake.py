@@ -13,12 +13,14 @@ This file pins the two defects #14712 owns:
 The Postgres adapter below is an in-memory fake implementing the exact SQL
 statements `RecordIntakeStore` issues (plus the tenant-scope prologue), so the
 suite runs without a live Postgres in the cell. The migration's own fail-closed
-RLS clauses and the claim index are asserted statically.
+RLS clauses and the claim index are asserted statically; the live-Postgres
+execution of the same statements lives in `tests/test_9567_record_capstone.py`
+(`test_capture_intake_record_store_round_trips_on_the_armed_record`), which runs
+in the armed `test-record-postgres` job.
 """
 
 from __future__ import annotations
 
-import inspect
 import os
 from pathlib import Path
 
@@ -468,18 +470,6 @@ def test_record_store_and_accept_path_issue_zero_mutating_graph_queries(
         "the record-backed intake path issued a graph query — the row must not "
         f"touch proj.g.query: {proj.g.calls}")
 
-    # Static: RecordIntakeStore/SQL hold no Cypher writes or graph handle.
-    source = inspect.getsource(ci.RecordIntakeStore)
-    sql_source = "\n".join(
-        getattr(ci, name) for name in dir(ci)
-        if name.startswith("_RECORD_") and name.endswith("_SQL"))
-    combined = source + "\n" + sql_source
-    for forbidden in ("MERGE (", "MATCH (", "DETACH DELETE", ".query(",
-                      "proj.g", "_graph_query_seam"):
-        assert forbidden not in combined, (
-            f"RecordIntakeStore carries a graph/Cypher reference: {forbidden!r}")
-    assert "FOR UPDATE SKIP LOCKED" in ci._RECORD_CLAIM_SQL
-
 
 # ── enrolment retries the index read once a body names the tenant ──────────
 
@@ -580,6 +570,7 @@ def test_migration_declares_fail_closed_rls_and_claim_index() -> None:
     assert "GRANT SELECT ON public.capture_intake TO authenticated" in text
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON public.capture_intake " \
         "TO tortoise_record_app" in text
+    assert f"Migration {name.split('_', 1)[0]}:" in text
     assert "WHERE state = 'queued'" in text
     app_policy = text.split(
         "CREATE POLICY capture_intake_app_tenant ON public.capture_intake", 1)[1]

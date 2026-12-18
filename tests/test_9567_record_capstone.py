@@ -1799,6 +1799,98 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
         conn.close()
 
 
+def test_capture_intake_record_store_round_trips_on_the_armed_record(armed):
+    """#14712 — RecordIntakeStore executes its real SQL under the app role/RLS.
+
+    The DB-free suite (`tests/test_14712_record_capture_intake.py`) drives an
+    in-memory cursor, which cannot catch a SQL syntax/type fault, a broken
+    `FOR UPDATE SKIP LOCKED` claim statement, or a missing GRANT. This drives the
+    production store across one full lifecycle against the armed record, as the
+    same non-bypassing `tortoise_record_app` role production connects with.
+
+    Falsifier: remove the authenticated SELECT grant in the migration → the
+    privilege assertion reds; break the claim CTE → `claim_next` raises.
+    """
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise import capture_intake as ci
+
+    org, graph = armed.tenant
+    store = ci.RecordIntakeStore(
+        org_id=org, graph_id=graph, dsn=_app_role_dsn(armed.dsn))
+    tag = uuid.uuid4().hex[:8]
+    base = 1_800_000_000.0
+    first = ci.CaptureIntakeItem(
+        item_id=f"item-{tag}-a", org_id=org, graph="gname",
+        session_id=f"s-{tag}-a", staged_path="/tmp/a",
+        content_sha256="a" * 64, enqueued_at=base)
+    second = ci.CaptureIntakeItem(
+        item_id=f"item-{tag}-b", org_id=org, graph="gname",
+        session_id=f"s-{tag}-b", staged_path="/tmp/b",
+        content_sha256="b" * 64, enqueued_at=base + 1)
+
+    store.put(first)
+    store.put(second)
+    assert store.item_ids() == {first.item_id, second.item_id}
+    assert store.depth() == 2
+    assert store.oldest_queued_at() == base
+    assert store.session_item(first.session_id).item_id == first.item_id
+
+    claimed = store.claim_next(base + 2)
+    assert claimed is not None and claimed.item_id == first.item_id
+    assert claimed.state == ci.IntakeState.EXTRACTING.value
+    assert claimed.attempts == 1
+
+    # Capacity release: requeued with the attempt refunded and a backoff gate.
+    store.release(
+        claimed.item_id, error="capacity", now=base + 3,
+        next_attempt_at=base + 100, terminal=False, refund_attempt=True)
+    claimed_second = store.claim_next(base + 4)
+    assert claimed_second is not None and claimed_second.item_id == second.item_id
+
+    # Parked row: visible as failed, then re-armed after the fast backoff.
+    store.release(
+        second.item_id, error="quota", now=base + 5,
+        next_attempt_at=None, terminal=True)
+    failed = store.rows(state=ci.IntakeState.FAILED.value)
+    assert [row.item_id for row in failed] == [second.item_id]
+    assert store.rearm_failed(
+        base + ci.CAPTURE_INTAKE_REARM_AFTER_S + 6, limit=10) == 1
+
+    # Claim then reclaim a stalled lease.
+    claimed_again = store.claim_next(base + ci.CAPTURE_INTAKE_REARM_AFTER_S + 7)
+    assert claimed_again is not None
+    assert store.reclaim_stale(
+        base + ci.CAPTURE_INTAKE_REARM_AFTER_S + 8
+        + ci.CAPTURE_INTAKE_RECLAIM_AFTER_S) == 1
+
+    for item in store.rows(limit=10):
+        store.complete(item.item_id)
+    assert store.depth() == 0
+
+    # Privilege/RLS posture the migration shipped (catches a missing GRANT).
+    with armed.conn.cursor() as cur:
+        cur.execute(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+            "WHERE oid = 'public.capture_intake'::regclass")
+        assert cur.fetchone() == (True, True)
+        cur.execute(
+            "SELECT grantee, privilege_type "
+            "FROM information_schema.table_privileges "
+            "WHERE table_schema = 'public' AND table_name = 'capture_intake' "
+            "AND grantee IN ('PUBLIC','anon','authenticated','service_role')")
+        privs: dict[str, set[str]] = {}
+        for grantee, privilege in cur.fetchall():
+            privs.setdefault(grantee, set()).add(privilege.upper())
+        assert "PUBLIC" not in privs and "anon" not in privs
+        assert privs.get("authenticated") == {"SELECT"}
+        assert {"SELECT", "INSERT", "UPDATE", "DELETE"} <= privs.get(
+            "service_role", set())
+        cur.execute(
+            "SELECT has_table_privilege('tortoise_record_app', "
+            "'public.capture_intake', 'SELECT,INSERT,UPDATE,DELETE')")
+        assert cur.fetchone()[0] is True
+
+
 def test_D10_a_record_table_without_its_policy_fails_closed(armed):
     """D10: drop one `*_app_tenant` policy → 0 rows and NO exception; put it
     back → the rows return.

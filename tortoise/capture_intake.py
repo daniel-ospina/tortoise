@@ -773,7 +773,8 @@ class MemoryIntakeStore:
 
     ⛔ NOT the production store, and the difference is the whole point of the
     module: a queue held in RAM is lost on restart, which is the exact class of
-    loss the intake exists to remove. Production wires `GraphIntakeStore`.
+    loss the intake exists to remove. Production wires `RecordIntakeStore` when
+    the record is armed, and `GraphIntakeStore` otherwise.
     """
 
     def __init__(self) -> None:
