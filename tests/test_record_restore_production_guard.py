@@ -282,7 +282,7 @@ def test_live_production_restore_requires_exact_confirmation(
         with pytest.raises(TypeError):
             projection.g.query("MATCH (n) DETACH DELETE n",
                                allow_production_graph=graph_name)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="blocked on non-test graph"):
             projection.g.query("MATCH (n) DETACH DELETE n")
         survivors = graph.query(
             "MATCH (p:Point) RETURN p.id").result_set
@@ -307,8 +307,8 @@ def test_live_production_restore_requires_exact_confirmation(
             "an operator-confirmed production wipe logs exactly one WARNING "
             f"naming the target; got {[w.getMessage() for w in warnings]}")
         # The confirmation is reset once the wipe completes: the handle stays
-        # unconditional afterwards.
-        with pytest.raises(RuntimeError):
+        # unconditional afterwards, and L2 (not another RuntimeError) refuses.
+        with pytest.raises(RuntimeError, match="blocked on non-test graph"):
             projection.g.query("MATCH (n) DETACH DELETE n")
         ids = sorted(r[0] for r in graph.query(
             "MATCH (p:Point) RETURN p.id").result_set)

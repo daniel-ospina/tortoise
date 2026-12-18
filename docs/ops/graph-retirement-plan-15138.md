@@ -243,10 +243,11 @@ naturally reach.
 Measured on this tenant: `org_3326…_g_2b7e4c9d…` was hand-deleted, the control-plane row
 stayed **active**, and the graph came back — **71 MB** at the 2026-12-03 in-app reading
 `#15138` records (*"71 MB ← recreated after deletion"*). It is row 3 above, and it is still
-*growing*. The row is a **rebuild target**; the namespace is a cache of it. ⚠️ **Target in
-principle, not yet in practice:** the re-projection door refuses a production-named graph at this
-head (§9.1's `_assert_test_graph` finding), so "the record can rebuild it" is the *design*, and a
-restore door for production names is a precondition this plan does not supply.
+*growing*. The row is a **rebuild target**; the namespace is a cache of it. ✅ **Target, and reachable with an explicit
+operator confirmation:** the re-projection door still refuses a production-named graph by default
+(§9.1's `_assert_test_graph` finding), and `record-restore --confirm-production-graph
+<EXACT_GRAPH_NAME>` (PR #16817 / #16802) admits one only on an exact-name operator confirmation —
+see §9.1.
 
 **Three properties make the product's path safe, and the plan uses them instead of
 re-implementing them:**
@@ -901,24 +902,30 @@ it is what the fleet's `live-v4` trio is bound to (`tt_e7dbea6…`, `tt_a889230�
 `tk_f397e3f…` — the fourth live graph-bound key, `tk_eb30094`, sits on `live-v5`, §4 Step 3), and its projection is a **derived layer** of that record under `#13082`
 — while retiring it is the one move nothing can undo. **(a) it is.**
 
-⛔ **BUT "REVERSIBLE BY REPLAY" IS NOT TRUE AT THIS HEAD, and the earlier revision of this
-paragraph asserted it.** The record→graph re-projection door is
-`FalkorProjection.rebuild_from_record` (`tortoise/projection/__init__.py`; unbounded —
-`limit=None`), and it runs `_assert_test_graph` (L2 of the destructive-op guard,
-`:20741-20745`), which **refuses a graph whose name is not `test_`/`tortoise_test`-prefixed —
-i.e. every production name**. `record_restore` pre-flights the same rule and raises
-`RestoreRefused` (`record_restore.py:493-522`; CLI exit `3`), and `rebuild_all` goes through the
-same wipe. ⚠️ **Pre-WIPE, not pre-write:** the preflight runs on an already-**opened** target
-projection, and opening one is not side-effect-free — it MERGEs a `:Meta {key:'point_fts_v2'}`
-marker and therefore CREATES the graph if it did not exist (`record_restore.py:528-534`;
-`__main__.py:1713-1716` prints exactly that on this refusal). So the refusal costs a `:Meta`
-marker, never restored rows. So `org_{org}_g_2b7e4c9d1a6f8035` **cannot be
-re-projected back today** — the record is authoritative, but no door performs the restore
-for a production graph. ⛔ **That is a GATE on this plan, not a footnote:** nothing may
-shrink, curate or evict `live-v4`'s projection (§9.5 item 3's arming) before a restore door
-exists for its name — otherwise a reversible-looking operation is irreversible. It does not
-change the choice (a): retiring the record is still the only truly final move, which is why
-`live-v4` is kept.
+⛔ **CORRECTED 2026-12-18 — the restore door NOW EXISTS with an explicit operator confirmation
+(PR #16817 / #16802); the earlier revision of this paragraph asserted no door existed.** The
+record→graph re-projection door is `FalkorProjection.rebuild_from_record` (unbounded —
+`limit=None`), and it runs `_assert_test_graph` (L2 of the destructive-op guard), which
+**refuses a graph whose name is not `test_`/`tortoise_test`-prefixed — i.e. every production
+name — by default**. `record_restore.restore_from_record_view` pre-flights the same rule and raises
+`RestoreRefused` (CLI exit `3`), and `rebuild_all` goes through the same wipe. The explicit
+production door is `record-restore --confirm-production-graph <EXACT_GRAPH_NAME>` (API
+`allow_production_graph=<exact name>`): the value must be an exact string match for the resolved
+graph name (no wildcards, prefixes, booleans or whitespace), is validated pre-wipe (the CLI
+validates before `psycopg2`/`FalkorProjection.from_uri`, so a mismatch never opens the target
+graph), and the accepted wipe emits an audit WARNING naming the confirmed graph. The confirmation
+is scoped to the rebuild's own wipe (`_PRODUCTION_WIPE_CONFIRMATION` ContextVar bound around
+`_wipe_all_nodes`), so a raw guarded handle cannot self-authorize a production bulk delete.
+⚠️ **Pre-WIPE, not pre-write:** the unconfirmed preflight still runs on an already-**opened**
+target projection, and opening one is not side-effect-free — it MERGEs a
+`:Meta {key:'point_fts_v2'}` marker and therefore CREATES the graph if it did not exist
+(`__main__.py` prints exactly that on this refusal). So the refusal costs a `:Meta` marker, never
+restored rows. So `org_{org}_g_2b7e4c9d1a6f8035` **can be re-projected back only by an operator
+passing the exact graph name** (`--confirm-production-graph`). ⛔ **The GATE on this plan is
+satisfied for that name by the operator-confirmed door, but nothing may shrink, curate or evict
+`live-v4`'s projection (§9.5 item 3's arming) on the strength of a restore that loses its
+confirmation — the unconfirmed default stays fail-closed.** It does not change the choice (a):
+retiring the record is still the only truly final move, which is why `live-v4` is kept.
 
 Consequence: the end state is `live-v4` **promoted to `kind='default'`** (so the meter,
 the sweep, the ACL and both write paths resolve it — plan §4 Step 2), its **projection
@@ -963,9 +970,9 @@ and recreation of this namespace — a projection younger than the record — bu
 candidate, not a reconciliation**, and it matters for the reversibility claim in §9.1: a
 rebuild writes whatever the record holds, and how much of the projection the record covers is
 exactly what `#15170` measured as **per-graph UNMEASURED** (§6). And even with full coverage,
-the rebuild door would **refuse this graph by name** (§9.1's `_assert_test_graph` finding), so
-shrinking the projection is **not reversible at this head** — a second, independent gate on top
-of §6's coverage gate. Retiring the *record* remains the one move nothing can undo.
+the rebuild door refuses this graph's production name **unless the operator passes the exact
+name** (`--confirm-production-graph`, §9.1), so shrinking the projection is reversible only via
+that explicit operator-confirmed restore — a second gate on top of §6's coverage gate. Retiring the *record* remains the one move nothing can undo.
 
 ⚠️ **The two figures do not close, and the residual is stated rather than smoothed: 415 − 334 =
 81 MB, while the same in-app breakdown attributes 86 MB to the unrowed namespace; 334 − (293 +
@@ -1076,11 +1083,13 @@ measurement and which is code):
    frees capacity, and §2 clause 4 and §5 item 5 both say evicting out of a graph whose record
    coverage is unmeasured **is a deletion**, so this gate is the owner's (`#11469`) and no
    arming clears it; (ii) `#13103`'s arming decision, once (i) lifts; and (iii) **a restore door
-   that admits this graph's name** — at this head `rebuild_from_record` refuses it
-   (`_assert_test_graph`, §9.1), so the shrink is **not** reversible today, and `#13103`'s
-   arming cannot make it so. It is **not** part of the retirement sequence, and it is not the
-   tombstone-and-purge path — but "the record holds the nodes" is not by itself a way back,
-   and this item must not be read as one.
+   that admits this graph's name** — now supplied by PR #16817 / #16802: `record-restore
+   --confirm-production-graph <EXACT_GRAPH_NAME>` admits a production graph only on an explicit
+   exact-name operator confirmation (§9.1), while the unconfirmed default is still refused by
+   `_assert_test_graph`; the shrink is reversible via that operator-confirmed restore. It is
+   **not** part of the retirement sequence, and it is not the tombstone-and-purge path — but
+   "the record holds the nodes" is not by itself a way back, and this item must not be read as
+   one.
 
 ### 9.5 Findings named here, not fixed here (no new issue; recorded as `#15138` asked)
 
