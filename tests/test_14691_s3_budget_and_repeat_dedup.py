@@ -90,10 +90,12 @@ def test_wide_s3_budget_rollover_intermediate_starvation_gate_and_render_cap(mon
 
     # Exact 37 vs 38 budget threshold: 37 stays on narrow reservations (19 queries), 38 unlocks wide + rollover
     b37 = v2.search_graph(sdk, mid_embed, "", max_queries=37)
-    assert b37["query_coverage"]["ran"] == {"point": 10, "event": 3, "object": 6}
+    assert b37["query_coverage"]["ran"] == {
+        "point": 10, "event": 3, "object": 6, "subject": 0}
     assert b37["queries_run"] == 19
     b38 = v2.search_graph(sdk, mid_embed, "", max_queries=38)
-    assert b38["query_coverage"]["ran"] == {"point": 16, "event": 6, "object": 16}
+    assert b38["query_coverage"]["ran"] == {
+        "point": 16, "event": 6, "object": 16, "subject": 0}
     assert b38["queries_run"] == 38
 
     # Mid-Pass-2 failure under wide rollover records LOOKUP_PARTIAL without degrading Pass-1 hits
@@ -143,6 +145,110 @@ def test_wide_s3_budget_rollover_intermediate_starvation_gate_and_render_cap(mon
     assert "- o44 | Goal 44 | core:goal" in rendered_130
     assert "- o119 | Goal 119 | core:goal" in rendered_130
     assert "- o120 | Goal 120 | core:goal" not in rendered_130
+
+
+def test_subject_leg_split_prior_windows_and_subject_attachment_names(monkeypatch):
+    """Subject entities get a dedicated 9-query leg (budget 16/6/9/9), the
+    entity prior window is 10, and enrichment collects aboutSubject names."""
+    queries = v2._derive_queries({
+        "entities": [
+            {"name": "Sales Lead", "kind": "core:role"},
+            {"name": "ColdPath Logistics", "kind": "core:organization"},
+            {"name": "Churn Playbook", "kind": "core:workflow"},
+        ],
+        "events": [], "points": [],
+    }, "")
+    assert queries["subject"] == ["Sales Lead", "ColdPath Logistics"]
+    assert queries["object"] == ["Churn Playbook"]
+    assert [leg for leg, _ in v2._leg_order(queries)] == [
+        "point", "event", "object", "subject"]
+
+    calls: list[tuple[str, int]] = []
+    orig_enrich = v2._enrich_point_priors
+    monkeypatch.setattr(v2, "_is_searchable_backend", lambda mode, sdk=None: True)
+    monkeypatch.setattr(v2, "resolve_backend_mode", lambda: "real")
+    monkeypatch.setattr(v2, "_enrich_point_priors", lambda sdk, rows: None)
+
+    def _fts(_sdk, entity_type, query, limit=3, *, session_id=None):
+        calls.append((entity_type, limit))
+        return []
+
+    monkeypatch.setattr(v2, "_fts_rows", _fts)
+    embed = {
+        "entities": (
+            [{"name": f"subj-{i}", "kind": "core:role"} for i in range(20)]
+            + [{"name": f"obj-{i}", "kind": "core:workflow"} for i in range(20)]
+        ),
+        "events": [{"content": f"ev-{i}"} for i in range(10)],
+        "points": [{"content": f"pt-{i}"} for i in range(20)],
+    }
+    out = v2.search_graph(object(), embed, "", max_queries=40)
+    assert out["query_coverage"]["ran"] == {
+        "point": 16, "event": 6, "object": 9, "subject": 9}
+    assert out["queries_run"] == 40
+    first_limit = {}
+    for entity_type, limit in calls:
+        first_limit.setdefault(entity_type, limit)
+    assert first_limit["point"] == v2._POINT_PRIOR_WINDOW
+    assert first_limit["object"] == v2._ENTITY_PRIOR_WINDOW == 10
+    assert first_limit["subject"] == v2._ENTITY_PRIOR_WINDOW
+    assert first_limit["event"] == 3
+
+    class _Result:
+        def __init__(self):
+            self.result_set = [["p1", ["Acme"], "2026-01-01", "2026-01-01",
+                                ["o1"], ["s1"], ["Sales Lead"]]]
+
+    class _Graph:
+        def ro_query(self, cypher, params=None):
+            assert "collect(DISTINCT s.name)" in cypher
+            return _Result()
+
+    class _Proj:
+        g = _Graph()
+
+    class _SDK:
+        def _get_proj(self):
+            return _Proj()
+
+    rows = [{"id": "p1"}]
+    assert orig_enrich(_SDK(), rows) is None
+    assert rows[0]["about_entities"] == ["Acme"]
+    assert rows[0]["about_subject_entities"] == ["Sales Lead"]
+    assert v2._attachments_preserved(
+        rows[0], {"about_entities": ["Acme", "Sales Lead"]}) is True
+    assert v2._attachments_preserved(
+        rows[0], {"about_entities": ["Acme", "Missing Subject"]}) is False
+
+
+def test_resolution_prompt_cap_identity_fold_and_value_multiset_allowance():
+    """The resolution table caps at 120 with a truncation note; neutral frame
+    possessives no longer break scope; equal value multisets fold unless a
+    shared anchor conflicts."""
+    existing = [{"id": f"o{i}", "name": f"Entity {i}", "kind": "core:organization"}
+                for i in range(130)]
+    prompt = v2._resolution_prompt(existing, ["New One"])
+    assert "- o119 | Entity 119 | core:organization" in prompt
+    assert "- o120 | Entity 120 | core:organization" not in prompt
+    assert "TRUNCATED" in prompt and "130" in prompt
+    small = v2._resolution_prompt(existing[:2], ["New One"])
+    assert "TRUNCATED" not in small
+
+    neutral_a = "NordicFreight's 6pm order cutoff cannot make the morning restaurant slots"
+    neutral_b = "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots"
+    assert v2.hard_never_across_difference(neutral_a, neutral_b) is None
+    assert v2.fold_allowed(neutral_a, neutral_b) is False
+
+    reordered_a = (
+        "Eighteen restaurant accounts are held today, leaving twenty-two "
+        "outstanding against the target of forty.")
+    reordered_b = (
+        "The target is forty restaurant accounts; eighteen are held today "
+        "and twenty-two are outstanding.")
+    assert v2.hard_never_across_difference(reordered_a, reordered_b) is None
+    # A shared anchor bound to different values is still refused.
+    assert v2.hard_never_across_difference(
+        "we have 2 cats and 3 dogs", "we have 3 cats and 2 dogs") == "number"
 
 
 def test_goal_value_rung_matches_restatements_and_refuses_differences():

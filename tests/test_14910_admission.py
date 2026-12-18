@@ -31,6 +31,7 @@ from tortoise.admission import (
     build_raw_source_index,
     classify_kind,
     declared_kind_universe,
+    verify_entity_in_source,
     verify_quote_in_source,
 )
 
@@ -729,6 +730,23 @@ def test_the_measure_tool_counts_a_telemetry_point(tmp_path) -> None:
     row = _measure_tier(path, corpus)
     assert row["points"] == 1, row
     assert row["standalone_minutiae_points"] == 1, row
+
+
+def test_tier4_phrase_threshold_and_stopwords_align_with_noise_scorer() -> None:
+    """Tier-4 phrase grounding requires 0.80 (not 0.75) and shares the noise
+    scorer's content-token stoplist."""
+    index = build_raw_source_index(_raw("alpha gamma beta delta"))
+    # 3 of 4 content tokens = 0.75: below the 0.80 bar now.
+    assert verify_entity_in_source("alpha beta gamma omega", index)[0] is False
+    # 4 of 5 = 0.80 with the head token present: admitted.
+    assert verify_entity_in_source(
+        "alpha beta gamma delta omega", index)[0] is True
+
+    source = build_raw_source_index(_raw("alpha gamma beta"))
+    # "after" is a score stopword -> filtered, leaving the 2/2 phrase grounded.
+    assert verify_entity_in_source("alpha beta after", source)[0] is True
+    # "own" is NOT a score stopword -> counted, so 2/3 falls below the bar.
+    assert verify_entity_in_source("alpha beta own", source)[0] is False
 
 
 @pytest.mark.parametrize("head, plural_head, kind", [
