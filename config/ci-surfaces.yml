@@ -12216,6 +12216,12 @@ surfaces:
   # entry names it); its other subject `tortoise/__main__.py` resolves to `api`,
   # which is why this row is DUAL-REGISTERED there. Hermetic.
   - test_inject_settings.py
+  # #5007 / #11707 / #5095: DUAL-REGISTERED with `api` — `tortoise/commit_schema.py`
+  # resolves to `core` + `onboarding`, not `api`, so the span contract battery was
+  # never selected on the change class it guards. Both files guard the same
+  # commit/span contract; keep the `api` rows beside their selection mapping.
+  - test_commit_schema.py
+  - test_verbatim_span.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry

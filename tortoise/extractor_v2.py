@@ -8164,10 +8164,12 @@ def _turn_text_by_index(edus: list[dict] | None, index: int) -> str:
 def _value_verbatim_span(content: str, quote: str, turn_idx: int | None,
                          edus: list[dict] | None,
                          *, warnings: list[str]) -> tuple[int, int] | None:
-    """#2684: the verbatim source span of a VALUE-BEARING point — the offsets
-    of the point's own ``quote`` inside the resolved source turn, so any
-    consumer can re-read the exact value rather than trusting (or
-    re-searching) a distillation.
+    """#2684/#5007: the verbatim source span of a Point — the offsets of the
+    point's own ``quote`` inside the resolved source turn, so any consumer can
+    re-read the exact source text rather than trusting (or re-searching) a
+    distillation. #5007 widens the address from value-bearing points to every
+    Point with a verbatim quote; a value-bearing point keeps the additional
+    value-address check below.
 
     Only a VERBATIM anchor yields a span. The >=0.6 token-overlap band proves
     a turn is *about* the claim, never that the claim's words are in it — so a
@@ -8181,16 +8183,20 @@ def _value_verbatim_span(content: str, quote: str, turn_idx: int | None,
     silent band pass would leave no trace of the aggregate-numerator class
     this slice exists to protect.
 
-    ⚠️ And a VERBATIM anchor is not yet an address to the VALUE: a quote can
-    be present word-for-word and still OMIT the value (the model quoted the
-    context sentence while the number lives elsewhere in the turn). Stamping
-    those offsets hands a consumer text that holds no value at all — worse
-    than no address, because the consumer cannot tell a value-free span from
-    a value-bearing one, so an enumerate-then-sum numerator silently reads
-    zero instead of reporting that it could not be resolved. The span is
-    therefore stamped only when the text it addresses CARRIES a value; the
-    absence is REPORTED as its own class, so a value that cannot be re-read
-    is a counted outcome rather than an indistinguishable pass.
+    ⚠️ For a VALUE-BEARING point a VERBATIM anchor is not yet an address to
+    the VALUE: a quote can be present word-for-word and still OMIT the value
+    (the model quoted the context sentence while the number lives elsewhere in
+    the turn). Stamping those offsets hands a consumer text that holds no
+    value at all — worse than no address, because the consumer cannot tell a
+    value-free span from a value-bearing one, so an enumerate-then-sum
+    numerator silently reads zero instead of reporting that it could not be
+    resolved. A value-bearing point is therefore stamped only when the text it
+    addresses CARRIES a value; the absence is REPORTED as its own class, so a
+    value that cannot be re-read is a counted outcome rather than an
+    indistinguishable pass. A VALUE-FREE point is the widened #5007 half: its
+    verbatim quote addresses the point's own source words, so it needs no
+    value in the addressed text (and its absence when the quote is not
+    verbatim is still reported).
 
     ⚠️ Reach: the span reaches a consumer only where the read path carries
     point provenance. The eval lane does (#2684 wired it); the PRODUCT ask
@@ -8201,24 +8207,30 @@ def _value_verbatim_span(content: str, quote: str, turn_idx: int | None,
     fallback tiers (``fallback_snapshot`` / ``fallback_tfidf``) keep their lean
     projections, so a DEGRADED hit still carries no provenance.
     """
-    if not _carries_value(content, quote):
-        return None
+    carries = _carries_value(content, quote)
     if turn_idx is None:
         return None          # the anchor failure already warned
     turn_text = _turn_text_by_index(edus, turn_idx)
     span = _verbatim_span_in_turn(turn_text, quote)
     if span is None:
         if quote:
-            warnings.append(
-                f"value-bearing point '{str(content)[:60]}' resolved to turn "
-                f"{turn_idx} by the token-overlap band, not a verbatim anchor "
-                "— it carries no source span (the value cannot be re-read "
-                "verbatim)")
+            if carries:
+                warnings.append(
+                    f"value-bearing point '{str(content)[:60]}' resolved to "
+                    f"turn {turn_idx} by the token-overlap band, not a "
+                    "verbatim anchor — it carries no source span (the value "
+                    "cannot be re-read verbatim)")
+            else:
+                warnings.append(
+                    f"point '{str(content)[:60]}' resolved to turn {turn_idx} "
+                    "by the token-overlap band, not a verbatim anchor — it "
+                    "carries no source span")
         return None
-    if not _carries_value(turn_text[span[0]:span[1]]):
+    if carries and not _carries_value(turn_text[span[0]:span[1]]):
         # Verbatim, but it addresses no value — the quote is the point's
         # context, not its value sentence. Never stamp it: a span that
-        # resolves to value-free text is a false address.
+        # resolves to value-free text is a false address for a VALUE-BEARING
+        # point.
         warnings.append(
             f"value-bearing point '{str(content)[:60]}' resolved verbatim in "
             f"turn {turn_idx}, but the quoted text carries no value — the "
@@ -15775,13 +15787,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             narrative=story_arc or summary)
         if _mentions:
             pt_entry["mentions"] = _mentions
-        # #2684 (Slice B): a VALUE-BEARING point carries the verbatim source
-        # SPAN — the offsets of its own quote inside the resolved turn — so a
-        # consumer can re-read the exact value instead of re-deriving it from
-        # a distillation (the aggregation-numerator class: "300 vs 100",
-        # "$60 vs $12"). Only a VERBATIM anchor yields one; absent = the point
-        # has no address, never a fabricated offset (#5007's all-or-nothing
-        # contract, validated at the commit boundary).
+        # #2684 (Slice B) / #5007: a point carries the verbatim source SPAN —
+        # the offsets of its own quote inside the resolved turn — so a consumer
+        # can re-read the exact source text (and, for a value-bearing point,
+        # the value) instead of re-deriving it from a distillation. Only a
+        # VERBATIM anchor yields one; absent = the point has no address, never
+        # a fabricated offset (#5007's all-or-nothing contract, validated at
+        # the commit boundary).
         _span = _value_verbatim_span(content, quote, turn_idx, edus,
                                      warnings=warnings)
         if _span is not None:
@@ -16201,9 +16213,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 pt_entry["source_turn_id"] = _turn
                 if _verbatim:
                     pt_entry["quote"] = _quote_span
-                # #2684 (Slice B): a MINTED ENDPOINT is a statement Point, so a
-                # VALUE-BEARING one takes the same verbatim-span gate the model
-                # path takes ABOVE, in S1/S2 (``_value_verbatim_span``, stamping at
+                # #2684 (Slice B): a MINTED ENDPOINT is a statement Point, so
+                # it takes the same verbatim-span gate the model path takes
+                # ABOVE, in S1/S2 (``_value_verbatim_span``, stamping at
                 # that build; this site is S5, below). Before this the mint pre-pass never
                 # called the gate: measured, ``src='cut latency by 20%'``
                 # against a turn holding that text stamped NO span while
