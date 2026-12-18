@@ -384,7 +384,6 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
         "predicate": "produces",
         "mechanism": "IMPL",
         "semantics": "produces",
-        "direction": "->",
         "fromKind": "core:goal",
         "toKind": "core:outcome",
         "cardinality": "one_to_many",

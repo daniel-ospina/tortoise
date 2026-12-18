@@ -64,10 +64,14 @@ class _ScriptedConfirmModel:
 
 def test_managed_by_orientation_in_write_path_preserves_relation_guards_abstain():
     """Write path enforces ONTOLOGY §3.6 (`Entity -> Subject`) for `managedBy` (case-
-    insensitively across subject/predicate spellings) while keeping `relation_guards`
-    abstaining (#14304), leaving Subject<->Subject and catch-all/unresolved ends unflipped.
+    insensitively across subject/predicate spellings), leaving Subject<->Subject and
+    catch-all/unresolved ends unflipped.
+
+    #16667 declares a literal `managedBy` row (`dev:issue -> Subject`), so the
+    # #14304 pin's precondition ("until a pack declares a row") is now met and the
+    # declaration leg orients an Entity -> Subject ask instead of abstaining.
     """
-    assert orient_declared_pair("managedBy", "core:naturalPerson", "object").outcome == ABSTAIN
+    assert orient_declared_pair("managedBy", "core:naturalPerson", "object").outcome == "reversed_orientation"
 
     writer = _RecordingWriter()
     warnings: list[str] = []
@@ -110,7 +114,9 @@ def test_managed_by_orientation_in_write_path_preserves_relation_guards_abstain(
     assert res["reoriented"] == 3
     assert len(warnings) == 3
     assert res["edges"][0]["orientation"]["rule"] == RULE_ORIENTATION
-    assert res["edges"][0]["orientation"]["evidence"] == "ontology-3.6-managedBy"
+    assert res["edges"][0]["orientation"]["evidence"] == "declared-endpoint-label"
+    # The fixture's mixed-case `core:NaturalPerson` is not a Subject spelling the
+    # declaration leg recognises, so the case-folding §3.6 fallback still owns it.
     assert res["edges"][1]["orientation"]["evidence"] == "ontology-3.6-managedBy"
     assert res["edges"][2]["orientation"]["evidence"] == "ontology-3.6-ownedBy"
     for idx_edge in (3, 4, 5, 6, 7, 8):

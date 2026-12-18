@@ -480,13 +480,11 @@ ontology:
   - predicate: produces
     mechanism: IMPL
     semantics: produces
-    direction: ->
     fromKind: dev:issue
     toKind: dev:code
   - predicate: produces
     mechanism: IMPL
     semantics: produces
-    direction: ->
     fromKind: dev:pullRequest
     toKind: dev:code
   - predicate: ownedBy

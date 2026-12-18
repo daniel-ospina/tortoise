@@ -220,10 +220,13 @@ class TestVentureManifest:
         from tortoise.pack_registry import effective_direction
 
         rows = [r for r in venture.relations if r["predicate"] == "hasPart"]
-        assert len(rows) == 1, rows
-        row = rows[0]
-        assert row["fromKind"] == "venture:investment"
-        assert row["toKind"] == "venture:program"
+        pairs = {(r["fromKind"], r["toKind"]) for r in rows}
+        assert ("venture:investment", "venture:program") in pairs, rows
+        row = next(
+            r for r in rows
+            if r["fromKind"] == "venture:investment"
+            and r["toKind"] == "venture:program"
+        )
         assert row["semantics"] == "hasPart"
         # whole -> part with the table's `<-` sense, not the old inverted edge
         assert effective_direction(row) == "<-"

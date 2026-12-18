@@ -1006,8 +1006,8 @@
             "structural"
           ],
           "write_path": "structural",
-          "declared_direction": "->",
-          "effective_direction": "->",
+          "declared_direction": null,
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "produces",
@@ -1032,8 +1032,8 @@
             "structural"
           ],
           "write_path": "structural",
-          "declared_direction": "->",
-          "effective_direction": "->",
+          "declared_direction": null,
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "produces",
