@@ -200,6 +200,14 @@ _EP_GUARD_MIN_GRAPH_CLAIMS = 500
 # (measured on 4.20.4 and 6.0.1, see `cypher_guard._predicate_drop_barrier`).
 _EP_ANCHOR_BARRIER = "WITH * "
 
+#: Declared definitional measurement predicates (ONTOLOGY §8, goal-measurement
+#: spine). They are CARRIAGE links — a reading reaches a goal through the
+#: derived judgement, never through these definitional links — so a direct
+#: `:IMPL` edge carrying one is NOT an epistemic factor and must never move the
+#: endpoint's EP confidence. `create_direct_edge` writes the predicate to
+#: `r.label` (the declared domain verb); the overlay keeps the same key.
+_DEFINITIONAL_MEASUREMENT_PREDICATES = frozenset({"measuredBy", "hasTarget"})
+
 
 def _non_operator(var: str) -> str:
     """The absence-or-false non-operator predicate for a Cypher variable.
@@ -2754,7 +2762,7 @@ class TortoiseEP:
                     "       a.status, b.status, "
                     "       coalesce(a.claimClass, 'asserted'), "
                     "       coalesce(b.claimClass, 'asserted'), "
-                    "       labels(a), labels(b)"
+                    "       labels(a), labels(b), r.label"
                 )
                 for _row in self._hop_query(
                     _q, {"ids": _affected_list}, hop=None,
@@ -2764,7 +2772,9 @@ class TortoiseEP:
                     if _row[0] in _seen_dir:
                         continue
                     _seen_dir.add(_row[0])
-                    dir_rows.append(tuple(_row[1:]))
+                    if _row[12] in _DEFINITIONAL_MEASUREMENT_PREDICATES:
+                        continue
+                    dir_rows.append(tuple(_row[1:12]))
         if overlay and ov_direct:
             # Resident direct edges carry no explicit idx in FalkorDB (the
             # bare MERGE writes none), so their key normalizes to 0 while an
@@ -2778,6 +2788,10 @@ class TortoiseEP:
                 _tgt = _edge.get("tgt")
                 _rel = _edge.get("rel")
                 if _rel not in ("IMPL", "NAND"):
+                    continue
+                _edge_pred = _edge.get("label")
+                if (isinstance(_edge_pred, str)
+                        and _edge_pred.strip() in _DEFINITIONAL_MEASUREMENT_PREDICATES):
                     continue
                 if _src not in affected_claims and _tgt not in affected_claims:
                     continue
