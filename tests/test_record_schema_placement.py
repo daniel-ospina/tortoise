@@ -2758,7 +2758,10 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # mapped to a column — so a placement decision here would be an empty map that
     # asserts nothing. `source_edit_binding` (#16378) joins them for the same
     # reason: it is the Source anonymous-retry owner binding, NOT a node table —
-    # it carries no graph property mapped to a column. None of these
+    # it carries no graph property mapped to a column. `capture_intake` (#14712)
+    # joins them as the accepted-capture queue INDEX: it holds a staged-body
+    # pointer and sha256, NOT node columns, so there is no placement for this
+    # checker to decide. None of these
     # is the axis this pin exists for — the readers must agree on every table the
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
