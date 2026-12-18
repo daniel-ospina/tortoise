@@ -114,6 +114,7 @@ from tools.miss_rate_m5 import (  # noqa: E402
     mass_order,
     mb_for_miss,
     resident_ids,
+    retrieval_mode,
     terms_of,
     weighted_sample,
     windows_table,
@@ -194,20 +195,43 @@ def test_the_sampler_and_the_eviction_stream_are_independent():
     assert EVICT_SEED_OFFSET == 1_000_003
 
 
-def test_weighted_sample_draws_without_replacement_and_favours_mass():
+def test_weighted_sample_draws_with_replacement_and_favours_mass():
     rows = [{"id": f"n{i}", "mass": (1000 if i < 5 else 1)} for i in range(500)]
     drawn = weighted_sample(rows, 20, "mass", seed=3)
     ids = [r["id"] for r in drawn]
-    assert len(set(ids)) == len(ids), "sampling is WITHOUT replacement"
     assert len(ids) == 20
-    # The heavy head must dominate the draw — that is the whole point of the
-    # weighted mode. There are only FIVE heavy nodes, so "dominates" means all of
-    # them are in a draw of 20 while a weight-blind sampler would take ~0.02.
+    # The heavy head carries 5000 / 5495 of the mass, so ~18 of 20 draws must be
+    # heavy; a weight-blind sampler would take ~0.2.
     heavy = sum(1 for i in ids if int(i[1:]) < 5)
-    assert heavy == 5, f"only {heavy} of the 5 heavy nodes were drawn"
+    assert heavy >= 15, f"only {heavy} of 20 draws were heavy"
     blind_expectation = 20 * 5 / 500
     assert heavy > blind_expectation * 10, (
         "the sampler is behaving like a uniform draw")
+
+
+def test_weighted_sample_agrees_with_the_true_mass_share():
+    """With replacement, the sampled query set estimates the mass distribution.
+
+    On Zipf(0.95) / n=1000 at F=0.5 the true cold-half share is ~0.109. Without
+    replacement the sampler returned ~0.237 at n=250 and ~0.500 at census n=1000
+    (#14196), because capping each node at one query collapses it to uniform.
+    """
+    masses = zipf_masses(1000, 0.95)
+    rows = [{"id": f"n{i}", "mass": m} for i, m in enumerate(masses)]
+    true_miss = 1.0 - covered_mass(sorted(masses, reverse=True), 0.5)
+    resident = {f"n{i}" for i in range(500)}
+    for n, tol in ((250, 0.04), (1000, 0.02)):
+        drawn = weighted_sample(rows, n, "mass", seed=14015)
+        assert len(drawn) == n
+        miss = sum(1 for r in drawn if r["id"] not in resident) / n
+        assert abs(miss - true_miss) < tol, (
+            f"n={n}: sampled miss {miss:.3f} != true mass share {true_miss:.3f}")
+
+
+def test_retrieval_mode_comes_from_the_legs_not_embedder_availability():
+    assert retrieval_mode({"vector": True}) == "hybrid"
+    assert retrieval_mode({"vector": False}) == "keyword_only"
+    assert retrieval_mode({}) == "keyword_only"
 
 
 def test_weighted_sample_clamps_zero_mass_so_no_node_is_impossible():

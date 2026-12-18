@@ -364,31 +364,42 @@ def resident_ids(ordered_ids: list[str], coverage: float) -> list[str]:
 
 def weighted_sample(rows: list[dict], n: int, weight_key: str | None,
                     seed: int) -> list[dict]:
-    """A query set of ``n`` rows, drawn WITHOUT replacement ∝ ``weight_key``.
+    """A query set of ``n`` rows, drawn WITH replacement ∝ ``weight_key``.
 
-    ``weight_key=None`` is the uniform control (M2's sampler). Weighted draws use
-    the Efraimidis–Spirakis key ``u ** (1/w)``, keeping the ``n`` largest: one
-    pass, exactly ``n`` distinct rows, and deterministic under ``seed`` (which is
-    what makes a re-run comparable rather than merely similar).
+    ``weight_key=None`` is the uniform control (M2's sampler): a seeded shuffle
+    drawn WITHOUT replacement, because M2's query set was a set of distinct
+    nodes. The weighted mode draws each query INDEPENDENTLY ∝ the row's weight —
+    an exact multinomial draw via cumulative weights (``random.choices``) — so
+    a node carrying 2 % of the mass occupies ~2 % of the query set instead of
+    being capped at one query. A without-replacement draw would collapse the
+    sample toward the distinct-node (uniform) reading and lift every arm's
+    ``fault_in_rate`` to ~2x its own curve (#14196).
 
     ⛔ The weight is clamped to >= 1 so a node with zero observed recurrence is
     still DRAWN-able at a low rate rather than becoming impossible. A zero-mass
     node that can never be queried would make ``fault_in_rate`` a rate over a
     population narrowed by the instrument rather than by the corpus.
     """
-    if n >= len(rows):
-        return list(rows)
+    if n <= 0:
+        return []
     if weight_key is None:
         out = list(rows)
         random.Random(seed).shuffle(out)
         return out[:n]
     rng = random.Random(seed)
-    keyed = []
-    for row in rows:
-        w = max(1, int(row.get(weight_key) or 0))
-        keyed.append((rng.random() ** (1.0 / w), row["id"], row))
-    keyed.sort(key=lambda t: (-t[0], t[1]))
-    return [row for _k, _i, row in keyed[:n]]
+    weights = [max(1, int(row.get(weight_key) or 0)) for row in rows]
+    return rng.choices(rows, weights=weights, k=n)
+
+
+def retrieval_mode(legs_seen: dict[str, bool]) -> str:
+    """The retrieval mode a run REPORTS — from the legs that RAN.
+
+    ⛔ Never from embedder AVAILABILITY (``_has_embedder()``): on a box with the
+    embeddings extra installed the instrument still has no dense read — its only
+    retrieval call is ``_tortoise_fts_query`` — so labelling the artifact
+    ``hybrid`` would invert the record's own disclaimer (#14196).
+    """
+    return "hybrid" if legs_seen.get("vector") else "keyword_only"
 
 
 def covered_mass(ordered_masses: list[int], coverage: float) -> float:
@@ -1346,7 +1357,7 @@ def run(args: argparse.Namespace) -> int:
             "legs_seen": dict(sorted(legs_seen.items())),
             #: ⛔ A `keyword_only` run is a figure about the LEXICAL leg, never
             #: about the fused read.
-            "mode": "hybrid" if _has_embedder() else "keyword_only",
+            "mode": retrieval_mode(legs_seen),
         },
         "full_corpus_curves": full_curves,
         "labels": result,
