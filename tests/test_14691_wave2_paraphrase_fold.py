@@ -110,6 +110,10 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we kept the old vendor and our supplier failed"),
         ("we paused for the day the build failed",
          "we paused and the day the build failed"),
+        ("we ship if the build does not fail catastrophically",
+         "we ship if the build does not fail"),
+        ("we ship if the build does not fail in staging",
+         "we ship if the build does not fail"),
         ("the build passed and the tests failed",
          "the tests failed or the build passed"),
         ("the flag is on and the cache is empty",
@@ -266,7 +270,8 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "No Country for Old Men", "No 10 Garden",
                    "first delivery with a validated cold-chain certificate",
                    "last will and testament", "no-show fee", "can opener",
-                   "will smith"):
+                   "will smith", "good will industries", "will smith jr",
+                   "may parker jones", "if insurance group"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved",
                        "No Capital Spend Approved This Quarter",
