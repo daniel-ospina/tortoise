@@ -142,10 +142,10 @@ class _Graph:
                 start = int(params.get("start", 0))
                 limit = int(params["limit"])
                 page = self.nodes[label][start:start + limit]
-                _R.result_set = [[
-                    [key for key, _kind in page],
-                    [kind for _key, kind in page],
-                ]]
+                # One aligned projection, with null kinds PRESERVED inside the
+                # pair — Cypher `collect()` drops nulls, so a pair list is what
+                # keeps later nodes' altitudes from shifting.
+                _R.result_set = [[[[key, kind] for key, kind in page]]]
                 return _R()
         _R.result_set = [[[]]]
         return _R()
@@ -158,23 +158,32 @@ def test_equal_recency_spine_outranks_execution_and_ops(registry):
     assert ALTITUDE_BOOSTER["spine"] <= 2.0, "altitude is soft, not permanent"
 
     graph = _Graph([
+        ("Object", "legacy", None),
         ("Object", "feat", "product-strategy:feature"),
         ("Object", "goal", "core:goal"),
         ("Object", "epic", "dev:epic"),
         ("Object", "code", "dev:code"),
         ("Object", "issue", "dev:issue"),
     ])
-    keys = ("feat", "goal", "epic", "code", "issue")
+    keys = ("legacy", "feat", "goal", "epic", "code", "issue")
     usage = _usage(*((ORG, "Object", key, 3.0) for key in keys))
 
     ranked = rank_from_usage_signal(
         graph, usage, tenant=ORG, now=NOW, registry=registry)
     by_key = {item.key: item for item in ranked}
+    # A null-kind node keeps its position without stealing the next node's
+    # altitude, and a bare ConceptCache resolves kind slugs via resolve_altitude.
+    assert by_key["legacy"].altitude is None
+    assert by_key["legacy"].altitude_booster == 1.0
     assert by_key["feat"].altitude == "spine"
     assert by_key["goal"].altitude == "spine"
     assert by_key["epic"].altitude == "execution"
     assert by_key["code"].altitude == "ops"
     assert by_key["issue"].altitude == "ops"
+
+    via_cache = rank_from_usage_signal(
+        graph, usage, tenant=ORG, now=NOW, registry=registry.concept_cache)
+    assert {item.key: item.altitude for item in via_cache}["feat"] == "spine"
 
     assert by_key["feat"].score == pytest.approx(by_key["goal"].score)
     assert by_key["feat"].score > by_key["epic"].score

@@ -237,9 +237,12 @@ def _altitude_for_kind(raw_kind: Any, registry: Any) -> str | None:
     if (not isinstance(raw_kind, str) or not raw_kind.strip()
             or registry is None):
         return None
-    resolver = getattr(registry, "effective_altitude", None)
+    # Prefer `resolve_altitude` when present: it accepts a kind slug/label, whereas
+    # `ConceptCache.effective_altitude` accepts only a concept ID and would turn a
+    # slug like `dev:code` into a swallowed error (fail-safe, but silently 1.0).
+    resolver = getattr(registry, "resolve_altitude", None)
     if not callable(resolver):
-        resolver = getattr(registry, "resolve_altitude", None)
+        resolver = getattr(registry, "effective_altitude", None)
     if not callable(resolver):
         return None
     try:
@@ -1253,13 +1256,17 @@ def _scan_label(
     quoted_label = _quote_identifier(graph_label(label))
     quoted_prop = _quote_identifier(key_prop_for(label))
     start = offsets.get(label, 0)
+    # ⛔ ONE projection (`collect([key, kind])`), never two parallel `collect()`s:
+    # Cypher `collect()` DROPS nulls, so a single node with no kind property would
+    # shorten the kind list and shift every later node's altitude onto the wrong
+    # key. A list literal is non-null even when its kind element is null.
     result = _graph_query(
         graph,
         f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
         f"WITH n SKIP $start LIMIT $limit "
-        f"RETURN collect(n.{quoted_prop}), "
-        f"collect(coalesce(n.kindConceptId, n.objectKind, n.subjectKind, "
-        f"n.eventKind, n.pointKind, n.documentKind, n.sourceKind))",
+        f"RETURN collect([n.{quoted_prop}, "
+        f"coalesce(n.kindConceptId, n.objectKind, n.subjectKind, "
+        f"n.eventKind, n.pointKind, n.documentKind, n.sourceKind)])",
         {"start": start, "limit": int(limit)},
     )
     rows = getattr(result, "result_set", None) or []
@@ -1268,13 +1275,24 @@ def _scan_label(
     if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
         raise ProjectionPolicyError("missing resident scan page")
     page = rows[0][0]
-    kind_page = (
+    # Legacy/fake two-column shape (separate key and kind lists).
+    legacy_kinds = (
         rows[0][1]
         if len(rows[0]) > 1 and isinstance(rows[0][1], list)
         else None
     )
     entries: list[tuple[str, str | None]] = []
-    for index, value in enumerate(page):
+    for index, item in enumerate(page):
+        if isinstance(item, (list, tuple)):
+            value = item[0] if item else None
+            raw_kind = item[1] if len(item) > 1 else None
+        else:
+            value = item
+            raw_kind = (
+                legacy_kinds[index]
+                if legacy_kinds is not None and index < len(legacy_kinds)
+                else None
+            )
         if value is None:
             continue
         # A node key is a string in the record's identity contract. A non-string
@@ -1287,11 +1305,6 @@ def _scan_label(
                 continue
         if not isinstance(value, str) or not value:
             continue
-        raw_kind = (
-            kind_page[index]
-            if kind_page is not None and index < len(kind_page)
-            else None
-        )
         if isinstance(raw_kind, (bytes, bytearray)):
             try:
                 raw_kind = raw_kind.decode("utf-8")
