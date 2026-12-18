@@ -1348,6 +1348,9 @@ class TestCoMentionIsNotContainment:
             "Harbor includes a report written by Quickstart.",
             "Harbor includes Quickstart's competitors.",
             "Harbor includes Quickstart's rivals.",
+            # Fronted conditional clause, agent-phrase container.
+            "If the plan ships, Harbor contains Quickstart.",
+            "Quickstart is included by users of Harbor.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1406,6 +1409,12 @@ class TestCoMentionIsNotContainment:
             "Quickstart, a feature, is part of Harbor.",
             "Harbor contains search and Quickstart.",
             "Harbor contains search, export, and Quickstart.",
+            "Harbor contains search and Quickstart for teams.",
+            "Harbor contains search and Quickstart in all tiers.",
+            "Harbor includes search and Quickstart for users.",
+            "Harbor's offerings include Quickstart.",
+            "Harbor's offering includes Quickstart.",
+            "Harbor catalog offering includes Quickstart.",
             "Quickstart, the newest capability, is inside Harbor.",
             "Unlike Acme, Harbor contains Quickstart.",
             "Harbor contains Quickstart, which lowers weight when unused.",

@@ -1407,6 +1407,15 @@ _RELATIVE_MARKERS: frozenset[str] = frozenset({
     "which", "that", "who", "whose", "whom",
 })
 
+#: Tokens allowed between a prepositional cue and its immediate object
+#: ("part of Harbor", "contained in the Harbor") — a container buried inside a
+#: larger NP ("included by users of Harbor") is not the cue's object.
+_PREP_OBJECT_ALLOWED: frozenset[str] = frozenset({
+    "in", "by", "within", "of", "to", "the", "a", "an", "as", "its",
+    "this", "that", "these", "those", "our", "their", "his", "her",
+    "into", "on", "at",
+})
+
 #: Containment participles that legitimately sit between the cue and the part
 #: ("capabilities including Quickstart") — other `-ing` forms mark a reduced
 #: relative ("a feature powering Quickstart") which scopes the part out.
@@ -1465,7 +1474,8 @@ def _crosses_relative(tokens: Sequence[str], a: int, b: int,
                 continue
             return True
         if (len(token) > 4 and token.endswith("ing")
-                and token not in _ING_CONTAINMENT):
+                and token not in _ING_CONTAINMENT
+                and token not in _POSSESSIVE_PART_HEADS):
             return True
         if (pos + 1 < len(tokens) and tokens[pos + 1] == "by"
                 and (token.endswith(("ed", "en"))
@@ -1679,6 +1689,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     # includes Harbor") is not the cue's object.
                     container_after = any(
                         0 < j - index <= 4
+                        and all(t in _PREP_OBJECT_ALLOWED
+                                for t in tokens[index + 1:j])
                         and not _contrast_between(tokens, index, j)
                         and not _crosses_relative(tokens, index, j,
                                                   container_tokens)
@@ -2100,16 +2112,37 @@ _CLAUSE_VERB_HINTS: frozenset[str] = frozenset({
 })
 
 
-def _looks_like_verb(token: str) -> bool:
+#: Determiners/prepositions before a plural noun (`for teams`, `in all
+#: tiers`) — an `-s` token there is a noun, not a 3rd-person verb.
+_BEFORE_NOUN_S: frozenset[str] = frozenset({
+    "for", "in", "of", "all", "the", "a", "an", "on", "with", "to",
+    "by", "from", "at", "its", "their", "our", "his", "her", "any",
+    "some", "these", "those", "several", "many", "most", "each",
+    "every", "no", "other",
+})
+
+#: Fronted conditional/subordinate starters whose full clause governs the
+#: main clause (a reduced adjunct like "Once installed" does not).
+_CONDITIONAL_STARTERS: frozenset[str] = frozenset({
+    "if", "unless", "when", "whenever", "once", "while", "whereas",
+    "although", "though", "provided", "assuming", "until", "wherever",
+    "as",
+})
+
+
+def _looks_like_verb(token: str, tokens: Sequence[str], i: int) -> bool:
     """Broad finite-verb signal for a conjunct follower: known auxiliaries /
     cues plus ordinary 3rd-person, past and participial endings ("provides",
-    "handles", "generated")."""
+    "handles", "generated"). A final `-s` word, or one after a preposition /
+    determiner, is a plural noun ("for teams", "in all tiers")."""
     if token in _CLAUSE_VERB_HINTS or token in _CONTAINMENT_VERB_CUES:
         return True
     if len(token) >= 4 and token.endswith(("ed", "ing")):
         return True
     return (len(token) >= 4 and token.endswith("s")
-            and not token.endswith(("ss", "'s")))
+            and not token.endswith(("ss", "'s"))
+            and i + 1 < len(tokens)
+            and (i == 0 or tokens[i - 1] not in _BEFORE_NOUN_S))
 
 
 #: Tokens that open a leading subordinate / adjunct phrase closed by a comma
@@ -2141,8 +2174,9 @@ def _split_clauses(chunk: str) -> list[str]:
     clauses = [parts[0]]
     for i in range(1, len(parts), 2):
         delimiter, following = parts[i], parts[i + 1]
-        tokens = set(_raw_token_seq(following))
-        has_finite = any(_looks_like_verb(t) for t in tokens)
+        follow = _raw_token_seq(following)
+        has_finite = any(_looks_like_verb(t, follow, k)
+                         for k, t in enumerate(follow))
         bare = delimiter.strip()
         if bare == ";":
             split = True
@@ -2152,7 +2186,16 @@ def _split_clauses(chunk: str) -> list[str]:
                 left_tokens & (CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED))
         elif bare == ",":
             left = _raw_token_seq(clauses[-1])
-            split = (bool(left) and left[0] in _LEADING_PHRASE_STARTERS)
+            if not left:
+                split = False
+            elif left[0] in _CONDITIONAL_STARTERS:
+                # A reduced adjunct ("Once installed", "When configured") is
+                # discarded and the main clause asserts; a full subordinate
+                # clause ("If the plan ships", "When Harbor contains …") stays
+                # attached so the block-before guard sees its subordinator.
+                split = len(left[1:]) <= 1
+            else:
+                split = left[0] in _LEADING_PHRASE_STARTERS
         else:
             # A bare conjunction at the START of the sentence has no left
             # clause to split from; keeping it in-clause lets the leading-
