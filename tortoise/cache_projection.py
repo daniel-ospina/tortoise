@@ -876,7 +876,10 @@ def _apply_source_on_create_defaults(
     the fold's `CASE WHEN $stub_completion THEN NULL …` does — a stub mint never
     writes either. The flag is read from the row column, then the legacy/sparse
     key spellings, and only a real bool counts (a placeholder string is not a
-    discriminator).
+    discriminator). A row whose marker is NULL/absent is a DIFFERENT writer
+    (`DocumentCreated` — `_upsert_document` writes neither `externalId` nor a
+    hash-less `contentHash` — or a pre-migration legacy row): nothing is
+    derived, so no `_upsert_source` create default is fabricated on it.
 
     `id` needs no rule here: after #15702 it is the MERGE key, so
     `node_from_row` has already projected it from the contract key.
@@ -896,6 +899,14 @@ def _apply_source_on_create_defaults(
     # The stub-completion discriminator is never a node property. A `props` tail
     # spelling is consumed here (and dropped) in case a foreign/sparse row
     # carries it there; the record column (if present) is authoritative.
+    #
+    # The marker is THREE-STATE: FALSE is an `_upsert_source` CREATOR,
+    # TRUE is a capture STUB COMPLETION, and NULL/absent is "this writer did not
+    # state it" — a `DocumentCreated` row (`_upsert_document` writes neither
+    # `externalId` nor a hash-less `contentHash`) or a pre-migration legacy row.
+    # The `_upsert_source` defaults are applied ONLY on the stated arm, so a
+    # `DocumentCreated` row cannot gain creator-only properties the live node
+    # never had (#9710 review; the issue's scope is `_upsert_source`'s clause).
     row_stub: bool | None = None
     for marker_key in ("stub_completion", "_stub_completion", "stubCompletion"):
         raw_marker = row.get(marker_key)
@@ -907,7 +918,10 @@ def _apply_source_on_create_defaults(
         raw_marker = props.pop(marker_key, None)
         if isinstance(raw_marker, bool) and tail_stub is None:
             tail_stub = raw_marker
-    stub_completion = bool(row_stub if row_stub is not None else (tail_stub or False))
+    marker = row_stub if row_stub is not None else tail_stub
+    if marker is None:
+        return
+    stub_completion = marker is True
 
     url = props.get("url")
     if not isinstance(url, str):
@@ -973,7 +987,16 @@ def fold_on_create_derived_default(
         return False
     probe = dict(props)
     probe.pop(prop, None)
-    rule({}, probe)
+    # Carry any stated discriminator from the merged context as the ROW marker,
+    # so a stub-completion row cannot have its suppressed creator-only defaults
+    # explained as fold defaults (#9710 review).
+    row: dict[str, Any] = {}
+    for marker_key in ("stub_completion", "_stub_completion", "stubCompletion"):
+        raw_marker = probe.get(marker_key)
+        if isinstance(raw_marker, bool):
+            row[marker_key] = raw_marker
+            break
+    rule(row, probe)
     return prop in probe and probe[prop] == value
 
 

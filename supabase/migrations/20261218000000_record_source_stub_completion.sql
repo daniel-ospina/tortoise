@@ -17,9 +17,11 @@
 -- the row. It is a RECORD-ONLY column: `cache_projection._TABLE_BOOKKEEPING`
 -- classifies it as bookkeeping so it never becomes a `:Source` property.
 --
--- NULL means "not stated" (rows written before this migration, and rows from
--- writers that never set the flag — `DocumentCreated`); TRUE is a capture stub
--- completion; FALSE is a creator.
+-- FALSE is an `_upsert_source` creator (`record_projection` writes it for a
+-- `SourceCreated` record that does not state `_stub_completion`); TRUE is a
+-- capture stub completion; NULL means "not stated" (rows written before this
+-- migration, and rows from the other writer — `DocumentCreated`, whose live
+-- clause does not carry the `_upsert_source` creator-only defaults).
 ALTER TABLE public.source
   ADD COLUMN IF NOT EXISTS stub_completion boolean;
 
@@ -28,4 +30,5 @@ COMMENT ON COLUMN public.source.stub_completion IS
   'record completes a stub (suppresses the fold''s creator-only ON CREATE '
   'defaults version=1 and the empty externalId), FALSE for a creator, NULL '
   'when the writer did not state it (legacy rows, DocumentCreated). '
-  'Record-only: never a :Source node property.';
+  'Record-only: never a :Source node property. FALSE=upsert-source creator, '
+  'TRUE=capture stub completion, NULL=not stated.';

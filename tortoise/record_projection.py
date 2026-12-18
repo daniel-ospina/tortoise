@@ -4992,6 +4992,11 @@ def _upsert_statement(
                         "OR source.source_kind = EXCLUDED.source_kind "
                         "THEN COALESCE(source.kind_concept_id, EXCLUDED.kind_concept_id) "
                         "ELSE source.kind_concept_id END")
+            if column == "stub_completion":
+                # A stub-completion marker is sticky: a later record that does
+                # not restate it must never flip TRUE back to a creator FALSE.
+                return ("stub_completion = CASE WHEN source.stub_completion IS TRUE "
+                        "THEN TRUE ELSE EXCLUDED.stub_completion END")
         return f"{column} = EXCLUDED.{column}"
 
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
@@ -9454,9 +9459,19 @@ def _declared_mutations(
         # creator-only defaults without fabricating them on a node the live
         # fold leaves bare. Written only when the payload states it, so a later
         # record that does not re-state the flag cannot clear it.
-        if (node.table == "source" and "_stub_completion" in record
+        if (node.table == "source"
                 and "stub_completion" in columns.get("source", frozenset())):
-            col_values["stub_completion"] = bool(record["_stub_completion"])
+            if "_stub_completion" in record:
+                col_values["stub_completion"] = bool(record["_stub_completion"])
+            elif record_type == "SourceCreated":
+                # #9710 review: mark an `_upsert_source` CREATOR explicitly
+                # (FALSE), so the cache rule can gate the creator-only defaults
+                # on a STATED arm. A `DocumentCreated` row stays NULL: that is
+                # `_upsert_document`'s node, whose live clause writes neither
+                # `externalId` nor a hash-less `contentHash`, so the rule must
+                # not apply `_upsert_source` defaults to it. Legacy
+                # pre-migration rows are also NULL and keep their prior shape.
+                col_values["stub_completion"] = False
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA

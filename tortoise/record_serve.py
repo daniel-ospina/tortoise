@@ -2973,6 +2973,7 @@ def parity_difference(cache_props: Mapping[str, Any],
         FOLD_ON_CREATE_DEFAULTS,
         NODE_TABLES,
         _refused,
+        bookkeeping_columns,
         cache_forbidden_columns,
         episodic_source_declined_properties,
         fold_on_create_derived_default,
@@ -2995,6 +2996,13 @@ def parity_difference(cache_props: Mapping[str, Any],
     # would tell an operator to re-project the very field the deny keeps out.
     not_projectable = cache_forbidden_columns(table) | {
         spelled for column in cache_forbidden_columns(table)
+        for spelled in placement_spellings().get(table, {}).get(column, ())
+    }
+    # Record-side BOOKKEEPING columns are never graph properties, so a raw
+    # record row carrying one (e.g. `source.stub_completion`, #9710) is declared,
+    # not an invention of the record path.
+    bookkeeping = bookkeeping_columns(table) | {
+        spelled for column in bookkeeping_columns(table)
         for spelled in placement_spellings().get(table, {}).get(column, ())
     }
     defaults = FOLD_ON_CREATE_DEFAULTS.get(label, {})
@@ -3109,7 +3117,8 @@ def parity_difference(cache_props: Mapping[str, Any],
         # as #11192 and deliberately NOT fixed here — that class is not the one
         # this change introduces, and the fix is a different decision (the record
         # is not even supposed to carry those names).
-        if field_name in not_projectable or field_name in declined:
+        if (field_name in not_projectable or field_name in declined
+                or field_name in bookkeeping):
             explained[field_name] = value
             continue
         # `#11747` — the MIRROR of the unserved-vector drop, for a caller that

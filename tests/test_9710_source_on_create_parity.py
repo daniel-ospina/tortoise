@@ -27,7 +27,8 @@ from tortoise.source_identity import normalize_source_url
 def test_sparse_source_row_matches_the_folds_on_create_props():
     source_id = "src_sparse_9710"
     url = "https://example.test/a?utm_source=x"
-    node = cp.node_from_row("Source", {"id": source_id, "url": url, "props": {}})
+    node = cp.node_from_row(
+        "Source", {"id": source_id, "url": url, "stub_completion": False, "props": {}})
     props = node.props
 
     assert props["id"] == source_id
@@ -54,6 +55,7 @@ def test_populated_source_row_preserves_every_explicit_value():
         "external_id": "ext-9710",
         "source_kind": "web",
         "is_episodic": False,
+        "stub_completion": False,
     }
     props = cp.node_from_row("Source", {**explicit, "props": {}}).props
 
@@ -70,7 +72,8 @@ def test_populated_source_row_preserves_every_explicit_value():
 def test_a_session_source_row_gets_the_prefix_rule_kind_and_flag():
     session_id = "session:s-parity-9710"
     props = cp.node_from_row(
-        "Source", {"id": "src_sess_9710", "url": session_id, "props": {}}).props
+        "Source", {"id": "src_sess_9710", "url": session_id,
+                   "stub_completion": False, "props": {}}).props
 
     assert props["sourceKind"] == "agentSession"
     assert props["is_episodic"] is True
@@ -94,11 +97,10 @@ def test_a_stub_completion_row_does_not_gain_creator_only_defaults():
     statements = rp.mutations_for(record, org_id="org-9710", graph_id="graph-9710")
     upsert = next(s for s in statements
                   if s.sql.startswith("INSERT INTO public.source ("))
-    assert "stub_completion" in upsert.sql
-    marker_index = upsert.param_columns.index("stub_completion")
-    assert upsert.params[marker_index] is True
+    bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
+    assert bound["stub_completion"] is True
     # The transport key itself never reaches the props tail.
-    assert "_stub_completion" not in upsert.params[-1]
+    assert "_stub_completion" not in bound["props"]
 
     row = {
         "id": "src_stub_9710", "url": "session:s-stub-9710",
@@ -139,3 +141,24 @@ def test_an_explicit_created_at_is_preserved_and_an_absent_one_is_not_fabricated
     absent_subject = cp.node_from_row(
         "Subject", {"id": "sub-9710-absent", "name": "Team", "props": {}}).props
     assert "createdAt" not in absent_subject
+
+
+def test_a_document_created_row_does_not_gain_the_upsert_source_defaults():
+    """`DocumentCreated` is a DIFFERENT writer — its row states no marker arm.
+
+    `_upsert_document` writes neither `externalId` nor a hash-less
+    `contentHash`, so a `DocumentCreated` row (marker NULL/absent) must not
+    inherit `_upsert_source`'s creator-only defaults.
+    """
+    record = {"type": "DocumentCreated", "ts": "2026-12-18T00:00:00Z",
+              "id": "doc-9710", "url": "doc-9710"}
+    statements = rp.mutations_for(record, org_id="org-9710", graph_id="graph-9710")
+    upsert = next(s for s in statements
+                  if s.sql.startswith("INSERT INTO public.source ("))
+    assert "stub_completion" not in upsert.param_columns
+
+    row = {"id": "doc-9710", "url": "doc-9710", "source_kind": "document",
+           "stub_completion": None, "props": {}}
+    props = cp.node_from_row("Source", row).props
+    assert "externalId" not in props
+    assert "contentHash" not in props
