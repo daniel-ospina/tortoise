@@ -3794,7 +3794,11 @@ def _union_prewipe_snapshot(leftover: dict | None, fresh: dict) -> dict:
 #        the ONLY layer and it deliberately lets the embedded and
 #        test-named-server cases through without a token. On a server graph the
 #        name remains NECESSARY — L2 refuses a real-looking graph
-#        (`prod_tortoise`, `team_<id>`) even when an L1 opt-in was given.
+#        (`prod_tortoise`, `team_<id>`) even when an L1 opt-in was given,
+#        unless the exact resolved graph name is confirmed by the operator
+#        (`allow_production_graph`, #16802) — a confirmation scoped to the
+#        rebuild's own wipe by `_wipe_all_nodes`'s ContextVar, never a
+#        raw-handle keyword.
 #        That is deliberate (#2944 evaluated replacing L2 with an explicit
 #        disposable registry and chose the per-call token as the structural
 #        gate); L2 was kept because removing it would refuse strictly less
@@ -23621,7 +23625,10 @@ class FalkorProjection(
         L1 (#2944) enforces the caller's explicit per-call opt-in; the wipe
         itself then still passes L2 (`_assert_test_graph` via the guarded
         handle), so a non-disposable graph is refused even when L1 was
-        satisfied.
+        satisfied — unless the exact resolved graph name is confirmed by the
+        operator (`allow_production_graph`, #16802), which this method binds
+        around its own wipe through `_PRODUCTION_WIPE_CONFIRMATION` and logs
+        once before executing.
         """
         self._assert_destructive_confirmed(confirm_destructive, operation)
         # L2: name/embedded check. Redundant with _GuardedGraph.query below
@@ -23642,10 +23649,12 @@ class FalkorProjection(
             allow_production_graph=allow_production_graph,
         )
         if confirmed_production:
-            # Log the operator-confirmed parameter, NOT the URI-derived graph
-            # name (equal by the exact-match check in `_assert_test_graph`):
-            # it does not carry the credential-adjacent value CodeQL flags as
-            # a password leak. One line per wipe, at the wipe site.
+            # Log the operator-supplied confirmation parameter (the audited
+            # value) rather than the URI-derived `self._graph_name`: the two
+            # are equal by the exact-match check in `_assert_test_graph`, and
+            # logging the caller-supplied parameter keeps the URI-derived
+            # value out of the log (the CodeQL clear-text-logging surface).
+            # One line per wipe, at the wipe site.
             logger.warning(
                 "Graph guard: operator-CONFIRMED production graph %r via "
                 "exact name match (%s) — allowing destructive bulk operation",

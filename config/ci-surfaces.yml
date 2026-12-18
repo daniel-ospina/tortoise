@@ -1572,6 +1572,13 @@ surfaces:
   # `__main__.py`-only diff (the #1349/#2938/#3154 silent-drop class). The file
   # is NOT in `carve_out:` — it rides in `test_files`.
   - test_9556_record_restore_verb.py
+  # #16802: DUAL-REGISTERED with `core` for the #9556 reason exactly — its
+  # subject is the production-graph confirmation guard in `record_restore.py` /
+  # `projection/__init__.py` plus the `--confirm-production-graph` CLI verb in
+  # `tortoise/__main__.py`, which is an EXACT `api` SOURCE_PATTERN that REPLACES
+  # the `core` fallback. Measured: `ci_selection.py --changed-files
+  # tortoise/__main__.py` omitted this file before this row.
+  - test_record_restore_production_guard.py
   # #14907 (this PR): the `record` verb's on/off surface, the same argument as the
   # #9556 row above — its subject is `tortoise/__main__.py` (the `record`/`record
   # off` verbs and the `capture_install` seams they call), which is an EXACT `api`
@@ -10754,6 +10761,10 @@ surfaces:
   # refusals and the exit-code contract — matches no SOURCE_PATTERN, so a
   # readers-only diff falls through to `core` and this row carries the pins.
   - test_9556_record_restore_verb.py
+  # #16802: DUAL-REGISTERED with `api` (above) for the same reason — a
+  # mechanism-only diff on `record_restore.py` / `projection/__init__.py` falls
+  # through to `core`.
+  - test_record_restore_production_guard.py
   # #7950 (capstone S2 evidence) / PR #8609 review finding 3: the end-to-end
   # chain probe's RECONCILIATION READERS must map the REAL property sets. They
   # originally returned `{}` per key, which made `field_mismatches`
@@ -15430,6 +15441,7 @@ durations:
   test_15138_filing_quality.py: 2.0  # new in #15138 (the filing-quality measurement), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_15138_retirement_gates.py: 2.0  # new in #15138 (the retirement gates), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door), flat DEFAULT_FAST_WEIGHT until a sweep measures it
+  test_record_restore_production_guard.py: 2.0  # new in #16802, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Dual-registered `api` + `core`, so the row must EXIST ("a default is not a reading").
   test_capture_intake.py: 2.0  # new in #14342 (the queue), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14718_doc_parser_and_bulk_ingest.py: 3.1  # new in #14718. Hermetic: the documents are assembled in memory by `tools/measure_doc_corpus.py` (no fixture blobs, no network), and the graph is a per-test embedded FalkorDBLite. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
   test_15761_tabular_ingest.py: 8.6  # new in #15853 (#15761 Slice 3); flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Dual-registered on `api` + `core` and listed in `ROWED_BY_THIS_FOLD`. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0

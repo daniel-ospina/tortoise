@@ -234,16 +234,28 @@ def test_production_confirmation_is_scoped_to_the_wipe_and_always_reset():
             if self.fail:
                 raise RuntimeError("wipe failed")
 
+    # The guard itself refuses every inexact non-None value pre-wipe.
+    for bad in ("org_prod", "org_other", " org_prod_123 ", "org_prod_123*",
+                "", "   ", True):
+        proj.g = _G()
+        with pytest.raises(RuntimeError):
+            proj._wipe_all_nodes(confirm_destructive=True, operation="test",
+                                 allow_production_graph=bad)
+        assert seen == []
+        assert _PRODUCTION_WIPE_CONFIRMATION.get() is None
+
     proj.g = _G()
     proj._wipe_all_nodes(confirm_destructive=True, operation="test",
                          allow_production_graph=PRODUCTION_GRAPH)
     assert seen == [PRODUCTION_GRAPH]
     assert _PRODUCTION_WIPE_CONFIRMATION.get() is None
 
+    seen.clear()
     proj.g = _G(fail=True)
     with pytest.raises(RuntimeError, match="wipe failed"):
         proj._wipe_all_nodes(confirm_destructive=True, operation="test",
                              allow_production_graph=PRODUCTION_GRAPH)
+    assert seen == [PRODUCTION_GRAPH]
     assert _PRODUCTION_WIPE_CONFIRMATION.get() is None
 
 

@@ -4746,6 +4746,22 @@ python -m tortoise record-restore … --json
 write nothing — the destructive no-op this verb exists to prevent — so it is
 refused before the target graph is even opened.
 
+**Restoring into a production graph name.** The L2 wipe guard refuses a server
+graph whose name does not start with `test_`/`tortoise_test` (`org_<id>`,
+`g_<id>`, `live-v4`) with exit `3`, before any write. To restore into a
+production graph deliberately, pass an exact-name confirmation:
+
+```bash
+python -m tortoise record-restore … --cache-graph <exact graph> \
+    --confirm-production-graph <exact graph>
+```
+
+The value must be **exactly** the resolved cache graph name (string equality —
+empty, whitespace, wildcard, prefix and mismatched values are refused pre-wipe,
+before the target graph is opened). A confirmed wipe emits one `WARNING` from
+the graph guard naming the confirmed graph before executing, and the default
+without the flag remains fail-closed (exit `3`).
+
 **Exit codes — the next step keys on the code, not on the log:**
 
 | code | meaning | next step |
@@ -4915,7 +4931,10 @@ Ordinary `record-reconcile` can exclude cold keys, so a clean result alone
 cannot prove a full refill. Recovery checks **all graph-tier node keys and
 placed values** for the scope, including cold keys. It changes only the
 residency marker. It neither checks relations nor repairs data. Never use
-the destructive `record-restore` on a production graph.
+the destructive `record-restore` on a production graph without the explicit
+exact-name confirmation (`--confirm-production-graph <EXACT_GRAPH_NAME>`, §9)
+— unconfirmed production restores are refused pre-wipe, and an unverified
+refill should never wipe the cache in the first place.
 
 1. Stop and drain **all** writers to the record and cache, including workers,
    rebuilds and evictors. Prevent graph drops and remapping through verification.
