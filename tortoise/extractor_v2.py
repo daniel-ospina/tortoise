@@ -13270,8 +13270,18 @@ def noop_fold_allowed(old_content: str, content: str, *,
     if overlap is None:
         overlap = _token_overlap(old_content, content)
     band = gate or boundary_difference is None
-    return bool((overlap >= NOOP_MIN_OVERLAP and band)
-                or (_subset_fold_band(old_content, content) and band))
+    admitted = bool((overlap >= NOOP_MIN_OVERLAP and band)
+                    or (_subset_fold_band(old_content, content) and band))
+    if admitted:
+        # #14691 review: the fold path must feed the #5329/#10626
+        # vocabulary-gap census the same way `_boundary` did on the old
+        # lexical arm — an admitted fold records its absorbed one-sided
+        # content tokens on the run's receipt.
+        absorbed = sorted(_content_tokens(old_content)
+                          ^ _content_tokens(content))
+        if absorbed:
+            _record_vocabulary_gap(absorbed)
+    return admitted
 
 
 def _noop_multi_site_substitution(a: str, b: str) -> bool:
@@ -13286,19 +13296,32 @@ def _noop_multi_site_substitution(a: str, b: str) -> bool:
     if not sa or not sb:
         return False
     blocks: list[tuple[int, int, list[str], list[str]]] = []
+    inserted = deleted = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
             None, sa, sb, autojunk=False).get_opcodes():
         if tag == "replace":
             blocks.append((i2 - i1, j2 - j1, sa[i1:i2], sb[j1:j2]))
+        elif tag == "insert":
+            inserted += j2 - j1
+        elif tag == "delete":
+            deleted += i2 - i1
     if not blocks:
         return False
-    if len(blocks) >= 2 and any(ra == 1 and rb >= 2
+    # Orientation-independent: an expanded single token in EITHER direction is
+    # a substitution spread across sites.
+    if len(blocks) >= 2 and any(min(ra, rb) == 1 and max(ra, rb) >= 2
                                for ra, rb, _ta, _tb in blocks):
         return True
     if len(blocks) == 1:
         ra, rb, ta, tb = blocks[0]
-        return bool(ra >= 2 and rb >= 2 and ra != rb
-                    and not (set(ta) & set(tb)))
+        if set(ta) & set(tb):
+            return False
+        if ra >= 2 and rb >= 2 and ra != rb:
+            return True
+        # A candidate-side expansion (`red` → `blue and green`) with no other
+        # change: the candidate adds distinguishing material a fold would drop.
+        if not inserted and not deleted and ra == 1 and rb >= 2:
+            return True
     return False
 
 

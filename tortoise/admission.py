@@ -750,6 +750,13 @@ _CLAIM_MODALS: frozenset[str] = frozenset({
 })
 
 
+def _claim_base_verb_like(word: str) -> bool:
+    """Heuristic base-verb shape: not a plural noun ending in -s/-es/-ies."""
+    return bool(word) and not (
+        word.endswith("ies") or word.endswith("es")
+        or (word.endswith("s") and not word.endswith("ss")))
+
+
 def _claim_body_after_leading(tokens: list[str]) -> bool:
     """True when a lowercase leading negator/auxiliary opens clause material.
 
@@ -826,7 +833,7 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     # A Title-Case modal followed by a pronoun subject is a clause
     # (`Can We Ship This Widget`); a proper name's modal is not followed by a
     # pronoun (`May the Force`, `Will Smith`).
-    if (len(raw_words) >= 3 and not first_lower
+    if (len(raw_words) >= 3
             and raw_words[0].lower() in _CLAIM_MODALS
             and raw_words[1].lower() in {"i", "we", "you", "they", "he",
                                          "she", "it"}):
@@ -841,18 +848,36 @@ def is_claim_shaped_entity_name(name: object) -> bool:
                     and tokens[idx + 1] in {"and", "or"}):
                 continue
             if t in _CLAIM_MODALS:
-                # A lowercase modal is a predicate only in aux position: after
-                # a subject pronoun/determiner, or before a negator/auxiliary.
+                # A lowercase modal is a predicate in aux position: after a
+                # subject pronoun/determiner, before a negator/auxiliary, after
+                # a determiner-led subject, or before a base-verb-shaped word.
                 # Otherwise it is a noun in a name (`good will industries`,
                 # `will smith jr`, `may parker jones`).
                 prev = tokens[idx - 1] if idx > 0 else ""
                 nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
-                if (prev not in _CLAIM_MODAL_SUBJECTS
-                        and nxt not in {"not", "no", "never", "be", "have", "do"}):
+                det_subject = (idx >= 2 and tokens[0] in {
+                    "the", "a", "an", "this", "that", "these", "those"})
+                if not (idx > 0
+                        and (prev in _CLAIM_MODAL_SUBJECTS
+                             or nxt in {"not", "no", "never", "be",
+                                        "have", "do"}
+                             or det_subject
+                             or (first_lower and _claim_base_verb_like(nxt)))):
                     continue
             return True
         if idx > 0 and t in _CLAIM_TITLE_CASE_FINITE:
             return True
+        if (t in _CLAIM_MODALS and idx > 0 and len(tokens) >= 3):
+            # Title-Case modal in clause position: determiner-led subject (`The
+            # Build Will Pass`), or a plural subject followed by a base verb
+            # (`Dogs Can Swim`), keeping `Good Will Industries` admitted.
+            prev = tokens[idx - 1]
+            nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+            det_subject = (idx >= 2 and tokens[0] in {
+                "the", "a", "an", "this", "that", "these", "those"})
+            if (det_subject or prev.endswith("s")) \
+                    and _claim_base_verb_like(nxt):
+                return True
     connective_words = [w.lower() for w in raw_words if w.islower()]
     # A leading `if`/`when` in a noun phrase (`if insurance group`) is not a
     # clause connective when the body carries no clause material.

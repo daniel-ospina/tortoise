@@ -138,6 +138,10 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we did not ship 1,000 crates and boxes"),
         ("we ship widgets to Europe and store crates",
          "we ship gadgets and tools to Europe and store boxes"),
+        ("we ship gadgets and tools to Europe and store boxes",
+         "we ship widgets to Europe and store crates"),
+        ("we ship the red widget to the store and hold the rest",
+         "we ship the blue and green widget to the store and hold the rest"),
         ("we do not ship widgets, we sell red units",
          "we do not ship widgets, we sell blue crates and boxes"),
         ("delivery capacity and the binding limit are set by the wholesale "
@@ -302,7 +306,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                        "No Capital Spend Approved This Quarter",
                        "Do Not Ship This Widget", "Can We Ship This Widget",
                        "Will We Approve This Spend",
-                       "Should We Buy More Stock"):
+                       "Should We Buy More Stock", "The Build Will Pass",
+                       "Dogs Can Swim", "The Deploy Must Ship",
+                       "the build will pass", "will we ship"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
 
     # A pack-authored kind is never claim-shape-gated, even when its local name
