@@ -14,6 +14,7 @@ bounded SKOS `Concept.behavior.altitude` multiplier (`#10061` / `#16667`):
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -68,9 +69,9 @@ class _Graph:
 
     name = "org_16668_g"
 
-    def __init__(self, nodes: list[tuple[str, str, str]]) -> None:
-        # label -> [(key, kind)]
-        self.nodes: dict[str, list[tuple[str, str | None]]] = {}
+    def __init__(self, nodes: list[tuple[str, str, object]]) -> None:
+        # label -> [(key, kind)] where kind is a slug or a {prop: value} map.
+        self.nodes: dict[str, list[tuple[str, object]]] = {}
         for label, key, kind in nodes:
             self.nodes.setdefault(label, []).append((key, kind))
         self.deleted: list[str] = []
@@ -142,15 +143,25 @@ class _Graph:
                 start = int(params.get("start", 0))
                 limit = int(params["limit"])
                 page = self.nodes[label][start:start + limit]
+                # Emulate Cypher `coalesce(...)`: first listed property present.
+                match = re.search(r"coalesce\(([^)]*)\)", statement)
+                props = re.findall(r"n\.(\w+)", match.group(1)) if match else []
+                resolved = []
+                for key, kind in page:
+                    if isinstance(kind, dict):
+                        kind = next(
+                            (kind[p] for p in props if kind.get(p) is not None),
+                            None)
+                    resolved.append([key, kind])
                 # Mimic OpenCypher `collect()`: a pair list `collect([k, kind])`
                 # is non-null even when `kind` is null, whereas a separate
                 # `collect(kind)` drops nulls unless coalesced to a non-null.
                 if "collect([" in statement:
-                    _R.result_set = [[[[key, kind] for key, kind in page]]]
+                    _R.result_set = [[resolved]]
                 else:
                     _R.result_set = [[
-                        [key for key, _kind in page],
-                        [kind for _key, kind in page if kind is not None],
+                        [key for key, _kind in resolved],
+                        [kind for _key, kind in resolved if kind is not None],
                     ]]
                 return _R()
         _R.result_set = [[[]]]
@@ -198,6 +209,28 @@ def test_equal_recency_spine_outranks_execution_and_ops(registry):
     # Coldest-first order puts both ops objects ahead of the spine objects.
     order = [item.key for item in ranked]
     assert order.index("code") < order.index("epic") < order.index("feat")
+
+
+def test_document_genre_altitude_beats_generic_source_kind(registry):
+    """A :Source document resolves its genre altitude, not core:document."""
+    graph = _Graph([
+        ("Source", "research-doc", {
+            "kindConceptId": "cpt_core_document", "documentKind": "research"}),
+        ("Source", "brief-doc", {
+            "kindConceptId": "cpt_core_document", "documentKind": "brief"}),
+        ("Source", "diary", {
+            "kindConceptId": "cpt_core_document", "documentKind": "transcript"}),
+    ])
+    usage = _usage(*((ORG, "Source", k, 2.0)
+                      for k in ("research-doc", "brief-doc", "diary")))
+    ranked = rank_from_usage_signal(
+        graph, usage, tenant=ORG, now=NOW, registry=registry)
+    by_key = {item.key: item for item in ranked}
+    assert by_key["research-doc"].altitude == "spine"
+    assert by_key["brief-doc"].altitude == "execution"
+    assert by_key["diary"].altitude == "ops"
+    assert (by_key["research-doc"].score > by_key["brief-doc"].score
+            > by_key["diary"].score)
 
 
 def test_fresh_daily_ops_outranks_old_untouched_spine(registry):

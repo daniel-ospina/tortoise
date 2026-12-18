@@ -1265,8 +1265,9 @@ def _scan_label(
         f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
         f"WITH n SKIP $start LIMIT $limit "
         f"RETURN collect([n.{quoted_prop}, "
-        f"coalesce(n.kindConceptId, n.objectKind, n.subjectKind, "
-        f"n.eventKind, n.pointKind, n.documentKind, n.sourceKind)])",
+        f"coalesce(n.objectKind, n.subjectKind, n.pointKind, n.eventKind, "
+        f"n.documentKind, n.genreConceptId, n.kindConceptId, "
+        f"n.sourceKind)])",
         {"start": start, "limit": int(limit)},
     )
     rows = getattr(result, "result_set", None) or []
