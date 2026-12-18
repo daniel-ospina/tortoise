@@ -739,6 +739,27 @@ _CLAIM_TITLE_CASE_FINITE: frozenset[str] = frozenset({
     "is", "are", "was", "were", "be", "been", "being", "am",
     "has", "have", "had", "does", "did",
 })
+_CLAIM_MODALS: frozenset[str] = frozenset({
+    "will", "would", "can", "cannot", "could", "should", "must",
+    "may", "might", "shall",
+})
+
+
+def _claim_body_after_leading(tokens: list[str]) -> bool:
+    """True when a lowercase leading negator/auxiliary opens clause material.
+
+    Without a finite predicate, connective or participial head the rest is a
+    noun phrase (`no show policy`, `can opener`), not a claim.
+    """
+    if any(t in _CLAIM_FINITE_PREDICATE for t in tokens[1:]):
+        return True
+    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(tokens[1:])):
+        return True
+    last = tokens[-1]
+    return bool(last in _CLAIM_IRREGULAR_PARTICIPLES
+                or last in _CLAIM_REGULAR_PARTICIPLES)
+
+
 _CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
     "ltd.", "inc.", "co.", "corp.", "plc.", "llc.", "jr.", "sr.", "st.",
 })
@@ -781,13 +802,22 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     # punctuation (`Washington, D.C.`).
     raw_words = re.findall(r"[A-Za-z0-9]+", raw)
     lower_words = {w.lower() for w in raw_words if w.islower()}
+    first_raw = raw.split()[0]
+    first_lexeme = first_raw.strip(".,;:!?\"'()[]{}").lower()
     first_lower = bool(raw_words and raw_words[0].islower())
-    if tokens[0] in _CLAIM_LEADING_BLOCK and first_lower:
+    if (tokens[0] in _CLAIM_LEADING_BLOCK and first_lower
+            and len(tokens) >= 3 and first_lexeme in _CLAIM_LEADING_BLOCK
+            and _claim_body_after_leading(tokens)):
         return True
     for idx, t in enumerate(tokens):
         if t not in _CLAIM_FINITE_PREDICATE:
             continue
-        if t in lower_words:
+        if t in lower_words and len(tokens) >= 3:
+            # A modal beside a coordination is a NOUN (`last will and
+            # testament`, `rock and roll`), not a clause predicate.
+            if (t in _CLAIM_MODALS and idx + 1 < len(tokens)
+                    and tokens[idx + 1] in {"and", "or"}):
+                continue
             return True
         if idx > 0 and t in _CLAIM_TITLE_CASE_FINITE:
             return True
@@ -879,7 +909,8 @@ def _ordered_phrase_grounded(content_tokens: Sequence[str],
     # the substantive phrase only (`capital spend approval`).
     order_tokens = [
         t for t in content_tokens
-        if t not in _WRAPPER_HEADS
+        if t not in _PHRASE_QUANTITY_WORDS
+        and t not in _WRAPPER_HEADS
         and _light_stem(t) not in _WRAPPER_HEAD_STEMS] or list(content_tokens)
     matched = 0
     cursor = 0
@@ -947,8 +978,7 @@ def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
     # the PHRASE test; a value that IS the entity ("210 ms") still falls back to
     # the full token list below, and the telemetry gate owns that case.
     content_tokens = [t for t in content_tokens
-                      if not t.isdigit() and t not in _NUMBER_WORDS
-                      and t not in _PHRASE_QUANTITY_WORDS]
+                      if not t.isdigit() and t not in _NUMBER_WORDS]
     if not content_tokens:
         content_tokens = [t for t in tokens if t not in _STOPWORDS] or tokens
     if len(content_tokens) >= 2:

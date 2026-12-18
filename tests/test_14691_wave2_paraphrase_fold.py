@@ -56,6 +56,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "chain held below four degrees.",
          "Each restaurant account needs a morning delivery slot with the cold "
          "chain held below four degrees."),
+        ("we ship if the build passes by 6pm",
+         "we ship if the build passes by six pm"),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -81,6 +83,12 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "the deploy did not fail catastrophically in staging"),
         ("the dog chased the cat in the park",
          "the cat chased the dog in the park today"),
+        ("the cat chased the dog in the park",
+         "the dog chased the cat in the park now"),
+        ("the cat chased the dog in the park",
+         "the dog chased the cat in a park"),
+        ("we ship if the build passes",
+         "we ship if the build passes and the tests pass"),
         ("the build passed and the tests failed",
          "the tests failed or the build passed"),
         ("the flag is on and the cache is empty",
@@ -104,6 +112,12 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         decision, record = _fold_pair(prior, candidate)
         assert decision.outcome not in svc.FOLD_OUTCOMES, (prior, candidate)
         assert record.decision != "NOOP", (prior, record.decision)
+
+    # A marker-bearing claim with an added qualifier is not an UPDATE/supersede
+    # rival (the shared-content fold softening is fold-guard-only).
+    assert v2.supersede_allowed(
+        "the cache is not the problem",
+        "the cache is not the problem in staging") is False
 
 
 def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
@@ -199,7 +213,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "That Place", "Will of the People", "May the Force",
                    "U.S.", "Washington, D.C.", "Yahoo!", "Ph.D.",
                    "No Country for Old Men", "No 10 Garden",
-                   "first delivery with a validated cold-chain certificate"):
+                   "first delivery with a validated cold-chain certificate",
+                   "last will and testament", "no-show fee", "can opener",
+                   "will smith"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
