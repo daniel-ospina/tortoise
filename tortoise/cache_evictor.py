@@ -196,11 +196,12 @@ reads, or accept that bound.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Lock
@@ -716,6 +717,13 @@ def _delete_nodes(
             snapshot_out["invalidated"] = outcome
         return outcome
 
+    def _forget_rehydrate_resident(graph_name: Any,
+                                   keys: Iterable[str] | None = None) -> None:
+        with contextlib.suppress(Exception):
+            from tortoise import cache_rehydrate
+
+            cache_rehydrate.forget_resident(graph_name, keys)
+
     # Readback can race a reset. Check coverage in the mutation itself,
     # including a second marker or a partial marker claiming any hot keys.
     guard = ""
@@ -763,12 +771,15 @@ def _delete_nodes(
         # now name a node that is gone. Invalidate before the caller turns this into a
         # `delete_unverified` report and re-raises nothing.
         _invalidate(True)
+        _forget_rehydrate_resident(target, None)
         raise
     removed = int(result.result_set[0][0]) if result.result_set else 0
     # ⛔ `removed` from the STATEMENT. A statement that removed nothing introduced no
     # staleness, and a pass that skipped eviction must not blank a warm snapshot for
     # nothing (`None` = not needed).
     invalidated = _invalidate(bool(removed))
+    if removed > 0:
+        _forget_rehydrate_resident(target, [item["key"] for item in payload])
     survivors: set[int] = set()
     if removed != len(payload):
         # One extra read, only on the divergent path: name exactly which candidates

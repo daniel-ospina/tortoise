@@ -1553,6 +1553,29 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
         return None
 
 
+def _enqueue_rehydration(sdk, *, org_id: str, graph_id: str, label: str,
+                         keys: list[str], verify_absent: bool = False) -> None:
+    """Best-effort, non-blocking admission of hot faulted-in hits (#16698).
+
+    Never raises: promotion is a background cache repair and must not slow or
+    break the search read that observed the miss. `verify_absent=True` is for
+    record-first reads (which do not probe the cache synchronously), so the
+    background worker verifies residency before hydrating.
+    """
+    if not keys:
+        return
+    try:
+        from . import cache_rehydrate
+
+        cache_rehydrate.enqueue_rehydration(
+            sdk, org_id=org_id, graph_id=graph_id,
+            items=[(label, key) for key in keys],
+            tenant_id=_sdk_read_tenant_id(sdk),
+            verify_absent=verify_absent)
+    except Exception:  # noqa: BLE001, RUF100 — a repair must never break a read
+        _logger.debug("cache rehydrate enqueue failed", exc_info=True)
+
+
 def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                       hit_props: dict | None = None) -> dict:
     """The hits the GRAPH could not describe, read from the RECORD — the fault-in (#13103).
@@ -1567,10 +1590,14 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
 
     Either way the answer is not in the graph and the RECORD is the source of
     truth (``STORAGE-ARCHITECTURE.md`` §2.0), so reading it is the design rather
-    than a fallback. ⛔ Nothing is restored into the graph: a restore is what
-    prices at 0.03 s index-dropped / **1.585 s with the fulltext index kept, and
-    that one blocks other tenants** (``#13103``). Answering from the record pays
-    neither, and every comparable system does the same on a cold-tier miss.
+    than a fallback. ⛔ The answer is returned from the record synchronously —
+    never blocking the read on a graph restore, which prices at 0.03 s
+    index-dropped / **1.585 s with the fulltext index kept, and that one blocks
+    other tenants** (``#13103``). Every comparable system answers a cold-tier
+    miss the same way. Separately, when ``#16698`` cache re-hydration is armed,
+    the hot misses (``ENTITY_UNION_LABELS``) are queued for async background
+    re-hydration via ``cache_rehydrate.enqueue_rehydration``; that promotion is
+    admission-controlled and never slows or fails this read.
 
     ⛔ AN EMPTY CONTENT IS NOT A MISS. A point that genuinely holds ``""`` and a
     point the graph could not describe are different, so this keys on the id being
@@ -1655,6 +1682,8 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
             if pid in hit_props:
                 out[pid] = {**hit_entry(hit_props[pid]), "residency": "faulted-in"}
                 note_fallback(FALLBACK_NOT_RESIDENT)
+        _enqueue_rehydration(sdk, org_id=org_id, graph_id=graph_id,
+                             label=record_label, keys=list(out))
         return out
     try:
         conn = open_record()
@@ -1697,6 +1726,8 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
     finally:
         with contextlib.suppress(Exception):
             conn.close()
+    _enqueue_rehydration(sdk, org_id=org_id, graph_id=graph_id,
+                         label=record_label, keys=list(out))
     return out
 
 
@@ -39459,6 +39490,18 @@ class TortoiseSDK:
                         f"{bound_s:.1f}s — in 'record' mode there is no cache "
                         f"branch, so an absence is NOT established") from bound_miss
                 answer = _cache_answered(FALLBACK_RECORD_BOUND_MISS)
+        if (tenant is not None and answer.served_from == "record"
+                and answer.found):
+            # #16698: a caller-facing read answered from the record consulted
+            # Postgres first without a cache probe, so the node may already be
+            # resident in FalkorDB. Enqueue with `verify_absent=True` so the
+            # background worker checks cache residency (and the known-resident
+            # LRU suppresses repeat admissions) instead of re-hydrating an
+            # already-resident hot node. Never on the internal
+            # (`served_out=None`) accessor (see the #7983 note above).
+            _enqueue_rehydration(
+                self, org_id=tenant[0], graph_id=tenant[1],
+                label="Point", keys=[id], verify_absent=True)
         served_out.update(answer.as_wire())
         # ⛔ THE SEAM DECIDES HERE, NOT THE DECLARATION. In an armed mode the
         # record was (or could have been) asked, so `answer.not_hot` already
@@ -66171,6 +66214,13 @@ class TortoiseSDK:
         The node additionally carries `servedFrom: "record"` and
         `fallbackReason: "record-not-resident"`, so the two stores are
         distinguishable at the answer and not only by shape.
+
+        When `TORTOISE_CACHE_REHYDRATE` is enabled and admission succeeds, a
+        faulted-in seed instead triggers a bounded 1-hop cache re-hydration and
+        falls into the normal traversal: `stats["residency"] == "faulted-in"`
+        then also accompanies `stats["hydrated"] = True`, `stats["truncated"]`,
+        and the hydrated closure's nodes/edges. With re-hydration disabled or
+        declined, the 0-edge single-node shape above is unchanged.
         """
         from .ranking import SubgraphExpander
 
@@ -66190,6 +66240,7 @@ class TortoiseSDK:
         # has declined. That order is the door's, not the resolver's, so a
         # key-shaped seed is never "rescued" by nearest text (see the repair).
         seeds, exact = self._resolve_subgraph_seed(seed, exact_only=True)
+        hydrated_meta = None
         if not exact:
             # §17.3's RESIDENCY repair, through the router (not a local check):
             # the seed resolved by NEITHER id nor url, so it may name a node the
@@ -66207,6 +66258,49 @@ class TortoiseSDK:
             # raises cannot cost the repair.
             faulted = _fault_in_seed(self, proj.g, seed.strip())
             if faulted is not None:
+                # #16698: automatic cache replacing. A non-resident seed is a
+                # guaranteed hot node — promote the seed + its closed 1-hop
+                # closure into FalkorDB (cache-only write, no record/journal
+                # write) and fall into the normal traversal. Admission is
+                # immediate for an explicit walk seed; a cooldown suppresses
+                # repeated thrash. Fail-softly: any repair error leaves the
+                # pre-existing 1-node faulted-in answer untouched.
+                try:
+                    from . import cache_rehydrate
+
+                    if cache_rehydrate.enabled():
+                        from .record_writer import record_tenant_effective
+
+                        _rehydrate_tenant = record_tenant_effective(
+                            getattr(self, "_record_tenant", None))
+                        _rehydrate_ok = (
+                            isinstance(_rehydrate_tenant, tuple)
+                            and len(_rehydrate_tenant) == 2
+                            and all(isinstance(part, str) and part
+                                    for part in _rehydrate_tenant))
+                        if _rehydrate_ok:
+                            _org, _graph = _rehydrate_tenant
+                            if cache_rehydrate.record_touch_and_should_admit(
+                                    _org, _graph, faulted["label"],
+                                    faulted["key"], immediate=True):
+                                _hres = cache_rehydrate.hydrate_node_closure(
+                                    proj, org_id=_org, graph_id=_graph,
+                                    label=faulted["label"],
+                                    key=faulted["key"],
+                                    tenant_id=_sdk_read_tenant_id(self))
+                                if _hres is not None and _hres.hydrated:
+                                    cache_rehydrate.mark_resident(
+                                        self, label=faulted["label"],
+                                        key=faulted["key"])
+                                    seeds, exact = self._resolve_subgraph_seed(
+                                        seed.strip(), exact_only=True)
+                                    if exact and seeds:
+                                        hydrated_meta = _hres
+                except Exception:  # noqa: BLE001, RUF100
+                    _logger.debug(
+                        "cache rehydrate failed for subgraph seed",
+                        exc_info=True)
+            if faulted is not None and hydrated_meta is None:
                 node = _record_node_entry(faulted["label"], faulted["key"],
                                           faulted["props"])
                 # A REAL start key: the node the answer was fetched by. ⛔ AND THE
@@ -66243,23 +66337,26 @@ class TortoiseSDK:
                               "seed_count": 1, "truncated": False,
                               RESIDENCY_FIELD: RESIDENCY_FAULTED_IN},
                 }
-            # The record declined — it holds no row at this seed's coordinates,
-            # or no repair was licensed — so NOW the topic leg, which is the
-            # guess of last resort: it answers nearest text, and a traversal
-            # over a guessed start set says so (`exact=False` → no start key).
-            seeds = self._subgraph_topic_seeds(seed)
-            # No seed resolved AND no repair was made: this traversal has no START
-            # key, so it records NONE (a named hole, never a substituted one) —
-            # and it names no label, because it observed no node.
-            if not seeds:
-                _ledger_record(None, [], kind="traversal",
-                               tenant_id=_sdk_read_tenant_id(self))
-                return {
-                    "nodes": [], "edges": [],
-                    "stats": {"node_count": 0, "edge_count": 0,
-                               "depth": 0, "seed_count": 0,
-                               "truncated": False},
-                }
+            if hydrated_meta is None:
+                # The record declined — it holds no row at this seed's
+                # coordinates, or no repair was licensed — so NOW the topic leg,
+                # which is the guess of last resort: it answers nearest text,
+                # and a traversal over a guessed start set says so
+                # (`exact=False` → no start key).
+                seeds = self._subgraph_topic_seeds(seed)
+                # No seed resolved AND no repair was made: this traversal has no
+                # START key, so it records NONE (a named hole, never a
+                # substituted one) — and it names no label, because it observed
+                # no node.
+                if not seeds:
+                    _ledger_record(None, [], kind="traversal",
+                                   tenant_id=_sdk_read_tenant_id(self))
+                    return {
+                        "nodes": [], "edges": [],
+                        "stats": {"node_count": 0, "edge_count": 0,
+                                   "depth": 0, "seed_count": 0,
+                                   "truncated": False},
+                    }
         if not seeds:  # an EXACT resolve that yielded no key (defensive)
             _ledger_record(None, [], kind="traversal",
                            tenant_id=_sdk_read_tenant_id(self))
@@ -66273,6 +66370,14 @@ class TortoiseSDK:
         answer = expander.expand([key for _label, key in seeds], depth=depth,
                                  completeness=completeness,
                                  max_nodes=max_nodes)
+        if hydrated_meta is not None:
+            from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
+
+            _stats = answer.setdefault("stats", {})
+            _stats["hydrated"] = True
+            _stats["truncated"] = bool(
+                _stats.get("truncated") or hydrated_meta.truncated)
+            _stats[RESIDENCY_FIELD] = RESIDENCY_FAULTED_IN
         # Recorded AFTER the expansion, not before it: `returned` is the number of
         # rows this call actually SERVED, and recording at the top would report 0
         # for every successful traversal — a mix that says "asked, served
@@ -81317,6 +81422,18 @@ class TortoiseSDK:
         payload = _decode_entity_json_record_props(dict(answer.props))
         if not _payload_visible(payload):
             return {}
+        if (tenant is not None and answer.served_from == "record"
+                and answer.found
+                and answer.matched_label in ENTITY_UNION_LABELS):
+            # #16698: promote an admitted hot record-served entity back into
+            # FalkorDB, using the exact label that answered the union read. The
+            # record-first read did not probe the cache, so residency is
+            # verified off-thread (`verify_absent=True`) and the known-resident
+            # LRU suppresses already-resident nodes.
+            _enqueue_rehydration(
+                self, org_id=tenant[0], graph_id=tenant[1],
+                label=answer.matched_label, keys=[id_val],
+                verify_absent=True)
         return strip_internal_ep_props(
             {**payload, **answer.as_wire()}, visible_ids=_vis,
         )
