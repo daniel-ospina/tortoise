@@ -150,6 +150,7 @@ import logging
 import math
 import re
 import threading
+import weakref
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -587,9 +588,80 @@ ROLE_POSTURE_SQL = (
 TENANT_SCOPE_SQL = (
     f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
     + _ROLE_POSTURE_SELECT
-    + "  FROM pg_roles r "
+    + ", current_setting('transaction_isolation') AS isolation "
+    "  FROM pg_roles r "
     " WHERE r.rolname = current_user"
 )
+
+#: The GUC read-back + transaction isolation ALONE — the warm-connection verify
+#: (#13722 Fix 5.1). The role posture is a property of the CONNECTION'S ROLE and
+#: does not change between transactions on the same pooled handle, so once a
+#: real driver connection has been verified non-bypassing the posture query is
+#: skipped. The GUC set + read-back STILL run on EVERY transaction so an
+#: autocommit connection or a pooler that dropped the transaction-local setting
+#: is refused exactly as before. Returns ``(tenant, isolation)``.
+TENANT_SCOPE_VERIFY_SQL = (
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
+    "current_setting('transaction_isolation') AS isolation"
+)
+
+#: Per-CONNECTION role posture cache (#13722 Fix 5.1): raw driver connection →
+#: ``bypassing`` boolean. Weak-keyed so a closed connection's entry disappears
+#: with it, and explicitly invalidated when the pool discards/resets a handle
+#: (`record_projection.invalidate_role_posture`). Only real driver connections
+#: are cached — a unit-test double's posture is answered by its own fake and is
+#: never memoized across tests (which would let one test's fake posture leak
+#: into the next replay pin that expects the full TENANT_SCOPE_SQL statement).
+_ROLE_POSTURE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+_ROLE_POSTURE_CACHE_LOCK = threading.Lock()
+
+
+def _raw_connection(conn: Any) -> Any:
+    """Unwrap the pool/proxy layer to the driver's own connection object."""
+    seen: set[int] = set()
+    current = conn
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        inner = None
+        for attr in ("_raw", "_conn", "connection"):
+            candidate = getattr(current, attr, None)
+            if (candidate is not None and candidate is not current
+                    and not isinstance(candidate, (str, bytes))):
+                inner = candidate
+                break
+        if inner is None:
+            break
+        current = inner
+    return current
+
+
+def _posture_cache_eligible(raw: Any) -> bool:
+    """Only a REAL driver connection's posture is cached.
+
+    A unit-test double is not a session whose role can be memoized safely — its
+    fake cursor answers `TENANT_SCOPE_SQL` and its tests pin that statement's
+    presence per replay. Checking the type's module needs no driver import (the
+    PGlite drill and every DB-free pin stay stdlib-only).
+    """
+    module = type(raw).__module__ or ""
+    return module.startswith(("psycopg2", "psycopg"))
+
+
+def invalidate_role_posture(conn: Any) -> None:
+    """Drop a connection's cached role posture (on pool discard/reset).
+
+    Best-effort and never raises: the pool's close/reset paths must never fail
+    because a cache entry could not be evicted.
+    """
+    try:
+        raw = _raw_connection(conn)
+        if raw is None:
+            return
+        with _ROLE_POSTURE_CACHE_LOCK:
+            _ROLE_POSTURE_CACHE.pop(raw, None)
+    except Exception:
+        pass
+
 
 #: Where the schema lives when this module is INSTALLED rather than checked out.
 #: `supabase/migrations` is mapped into the wheel as the `tortoise.
@@ -10743,7 +10815,10 @@ class ReplayReport:
                 f"record mutations ({len(self.no_effects)} declared no-op)")
 
 
-def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
+_ROLE_POSTURE_MISSING = object()
+
+
+def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[str, Any]:
     """Set the tenant GUC transaction-locally, then VERIFY the whole scope.
 
     Two properties, one place, because a caller that had to remember either
@@ -10757,31 +10832,69 @@ def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
       review cycle 2): a bypassing DSN satisfies every other check and
       evaluated no tenancy predicate at all.
 
+    Returns ``{tenant, bypassing, isolation}`` so the caller can reuse the
+    transaction isolation already read here (#13722 Fix 5.2). On a REAL driver
+    connection whose non-bypassing role posture was verified before, the role
+    posture query is skipped (Fix 5.1) — but the GUC is STILL set and read back
+    on every transaction, so an autocommit/pooler-dropped setting is refused
+    exactly as before.
+
     Raises :class:`RecordProjectionError` on either, BEFORE a single plan
     statement — or, on the read path, a single row — is touched. A failure here
     is a misconfiguration to refuse, not a degraded mode to continue in.
     """
     cursor.execute(TENANT_GUC_SQL, (org_id,))
-    # One round trip for both halves: the GUC read-back and the role posture.
-    cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
-    row = cursor.fetchone()
-    if not row:
-        raise RecordProjectionError(
-            "the record's scope could not be verified — the read-back returned "
-            "no row, so neither the tenant GUC nor the connecting role's "
-            "posture could be read. An unverifiable role is not a verified "
-            "one: refusing rather than assuming the connection is "
-            "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
-            "#7879, and #9600 review cycle 2)")
-    # The row is positional on a plain cursor and mapping-shaped on a
-    # `RealDict` one — `read_record_view` advertises both shapes (its `_rows()`
-    # handles `Mapping`), so unpacking this by index alone would raise
-    # `KeyError: 0` on the read door before its first SELECT. Both columns are
-    # aliased (`tenant`, `bypassing`) so the mapping form is readable.
-    if isinstance(row, Mapping):
-        applied, bypassing = row["tenant"], row["bypassing"]
+    raw = _raw_connection(conn) if conn is not None else None
+    cacheable = raw is not None and _posture_cache_eligible(raw)
+    cached: Any = _ROLE_POSTURE_MISSING
+    if cacheable:
+        with _ROLE_POSTURE_CACHE_LOCK:
+            cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
+    if cached is not _ROLE_POSTURE_MISSING:
+        # Warm real connection: verify the GUC + read isolation, reuse posture.
+        cursor.execute(TENANT_SCOPE_VERIFY_SQL)
+        row = cursor.fetchone()
+        if not row:
+            raise RecordProjectionError(
+                "the record's scope could not be verified — the read-back returned "
+                "no row, so the tenant GUC could not be read. Refusing rather "
+                "than assuming the connection is scoped (RLS is the record's "
+                "tenancy boundary, R6 / epic #7879, #9600 review cycle 1)")
+        if isinstance(row, Mapping):
+            applied = row.get("tenant")
+            isolation = row.get("isolation")
+        else:
+            applied = row[0] if len(row) > 0 else None
+            isolation = row[1] if len(row) > 1 else None
+        bypassing = cached
     else:
-        applied, bypassing = row[0], row[1]
+        # Cold/unknown connection: one round trip for GUC read-back, role
+        # posture and isolation together.
+        cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+        row = cursor.fetchone()
+        if not row:
+            raise RecordProjectionError(
+                "the record's scope could not be verified — the read-back returned "
+                "no row, so neither the tenant GUC nor the connecting role's "
+                "posture could be read. An unverifiable role is not a verified "
+                "one: refusing rather than assuming the connection is "
+                "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
+                "#7879, and #9600 review cycle 2)")
+        # The row is positional on a plain cursor and mapping-shaped on a
+        # `RealDict` one — `read_record_view` advertises both shapes (its `_rows()`
+        # handles `Mapping`), so unpacking this by index alone would raise
+        # `KeyError: 0` on the read door before its first SELECT. Both columns are
+        # aliased (`tenant`, `bypassing`) so the mapping form is readable.
+        if isinstance(row, Mapping):
+            applied, bypassing = row["tenant"], row["bypassing"]
+            isolation = row.get("isolation")
+        else:
+            applied = row[0]
+            bypassing = row[1] if len(row) > 1 else None
+            isolation = row[2] if len(row) > 2 else None
+        if bypassing is False and cacheable:
+            with _ROLE_POSTURE_CACHE_LOCK:
+                _ROLE_POSTURE_CACHE[raw] = False
     if str(applied) != str(org_id):
         raise RecordProjectionError(
             f"the tenant GUC {TENANT_GUC!r} is {applied!r} after setting it to "
@@ -10807,6 +10920,14 @@ def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
             '(docs/infra-runbook.md -> "The record\'s connecting role"); '
             "refusing rather than applying a replay that cannot be scoped "
             "(#9600 review cycle 2)")
+    return {"tenant": applied, "bypassing": bypassing, "isolation": isolation}
+
+
+def _scope_connection_with_info(conn: Any, org_id: str) -> tuple[Any, dict[str, Any]]:
+    """Scope ``conn`` and return ``(cursor, scope_info)`` (#13722 Fix 5.2)."""
+    cursor = conn.cursor()
+    info = _apply_tenant_scope(cursor, org_id, conn=conn)
+    return cursor, info
 
 
 def scope_connection(conn: Any, org_id: str) -> Any:
@@ -10827,7 +10948,7 @@ def scope_connection(conn: Any, org_id: str) -> Any:
     Returns the cursor it used, so a caller continues on the same handle.
     """
     cursor = conn.cursor()
-    _apply_tenant_scope(cursor, org_id)
+    _apply_tenant_scope(cursor, org_id, conn=conn)
     return cursor
 
 
@@ -11858,19 +11979,22 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                                 JournalPositionCollision)):
             setattr(exc, PLAN_BUILD_PHASE_ATTR, True)
         raise
-    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, before any
-    # statement: the allocator's "allocation order = commit order" is a READ
-    # COMMITTED property, and under REPEATABLE READ/SERIALIZABLE the counter's
-    # blocked UPDATE raises 40001 with no retry on this path. Reading
-    # `transaction_isolation` anywhere else would answer about a DIFFERENT
-    # transaction than the one about to allocate.
-    if allocate:
-        ra.require_read_committed(conn)
     # The tenant, before anything it scopes. NOT part of `plan`: the plan stays
     # the pure journal→record declaration, and this statement is the session
     # context the plan is applied in — plus the role gate that decides whether
-    # the context can mean anything at all.
-    cursor = scope_connection(conn, org_id)
+    # the context can mean anything at all. The scope SELECT ALSO returns
+    # `transaction_isolation` (#13722 Fix 5.2), so the isolation guard below
+    # costs zero extra round trips on a real connection.
+    cursor, scope_info = _scope_connection_with_info(conn, org_id)
+    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, before any
+    # PLAN statement: the allocator's "allocation order = commit order" is a
+    # READ COMMITTED property, and under REPEATABLE READ/SERIALIZABLE the
+    # counter's blocked UPDATE raises 40001 with no retry on this path.
+    # `observed=` reuses the isolation the scope SELECT just read; a fake/older
+    # cursor that did not return the third column falls back to the standalone
+    # `require_read_committed(conn)` query unchanged.
+    if allocate:
+        ra.require_read_committed(conn, observed=scope_info.get("isolation"))
     # ⛔ AN ENUMERATED REPLAY ASKS FIRST WHETHER THE COUNTER HAS ALREADY ISSUED
     # THIS GRAPH'S POSITIONS (#9190). `position=False` writes no position row and
     # `allocate=True` IS the allocator's arm, so neither is asked; a graph with no
