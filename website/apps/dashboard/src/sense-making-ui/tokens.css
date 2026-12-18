@@ -1520,3 +1520,96 @@
   box-shadow: 0 12px 28px rgba(2, 6, 23, 0.55);
   font-size: 12.5px;
 }
+
+/* Wave 3C.2: Canonical Drift Comparison Drawer & Pills */
+.sm-drift-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sm-drift-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .sm-drift-compare {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sm-drift-pane {
+  border: 1px solid var(--sm-border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: rgba(10, 20, 36, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sm-drift-internal {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.sm-drift-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+}
+
+.sm-drift-signals {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sm-drift-signal-item {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.sm-drift-signal-text {
+  color: var(--sm-text);
+}
+
+.sm-drift-signal-meta {
+  font-size: 10.5px;
+}
+
+.sm-drift-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--sm-border);
+}
+
+.sm-drift-pill-btn {
+  cursor: pointer;
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.14);
+  color: #fecdd3;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sm-drift-pill-btn:hover {
+  background: rgba(251, 113, 133, 0.24);
+}
+
+.sm-drift-card-meta {
+  font-size: 10.5px;
+  color: var(--sm-text-dim);
+}

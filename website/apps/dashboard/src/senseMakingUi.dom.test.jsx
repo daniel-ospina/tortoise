@@ -2,6 +2,7 @@ import { describe, test, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import {
   BusinessSpineView,
+  DriftDrawer,
   GoalCascadeMap,
   DecisionArgumentGraph,
   ConnectComposer,
@@ -1230,5 +1231,339 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     fireEvent.change(graphSelect, { target: { value: 'eng' } })
     await waitFor(() => expect(screen.queryByText(/Update locked in for/i)).toBeNull())
     expect(window.location.hash).not.toContain('drawer=supersession')
+  })
+})
+
+describe('Wave 3C.2 Canonical Drift & Writeback UI (#16682)', () => {
+  const twoHoursAgoIso = () => new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+
+  function makeDriftItem({
+    entityId = 'prod-1',
+    entityName = 'Living Operating Model',
+    systemName = 'Linear',
+    externalId = 'LIN-404',
+    canWrite = true,
+    canWriteback = false,
+  } = {}) {
+    return {
+      entity_id: entityId,
+      entity_name: entityName,
+      system_name: systemName,
+      system_key: systemName.toLowerCase(),
+      external_id: externalId,
+      last_synced_at: twoHoursAgoIso(),
+      official_state: { status: 'In Progress', owner: 'Platform Team' },
+      contradicting_signals: [
+        {
+          id: 'sig-1',
+          text: 'Engineering standup confirmed launch completed yesterday',
+          credibility_tier: 'T1',
+          observed_at: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+          weight: 0.72,
+        },
+      ],
+      reality_confidence: 0.28,
+      severity: 0.72,
+      importance: 0.8,
+      recency: 0.95,
+      priority: 0.81,
+      status: 'drift',
+      has_drift: true,
+      headline: `Out of sync with ${systemName}`,
+      official_state_preserved: true,
+      capabilities: {
+        can_write: canWrite,
+        can_promote: canWrite,
+        can_writeback: canWriteback,
+      },
+    }
+  }
+
+  test('DriftDrawer renders parameterized {System} comparison, hides Sync when can_writeback is false, and invokes actions when authorized', () => {
+    const onWriteback = vi.fn()
+    const onSnooze = vi.fn()
+    const onDismiss = vi.fn()
+
+    const readOnlyItem = makeDriftItem({
+      systemName: 'Linear',
+      canWrite: true,
+      canWriteback: false,
+    })
+
+    const { container, rerender } = render(
+      <DriftDrawer
+        driftItem={readOnlyItem}
+        driftItems={[readOnlyItem]}
+        canWrite
+        onWriteback={onWriteback}
+        onSnooze={onSnooze}
+        onDismiss={onDismiss}
+      />,
+    )
+
+    // Parameterized headline, official record heading, record ID, Last synced ... ago
+    expect(screen.getByText('Out of sync with Linear')).toBeTruthy()
+    expect(screen.getByLabelText('Official Linear record')).toBeTruthy()
+    expect(screen.getByLabelText('What internal signals say')).toBeTruthy()
+    expect(screen.getByText('LIN-404')).toBeTruthy()
+    expect(screen.getByText(/Last synced 2h ago/i)).toBeTruthy()
+    expect(screen.getByText(/Engineering standup confirmed launch completed yesterday/i)).toBeTruthy()
+    expect(screen.getByText(/High credibility/i)).toBeTruthy()
+
+    // Zero raw internal jargon (including T0-T4) in rendered text
+    const txt = container.textContent
+    for (const raw of ['IMPL', 'NAND', 'objectKind', 'T0', 'T1', 'T4', 'SPRT', 'LLR', 'Staging']) {
+      expect(txt).not.toContain(raw)
+    }
+
+    // can_writeback: false hides Sync to Linear and shows plain-English read-only note
+    expect(screen.queryByRole('button', { name: /Sync to Linear/i })).toBeNull()
+    expect(screen.getByText(/requires writeback permission/i)).toBeTruthy()
+
+    // Snooze & Dismiss are visible when can_write is true
+    fireEvent.click(screen.getByRole('button', { name: /Snooze until next sync/i }))
+    expect(onSnooze).toHaveBeenCalledWith(readOnlyItem)
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss$/i }))
+    expect(onDismiss).toHaveBeenCalledWith(readOnlyItem)
+
+    // can_writeback: true exposes Sync to {System} parameterized by another system name
+    const writableItem = makeDriftItem({
+      systemName: 'GitHub',
+      externalId: 'GH-912',
+      canWrite: true,
+      canWriteback: true,
+    })
+    rerender(
+      <DriftDrawer
+        driftItem={writableItem}
+        driftItems={[writableItem]}
+        canWrite
+        onWriteback={onWriteback}
+        onSnooze={onSnooze}
+        onDismiss={onDismiss}
+      />,
+    )
+    expect(screen.getByText('Out of sync with GitHub')).toBeTruthy()
+    const syncBtn = screen.getByRole('button', { name: /Sync to GitHub/i })
+    fireEvent.click(syncBtn)
+    expect(onWriteback).toHaveBeenCalledWith(writableItem)
+  })
+
+  test('MapView renders drift pills on Spine cards, supports ?drawer=drift deep-link, writeback, snooze, dismiss + 8s Undo toast restore, and clean Back/Close/graph-switch lifecycle', async () => {
+    const activeItem = makeDriftItem({
+      entityId: 'prod-1',
+      entityName: 'Living Operating Model',
+      systemName: 'Linear',
+      externalId: 'LIN-404',
+      canWrite: true,
+      canWriteback: true,
+    })
+    let driftQueueItems = [activeItem]
+    const calls = []
+
+    const spinePayload = {
+      columns: [
+        { id: 'markets_segments', label: 'Markets & Segments', items: [], total: 0 },
+        { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 0 },
+        {
+          id: 'products_features',
+          label: 'Products & Features',
+          items: [
+            {
+              id: 'prod-1',
+              name: 'Living Operating Model',
+              title: 'Living Operating Model',
+              kind_label: 'Product',
+              grounding: { stage: 'established', stage_label: 'Established' },
+              supersession: null,
+              capabilities: { can_write: true, can_promote: true, can_writeback: true },
+              neighbors: [],
+            },
+          ],
+          total: 1,
+        },
+        { id: 'journeys_workflows', label: 'Journeys & Workflows', items: [], total: 0 },
+      ],
+      strips: [
+        { id: 'marketing_positioning', label: 'Marketing & Positioning', items: [], total: 0 },
+        { id: 'system_architecture', label: 'System Architecture', items: [], total: 0 },
+      ],
+      items: [
+        {
+          id: 'prod-1',
+          name: 'Living Operating Model',
+          title: 'Living Operating Model',
+          kind_label: 'Product',
+          grounding: { stage: 'established', stage_label: 'Established' },
+          supersession: null,
+          capabilities: { can_write: true, can_promote: true, can_writeback: true },
+          neighbors: [],
+        },
+      ],
+      total_count: 1,
+      contested_count: 0,
+      established_count: 1,
+      emerging_count: 0,
+      capabilities: { can_write: true },
+    }
+
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      const method = init.method || 'GET'
+      calls.push(`${method} ${s}`)
+      const jsonResp = (body, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      if (method === 'POST' && s.includes('/sense-making/drift/prod-1/writeback')) {
+        return jsonResp({
+          entity_id: 'prod-1',
+          system_name: 'Linear',
+          action: 'writeback',
+          writeback: { confirmed: false, dry_run: true, mode: 'dry_run' },
+          reconverged: false,
+        })
+      }
+      if (method === 'POST' && s.includes('/sense-making/drift/prod-1/snooze')) {
+        driftQueueItems = []
+        return jsonResp({ entity_id: 'prod-1', action: 'snooze', snoozed: true })
+      }
+      if (method === 'POST' && s.includes('/sense-making/drift/prod-1/dismiss')) {
+        driftQueueItems = []
+        return jsonResp({ entity_id: 'prod-1', action: 'dismiss', dismissed: true, undo_window_seconds: 8 })
+      }
+      if (method === 'POST' && s.includes('/sense-making/drift/prod-1/restore')) {
+        driftQueueItems = [activeItem]
+        return jsonResp({ entity_id: 'prod-1', action: 'restore', restored: true })
+      }
+      if (s.includes('/sense-making/drift')) {
+        return jsonResp({
+          items: driftQueueItems,
+          total: driftQueueItems.length,
+          count: driftQueueItems.length,
+          capabilities: { can_write: true, can_promote: true, can_writeback: true },
+        })
+      }
+      if (s.includes('/sense-making/spine')) {
+        return jsonResp(spinePayload)
+      }
+      if (s.includes('/sense-making/goals')) {
+        return jsonResp({ goals: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions')) {
+        return jsonResp({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds')) {
+        return jsonResp({ connected: [], catalog: [] })
+      }
+      return jsonResp({}, 200)
+    })
+
+    const graphs = [
+      { graph_id: 'default', name: 'Default', is_default: true },
+      { graph_id: 'eng', name: 'Engineering' },
+    ]
+    const onNavigateHash = vi.fn((h) => {
+      window.location.hash = h
+    })
+    window.location.hash = '#/map/spine/prod-1?drawer=drift'
+
+    const { rerender, container } = render(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: 'drift' }}
+      />,
+    )
+
+    // 1. Deep-link ?drawer=drift opens DriftDrawer with parameterized copy & Spine card drift pill
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
+    expect(screen.getByLabelText('Official Linear record')).toBeTruthy()
+    expect(container.querySelector('[data-drift-pill="prod-1"]')?.textContent).toContain(
+      'Out of sync with Linear',
+    )
+    expect(screen.getAllByText(/Last synced 2h ago/i).length).toBeGreaterThan(0)
+
+    // 2. Sync to Linear invokes writeback endpoint
+    fireEvent.click(screen.getByRole('button', { name: /Sync to Linear/i }))
+    await waitFor(() =>
+      expect(calls.some((c) => c.startsWith('POST ') && c.includes('/sense-making/drift/prod-1/writeback'))).toBe(true),
+    )
+
+    // 3. Dismiss triggers 8-second Undo toast; clicking Undo invokes restore endpoint
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss$/i }))
+    await waitFor(() => expect(screen.getByText(/Sync alert dismissed for/i)).toBeTruthy())
+    expect(window.location.hash).not.toContain('drawer=drift')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Undo$/i }))
+    await waitFor(() =>
+      expect(calls.some((c) => c.startsWith('POST ') && c.includes('/sense-making/drift/prod-1/restore'))).toBe(true),
+    )
+    await waitFor(() => expect(container.querySelector('[data-drift-pill="prod-1"]')).toBeTruthy())
+
+    // 4. Clicking the Spine card drift pill opens DriftDrawer; Snooze invokes snooze endpoint
+    fireEvent.click(container.querySelector('[data-drift-pill="prod-1"]'))
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /Snooze until next sync/i }))
+    await waitFor(() =>
+      expect(calls.some((c) => c.startsWith('POST ') && c.includes('/sense-making/drift/prod-1/snooze'))).toBe(true),
+    )
+    await waitFor(() => expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull())
+
+    // 5. Re-open via ?drawer=drift and verify browser Back cleanly closes drawer and clears state
+    driftQueueItems = [activeItem]
+    rerender(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    rerender(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: 'drift' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
+
+    // Browser Back away from ?drawer=drift closes DriftDrawer
+    rerender(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    await waitFor(() => expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull())
+
+    // 6. Close button on DriftDrawer clears ?drawer=drift, and graph switch cleans up
+    rerender(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: 'drift' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    await waitFor(() => expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull())
+    expect(window.location.hash).not.toContain('drawer=drift')
+
+    const graphSelect = screen.getByLabelText(/Active graph/i)
+    fireEvent.change(graphSelect, { target: { value: 'eng' } })
+    expect(window.location.hash).not.toContain('drawer=drift')
   })
 })
