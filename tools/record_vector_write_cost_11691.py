@@ -16,7 +16,7 @@ line. This is that line:
      by exactly one feature each;
   2. index + payload bytes per 1,000 writes, from real size deltas;
   3. the same at current production volume, priced at the rates ``product/pricing.json``
-     publishes (``postgres_storage``: $0.30/GB-month overage; ``write_ops``: $5.00 per
+     publishes (``postgres_storage``: $0.50/GB-month overage; ``write_ops``: $5.00 per
      10,000). ⛔ The COST BASIS this overage rate is priced above is NOT in that artifact
      (`#15536`: internal business material, it lives in the private company repo), so this
      harness is GIVEN it — see :func:`resolve_cost_basis`, which refuses rather than

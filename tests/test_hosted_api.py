@@ -15067,7 +15067,7 @@ class TestOverLimitSurfacesOfferTheHumanPath:
         # #14415 (this lane, measured red on `test-slow (b)` at `af2e482c4317`):
         # the BATCH estimate's two 503 arms — `_graph_offload`/`_usage_reader`
         # reported `read_error`/`period_error`, and the reader RAISED. Both
-        # refuse retryably (`Retry-After: 30`) *in order to* keep the `$1.00/1M`
+        # refuse retryably (`Retry-After: 30`) *in order to* keep the `$1.50/1M`
         # overage from being priced against a figure we could not read (owner
         # #14275 §4: "so the overage is never discovered on the bill"). That is
         # the fail-closed SERVER-fault category of "unreadable for resource"
