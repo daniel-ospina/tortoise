@@ -30,6 +30,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       examples:
       - Alpha Holdings (seed position)
       - the fund's stake in Delta Sciences
@@ -121,6 +122,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       examples:
       - Patent Family P-101
       - Trade Unit T-1
@@ -220,6 +222,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: execution
       examples:
       - Tranche T1 (30% on signature)
       - Tranche T2 (70% on 75% spend)
@@ -446,6 +449,14 @@ ontology:
     toKind: Subject
     cardinality: many_to_one
     direction: <-
+    extractable: true
+  # Bridge 5 — Funding agreement -> tranche nesting (#16667)
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: venture:fundingAgreement
+    toKind: venture:tranche
+    cardinality: one_to_many
     extractable: true
   hierarchies:
   - path: Investment → Program

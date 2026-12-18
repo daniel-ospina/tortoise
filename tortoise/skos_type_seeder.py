@@ -322,6 +322,7 @@ def _kind_def_to_behavior_and_alts(
         "pipeline",
         "values",
         "credibilityTier",
+        "altitude",
     ):
         if key in kind_def and kind_def[key] is not None:
             behavior[key] = kind_def[key]
@@ -373,8 +374,15 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     specs: dict[tuple[str, str], ConceptSeedSpec] = {}
 
     # 1. Root Concepts for each of the 6 schemes
+    _root_altitudes: dict[str, str] = {
+        "core:Subject": "spine",
+        "core:Event": "ops",
+    }
     for scheme_slug, _title, _desc, root_slug in SCHEME_SPECS:
         bare_root = root_slug.split(":", 1)[-1]
+        root_bhv: dict[str, Any] = {}
+        if root_slug in _root_altitudes:
+            root_bhv["altitude"] = _root_altitudes[root_slug]
         _add_or_merge_spec(
             specs,
             ConceptSeedSpec(
@@ -385,11 +393,31 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
                 origin="core",
                 status="live",
                 pack_id="core",
+                behavior=root_bhv,
             ),
         )
 
     # 2. core:objectTypes
     core_object_kinds = set(CANONICAL_OBJECT_KINDS) | {"budget"}
+    core_obj_altitudes: dict[str, str] = {
+        "goal": "spine",
+        "strategy": "spine",
+        "plan": "spine",
+        "outcome": "spine",
+        "indicator": "spine",
+        "target": "spine",
+        "rule": "spine",
+        "standard": "spine",
+        "agreement": "spine",
+        "budget": "spine",
+        "workflow": "spine",
+        "skill": "spine",
+        "tool": "spine",
+        "user": "spine",
+        "Project": "execution",
+        "WorkItem": "ops",
+        "Problem": "ops",
+    }
     core_obj_alts: dict[str, tuple[str, ...]] = {
         "budget": ("budget", "spending envelope", "budget envelope", "cost budget"),
         "other": ("other", "Other"),
@@ -423,6 +451,9 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         slug = f"core:{kind}"
         status = "deprecated" if kind == "tag" else "live"
         alts = list(core_obj_alts.get(kind, (kind,)))
+        obj_bhv: dict[str, Any] = {}
+        if kind in core_obj_altitudes:
+            obj_bhv["altitude"] = core_obj_altitudes[kind]
         _add_or_merge_spec(
             specs,
             ConceptSeedSpec(
@@ -434,6 +465,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
                 origin="core",
                 status=status,
                 pack_id="core",
+                behavior=obj_bhv,
                 broader=[(CORE_OBJECT_TYPES_SCHEME, "core:Object")],
             ),
         )
@@ -488,11 +520,19 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         )
 
     # 5. core:eventTypes
+    core_event_altitudes: dict[str, str] = {
+        "decision": "spine",
+        "milestone": "execution",
+        "experiment": "execution",
+    }
     for kind in sorted(CANONICAL_EVENT_KINDS):
         slug = f"core:{kind}"
         alts = [kind]
         if kind == "deployment":
             alts.append("dev:deployment")
+        ev_bhv: dict[str, Any] = {}
+        if kind in core_event_altitudes:
+            ev_bhv["altitude"] = core_event_altitudes[kind]
         _add_or_merge_spec(
             specs,
             ConceptSeedSpec(
@@ -503,6 +543,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
                 origin="core",
                 status="live",
                 pack_id="core",
+                behavior=ev_bhv,
                 broader=[(CORE_EVENT_TYPES_SCHEME, "core:Event")],
             ),
         )
@@ -535,9 +576,28 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     # 7. core:documentGenres (Ruling 7: includes new core:spec; top-level genres stay
     # rootless in SKOS rather than BROADER -> core:Document so Document entity expansion
     # never absorbs documentKind genres)
+    core_doc_altitudes: dict[str, str] = {
+        "spec": "spine",
+        "research": "spine",
+        "strategyDoc": "spine",
+        "visionDoc": "spine",
+        "decisionDoc": "spine",
+        "brief": "execution",
+        "roadmap": "execution",
+        "planDoc": "execution",
+        "experimentResults": "execution",
+        "meetingNotes": "ops",
+        "transcript": "ops",
+        "handoff": "ops",
+        "evidenceLog": "ops",
+        "reflectPostmortem": "ops",
+    }
     all_doc_genres = set(CANONICAL_DOCUMENT_KINDS) | {"spec", "research", "brief"}
     for kind in sorted(all_doc_genres):
         slug = f"core:{kind}"
+        doc_bhv: dict[str, Any] = {}
+        if kind in core_doc_altitudes:
+            doc_bhv["altitude"] = core_doc_altitudes[kind]
         _add_or_merge_spec(
             specs,
             ConceptSeedSpec(
@@ -553,6 +613,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
                 origin="core",
                 status="live",
                 pack_id="core",
+                behavior=doc_bhv,
                 broader=[],
             ),
         )
@@ -732,7 +793,7 @@ def _compile_native_concepts(
         status = str(item.get("status") or "live").strip()
         behavior = dict(item["behavior"]) if isinstance(item.get("behavior"), Mapping) else {}
         for bk in (
-            "statuses", "folds", "pipeline", "values", "credibilityTier",
+            "statuses", "folds", "pipeline", "values", "credibilityTier", "altitude",
             "extractable", "storeAs", "enforcement", "examples", "nearMisses",
         ):
             if bk in item and item[bk] is not None and bk not in behavior:

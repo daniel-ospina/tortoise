@@ -30,7 +30,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
-from .concept_cache import ConceptCache
+from .concept_cache import ALTITUDE_ORDER, VALID_ALTITUDES, ConceptCache
 from .decide_wiring import participation_roles
 from .decision_lifecycle import (
     _KIND_PREFILTER as _DECISION_KIND_PREFILTER,
@@ -3461,6 +3461,8 @@ def _resolve_kind_metadata(
         ancestors=anc_slugs,
         behavior=eff_behavior,
     )
+    raw_alt = eff_behavior.get("altitude")
+    altitude = str(raw_alt) if isinstance(raw_alt, str) and raw_alt in VALID_ALTITUDES else None
     info: dict[str, Any] = {
         "canonical_slug": canonical_slug,
         "pref_label": pref_label,
@@ -3468,6 +3470,7 @@ def _resolve_kind_metadata(
         "ancestors": tuple(anc_slugs),
         "exact_matches": exact_matches,
         "family": family,
+        "altitude": altitude,
         "behavior": eff_behavior,
         "pack": pack_ns,
         "layer": layer,
@@ -3475,6 +3478,128 @@ def _resolve_kind_metadata(
     if meta_cache is not None:
         meta_cache[cache_key] = info
     return info
+
+
+def resolve_kind_altitude(
+    raw_kind: str | None,
+    layer: str = "Object",
+    *,
+    proj: Any = None,
+    registry: Any = None,
+    caches: tuple[Any, ...] | None = None,
+) -> str | None:
+    """Resolve effective SKOS ``Concept.behavior.altitude`` for a kind (#10061 / #16667).
+
+    Returns ``'spine'`` | ``'execution'`` | ``'ops'`` | ``None`` by walking the
+    live graph snapshot (for custom runtime kinds) then the pack registry's
+    compiled SKOS ``ConceptCache`` along ``BROADER`` inheritance.
+    """
+    resolved_caches = (
+        caches if caches is not None else _concept_caches_for_proj(proj, registry=registry)
+    )
+    meta = _resolve_kind_metadata(
+        raw_kind,
+        layer,
+        caches=resolved_caches,
+        registry=registry,
+    )
+    return meta.get("altitude")
+
+
+def _entity_altitude(
+    entity: Mapping[str, Any],
+    *,
+    caches: tuple[Any, ...],
+    registry: Any = None,
+    meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> str | None:
+    preset = entity.get("altitude")
+    if isinstance(preset, str) and preset in VALID_ALTITUDES:
+        return preset
+    layer = str(entity.get("layer") or "Object")
+    raw_kind = (
+        entity.get("canonical_kind")
+        or entity.get("kind")
+        or entity.get("objectKind")
+        or entity.get("subjectKind")
+        or entity.get("eventKind")
+        or entity.get("documentKind")
+    )
+    meta = _resolve_kind_metadata(
+        str(raw_kind) if raw_kind is not None else None,
+        layer,
+        caches=caches,
+        registry=registry,
+        meta_cache=meta_cache,
+    )
+    return meta.get("altitude")
+
+
+def filter_entities_by_altitude(
+    entities: Sequence[Mapping[str, Any]],
+    altitudes: Sequence[str] | str | None,
+    *,
+    proj: Any = None,
+    registry: Any = None,
+    include_unclassified: bool = False,
+) -> list[dict[str, Any]]:
+    """Filter projected entities by SKOS ``Concept.behavior.altitude`` (#10061 / #16667).
+
+    - ``altitudes=None`` returns all entities annotated with resolved ``altitude``.
+    - Accepts a single tier string (e.g. ``'spine'``) or an iterable of tiers
+      (e.g. ``('spine', 'execution')``); raises ``ValueError`` on unknown tier names.
+    """
+    if altitudes is None:
+        allowed: set[str] | None = None
+    elif isinstance(altitudes, str):
+        if altitudes not in VALID_ALTITUDES:
+            raise ValueError(
+                f"invalid altitude {altitudes!r}; expected one of {', '.join(ALTITUDE_ORDER)}"
+            )
+        allowed = {altitudes}
+    else:
+        allowed = set()
+        for a in altitudes:
+            if not isinstance(a, str) or a not in VALID_ALTITUDES:
+                raise ValueError(
+                    f"invalid altitude {a!r}; expected one of {', '.join(ALTITUDE_ORDER)}"
+                )
+            allowed.add(a)
+
+    caches = _concept_caches_for_proj(proj, registry=registry)
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    out: list[dict[str, Any]] = []
+    for entity in entities:
+        alt = _entity_altitude(
+            entity, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        if allowed is not None:
+            if alt is None:
+                if not include_unclassified:
+                    continue
+            elif alt not in allowed:
+                continue
+        row = dict(entity)
+        row["altitude"] = alt
+        out.append(row)
+    return out
+
+
+def stratify_by_altitude(
+    entities: Sequence[Mapping[str, Any]],
+    *,
+    proj: Any = None,
+    registry: Any = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Partition projected entities into ``spine`` / ``execution`` / ``ops`` / ``unclassified``."""
+    buckets: dict[str, list[dict[str, Any]]] = {tier: [] for tier in ALTITUDE_ORDER}
+    buckets["unclassified"] = []
+    for row in filter_entities_by_altitude(
+        entities, None, proj=proj, registry=registry, include_unclassified=True
+    ):
+        alt = row.get("altitude")
+        buckets[alt if alt in VALID_ALTITUDES else "unclassified"].append(row)
+    return buckets
 
 
 def _search_group_for_node(
@@ -3600,6 +3725,7 @@ def _model_project_node(
         out["kind_label"] = meta["pref_label"]
     out["scheme"] = meta["scheme_slug"]
     out["family"] = meta["family"]
+    out["altitude"] = meta.get("altitude")
     stage = _extract_pipeline_stage(raw_props, meta)
     if stage is not None:
         out["pipeline_stage"] = stage

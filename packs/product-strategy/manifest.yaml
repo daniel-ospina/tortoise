@@ -17,6 +17,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       examples:
       - Tortoise
       - El Dato
@@ -31,6 +32,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - product
       - requirement
@@ -46,6 +48,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - feature
   - slug: product-strategy:customer
@@ -79,6 +82,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - customer
       - market
@@ -90,6 +94,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - customerSegment
   - slug: product-strategy:requirement
@@ -104,6 +109,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - useCase
       - feature
@@ -124,6 +130,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - interface
       - feature
@@ -142,6 +149,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - component
   - slug: product-strategy:customerProblem
@@ -156,6 +164,7 @@ ontology:
     broader:
     - core:Problem
     behavior:
+      altitude: spine
       nearMisses:
       - feature
       - requirement
@@ -171,6 +180,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       nearMisses:
       - useCase
   - slug: product-strategy:useCase
@@ -183,6 +193,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       examples:
       - As a PM I can see the roadmap so I can plan releases
       nearMisses:
@@ -201,6 +212,7 @@ ontology:
     broader:
     - core:Object
     behavior:
+      altitude: spine
       examples:
       - signup → first import → first query → subscribe
       nearMisses:
@@ -216,6 +228,8 @@ ontology:
     definition: Why a customer segment should choose this product over alternatives
     broader:
     - core:Object
+    behavior:
+      altitude: spine
   - slug: product-strategy:competitiveAnalysis
     scheme: core:documentGenres
     schemeRole: kind
@@ -323,6 +337,143 @@ ontology:
     semantics: supports
     fromKind: dev:incident
     toKind: product-strategy:customerProblem
+  # Bridge 3 — Product Strategy Spine (#16667)
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: product-strategy:market
+    toKind: product-strategy:customerSegment
+    cardinality: one_to_many
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: product-strategy:customerSegment
+    toKind: product-strategy:customer
+    cardinality: one_to_many
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: product-strategy:competitor
+    toKind: product-strategy:market
+  - predicate: related
+    mechanism: IMPL
+    semantics: related
+    fromKind: product-strategy:customerSegment
+    toKind: product-strategy:customerProblem
+  - predicate: related
+    mechanism: IMPL
+    semantics: related
+    fromKind: product-strategy:customerSegment
+    toKind: product-strategy:jobToBeDone
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: product-strategy:valueProposition
+    toKind: product-strategy:customerSegment
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: product-strategy:valueProposition
+    toKind: product-strategy:customerProblem
+  - predicate: realises
+    mechanism: IMPL
+    semantics: realises
+    direction: ->
+    fromKind: product-strategy:product
+    toKind: product-strategy:valueProposition
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: product-strategy:jobToBeDone
+    toKind: product-strategy:useCase
+    cardinality: one_to_many
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: product-strategy:feature
+    toKind: product-strategy:userJourney
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: product-strategy:userJourney
+    toKind: core:workflow
+    cardinality: one_to_many
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: core:workflow
+    toKind: product-strategy:requirement
+    cardinality: one_to_many
+  - predicate: realises
+    mechanism: IMPL
+    semantics: realises
+    direction: ->
+    fromKind: product-strategy:feature
+    toKind: product-strategy:requirement
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: product-strategy:capability
+    toKind: product-strategy:customerSegment
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: product-strategy:product
+    toKind: core:goal
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: product-strategy:feature
+    toKind: core:goal
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: product-strategy:capability
+    toKind: core:goal
+  - predicate: ownedBy
+    mechanism: IMPL
+    semantics: ownedBy
+    fromKind: product-strategy:product
+    toKind: Subject
+    cardinality: many_to_one
+  - predicate: ownedBy
+    mechanism: IMPL
+    semantics: ownedBy
+    fromKind: product-strategy:component
+    toKind: Subject
+    cardinality: many_to_one
+  # Bridge 4 — System Architecture Spine (#16667, component & interface half)
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: product-strategy:component
+    toKind: product-strategy:component
+    cardinality: one_to_many
+  - predicate: dependsOn
+    mechanism: IMPL
+    semantics: dependsOn
+    fromKind: product-strategy:component
+    toKind: product-strategy:component
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: product-strategy:component
+    toKind: product-strategy:component
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: product-strategy:interface
+    toKind: product-strategy:component
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: product-strategy:component
+    toKind: product-strategy:feature
+  - predicate: serves
+    mechanism: IMPL
+    semantics: serves
+    fromKind: product-strategy:component
+    toKind: product-strategy:product
   hierarchies:
   - path: Product → Feature
     type: hasPart

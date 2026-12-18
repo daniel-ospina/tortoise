@@ -977,6 +977,64 @@ _MASTER_LIST_CACHE: dict | None = None
 _NO_GATE = object()
 
 
+def _compute_master_altitudes(
+    objects: dict[str, str],
+    subjects: dict[str, str],
+    events: dict[str, str],
+    pack_kinds: dict[str, str],
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Resolve effective SKOS ``behavior.altitude`` for every kind in the master list (#10061/#16667)."""
+    from tortoise.concept_cache import ALTITUDE_ORDER
+    from tortoise.domain_loader import _get_registry
+
+    groups: dict[str, list[str]] = {tier: [] for tier in ALTITUDE_ORDER}
+    kind_altitudes: dict[str, str] = {}
+    try:
+        reg = _get_registry()
+        cache = reg.concept_cache if reg is not None else None
+    except Exception:
+        cache = None
+    if cache is None:
+        return kind_altitudes, groups
+    for section in (objects, subjects, events, pack_kinds):
+        for kind in section:
+            if kind in kind_altitudes:
+                continue
+            try:
+                alt = cache.resolve_altitude(kind)
+            except Exception:
+                alt = None
+            if alt in groups:
+                kind_altitudes[kind] = alt
+                groups[alt].append(kind)
+    return kind_altitudes, groups
+
+
+def _render_altitude_block(
+    master: dict,
+    *,
+    allowed_kinds: set[str] | None = None,
+) -> str:
+    """Render compact altitude tiering guidance for S2/S4 prompts (#10061/#16667)."""
+    groups = master.get("altitude_groups")
+    if not isinstance(groups, dict):
+        return ""
+    tiers = (
+        ("spine", "BUSINESS SPINE (durable model — goals, segments, pains, products/features, journeys, channels, components/interfaces, actors, decisions)"),
+        ("execution", "EXECUTION (initiatives — projects, epics, campaigns, programs, sprints, milestones; link upward to Spine)"),
+        ("ops", "DAILY OPS (work & runtime — issues, PRs, code, bugs, incidents, routine events; NEVER promote Daily Ops chatter into Spine kinds)"),
+    )
+    rows: list[str] = []
+    for tier, label in tiers:
+        raw = groups.get(tier) or []
+        kinds = [k for k in raw if allowed_kinds is None or k in allowed_kinds]
+        if kinds:
+            rows.append(f"- {tier.upper()} — {label}: {', '.join(kinds)}")
+    if not rows:
+        return ""
+    return "\nALTITUDE TIERS (SKOS Concept.behavior.altitude)\n" + "\n".join(rows)
+
+
 def _build_master_from_brief(brief: dict,
                              installed_namespaces: object = _NO_GATE) -> dict:
     """The master-list sections from a compiled value brief (#2031 refactor
@@ -1108,6 +1166,13 @@ def _build_master_from_brief(brief: dict,
         # it); rendered into S2/S4 prompt context only.
         "user_personal_state": dict(USER_PERSONAL_STATE),
     }
+    kind_altitudes, altitude_groups = _compute_master_altitudes(
+        objects, master["subjects"], master["events"], pack_kinds,
+    )
+    # #10061 / #16667: SKOS inherited Concept.behavior.altitude (`spine` | `execution` | `ops`).
+    # Stored as dedicated sections so existing `pack_kinds` / `master_kind_forms` readers stay unchanged.
+    master["kind_altitudes"] = kind_altitudes
+    master["altitude_groups"] = altitude_groups
     if installed_namespaces is not _NO_GATE:
         # #5163 review (P2): carry the graph's AUTHORITATIVE installed set —
         # resolved once by ``pack_state.graph_installed_namespaces`` — rather
@@ -1832,6 +1897,12 @@ def _render_master_core_only(master: dict, rng=None) -> str:
     lines.append(_group("EVENTS", master["events"], shuffle=True))
     # NO PACK KINDS and NO CHAINS — the classify-later/chain-enforcement
     # layers own them (prompt shrinks ~2x; label-space research).
+    alt_block = _render_altitude_block(
+        master,
+        allowed_kinds=set(master["objects"]) | set(master["subjects"]) | set(master["events"]),
+    )
+    if alt_block:
+        lines.append(alt_block)
     ups = master.get("user_personal_state") or {}
     if ups:
         lines.append("\nUSER-PERSONAL-STATE VOCABULARY (Tier-A classification "
@@ -1903,6 +1974,15 @@ def _render_master_compact(master: dict, story: str | None,
                                   _installed_pack_ns(master))
     lines.append(_group("PACK KINDS", selected, shuffle=True,
                         suffixes=_values))
+    alt_block = _render_altitude_block(
+        master,
+        allowed_kinds=(
+            set(master["objects"]) | set(master["subjects"])
+            | set(master["events"]) | set(selected)
+        ),
+    )
+    if alt_block:
+        lines.append(alt_block)
     # THE COMPACTION RULE — story selection may drop HINTS, never the GUARANTEE
     # (#9775): the granularity block is story-SELECTED (hint blocks also skip the
     # A′ shuffle — only the kind vocabulary randomizes); the carve-out and the
@@ -1941,6 +2021,9 @@ def _render_master_verbose(master: dict, rng=None) -> str:
     lines.append(_group("PACK KINDS (from the pack manifests)",
                         master["pack_kinds"], shuffle=True,
                         suffixes=_values_suffixes(master)))
+    alt_block = _render_altitude_block(master)
+    if alt_block:
+        lines.append(alt_block)
 
     lines.append("\nCHAINS (the business logic of mapping)")
     for name, c in master["chains"].items():
@@ -2713,6 +2796,13 @@ CONDENSED SEMANTIC CORE (from the how-to-use-tortoise skill)
   strip ids and numbers ("EP test migration", not "pr #1004: ep test migration";
   "the draft-filter fix", not "issue #992"). Issue/PR/commit identifiers never
   appear in entity names, event content, or point content.
+- ALTITUDE DISCIPLINE (#10061 / #16667): respect the ALTITUDE TIERS in the
+  MASTER LIST. Keep durable Business Spine entities (`spine`: goals, segments,
+  pains, products, features, journeys, channels, components/interfaces, actors,
+  decisions) cleanly connected across the 5 spine bridges; link Execution
+  (`execution`: epics, projects, campaigns, programs, sprints) upward to the
+  Spine; NEVER promote Daily Ops chatter (`ops`: flaky CI, standup notes, PR
+  mechanics, ad-hoc bug triage) into Business Spine kinds.
 - PARTICIPANT SLOTS (typed roles, #1418): for EVERY point AND event emit
   "slots" naming its participants BY ROLE: subject = the acting/held entity
   the claim is about; object = the affected/targeted entity; event = an
@@ -5510,6 +5600,10 @@ Rules:
   content — copy from the search results only.
 - DECISION EVENTS only when a real decision exists — never fabricate one for
   a supersession or completion.
+- ALTITUDE DISCIPLINE (#10061 / #16667): respect the ALTITUDE TIERS in the
+  MASTER LIST — keep Business Spine (`spine`) entities connected across the
+  spine bridges, link Execution (`execution`) upward, and NEVER promote Daily
+  Ops (`ops`) chatter into Business Spine kinds.
 - A point that already exists in the graph (same content) → lifecycle
   unchanged, do NOT re-create.
 - PARTICIPANT SLOTS (typed roles, #1418): keep/correct every "slots" block
