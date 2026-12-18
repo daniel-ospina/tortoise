@@ -2772,7 +2772,8 @@ class TortoiseEP:
                     if _row[0] in _seen_dir:
                         continue
                     _seen_dir.add(_row[0])
-                    if _row[12] in _DEFINITIONAL_MEASUREMENT_PREDICATES:
+                    _pred = _row[12]
+                    if isinstance(_pred, str) and _pred.strip() in _DEFINITIONAL_MEASUREMENT_PREDICATES:
                         continue
                     dir_rows.append(tuple(_row[1:12]))
         if overlay and ov_direct:

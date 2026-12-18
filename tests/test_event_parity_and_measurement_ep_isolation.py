@@ -349,3 +349,48 @@ def test_open_decision_event_supersession_stamps_and_restore_clears_ended_at(sdk
     assert not old_restored.get("endedAt")
     assert old_restored.get("supersededBy") is None
     assert old_restored.get("supersessionStampedEndedAt") is None
+
+
+def test_terminal_event_supersession_guards_and_visibility_filtering(sdk):
+    old_id = _seed_established_decision_event(sdk, "Adopt Alpha")
+    new_id = _seed_established_decision_event(sdk, "Adopt Beta")
+    other_id = _seed_established_decision_event(sdk, "Adopt Gamma")
+    live_a = _seed_established_decision_event(sdk, "Adopt Delta")
+
+    approve_and_lock_in_supersession(sdk, old_id, new_id=new_id, actor_id="owner")
+
+    # A terminal Event is never re-superseded: lineage and prior status survive.
+    with pytest.raises(ValueError, match="already terminal"):
+        corroborate_supersession(sdk, old_id, other_id, verifications=1)
+    old_after = _node_row(sdk, old_id)["props"]
+    assert old_after["status"] == "superseded"
+    assert old_after["supersededBy"] == "Adopt Beta"
+    assert old_after["supersessionPriorStatus"] == "live"
+
+    # Invalid successors are refused (terminal, missing, wrong family, self).
+    object_id = sdk.create_entity(
+        "object", "Not a decision event", objectKind="core:note", status="live",
+    )["node"]["id"]
+    for bad in (old_id, "does-not-exist", object_id, live_a):
+        with pytest.raises(ValueError):
+            approve_and_lock_in_supersession(sdk, live_a, new_id=bad, actor_id="owner")
+    assert _node_row(sdk, live_a)["props"].get("status", "live") == "live"
+
+    # Restore returns to the true prior status (live), not a dead-word fallback.
+    restore_superseded_node(sdk, old_id, actor_id="owner")
+    restored = _node_row(sdk, old_id)["props"]
+    assert restored["status"] == "live"
+    assert restored.get("supersededBy") is None
+
+    # Downstream neighbours outside the caller's visibility scope are not named.
+    work_item_id = sdk.create_entity(
+        "object", "Hidden migration", objectKind="core:WorkItem", status="live",
+    )["node"]["id"]
+    sdk.link_entities("selectedIn", work_item_id, live_a)
+    hidden = type("Visibility", (), {"allowed_ids": {live_a, new_id}})()
+    locked = approve_and_lock_in_supersession(
+        sdk, live_a, new_id=new_id, actor_id="owner", visibility=hidden,
+    )
+    assert locked["superseded"] is True
+    assert locked["needs_review"] == []
+    assert locked["needs_review_details"] == []

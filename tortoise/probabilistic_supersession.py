@@ -38,12 +38,20 @@ from .ep_visibility import (
     is_id_visible,
     resolve_visible_ids,
 )
+from .lifecycle_vocabulary import names_a_decision
 from .ranking import compute_structural_grounding
 
 # ── 3-Band Vocabulary ────────────────────────────────────────────────────────
 BAND_UNVERIFIED_CHALLENGE = "unverified_challenge"
 BAND_LIKELY_SUPERSEDED = "likely_superseded"
 BAND_SETTLED = "settled"
+
+# The closed Event lifecycle words that end a record (docs/ONTOLOGY.md §4.5):
+# a terminal predecessor is never re-terminalized. Includes the legacy read-set
+# aliases so a stale row cannot be re-superseded either.
+_EVENT_TERMINAL_STATUSES = frozenset(
+    {"superseded", "deprecated", "archived", "retracted", "outdated"}
+)
 
 SUPERSESSION_BANDS: tuple[str, ...] = (
     BAND_UNVERIFIED_CHALLENGE,
@@ -464,13 +472,25 @@ def _node_props_by_id(proj: Any, node_id: str) -> tuple[list[str], dict[str, Any
     return list(rows[0][0] or ()), dict(rows[0][1] or {})
 
 
-def _decision_downstream_review(proj: Any, decision_id: str) -> list[dict[str, Any]]:
+def _decision_downstream_review(
+    proj: Any,
+    decision_id: str,
+    *,
+    visibility: Any = None,
+    vis_set: frozenset[str] | None = None,
+) -> list[dict[str, Any]]:
     """Non-destructive downstream annotation for a superseded decision Event.
 
     Reports WorkItems selected by the decision (``(w)-[:selectedIn]->(d)``) and
     downstream Decisions that depend on it (``(dep)-[:dependsOn]->(d)``) as
     needing review. Never deletes or mutates anything.
+
+    Caller-visible gating (#16596 / perm-d7 non-interference): neighbours
+    outside the caller's visibility scope are never named in the response.
     """
+    if vis_set is None:
+        vis_set = current_ep_visibility_scope()
+    has_scope = visibility is not None or vis_set is not None
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     sel_rows = proj.g.ro_query(
@@ -482,6 +502,10 @@ def _decision_downstream_review(proj: Any, decision_id: str) -> list[dict[str, A
     ).result_set
     for wid, name, labels, okind in sel_rows:
         if not wid:
+            continue
+        if has_scope and not _is_visible_to_caller(
+            str(wid), visibility=visibility, vis_set=vis_set
+        ):
             continue
         lbls = set(labels or ())
         kind_word = str(okind or "").strip().lower()
@@ -515,8 +539,11 @@ def _decision_downstream_review(proj: Any, decision_id: str) -> list[dict[str, A
     for dep_id, name, labels, ekind in dep_rows:
         if not dep_id:
             continue
-        kind_word = str(ekind or "").strip().lower()
-        if "decision" not in kind_word:
+        if has_scope and not _is_visible_to_caller(
+            str(dep_id), visibility=visibility, vis_set=vis_set
+        ):
+            continue
+        if not names_a_decision(ekind):
             continue
         key = (str(dep_id), "dependsOn")
         if key in seen:
@@ -552,6 +579,7 @@ def evaluate_and_record_supersession(
     challenge_is_decision: bool = False,
     explicit_lock_in: bool = False,
     actor_id: str | None = None,
+    visibility: Any = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Evaluate 3-band probabilistic supersession for ``old_id -> new_id``.
 
@@ -593,7 +621,8 @@ def evaluate_and_record_supersession(
     sources_json = _serialize_sources(merged_sources)
     prior_status = str(old_props.get("status") or "live")
     downstream_review = (
-        _decision_downstream_review(proj, old_id) if label == "Event" else []
+        _decision_downstream_review(proj, old_id, visibility=visibility)
+        if label == "Event" else []
     )
 
     if evaluation["band"] == BAND_SETTLED:
@@ -776,6 +805,7 @@ def corroborate_supersession(
     sources: Iterable[Any] = (),
     verifications: int = 0,
     challenge_is_decision: bool = False,
+    visibility: Any = None,
 ) -> dict[str, Any]:
     """Add independent corroboration or verification to a supersession challenge.
 
@@ -786,8 +816,16 @@ def corroborate_supersession(
     info = _node_props_by_id(proj, old_id)
     if info is None:
         raise ValueError(f"Supersession target not found: {old_id!r}")
-    labels, _props = info
+    labels, old_props = info
     label = _supersession_label(labels)
+    if label == "Event":
+        _st = str(old_props.get("status") or "live").strip().lower()
+        if _st in _EVENT_TERMINAL_STATUSES or bool(old_props.get("outdated")):
+            raise ValueError(
+                f"Event supersession: {old_id!r} is already terminal ({_st}) — "
+                "terminalization is one-way; the dead row keeps its recorded "
+                "successor and instant."
+            )
 
     should_settle, payload = evaluate_and_record_supersession(
         sdk,
@@ -797,12 +835,15 @@ def corroborate_supersession(
         extra_sources=sources,
         extra_verifications=verifications,
         challenge_is_decision=challenge_is_decision,
+        visibility=visibility,
     )
     if not should_settle:
         return payload
 
     # Crossed SPRT Band 3 stopping bound -> settle cleanly!
-    res = _execute_settled_supersession(sdk, label, old_id, new_id)
+    res = _execute_settled_supersession(
+        sdk, label, old_id, new_id, visibility=visibility
+    )
     stamp_settled_supersession(proj, old_id, new_id, payload, locked_in=False)
     return {
         **res,
@@ -819,41 +860,79 @@ def corroborate_supersession(
     }
 
 
-def _settle_event_supersession(sdk: Any, old_id: str, new_id: str) -> dict[str, Any]:
+def _settle_event_supersession(
+    sdk: Any,
+    old_id: str,
+    new_id: str,
+    *,
+    visibility: Any = None,
+) -> dict[str, Any]:
     """Settle an ``:Event`` decision supersession via the Event lifecycle.
 
     Preserves the decision state table (``docs/ONTOLOGY.md`` §4.5): a replaced
     decision carries ``status='superseded'`` AND ``endedAt`` (stamped only when
     absent, with a marker so Restore can return it to its prior open state).
     Never writes Point-only ``CORRECTS``/``outdated`` semantics.
+
+    Mirrors the family arms' guards: a terminal predecessor is never
+    re-terminalized (its successor lineage stays intact) and the successor must
+    be a live same-family ``:Event`` carrying a name.
     """
     proj = sdk._get_proj()
     old_info = _node_props_by_id(proj, old_id)
-    if old_info is None:
-        raise ValueError(f"Supersession target not found: {old_id!r}")
+    if old_info is None or "Event" not in set(old_info[0] or ()):
+        raise ValueError(f"Event supersession: no :Event {old_id!r}")
     _old_labels, old_props = old_info
+    old_status = str(old_props.get("status") or "live").strip().lower()
+    if old_status in _EVENT_TERMINAL_STATUSES or bool(old_props.get("outdated")):
+        raise ValueError(
+            f"Event supersession: {old_id!r} is already terminal ({old_status}) — "
+            "terminalization is one-way; the dead row keeps its recorded successor "
+            "and instant."
+        )
+    if str(new_id) == str(old_id):
+        raise ValueError("Event supersession: old_id and new_id must differ")
     new_info = _node_props_by_id(proj, new_id)
-    new_props = new_info[1] if new_info else {}
-    successor_name = str(
-        new_props.get("name") or new_props.get("eventId")
-        or new_props.get("id") or new_id
-    ).strip() or str(new_id)
+    if new_info is None or "Event" not in set(new_info[0] or ()):
+        raise ValueError(
+            f"Event supersession: no :Event {new_id!r} — the successor must be a "
+            "same-family node."
+        )
+    _new_labels, new_props = new_info
+    new_status = str(new_props.get("status") or "live").strip().lower()
+    if new_status in _EVENT_TERMINAL_STATUSES or bool(new_props.get("outdated")):
+        raise ValueError(
+            f"Event supersession: the successor {new_id!r} is itself terminal "
+            f"({new_status}) — name a current :Event."
+        )
+    successor_name = str(new_props.get("name") or "").strip()
+    if not successor_name:
+        raise ValueError(
+            f"Event supersession: the successor {new_id!r} carries no name — "
+            "`supersededBy` stores the successor's NAME."
+        )
     now = _now_iso()
-    prior_status = str(old_props.get("status") or "live")
-    is_decision = "decision" in str(old_props.get("eventKind") or "").strip().lower()
+    prior_status = old_status or "live"
+    is_decision = names_a_decision(old_props.get("eventKind"))
     prior_ended = old_props.get("endedAt")
     has_ended = bool(prior_ended is not None and str(prior_ended).strip())
+    existing_prior = old_props.get("supersessionPriorStatus")
     update_props: dict[str, Any] = {
         "status": "superseded",
         "supersededBy": successor_name,
         "supersededAt": now,
-        "supersessionPriorStatus": prior_status,
+        "supersessionPriorStatus": (
+            str(existing_prior) if existing_prior else prior_status
+        ),
     }
     if is_decision and not has_ended:
         update_props["endedAt"] = now
         update_props["supersessionStampedEndedAt"] = True
     sdk.update_knowledge(old_id, **update_props)
-    downstream = _decision_downstream_review(proj, old_id) if is_decision else []
+    downstream = (
+        _decision_downstream_review(proj, old_id, visibility=visibility)
+        if is_decision else []
+    )
     return {
         "superseded": True,
         "id": old_id,
@@ -865,11 +944,18 @@ def _settle_event_supersession(sdk: Any, old_id: str, new_id: str) -> dict[str, 
     }
 
 
-def _execute_settled_supersession(sdk: Any, label: str, old_id: str, new_id: str) -> dict[str, Any]:
+def _execute_settled_supersession(
+    sdk: Any,
+    label: str,
+    old_id: str,
+    new_id: str,
+    *,
+    visibility: Any = None,
+) -> dict[str, Any]:
     if label == "Point":
         return sdk._supersede_point(old_id, new_id, _bypass_probabilistic_gate=True)
     if label == "Event":
-        return _settle_event_supersession(sdk, old_id, new_id)
+        return _settle_event_supersession(sdk, old_id, new_id, visibility=visibility)
     return sdk._supersede_entity(label, old_id, new_id, _bypass_probabilistic_gate=True)
 
 
@@ -901,6 +987,7 @@ def approve_and_lock_in_supersession(
     new_id: str | None = None,
     actor_id: str | None = None,
     reason: str | None = None,
+    visibility: Any = None,
 ) -> dict[str, Any]:
     """Authorized Approve & Lock In: immediately settles to Band 3 (``settled``)
     and stamps ``supersessionLockedIn=True`` so low-authority chatter cannot
@@ -925,17 +1012,22 @@ def approve_and_lock_in_supersession(
         label=label,
         explicit_lock_in=True,
         actor_id=actor_id,
+        visibility=visibility,
     )
 
     if not already_superseded:
-        res = _execute_settled_supersession(sdk, label, old_id, target_new_id)
+        res = _execute_settled_supersession(
+            sdk, label, old_id, target_new_id, visibility=visibility
+        )
     else:
         res = {"superseded": True, "id": old_id, "label": label}
 
     if label == "Event" and "needs_review" not in res:
         review = meta.get("needs_review_details")
         if review is None:
-            review = _decision_downstream_review(proj, old_id)
+            review = _decision_downstream_review(
+                proj, old_id, visibility=visibility
+            )
         res = {
             **res,
             "needs_review": [item["id"] for item in review],
