@@ -4816,13 +4816,17 @@ record is unreachable".
    defined as "everything except bookkeeping".
 4. **The cache's wipe guard (L2, #2944) is reported, not swallowed.** A server
    graph whose name does not start with `test_`/`tortoise_test` is refused as
-   destructive. ⚠️ **Every production graph name is `org_*`, so this fires on a
-   real restore today** (exit `3`, with the guard's own reason). The verb does
-   not paper over it: the production door is blocked on #2944's disposable-graph
-   registry, and what runs **today** is the **drill** (below) against a
-   `test_`-named graph. Do not "make it work" by renaming a production graph into
-   a test-prefixed one to get past the guard — the next real wipe would then have
-   a name that lies about what it is.
+   destructive, and **unconfirmed** production graph names (`org_*`) fire this
+   refusal on a real restore (exit `3`, with the guard's own reason). The verb
+   does not paper over it: the supported production door is an explicit
+   exact-name operator confirmation, `--confirm-production-graph
+   <EXACT_GRAPH_NAME>` (exact string equality with the resolved graph name; the
+   accepted wipe logs one audit `WARNING` naming the graph — see "Restoring
+   into a production graph name" above), while the unconfirmed default stays
+   fail-closed. The **drill** (below) still runs against a `test_`-named graph.
+   Do not "make it work" by renaming a production graph into a test-prefixed
+   one to get past the guard — the next real wipe would then have a name that
+   lies about what it is.
 
 ### The two declared-partial operator states
 
@@ -4895,7 +4899,7 @@ part of this section, and its status is stated rather than implied:
 |---|---|
 | verb exists, composes the shipped projection, refuses an empty source | **MEASURED** — `tests/test_9556_record_restore_verb.py` (the file's whole collected set — 42 pins / 43 collected cases when this row was written; `--collect-only` is the authority, and this numeral is a measurement, not a promise, live cache graph included) |
 | a restore executed against a **real armed record**, with the restored node/edge counts recorded | **NOT MEASURED** — and the blocker is **not** the arming any more: the record has reported `armed: true` since at least 2026-10-26 (see the Secrets Matrix row for `TORTOISE_RECORD_DSN`), and CI's `TEST_RECORD_DB_URI` is **already armed** (`#9551`, closed 2026-10-23; the `test-record-postgres` job provisions it via `.github/actions/postgres-provision`). What is missing is a **captured session that actually wrote a `journal_event` + `point` row** — an empty `record_write_failures` cannot stand in for one (this section's own rule: it is *NOT* evidence a row was written) — and, for the record leg, a backup-capable **direct** DSN. No number is claimed here for a run that has not happened |
-| the production graph name (`org_*`) restorable | **BLOCKED** — #2944's L2 graph-NAME guard (refusal 4 above) |
+| the production graph name (`org_*`) restorable | **REACHABLE WITH CONFIRMATION, NOT YET DRILLED** — `--confirm-production-graph <EXACT_GRAPH_NAME>` admits the exact name with an audit `WARNING` (#16802); the unconfirmed default stays refused by #2944's L2 graph-NAME guard (refusal 4 above) |
 
 When the record is armed, the drill is: capture into the record (scenario A of
 `#9567`), flush the `test_`-named drill graph, run this verb, then compare

@@ -23364,8 +23364,8 @@ class FalkorProjection(
             #
             # ⛔ MEASURED AFTER THE WRITE (`#11747` review, finding 2). It used to
             # sit ABOVE `_assert_destructive_confirmed` / `_assert_test_graph`, so
-            # a REFUSED rebuild — every production `org_<org>` name is refused by
-            # the L2 guard — left a past-tense log line claiming vectors were
+            # a REFUSED rebuild — an unconfirmed production `org_<org>` name is
+            # refused by the L2 guard — left a past-tense log line claiming vectors were
             # dropped over a cache that was never touched: a rebuild that lost
             # nothing reading as one that deleted, the exact false-signal class
             # the report exists to remove. The plan is still built pre-wipe (it

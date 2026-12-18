@@ -56,8 +56,10 @@ WHAT A RESTORE MUST REFUSE — the four ways it could be worthless
 4. **The wipe the cache refuses is reported as a refusal, not as a crash.**
    ``rebuild_from_record`` runs the projection's destructive-op guard (L2,
    #2944): a server graph whose name does not start with ``test_``/
-   ``tortoise_test`` is REFUSED. That guard fires on every production graph name
-   (``org_<org_id>``), so the composition asks the projection's OWN guard
+   ``tortoise_test`` is REFUSED unless the exact resolved name is confirmed by
+   the operator (``allow_production_graph`` / ``--confirm-production-graph``).
+   That guard refuses every production graph name (``org_<org_id>``) when
+   unconfirmed, so the composition asks the projection's OWN guard
    before it builds a plan — the refusal is attributed exactly, with no
    message matching and no second copy of the name rule — and anything raised
    after that pre-flight is reported as UNKNOWN (``restore_unavailable``),
@@ -522,7 +524,8 @@ def _ask_the_wipe_guard(project: Any, cache_graph: str,
 
     ``rebuild_from_record`` runs ``_assert_test_graph`` (#2944) and refuses a
     server graph whose name is not ``test_``/``tortoise_test``-prefixed — which
-    is EVERY production graph name (``org_<org_id>``). Asking the projection
+    is EVERY production graph name (``org_<org_id>``) unless an explicit exact
+    name confirmation is supplied (``allow_production_graph``). Asking the projection
     rather than re-implementing the rule keeps ONE name rule in the tree (the
     reason ``_assert_test_graph`` takes an explicit ``graph_name`` at all), and
     it gives the refusal a PRE-WIPE attribution: anything raised after this
