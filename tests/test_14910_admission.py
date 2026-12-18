@@ -751,6 +751,12 @@ def test_tier4_phrase_threshold_and_stopwords_align_with_noise_scorer() -> None:
     # "own" is NOT a score stopword -> counted, so 2/3 falls below the bar.
     assert verify_entity_in_source("alpha beta own", source)[0] is False
 
+    # A quantity word is ignored for ORDER, not deleted from the phrase: a
+    # short head beside it still grounds (`one-year rule` from `a year ... rule`).
+    year_source = build_raw_source_index(
+        _raw("the schema is frozen for a year under the new rule"))
+    assert verify_entity_in_source("one-year rule", year_source)[0] is True
+
 
 @pytest.mark.parametrize("head, plural_head, kind", [
     ("rule", "rules", "core:rule"),

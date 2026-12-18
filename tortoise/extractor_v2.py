@@ -12123,8 +12123,13 @@ def _split_marker_clauses(text: str) -> list[str]:
 
 def _marker_operands(content: str) -> list[list[str]]:
     """The content tokens governed by each marker, per clause (#14691)."""
-    out: list[list[str]] = []
-    for clause in _split_marker_clauses(_norm(content)):
+    return [tokens for _cond, tokens in _marker_operand_entries(content)]
+
+
+def _marker_operand_entries(content: str) -> list[tuple[bool, list[str]]]:
+    """(is_condition_marker, operand tokens) for each marker clause (#14691)."""
+    out: list[tuple[bool, list[str]]] = []
+    for clause in _split_marker_clauses(_norm(_canonicalise_clocks(content))):
         # Flatten internal separators (`so-long-as`, `in_case`, zero-width
         # marks) the same way `_condition_markers` does, so a hyphenated
         # multi-word phrase still matches and its operand is compared.
@@ -12132,22 +12137,25 @@ def _marker_operands(content: str) -> list[list[str]]:
         i = 0
         while i < len(seq):
             span = 0
+            is_cond = False
             for phrase in _MARKER_PHRASE_TOKENS:
                 if phrase and tuple(seq[i:i + len(phrase)]) == phrase:
                     span = len(phrase)
+                    is_cond = True
                     break
             if not span and (seq[i] in _NEGATION_MARKERS
                              or seq[i] in _CONDITION_MARKERS
                              or _CLITIC_RE.search(seq[i])):
                 span = 1
+                is_cond = seq[i] in _CONDITION_MARKERS
             if not span:
                 i += 1
                 continue
             start = i + span
-            out.append([
+            out.append((is_cond, [
                 _apostrophe_free(_deaccent(w))
                 for w in seq[start:]
-                if w not in _CONTENT_STOPWORDS])
+                if w not in _CONTENT_STOPWORDS]))
             i = start
     return out
 
@@ -12168,11 +12176,17 @@ def _marker_operand_substituted(a: str, b: str) -> bool:
     guard. A pure insertion/deletion on one side is the documented
     broadening; one-sided content on BOTH sides is a substitution and refuses.
     """
-    ops_a, ops_b = _marker_operands(a), _marker_operands(b)
+    ops_a, ops_b = _marker_operand_entries(a), _marker_operand_entries(b)
     if len(ops_a) != len(ops_b):
         return False
-    for xa, xb in zip(ops_a, ops_b, strict=True):
+    for (cond_a, xa), (cond_b, xb) in zip(ops_a, ops_b, strict=True):
         if not xa or not xb:
+            continue
+        if cond_a or cond_b:
+            # A condition is distinguishing: adding/removing an operand
+            # narrows or widens the claim, it is not a descriptive modifier.
+            if xa != xb:
+                return True
             continue
         if _is_subsequence(xa, xb) or _is_subsequence(xb, xa):
             continue
@@ -12198,7 +12212,9 @@ def _scripts(content: str) -> frozenset[str]:
 
 def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
                           *, generic_substitution: bool = True,
-                          fold_pronouns: bool = False) -> frozenset[str]:
+                          fold_pronouns: bool = False,
+                          marker_scope_shared: bool = False
+                          ) -> frozenset[str]:
     """Every identity dimension in which ``a`` and ``b`` differ.
 
     Deliberately independent of the value dimensions.  Asking only for the
@@ -12322,19 +12338,25 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # paraphrase may reorder freely — "backpressure control is missing from
     # the ingest queue" and "the ingest queue is missing backpressure
     # control" are one claim, and #4652 pins that they fold.
-    if neg_a or neg_b or con_a or con_b:
+    # The shared-content softening is for the FOLD guard only: `_boundary` /
+    # `supersede_allowed` still compare the FULL scope skeleton, so a marker-
+    # bearing claim with an added qualifier cannot UPDATE/supersede the prior.
+    if marker_scope_shared:
         # A one-sided fold-frame date (`today`) is ignored, but a SHARED one
         # (the marker-attachment pin `today, not tomorrow` vs its mirror)
         # stays in position so the inversion still differs.
-        _shared_scope = (content_a & content_b) | (
+        shared_scope = (content_a & content_b) | (
             (set(_date_tokens(a)) & set(_date_tokens(b)))
             & _FOLD_DATE_FRAME)
-        if (_marker_scope(a, fold_pronouns=fold_pronouns,
-                          shared_content=_shared_scope)
-                != _marker_scope(b, fold_pronouns=fold_pronouns,
-                                 shared_content=_shared_scope)
-                or _marker_operand_substituted(a, b)):
-            out.add("scope")
+    else:
+        shared_scope = None
+    if (neg_a or neg_b or con_a or con_b) \
+            and (_marker_scope(a, fold_pronouns=fold_pronouns,
+                               shared_content=shared_scope)
+                 != _marker_scope(b, fold_pronouns=fold_pronouns,
+                                  shared_content=shared_scope)
+                 or _marker_operand_substituted(a, b)):
+        out.add("scope")
     return frozenset(out)
 
 
@@ -12377,11 +12399,45 @@ def _neutral_pronoun_classes(tokens: frozenset[str] | set[str]) -> frozenset[str
 #: the FOLD guard.  Absolute months/days are never dropped.
 _FOLD_DATE_FRAME = frozenset({"today"})
 
-#: The same words as a matcher, used where a relative day frames the claim and
-#: must not hide a role inversion from the fold-guard override below.
-_FOLD_DATE_FRAME_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(w) for w in sorted(_FOLD_DATE_FRAME))
-    + r")\b", re.IGNORECASE)
+#: Relator/auxiliary frame tokens: a one-sided one is a genuine re-framing
+#: (the #4652 preposition drop, active/passive), so it keeps `_role_inversion`
+#: from seeing an exchange. Every other one-sided frame token (an added
+#: `today`/`now`, a determiner swap) is a modifier and must not hide one.
+_RELATOR_FRAME_TOKENS = frozenset({
+    "of", "to", "in", "on", "at", "for", "with", "from", "by", "about",
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "has", "have", "had", "do", "does", "did",
+})
+
+
+def _role_inversion_beyond_soft_frame(a: str, b: str) -> bool:
+    """Role inversion re-read with one-sided non-relator frame tokens removed."""
+    if _role_inversion(a, b):
+        return True
+    frame_a, _ = _frame_and_content(a)
+    frame_b, _ = _frame_and_content(b)
+    count_a = Counter(t for _, t in frame_a)
+    count_b = Counter(t for _, t in frame_b)
+    drop_a = Counter({t: n for t, n in (count_a - count_b).items()
+                      if t not in _RELATOR_FRAME_TOKENS})
+    drop_b = Counter({t: n for t, n in (count_b - count_a).items()
+                      if t not in _RELATOR_FRAME_TOKENS})
+    if not drop_a and not drop_b:
+        return False
+
+    def _drop(text: str, drop: Counter) -> str:
+        kept: list[str] = []
+        for t in _guard_token_seq(text):
+            ident = _apostrophe_free(_deaccent(t))
+            if drop[ident] > 0:
+                drop[ident] -= 1
+                continue
+            kept.append(t)
+        return " ".join(kept)
+
+    # One occurrence at a time, so a repeated determiner on one side is not
+    # erased wholesale.
+    return _role_inversion(_drop(a, drop_a), _drop(b, drop_b))
 
 
 def _fold_values(content: str) -> tuple[str, ...]:
@@ -12741,7 +12797,8 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
         if not ta or not tb:
             return "unreadable"
         identity = _identity_differences(
-            a, b, generic_substitution=False, fold_pronouns=True)
+            a, b, generic_substitution=False, fold_pronouns=True,
+            marker_scope_shared=True)
         if identity:
             return sorted(identity)[0]
         vals_a, vals_b = _fold_values(a), _fold_values(b)
@@ -13150,14 +13207,9 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
     if (_reordered_content(old_content, content)
             and not _identity_differences(old_content, content,
                                           generic_substitution=False,
-                                          fold_pronouns=True)
-            and not _role_inversion(old_content, content)
-            # A relative day ("today") is a fold-frame date word, so the hard
-            # guard ignores it — but it must not hide a role inversion: strip
-            # it and re-read the exchange on the same template.
-            and not _role_inversion(
-                _FOLD_DATE_FRAME_RE.sub(" ", old_content),
-                _FOLD_DATE_FRAME_RE.sub(" ", content))
+                                          fold_pronouns=True,
+                                          marker_scope_shared=True)
+            and not _role_inversion_beyond_soft_frame(old_content, content)
             and not _reversed_shared_content(old_content, content)
             and not _pure_block_substitution(old_content, content)
             and not _pure_single_slot_substitution(old_content, content)):
