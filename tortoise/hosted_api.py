@@ -232,7 +232,11 @@ from tortoise.record_projection import NARRATIVE_RECORD_TYPE
 # hardcoded copy would drift in the one direction that matters — a renamed token
 # would route a NON-DURABLE journal into the durable branch and downgrade the
 # "stored NOWHERE" ERROR to a WARNING.
-from tortoise.record_writer import NON_DURABLE_JOURNAL_REFUSAL, uncut_graph_remedy
+from tortoise.record_writer import (
+    NON_DURABLE_JOURNAL_REFUSAL,
+    note_uncut_graph,
+    uncut_graph_remedy,
+)
 from tortoise.retention import RESTORE_WINDOW_HOURS as _RESTORE_WINDOW_HOURS  # #4179
 from tortoise.retrieval_metering import (  # #4489: pure-ASGI retrieval-work flusher
     RetrievalMeteringMiddleware as _RetrievalMeteringMiddleware,
@@ -6791,6 +6795,31 @@ if hasattr(threading, "_register_atexit"):
     threading._register_atexit(_dispose_docs_executor)
 else:  # pragma: no cover — Python < 3.9
     atexit.register(_dispose_docs_executor)
+
+
+# #14610 residual / #3060 doctrine: the creation hook's 3 s bounds are PER
+# STATEMENT, not per call — the cursor path runs several statements and then a
+# POST-COMMIT quiet-SKOS seed that loops over every quiet graph of the org and
+# replays ~325 events one execute each. One create can therefore occupy a worker
+# for tens of seconds, so it must NOT share the loop's default executor (the
+# ~80-tenant pool above) where concurrent creates could starve unrelated
+# requests. Its OWN pool: this work can only ever starve itself, and the event
+# loop stays free for `/health` and every other request.
+_PROVISION_HOOK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, min(_int_env("TORTOISE_PROVISION_HOOK_WORKERS", 2), 8)),
+    thread_name_prefix="provision-hook")
+
+
+def _dispose_provision_hook_executor() -> None:
+    """Cancel queued creation-hook work and release the pool at shutdown."""
+    with contextlib.suppress(Exception):
+        _PROVISION_HOOK_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+
+
+if hasattr(threading, "_register_atexit"):
+    threading._register_atexit(_dispose_provision_hook_executor)
+else:  # pragma: no cover — Python < 3.9
+    atexit.register(_dispose_provision_hook_executor)
 
 
 async def _run_with_close(executor: ThreadPoolExecutor, fn, sdk, /, *args, **kwargs):
@@ -37976,6 +38005,10 @@ def _provision_graph_record(org_id: str, graph_id: str) -> None:
 
         provision_graph_record(org_id=org_id, graph_id=graph_id)
     except Exception:
+        # Publish the gap on `/health` too — the OVERRIDES contract is that a
+        # hook failure is loud on `record.armed_but_uncut`, not only in a log
+        # line (`note_uncut_graph` never raises).
+        note_uncut_graph(org_id, graph_id, reason="provision_failed")
         _logger.error(
             "graph %s (%s) was created but its record cursor could NOT be "
             "provisioned (the record seam is unimportable, or the provision "
@@ -38207,22 +38240,24 @@ async def _provision_graph(org: dict, name: str,
         # ⚠️ THE HOOK IS OFF-LOADED, AND THE LOCK DOES NOT MOVE WITH IT (#14610
         # residual). `_PROVISION_LOCKS` is an `asyncio.Lock` owned by the event
         # loop and the endpoints keep holding it across this await; only the SYNC
-        # `_provision_graph_record` call runs in a worker thread
-        # (`asyncio.to_thread`). Its connect and statement bounds
-        # (`record_writer.PROVISION_CONNECT_TIMEOUT_SECONDS` /
-        # `PROVISION_STATEMENT_TIMEOUT_MS`, 3 s each) may therefore spend a
-        # worker slot, never the loop — a slow record cannot stall `/health` or
-        # every other request this worker serves. `asyncio.to_thread` is this
-        # module's house pattern for short record calls; `_graph_offload` is the
-        # FalkorDB lane and `_cp_offload` the PostgREST control-plane lane, so
-        # neither is this substrate. The hook is best-effort by contract, and
-        # the `except` below keeps an OFFLOAD failure (e.g. executor shutdown)
-        # from turning a created graph into a failed request or a rollback.
+        # `_provision_graph_record` call runs on a worker thread — the DEDICATED
+        # `_PROVISION_HOOK_EXECUTOR`, not the loop's shared default pool, because
+        # the 3 s connect/statement bounds are PER STATEMENT and the post-commit
+        # quiet-SKOS seed can add hundreds more across the org's quiet graphs
+        # (#3060 doctrine). A slow record can therefore occupy only a
+        # provision-hook worker: it cannot stall `/health`, cannot starve the
+        # shared default executor's other tenants, and cannot fail or roll back
+        # a created graph (the hook is best-effort by contract, and the `except`
+        # below keeps an OFFLOAD failure — e.g. executor shutdown — from turning
+        # a created graph into a failed request).
         if control_plane_arm:
             try:
-                await asyncio.to_thread(
+                await _run_off_loop(
+                    _PROVISION_HOOK_EXECUTOR,
                     lambda: _provision_graph_record(org["id"], graph["id"]))
             except Exception:
+                note_uncut_graph(
+                    org["id"], graph["id"], reason="provision_failed")
                 _logger.error(
                     "graph %s (%s) was created but the record-cursor hook could "
                     "NOT be offloaded to a worker thread — its record stays "

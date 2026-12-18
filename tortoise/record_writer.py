@@ -350,8 +350,8 @@ CONNECT_TIMEOUT_SECONDS = 10
 #: How long the CREATION HOOK may spend connecting to the record, in seconds.
 #: ⛔ SHORTER THAN THE LIVE DOOR'S :data:`CONNECT_TIMEOUT_SECONDS` (10), on
 #: purpose: the hook runs on a graph-creation REQUEST. `hosted_api._provision_graph`
-#: offloads this SYNC call with `asyncio.to_thread`, so the wait occupies a worker
-#: thread rather than the event loop; the bound still keeps a record outage at
+#: offloads this SYNC call onto its dedicated worker pool, so the wait occupies a
+#: worker thread rather than the event loop; the bound still keeps a record outage at
 #: creation to a bounded pause for the request, not the live path's full budget —
 #: the graph is created either way and `/health` publishes the gap.
 #:
@@ -3605,7 +3605,7 @@ def _warn_uncut_graph(org_id: str, graph_id: str, *, reason: str) -> None:
 #: STATEMENT the hook issues. They are different failures: a record whose TCP
 #: accepts and whose `SELECT` then never returns is not bounded by
 #: `connect_timeout` at all, and this hook runs on a graph-creation REQUEST
-#: (`hosted_api._provision_graph` runs it through `asyncio.to_thread`), so an
+#: (`hosted_api._provision_graph` runs it on a dedicated worker pool), so an
 #: unbounded statement parks a worker thread and the request with no bound at all.
 #:
 #: 3 s, the same budget as the connect: the two halves bound the SAME request, and

@@ -583,27 +583,10 @@ def test_the_hook_is_taken_on_the_control_plane_arm_only():
         "that has no gap to close (#14610 review F2)")
 
 
-def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
-        monkeypatch):
-    """⛔ #14610 residual: the creation hook must NOT run on the uvicorn loop.
-
-    `_provision_graph` used to call `_provision_graph_record` synchronously from
-    the async endpoints, so a record connect (bounded at 3 s) or a slow statement
-    parked the event loop — including a co-located `/health`. The fix awaits the
-    sync hook through `asyncio.to_thread`; this leg drives the door's real offload
-    and asserts the hook executed on a DIFFERENT thread than the one driving the
-    event loop. A direct call (the pre-fix shape) satisfies every other pin in
-    this file and reds only here.
-    """
-    import asyncio
-    import threading
-
+def _patch_provision_graph_fakes(monkeypatch):
+    """Stand up the door with fakes so `_provision_graph` runs without a DB."""
     from tortoise import hosted_api as ha
     from tortoise import supabase_control
-
-    loop_thread: dict[str, int] = {}
-    hook_threads: list[int] = []
-    calls: list[tuple[str, str]] = []
 
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(supabase_control, "get_control_plane", lambda: object())
@@ -621,6 +604,31 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
             "created_at": "2026-11-24T00:00:00Z",
             "key_plaintext": "tt_test_placeholder",
         })
+    return ha
+
+
+def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
+        monkeypatch):
+    """⛔ #14610 residual: the creation hook must NOT run on the uvicorn loop.
+
+    `_provision_graph` used to call `_provision_graph_record` synchronously from
+    the async endpoints, so a record connect (bounded at 3 s) or a slow statement
+    parked the event loop — including a co-located `/health`. The fix awaits the
+    sync hook on its DEDICATED worker pool (`_PROVISION_HOOK_EXECUTOR`, #3060
+    doctrine — the hook's bounds are per statement and the quiet-SKOS seed adds
+    hundreds); this leg drives the door's real offload and asserts the hook
+    executed on a DIFFERENT thread than the one driving the event loop. A direct
+    call (the pre-fix shape) satisfies every other pin in this file and reds
+    only here.
+    """
+    import asyncio
+    import threading
+
+    ha = _patch_provision_graph_fakes(monkeypatch)
+
+    loop_thread: dict[str, int] = {}
+    hook_threads: list[int] = []
+    calls: list[tuple[str, str]] = []
 
     def _hook(org_id, graph_id):
         calls.append((org_id, graph_id))
@@ -643,6 +651,30 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
         "the creation hook ran ON the event-loop thread — a record connect or "
         "statement bound of 3 s would park `/health` and every other request "
         "this worker serves")
+
+
+def test_provision_graph_offload_failure_is_best_effort_and_published(
+        monkeypatch):
+    """An offload failure must not fail/roll back the create, and the gap must
+    reach `/health` (`armed_but_uncut`) — the recorded OVERRIDES contract."""
+    import asyncio
+
+    ha = _patch_provision_graph_fakes(monkeypatch)
+    monkeypatch.setattr(ha, "_provision_graph_record", lambda *_a: None)
+
+    def _broken_submit(*_a, **_kw):
+        raise RuntimeError("executor is shut down")
+
+    monkeypatch.setattr(ha, "_submit_off_loop", _broken_submit)
+
+    returned = asyncio.run(ha._provision_graph(
+        {"id": "org-14582", "tier": "pro", "max_graphs": None},
+        "graph-14582", None, None))
+
+    assert returned["graph"]["id"], "the graph creation must still succeed"
+    assert rw.armed_but_uncut_reasons() == {"provision_failed": 1}, (
+        "an offload failure must publish the uncut gap on /health — got "
+        f"{rw.armed_but_uncut_reasons()!r}")
 
 
 def test_the_hook_arms_and_does_not_only_seed():
