@@ -3123,6 +3123,17 @@ def _capture_intake_note_tenant(org: dict, graph: str | None, *,
     """
     key = f"{org.get('org_id')}:{graph}"
     if keep_existing and key in _CAPTURE_INTAKE_TENANTS:
+        existing_org, _existing_graph = _CAPTURE_INTAKE_TENANTS[key]
+        # A SYNTHESISED recovered entry that lacked graph ids may be upgraded
+        # when a later pass resolves them; a REQUEST-born dict is never replaced
+        # (it carries the credential-derived tenancy). `_INTAKE_GRAPH_NAME_KEY`
+        # is set only on synthesised dicts.
+        incoming_ids = bool(org.get("graph_id") or org.get("default_graph_id"))
+        existing_ids = bool(existing_org.get("graph_id")
+                            or existing_org.get("default_graph_id"))
+        if (_INTAKE_GRAPH_NAME_KEY in existing_org
+                and not existing_ids and incoming_ids):
+            _CAPTURE_INTAKE_TENANTS[key] = (org, graph)
         _CAPTURE_INTAKE_GENERATION[key] = (
             _CAPTURE_INTAKE_GENERATION.get(key, 0) + 1)
         return key
@@ -3654,6 +3665,8 @@ def _capture_intake_enrol_sync() -> int:
     # sweep exists to close. A body on disk is outstanding work (a terminal row
     # unlinks it in `finish()`), so its tenant belongs in the registry.
     for (org_id, graph), box in tenancy.items():
+        if not (box.get("graph_id") or box.get("default_graph_id")):
+            box.update(_capture_intake_legacy_graph_ids(org_id, graph))
         _capture_intake_note_tenant(
             _capture_intake_recovered_org(org_id, graph, box),
             graph, keep_existing=True)

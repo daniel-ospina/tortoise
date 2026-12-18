@@ -590,6 +590,35 @@ def test_graph_less_legacy_body_keeps_promoted_default_namespace(
     assert recovered["graph_namespace"] == promoted_ns
 
 
+def test_note_tenant_upgrades_recovered_entry_when_ids_arrive() -> None:
+    """Admission must upgrade an id-less recovered tenant, never a request one."""
+    org_recovered = "org_upgrade_14712"
+    org_request = "org_request_14712"
+    key_rec = f"{org_recovered}:gname"
+    key_req = f"{org_request}:gname"
+    try:
+        ha._capture_intake_note_tenant(
+            {"org_id": org_recovered, "_intake_graph_name": "gname"},
+            "gname", keep_existing=True)
+        assert ha._CAPTURE_INTAKE_TENANTS[key_rec][0].get("graph_id") is None
+        ha._capture_intake_note_tenant(
+            {"org_id": org_recovered, "_intake_graph_name": "gname",
+             "graph_id": GRAPH_ID}, "gname", keep_existing=True)
+        assert ha._CAPTURE_INTAKE_TENANTS[key_rec][0]["graph_id"] == GRAPH_ID
+
+        ha._capture_intake_note_tenant(
+            {"org_id": org_request, "graph_id": "g_request"}, "gname")
+        ha._capture_intake_note_tenant(
+            {"org_id": org_request, "_intake_graph_name": "gname"},
+            "gname", keep_existing=True)
+        assert ha._CAPTURE_INTAKE_TENANTS[key_req][0]["graph_id"] == "g_request"
+    finally:
+        for key in (key_rec, key_req):
+            ha._CAPTURE_INTAKE_TENANTS.pop(key, None)
+            ha._CAPTURE_INTAKE_GENERATION.pop(key, None)
+            ha._CAPTURE_INTAKE_LAST_DRAIN.pop(key, None)
+
+
 # ── (c) recovered drain binds _record_tenant only when record is armed ──────
 
 def test_recovered_drain_binds_record_tenant_only_when_record_is_armed(
