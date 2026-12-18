@@ -10,6 +10,8 @@ Behavioral coverage for:
 """
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 
@@ -283,6 +285,73 @@ def test_goal_cascade_projection_surfaces_structurally_linked_decisions(sdk_fact
         )
     finally:
         sdk.close()
+
+
+def test_record_rank_one_hop_direct_edge_survives_zero_operators_and_matches_label_pairs():
+    """#16673 Cycle-2 P2 + P3.
+
+    P2: with zero operator nodes, a menu whose only IMPL/NAND relation is a
+    direct operator-less edge must still yield that neighbor (the old early
+    returns returned [] before direct-edge discovery).
+    P3: a direct edge whose endpoint shares a menu key under a DIFFERENT label
+    must not match (labels are part of the node identity).
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    class _Cur:
+        def __init__(self, menu_pairs, direct_rows):
+            self.menu_pairs = list(menu_pairs)
+            self.direct_rows = list(direct_rows)
+            self.rows: list = []
+            self.executed: list[str] = []
+
+        def execute(self, sql, params=None):
+            norm = " ".join(sql.split())
+            self.executed.append(norm)
+            if "FROM public.node_identity" in norm:
+                self.rows = list(self.menu_pairs)
+            elif "SELECT DISTINCT src_label, src_key, tgt_label, tgt_key" in norm:
+                self.rows = list(self.direct_rows)
+            else:
+                # Zero operator nodes (and zero operator-shaped direct targets).
+                self.rows = []
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def close(self):
+            return None
+
+    cur = _Cur(
+        menu_pairs=[("Point", "opt-key")],
+        direct_rows=[
+            # Valid direct operator-less IMPL edge: criterion -> menu option.
+            ("Point", "criterion-direct", "Point", "opt-key"),
+            # Colliding key under a different label — NOT the menu member.
+            ("Subject", "opt-key", "Point", "unrelated-wrong-label"),
+            ("Point", "unrelated-wrong-label-2", "Object", "opt-key"),
+        ],
+    )
+
+    class _Stub:
+        def _truth_store_source(self):
+            return ("pg", ("org-16673", "graph-16673"))
+
+        @contextlib.contextmanager
+        def _scoped_pg_record(self, org_id):
+            assert org_id == "org-16673"
+            yield (None, cur)
+
+    got = TortoiseSDK._record_rank_one_hop(_Stub(), ["opt-key"])
+
+    assert got == ["criterion-direct"], (
+        f"direct operator-less neighbor missing or wrong-label leaked: {got}"
+    )
+    # The zero-operator arm really was exercised (P2 precondition).
+    assert any(
+        "SELECT DISTINCT src_key FROM public.relation" in q
+        for q in cur.executed
+    )
 
 
 def test_nonexistent_entity_ids_fail_closed_with_value_error(sdk_factory):

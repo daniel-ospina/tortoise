@@ -21049,6 +21049,7 @@ class TortoiseSDK:
             return tuple(row)
 
         with self._scoped_pg_record(org_id) as (_conn, cur):
+            one_hop: list[str] = []
             # Operators whose output side reaches a menu member.
             cur.execute(
                 "SELECT DISTINCT src_key FROM public.relation "
@@ -21064,120 +21065,143 @@ class TortoiseSDK:
                 c for c in (_first_col(r) for r in cur.fetchall())
                 if isinstance(c, str) and c
             })
-            if not cand_ops:
-                return []
-            # Keep only genuine operators (not plain Point sources).
-            cur.execute(
-                "SELECT node_key FROM public.point "
-                "WHERE org_id = %s AND graph_id = %s "
-                "AND node_key = ANY(%s) AND is_operator = true",
-                (org_id, graph_id, cand_ops),
-            )
-            op_ids = sorted({
-                c for c in (_first_col(r) for r in cur.fetchall())
-                if isinstance(c, str) and c
-            })
-            if not op_ids:
-                return []
-            # Their outgoing non-operator claim ids, LABEL-AWARE: an operator
-            # is a :Point, so only a target whose relation label is 'Point' can
-            # be a nested operator — a Subject/Object/Event/Source target that
-            # happens to share a key with an operator Point is a genuine claim
-            # and must be kept (keys are per-label, not global).
-            cur.execute(
-                "SELECT DISTINCT tgt_label, tgt_key FROM public.relation "
-                "WHERE org_id = %s AND graph_id = %s "
-                "AND rel_type IN ('IMPL', 'NAND') "
-                "AND src_label = 'Point' AND src_key = ANY(%s)",
-                (org_id, graph_id, op_ids),
-            )
-            cand_claims: list[tuple[str, str]] = []
-            _seen: set[tuple[str, str]] = set()
-            for row in cur.fetchall():
-                vals = _row_values(row)
-                if len(vals) < 2:
-                    continue
-                tgt_label, tgt_key = vals[0], vals[1]
-                if not isinstance(tgt_key, str) or not tgt_key:
-                    continue
-                pair = (str(tgt_label), tgt_key) if tgt_label else ("", tgt_key)
-                if pair in _seen:
-                    continue
-                _seen.add(pair)
-                cand_claims.append(pair)
-            if not cand_claims:
-                return []
-            # Strip nested operators (an operator-shaped Point claim is not a
-            # claim) — but only among the :Point targets.
-            point_targets = sorted({
-                key for (lbl, key) in cand_claims if lbl == "Point"
-            })
-            nested_ops: set[str] = set()
-            if point_targets:
+            op_ids: list[str] = []
+            if cand_ops:
+                # Keep only genuine operators (not plain Point sources).
                 cur.execute(
                     "SELECT node_key FROM public.point "
                     "WHERE org_id = %s AND graph_id = %s "
                     "AND node_key = ANY(%s) AND is_operator = true",
-                    (org_id, graph_id, point_targets),
+                    (org_id, graph_id, cand_ops),
                 )
-                nested_ops = {
+                op_ids = sorted({
                     c for c in (_first_col(r) for r in cur.fetchall())
                     if isinstance(c, str) and c
-                }
-            one_hop = [
-                key for (lbl, key) in cand_claims
-                if not (lbl == "Point" and key in nested_ops)
-            ]
+                })
+            if op_ids:
+                # Their outgoing non-operator claim ids, LABEL-AWARE: an
+                # operator is a :Point, so only a target whose relation label
+                # is 'Point' can be a nested operator — a
+                # Subject/Object/Event/Source target that happens to share a
+                # key with an operator Point is a genuine claim and must be
+                # kept (keys are per-label, not global).
+                cur.execute(
+                    "SELECT DISTINCT tgt_label, tgt_key FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type IN ('IMPL', 'NAND') "
+                    "AND src_label = 'Point' AND src_key = ANY(%s)",
+                    (org_id, graph_id, op_ids),
+                )
+                cand_claims: list[tuple[str, str]] = []
+                _seen: set[tuple[str, str]] = set()
+                for row in cur.fetchall():
+                    vals = _row_values(row)
+                    if len(vals) < 2:
+                        continue
+                    tgt_label, tgt_key = vals[0], vals[1]
+                    if not isinstance(tgt_key, str) or not tgt_key:
+                        continue
+                    pair = (str(tgt_label), tgt_key) if tgt_label else ("", tgt_key)
+                    if pair in _seen:
+                        continue
+                    _seen.add(pair)
+                    cand_claims.append(pair)
+                if cand_claims:
+                    # Strip nested operators (an operator-shaped Point claim
+                    # is not a claim) — but only among the :Point targets.
+                    point_targets = sorted({
+                        key for (lbl, key) in cand_claims if lbl == "Point"
+                    })
+                    nested_ops: set[str] = set()
+                    if point_targets:
+                        cur.execute(
+                            "SELECT node_key FROM public.point "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = ANY(%s) AND is_operator = true",
+                            (org_id, graph_id, point_targets),
+                        )
+                        nested_ops = {
+                            c for c in (_first_col(r) for r in cur.fetchall())
+                            if isinstance(c, str) and c
+                        }
+                    one_hop = [
+                        key for (lbl, key) in cand_claims
+                        if not (lbl == "Point" and key in nested_ops)
+                    ]
             # #16673: direct operator-less IMPL/NAND neighbours (EP Batch 3).
-            # Both endpoints must be plain epistemic nodes; the far endpoint is
-            # resolved from the menu's own relation rows and filtered against the
-            # operator table. Keys are per-label, so the menu key set is matched
-            # only among the four epistemic labels.
+            # This block runs regardless of whether any operator-mediated
+            # neighbour was found (Cycle-2 P2: early returns used to shadow a
+            # menu whose only IMPL/NAND edges are direct). Both endpoints must
+            # be plain epistemic nodes; the far endpoint is resolved from the
+            # menu's own relation rows and filtered against the operator table.
+            # Match the menu's actual (label, key) pairs, not bare keys
+            # (Cycle-2 P3): keys are per-label, so a colliding key under a
+            # different label must not inject an unrelated neighbour.
             cur.execute(
-                "SELECT DISTINCT src_label, src_key, tgt_label, tgt_key "
-                "FROM public.relation "
+                "SELECT node_label, node_key FROM public.node_identity "
                 "WHERE org_id = %s AND graph_id = %s "
-                "AND rel_type IN ('IMPL', 'NAND') "
-                "AND (src_key = ANY(%s) OR tgt_key = ANY(%s))",
-                (org_id, graph_id, menu_uniq, menu_uniq),
+                "AND node_label IN ('Point', 'Subject', 'Object', 'Event') "
+                "AND node_key = ANY(%s)",
+                (org_id, graph_id, menu_uniq),
             )
-            menu_set = set(menu_uniq)
-            direct_others: list[str] = []
-            cand_keys: set[str] = set()
+            menu_pairs: set[tuple[str, str]] = set()
             for row in cur.fetchall():
                 vals = _row_values(row)
-                if len(vals) < 4:
+                if len(vals) < 2:
                     continue
-                slbl, skey, tlbl, tkey = vals[0], vals[1], vals[2], vals[3]
-                if (slbl or "") not in ("Point", "Subject", "Object", "Event"):
-                    continue
-                if (tlbl or "") not in ("Point", "Subject", "Object", "Event"):
-                    continue
-                if not isinstance(skey, str) or not isinstance(tkey, str):
-                    continue
-                if skey == tkey or (skey in menu_set and tkey in menu_set):
-                    continue
-                other = tkey if skey in menu_set else (skey if tkey in menu_set else None)
-                if other is None or other in cand_keys:
-                    continue
-                cand_keys.add(other)
-                direct_others.append(other)
-            if direct_others:
+                lbl, key = vals[0], vals[1]
+                if isinstance(key, str) and key:
+                    menu_pairs.add((str(lbl or ""), key))
+            if menu_pairs:
                 cur.execute(
-                    "SELECT node_key FROM public.point "
+                    "SELECT DISTINCT src_label, src_key, tgt_label, tgt_key "
+                    "FROM public.relation "
                     "WHERE org_id = %s AND graph_id = %s "
-                    "AND node_key = ANY(%s) "
-                    "AND (is_operator = true OR op_type IS NOT NULL)",
-                    (org_id, graph_id, sorted(cand_keys)),
+                    "AND rel_type IN ('IMPL', 'NAND') "
+                    "AND (src_key = ANY(%s) OR tgt_key = ANY(%s))",
+                    (org_id, graph_id, menu_uniq, menu_uniq),
                 )
-                op_keys = {
-                    c for c in (_first_col(r) for r in cur.fetchall())
-                    if isinstance(c, str) and c
-                }
-                for other in direct_others:
-                    if other in op_keys or other in menu_set or other in one_hop:
+                menu_set = set(menu_uniq)
+                direct_others: list[str] = []
+                cand_keys: set[str] = set()
+                for row in cur.fetchall():
+                    vals = _row_values(row)
+                    if len(vals) < 4:
                         continue
-                    one_hop.append(other)
+                    slbl, skey, tlbl, tkey = vals[0], vals[1], vals[2], vals[3]
+                    slbl = str(slbl or "")
+                    tlbl = str(tlbl or "")
+                    if slbl not in ("Point", "Subject", "Object", "Event"):
+                        continue
+                    if tlbl not in ("Point", "Subject", "Object", "Event"):
+                        continue
+                    if not isinstance(skey, str) or not isinstance(tkey, str):
+                        continue
+                    src_in_menu = (slbl, skey) in menu_pairs
+                    tgt_in_menu = (tlbl, tkey) in menu_pairs
+                    if src_in_menu == tgt_in_menu or skey == tkey:
+                        continue
+                    other = tkey if src_in_menu else skey
+                    if not other or other in cand_keys:
+                        continue
+                    cand_keys.add(other)
+                    direct_others.append(other)
+                if direct_others:
+                    cur.execute(
+                        "SELECT node_key FROM public.point "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND node_key = ANY(%s) "
+                        "AND (is_operator = true OR op_type IS NOT NULL)",
+                        (org_id, graph_id, sorted(cand_keys)),
+                    )
+                    op_keys = {
+                        c for c in (_first_col(r) for r in cur.fetchall())
+                        if isinstance(c, str) and c
+                    }
+                    for other in direct_others:
+                        if other in op_keys or other in menu_set or other in one_hop:
+                            continue
+                        one_hop.append(other)
             return one_hop
 
     def _lookup_active_mitigation_in_record(
