@@ -402,3 +402,30 @@ def test_cursor_probe_gate_fails_closed_when_no_interpreter_can_read_settings(
     assert any(b and b[0] == "context" for b in blocks), blocks
     assert not any(b[:2] == ["session", "probe"] for b in blocks), (
         "an unreadable settings gate must fail closed, not fire the probe")
+
+
+def test_cursor_probe_gate_fails_closed_on_malformed_settings(tmp_path):
+    """A malformed settings.json cannot confirm an opt-out -> probe stays OFF."""
+    home = tmp_path / "home"
+    home.mkdir()
+    hook = home / ".cursor" / "hooks" / "tortoise-session-start.sh"
+    hook.parent.mkdir(parents=True)
+    hook.write_bytes(CURSOR_START.read_bytes())
+    hook.chmod(0o755)
+    settings = home / ".tortoise" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{not valid json", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    log = tmp_path / "argv.log"
+    _fake_tortoise(bindir, log, digest="# memory\n")
+    _python3_shim(bindir)
+    payload = json.dumps({"session_id": "c-bad-settings", "content": SECRET})
+
+    proc = _run_hook(hook, payload, home=home,
+                     path=f"{bindir}:/usr/bin:/bin")
+
+    assert proc.returncode == 0, proc.stderr
+    time.sleep(0.5)
+    blocks = _log_blocks(log)
+    assert not any(b[:2] == ["session", "probe"] for b in blocks), (
+        "an unreadable settings gate must fail closed, not fire the probe")

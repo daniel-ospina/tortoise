@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 10
+# tortoise-hook-version: 11
 # Tortoise memory injection + install probe for Cursor — sessionStart hook (#2122, #16781).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -481,7 +481,9 @@ try:
 except SystemExit:
     raise
 except Exception:
-    raise SystemExit(0)
+    # An unreadable/malformed settings file cannot confirm `record off`:
+    # fail CLOSED so the probe never fires past an unconfirmable gate.
+    raise SystemExit(1)
 ' "$cfg" 2>/dev/null
 }
 
