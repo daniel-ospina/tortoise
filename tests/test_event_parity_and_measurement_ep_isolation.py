@@ -136,6 +136,76 @@ def test_measurement_links_do_not_move_goal_ep_confidence(sdk):
     assert after_conf == pytest.approx(before_conf, rel=1e-6, abs=1e-9)
 
 
+def test_definitional_measurement_links_stay_ep_inert_on_operator_affected_and_cache_paths(sdk):
+    """The definitional measurement spine never moves EP confidence, however it is written.
+
+    Covers the three paths a single direct-edge filter leaves open:
+    operator-mediated ``measuredBy`` / ``hasTarget``; the affected-set traversal
+    dragging a far endpoint in (and recomputing its belief); and stale persisted
+    edge messages on an excluded edge seeding the tilt cache.
+    """
+    # Indicator with a real persisted confidence (supported by a strong source).
+    ind_id = sdk.create_entity(
+        "object", "Indicator: p95 latency", objectKind="core:indicator", status="live"
+    )["node"]["id"]
+    evidence = sdk.create_entity(
+        "point", "Indicator is well supported", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(evidence, 9.0, 1.0)
+    sdk._create_operator("IMPL", evidence, [ind_id], direction="bidirectional")
+    sdk._get_ep().run([ind_id], max_hops=2)
+    ind_before = float(_node_row(sdk, ind_id)["props"]["confidence"])
+    assert ind_before != pytest.approx(0.5)
+
+    # Operator-mediated definitional links are not epistemic factors.
+    goal_id = sdk.create_entity(
+        "object", "Goal: reliability", objectKind="core:goal", status="live"
+    )["node"]["id"]
+    target_id = sdk.create_entity(
+        "object", "Target: 99.9%", objectKind="core:target", status="live"
+    )["node"]["id"]
+    sdk._create_operator("IMPL", goal_id, [ind_id], label="measuredBy", direction="<->")
+    sdk._create_operator("IMPL", goal_id, [target_id], label="hasTarget", direction="<->")
+    ep = sdk._get_ep()
+    factors = ep._affected_factors({goal_id})
+    assert not any(f[4] in ("measuredBy", "hasTarget") for f in factors), factors
+    goal_before = _node_row(sdk, goal_id)["props"].get("confidence")
+    ep.run([goal_id], max_hops=2)
+    goal_after = _node_row(sdk, goal_id)["props"].get("confidence")
+    assert goal_after == goal_before
+    ind_after = float(_node_row(sdk, ind_id)["props"]["confidence"])
+    assert ind_after == pytest.approx(ind_before)
+
+    # Direct definitional edges neither admit the far endpoint into the affected
+    # set nor let stale persisted messages on the excluded edge bias the goal.
+    goal2 = sdk.create_entity(
+        "object", "Goal2: throughput", objectKind="core:goal", status="live"
+    )["node"]["id"]
+    ind2 = sdk.create_entity(
+        "object", "Indicator2: rps", objectKind="core:indicator", status="live"
+    )["node"]["id"]
+    neutral = sdk.create_entity(
+        "point", "Neutral goal evidence", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(neutral, 5.0, 5.0)
+    sdk._create_operator("IMPL", neutral, [goal2], direction="bidirectional")
+    sdk.link_entities("measuredBy", goal2, ind2)
+    ep2 = sdk._get_ep()
+    ep2.run([goal2], max_hops=1)
+    assert ind2 not in ep2._last_affected
+    clean_conf = float(_node_row(sdk, goal2)["props"]["confidence"])
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (a)-[r]->(b) WHERE a.id = $a AND b.id = $b AND r.label = 'measuredBy' "
+        "SET r.back_msg_alpha = 3.0, r.back_msg_beta = 0.2, "
+        "    r.msg_alpha = 0.2, r.msg_beta = 3.0",
+        {"a": goal2, "b": ind2},
+    )
+    sdk._get_ep().run([goal2], max_hops=1)
+    stale_conf = float(_node_row(sdk, goal2)["props"]["confidence"])
+    assert stale_conf == pytest.approx(clean_conf, rel=1e-4, abs=1e-6)
+
+
 # ── 2. Decision Event (eventId-keyed) groundedness parity ────────────────────
 
 def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
