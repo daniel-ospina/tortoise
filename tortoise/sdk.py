@@ -39694,16 +39694,46 @@ class TortoiseSDK:
                 _proj.append(self._get_proj())
             return _proj[0]
 
-        def _cache_answer() -> dict | None:
-            """The cache's answer: ``None`` for a miss (the seam's vocabulary)."""
+        def _cache_read() -> tuple[dict | None, tuple[str, ...]]:
+            """The cache's answer and its label SET (``None`` for a miss).
+
+            #14655: the caller-facing door must grade the stored map through
+            ``publishable_payload(props, labels)`` — a hybrid ``(:Point:Source)``
+            withholds its undeclared ``:Source`` payload through this door too,
+            exactly as ``_get_entity`` does. The label set is the WHOLE
+            ``labels(n)``, never a single branch label. A one-column handle (an
+            older/fake graph that returns ``properties(n)`` alone) falls back to
+            the ``Point`` label the MATCH is anchored on — the same compatibility
+            rule ``_resolve_entity`` applies to its pre-#14593 column set — while
+            a present-but-empty label column fails CLOSED with ``()``.
+            """
             rows = _cache_handle().g.query(
-                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                "MATCH (n:Point {id:$id}) RETURN properties(n), labels(n)",
                 params={"id": id},
             ).result_set
-            return dict(rows[0][0]) if rows else None
+            if not rows:
+                return None, ()
+            row = rows[0]
+            if len(row) >= 2 and isinstance(row[0], dict):
+                props, raw_labels = row[0], row[1]
+            elif len(row) >= 2 and isinstance(row[1], dict):
+                props, raw_labels = row[1], row[0]
+            elif row and isinstance(row[0], dict):
+                props, raw_labels = row[0], ["Point"]
+            else:
+                return None, ()
+            labels = tuple(
+                str(lbl) for lbl in (raw_labels or ())
+                if isinstance(lbl, str) and lbl
+            )
+            return dict(props), labels
+
+        def _cache_answer() -> dict | None:
+            """The cache's answer: ``None`` for a miss (the seam's vocabulary)."""
+            return _cache_read()[0]
 
         if served_out is None:
-            props = _cache_answer()
+            props, _labels = _cache_read()
             # #7983: NOT recorded, deliberately. `get_point` is the SDK's INTERNAL
             # accessor: write paths call it to build events (`_emit_event("PointAdded",
             # point=self.get_point(mid))`) and to check dedupe/promote/approval state,
@@ -39738,11 +39768,29 @@ class TortoiseSDK:
 
         mode = serve_mode()
         coordinate = f"Point:{id}"
+
+        def _published(props: dict | None, labels) -> dict:
+            """One caller-facing answer under the shared #3998 rule (#14655).
+
+            ``publishable_payload`` composes the ONE decision
+            (``label_set_publishable``) and the ONE filter
+            (``filter_source_props``); grading the whole label set means a
+            hybrid ``(:Point:Source)`` withholds its undeclared payload while a
+            plain ``:Point`` keeps its own body. Empty/unknown labels fail CLOSED.
+            """
+            from .projection.entities import publishable_payload
+
+            if not props:
+                return {}
+            return strip_internal_ep_props(
+                publishable_payload(dict(props), labels))
+
         if mode == MODE_OFF:
             # OFF consults no record, so an empty answer can only be marked, never
             # repaired: the marker says "this store cannot see it", which is all a
             # partial cache (or an armed deployment) can honestly say.
-            props = _cache_answer() or {}
+            props, labels = _cache_read()
+            props = props or {}
             marker = point_residency(_cache_handle().g, found=bool(props), key=id)
             # ⛔ OFF emits NO attribution — that is the pre-#12941 shape, and the
             # `servedFrom`/`fallbackReason` pair is the ARMED read's statement
@@ -39750,10 +39798,11 @@ class TortoiseSDK:
             # states the same rule for the same reason). The marker is the one
             # thing that CAN be said here, and it is carried on the answer itself
             # as well as in the sink, so a caller reading only props still sees it.
+            published = _published(props, labels)
             if marker:
                 served_out[RESIDENCY_FIELD] = marker
-                return {**strip_internal_ep_props(props), RESIDENCY_FIELD: marker}
-            return strip_internal_ep_props(props)
+                return {**published, RESIDENCY_FIELD: marker}
+            return published
 
         # The tenant is the SDK's OWN carried pair first and the ambient
         # scope/env second — the same resolution the record WRITE seam uses
@@ -39770,10 +39819,12 @@ class TortoiseSDK:
                 raise RecordServeError(
                     "this SDK carries no record tenant, so the read cannot be "
                     "served from the record — absence is NOT established")
+            _cprops, _clabels = _cache_read()
             answer = answered_by_cache(
                 read=READ_POINT_BY_ID, coordinate=coordinate,
-                props=_cache_answer(),
-                reason=FALLBACK_RECORD_TENANT_UNRESOLVED)
+                props=_cprops,
+                reason=FALLBACK_RECORD_TENANT_UNRESOLVED,
+                labels=_clabels)
         else:
             # ⛔ ONE BOUND FOR ALL THREE DOORS (#12947 finding 1, P1). The hosted
             # route already submits this same call to
@@ -39798,9 +39849,10 @@ class TortoiseSDK:
                 `hosted_api.get_point` makes, and the reason `cache_answer=None`
                 is passed below for `prefer`.
                 """
+                _cprops, _clabels = _cache_read()
                 return answered_by_cache(
                     read=READ_POINT_BY_ID, coordinate=coordinate,
-                    props=_cache_answer(), reason=reason)
+                    props=_cprops, reason=reason, labels=_clabels)
 
             try:
                 answer = serve_point_bounded(
@@ -39867,7 +39919,14 @@ class TortoiseSDK:
                 # record answer loses the field to the carve-out while a cache
                 # answer carries it.
                 props["content_hash"] = _content_hash(props["content"])
-            return strip_internal_ep_props(props)
+            # #14655: a record-served answer is graded by the label set the
+            # record carried on the ServedAnswer (never serialized); a cache
+            # answer was already graded by `_get_entity` / `_cache_read`. A
+            # record answer with no labels falls back to its matched label (and,
+            # with neither, fails closed through `publishable_payload(props, ())`).
+            _labels = answer.labels or (
+                (answer.matched_label,) if answer.matched_label else ())
+            return _published(props, _labels)
         return {}
 
     # ── #4282 Phase 2 read/query containers (#11609) ──────────────
@@ -82450,12 +82509,25 @@ class TortoiseSDK:
         # that reader's other arm. Idempotent when the cache side already
         # answered in record form.
         payload = _decode_entity_json_record_props(dict(answer.props))
-        if answer.served_from == "record" and answer.matched_label == "Point" \
-                and isinstance(payload.get("content"), str):
-            # #2795 D2: same derived-on-read rule the point door applies — the
-            # record refuses `content_hash` as a stored column, so a record
-            # answer re-derives it from the content it is serving.
-            payload["content_hash"] = _content_hash(payload["content"])
+        if answer.served_from == "record":
+            if answer.matched_label == "Point" \
+                    and isinstance(payload.get("content"), str):
+                # #2795 D2: same derived-on-read rule the point door applies —
+                # the record refuses `content_hash` as a stored column, so a
+                # record answer re-derives it from the content it is serving.
+                payload["content_hash"] = _content_hash(payload["content"])
+            # #14655: the #3998 read rule at the record-served arm. The record
+            # answer carries its label set on `ServedAnswer.labels` (internal,
+            # never serialized — `as_wire()`/`absent_wire()` are untouched); grade
+            # the WHOLE set through the shared composition, exactly as
+            # `_get_entity` does, so a `:Source`/hybrid record answer withholds
+            # its undeclared payload. A cache fallback was already graded by
+            # `_get_entity` (the union's cache side is that one accessor).
+            from .projection.entities import publishable_payload
+
+            _labels = answer.labels or (
+                (answer.matched_label,) if answer.matched_label else ())
+            payload = publishable_payload(payload, _labels)
         if not _payload_visible(payload):
             return {}
         if (tenant is not None and answer.served_from == "record"
