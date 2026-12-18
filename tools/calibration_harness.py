@@ -243,10 +243,11 @@ VOCAB = CORE_VOCAB | {
          "dev:software", "dev:infrastructure", "dev:architectureDoc",
          "dev:bug", "dev:incident", "dev:pullRequest", "dev:risk", "dev:runbook",
          "dev:technicalDebt", "dev:theme",
-         "dev:doraMetric", "marketing:campaign", "marketing:content",
-         "marketing:channel", "marketing:audience", "marketing:keyword",
-         "marketing:competitorContent", "marketing:contentBrief",
-         "marketing:contentPerformance", "pm:issue", "pm:sprint",
+         "dev:doraMetric", "marketing:audience", "marketing:brandGuide",
+         "marketing:campaign", "marketing:channel", "marketing:competitorContent",
+         "marketing:content", "marketing:contentBrief", "marketing:contentCalendar",
+         "marketing:contentPerformance", "marketing:keyword",
+         "marketing:performanceReport", "pm:issue", "pm:sprint",
          "pm:kanbanBoard", "pm:card", "pm:estimate", "pm:retrospective"}
 
 
