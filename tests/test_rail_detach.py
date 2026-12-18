@@ -91,6 +91,15 @@ def _hermetic_gh(tmp_path, monkeypatch):
     """
     bindir = fake_gh(tmp_path, "#!/usr/bin/env bash\nexit 1\n")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
+    # ⛔ HERMETIC AGAINST AN AMBIENT LAUNCHER HATCH (#10774). A lane dispatcher can
+    # export `AGENT_ADMIN_MERGE_OVERRIDE` into the whole session; `rd.launch` then
+    # (correctly) refuses every detached rail, which turned this suite into dozens
+    # of false reds (measured 2026-12-18: 43 failed / 58 passed with the variable
+    # set, 101 passed without it). The tests must not inherit the session's bypass
+    # state — the one case that asserts the refusal sets the variable itself, on
+    # top of this fixture (`test_refuses_to_detach_a_rail_carrying_the_override_hatch`).
+    for var in rd.FORBIDDEN_ENV:
+        monkeypatch.delenv(var, raising=False)
 
 
 def launch(state_dir, co, pr=7, **kw):
