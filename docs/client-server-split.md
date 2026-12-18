@@ -303,7 +303,13 @@ the same class reached by a variable-name mismatch).
    (`MCP-CREDENTIAL-HOST-MISMATCH`) — and only for an auth rejection: a daemon
    that is down is an outage whatever the credential situation. Endpoints are
    compared as endpoints (scheme, host, default port, path without a trailing
-   slash), so one endpoint spelled two ways never reads as two hosts.
+   slash), so one endpoint spelled two ways never reads as two hosts. A
+   credential claims a host only when its own source names one — a store key's
+   is its file's `api_url` (or the built-in default when it records none), and
+   an env key's is `TORTOISE_MCP_URL` when supplied. A URL-less env key
+   (`TORTOISE_API_KEY` without `TORTOISE_MCP_URL`) claims no host, so it is
+   sent to the client's endpoint rather than withheld from every non-default
+   one (#10795).
 2. `tortoise/mcp_bridge.py` is a local **stdio ↔ Streamable-HTTP** bridge, so a
    harness can declare a command instead of a header:
 
