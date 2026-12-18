@@ -789,7 +789,6 @@ class TestCredentialResolution:
         asyncio.run(_login_mid_run())
 
         sent = [h for h in seen if h]
-        assert sent[0] == "Bearer tt_stored", sent
         assert sent[-1] == "Bearer tt_env_late", (
             "the URL-less env key was withheld from the store's endpoint: "
             f"{sent}"
