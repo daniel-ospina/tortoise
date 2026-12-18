@@ -1861,6 +1861,11 @@ def queue_congestion_reading(queue) -> bool | None:
 #: `test_the_never_dispatched_vocabulary_matches_the_queue_tool`, so the two cannot drift.
 _QUEUE_NEVER_DISPATCHED_TOKEN = "PR-NEVER-DISPATCHED"
 
+#: The queue-health tool's verdict token for "every waiter was proved UNBORN on the
+#: pending/requested leg" (#10647). Duplicated and pinned by the same vocabulary test
+#: as the token above: `ci_queue_health` is an optional lazy import.
+_QUEUE_NO_VERDICT_TOKEN = "NO-VERDICT-WILL-ARRIVE"
+
 
 def queue_congestion_apart_from_measured(queue) -> bool | None:
     """May the PER-RUN deadlock exemption be evaluated on THIS reading? (#13825)
@@ -1890,9 +1895,14 @@ def queue_congestion_apart_from_measured(queue) -> bool | None:
         return None
     verdict = getattr(queue, "verdict", None)
     pr_never_dispatched = getattr(queue, "pr_never_dispatched", 0) or 0
-    if not pr_never_dispatched:
+    pr_no_verdict = getattr(queue, "pr_no_verdict", 0) or 0
+    if not pr_never_dispatched and not pr_no_verdict:
         return None
-    if verdict != _QUEUE_NEVER_DISPATCHED_TOKEN:
+    if verdict not in (_QUEUE_NEVER_DISPATCHED_TOKEN, _QUEUE_NO_VERDICT_TOKEN):
+        return None
+    if verdict == _QUEUE_NO_VERDICT_TOKEN and not pr_no_verdict:
+        return None
+    if verdict == _QUEUE_NEVER_DISPATCHED_TOKEN and not pr_never_dispatched:
         return None
     # ⛔ `wait_witness_ids` IS NOT TESTED (#13825 review round 4): `PR-NEVER-DISPATCHED`
     # requires `not wait_runs`, and the witness tuple is built exclusively from `wait_runs`,

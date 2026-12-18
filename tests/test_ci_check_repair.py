@@ -4857,3 +4857,35 @@ def test_the_CLI_reports_the_verdict_in_json_too(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["rc"] == 2 and payload["findings"] == ["unverified thing"], (
         f"`--json` must publish the rc and the findings, got {payload!r}")
+
+
+# ── #10647: NO-VERDICT-WILL-ARRIVE is the pending-leg mirror of PR-NEVER-DISPATCHED ──
+def test_the_no_verdict_vocabulary_matches_the_queue_tool():
+    """The second token is duplicated (optional lazy import) and PINNED for the same
+    reason as the never-dispatched one: a drift would make
+    `queue_congestion_apart_from_measured` answer None for every NO-VERDICT-WILL-ARRIVE
+    reading and the per-PR zero-job repair would deadlock again."""
+    from tools import ci_queue_health as Q
+
+    assert R._QUEUE_NO_VERDICT_TOKEN == Q.NO_VERDICT_WILL_ARRIVE
+
+
+def test_no_verdict_reading_is_measured_for_the_per_run_exemption_only():
+    """`congests_pr` stays None (no repo-wide clearance from an exclusion), while the
+    per-run measured-ness is True only on an untruncated reading."""
+    from tools import ci_queue_health as Q
+
+    unborn = Q.QueuedRun(id=77, name="Python CI", event="pull_request",
+                         created_at="2026-10-05T00:00:00Z", run_attempt=1,
+                         run_started_at="", updated_at="2026-10-05T00:00:00Z",
+                         status="pending", head_branch="b", attempt_reported=True,
+                         unborn=True)
+    reading = Q.classify_queue([], [], None, pending=[unborn])
+    assert reading.verdict == Q.NO_VERDICT_WILL_ARRIVE, reading.reasons
+    assert reading.congests_pr is None
+    assert R.queue_congestion_apart_from_measured(reading) is True
+    assert reading.congests_pr_apart_from(77) is False
+
+    cut = Q.classify_queue([], [], None, pending=[unborn], pending_truncated=True)
+    assert R.queue_congestion_apart_from_measured(cut) is None, "a cut feed refuses"
+    assert reading.congests_pr_apart_from(77) is False
