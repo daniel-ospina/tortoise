@@ -470,17 +470,17 @@ def test_record_store_and_accept_path_issue_zero_mutating_graph_queries(
         f"touch proj.g.query: {proj.g.calls}")
 
 
-# ── enrolment retries the index read once a body names the tenant ──────────
+# ── header pre-pass resolves the tenant before the enrolment walk ──────────
 
-def test_enrolment_does_not_memoize_a_tenant_binding_failure(
+def test_enrolment_enrolls_legacy_body_once_a_later_body_names_tenant(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A legacy (graph_id-less) body must not block OR be dropped from enrolment.
 
     On an armed record deployment the index read needs the record tenant, which
-    the oldest body may not name. The failure must not be memoized AND the
-    header pre-pass must let a later body that carries `graph_id` resolve the
-    tenant for the whole walk — the oldest legacy body is enrolled too, not
-    skipped forever.
+    the oldest body may not name. The header pre-pass must let a later body that
+    carries `graph_id` resolve the tenant for the whole walk — the oldest legacy
+    body is enrolled too, not skipped forever — and an unresolved index read is
+    cached once per tenant per pass, never retried per body.
     """
     import tortoise.supabase_control as supabase_control
 

@@ -3503,14 +3503,6 @@ def _capture_intake_enrol_sync() -> int:
         if key in known_cache:
             return known_cache[key]
         box = tenancy.get((org_id, graph), {})
-        # ⛔ WHETHER THIS TENANT'S ENVELOPE HAS NAMED A GRAPH ID YET. On an
-        # armed record deployment, `_capture_intake_store_for_proj` needs the
-        # bound tenant, and the tenant is only complete once a body carrying
-        # `graph_id`/`default_graph_id` has been read. A failure BEFORE that is
-        # not a verdict on the index: the body that names it may still come
-        # later in this oldest-first walk (and the next pass). Memoizing that
-        # `None` blocked the whole tenant for the pass AND repeated every pass.
-        tenant_named = bool(box.get("graph_id") or box.get("default_graph_id"))
         sdk = None
         ids: set[str] | None
         recovered = _capture_intake_recovered_org(org_id, graph, box)
@@ -3526,11 +3518,10 @@ def _capture_intake_enrol_sync() -> int:
             if sdk is not None:
                 with contextlib.suppress(Exception):
                     sdk.close()
+        # The header pre-pass above has already collected every eligible body's
+        # tenant, so a `None` here is a verdict for the whole pass — cache it
+        # (one read per tenant per pass, never one retry per body).
         known_cache[key] = ids
-        if ids is None and not tenant_named:
-            # The index was unreadable while the tenant's graph id was still
-            # unknown — retry when a later body may name it rather than never.
-            known_cache.pop(key, None)
         return ids
 
     now = time.time()
