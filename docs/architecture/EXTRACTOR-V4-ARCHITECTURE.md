@@ -241,45 +241,50 @@ The mechanism is **parent-document retrieval** / **small-to-big**: *embed the sm
 > **⛔ DRIFT MARKER — rule 1 above is the TARGET, not the shipped code.** The
 > write path stamps `span_start`/`span_end` — the offsets
 > `extractor_v2._value_verbatim_span` returns, appended to the point entry only
-> when they are not `None` — only when **four** gates hold: the point carries a
-> value, a source turn resolves, the quote is VERBATIM in it, **and** the
-> addressed text itself carries a value. `source_turn_id` is **not** one of
-> those gates and must not be read as one: the model path writes the key
-> unconditionally (its value is `None` when no turn resolves), and the S5 mint
-> path writes it only when a turn resolves — so "the link is stamped everywhere"
-> is exactly the false-present reading this marker exists to prevent.
-> Every other point **the extraction write path commits** is written with **no
-> span** — a point resolved by the token-overlap band carries a `source_turn_id`
-> and still no offsets, which is why the two are stated separately above and not
-> as one "address". The coverage is a **pinned census**, and the number is quoted
-> from that artifact because a reader can re-run it: on the sealed corpus
-> (`tests/eval/write_path/test_value_span_census_2684.py`, 2026-10-25) it
-> **re-derives** `CENSUS["spanned"] = 101` of the **112 value-bearing** points,
-> while the **observed** count is **0 of the 217** committed points carrying a
-> span key at all — the census's own `assert spanned == 0`, and runbook §6's
-> statement that an observed rate *"needs an end-to-end re-ingest"* (**#8486**).
-> A re-derivation of what the predicate *would* stamp is not a rate of what the
-> corpus *has*, and the two must not be quoted as one number. ⚠️ When you re-run
-> that file, its **separate** citation-resolution assertion — the one that
-> resolves the census artifacts' `retrieval.py` span citation — is red on `main`
-> at this head (a pre-existing drift in a different assertion, unrelated to
-> `CENSUS`); the `CENSUS` pins themselves pass.
+> when they are not `None` — when a source turn resolves and the quote is
+> VERBATIM in it. For a **value-bearing** point **two further** gates apply:
+> the point carries a value, and the addressed text itself carries a value (a
+> verbatim quote that addresses no value is refused and reported). #5007's
+> widening stamps a **value-free** point's verbatim quote as well: its
+> addressed text need not carry a value, because it addresses the point's own
+> source words. `source_turn_id` is **not** one of those gates and must not be
+> read as one: the model path writes the key unconditionally (its value is
+> `None` when no turn resolves), and the S5 mint path writes it only when a
+> turn resolves — so "the link is stamped everywhere" is exactly the
+> false-present reading this marker exists to prevent. A point whose quote is
+> not VERBATIM (band-resolved), an empty quote, and a value-bearing point whose
+> addressed text carries no value still carry **no span** — at most a
+> `source_turn_id` — which is why the two are stated separately above and not
+> as one "address". The coverage is a **pinned census**, and the number is
+> quoted from that artifact because a reader can re-run it: on the sealed
+> corpus (`tests/eval/write_path/test_value_span_census_2684.py`, 2026-10-25)
+> it **re-derives** `CENSUS["spanned"] = 101` of the **112 value-bearing**
+> points, while the **observed** count is **0 of the 217** committed points
+> carrying a span key at all — the census's own `assert spanned == 0`, and
+> runbook §6's statement that an observed rate *"needs an end-to-end
+> re-ingest"* (**#8486**). A re-derivation of what the predicate *would* stamp
+> is not a rate of what the corpus *has*, and the two must not be quoted as one
+> number. ⚠️ When you re-run that file, its **separate** citation-resolution
+> assertion — the one that resolves the census artifacts' `retrieval.py` span
+> citation — is red on `main` at this head (a pre-existing drift in a different
+> assertion, unrelated to `CENSUS`); the `CENSUS` pins themselves pass.
 > ⚠️ "No span" is a property of the **extraction** path, not of every writer in
 > the process: three public doors pass caller-supplied offsets through their
 > generic props and validate them with `commit_schema.validate_span` —
 > `TortoiseSDK._create_point`, `TortoiseSDK._update_point`, and
 > `TortoiseSDK.update_entity` (the generic tenant / MCP surface, `_update_entity`),
 > whose own comment names the half-span hazard. So an SDK or MCP caller can
-> commit a span the four gates never saw. (Symbols, not line numbers, on purpose:
-> this document's citation pin is the default `c79ba1cf2`, at which none of those
-> offsets resolve — an unpinned HEAD number is no citation at all, per this
-> document's own header.) So *"every
-> committed `Point`/`Object` must carry a reachable link"* is unbuilt for the
-> general point, and `config/v4-mechanisms.yml` records `span_link` as
-> `not-implemented` with the widening owned by **#2684** (§2.4's own
-> coordination note). A lane reading rule 1 as shipped will serve a claim that
-> cannot walk up and call it evidence — that is the exact reading this marker
-> exists to prevent.
+> commit a span the extraction gates never saw. (Symbols, not line numbers, on
+> purpose: this document's citation pin is the default `c79ba1cf2`, at which
+> none of those offsets resolve — an unpinned HEAD number is no citation at
+> all, per this document's own header.) So *"every committed `Point`/`Object`
+> must carry a reachable link"* is still unbuilt for the general point — the
+> verbatim-quote widening is shipped, but non-verbatim, empty-quote and
+> value-bearing value-free-address points still carry no span — and
+> `config/v4-mechanisms.yml` records `span_link` as `not-implemented` with the
+> widening tracked by **#2684** (§2.4's own coordination note). A lane reading
+> rule 1 as shipped will serve a claim that cannot walk up and call it evidence
+> — that is the exact reading this marker exists to prevent.
 
 **And what is explicitly NOT the mechanism:** *"are these two sources the same?"* is **never** answered by a vector — similarity detects the same **topic**, not the same **document**. Identity is **canonicalised URL + content hash** (storage §9.4 ③).
 
