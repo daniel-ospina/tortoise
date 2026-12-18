@@ -269,6 +269,19 @@ fi
 
 # ── dedup helpers (R2 create-once + GH-search fallback) ─────────────────────
 GH_SEARCH_FAILED_SENTINEL="__gh_search_failed__"
+# #15132: ONE per-run snapshot of the open `dr:backup` issues, read through the
+# plain REST list endpoint (`GET /repos/{repo}/issues`, core quota 5,000/h).
+# The pre-fix driver issued one `/search/issues` query per incident kind — a
+# burst of 8 Search-API calls in ~4s against a 30 req/min limit — so EVERY
+# resolve leg failed 403 and no DR incident could ever auto-close. The snapshot
+# is a temp file (NOT a shell variable) because `gh_find_open` is read through a
+# command substitution (`num="$(gh_find_open …)"`), i.e. in a subshell: a
+# parent-shell variable would never be visible to the caller. `gh_create_issue`
+# and `gh_close` keep it accurate when this run mutates an issue.
+GH_OPEN_SNAPSHOT_FILE="$(mktemp "${TMPDIR:-/tmp}/registry-cron-open.XXXXXX")"
+GH_OPEN_SNAPSHOT_DETAIL="$(mktemp "${TMPDIR:-/tmp}/registry-cron-open-detail.XXXXXX")"
+GH_OPEN_LIST_PAGE_CAP="${GH_OPEN_LIST_PAGE_CAP:-50}"
+trap 'rm -f "${GH_OPEN_SNAPSHOT_FILE}" "${GH_OPEN_SNAPSHOT_DETAIL}"' EXIT
 r2_head() { # key -> 0 when the object EXISTS
   aws s3api head-object --endpoint-url "$R2_ENDPOINT" \
     --bucket "$R2_BUCKET" --key "$1" >/dev/null 2>&1
@@ -713,36 +726,157 @@ gh_request() { # <method> <path> [curl args…] -> body on stdout; 0 ONLY on 2xx
   return 1
 }
 
-# EVERY page of a search query, concatenated into ONE JSON array. A non-2xx on
-# ANY page is a FAILURE (non-zero): a partial pool must never be read as "the
-# issue is not there", which files a duplicate. GitHub caps search at 1000
-# results (10 pages of 100), which bounds the walk. Search ranking is
-# relevance-based, NOT equality-first, so a single-page read can miss the exact
-# issue and duplicate it (the class already fixed in the substrate's
-# af_open_issue).
-gh_search_items() { # <url-encoded-query> -> JSON array of items; non-zero on failure
-  local q="$1" page=1 items="[]" json n tmp code
+# Brief, non-secret diagnostic from a GitHub error body: the `.message` field
+# when the body is JSON, else a short raw snippet. Never echoes a credential —
+# token-like runs are scrubbed before the text can reach an Actions log line.
+gh_error_snippet() { # <file> -> one-line snippet on stdout
+  local f="$1" msg=""
+  if jq -e . "$f" >/dev/null 2>&1; then
+    # a JSON body: only GitHub's `.message` is the diagnostic (a JSON array or
+    # an object with no message is not an error document — render no snippet)
+    msg="$(jq -r '.message // empty' "$f" 2>/dev/null | tr '\n\r\t' '   ' | cut -c1-160 || true)"
+  else
+    msg="$(tr '\n\r\t' '   ' < "$f" 2>/dev/null | cut -c1-120 || true)"
+  fi
+  [ -n "$msg" ] || return 0
+  printf '%s' "$msg" | sed -E 's/[A-Za-z0-9+/_.=-]{20,}/<redacted>/g' 2>/dev/null || true
+}
+gh_open_failure_note() { # <detail> -> write the per-run failure detail (no stdout: safe inside $(…))
+  local f="${GH_OPEN_SNAPSHOT_DETAIL:-${TMPDIR:-/tmp}/registry-cron-open-$$.detail}"
+  printf '%s' "$1" > "$f" 2>/dev/null || true
+}
+gh_search_failure_detail() { # -> bracketed diagnostic suffix for a failed open-issue read
+  local f="${GH_OPEN_SNAPSHOT_DETAIL:-${TMPDIR:-/tmp}/registry-cron-open-$$.detail}" detail=""
+  [ -r "$f" ] && detail="$(tr '\n\r\t' '   ' < "$f" 2>/dev/null | cut -c1-240 || true)"
+  [ -n "$detail" ] && printf ' [%s]' "$detail"
+  return 0
+}
+
+# ONE paginated read of the open `dr:backup` issues, through the REST list
+# endpoint (core quota 5,000/h — not the Search API's 30 req/min). A non-2xx on
+# ANY page, a non-array body, a malformed page, or a page-cap hit with more
+# results outstanding is a FAILURE (non-zero): a partial pool must never be read
+# as "the issue is not there", which files a duplicate or closes an unverified
+# target (#3029 fail-closed). GitHub's issues endpoint returns PULL REQUESTS as
+# issues too — entries carrying `.pull_request` are dropped so a DR PR whose
+# title matches the incident shape can never be adopted (and later closed).
+# The walk stops when a page carries fewer than `per_page` raw entries; that
+# count is taken BEFORE the PR filter because the page size bounds the raw
+# enumeration, not what survives filtering.
+gh_list_open_dr_issues() { # -> JSON array of open non-PR dr:backup issues; non-zero on failure
+  local page=1 items="[]" json part n tmp code snippet detail pcap
+  pcap="${GH_OPEN_LIST_PAGE_CAP:-50}"
   tmp="$(mktemp)"
-  while [ "$page" -le 10 ]; do
-    code="$(_gh_curl "$tmp" GET "/search/issues?q=${q}&per_page=100&page=${page}")"
+  # clear any stale detail from a previous failed read in this run
+  gh_open_failure_note ""
+  while [ "$page" -le "$pcap" ]; do
+    code="$(_gh_curl "$tmp" GET "/repos/${REPO}/issues?labels=dr:backup&state=open&per_page=100&page=${page}")"
     case "$code" in
       2[0-9][0-9]) ;;
-      *) rm -f "$tmp"; return 1 ;;
+      *)
+        case "$code" in ''|*[!0-9]*) code="000" ;; esac
+        case "$code" in *[!0]*) ;; *) code="000" ;; esac
+        snippet="$(gh_error_snippet "$tmp")"
+        if [ "$code" = "000" ]; then
+          detail="HTTP 000 — transport failure (no HTTP response)"
+        else
+          detail="HTTP ${code}"
+        fi
+        [ -n "$snippet" ] && detail="${detail} — ${snippet}"
+        gh_open_failure_note "$detail"
+        rm -f "$tmp"
+        return 1 ;;
     esac
     json="$(cat "$tmp" 2>/dev/null || true)"
-    n="$(printf '%s' "$json" | jq -r 'if (.items|type) == "array" then (.items|length) else "ERR" end' 2>/dev/null || echo ERR)"
-    case "$n" in ''|*[!0-9]*) rm -f "$tmp"; return 1 ;; esac
-    items="$(printf '%s\n%s' "$items" "$(printf '%s' "$json" | jq -c '.items' 2>/dev/null || echo '[]')" | jq -cs 'add')"
-    [ "$n" -eq 100 ] || break
+    n="$(printf '%s' "$json" | jq -r 'if type == "array" then length else "ERR" end' 2>/dev/null || echo ERR)"
+    case "$n" in
+      ''|*[!0-9]*)
+        gh_open_failure_note "HTTP ${code} — malformed response (not a JSON array)"
+        rm -f "$tmp"
+        return 1 ;;
+    esac
+    if ! part="$(printf '%s' "$json" | jq -c '[.[] | select(.pull_request == null)]' 2>/dev/null)"; then
+      gh_open_failure_note "HTTP ${code} — malformed response (could not filter open issues)"
+      rm -f "$tmp"
+      return 1
+    fi
+    if ! items="$(printf '%s\n%s' "$items" "$part" | jq -cs 'add' 2>/dev/null)"; then
+      gh_open_failure_note "HTTP ${code} — malformed response (could not merge pages)"
+      rm -f "$tmp"
+      return 1
+    fi
+    [ "$n" -lt 100 ] && break
+    if [ "$page" -ge "$pcap" ]; then
+      gh_open_failure_note "HTTP ${code} — open dr:backup list exceeded ${pcap} pages (page ${page} still full); refusing a truncated snapshot"
+      rm -f "$tmp"
+      return 1
+    fi
     page=$((page + 1))
   done
   rm -f "$tmp"
   printf '%s' "$items"
 }
 
+# The per-run snapshot: the first successful `gh_find_open` in a run fetches the
+# list once; every later lookup reads this file (one REST call per run instead
+# of eight Search calls). A failed fetch is NEVER cached, so a later call in the
+# same run retries instead of reusing an empty "snapshot". An unreadable or
+# non-array cache is discarded and refetched, never trusted.
+gh_open_dr_snapshot() { # -> JSON array snapshot; non-zero on a FAILED fetch
+  local cache="${GH_OPEN_SNAPSHOT_FILE:-${TMPDIR:-/tmp}/registry-cron-open-$$.json}" items tmp
+  if [ -s "$cache" ]; then
+    if jq -e 'type == "array"' "$cache" >/dev/null 2>&1; then
+      cat "$cache"
+      return 0
+    fi
+    rm -f "$cache" 2>/dev/null || true
+  fi
+  if ! items="$(gh_list_open_dr_issues)"; then
+    return 1
+  fi
+  tmp="${cache}.tmp.$$"
+  if printf '%s' "$items" > "$tmp" 2>/dev/null && mv -f "$tmp" "$cache" 2>/dev/null; then
+    :
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  printf '%s' "$items"
+}
+
+# Keep the per-run snapshot accurate after this run mutates an issue. A
+# snapshot we cannot update is invalidated (removed) so the next lookup
+# refetches — NEVER kept stale, which could adopt a just-closed issue or miss a
+# just-filed one.
+gh_snapshot_add_issue() { # <number> <title> — after a successful CREATE
+  local n="${1:-}" title="${2:-}" cache="${GH_OPEN_SNAPSHOT_FILE:-${TMPDIR:-/tmp}/registry-cron-open-$$.json}" tmp
+  case "$n" in ''|*[!0-9]*) return 0 ;; esac
+  [ -s "$cache" ] || return 0
+  tmp="${cache}.tmp.$$"
+  if jq -c --argjson n "$n" --arg t "$title" '. + [{"number":$n,"title":$t}]' "$cache" > "$tmp" 2>/dev/null \
+      && mv -f "$tmp" "$cache" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  rm -f "$cache" 2>/dev/null || true
+  return 0
+}
+gh_snapshot_remove_issue() { # <number> — after a CONFIRMED close
+  local n="${1:-}" cache="${GH_OPEN_SNAPSHOT_FILE:-${TMPDIR:-/tmp}/registry-cron-open-$$.json}" tmp
+  case "$n" in ''|*[!0-9]*) return 0 ;; esac
+  [ -s "$cache" ] || return 0
+  tmp="${cache}.tmp.$$"
+  if jq -c --argjson n "$n" '[.[] | select(.number != $n)]' "$cache" > "$tmp" 2>/dev/null \
+      && mv -f "$tmp" "$cache" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  rm -f "$cache" 2>/dev/null || true
+  return 0
+}
+
 gh_find_open() { # kind id(subject) -> open issue number, "" when none, $GH_SEARCH_FAILED_SENTINEL when the search FAILED
-  # #2375: subject-scoped — a bare kind search lets a per-graph issue
-  # ("[DR] STALE — team_a:g_x") be adopted by a team-level file ("… team_a")
+  # #2375: subject-scoped — a bare kind match lets a per-graph issue
+  # ("[DR] STALE — team_a:g_x") be adopted by a team-level incident ("… team_a")
   # and vice versa (the bare team subject is a PREFIX of the per-graph
   # subject); recovery then closes the WRONG issue and orphans its dedup
   # object (silent-loss cross-talk — the server side is subject-scoped since
@@ -753,24 +887,25 @@ gh_find_open() { # kind id(subject) -> open issue number, "" when none, $GH_SEAR
   # named `global` must match on its own TITLE, or it could adopt (and later
   # close) an unrelated platform incident.
   #
-  # #3029: the search index is a RECALL filter, never an identity proof.
-  # GitHub tokenizes punctuation away, so `in:title "[DR] R2_DOWN"` also matches
-  # an ordinary bug report whose title merely contains the tokens — verified
-  # live: the production query resolved to #2844, a bug report ABOUT R2_DOWN,
-  # which the resolver would then have adopted and closed. Every hit is verified
-  # against the incident's OWN title shape (the same contract the server
-  # enforces in tortoise/github_issue.py::incident_title_matches): the kind must
-  # follow `[DR] ` immediately, and a subject must be the EXACT ` — ` segment
-  # after it. Subject-less ids ("") accept the bare `[DR] KIND` title plus any
-  # trailing ` — prose`.
+  # #3029: an adoption match is an IDENTITY proof, never a recall filter.
+  # GitHub search tokenized punctuation away, so `in:title "[DR] R2_DOWN"` also
+  # matched an ordinary bug report ABOUT R2_DOWN (verified live: #2844), which
+  # the resolver would then have adopted and closed. #15132 moved the read to
+  # the REST list endpoint (no token search), but the EXACT title-shape check
+  # stays: the list holds every open dr:backup issue, and the title contract
+  # (mirrored in tortoise/github_issue.py::incident_title_matches) is what
+  # rejects kind-prefix collisions, subject cross-talk, and a real subject named
+  # `global`/`_` (#2375/#3402). The kind must follow `[DR] ` immediately, and a
+  # subject must be the EXACT ` — ` segment after it. Subject-less ids ("") accept
+  # the bare `[DR] KIND` title plus any trailing ` — prose`.
   #
-  # The search is FAIL-CLOSED: a transport failure or an error body (a 403
-  # rate-limit response is valid JSON with no `items`) prints the
-  # GH_SEARCH_FAILED_SENTINEL instead of nothing, so no caller can read it as
-  # "no incident" — the pre-#3029 `|| true` collapsed both into empty, which
-  # made `file_alert` file a duplicate and let `resolve_global` close an
-  # unverified target. The sentinel rides STDOUT (not a global) because callers
-  # read this function through a command substitution, i.e. in a subshell.
+  # The read is FAIL-CLOSED: a transport failure, an HTTP 4xx/5xx, a malformed
+  # body, or a truncated page walk prints the GH_SEARCH_FAILED_SENTINEL instead
+  # of nothing, so no caller can read it as "no incident" — the pre-#3029
+  # `|| true` collapsed both into empty, which made `file_alert` file a duplicate
+  # and let `resolve_global` close an unverified target. The sentinel rides
+  # STDOUT (not a global) because callers read this function through a command
+  # substitution, i.e. in a subshell.
   #
   # #4994: since the direct-R2 leg pools its per-tenant staleness, EVERY driver
   # call site now passes `""` (the platform, subject-less key). The subject
@@ -782,13 +917,11 @@ gh_find_open() { # kind id(subject) -> open issue number, "" when none, $GH_SEAR
   # filing — a grep for a bare `STALE` would match `POOL_STALE` and pass
   # vacuously.
   [ -n "$GH_TOKEN" ] || return 0
-  local kind="$1" id="${2:-}" q items
-  # One query shape for BOTH branches; the verification is applied to the
-  # TITLE after the walk — the walk PAGES (a single page can miss the exact
-  # subject, the #2706 class) and REFUSES on a failed search ("" would read as
-  # "no incident" → duplicate).
-  q="repo:${REPO}+is:issue+is:open+label:%22dr:backup%22+in:title+%22%5BDR%5D+$kind%22"
-  if ! items="$(gh_search_items "$q")"; then
+  local kind="$1" id="${2:-}" items
+  # The per-run open-issue snapshot (one REST list walk per run, #15132); its
+  # verification is still applied to the exact TITLE below, and it REFUSES on
+  # a failed read ("" would read as "no incident" → duplicate).
+  if ! items="$(gh_open_dr_snapshot)"; then
     printf '%s' "$GH_SEARCH_FAILED_SENTINEL"
     return 0
   fi
@@ -939,6 +1072,10 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
       fail "gh_close: closing issue #$1 returned HTTP ${code:-<no response>} — keeping the dedup object so the next run retries (the issue is still OPEN)"
       return 1 ;;
   esac
+  # #15132: a CONFIRMED close removes the issue from this run's snapshot so a
+  # later lookup in the same run cannot adopt (or re-close) the issue this close
+  # just resolved.
+  gh_snapshot_remove_issue "$1"
   # delete-to-resolve: drop the R2 dedup object so a RECURRENCE is a new
   # incident. Without this, file_alert's 412 branch would adopt the stale
   # object and silently swallow the recurrence (the #2796 class).
@@ -1023,7 +1160,7 @@ resolve_global() { # kind comment — close an open global incident (no-op if no
       # "cannot see incidents", so the target is unverifiable and closing is a
       # guess — the pre-#3029 fuzzy search closed whatever it returned (the
       # #2844 class). Close nothing; the next run retries. LOUD, never silent.
-      fail "GitHub search failed for ${kind} — skipping resolve (target unverifiable, not guessing); the next run retries"
+      fail "GitHub search failed for ${kind} — skipping resolve (target unverifiable, not guessing)$(gh_search_failure_detail); the next run retries"
       LOUD=1
       return 0 ;;
     ''|*[!0-9]*) return 0 ;;
@@ -1142,6 +1279,10 @@ gh_create_issue() { # <title> <body> -> issue number on stdout, "" when UNFILED
   n="$(printf '%s' "$resp" | jq -r '.number // empty' 2>/dev/null || true)"
   if [ -z "$n" ]; then
     fail "GitHub issue CREATE answered 2xx without an issue number — treating the finding as UNFILED"
+  else
+    # #15132: publish the new OPEN issue into this run's snapshot so a later
+    # lookup cannot miss the issue this run just filed.
+    gh_snapshot_add_issue "$n" "$title"
   fi
   printf '%s' "$n"
 }
@@ -1307,7 +1448,7 @@ file_alert() { # kind title body dedup_id
       # issue_number:null, so the next run's 412 branch retries. LOUD, never
       # silent. The create-once object above is already written.
       num=""
-      fail "dedup: the issue search FAILED for ${kind}/${id:-_} — refusing to file a possible duplicate; filing DEFERRED (a failed search is not 'no incident'); the dedup object remains for the next run"
+      fail "dedup: the issue search FAILED for ${kind}/${id:-_} — refusing to file a possible duplicate; filing DEFERRED (a failed search is not 'no incident')$(gh_search_failure_detail); the dedup object remains for the next run"
       LOUD=1
     elif [ -z "$num" ]; then
       num="$(gh_create_issue "$title" "$body")"
@@ -1360,7 +1501,7 @@ file_alert() { # kind title body dedup_id
       # Same refusal as the create-once branch above: a failed search must never
       # become a duplicate issue; the dedup object is kept for the next run.
       num=""
-      fail "dedup: the issue search FAILED for ${kind}/${id:-_} — refusing to file a possible duplicate; filing DEFERRED (412 branch); the dedup object is kept for the next run"
+      fail "dedup: the issue search FAILED for ${kind}/${id:-_} — refusing to file a possible duplicate; filing DEFERRED (412 branch)$(gh_search_failure_detail); the dedup object is kept for the next run"
       LOUD=1
     elif [ -z "$num" ]; then
       num="$(gh_create_issue "$title" "$body")"
