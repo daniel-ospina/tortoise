@@ -100,7 +100,7 @@
     "decisions": ["Choose self-serve growth motion"]
   },
   "mcp_calls": [
-    {"tool": "tortoise_get_entity", "entity": "goal_revenue", "route": "goal"},
+    {"tool": "tortoise_get_entity", "entity": "goal_revenue", "route": "goals"},
     {"tool": "tortoise_get_entity", "entity": "feature_onboarding", "route": "entity"}
   ]
 }
