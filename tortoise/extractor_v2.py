@@ -21344,7 +21344,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         _bump_census_class(error_census, "chain_completeness_failed")
 
     # ── S5: embed execution (deterministic) ────────────────────────────────
-    if not complete_list:
+    if not complete_list and not _document_budget_halted(model):
         errors.append("no embed list produced (S2/S4 empty) — nothing to embed")
         # D1 (#1746): deterministic class for the previously-uncensused
         # empty-embed-list path.
@@ -24335,6 +24335,8 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
                 # pieces_failed, do not write a pseudo-error into ``errors``
                 # (which became ``failed_sections`` for direct callers), and
                 # stop the remaining pieces — the budget cannot resume.
+                _rollup_llm(llm_stats, stage_stats, "s2")
+                _rollup_recovery(recovery_stats, stage_stats)
                 break
             pieces_raised += 1
             pieces_failed += 1

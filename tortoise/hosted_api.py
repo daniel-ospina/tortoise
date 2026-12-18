@@ -58720,6 +58720,10 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                             totals["errors"].append(warn_text)
                         meter_failed = True
                         extraction_halted = True
+                    elif extract_res.get("failed_sections"):
+                        totals["extraction_failures"] += 1
+                        if warn_text:
+                            totals["errors"].append(warn_text)
                 elif status in ("failed", "partial"):
                     totals["documents_pending"] += 1
                     if meter_lost:

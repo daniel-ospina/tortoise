@@ -82356,6 +82356,11 @@ class TortoiseSDK:
                     "warnings": [
                         "document extraction deferred: token allowance exhausted"
                     ],
+                    "extract_mode": "document",
+                    "entities_written": 0,
+                    "operator_ids": [],
+                    "budget_exhausted": True,
+                    "budget_unmeasured": False,
                 }
 
             from datetime import datetime

@@ -2165,3 +2165,91 @@ def test_document_budget_escalation_abort_and_prehalted_entity_resolution(monkey
     assert res["new"] == [], res
     assert [h["name"] for h in res["held"]] == ["Acme"], res
     assert res["held"][0]["reason"] == ev2.HOLD_DISAMBIGUATION_UNDECIDED, res
+
+
+def test_docs_job_reports_section_failure_before_mid_doc_budget_stop_and_zero_budget_schema(
+        provisioned, ingest_base, monkeypatch):
+    """#16034 review P2/P3: token_budget=0 includes structured budget/mode keys,
+    and a real section error before mid-doc DocumentBudgetExhausted surfaces on
+    hosted job extraction_failures/errors instead of being dropped under
+    stored_pending."""
+    import tortoise.extractor_v2 as ev2
+    import tortoise.sdk as sdk_mod
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+
+    sdk0 = _team_sdk(provisioned)
+    try:
+        zero_res = sdk0._ingest_document_text(
+            "Hello world.",
+            source_url="https://docs.example.com/zero-cap",
+            token_budget=0,
+        )
+        assert zero_res["status"] == "stored_pending", zero_res
+        assert zero_res["budget_exhausted"] is True, zero_res
+        assert zero_res["budget_unmeasured"] is False, zero_res
+        assert zero_res["extract_mode"] == "document", zero_res
+        assert zero_res["entities_written"] == 0, zero_res
+        assert zero_res["operator_ids"] == [], zero_res
+    finally:
+        sdk0.close()
+
+    para1 = "SectionOneMarker " + ("Alpha requirement text. " * 200)
+    para2 = "SectionTwoBurn " + ("Beta pricing details. " * 200)
+    para3 = "SectionThreeTail " + ("Gamma rollout notes. " * 200)
+    doc_bytes = (para1 + "\n\n" + para2 + "\n\n" + para3).encode("utf-8")
+    entry = gh_docs_entry("docs/partial-fail-budget.md", data=doc_bytes)
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "t-partial", "entries": [entry]}}},
+        blobs={entry["sha"]: doc_bytes},
+    )
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 100_000}),
+    )
+
+    class _FailThenBurnModel(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            if "SectionOneMarker" in (user or ""):
+                raise RuntimeError("piece1 503")
+            text = super().complete(system=system, user=user, max_tokens=max_tokens)
+            if "SectionTwoBurn" in (user or ""):
+                self.last_prompt_tokens = 100_000
+                self.last_completion_tokens = 100_000
+            else:
+                self.last_prompt_tokens = max(1, len(system) + len(user))
+                self.last_completion_tokens = max(1, len(text))
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _FailThenBurnModel)
+
+    resp = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+    assert resp.status_code == 200, resp.text
+    body = _poll_until(provisioned.tc, resp.json()["job_id"], "completed")
+    assert body["documents_extracted"] == 0, body
+    assert body["documents_pending"] >= 1, body
+    assert body["extraction_failures"] == 1, body
+    joined = " ".join(str(e) for e in body["errors"])
+    assert "piece1 503" in joined, body["errors"]
