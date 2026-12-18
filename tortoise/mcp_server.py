@@ -2578,6 +2578,11 @@ def _maybe_wrap_envelope_violation(result) -> bool:
 #: this seam, while a mutation of the object the copy points at does. The same
 #: mechanism carries ``request_load_owner``'s token into the dispatch task in
 #: ``_await_under_mcp_wait_bound``.
+#: #16804: True while this thread is already inside the interactive-write
+#: bulkhead (`hosted_api._INTERACTIVE_WRITE_EXECUTOR`). Prevents a nested
+#: `_quota_gated` call from re-submitting to the same bounded pool.
+_INTERACTIVE_WRITE_LANE: ContextVar[bool] = ContextVar(
+    "_interactive_write_lane_16804", default=False)
 _dispatch_safe_failures: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "tortoise_dispatch_safe_failures", default=None)
 
@@ -4411,6 +4416,31 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
     ``/health.write_stages``.
     """
     def _gated(*args, **kwargs):
+        # #16804: hosted HTTP MCP writes run on the dedicated interactive-write
+        # bulkhead pool (`hosted_api._INTERACTIVE_WRITE_EXECUTOR`) so a
+        # saturated capture lane cannot queue or starve a user mutation. The
+        # ContextVar guard keeps a nested/re-entrant gated call inline instead
+        # of submitting to the same pool again.
+        try:
+            from tortoise.mcp_auth import _current_org_id as _org_id_var
+            _lane_org = _org_id_var.get()
+        except Exception:  # noqa: BLE001, RUF100 — telemetry lane lookups never gate
+            _lane_org = None
+        if (_lane_org and not _INTERACTIVE_WRITE_LANE.get()
+                and _mcp_post_write_offload_active(_lane_org)):
+            try:
+                from tortoise.hosted_api import run_interactive_write
+            except Exception:  # noqa: BLE001, RUF100 — no hosted module -> inline
+                run_interactive_write = None
+            if run_interactive_write is not None:
+                _lane_tok = _INTERACTIVE_WRITE_LANE.set(True)
+                try:
+                    return run_interactive_write(_gated_body, *args, **kwargs)
+                finally:
+                    _INTERACTIVE_WRITE_LANE.reset(_lane_tok)
+        return _gated_body(*args, **kwargs)
+
+    def _gated_body(*args, **kwargs):
         _op_name = getattr(fn, "__name__", "write")
         try:
             from tortoise.supabase_control import org_row_read_memo
@@ -15755,7 +15785,11 @@ async def _dispatch_with_ui_enrichment_inner(
     *,
     version=None,
 ):
-    res = await _original_call_tool(name, arguments, version=version, run_middleware=True)
+    from tortoise.mcp_auth import org_sdk_memo
+
+    with org_sdk_memo():
+        res = await _original_call_tool(
+            name, arguments, version=version, run_middleware=True)
     if name not in _UI_ENRICHED_TOOLS:
         return res
     if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":
@@ -15881,7 +15915,6 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 return await super()._execute(
                     type_adapter, exec_is_async, arguments, strict=strict,
                 )
-            import functools
             import inspect
             import time
 
@@ -15906,11 +15939,18 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 owner = current_load_owner()
             reference = time.monotonic()
             exempted = False
-            call_fn = functools.partial(
-                _validate_input, type_adapter, arguments, strict=strict,
-            )
+            def _run_on_write_lane():
+                # Mark already on the interactive-write bulkhead so `_quota_gated`
+                # runs inline instead of paying a second thread hop onto
+                # `_INTERACTIVE_WRITE_EXECUTOR`.
+                tok = _INTERACTIVE_WRITE_LANE.set(True)
+                try:
+                    return _validate_input(type_adapter, arguments, strict=strict)
+                finally:
+                    _INTERACTIVE_WRITE_LANE.reset(tok)
+
             while True:
-                submitted = _mon.confine_context(call_fn)
+                submitted = _mon.confine_context(_run_on_write_lane)
                 try:
                     result = await _mon.run_control_plane_call(
                         submitted,

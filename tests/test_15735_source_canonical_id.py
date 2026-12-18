@@ -375,6 +375,29 @@ def test_the_record_resolves_a_source_endpoint_by_its_canonical_id():
         "one descriptor would then resolve two different rows")
 
 
+def test_register_source_by_stored_id_does_not_mint_a_url_spelling(sdk, monkeypatch):
+    """A retry addressed by the stored id edits that Source, never a new URL node.
+
+    Explicitly keep the record disarmed: with TORTOISE_RECORD_DSN set,
+    _locked_source rewrites the id to the stored URL before _resolve_source_stub,
+    so this test would no longer exercise the non-record id-spelling branch.
+    """
+    for name in ("TORTOISE_RECORD_DSN", "TORTOISE_RECORD_ORG_ID",
+                 "TORTOISE_RECORD_GRAPH_ID", "TORTOISE_RECORD_SINGLE_TENANT"):
+        monkeypatch.delenv(name, raising=False)
+    s, _events, _tmp = sdk
+    first = s.register_source(_DOC_URL, "T2", title="winch",
+                              contentHash="first", embedding=[0.5] * 384)
+    retry = s.register_source(first["id"], "agentSession", contentHash="first",
+                              summary="revise", title="anchor")
+    rows = _q(s, "MATCH (s:Source) RETURN s.id, s.url, s.sourceKind, s.title")
+    assert len(rows) == 1, rows
+    assert rows[0][0] == first["id"]
+    assert rows[0][1] == first["url"]
+    assert rows[0][2] == "T2"
+    assert retry["id"] == first["id"]
+
+
 def test_a_source_write_reaches_the_record_with_the_same_key_as_the_graph(sdk):
     """The two stores agree on identity for a write that carries no explicit id.
 

@@ -349,10 +349,10 @@ CONNECT_TIMEOUT_SECONDS = 10
 
 #: How long the CREATION HOOK may spend connecting to the record, in seconds.
 #: ⛔ SHORTER THAN THE LIVE DOOR'S :data:`CONNECT_TIMEOUT_SECONDS` (10), on
-#: purpose: the hook runs on a graph-creation REQUEST, and in `hosted_api` that
-#: request calls a SYNC function from an `async` endpoint, so the wait blocks the
-#: worker's event loop (including a co-located `/health`). A record outage at
-#: creation must cost the user a bounded pause, not the live path's full budget —
+#: purpose: the hook runs on a graph-creation REQUEST. `hosted_api._provision_graph`
+#: offloads this SYNC call onto its dedicated worker pool, so the wait occupies a
+#: worker thread rather than the event loop; the bound still keeps a record outage at
+#: creation to a bounded pause for the request, not the live path's full budget —
 #: the graph is created either way and `/health` publishes the gap.
 #:
 #: ⛔ ITS OWN BLOCK, ABOVE THE PARKED-HANDLE BOUND (#14610 review F4). This was
@@ -3612,8 +3612,8 @@ def _warn_uncut_graph(org_id: str, graph_id: str, *, reason: str) -> None:
 #: STATEMENT the hook issues. They are different failures: a record whose TCP
 #: accepts and whose `SELECT` then never returns is not bounded by
 #: `connect_timeout` at all, and this hook runs on a graph-creation REQUEST
-#: (`hosted_api` calls a SYNC function from an `async` endpoint), so an unbounded
-#: statement parks the worker's event loop — including a co-located `/health`.
+#: (`hosted_api._provision_graph` runs it on a dedicated worker pool), so an
+#: unbounded statement parks a worker thread and the request with no bound at all.
 #:
 #: 3 s, the same budget as the connect: the two halves bound the SAME request, and
 #: a budget generous to the connect but unlimited afterwards is the shape that
@@ -3640,7 +3640,7 @@ def _warn_uncut_graph(org_id: str, graph_id: str, *, reason: str) -> None:
 #: and published to `/health`) — the graph is still created and the user's write
 #: still succeeds, because the wrapper never raises. The alternative (unbound
 #: counting) trades that loud, visible refusal for an unbounded statement parked
-#: on a request's event loop, which is the failure this constant exists to close.
+#: on a request's worker thread, which is the failure this constant exists to close.
 #: No measured worst-case journal size is quoted here: it would be a reading of
 #: ONE deployment's data and would rot as that deployment grows.
 PROVISION_STATEMENT_TIMEOUT_MS = 3000
@@ -3757,8 +3757,8 @@ def provision_graph_record(*, org_id: str, graph_id: str,
             dsn, connect_timeout=PROVISION_CONNECT_TIMEOUT_SECONDS)
         # ⛔ THE CONNECT BOUND IS NOT THE STATEMENT BOUND (#14587 review P3-2):
         # scope the statement half on THIS transaction, before the allocator runs,
-        # so a hung SELECT cannot park the create (and the worker's event loop)
-        # with no bound at all.
+        # so a hung SELECT cannot park the create (and the worker thread it runs
+        # on) with no bound at all.
         _bound_provision_statements(connection)
         outcome = ra.provision_graph_record(
             connection, org_id=org_id, graph_id=graph_id,

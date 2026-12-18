@@ -1604,9 +1604,10 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
     ABSENT from ``entity_data`` — never on the content being falsy. Keying on
     falsiness would relabel every empty point as faulted in.
 
-    Returns ``{id: entry}`` in the same shape the graph branches build, so the hit
-    builder downstream cannot tell the two stores apart by shape (it should not —
-    the field contract is the same), and it applies the label rather than the
+    Returns ``{id: entry}`` carrying the hit-builder's field contract — content
+    and kind plus the lifecycle, provenance, validity-window and capture fields
+    the record answers (``#15517``) — so the hit builder downstream cannot tell
+    the two stores apart by shape, and it applies the label rather than the
     shape.
     """
     from .record_serve import (
@@ -1672,7 +1673,14 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                 "quote": props.get("quote") or "",
                 "source_turn_id": props.get("source_turn_id"),
                 "span_start": props.get("span_start"),
-                "span_end": props.get("span_end")}
+                "span_end": props.get("span_end"),
+                "validFrom": props.get("validFrom"),
+                "validTo": props.get("validTo"),
+                "expiredAt": props.get("expiredAt"),
+                # Keep the hit-builder contract's empty-string default: a
+                # present key carrying None would suppress downstream
+                # `pt.get("eventId", "")` and emit `eventId: null`.
+                "eventId": props.get("eventId") or ""}
 
     out: dict = {}
     if hit_props is not None:
@@ -6720,6 +6728,56 @@ def _with_folded_entity_name(name: str, props: dict) -> dict:
     if folded:
         out.setdefault("canonical_name", folded)
     return out
+
+
+class _ReleasableLock:
+    """A context manager whose critical section can END EARLY (#16804).
+
+    Used by `create_entity`'s Object/Subject arms: the per-(label, name)
+    `entity_identity.entity_create_lock` must cover the resolve-or-mint + the
+    graph fold that makes the holder visible, but must NOT stay held across the
+    slow journal/Postgres-record write that follows. `release()` is idempotent
+    and the owning arm's `finally:` always calls it, so an exception inside the
+    write still releases the lock exactly once.
+    """
+
+    __slots__ = ("_cm", "_released")
+
+    def __init__(self, cm) -> None:
+        self._cm = cm
+        self._released = False
+        cm.__enter__()
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            self._cm.__exit__(None, None, None)
+
+
+#: #16804: True while a COMPOSITE write door (`write_question` /
+#: `record_decision`) is executing its internal sub-writes. Those sub-write
+#: results are internal (only ids are surfaced), so the 400-row advisory
+#: `_connection_report` scan and the relation-pair graph reads are skipped —
+#: the public doors keep them unchanged.
+_COMPOSITE_WRITE_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_composite_write_scope_16804", default=False)
+
+
+def _composite_write_active() -> bool:
+    return bool(_COMPOSITE_WRITE_SCOPE.get())
+
+
+@contextlib.contextmanager
+def _composite_write_scope():
+    """Mark the enclosed sub-writes as internal to one composite door (#16804)."""
+    token = _COMPOSITE_WRITE_SCOPE.set(True)
+    try:
+        yield
+    finally:
+        _COMPOSITE_WRITE_SCOPE.reset(token)
+
+
+_PRECOMPUTE_UNSET = object()
 
 
 def _entity_door_props(kind_key: str, name: str, props: dict) -> dict:
@@ -23689,22 +23747,55 @@ class TortoiseSDK:
             _pre_resolved_tags = self._resolve_tags_for_sync(
                 self._get_proj(), _raw_tags,
             )
+        # #16804: a Point's truth-vector encode is UNBOUNDED by design (#5004)
+        # and can wait on the embedder/write-lane for seconds; compute it
+        # BEFORE taking `claim_write_lock` so the check-then-create critical
+        # section is never held across that slow I/O.
+        _pre_embedding: object = _PRECOMPUTE_UNSET
+        _pre_embedding_text: object = _PRECOMPUTE_UNSET
+        if "embedding" not in props:
+            _pre_embedding_text = None
+            try:
+                from . import embed_compose as _embed_compose
+                if _embed_compose.compose_enabled():
+                    _composed = _embed_compose.compose_embedding_text(
+                        props.get("quote"), content=content)
+                    if _composed != content:
+                        _pre_embedding_text = _composed
+            except Exception:  # noqa: BLE001, RUF100 — composition is optional
+                _pre_embedding_text = None
+            _pre_embedding = None
+            try:
+                from .embeddings import encode_for_row
+                _pre_embedding = encode_for_row(
+                    _pre_embedding_text if _pre_embedding_text is not None
+                    else content,
+                    self._get_proj().required_embedding_dim)
+            except Exception:
+                pass  # Graceful — embedding is optional
         with claim_write_lock(
                 str(getattr(self, "_graph_name", "") or ""), kind, _identity):
             if _pre_resolved_tags is not None:
                 return self._create_point_locked(
                     kind, content, is_episodic=is_episodic,
                     credibility=credibility, claim_class=claim_class,
-                    _pre_resolved_tags=_pre_resolved_tags, **props)
+                    _pre_resolved_tags=_pre_resolved_tags,
+                    _precomputed_embedding=_pre_embedding,
+                    _precomputed_embedding_text=_pre_embedding_text,
+                    **props)
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
-                credibility=credibility, claim_class=claim_class, **props)
+                credibility=credibility, claim_class=claim_class,
+                _precomputed_embedding=_pre_embedding,
+                _precomputed_embedding_text=_pre_embedding_text, **props)
 
     def _create_point_locked(self, kind: str, content: str, *,
                              is_episodic: bool | None = None,
                              credibility: str | int | float | None = None,
                              claim_class: str | None = None,
                              _pre_resolved_tags: tuple[dict, list[dict]] | None = None,
+                             _precomputed_embedding: object = _PRECOMPUTE_UNSET,
+                             _precomputed_embedding_text: object = _PRECOMPUTE_UNSET,
                              **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -25035,37 +25126,44 @@ class TortoiseSDK:
         # (ordering, fan-out ceiling, word budget, redaction — all built and
         # tested in `embed_compose`) attaches at the recompose seam that runs once
         # the edges exist, which is #11739's remaining scope.
-        _embedding_text: str | None = None
-        # ⛔ FAIL-SOFT, and the shape is #5148's rule rather than a habit: this
-        # door must survive an embedder/dependency that cannot be imported
-        # (`tests/test_write_path_unreachable_seam_5148.py` replaces the seam
-        # with a raising module, and the `try/except` around `encode_for_row`
-        # below is the same posture). `embed_compose` imports
-        # `tortoise.embeddings` for its word budget, so an UNGUARDED import here
-        # made `create_point` raise with the gate OFF — review round 5 measured
-        # exactly that. A failed import means "no composition", never "no write".
-        try:
-            from . import embed_compose as _embed_compose
-            if _embed_compose.compose_enabled():
-                _composed = _embed_compose.compose_embedding_text(
-                    props.get("quote"), content=content)
-                if _composed != content:
-                    _embedding_text = _composed
-        except Exception:  # noqa: BLE001, RUF100 — composition is optional
+        if _precomputed_embedding is not _PRECOMPUTE_UNSET:
+            # #16804: precomputed by `_create_point` BEFORE `claim_write_lock`.
+            _embedding_text = (
+                None if _precomputed_embedding_text is _PRECOMPUTE_UNSET
+                else _precomputed_embedding_text)
+            embedding = _precomputed_embedding
+        else:
             _embedding_text = None
+            # ⛔ FAIL-SOFT, and the shape is #5148's rule rather than a habit: this
+            # door must survive an embedder/dependency that cannot be imported
+            # (`tests/test_write_path_unreachable_seam_5148.py` replaces the seam
+            # with a raising module, and the `try/except` around `encode_for_row`
+            # below is the same posture). `embed_compose` imports
+            # `tortoise.embeddings` for its word budget, so an UNGUARDED import here
+            # made `create_point` raise with the gate OFF — review round 5 measured
+            # exactly that. A failed import means "no composition", never "no write".
+            try:
+                from . import embed_compose as _embed_compose
+                if _embed_compose.compose_enabled():
+                    _composed = _embed_compose.compose_embedding_text(
+                        props.get("quote"), content=content)
+                    if _composed != content:
+                        _embedding_text = _composed
+            except Exception:  # noqa: BLE001, RUF100 — composition is optional
+                _embedding_text = None
 
-        # Compute embedding (Phase 1A, #7698) — stored as Point property.
-        # #4280: the store declares the width it can hold; on the embedded
-        # lane that is None (no vector index — brute-force scan), so a
-        # self-consistent injected encoder is stored instead of silently NULLed.
-        embedding = None
-        try:
-            from .embeddings import encode_for_row
-            embedding = encode_for_row(
-                _embedding_text if _embedding_text is not None else content,
-                self._get_proj().required_embedding_dim)
-        except Exception:
-            pass  # Graceful — embedding is optional
+            # Compute embedding (Phase 1A, #7698) — stored as Point property.
+            # #4280: the store declares the width it can hold; on the embedded
+            # lane that is None (no vector index — brute-force scan), so a
+            # self-consistent injected encoder is stored instead of silently NULLed.
+            embedding = None
+            try:
+                from .embeddings import encode_for_row
+                embedding = encode_for_row(
+                    _embedding_text if _embedding_text is not None else content,
+                    self._get_proj().required_embedding_dim)
+            except Exception:
+                pass  # Graceful — embedding is optional
         if (_embedding_text is not None and embedding is not None
                 and "embedding" not in props):
             props["embeddingText"] = _embedding_text
@@ -47884,6 +47982,18 @@ class TortoiseSDK:
                             option_entities: list[str] | None = None,
                             criteria_entities: list[str] | None = None,
                             *, _cache_denial: Any = None) -> dict:
+        with _composite_write_scope():
+            return self._file_decision_body_inner(
+                options, evidence, choice,
+                option_entities=option_entities,
+                criteria_entities=criteria_entities,
+                _cache_denial=_cache_denial)
+
+    def _file_decision_body_inner(self, options: list[str], evidence: list[str],
+                                  choice: int | None = None,
+                                  option_entities: list[str] | None = None,
+                                  criteria_entities: list[str] | None = None,
+                                  *, _cache_denial: Any = None) -> dict:
         from .decide_wiring import DEFAULT_OPTION_KIND, PARTICIPATION_PREDICATE
 
         proj = self._get_proj()
@@ -69046,7 +69156,8 @@ class TortoiseSDK:
                        _return_apply_result: bool = False,
                        _journal_extra: dict | None = None,
                        _status_lands: bool | None = None,
-                       _defer_cache_apply: bool = False) -> dict | tuple[dict, object]:
+                       _defer_cache_apply: bool = False,
+                       _release_entity_lock=None) -> dict | tuple[dict, object]:
         """Generic entity creation. Applies to graph via projection
         (FalkorDB); SDK-created Events additionally journal EventRecorded
         via ``_emit_event`` (#2061); SDK-created Objects journal
@@ -69594,6 +69705,12 @@ class TortoiseSDK:
                 with self._record_tenant_scope(), _live_write_scope("create_entity"):
                     apply_result = proj.apply(
                         {**event, "_skos_inferred": inferred} if inferred else event)
+                # #16804: the graph fold has made the holder visible — release
+                # the per-(label,name) create lock BEFORE the slow journal /
+                # Postgres-record write below, so a capture worker parked in
+                # record I/O cannot serialize an interactive write behind it.
+                if _release_entity_lock is not None:
+                    _release_entity_lock()
                 if getattr(proj, "_type_schemes_seeded", False):
                     self._type_schemes_seeded = True
                 if label in ("Object", "Subject") and event.get("aliases"):
@@ -75020,45 +75137,74 @@ class TortoiseSDK:
             # create-poisons the name). Same shape as the source merge lock
             # (`_source_merge_locks` + `create_source`).
             from .entity_identity import entity_create_lock
-            with entity_create_lock("Subject", name):
-                _subject_id, _subject_created = (
-                    self._entity_identity_decision_for(
-                        "Subject", name, explicit_id=_server_id))
-                if (_subject_created and _server_id is None
-                        and (_scope_denial is not None
-                             or self._has_unprojected_jsonl_writes()
-                             or self._pg_record_scope() is not None)):
-                    _rec_sid = self._lookup_entity_id_by_name_in_record("Subject", name)
-                    if _rec_sid:
-                        _subject_id = _rec_sid
-                        _subject_created = False
-                _identity = {
-                    "outcome": "minted" if _subject_created else "resolved",
-                    "id": _subject_id,
-                    "node": "Subject",
-                    "name": name,
-                    "basis": self._identity_basis("Subject", _subject_created),
-                }
-                # ⛔ #12047 round-3 P1: the SELF-EDGE refusal runs HERE — after
-                # the role's id is resolved and BEFORE `_create_entity` writes
-                # anything. `wire_holds_role` refuses the same edge, but it runs
-                # after the write: `_upsert_subject`'s
-                # `ON MATCH SET s.subjectKind = coalesce($sk, s.subjectKind)`
-                # overwrote the holder's stored kind with 'role' and journaled a
-                # `SubjectAdded` line, and only then did the call raise — telling
-                # the caller the create failed while the graph recorded that the
-                # person had become a role (the F5 atomicity class, one rung out).
-                # `_entity_identity_for` mints but does not write (its docstring),
-                # so a refusal here leaves NOTHING behind.
-                if _holder_id is not None:
-                    from .entity_resolver import refuse_role_self_edge
-                    refuse_role_self_edge(_holder_id, _subject_id)
-                node = self._create_entity(
-                    "Subject",
-                    _subject_id,
-                    _entity_door_props(
-                        "subjectKind", name, _with_folded_entity_name(name, props)),
-                    "SubjectAdded", is_episodic=is_episodic)
+            _need_rec_lookup = (
+                _scope_denial is not None
+                or self._has_unprojected_jsonl_writes()
+                or self._pg_record_scope() is not None)
+            _pre_rec_sid = None
+            if _need_rec_lookup and _scope_denial is None and _server_id is None:
+                _pre_rec_sid = self._lookup_entity_id_by_name_in_record(
+                    "Subject", name)
+            with derived_embedding.write_scope("create_entity"):
+                if _scope_denial is None and "embedding" not in props:
+                    try:
+                        from .projection.entities import _derived_mirror_required
+                        if _derived_mirror_required("subject"):
+                            _pre_text = derived_embedding.compose(
+                                "SubjectAdded", {"name": name, **props}).text
+                            if _pre_text:
+                                derived_embedding.encode(
+                                    _pre_text,
+                                    self._get_proj().required_embedding_dim,
+                                    bounded=True)
+                    except Exception:  # noqa: BLE001, RUF100 — warm-up only
+                        pass
+                _subject_lock = _ReleasableLock(
+                    entity_create_lock("Subject", name))
+                try:
+                    _subject_id, _subject_created = (
+                        self._entity_identity_decision_for(
+                            "Subject", name, explicit_id=_server_id))
+                    if (_subject_created and _server_id is None
+                            and _need_rec_lookup):
+                        if _scope_denial is not None:
+                            _rec_sid = self._lookup_entity_id_by_name_in_record(
+                                "Subject", name)
+                        else:
+                            _rec_sid = _pre_rec_sid
+                        if _rec_sid:
+                            _subject_id = _rec_sid
+                            _subject_created = False
+                    _identity = {
+                        "outcome": "minted" if _subject_created else "resolved",
+                        "id": _subject_id,
+                        "node": "Subject",
+                        "name": name,
+                        "basis": self._identity_basis("Subject", _subject_created),
+                    }
+                    # ⛔ #12047 round-3 P1: the SELF-EDGE refusal runs HERE — after
+                    # the role's id is resolved and BEFORE `_create_entity` writes
+                    # anything. `wire_holds_role` refuses the same edge, but it runs
+                    # after the write: `_upsert_subject`'s
+                    # `ON MATCH SET s.subjectKind = coalesce($sk, s.subjectKind)`
+                    # overwrote the holder's stored kind with 'role' and journaled a
+                    # `SubjectAdded` line, and only then did the call raise — telling
+                    # the caller the create failed while the graph recorded that the
+                    # person had become a role (the F5 atomicity class, one rung out).
+                    # `_entity_identity_for` mints but does not write (its docstring),
+                    # so a refusal here leaves NOTHING behind.
+                    if _holder_id is not None:
+                        from .entity_resolver import refuse_role_self_edge
+                        refuse_role_self_edge(_holder_id, _subject_id)
+                    node = self._create_entity(
+                        "Subject",
+                        _subject_id,
+                        _entity_door_props(
+                            "subjectKind", name, _with_folded_entity_name(name, props)),
+                        "SubjectAdded", is_episodic=is_episodic,
+                        _release_entity_lock=_subject_lock.release)
+                finally:
+                    _subject_lock.release()
             if _role_holder is not None:
                 # #12047: PRODUCE the edge. Declared, never inferred: the holder
                 # is a Subject id or name, and an unresolvable/ambiguous holder
@@ -75137,56 +75283,85 @@ class TortoiseSDK:
             # refusal lives at the ONE door that raises (`EventAPI.add_object`)
             # and #4240 keeps this lane, uniformly for every unencodable prop.
             from .entity_identity import entity_create_lock, resolve_or_mint
-            with entity_create_lock("Object", name):
-                _obj_target, _obj_created = resolve_or_mint(
-                    self._get_proj().g, "Object", name,
-                    explicit_id=_server_id)
-                if (_obj_created and _server_id is None
-                        and (_scope_denial is not None
-                             or self._has_unprojected_jsonl_writes()
-                             or self._pg_record_scope() is not None)):
-                    _rec_oid = self._lookup_entity_id_by_name_in_record("Object", name)
-                    if _rec_oid:
-                        _obj_target = _rec_oid
-                        _obj_created = False
-                # #15144 / I1: the reply says WHICH happened.
-                _identity = {
-                    "outcome": "minted" if _obj_created else "resolved",
-                    "id": _obj_target,
-                    "node": "Object",
-                    "name": name,
-                    "basis": self._identity_basis("Object", _obj_created),
-                }
-                # ⛔ THE SAME QUESTION THE `lands` THUNK ASKS, asked ONCE so the
-                # two guards cannot disagree (#12869): does this call's declared
-                # `status` REACH a node, or is it dropped by the merge lane? The
-                # `_sanitize_props` ambiguity refusal must know it too — it runs
-                # inside `_create_entity`, i.e. AFTER `resolve_or_mint` has
-                # already stamped an id on the ADOPT path, so refusing there on a
-                # MERGE write would cost that write (a live-without-durable row,
-                # #3590). Asked only when the call NAMES a status, so a
-                # status-less create issues no extra read — the same economy the
-                # `declared`-first rule above states.
-                def _np_lands() -> bool:
-                    """Does a declared `status` REACH a node, or is it dropped?"""
-                    return not self._get_proj().g.query(
-                        "MATCH (n:Object {id:$id}) RETURN count(n)",
-                        params={"id": _obj_target},
-                    ).result_set[0][0]
-                _status_lands = (None
-                                 if not lifecycle_props_by_rendering(props, {"status"})
-                                 else _np_lands())
-                if _obj_created:
-                    _refuse_non_string_object_status(
-                        props, door="create_entity(type='object')",
-                        target=name,
-                        lands=_np_lands)
-                node = self._create_entity(
-                    "Object", _obj_target,
-                    _entity_door_props(
-                        "objectKind", name, _with_folded_entity_name(name, props)),
-                    "ObjectRegistered", is_episodic=is_episodic,
-                    _status_lands=_status_lands)
+            _need_rec_lookup = (
+                _scope_denial is not None
+                or self._has_unprojected_jsonl_writes()
+                or self._pg_record_scope() is not None)
+            _pre_rec_oid = None
+            if _need_rec_lookup and _scope_denial is None and _server_id is None:
+                _pre_rec_oid = self._lookup_entity_id_by_name_in_record(
+                    "Object", name)
+            with derived_embedding.write_scope("create_entity"):
+                if _scope_denial is None and "embedding" not in props:
+                    try:
+                        from .projection.entities import _derived_mirror_required
+                        if _derived_mirror_required("object"):
+                            _pre_text = derived_embedding.compose(
+                                "ObjectRegistered",
+                                {"name": name, **props}).text
+                            if _pre_text:
+                                derived_embedding.encode(
+                                    _pre_text,
+                                    self._get_proj().required_embedding_dim,
+                                    bounded=True)
+                    except Exception:  # noqa: BLE001, RUF100 — warm-up only
+                        pass
+                _obj_lock = _ReleasableLock(entity_create_lock("Object", name))
+                try:
+                    _obj_target, _obj_created = resolve_or_mint(
+                        self._get_proj().g, "Object", name,
+                        explicit_id=_server_id)
+                    if (_obj_created and _server_id is None
+                            and _need_rec_lookup):
+                        if _scope_denial is not None:
+                            _rec_oid = self._lookup_entity_id_by_name_in_record(
+                                "Object", name)
+                        else:
+                            _rec_oid = _pre_rec_oid
+                        if _rec_oid:
+                            _obj_target = _rec_oid
+                            _obj_created = False
+                    # #15144 / I1: the reply says WHICH happened.
+                    _identity = {
+                        "outcome": "minted" if _obj_created else "resolved",
+                        "id": _obj_target,
+                        "node": "Object",
+                        "name": name,
+                        "basis": self._identity_basis("Object", _obj_created),
+                    }
+                    # ⛔ THE SAME QUESTION THE `lands` THUNK ASKS, asked ONCE so the
+                    # two guards cannot disagree (#12869): does this call's declared
+                    # `status` REACH a node, or is it dropped by the merge lane? The
+                    # `_sanitize_props` ambiguity refusal must know it too — it runs
+                    # inside `_create_entity`, i.e. AFTER `resolve_or_mint` has
+                    # already stamped an id on the ADOPT path, so refusing there on a
+                    # MERGE write would cost that write (a live-without-durable row,
+                    # #3590). Asked only when the call NAMES a status, so a
+                    # status-less create issues no extra read — the same economy the
+                    # `declared`-first rule above states.
+                    def _np_lands() -> bool:
+                        """Does a declared `status` REACH a node, or is it dropped?"""
+                        return not self._get_proj().g.query(
+                            "MATCH (n:Object {id:$id}) RETURN count(n)",
+                            params={"id": _obj_target},
+                        ).result_set[0][0]
+                    _status_lands = (None
+                                     if not lifecycle_props_by_rendering(props, {"status"})
+                                     else _np_lands())
+                    if _obj_created:
+                        _refuse_non_string_object_status(
+                            props, door="create_entity(type='object')",
+                            target=name,
+                            lands=_np_lands)
+                    node = self._create_entity(
+                        "Object", _obj_target,
+                        _entity_door_props(
+                            "objectKind", name, _with_folded_entity_name(name, props)),
+                        "ObjectRegistered", is_episodic=is_episodic,
+                        _status_lands=_status_lands,
+                        _release_entity_lock=_obj_lock.release)
+                finally:
+                    _obj_lock.release()
         elif t == "event":
             # ⛔ #8398 (5th review P2-1): a CALLER PROP named ``event`` is
             # stripped HERE, at the Event door, because ``event`` is the
@@ -76383,6 +76558,13 @@ class TortoiseSDK:
             report["stored"]["checked"]["reason"] = (
                 "the write carried no text to compare (no point content and no "
                 "entity name)")
+            return report
+        if _composite_write_active():
+            # #16804: internal sub-writes of `write_question` / `record_decision`
+            # discard this advisory report — skip the 400-row graph scan per
+            # sub-write (9+ scans inside one 10s-budget MCP call).
+            report["stored"]["checked"]["reason"] = (
+                "composite write: per-sub-write advisory scan skipped")
             return report
         tokenised = {key: {w for w in re.findall(r"[a-z0-9]{4,}", value.lower())}
                      for key, value in written.items()}
@@ -82011,6 +82193,11 @@ class TortoiseSDK:
         declare none (where the argument order is all there is).
         """
         if not predicate or not isinstance(predicate, str) or not target_ids:
+            return []
+        if _composite_write_active():
+            # #16804: internal sub-writes of a composite door (`write_question`
+            # / `record_decision`) discard this advisory, so skip its endpoint
+            # kind-map graph reads inside the caller's 10s wait budget.
             return []
         try:
             from tortoise.relation_guards import (

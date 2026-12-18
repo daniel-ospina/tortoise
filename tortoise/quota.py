@@ -64,6 +64,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+import threading
 from datetime import UTC, datetime
 
 _logger = logging.getLogger(__name__)
@@ -1155,6 +1156,76 @@ def count_org_usage(org_id: str, resource: str, sdk=None) -> int:
     return _count_resource(org_id, resource, sdk=sdk)
 
 
+# ── #16804: single-flight coalescing for the legacy `points` count ─────────
+#
+# The legacy `points` dimension is a full-graph node count
+# (`MATCH (n) WHERE (n:Point ...) OR n:Object OR n:Subject OR (n:Event ...)
+# RETURN count(n)`). On the hosted production graph (29k+ nodes, single-threaded
+# FalkorDB) that scan costs ~2.6-3.0 s per gate call — measured live as
+# `write_stages.quota.last_ms: 2628.55` on a single `create_entity`, and five
+# concurrent `tortoise_link_entities` calls serialized five scans past the 10s
+# MCP wait bound (#16742). Coalescing CONCURRENT reads of the SAME graph onto
+# ONE in-flight scan preserves exact pre-write enforcement for sequential
+# writes (no TTL cache: the next write after a settled scan re-counts) while a
+# burst pays one authoritative snapshot instead of N.
+class _PointCountFlight:
+    __slots__ = ("error", "event", "value")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.value: int | None = None
+        self.error: BaseException | None = None
+
+
+_POINT_COUNT_FLIGHTS: dict[tuple[str, str], _PointCountFlight] = {}
+_POINT_COUNT_FLIGHTS_LOCK = threading.Lock()
+
+
+def _point_count_flight_key(org_id: str, sdk) -> tuple[str, str]:
+    graph = (
+        getattr(sdk, "_graph_name", None)
+        or getattr(sdk, "_namespace", None)
+        or ""
+    )
+    return (str(org_id), str(graph))
+
+
+def _count_points_single_flight(org_id: str, sdk) -> int:
+    """Run one authoritative point count, coalescing concurrent callers (#16804)."""
+    key = _point_count_flight_key(org_id, sdk)
+    with _POINT_COUNT_FLIGHTS_LOCK:
+        flight = _POINT_COUNT_FLIGHTS.get(key)
+        leader = flight is None
+        if leader:
+            flight = _PointCountFlight()
+            _POINT_COUNT_FLIGHTS[key] = flight
+    assert flight is not None
+    if not leader:
+        flight.event.wait()
+        if flight.error is not None:
+            raise flight.error
+        return int(flight.value or 0)
+    try:
+        rows = sdk._get_proj().g.query(
+            "MATCH (n) "
+            "WHERE (n:Point AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
+            "   OR n:Object OR n:Subject "
+            "   OR (n:Event AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
+            "RETURN count(n)",
+        ).result_set
+        value = int(rows[0][0])
+        flight.value = value
+        return value
+    except BaseException as exc:
+        flight.error = exc
+        raise
+    finally:
+        with _POINT_COUNT_FLIGHTS_LOCK:
+            if _POINT_COUNT_FLIGHTS.get(key) is flight:
+                _POINT_COUNT_FLIGHTS.pop(key, None)
+        flight.event.set()
+
+
 def _count_resource(org_id: str, resource: str, sdk=None) -> int:
     """Count current usage for a resource. Raises QuotaCheckError on failure.
 
@@ -1394,14 +1465,7 @@ def _count_resource(org_id: str, resource: str, sdk=None) -> int:
         # pins "no is_episodic on the index path") and a direct
         # ``create_event`` without the explicit kwarg (``tortoise_create_event``)
         # leave the flag unset and their Events therefore COUNT.
-        rows = sdk._get_proj().g.query(
-            "MATCH (n) "
-            "WHERE (n:Point AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
-            "   OR n:Object OR n:Subject "
-            "   OR (n:Event AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
-            "RETURN count(n)",
-        ).result_set
-        return int(rows[0][0])
+        return _count_points_single_flight(org_id, sdk)
     except QuotaCheckError:
         raise
     except Exception as e:
