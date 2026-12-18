@@ -1451,6 +1451,7 @@ def _take_idle_connection(dsn: str) -> Any | None:
             # server can say whether it spoke to end us or to notify us.
             if _socket_has_pending_input(candidate) and not \
                     _verify_pending_input(candidate):
+                record_projection.invalidate_role_posture(candidate)
                 with contextlib.suppress(Exception):
                     candidate.close()
                 continue
@@ -1460,6 +1461,7 @@ def _take_idle_connection(dsn: str) -> Any | None:
                 pass
             else:
                 return candidate
+        record_projection.invalidate_role_posture(candidate)
         with contextlib.suppress(Exception):
             candidate.close()
 
@@ -1716,6 +1718,7 @@ def _park_connection(key: str, conn: Any) -> None:
         if conn is None or conn.closed:
             return
         if not _connection_is_reusable(conn):
+            record_projection.invalidate_role_posture(conn)
             with contextlib.suppress(Exception):
                 conn.close()
             return
@@ -1738,9 +1741,11 @@ def _park_connection(key: str, conn: Any) -> None:
                 idle.append(conn)
                 conn = None
         for old in evicted:
+            record_projection.invalidate_role_posture(old)
             with contextlib.suppress(Exception):
                 old.close()
         if conn is not None:
+            record_projection.invalidate_role_posture(conn)
             conn.close()
     except Exception:
         with contextlib.suppress(Exception):
@@ -1765,6 +1770,7 @@ def _release_pooled_connections() -> None:
         _IDLE_CONNECTIONS.clear()
     for idle in idle_lists:
         for conn in idle:
+            record_projection.invalidate_role_posture(conn)
             with contextlib.suppress(Exception):
                 conn.close()
 
@@ -2322,6 +2328,21 @@ class RecordWriter:
         # #16804: derive embeddings BEFORE borrowing/opening the Postgres
         # connection so synchronous embedding work never holds a pooled DB
         # handle (or an open transaction) idle across CPU/model latency.
+        # (#13722 Fix 5.3 — the values the RECORD computes and the JOURNAL does
+        # not carry (`object`/`subject` fingerprints, an event's composed
+        # vector, a document's `_build_search_text` vector, a plain `:Source`'s
+        # `_searchText`). Computed HERE, at the write seam, and not in the plan
+        # builder: the derivation needs the embedder, and `record_projection`'s
+        # statement set is pinned DB-FREE and deterministically
+        # (`tests/test_11075_record_declared_type_contract.py` closes over every
+        # declared column, so a column bound only where a model happened to load
+        # would turn those pins environment-dependent). Threaded into the plan
+        # as a per-record-index map and NOT stamped into the records, because
+        # `_journal_row` writes this same record into `public.journal_event.payload`
+        # — the record's copy of the JOURNAL line. A derived value in it would
+        # make a record-sourced rebuild carry a vector a JSONL rebuild has to
+        # derive, i.e. two rebuild routes that can disagree after an embedder
+        # rotation.)
         derived: dict[int, Mapping[str, Any]] = {}
         try:
             for index, record in enumerate(records):
@@ -2329,6 +2350,10 @@ class RecordWriter:
                 if won.columns:
                     derived[index] = won.columns
                 elif won.skipped:
+                    # The `skipped` field's ONE consumer — without this line it was
+                    # dead and its own docstring was a false claim (review, P2):
+                    # "no vector" and "this label carries no vector" are different
+                    # facts, and only the reason tells them apart.
                     _logger.debug(
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
@@ -2424,54 +2449,67 @@ class RecordWriter:
                         type(sp_exc).__name__, _bounded_cause(sp_exc),
                     )
             if not seed_skipped:
+                _seed_started = time.perf_counter()
                 try:
-                    ensure_record_type_schemes_seeded(
-                        target, org_id=org_id, graph_id=graph_id,
-                        cache_key=seed_cache_key,
-                        defer_mark=True,
-                    )
-                except _SeedConnectionUnsupported as seed_exc:
-                    if savepoint_open:
-                        _close_skos_seed_savepoint(
-                            target, rollback=False,
-                            org_id=org_id, graph_id=graph_id,
+                    try:
+                        ensure_record_type_schemes_seeded(
+                            target, org_id=org_id, graph_id=graph_id,
+                            cache_key=seed_cache_key,
+                            defer_mark=True,
                         )
-                    # A generic stub/double (a unit-test fake) has no Postgres
-                    # driver identity; provisioning is best-effort, so the write
-                    # below (and the replay) proceeds untouched. WARN (not DEBUG)
-                    # so a real custom connect= wrapper that hides the driver is
-                    # visible instead of a silent seeding skip.
-                    _logger.warning(
-                        "SKOS Type Scheme seeding skipped for %s/%s (%s: %s) "
-                        "— the write proceeds, but this tenant's core vocabulary "
-                        "stays unseeded until the target exposes its driver "
-                        "connection",
-                        org_id, graph_id, type(seed_exc).__name__,
-                        _bounded_cause(seed_exc),
-                    )
-                except Exception as seed_exc:
-                    if savepoint_open:
-                        _close_skos_seed_savepoint(
-                            target, rollback=True,
-                            org_id=org_id, graph_id=graph_id,
+                    except _SeedConnectionUnsupported as seed_exc:
+                        if savepoint_open:
+                            _close_skos_seed_savepoint(
+                                target, rollback=False,
+                                org_id=org_id, graph_id=graph_id,
+                            )
+                        # A generic stub/double (a unit-test fake) has no Postgres
+                        # driver identity; provisioning is best-effort, so the write
+                        # below (and the replay) proceeds untouched. WARN (not DEBUG)
+                        # so a real custom connect= wrapper that hides the driver is
+                        # visible instead of a silent seeding skip.
+                        _logger.warning(
+                            "SKOS Type Scheme seeding skipped for %s/%s (%s: %s) "
+                            "— the write proceeds, but this tenant's core vocabulary "
+                            "stays unseeded until the target exposes its driver "
+                            "connection",
+                            org_id, graph_id, type(seed_exc).__name__,
+                            _bounded_cause(seed_exc),
                         )
-                    # Provisioning is best-effort; the write below is what this
-                    # call is FOR. The savepoint rollback leaves the transaction
-                    # healthy for replay, the tenant stays unmarked so the next
-                    # write retries, and the real (bounded) cause is logged.
-                    _logger.warning(
-                        "SKOS Type Scheme seeding failed for %s/%s (%s: %s) "
-                        "— %sthe record write proceeds, and the vocabulary is "
-                        "retried on the next write",
-                        org_id, graph_id, type(seed_exc).__name__,
-                        _bounded_cause(seed_exc),
-                        "the savepoint was rolled back; " if savepoint_open else "",
-                    )
-                else:
-                    if not savepoint_open or _close_skos_seed_savepoint(
-                            target, rollback=False,
-                            org_id=org_id, graph_id=graph_id):
-                        seeded_cache_key = seed_cache_key
+                    except Exception as seed_exc:
+                        if savepoint_open:
+                            _close_skos_seed_savepoint(
+                                target, rollback=True,
+                                org_id=org_id, graph_id=graph_id,
+                            )
+                        # Provisioning is best-effort; the write below is what this
+                        # call is FOR. The savepoint rollback leaves the transaction
+                        # healthy for replay, the tenant stays unmarked so the next
+                        # write retries, and the real (bounded) cause is logged.
+                        _logger.warning(
+                            "SKOS Type Scheme seeding failed for %s/%s (%s: %s) "
+                            "— %sthe record write proceeds, and the vocabulary is "
+                            "retried on the next write",
+                            org_id, graph_id, type(seed_exc).__name__,
+                            _bounded_cause(seed_exc),
+                            "the savepoint was rolled back; " if savepoint_open else "",
+                        )
+                    else:
+                        if not savepoint_open or _close_skos_seed_savepoint(
+                                target, rollback=False,
+                                org_id=org_id, graph_id=graph_id):
+                            seeded_cache_key = seed_cache_key
+                finally:
+                    # #13722 Fix 5.5: publish the seed stage's latency on the
+                    # write-path metrics (`/health.write_stages`), best-effort.
+                    try:
+                        from . import monitoring
+
+                        monitoring.record_write_stage(
+                            "skos_seed", time.perf_counter() - _seed_started,
+                            op="live_write.write")
+                    except Exception:
+                        pass
             report = record_projection.replay(
                 records, target, org_id=org_id, graph_id=graph_id,
                 start_seq=first_seq, position=position, allocate=allocate,
@@ -3818,7 +3856,8 @@ def provision_graph_record(*, org_id: str, graph_id: str,
             )
 
             _bound_provision_statements(connection)
-            quiet_summary = seed_quiet_record_tenants(connection, org_id=org_id)
+            quiet_summary = seed_quiet_record_tenants(
+                connection, org_id=org_id, graph_id=graph_id)
             connection.commit()
             # The quiet seed just persisted core vocabulary for these tenant
             # graphs; mark them seeded AFTER the commit so the first live write
