@@ -349,13 +349,13 @@ fastapi==0.141.1 \
     --hash=sha256:bfb91aa2d334c61cb35ba9a116fc123b3d3df31640b801cf57a7a78ec3f603b3 \
     --hash=sha256:e8822fc40db1e1858054d7a949a888695bc9bdce70139178e33bd2871a453ca1
     # via tortoise-graph
-fastmcp==4.2.7 \
-    --hash=sha256:551864d5ab78301a4d1c06260a1547c7d3460445af69f9ed0e881d8baad30aad \
-    --hash=sha256:df6757b7612dde81fe06f0744931f3b5f5b06e6e1fe9f3ce0aabeee2ec2ca562
+fastmcp==4.2.9 \
+    --hash=sha256:9562b4c763a40ec08b9d38a05957062b5c33ec8616fb2935c3ba1650a4741774 \
+    --hash=sha256:97cf622fd6a874cabc6e12084ce27d2393f18be254441c00cb2029173e010592
     # via tortoise-graph
-fastmcp-slim==4.2.7 \
-    --hash=sha256:0b9268d1c30834f19eca4551d01a1ab84589fe8d128232d6c052dcf33a948737 \
-    --hash=sha256:4aedcf70593df8d8a19deadb2694d249e99fc8349c26ab0d90c9ef80518eab9c
+fastmcp-slim==4.2.9 \
+    --hash=sha256:4f2ba0a526170c602d748171ba364256e471c4a28ca7b6935cb7cd5802a5c6ba \
+    --hash=sha256:7c81ff1d128a34d869b904d2533a892f002342f93ad86826f6b1c124c16fb5ac
     # via fastmcp
 griffelib==2.1.0 \
     --hash=sha256:762a186d2c6fd6794d4ea20d428d597ffb857cb56b66421651cbba15bdd5e813 \
