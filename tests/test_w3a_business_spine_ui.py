@@ -18,6 +18,7 @@ from tortoise.sense_making import (
     build_workspace_url,
     business_spine_projection,
     entity_history_and_sources,
+    focus_bar_options,
 )
 
 
@@ -406,5 +407,29 @@ def test_spine_position_ended_cards_are_hidden_from_active_view(
                 sdk, lifecycle="completed")["items"]
         }
         assert {live_id, closed_id, slot_id} <= completed_ids
+    finally:
+        sdk.close()
+
+
+def test_focus_bar_includes_marketing_audience_and_spine_places_it_in_markets(
+    tmp_path: Path,
+) -> None:
+    """Wave 3D: `marketing:audience` is a Focus Bar segment option and lands in
+    the Markets & Segments column alongside customer segments."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3d_audience.db"), namespace="w3d_audience")
+    try:
+        seg = sdk.create_entity(
+            "object", "Enterprise", objectKind="product-strategy:customerSegment"
+        )["node"]["id"]
+        aud = sdk.create_entity(
+            "object", "Ops leaders audience", objectKind="marketing:audience"
+        )["node"]["id"]
+
+        opts = focus_bar_options(sdk)
+        assert {o["id"] for o in opts["segments"]} >= {seg, aud}
+
+        res = business_spine_projection(sdk)
+        markets = next(c for c in res["columns"] if c["id"] == "markets_segments")
+        assert {i["id"] for i in markets["items"]} >= {seg, aud}
     finally:
         sdk.close()

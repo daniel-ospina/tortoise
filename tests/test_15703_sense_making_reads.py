@@ -1194,3 +1194,25 @@ def test_decision_argument_graph_draft_option_scenario_confidence(sdk_factory):
         assert unwired["belief_label"] == "Unmeasured"
     finally:
         sdk.close()
+
+
+def test_investment_holds_subject_surfaces_stewardship_owner_chip(sdk_factory):
+    """Wave 3D: `venture:investment holds Subject` (declared direction '<-')
+    surfaces as stewardship so the owner chip is kept, not dropped."""
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import entity_neighborhood_projection
+
+        inv = sdk.create_entity(
+            "object", "Northwind Ventures", objectKind="venture:investment"
+        )["node"]["id"]
+        holder = sdk.create_entity(
+            "subject", "Northwind Holdings", subjectKind="core:organization"
+        )["node"]["id"]
+        sdk.link_entities("holds", inv, holder, direction="<-")
+
+        nh = entity_neighborhood_projection(sdk, inv)
+        assert [o["id"] for o in nh["owners"]] == [holder]
+        assert [o["id"] for o in nh["entity"]["owners"]] == [holder]
+    finally:
+        sdk.close()
