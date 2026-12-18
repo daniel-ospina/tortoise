@@ -159,11 +159,14 @@ mode → teach-human fallback).
 > Research) is a local agent with its own shell and filesystem, so it is in
 > the self-install class: your `mcp_servers` entry lives in
 > `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`) and the Tortoise
-> seam is a native plugin at `$HERMES_HOME/plugins/tortoise-volunteer/`.
-> `tortoise install hermes` writes both; `tortoise record on --harness hermes`
-> installs the capture plugin and also writes the `mcp_servers` entry when the
-> config has none of ours (`tortoise install hermes --uninstall` is the way back
-> to no entry). Prefer the one command in §3b's Hermes row. Hermes discovers a project-local `.hermes/plugins/` only with
+> capture seam is a native plugin at `$HERMES_HOME/plugins/tortoise-volunteer/`.
+> Tier 1 connects with the credential-free `mcp_servers.tortoise` OAuth entry
+> plus the skills — no installer, plugin, hook or key (see §3b's Hermes row).
+> The optional local-capture lane installs the plugin with
+> `tortoise record on --harness hermes` (it also writes the `mcp_servers` entry
+> when the config has none of ours). `tortoise install hermes` writes both
+> halves and arms Hermes capture, so use it only for local capture;
+> `tortoise install hermes --uninstall` is the way back to no entry. Hermes discovers a project-local `.hermes/plugins/` only with
 > `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 > that arms.
 >
@@ -585,8 +588,8 @@ Remove any legacy `bearer_token_env_var` or `Authorization` header on `[mcp_serv
 
 Hermes (Nous Research) keeps its whole state tree under `$HERMES_HOME`
 (default `~/.hermes`): the MCP entries in `config.yaml`, the session store in
-`state.db`, and the plugins in `plugins/`. Both halves of the Tortoise seam
-are written by the product's own installer, so prefer it over hand-editing:
+`state.db`, and the plugins in `plugins/`. Tier 1 connects over OAuth with no
+installer, plugin, hook or key; the optional local-capture lane adds the plugin:
 
 **Preferred (OAuth, no API key — #16780):**
 
@@ -642,7 +645,7 @@ who holds no key of their own.
 **Password manager / secret store (separate-key mode):** when the user selected
 "Key separate from prompt" or asked to keep the key in their password manager,
 **never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** — either use the
-key-less OAuth form (`tortoise install hermes`), or keep the bearer form in one
+key-less Tier-1 OAuth entry in `$HERMES_HOME/config.yaml` (§3b Preferred), or keep the bearer form in one
 of these ways (with `<file>` mapping
 `TORTOISE_API_KEY=op://<vault>/<item>/<field>`):
 
