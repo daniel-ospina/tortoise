@@ -60,7 +60,6 @@ import {
   HARNESS_STEPS,
   PI_CAPTURE_INSTALL,
   SKILLS_LIST,
-  CODEX_DESKTOP_COMMAND,
 } from '../src/harnesses.js'
 
 // The harnesses with a live dashboard surface, DERIVED from `HARNESS_SELF_INSTALL`
@@ -83,14 +82,10 @@ for (const harness of HARNESSES) {
   }
 }
 
-// The ONE config-writing leaf still rendered as a single paste-able block
-// (Codex Desktop — no terminal, #2827/#3232). The other harnesses are
-// agent-driven, so their universal-command copy was deleted rather than
-// pinned: pinning copy nobody renders is what let #3430's suite keep
-// asserting a claim the product no longer makes. Pinned here so a change to
-// it is a reviewed diff, and so the Python side can check the same string
-// without parsing JavaScript source.
-const commands = { codexDesktop: CODEX_DESKTOP_COMMAND(KEY) }
+// No paste-able config blocks are pinned: Decision 2A (#16778) retired Codex
+// Desktop's key-bearing TOML wall, and every leaf now renders the OAuth-first
+// prompt (`wizardPromptText`). Pinning unrendered copy would let a suite keep
+// asserting a claim the product no longer makes (#3430).
 
 // The remaining live, data-driven surfaces.
 const harnessIntro = HARNESS_INTRO
@@ -112,7 +107,6 @@ const snapshot = {
   workflows: wizardWorkflowsText(KEY, 'included'),
   workflowsSeparate: wizardWorkflowsText(KEY, 'separate'),
   captions: WIZARD_CAPTIONS,
-  commands,
   harnessIntro,
   harnessSteps,
   captureInstall: HARNESS_CAPTURE_INSTALL,
@@ -152,4 +146,4 @@ const snapshot = {
 const out = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'wizardPrompts.snapshot.json')
 writeFileSync(out, JSON.stringify(snapshot, null, 2) + '\n')
 console.log(`wrote ${out} (${Object.keys(prompts).length} prompts × ${MODES.length} modes, `
-  + `${Object.keys(commands).length} commands, ${Object.keys(harnessSteps).length} step sets)`)
+  + `${Object.keys(harnessSteps).length} step sets)`)

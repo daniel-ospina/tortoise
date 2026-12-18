@@ -1002,8 +1002,7 @@ export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex',
 // `surface.id` is the existing HARNESS_ORDER/`wizardHarness` LEAF id, so the
 // per-harness payloads (wizardPromptText, HARNESS_NAMES, capture support) stay
 // keyed exactly as before — this is a UI grouping, not a vocabulary change
-// (DE2E-5's 9-harness contract is untouched). CODEX_DESKTOP_COMMAND is a bare
-// function, not a per-harness map: it serves the one manual leaf (#3430).
+// (DE2E-5's 9-harness contract is untouched).
 // ChatGPT was excluded here (#2698) on the grounds that its connector path was
 // not reachable from the chooser and the public docs page was its only carrier.
 // #9660 OWNER RULING (2026-10-23) — REVERSES that exclusion: ChatGPT Web is a
@@ -1336,48 +1335,8 @@ export function groupOwnsKeyAffordance(leaf, keyOwner, localLaneOwner = null) {
   return leaf === localLaneOwner
 }
 
-// The ONE config-writing leaf still rendered as a single paste-able block.
-// Codex Desktop has no terminal (#2827) and no agent-facing verify to order
-// against a restart, so the human pastes a config.toml block themselves.
-//
-// Every other harness is agent-driven: the dashboard hands the human a prompt
-// for their agent (`wizardPromptText`) and the AGENT works out the mechanics,
-// so the per-harness "universal command" copy that used to live here reached no
-// user while `DE2E-5` asserted against it (#3430). It is DELETED, not parked:
-// a constant nobody renders is a claim the suite can keep passing while the
-// product says something else. The install facts it asserted are now pinned on
-// the surfaces that DO render (see harnesses.test.js).
-export const CODEX_DESKTOP_COMMAND = (key) =>
-    `# Tortoise — Codex Desktop (no terminal needed)
-# Codex Desktop shares ~/.codex/config.toml with the CLI. Add this block to
-# that file (create it if missing — never put the key in a committed file):
-
-[mcp_servers.tortoise]
-url = "${MCP_URL}"
-bearer_token_env_var = "TORTOISE_API_KEY"
-
-# TORTOISE_API_KEY must exist in Codex Desktop's environment — GUI apps do
-# not read your shell profile. Pick ONE:
-#   macOS:    launchctl setenv TORTOISE_API_KEY ${key}   (then fully quit +
-#             reopen Codex Desktop; lasts until logout)
-#   Windows:  setx TORTOISE_API_KEY ${key}   (sets your user environment;
-#             relaunch Codex Desktop)
-# No shell available at all? Then don't use the env var — REPLACE the
-# bearer_token_env_var line above with a literal header (private file —
-# chmod 600, never commit it). Keep ONE key line, never both:
-#   http_headers = { Authorization = "Bearer ${key}" }
-# (Settings → Integrations → MCP servers can also add Tortoise, but stores
-# the token literally — the env-var form above is preferred.)
-
-# Skills: Codex loads skills from .agents/skills in the project folder you
-# have open (not .codex/skills). Run this once from any terminal (or ask
-# your agent to run it inside the project):
-#   curl -fsSL ${SKILLS_INSTALL_URL} | bash -s -- --harness codex
-# Restart Codex Desktop (or start a new session) after the skills install so
-# the new skills appear.
-# Onboarding is NOT a skill (it is not installed) — your agent follows the
-# instructions at ${ONBOARDING_INSTRUCTIONS_URL} after you say "Set up Tortoise".
-
-# Then say "Set up Tortoise" in Codex Desktop — it verifies with
-# tortoise_graph_overview(section="health") and reports the checkpoint. First-time MCP calls may prompt
-# for approval — tortoise_graph_overview and the read-only tools are safe to allow.`
+// ⛔ CODEX_DESKTOP_COMMAND was DELETED, not parked (#16778 / Decision 2A):
+// Codex Desktop is OAuth-first now and renders the unified 3-block IA from
+// `wizardPromptText`; the raw key-bearing TOML wall is retired. Keeping a
+// constant nobody renders is the #3430 defect — a suite can keep asserting
+// copy the product no longer shows.

@@ -16,7 +16,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   HARNESS_ORDER, HARNESS_NAMES, HARNESS_SELF_INSTALL, HARNESS_TEACH_HUMAN,
-  CODEX_DESKTOP_COMMAND,
   HARNESS_INTRO, HARNESS_INSTALL, HARNESS_STEPS, HARNESS_SKILLS, HARNESS_PERSIST,
   HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS,
   HARNESS_COPY_LABEL, HARNESS_CONTINUE_LABEL,
@@ -234,23 +233,14 @@ test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate 
   }
 })
 
-test('#3430: the ONE rendered config block survives; the unrendered per-harness blocks are gone', () => {
-  // #3430: `UNIVERSAL_COMMAND` carried one block per harness, but only the Codex
-  // Desktop leaf was ever rendered — `main.jsx` imports and renders exactly that
-  // one call — measured at `6b38829fc` (the parent of the #3430 commit), where
-  // `rg -n 'UNIVERSAL_COMMAND' src/main.jsx` returns exactly two hits: the import
-  // and render site :8780. Naming the sha matters: at `da525339a` the same command
-  // returns nothing, so "the parent commit" would not reproduce. The other seven
-  // were copy no user saw,
-  // while `DE2E-5` asserted against them: the suite could keep passing while the
-  // product said something else. The constant is now that one block.
-  assert.equal(typeof CODEX_DESKTOP_COMMAND, 'function')
-  const cmd = CODEX_DESKTOP_COMMAND(KEY)
-  assert.ok(cmd && cmd.length > 0, 'codexDesktop command non-empty')
-  // Re-adding a per-harness block is a DECISION (render it in main.jsx first),
-  // not a tidy-up — so pin the deletion rather than a leaf count.
-  for (const gone of ['UNIVERSAL_COMMAND', 'UNIVERSAL_COMMAND_HARNESSES']) {
-    assert.equal(HARNESS_MODULE[gone], undefined, `${gone} must stay deleted (#3430)`)
+test('#3430/#16778: retired paste-able config blocks stay deleted (none renders in main.jsx)', () => {
+  // #3430 deleted the unrendered per-harness `UNIVERSAL_COMMAND` map; #16778
+  // (Decision 2A) retired Codex Desktop's key-bearing TOML wall and moved it
+  // onto the OAuth-first wizard prompt, so no paste-able config block remains.
+  // Re-adding one is a DECISION (render it in main.jsx first), not a tidy-up —
+  // so pin the deletion rather than a leaf count.
+  for (const gone of ['UNIVERSAL_COMMAND', 'UNIVERSAL_COMMAND_HARNESSES', 'CODEX_DESKTOP_COMMAND']) {
+    assert.equal(HARNESS_MODULE[gone], undefined, `${gone} must stay deleted (#3430/#16778)`)
   }
 })
 
@@ -374,25 +364,13 @@ test('#2936: analyticsHarnessOf maps the UI-only leaf, and refuses the unattribu
   assert.deepEqual([...chooserLeaves].filter((l) => analyticsHarnessOf(l) == null), ['chatgpt'])
 })
 
-test('#2328/#2329: Codex Desktop variant — terminal-less config path, .agents/skills, no .codex/skills', () => {
-  // #3430: the Codex CLI block that used to sit beside this one was rendered
-  // nowhere (an agent-driven harness gets a prompt, not a paste-able block —
-  // #3232), so only the Desktop block remains. The CLI mechanics are the AGENT's
-  // job now, which is why nothing here names `codex mcp add`.
-  const desktop = CODEX_DESKTOP_COMMAND(KEY)
-  assert.ok(desktop && desktop.length > 0, 'codexDesktop command non-empty')
-  assert.match(desktop, /\[mcp_servers\.tortoise\]/, 'desktop: config.toml mcp_servers block')
-  assert.match(desktop, /bearer_token_env_var = "TORTOISE_API_KEY"/, 'desktop: env-var-name bearer')
-  assert.match(desktop, /launchctl setenv TORTOISE_API_KEY/, 'desktop: macOS env path')
-  assert.match(desktop, /setx TORTOISE_API_KEY/, 'desktop: Windows env path')
-  assert.match(desktop, /http_headers = \{ Authorization/, 'desktop: literal-header fallback')
-  assert.match(desktop, /\.agents\/skills/, 'desktop: skills in .agents/skills (#2329)')
-  assert.match(desktop, /--harness codex/, 'desktop: skill installer deferral command')
-  // .codex/skills may appear ONLY as the disambiguation "(not .codex/skills)"
-  // — never as a target path or install instruction.
-  if (desktop.includes('.codex/skills')) {
-    assert.ok(desktop.includes('not .codex/skills'), '.codex/skills only as negated disambiguation')
-  }
+test('#2328/#2329/#16778: Codex Desktop is OAuth-first with ~/.agents/skills and no keyed TOML wall', () => {
+  // Decision 2A (#16778): Desktop renders the unified OAuth-first prompt, not
+  // the retired key-bearing TOML paste block.
+  const desktop = wizardPromptText('codexDesktop', 1, KEY, 'included')
+  assert.match(desktop, /~\/\.agents\/skills/, 'desktop: skills in user-global ~/.agents/skills (#2329)')
+  assert.match(desktop, /url = "https:\/\/api\.premiselabs\.co\/mcp"/, 'desktop: canonical key-free MCP url')
+  assert.ok(!/bearer_token_env_var\s*=\s*"/.test(desktop), 'desktop: no keyed bearer TOML wall')
   assert.equal(HARNESS_COPY_LABEL.codexDesktop, 'Copy instructions')
   assert.ok(HARNESS_INTRO.codexDesktop && HARNESS_INTRO.codexDesktop.includes('~/.codex/config.toml'), 'desktop intro names the config file')
 })
@@ -569,19 +547,13 @@ test('the RENDERED wizard prompts never inline a Bearer header or a project conf
   // project config file that gets committed.
   const piPrompt = wizardPromptText('pi', 1, KEY, 'included')
   assert.match(piPrompt, /shell profile/, 'pi prompt sends the key to the shell profile')
-  // ⛔ `["\s:=]*` — the `=` matters: the shipped literal-header form is
-  // `Authorization = "Bearer …"` (CODEX_DESKTOP_COMMAND offers it as the documented
-  // fallback), and a class without `=` cannot see it. Measured: the narrow class
-  // returns false for exactly the form the product ships.
+  // ⛔ `["\s:=]*` — the `=` matters: a literal-header form can be
+  // `Authorization = "Bearer …"`, and a class without `=` cannot see it.
   assert.ok(!/Authorization["\s:=]*Bearer/i.test(piPrompt), 'pi prompt never inlines a Bearer header')
   assert.ok(!piPrompt.includes('.mcp.json'), 'pi prompt names no project config file — the agent writes it')
-  // Scope: EVERY wizard prompt — all six harnesses that render one, not just the
-  // four self-install leaves. `HARNESS_SELF_INSTALL` alone left the two connector
-  // leaves (claude-desktop/claude-web) uncovered here, while the title named the
-  // whole population (review cycle 3). The Codex Desktop block is deliberately
-  // OUT of scope: it offers `Authorization = "Bearer ${key}"` as the documented
-  // no-shell fallback, in a private file the copy tells the human to chmod 600 —
-  // a designed exception, not an oversight.
+  // Scope: EVERY wizard prompt — all harnesses that render one, not just the
+  // self-install leaves (an earlier revision left the connector leaves uncovered
+  // while the title named the whole population).
   const withPrompts = HARNESS_ORDER.filter((h) => h !== 'chatgpt')
   // #15607: eight now — Antigravity joined the population.
   assert.equal(withPrompts.length, 8, 'eight harnesses render a wizard prompt')
@@ -598,7 +570,7 @@ test('DE2E-2 copy sweep: rendered connect copy never says "team"/"workspace"', (
   // #3430: this swept the deleted universal commands; sweep what renders now —
   // the one surviving config block, every rendered prompt (both live modes are
   // covered by wizardPrompts.test.js), and every rendered intro.
-  const parts = [CODEX_DESKTOP_COMMAND(KEY)]
+  const parts = []
   for (const h of HARNESS_ORDER) {
     for (const step of [1, 2]) parts.push(wizardPromptText(h, step, KEY, 'included') || '')
     parts.push(HARNESS_INTRO[h] || '')

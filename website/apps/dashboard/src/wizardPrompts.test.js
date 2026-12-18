@@ -77,7 +77,6 @@ import {
   HARNESS_STEPS,
   PI_CAPTURE_INSTALL,
   SKILLS_LIST,
-  CODEX_DESKTOP_COMMAND,
 } from './harnesses.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -90,7 +89,6 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json
 // Deriving keeps a DELETED prompt loud: its harness stays in the declaration, so
 // `REQUIRED_SURFACES` below still reds.
 const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt']
-const COMMAND_HARNESSES = ['codexDesktop']
 const KEY = 'tk_snapshot'
 const ONBOARDING_URL = 'https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md'
 
@@ -136,10 +134,6 @@ test('#4880: the rendered wizard copy matches the committed snapshot', () => {
     'the rendered workflows prompt drifted from the snapshot')
   assert.equal(snapshot.workflowsSeparate, wizardWorkflowsText(KEY, 'separate'),
     'the rendered separate-mode workflows prompt drifted from the snapshot')
-  const renderedCommands = {}
-  for (const harness of COMMAND_HARNESSES) renderedCommands[harness] = CODEX_DESKTOP_COMMAND(KEY)
-  assert.deepEqual(snapshot.commands, renderedCommands,
-    'the rendered config block drifted from the snapshot')
   assert.equal(snapshot.onboardingInstructions, ONBOARDING_INSTRUCTIONS,
     'the shared onboarding sentence drifted from the snapshot')
   assert.deepEqual(snapshot.captions, WIZARD_CAPTIONS,
