@@ -472,6 +472,27 @@ def test_eval_track4_structural_contradiction_forms_and_clean_baseline(drift_env
         ev_item = next(it for it in ev_items if it["entity_id"] == "EV-ENT-1")
         assert ev_item["status"] == "drift"
         assert ev_item["contradicting_signals"][0]["credibility_tier"] == "T0"
+
+        # The eventId-keyed WRITE path works too (coalesce + label-scoped MATCH):
+        # snooze persists on the Event, removes it from the queue, restore clears it.
+        assert client.post(
+            "/v1/sense-making/drift/EV-ENT-1/snooze", json={}
+        ).status_code == 200
+        ev_rows = g.ro_query(
+            "MATCH (e:Event {eventId: 'EV-ENT-1'}) RETURN properties(e)"
+        ).result_set
+        assert (ev_rows[0][0] or {}).get("driftSnoozedAt") is not None
+        assert all(
+            it["entity_id"] != "EV-ENT-1"
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        )
+        assert client.post(
+            "/v1/sense-making/drift/EV-ENT-1/restore", json={}
+        ).status_code == 200
+        assert any(
+            it["entity_id"] == "EV-ENT-1"
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        )
     finally:
         sdk.close()
 
@@ -747,7 +768,8 @@ def test_eval_track4_visibility_non_interference_no_drift_leak(drift_env):
         assert r_items[ent_id]["reality_confidence"] > conf_full
         assert {s["id"] for s in r_items[ent_id]["contradicting_signals"]} == {vis_sig}
         assert hidden_sig not in restricted.text
-        assert "hidden-only" not in restricted.text
+        assert hidden_only_sig not in restricted.text
+        assert "Visibility Hidden Only" not in restricted.text
         # Entity whose only contradiction is hidden shows ZERO drift (absent)
         assert only_hidden_id not in r_items
         # Hidden canonical entity is absent from queue and its official state never leaks
@@ -788,18 +810,20 @@ def test_eval_track4_visibility_non_interference_no_drift_leak(drift_env):
 
         # 6. Engine-level read_visible_drift_state respects scope directly
         raw_props = _raw_props(sdk, ent_id)
-        vis_only_hidden = read_visible_drift_state(
-            sdk._get_proj(), raw_props, visible_ids=frozenset({ent_id, hidden_sig})
+        # scope includes the hidden signal -> both signals contribute
+        vis_with_hidden = read_visible_drift_state(
+            sdk._get_proj(), raw_props, visible_ids=frozenset({ent_id, hidden_sig, vis_sig})
         )
-        # hidden_sig alone would contradict, but vis_sig is hidden now... use a
-        # scope that hides ONLY the hidden signal -> drift from visible T4 only.
+        assert vis_with_hidden is not None
+        assert {s["id"] for s in vis_with_hidden["contradicting_signals"]} == {vis_sig, hidden_sig}
+        # scope hides ONLY the hidden signal -> drift from the visible T4 only
         vis_without_hidden = read_visible_drift_state(
             sdk._get_proj(), raw_props, visible_ids=frozenset({ent_id, vis_sig})
         )
         assert vis_without_hidden is not None
         assert vis_without_hidden["status"] == "drift"
+        assert {s["id"] for s in vis_without_hidden["contradicting_signals"]} == {vis_sig}
         assert vis_without_hidden["reality_confidence"] > conf_full
-        assert vis_only_hidden is not None  # entity itself visible; signals out of scope
 
         # 7. evaluate_entity_drift hides fully invisible signals -> clean
         clean_eval = evaluate_entity_drift(
@@ -965,6 +989,29 @@ def test_eval_track4_contradiction_targeting_and_hidden_source_tier(drift_env):
         assert scoped is not None and scoped["status"] == "drift"
         assert scoped["contradicting_signals"][0]["credibility_tier"] is None
         assert scoped["reality_confidence"] > full["reality_confidence"]
+
+        # (c) a Point extracted AFTER the sync from OLD evidence is not
+        #     re-freshened by its node-creation timestamp: the provenance
+        #     :Source's sourceDate (pre-sync) governs whether it can drive drift.
+        stale_ent = _create_canonical(
+            sdk, "Old Evidence", system="External Tracker", external_id="EXT-913",
+        )["id"]
+        old_src = sdk.register_source(
+            "https://signals.example.test/old-source", "document",
+            title="Old document", tier="T1", sourceDate="2025-01-01T00:00:00+00:00",
+        )
+        old_src_id = str(old_src.get("id") or (old_src.get("node") or {}).get("id") or "https://signals.example.test/old-source")
+        old_pt = sdk.create_entity("point", "Extracted long after", pointKind="statement", status="live")["node"]
+        _graph_query(
+            sdk._get_proj().g,
+            "MATCH (n:Object {id:$nid}), (p:Point {id:$pid}), (s:Source) "
+            "WHERE s.id = $sid OR s.url = $sid "
+            "MERGE (p)-[:aboutObject]->(n) MERGE (p)-[:references]->(s) "
+            "SET p.contradictsOfficialState = true",
+            {"nid": stale_ent, "pid": old_pt["id"], "sid": old_src_id},
+        )
+        stale_state = read_visible_drift_state(sdk._get_proj(), _raw_props(sdk, stale_ent))
+        assert stale_state is not None and stale_state["status"] == "clean", stale_state
     finally:
         sdk.close()
 

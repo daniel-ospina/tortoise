@@ -391,18 +391,25 @@ def _signal_contradicts_official(
 
 # Observation/evidence-age clock preference for a signal node: explicit
 # ``observedAt`` first, then the repo's canonical evidence-age clock
-# ``sourceDate`` / ``createdAt`` / ``ingestedAt`` (see source_credibility), so a
-# Source's node-creation/update metadata never re-freshens old evidence and an
-# old Source is never mistaken for a post-sync observation. ``updatedAt`` is
-# last: metadata bumps cannot resurrect a stale signal.
-_SIGNAL_OBSERVED_AT_KEYS = (
+# ``sourceDate`` / ``validFrom`` / ``startedAt`` / ``createdAt`` / ``ingestedAt``
+# (see source_credibility), so a Source's node-creation/update metadata never
+# re-freshens old evidence and an old Source is never mistaken for a post-sync
+# observation. ``updatedAt`` is last: metadata bumps cannot resurrect a stale
+# signal.
+_SIGNAL_EXPLICIT_AT_KEYS = (
     "observedAt",
     "observed_at",
     "sourceDate",
     "source_date",
+    "validFrom",
+    "valid_from",
+    "startedAt",
+    "started_at",
+)
+_SIGNAL_OBSERVED_AT_KEYS = (
+    *_SIGNAL_EXPLICIT_AT_KEYS,
     "createdAt",
     "created_at",
-    "validFrom",
     "ingestedAt",
     "ingested_at",
     "timestamp",
@@ -413,6 +420,17 @@ _SIGNAL_OBSERVED_AT_KEYS = (
 
 def _signal_observed_at(sig_props: Mapping[str, Any]) -> str | None:
     for key in _SIGNAL_OBSERVED_AT_KEYS:
+        val = sig_props.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _signal_explicit_observed_at(sig_props: Mapping[str, Any]) -> str | None:
+    """Only the signal's own evidence clock — never its node-creation
+    metadata (``createdAt`` / ``ingestedAt``), which would re-freshen old
+    evidence extracted after the last sync."""
+    for key in _SIGNAL_EXPLICIT_AT_KEYS:
         val = sig_props.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -450,17 +468,17 @@ def _signal_declared_tier(sig_props: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _inherit_tier_from_sources(
+def _visible_provenance_sources(
     proj: Any,
     signal_id: str,
     *,
     visibility: Any = None,
     vis_set: frozenset[str] | None = None,
-) -> str | None:
-    """Best (most credible) tier among caller-visible ``:Source`` nodes linked
-    to a signal node."""
+) -> list[dict[str, Any]]:
+    """Props of the caller-visible ``:Source`` nodes linked to a signal node
+    in either provenance direction."""
     if not signal_id:
-        return None
+        return []
     try:
         rows = proj.g.ro_query(
             "MATCH (m)-[:references|extractedFrom]->(s:Source) "
@@ -473,16 +491,56 @@ def _inherit_tier_from_sources(
             params={"sid": signal_id},
         ).result_set
     except Exception:
-        return None
-    best: str | None = None
+        return []
+    out: list[dict[str, Any]] = []
     for sid, sp in rows:
         if not sid or not _is_visible_to_caller(str(sid), visibility=visibility, vis_set=vis_set):
             continue
-        props = dict(sp or {})
+        out.append(dict(sp or {}))
+    return out
+
+
+def _best_tier_from_sources(source_props: list[dict[str, Any]]) -> str | None:
+    best: str | None = None
+    for props in source_props:
         tier = _signal_declared_tier(props)
         if tier and (best is None or TIER_ORDER.get(tier, 99) < TIER_ORDER.get(best, 99)):
             best = tier
     return best
+
+
+def _latest_source_date(source_props: list[dict[str, Any]]) -> str | None:
+    """Freshest evidence date across the signal's visible provenance sources."""
+    best: str | None = None
+    best_dt: datetime | None = None
+    for props in source_props:
+        raw = _signal_explicit_observed_at(props) or _signal_observed_at(props)
+        if not raw:
+            continue
+        dt = _parse_ts(raw)
+        if dt is None:
+            if best is None:
+                best = raw
+            continue
+        if best_dt is None or dt > best_dt:
+            best, best_dt = raw, dt
+    return best
+
+
+def _inherit_tier_from_sources(
+    proj: Any,
+    signal_id: str,
+    *,
+    visibility: Any = None,
+    vis_set: frozenset[str] | None = None,
+) -> str | None:
+    """Best (most credible) tier among caller-visible ``:Source`` nodes linked
+    to a signal node."""
+    return _best_tier_from_sources(
+        _visible_provenance_sources(
+            proj, signal_id, visibility=visibility, vis_set=vis_set
+        )
+    )
 
 
 _SIGNAL_REL_TYPES = (
@@ -533,12 +591,18 @@ def fetch_entity_signals(
             continue
         seen.add(sid_str)
         props = dict(raw_props or {})
+        prov_sources = _visible_provenance_sources(
+            proj, sid_str, visibility=visibility, vis_set=vis_set
+        )
         tier = _signal_declared_tier(props)
         if tier is None:
-            tier = _inherit_tier_from_sources(
-                proj, sid_str, visibility=visibility, vis_set=vis_set
-            )
-        observed_at = _signal_observed_at(props)
+            tier = _best_tier_from_sources(prov_sources)
+        # Prefer the signal's own evidence clock, then its visible provenance
+        # sources' clock, and only then node-creation metadata — so a Point/
+        # Event extracted after the sync from old evidence is not re-freshened.
+        observed_at = _signal_explicit_observed_at(props)
+        if observed_at is None:
+            observed_at = _latest_source_date(prov_sources) or _signal_observed_at(props)
         out.append({
             "id": sid_str,
             "labels": list(labels or []),
