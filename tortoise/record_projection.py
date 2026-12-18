@@ -8564,6 +8564,283 @@ def mutations_for(
     ]
 
 
+def _skos_scheme_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[str, str, str, str, str, str, str, Any]:
+    """Validate a ``ConceptSchemeUpserted`` record and return its INSERT row.
+
+    Shared by the single-record projection and the batched seed path (#13722)
+    so the two cannot drift on validation or on the bound values.
+    """
+    from tortoise.concept_cache import VALID_GOVERNANCE_MODES, VALID_SCHEME_ROLES
+    from tortoise.ids import deterministic_scheme_id
+
+    slug = record.get("slug")
+    if not isinstance(slug, str) or not slug.strip():
+        raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'slug'")
+    sid = record.get("id") or deterministic_scheme_id(slug)
+    if not isinstance(sid, str) or not sid.strip():
+        raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'id'")
+    role = record.get("role") or "topic"
+    if role not in VALID_SCHEME_ROLES:
+        raise RecordProjectionError(f"ConceptSchemeUpserted invalid role {role!r}")
+    gov = record.get("governance_mode") or record.get("governanceMode") or "open"
+    if gov not in VALID_GOVERNANCE_MODES:
+        raise RecordProjectionError(
+            f"ConceptSchemeUpserted invalid governance_mode {gov!r}"
+        )
+    title = record.get("title") or slug
+    desc = record.get("description")
+    return (org_id, graph_id, sid, slug, role, gov, str(title), desc)
+
+
+def _skos_concept_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[tuple[str, str, str], tuple[Any, ...]]:
+    """Validate a ``ConceptCreated`` record and return both INSERT rows.
+
+    Returns ``(node_identity_params, concept_params)`` — the same two tuples
+    :func:`_skos_mutation_statements` binds, shared with the batched seed path
+    (#13722).
+    """
+    from tortoise.concept_cache import VALID_CONCEPT_ORIGINS, VALID_CONCEPT_STATUSES
+    from tortoise.ids import concept_id_for_origin
+
+    scheme_id = record.get("scheme_id") or record.get("schemeId")
+    slug = record.get("slug")
+    origin = record.get("origin") or "runtime"
+    scheme_slug = record.get("scheme_slug") or record.get("schemeSlug") or ""
+    if not isinstance(scheme_id, str) or not scheme_id.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'scheme_id'")
+    if not isinstance(slug, str) or not slug.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'slug'")
+    if origin not in VALID_CONCEPT_ORIGINS:
+        raise RecordProjectionError(f"ConceptCreated invalid origin {origin!r}")
+    cid = record.get("id")
+    if not cid and isinstance(scheme_slug, str) and scheme_slug.strip():
+        cid = concept_id_for_origin(origin, scheme_slug, slug)
+    if not isinstance(cid, str) or not cid.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'id'")
+    pref_label = record.get("pref_label") or record.get("prefLabel") or slug
+    if not isinstance(pref_label, str) or not pref_label.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'pref_label'")
+    status = record.get("status") or "live"
+    if status not in VALID_CONCEPT_STATUSES:
+        raise RecordProjectionError(f"ConceptCreated invalid status {status!r}")
+    raw_alts = record.get("alt_labels", record.get("altLabels", []))
+    if isinstance(raw_alts, str):
+        alts = [raw_alts.strip()] if raw_alts.strip() else []
+    elif isinstance(raw_alts, Sequence):
+        alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
+    else:
+        alts = []
+    definition = record.get("definition")
+    pack_id = record.get("pack_id") or record.get("packId")
+    raw_beh = record.get("behavior")
+    beh = raw_beh if isinstance(raw_beh, Mapping) else {}
+    emb = record.get("embedding")
+    emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
+    scope_note = record.get("scope_note", record.get("scopeNote"))
+    sup_by = record.get("superseded_by") or record.get("supersededBy")
+    sup_at = record.get("superseded_at") or record.get("supersededAt")
+    known_keys = {
+        "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+        "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
+        "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
+        "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
+        "status", "origin", "pack_id", "packId", "behavior", "embedding",
+        "superseded_by", "supersededBy", "superseded_at", "supersededAt",
+    }
+    tail = {k: v for k, v in record.items() if k not in known_keys}
+    if isinstance(scope_note, str):
+        tail["scope_note"] = scope_note
+    behavior_json = json.dumps(dict(beh))
+    return (
+        (org_id, graph_id, cid),
+        (
+            org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
+            json.dumps(alts), definition, status, origin, pack_id,
+            behavior_json, emb_json, sup_by, sup_at,
+            json.dumps(tail),
+        ),
+    )
+
+
+def _skos_link_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[str, str, str, str]:
+    """Validate a ``ConceptLinked`` record and return its relation row.
+
+    Returns ``(rel_type, props_json, src_id, tgt_id)`` — shared with the
+    batched seed path (#13722).
+    """
+    from tortoise.concept_cache import SKOS_REL_TYPES
+
+    src_id = record.get("src_id") or record.get("srcId") or record.get("src")
+    tgt_id = record.get("tgt_id") or record.get("tgtId") or record.get("tgt")
+    rel_type = record.get("rel_type") or record.get("edge_type") or record.get("relType")
+    if not isinstance(src_id, str) or not src_id.strip():
+        raise RecordProjectionError("ConceptLinked requires non-empty 'src_id'")
+    if not isinstance(tgt_id, str) or not tgt_id.strip():
+        raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
+    if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
+        raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
+    known = _RECORD_ONLY_KEYS | set(JOURNAL_ENVELOPE_KEYS) | {
+        "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+        "rel_type", "edge_type", "relType", "props",
+        "actor_user_id", "embedding",
+    }
+    tail: dict[str, Any] = {}
+    raw_props = record.get("props")
+    if isinstance(raw_props, Mapping):
+        for k, v in raw_props.items():
+            if isinstance(k, str) and k not in known and v is not None:
+                tail[k] = v
+    for k, v in record.items():
+        if isinstance(k, str) and k not in known and v is not None:
+            tail[k] = v
+    return (rel_type, json.dumps(tail), src_id, tgt_id)
+
+
+#: Max rows per batched SKOS seed relation INSERT (#13722). Kept small so the
+#: ``prevent_broader_cycle`` trigger's per-row recursive ancestor walk stays well
+#: under ``PROVISION_STATEMENT_TIMEOUT_MS`` (3000 ms) even on a cold cache.
+SKOS_SEED_LINK_CHUNK = 32
+
+_SKOS_SEED_EVENT_TYPES = frozenset({
+    "ConceptSchemeUpserted",
+    "ConceptCreated",
+    "ConceptLinked",
+})
+
+
+def skos_seed_statements(
+    events: Sequence[Mapping[str, Any]], *, org_id: str, graph_id: str,
+) -> list[Statement] | None:
+    """Batched per-table ``unnest(...)`` statements for a SKOS seed event list.
+
+    Returns ``None`` when *events* contains any type this batched path does not
+    own, so the caller falls back to the per-event :func:`replay` path and the
+    exact ordering/semantics of arbitrary SKOS mutation streams are unchanged.
+
+    The row validation and parameter building are the SAME helpers the single
+    record path uses (:func:`_skos_scheme_row`, :func:`_skos_concept_row`,
+    :func:`_skos_link_row`), so a batched seed and a per-event replay cannot
+    drift. ``ConceptLinked`` rows are chunked at :data:`SKOS_SEED_LINK_CHUNK`
+    per statement; the inner joins on ``public.concept`` preserve the
+    missing-endpoint-no-row semantics of the single-row statement.
+    """
+    if not events or any(ev.get("type") not in _SKOS_SEED_EVENT_TYPES
+                         for ev in events):
+        return None
+
+    scheme_rows: list[tuple[Any, ...]] = []
+    concept_node_rows: list[tuple[str, str, str]] = []
+    concept_rows: list[tuple[Any, ...]] = []
+    link_rows: list[tuple[str, str, str, str]] = []
+    for ev in events:
+        ev_type = ev.get("type")
+        if ev_type == "ConceptSchemeUpserted":
+            scheme_rows.append(_skos_scheme_row(org_id, graph_id, ev))
+        elif ev_type == "ConceptCreated":
+            node_params, concept_params = _skos_concept_row(org_id, graph_id, ev)
+            concept_node_rows.append(node_params)
+            concept_rows.append(concept_params)
+        else:
+            link_rows.append(_skos_link_row(org_id, graph_id, ev))
+
+    statements: list[Statement] = []
+    if scheme_rows:
+        cols = list(zip(*scheme_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.concept_scheme "
+            "(org_id, graph_id, id, slug, role, governance_mode, title, description) "
+            "SELECT t.org_id, t.graph_id, t.id, t.slug, t.role, "
+            "t.governance_mode, t.title, t.description "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, id, slug, role, governance_mode, title, description) "
+            "ON CONFLICT (org_id, graph_id, id) DO UPDATE SET "
+            "slug = EXCLUDED.slug, role = EXCLUDED.role, "
+            "governance_mode = EXCLUDED.governance_mode, "
+            "title = EXCLUDED.title, "
+            "description = COALESCE(EXCLUDED.description, public.concept_scheme.description), "
+            "updated_at = now()",
+            tuple(list(col) for col in cols),
+        ))
+
+    if concept_node_rows:
+        node_cols = list(zip(*concept_node_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.node_identity "
+            "(org_id, graph_id, node_label, node_key) "
+            "SELECT t.org_id, t.graph_id, 'Concept', t.node_key "
+            "FROM unnest(%s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, node_key) "
+            "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
+            tuple(list(col) for col in node_cols),
+        ))
+
+    if concept_rows:
+        concept_cols = list(zip(*concept_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.concept "
+            "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label, "
+            "alt_labels, definition, status, origin, pack_id, behavior, "
+            "embedding, superseded_by, superseded_at, props) "
+            "SELECT t.org_id, t.graph_id, t.node_key, t.id, t.scheme_id, "
+            "t.slug, t.pref_label, t.alt_labels::jsonb, t.definition, "
+            "t.status, t.origin, t.pack_id, t.behavior::jsonb, "
+            "t.embedding::jsonb, t.superseded_by, "
+            "t.superseded_at::timestamptz, t.props::jsonb "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, node_key, id, scheme_id, slug, "
+            "pref_label, alt_labels, definition, status, origin, pack_id, "
+            "behavior, embedding, superseded_by, superseded_at, props) "
+            "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
+            "scheme_id = EXCLUDED.scheme_id, slug = EXCLUDED.slug, "
+            "pref_label = EXCLUDED.pref_label, alt_labels = EXCLUDED.alt_labels, "
+            "status = EXCLUDED.status, origin = EXCLUDED.origin, "
+            "behavior = CASE WHEN EXCLUDED.behavior = '{}'::jsonb "
+            "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
+            "definition = COALESCE(EXCLUDED.definition, public.concept.definition), "
+            "pack_id = COALESCE(EXCLUDED.pack_id, public.concept.pack_id), "
+            "embedding = COALESCE(EXCLUDED.embedding, public.concept.embedding), "
+            "superseded_by = COALESCE(EXCLUDED.superseded_by, public.concept.superseded_by), "
+            "superseded_at = COALESCE(EXCLUDED.superseded_at, public.concept.superseded_at), "
+            "props = public.concept.props || EXCLUDED.props, updated_at = now()",
+            tuple(list(col) for col in concept_cols),
+        ))
+
+    for start in range(0, len(link_rows), SKOS_SEED_LINK_CHUNK):
+        chunk = link_rows[start:start + SKOS_SEED_LINK_CHUNK]
+        rel_types, props, src_ids, tgt_ids = zip(*chunk, strict=True)
+        statements.append(Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT %s, %s, t.rel_type, 'Concept', src.node_key, 'Concept', "
+            "tgt.node_key, 0, t.props::jsonb "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) "
+            "AS t(rel_type, props, src_id, tgt_id) "
+            "JOIN public.concept src "
+            "  ON src.org_id = %s AND src.graph_id = %s AND src.node_key = t.src_id "
+            "JOIN public.concept tgt "
+            "  ON tgt.org_id = %s AND tgt.graph_id = %s AND tgt.node_key = t.tgt_id "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
+            (
+                org_id, graph_id,
+                list(rel_types), list(props), list(src_ids), list(tgt_ids),
+                org_id, graph_id, org_id, graph_id,
+            ),
+        ))
+
+    return statements
+
+
 def _skos_mutation_statements(
     org_id: str,
     graph_id: str,
@@ -8574,32 +8851,11 @@ def _skos_mutation_statements(
 ) -> list[Statement]:
     """Emit SQL statements for a SKOS ConceptScheme / Concept / ConceptLinked / TAGGED event."""
     from tortoise.concept_cache import (
-        SKOS_REL_TYPES,
         TOPIC_ENTITY_LABELS,
-        VALID_CONCEPT_ORIGINS,
         VALID_CONCEPT_STATUSES,
-        VALID_GOVERNANCE_MODES,
-        VALID_SCHEME_ROLES,
     )
-    from tortoise.ids import concept_id_for_origin, deterministic_scheme_id
 
     if action == "upsert_scheme":
-        slug = record.get("slug")
-        if not isinstance(slug, str) or not slug.strip():
-            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'slug'")
-        sid = record.get("id") or deterministic_scheme_id(slug)
-        if not isinstance(sid, str) or not sid.strip():
-            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'id'")
-        role = record.get("role") or "topic"
-        if role not in VALID_SCHEME_ROLES:
-            raise RecordProjectionError(f"ConceptSchemeUpserted invalid role {role!r}")
-        gov = record.get("governance_mode") or record.get("governanceMode") or "open"
-        if gov not in VALID_GOVERNANCE_MODES:
-            raise RecordProjectionError(
-                f"ConceptSchemeUpserted invalid governance_mode {gov!r}"
-            )
-        title = record.get("title") or slug
-        desc = record.get("description")
         return [Statement(
             "INSERT INTO public.concept_scheme "
             "(org_id, graph_id, id, slug, role, governance_mode, title, description) "
@@ -8610,58 +8866,11 @@ def _skos_mutation_statements(
             "title = EXCLUDED.title, "
             "description = COALESCE(EXCLUDED.description, public.concept_scheme.description), "
             "updated_at = now()",
-            (org_id, graph_id, sid, slug, role, gov, str(title), desc),
+            _skos_scheme_row(org_id, graph_id, record),
         )]
 
     if action == "upsert_concept":
-        scheme_id = record.get("scheme_id") or record.get("schemeId")
-        slug = record.get("slug")
-        origin = record.get("origin") or "runtime"
-        scheme_slug = record.get("scheme_slug") or record.get("schemeSlug") or ""
-        if not isinstance(scheme_id, str) or not scheme_id.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'scheme_id'")
-        if not isinstance(slug, str) or not slug.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'slug'")
-        if origin not in VALID_CONCEPT_ORIGINS:
-            raise RecordProjectionError(f"ConceptCreated invalid origin {origin!r}")
-        cid = record.get("id")
-        if not cid and isinstance(scheme_slug, str) and scheme_slug.strip():
-            cid = concept_id_for_origin(origin, scheme_slug, slug)
-        if not isinstance(cid, str) or not cid.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'id'")
-        pref_label = record.get("pref_label") or record.get("prefLabel") or slug
-        if not isinstance(pref_label, str) or not pref_label.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'pref_label'")
-        status = record.get("status") or "live"
-        if status not in VALID_CONCEPT_STATUSES:
-            raise RecordProjectionError(f"ConceptCreated invalid status {status!r}")
-        raw_alts = record.get("alt_labels", record.get("altLabels", []))
-        if isinstance(raw_alts, str):
-            alts = [raw_alts.strip()] if raw_alts.strip() else []
-        elif isinstance(raw_alts, Sequence):
-            alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
-        else:
-            alts = []
-        definition = record.get("definition")
-        pack_id = record.get("pack_id") or record.get("packId")
-        raw_beh = record.get("behavior")
-        beh = raw_beh if isinstance(raw_beh, Mapping) else {}
-        emb = record.get("embedding")
-        emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
-        scope_note = record.get("scope_note", record.get("scopeNote"))
-        sup_by = record.get("superseded_by") or record.get("supersededBy")
-        sup_at = record.get("superseded_at") or record.get("supersededAt")
-        known_keys = {
-            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
-            "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
-            "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
-            "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
-            "status", "origin", "pack_id", "packId", "behavior", "embedding",
-            "superseded_by", "supersededBy", "superseded_at", "supersededAt",
-        }
-        tail = {k: v for k, v in record.items() if k not in known_keys}
-        if isinstance(scope_note, str):
-            tail["scope_note"] = scope_note
+        node_params, concept_params = _skos_concept_row(org_id, graph_id, record)
         _coalesce_assigns = ", ".join(
             f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
             for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
@@ -8682,13 +8891,12 @@ def _skos_mutation_statements(
         # exactly what the INSERT binds in the omission case; it also removes the
         # inverse divergence the same review measured (an explicit `{}` clearing the
         # column while the graph kept its value — now neither store clears).
-        behavior_json = json.dumps(dict(beh))
         return [
             Statement(
                 "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
                 "VALUES (%s, %s, 'Concept', %s) "
                 "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
-                (org_id, graph_id, cid),
+                node_params,
             ),
             Statement(
                 "INSERT INTO public.concept "
@@ -8704,12 +8912,7 @@ def _skos_mutation_statements(
                 "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
                 f"{_coalesce_assigns}, "
                 "props = public.concept.props || EXCLUDED.props, updated_at = now()",
-                (
-                    org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
-                    json.dumps(alts), definition, status, origin, pack_id,
-                    behavior_json, emb_json, sup_by, sup_at,
-                    json.dumps(tail),
-                ),
+                concept_params,
             ),
         ]
 
@@ -8926,29 +9129,7 @@ def _skos_mutation_statements(
         return stmts
 
     if action == "link_concept":
-        src_id = record.get("src_id") or record.get("srcId") or record.get("src")
-        tgt_id = record.get("tgt_id") or record.get("tgtId") or record.get("tgt")
-        rel_type = record.get("rel_type") or record.get("edge_type") or record.get("relType")
-        if not isinstance(src_id, str) or not src_id.strip():
-            raise RecordProjectionError("ConceptLinked requires non-empty 'src_id'")
-        if not isinstance(tgt_id, str) or not tgt_id.strip():
-            raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
-        if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
-            raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
-        known = _RECORD_ONLY_KEYS | set(JOURNAL_ENVELOPE_KEYS) | {
-            "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
-            "rel_type", "edge_type", "relType", "props",
-            "actor_user_id", "embedding",
-        }
-        tail: dict[str, Any] = {}
-        raw_props = record.get("props")
-        if isinstance(raw_props, Mapping):
-            for k, v in raw_props.items():
-                if isinstance(k, str) and k not in known and v is not None:
-                    tail[k] = v
-        for k, v in record.items():
-            if isinstance(k, str) and k not in known and v is not None:
-                tail[k] = v
+        rel_type, props_json, src_id, tgt_id = _skos_link_row(org_id, graph_id, record)
         return [Statement(
             "INSERT INTO public.relation "
             "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
@@ -8960,7 +9141,7 @@ def _skos_mutation_statements(
             "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
             "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
             (
-                org_id, graph_id, rel_type, json.dumps(tail),
+                org_id, graph_id, rel_type, props_json,
                 org_id, graph_id, src_id,
                 org_id, graph_id, tgt_id,
             ),
@@ -12151,6 +12332,52 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         session.persisted = True
                         break
     return report
+
+
+def apply_skos_seed_events(
+    events: Sequence[Mapping[str, Any]], conn: Any, *,
+    org_id: str = "", graph_id: str = "",
+) -> int:
+    """Apply a SKOS seed event list, batched per table (#13722).
+
+    The seed path emits hundreds of deterministic scheme/concept/link events in
+    one transaction; replaying them as one statement per event cost ~500 round
+    trips and held the write path's lock for ~29 s p50 under an RPC convoy. The
+    three seed event types are instead emitted as per-table ``unnest(...)``
+    ``INSERT ... ON CONFLICT DO UPDATE`` statements (:func:`skos_seed_statements`),
+    which preserves the single-record semantics while collapsing the round trips.
+
+    Any event list containing another type falls back to the per-event
+    :func:`replay` unchanged, so arbitrary SKOS mutation streams keep their exact
+    ordering and semantics. This function neither commits nor rolls back — the
+    caller owns the transaction, exactly like :func:`replay`.
+    """
+    event_list = list(events)
+    if not event_list:
+        return 0
+    statements = skos_seed_statements(
+        event_list, org_id=org_id, graph_id=graph_id)
+    if statements is None:
+        replay(event_list, conn, org_id=org_id, graph_id=graph_id, position=False)
+        return len(event_list)
+    cursor, _scope_info = _scope_connection_with_info(conn, org_id)
+    try:
+        total = len(statements)
+        for index, statement in enumerate(statements, start=1):
+            try:
+                cursor.execute(statement.sql, statement.params)
+            except Exception as exc:
+                raise RecordStatementError(
+                    _failure_line(
+                        _statement_attribution(statement, index, total),
+                        _driver_fault(exc),
+                    )
+                ) from exc
+    finally:
+        close = getattr(cursor, "close", None)
+        if callable(close):
+            close()
+    return len(event_list)
 
 
 #: Distinguishes the journal-position write from the record's own mutations,
