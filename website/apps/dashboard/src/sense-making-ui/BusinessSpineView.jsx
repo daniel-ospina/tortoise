@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
+  driftHeadlineForSystem,
+  formatLastSyncedAgo,
   groundingBadgeForNode,
   sanitizeDisplayText,
   supersessionBadgeForState,
@@ -22,17 +24,22 @@ const DEFAULT_STRIPS = [
 
 function SpineCard({
   card,
+  drift = null,
   isSelected,
   isTraced,
   isDimmed,
   onHover,
   onSelect,
+  onOpenDrift = null,
 }) {
   const grounding = card?.grounding || {}
   const isEmerging = grounding.stage !== 'established'
   const groundingBadge = groundingBadgeForNode(grounding)
   const supBadge = supersessionBadgeForState(card?.supersession)
   const showSupBadge = Boolean(supBadge && card?.supersession?.band !== 'settled')
+  const showDriftBadge = Boolean(drift && drift.has_drift !== false)
+  const driftHeadline = showDriftBadge ? driftHeadlineForSystem(drift.system_name) : null
+  const driftLastSynced = showDriftBadge ? formatLastSyncedAgo(drift.last_synced_at) : null
   const neighborCount = Array.isArray(card?.neighbors) ? card.neighbors.length : 0
 
   const classes = [
@@ -47,34 +54,54 @@ function SpineCard({
     .join(' ')
 
   return (
-    <button
-      type="button"
+    <div
       className={classes}
       data-spine-id={card.id}
       data-spine-stage={isEmerging ? 'emerging' : 'established'}
-      aria-pressed={isSelected}
       onMouseEnter={() => onHover(card.id)}
       onMouseLeave={() => onHover(null)}
       onFocus={() => onHover(card.id)}
       onBlur={() => onHover(null)}
       onClick={() => onSelect(card.id)}
     >
-      <div className="sm-spine-card-top">
-        <span className="sm-spine-card-kind">
-          {sanitizeDisplayText(card.kind_label || 'Business item', 'Business item')}
-        </span>
-        <span className={`sm-pill sm-pill-xs ${groundingBadge.tone}`}>
-          {groundingBadge.label}
-        </span>
-      </div>
+      <button
+        type="button"
+        className="sm-spine-card-main"
+        aria-pressed={isSelected}
+      >
+        <div className="sm-spine-card-top">
+          <span className="sm-spine-card-kind">
+            {sanitizeDisplayText(card.kind_label || 'Business item', 'Business item')}
+          </span>
+          <span className={`sm-pill sm-pill-xs ${groundingBadge.tone}`}>
+            {groundingBadge.label}
+          </span>
+        </div>
 
-      <div className="sm-spine-card-title">{card.name || card.title}</div>
+        <div className="sm-spine-card-title">{card.name || card.title}</div>
 
-      {card.description && (
-        <div className="sm-spine-card-desc">{card.description}</div>
-      )}
+        {card.description && (
+          <div className="sm-spine-card-desc">{card.description}</div>
+        )}
+      </button>
 
       <div className="sm-spine-card-footer">
+        {showDriftBadge && (
+          <button
+            type="button"
+            className="sm-drift-pill-btn"
+            data-drift-pill={card.id}
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpenDrift?.(card.id)
+            }}
+          >
+            {driftHeadline}
+          </button>
+        )}
+        {driftLastSynced && (
+          <span className="sm-drift-card-meta">{driftLastSynced}</span>
+        )}
         {showSupBadge && (
           <span className={`sm-pill sm-pill-xs ${supBadge.tone}`}>
             {supBadge.label}
@@ -86,12 +113,13 @@ function SpineCard({
           </span>
         )}
       </div>
-    </button>
+    </div>
   )
 }
 
 export function BusinessSpineView({
   spineData = null,
+  driftByEntityId = null,
   selectedId = null,
   focusSupersession = false,
   loading = false,
@@ -100,6 +128,7 @@ export function BusinessSpineView({
   externalInspector = null,
   onFilterChange = null,
   onSelectCard = null,
+  onOpenDrift = null,
   onOpenHistory = null,
   onOpenEntity = null,
   onApproveSupersession = null,
@@ -167,6 +196,14 @@ export function BusinessSpineView({
       allItems.filter((c) => c?.grounding?.stage === 'established').length,
   )
   const emergingCount = Number(spineData?.emerging_count ?? Math.max(0, totalCount - establishedCount))
+
+  const lookupDrift = (eid) => {
+    if (!eid || !driftByEntityId) return null
+    if (driftByEntityId instanceof Map) return driftByEntityId.get(eid) || null
+    return driftByEntityId[eid] || null
+  }
+  const selectedDrift = selectedCard ? lookupDrift(selectedCard.id) : null
+  const selectedDriftLastSynced = selectedDrift ? formatLastSyncedAgo(selectedDrift.last_synced_at) : null
 
   const selectedGrounding = selectedCard?.grounding || null
   const selectedGroundingBadge = selectedGrounding ? groundingBadgeForNode(selectedGrounding) : null
@@ -282,11 +319,13 @@ export function BusinessSpineView({
                             <SpineCard
                               key={card.id}
                               card={card}
+                              drift={lookupDrift(card.id)}
                               isSelected={isSelected}
                               isTraced={isTraced}
                               isDimmed={isDimmed}
                               onHover={setHoveredId}
                               onSelect={(cid) => onSelectCard?.(cid === selectedId ? null : cid)}
+                              onOpenDrift={onOpenDrift}
                             />
                           )
                         })
@@ -335,11 +374,13 @@ export function BusinessSpineView({
                               <SpineCard
                                 key={card.id}
                                 card={card}
+                                drift={lookupDrift(card.id)}
                                 isSelected={isSelected}
                                 isTraced={isTraced}
                                 isDimmed={isDimmed}
                                 onHover={setHoveredId}
                                 onSelect={(cid) => onSelectCard?.(cid === selectedId ? null : cid)}
+                                onOpenDrift={onOpenDrift}
                               />
                             )
                           })
@@ -378,6 +419,21 @@ export function BusinessSpineView({
 
               {selectedCard.description && (
                 <p className="sm-dim">{selectedCard.description}</p>
+              )}
+
+              {selectedDrift && selectedDrift.has_drift !== false && (
+                <div className="sm-pill-group">
+                  <button
+                    type="button"
+                    className="sm-drift-pill-btn"
+                    onClick={() => onOpenDrift?.(selectedCard.id)}
+                  >
+                    {driftHeadlineForSystem(selectedDrift.system_name)}
+                  </button>
+                  {selectedDriftLastSynced && (
+                    <span className="sm-drift-card-meta">{selectedDriftLastSynced}</span>
+                  )}
+                </div>
               )}
 
               {selectedSup && (

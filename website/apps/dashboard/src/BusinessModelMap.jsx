@@ -4,7 +4,9 @@ import {
   computeLineage,
   confidenceBadgeForNode,
   displayPredicateLabel,
+  driftHeadlineForSystem,
   familyLabelForKey,
+  formatLastSyncedAgo,
   isEpistemicEdge,
   isMitigableEdge,
   layerLabelForKey,
@@ -59,6 +61,7 @@ export function BusinessModelMap({
   includeEmpty = false,
   onToggleIncludeEmpty = null,
   canWrite = false,
+  driftByEntityId = null,
   externalInspector = null,
   pickMode = null,
   loadingMore = false,
@@ -71,6 +74,7 @@ export function BusinessModelMap({
   onExpandBucket = null,
   onResetNeighborFilter = null,
   activeNeighborKind = null,
+  onOpenDrift = null,
   onOpenHistory = null,
   onOpenConnect = null,
   onMitigateEdge = null,
@@ -492,6 +496,11 @@ export function BusinessModelMap({
     const kvEntries = formatStructuredEntries(node.values)
     const stageLabel = stageLabelForNode(node)
     const connectedEdges = layoutEdges.filter((e) => e.from_id === node.id || e.to_id === node.id)
+    const nodeDrift =
+      driftByEntityId instanceof Map
+        ? driftByEntityId.get(node.id) || null
+        : driftByEntityId?.[node.id] || null
+    const nodeDriftLastSynced = nodeDrift ? formatLastSyncedAgo(nodeDrift.last_synced_at) : null
 
     return (
       <div className="sm-root" aria-label="Selected item details">
@@ -539,6 +548,16 @@ export function BusinessModelMap({
           <span className={`sm-pill ${st.tone}`}>Status: {st.label}</span>
           {node.ep_state && node.ep_state !== 'absent' && (
             <span className={`sm-pill ${cf.tone}`}>Confidence: {cf.label}</span>
+          )}
+          {nodeDrift && nodeDrift.has_drift !== false && (
+            <button
+              type="button"
+              className="sm-drift-pill-btn"
+              onClick={() => onOpenDrift?.(node.id)}
+            >
+              {driftHeadlineForSystem(nodeDrift.system_name)}
+              {nodeDriftLastSynced ? ` · ${nodeDriftLastSynced}` : ''}
+            </button>
           )}
         </div>
 

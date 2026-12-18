@@ -5,11 +5,14 @@ import {
   BusinessSpineView,
   ConnectComposer,
   DecisionArgumentGraph,
+  DriftDrawer,
   GoalCascadeMap,
   HistoryDrawer,
   MapFocusBar,
   WorkCascadeView,
   confidenceBadgeForNode,
+  driftHeadlineForSystem,
+  formatLastSyncedAgo,
   statusBadgeForNode,
 } from './sense-making-ui/index.js'
 import { createWorkspaceApi } from './workspaceApi.js'
@@ -153,8 +156,18 @@ export function MapView({
   const [spineData, setSpineData] = useState(null)
   const [spineFilters, setSpineFilters] = useState({ q: '', stage: null, contestedOnly: false })
   const [supersessionBusy, setSupersessionBusy] = useState(false)
+  const [driftQueue, setDriftQueue] = useState(null)
+  const [driftDrawerOpen, setDriftDrawerOpen] = useState(initialRoute?.drawer === 'drift')
+  const [driftDrawerEntityId, setDriftDrawerEntityId] = useState(
+    initialRoute?.drawer === 'drift' ? (initialRoute?.id || null) : null,
+  )
+  const [driftBusy, setDriftBusy] = useState(false)
+  const [driftNotice, setDriftNotice] = useState('')
+  const [driftError, setDriftError] = useState('')
   const [undoToast, setUndoToast] = useState(null)
   const undoTimerRef = useRef(null)
+  const keepToastOnNextDrawerExitRef = useRef(false)
+  const pendingDriftEntityRef = useRef(null)
   const [workGroupBy, setWorkGroupBy] = useState('goal')
   const [selectedDecisionId, setSelectedDecisionId] = useState(
     initialNormKind === 'decisions' ? initialRoute.id : null,
@@ -611,7 +624,7 @@ export function MapView({
           focusParams.owner ||
           (focusParams.lifecycle && focusParams.lifecycle !== 'active'),
       )
-      const [gRes, dRes, fRes, bpRes, focusRes] = await Promise.all([
+      const [gRes, dRes, fRes, bpRes, focusRes, driftRes] = await Promise.all([
         api.listGoals(focusParams),
         api.listDecisions({ includeLoggedNotes, ...focusParams }),
         api.getFeeds().catch(() => ({ connected: [], catalog: [] })),
@@ -621,8 +634,10 @@ export function MapView({
         shouldFetchFocusOptions
           ? api.getFocusOptions({ includeDrafts: includeFocusDrafts }).catch(() => null)
           : Promise.resolve(null),
+        api.getCanonicalDriftQueue({ limit: 50 }).catch(() => ({ items: [], total: 0 })),
       ])
       if (loadSeqRef.current !== seq) return
+      setDriftQueue(driftRes || { items: [], total: 0 })
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
       const rawDecisions = Array.isArray(dRes?.decisions) ? dRes.decisions : []
       const structuredDecisions = rawDecisions.filter(isStructuredDecision)
@@ -652,7 +667,12 @@ export function MapView({
         setFocusOptions(bpRes.focus_options)
       }
 
-      const caps = gRes?.capabilities || dRes?.capabilities || bpRes?.capabilities || focusRes?.capabilities
+      const caps =
+        gRes?.capabilities ||
+        dRes?.capabilities ||
+        bpRes?.capabilities ||
+        focusRes?.capabilities ||
+        driftRes?.capabilities
       if (caps && typeof caps.can_write === 'boolean') {
         setCanWrite(caps.can_write)
       }
@@ -928,6 +948,16 @@ export function MapView({
     setGoalEdges([])
     setWorkData(null)
     setSpineData(null)
+    setDriftQueue(null)
+    setDriftDrawerOpen(false)
+    setDriftDrawerEntityId(null)
+    setDriftNotice('')
+    setDriftError('')
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoToast(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
@@ -971,6 +1001,16 @@ export function MapView({
     setGoalEdges([])
     setWorkData(null)
     setSpineData(null)
+    setDriftQueue(null)
+    setDriftDrawerOpen(false)
+    setDriftDrawerEntityId(null)
+    setDriftNotice('')
+    setDriftError('')
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoToast(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
@@ -1483,6 +1523,14 @@ export function MapView({
     const seq = ++historySeqRef.current
     setConnectState(null)
     setPickModeActive(false)
+    setDriftDrawerOpen(false)
+    setDriftDrawerEntityId(null)
+    if (routeQuery.drawer === 'drift') {
+      const nextQuery = { ...routeQuery, drawer: null }
+      setRouteQuery(nextQuery)
+      const { activeKind, activeId } = activeRouteDescriptor()
+      syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
+    }
     setHistoryState({ data: null, loading: true, error: '' })
     try {
       const data = await api.getEntityHistory(entityId)
@@ -1502,7 +1550,21 @@ export function MapView({
 
   const showUndoLockInToast = useCallback((entityId, title) => {
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
-    setUndoToast({ entityId, title: title || entityId })
+    setUndoToast({ kind: 'supersession', entityId, title: title || entityId })
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null)
+      undoTimerRef.current = null
+    }, 8000)
+  }, [])
+
+  const showUndoDriftToast = useCallback((entityId, title, systemName) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
+    setUndoToast({
+      kind: 'drift_dismiss',
+      entityId,
+      title: title || entityId,
+      systemName: systemName || 'external system',
+    })
     undoTimerRef.current = setTimeout(() => {
       setUndoToast(null)
       undoTimerRef.current = null
@@ -1516,6 +1578,149 @@ export function MapView({
     }
     setUndoToast(null)
   }, [])
+
+  const driftItems = useMemo(
+    () => (Array.isArray(driftQueue?.items) ? driftQueue.items : []),
+    [driftQueue],
+  )
+  const driftByEntityId = useMemo(() => {
+    const map = new Map()
+    for (const item of driftItems) {
+      if (item?.entity_id) map.set(item.entity_id, item)
+    }
+    return map
+  }, [driftItems])
+
+  const clearDrawerQuery = useCallback(() => {
+    if (routeQuery.drawer) {
+      const nextQuery = { ...routeQuery, drawer: null }
+      setRouteQuery(nextQuery)
+      const { activeKind, activeId } = activeRouteDescriptor()
+      syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
+    }
+  }, [routeQuery, activeRouteDescriptor, syncRoute, resolvedGraphId])
+
+  const handleOpenDrift = useCallback(
+    (entityId = null) => {
+      setConnectState(null)
+      setPickModeActive(false)
+      setHistoryState({ data: null, loading: false, error: '' })
+      setDriftNotice('')
+      setDriftError('')
+      setDriftDrawerOpen(true)
+      setDriftDrawerEntityId(entityId || null)
+      pendingDriftEntityRef.current = entityId || null
+      if (routeQuery.drawer !== 'drift') {
+        const nextQuery = { ...routeQuery, drawer: 'drift' }
+        setRouteQuery(nextQuery)
+        const { activeKind, activeId } = activeRouteDescriptor()
+        syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
+      }
+    },
+    [routeQuery, activeRouteDescriptor, syncRoute, resolvedGraphId],
+  )
+
+  const handleCloseDrift = useCallback(() => {
+    setDriftDrawerOpen(false)
+    setDriftDrawerEntityId(null)
+    setDriftNotice('')
+    setDriftError('')
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoToast(null)
+    dismissUndoToast()
+    clearDrawerQuery()
+  }, [dismissUndoToast, clearDrawerQuery])
+
+  const handleWritebackDrift = useCallback(
+    async (item) => {
+      if (!item?.entity_id) return
+      setDriftBusy(true)
+      setDriftError('')
+      setDriftNotice('')
+      try {
+        const res = await runWrite(() => api.writebackCanonicalDrift(item.entity_id, {}))
+        const sys = item.system_name || 'external system'
+        if (res?.reconverged) {
+          setDriftNotice(`Synced to ${sys}.`)
+        } else if (res?.writeback?.dry_run) {
+          setDriftNotice(`Sync request recorded for ${sys}; waiting for external sync confirmation.`)
+        } else {
+          setDriftNotice(`Sync submitted to ${sys}.`)
+        }
+      } catch (err) {
+        setDriftError(err?.message || 'Could not sync to external system.')
+      } finally {
+        setDriftBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
+  const handleSnoozeDrift = useCallback(
+    async (item) => {
+      if (!item?.entity_id) return
+      setDriftBusy(true)
+      setDriftError('')
+      setDriftNotice('')
+      try {
+        await runWrite(() => api.snoozeCanonicalDrift(item.entity_id, { snoozed: true }))
+        setDriftDrawerOpen(false)
+        setDriftDrawerEntityId(null)
+        clearDrawerQuery()
+      } catch (err) {
+        setDriftError(err?.message || 'Could not snooze sync alert.')
+      } finally {
+        setDriftBusy(false)
+      }
+    },
+    [api, runWrite, clearDrawerQuery],
+  )
+
+  const handleDismissDrift = useCallback(
+    async (item) => {
+      if (!item?.entity_id) return
+      setDriftBusy(true)
+      setDriftError('')
+      setDriftNotice('')
+      try {
+        await runWrite(() => api.dismissCanonicalDrift(item.entity_id, {}))
+        keepToastOnNextDrawerExitRef.current = true
+        setDriftDrawerOpen(false)
+        setDriftDrawerEntityId(null)
+        clearDrawerQuery()
+        showUndoDriftToast(
+          item.entity_id,
+          item.entity_name || item.entity_id,
+          item.system_name,
+        )
+      } catch (err) {
+        setDriftError(err?.message || 'Could not dismiss sync alert.')
+      } finally {
+        setDriftBusy(false)
+      }
+    },
+    [api, runWrite, clearDrawerQuery, showUndoDriftToast],
+  )
+
+  const handleRestoreDrift = useCallback(
+    async (entityId) => {
+      if (!entityId) return
+      dismissUndoToast()
+      setDriftBusy(true)
+      setDriftError('')
+      try {
+        await runWrite(() => api.restoreCanonicalDrift(entityId, {}))
+      } catch {
+        // Error banner handled by runWrite
+      } finally {
+        setDriftBusy(false)
+      }
+    },
+    [api, runWrite, dismissUndoToast],
+  )
 
   const handleApproveSupersession = useCallback(
     async (transitionId, entityObj = null, supObj = null) => {
@@ -1587,20 +1792,13 @@ export function MapView({
     }
   }, [routeQuery, activeRouteDescriptor, syncRoute, resolvedGraphId])
 
-  // Deep-link `?drawer=supersession`: open the Inspector / History supersession
-  // panel directly on the target item across Spine, Goals, Work, Decisions, Entity.
+  // Deep-link `?drawer=supersession` & `?drawer=drift`: open the corresponding
+  // drawer directly on the target item and clean up on browser Back / exit.
   const supersessionDrawerOpenedRef = useRef(null)
   const prevDrawerRef = useRef(routeQuery.drawer)
   useEffect(() => {
     const prevDrawer = prevDrawerRef.current
     prevDrawerRef.current = routeQuery.drawer
-    if (routeQuery.drawer !== 'supersession') {
-      supersessionDrawerOpenedRef.current = null
-      if (prevDrawer === 'supersession') {
-        setHistoryState({ data: null, loading: false, error: '' })
-      }
-      return
-    }
     const targetId =
       mode === 'spine'
         ? selectedSpineId
@@ -1613,6 +1811,44 @@ export function MapView({
               : mode === 'entity'
                 ? selectedEntityId
                 : null
+
+    if (routeQuery.drawer === 'drift') {
+      supersessionDrawerOpenedRef.current = null
+      setConnectState(null)
+      setPickModeActive(false)
+      setHistoryState({ data: null, loading: false, error: '' })
+      setDriftDrawerOpen(true)
+      if (prevDrawer !== 'drift') {
+        const explicit = pendingDriftEntityRef.current
+        pendingDriftEntityRef.current = null
+        if (explicit) {
+          setDriftDrawerEntityId(explicit)
+        } else if (targetId) {
+          setDriftDrawerEntityId(targetId)
+        }
+      }
+      return
+    }
+    pendingDriftEntityRef.current = null
+    if (prevDrawer === 'drift') {
+      setDriftDrawerOpen(false)
+      setDriftDrawerEntityId(null)
+      setDriftNotice('')
+      setDriftError('')
+      if (keepToastOnNextDrawerExitRef.current) {
+        keepToastOnNextDrawerExitRef.current = false
+      } else {
+        dismissUndoToast()
+      }
+    }
+
+    if (routeQuery.drawer !== 'supersession') {
+      supersessionDrawerOpenedRef.current = null
+      if (prevDrawer === 'supersession') {
+        setHistoryState({ data: null, loading: false, error: '' })
+      }
+      return
+    }
     if (!targetId) return
     if (mode === 'spine') {
       // BusinessSpineView renders its inline Supersession Inspector when the
@@ -1636,6 +1872,7 @@ export function MapView({
     selectedEntityId,
     spineData,
     resolvedGraphId,
+    dismissUndoToast,
   ])
 
   const totalModelEntities = Number(blueprint?.total_entities || 0)
@@ -1720,6 +1957,40 @@ export function MapView({
     goalEdges,
   ])
 
+  const activeDriftItem = useMemo(() => {
+    if (!driftDrawerOpen) return null
+    if (driftDrawerEntityId) {
+      return driftByEntityId.get(driftDrawerEntityId) || null
+    }
+    const contextualId =
+      mode === 'entity'
+        ? selectedEntityId
+        : mode === 'spine'
+          ? selectedSpineId
+          : mode === 'goal'
+            ? selectedGoalId
+            : mode === 'work'
+              ? selectedWorkId
+              : mode === 'decision'
+                ? selectedDecisionId
+                : null
+    if (contextualId && driftByEntityId.has(contextualId)) {
+      return driftByEntityId.get(contextualId)
+    }
+    return driftItems[0] || null
+  }, [
+    driftDrawerOpen,
+    driftDrawerEntityId,
+    driftByEntityId,
+    driftItems,
+    mode,
+    selectedEntityId,
+    selectedSpineId,
+    selectedGoalId,
+    selectedWorkId,
+    selectedDecisionId,
+  ])
+
   const externalInspector = useMemo(() => {
     if (!hasActiveLensCanvas) return null
     if (connectState && canWrite) {
@@ -1738,6 +2009,27 @@ export function MapView({
           onConnect={handleConnect}
           onMitigate={handleMitigate}
           onClose={handleCloseConnect}
+        />
+      )
+    }
+    if (driftDrawerOpen) {
+      return (
+        <DriftDrawer
+          driftItem={activeDriftItem}
+          driftItems={driftItems}
+          canWrite={canWrite}
+          actionBusy={driftBusy}
+          notice={driftNotice}
+          error={driftError}
+          onSelectDriftEntity={(eid) => {
+            setDriftDrawerEntityId(eid || null)
+            setDriftNotice('')
+            setDriftError('')
+          }}
+          onWriteback={handleWritebackDrift}
+          onSnooze={handleSnoozeDrift}
+          onDismiss={handleDismissDrift}
+          onClose={handleCloseDrift}
         />
       )
     }
@@ -1768,6 +2060,16 @@ export function MapView({
     handleConnect,
     handleMitigate,
     handleCloseConnect,
+    driftDrawerOpen,
+    activeDriftItem,
+    driftItems,
+    driftBusy,
+    driftNotice,
+    driftError,
+    handleWritebackDrift,
+    handleSnoozeDrift,
+    handleDismissDrift,
+    handleCloseDrift,
     historyOpen,
     historyState.data,
     historyState.loading,
@@ -1931,6 +2233,17 @@ export function MapView({
         </div>
 
         <div className="sm-toolbar-actions">
+          {driftItems.length > 0 && (
+            <button
+              type="button"
+              className="sm-drift-pill-btn"
+              data-map-drift-badge="true"
+              onClick={() => handleOpenDrift(driftItems[0]?.entity_id || null)}
+            >
+              {driftHeadlineForSystem(driftItems[0]?.system_name)}
+              {driftItems.length > 1 ? ` (${driftItems.length})` : ''}
+            </button>
+          )}
           {mode === 'decision' && loggedNotesCount > 0 && (
             <button
               type="button"
@@ -2056,6 +2369,18 @@ export function MapView({
               <span className={`sm-pill ${confidenceBadgeForNode(historyState.data.entity).tone}`}>
                 {confidenceBadgeForNode(historyState.data.entity).label}
               </span>
+              {driftByEntityId.get(selectedEntityId) && (
+                <button
+                  type="button"
+                  className="sm-drift-pill-btn"
+                  onClick={() => handleOpenDrift(selectedEntityId)}
+                >
+                  {driftHeadlineForSystem(driftByEntityId.get(selectedEntityId).system_name)}
+                  {formatLastSyncedAgo(driftByEntityId.get(selectedEntityId).last_synced_at)
+                    ? ` · ${formatLastSyncedAgo(driftByEntityId.get(selectedEntityId).last_synced_at)}`
+                    : ''}
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -2070,6 +2395,7 @@ export function MapView({
           includeEmpty={modelIncludeEmpty}
           onToggleIncludeEmpty={handleToggleIncludeEmpty}
           canWrite={canWrite}
+          driftByEntityId={driftByEntityId}
           externalInspector={externalInspector}
           pickMode={pickMode}
           loadingMore={loadingMoreModel}
@@ -2083,9 +2409,13 @@ export function MapView({
           onExpandBucket={handleExpandBucket}
           onResetNeighborFilter={handleResetNeighborFilter}
           activeNeighborKind={neighborhoodFilters.neighborKinds?.[0] || null}
+          onOpenDrift={handleOpenDrift}
           onOpenHistory={handleOpenHistory}
           onOpenConnect={(fromEntity, opts = {}) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            if (routeQuery.drawer === 'drift') clearDrawerQuery()
             setConnectState({
               fromEntity,
               toEntity: opts.toEntity || null,
@@ -2095,6 +2425,9 @@ export function MapView({
           }}
           onMitigateEdge={(edge) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            if (routeQuery.drawer === 'drift') clearDrawerQuery()
             setConnectState({ targetEdge: edge })
           }}
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
@@ -2122,6 +2455,7 @@ export function MapView({
       {mode === 'spine' && (spineData || !isLoadingCanvas) && !unavailableError && (
         <BusinessSpineView
           spineData={spineData}
+          driftByEntityId={driftByEntityId}
           selectedId={selectedSpineId}
           focusSupersession={routeQuery.drawer === 'supersession'}
           loading={loading && !spineData}
@@ -2134,6 +2468,10 @@ export function MapView({
           }}
           onSelectCard={(cid) => {
             setSelectedSpineId(cid)
+            if (driftDrawerOpen) {
+              setDriftDrawerOpen(false)
+              setDriftDrawerEntityId(null)
+            }
             if (routeQuery.drawer) {
               const nextQuery = { ...routeQuery, drawer: null }
               setRouteQuery(nextQuery)
@@ -2142,6 +2480,7 @@ export function MapView({
               syncRoute('spine', cid)
             }
           }}
+          onOpenDrift={handleOpenDrift}
           onOpenHistory={handleOpenHistory}
           onOpenEntity={handleOpenEntity}
           onApproveSupersession={handleApproveSupersession}
@@ -2308,7 +2647,27 @@ export function MapView({
         />
       )}
 
-      {!hasActiveLensCanvas && historyOpen && (
+      {!hasActiveLensCanvas && driftDrawerOpen && (
+        <DriftDrawer
+          driftItem={activeDriftItem}
+          driftItems={driftItems}
+          canWrite={canWrite}
+          actionBusy={driftBusy}
+          notice={driftNotice}
+          error={driftError}
+          onSelectDriftEntity={(eid) => {
+            setDriftDrawerEntityId(eid || null)
+            setDriftNotice('')
+            setDriftError('')
+          }}
+          onWriteback={handleWritebackDrift}
+          onSnooze={handleSnoozeDrift}
+          onDismiss={handleDismissDrift}
+          onClose={handleCloseDrift}
+        />
+      )}
+
+      {!hasActiveLensCanvas && !driftDrawerOpen && historyOpen && (
         <HistoryDrawer
           history={historyState.data}
           loading={historyState.loading}
@@ -2325,13 +2684,25 @@ export function MapView({
       {undoToast && (
         <div className="sm-undo-toast" role="status" aria-live="polite">
           <span>
-            Update locked in for <strong>{undoToast.title}</strong>.
+            {undoToast.kind === 'drift_dismiss' ? (
+              <>
+                Sync alert dismissed for <strong>{undoToast.title}</strong> ({undoToast.systemName}).
+              </>
+            ) : (
+              <>
+                Update locked in for <strong>{undoToast.title}</strong>.
+              </>
+            )}
           </span>
           <button
             type="button"
             className="sm-btn primary sm-btn-xs"
-            disabled={supersessionBusy}
-            onClick={() => handleRestoreSupersession(undoToast.entityId)}
+            disabled={supersessionBusy || driftBusy}
+            onClick={() =>
+              undoToast.kind === 'drift_dismiss'
+                ? handleRestoreDrift(undoToast.entityId)
+                : handleRestoreSupersession(undoToast.entityId)
+            }
           >
             Undo
           </button>

@@ -161,6 +161,30 @@ export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } =
         method: 'POST',
         body,
       }),
+    getCanonicalDriftQueue: ({ limit = 50 } = {}) =>
+      requestJson('/sense-making/drift', {
+        params: { limit },
+      }),
+    writebackCanonicalDrift: (entityId, body = {}) =>
+      requestJson(`/sense-making/drift/${encodeURIComponent(entityId)}/writeback`, {
+        method: 'POST',
+        body,
+      }),
+    snoozeCanonicalDrift: (entityId, body = {}) =>
+      requestJson(`/sense-making/drift/${encodeURIComponent(entityId)}/snooze`, {
+        method: 'POST',
+        body,
+      }),
+    dismissCanonicalDrift: (entityId, body = {}) =>
+      requestJson(`/sense-making/drift/${encodeURIComponent(entityId)}/dismiss`, {
+        method: 'POST',
+        body,
+      }),
+    restoreCanonicalDrift: (entityId, body = {}) =>
+      requestJson(`/sense-making/drift/${encodeURIComponent(entityId)}/restore`, {
+        method: 'POST',
+        body,
+      }),
     listDecisions: ({
       includeLoggedNotes = false,
       product = null,

@@ -6,6 +6,7 @@ export { WorkCascadeView } from './WorkCascadeView.jsx'
 export { BusinessSpineView } from './BusinessSpineView.jsx'
 export { MapFocusBar } from './MapFocusBar.jsx'
 export { ConnectComposer } from './ConnectComposer.jsx'
+export { DriftDrawer } from './DriftDrawer.jsx'
 export { HistoryDrawer } from './HistoryDrawer.jsx'
 export { SpatialCanvas } from './SpatialCanvas.jsx'
 export { SpatialEdges, isEpistemicEdge, isMitigableEdge } from './SpatialEdges.jsx'
@@ -32,10 +33,23 @@ export {
   DRAFT_KIND_OPTIONS,
   confidenceBadgeForNode,
   displayPredicateLabel,
+  driftDismissActionLabel,
+  driftHeadlineForSystem,
+  driftInternalRealityLabel,
+  driftOfficialRecordLabel,
+  driftReadOnlyWritebackNote,
+  driftSnoozeActionLabel,
+  driftSyncActionLabel,
   familyLabelForKey,
+  formatLastSyncedAgo,
+  formatRelativeTime,
   groundingBadgeForNode,
   layerLabelForKey,
   measurementBadgeForNode,
+  plainSignalCredibilityLabel,
+  realityConfidenceBadge,
+  realityConfidenceSummary,
+  resolveSystemName,
   safeExternalUrl,
   sanitizeDisplayText,
   statusBadgeForNode,

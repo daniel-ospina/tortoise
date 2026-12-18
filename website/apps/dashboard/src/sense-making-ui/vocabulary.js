@@ -224,3 +224,109 @@ export function safeExternalUrl(url) {
   }
   return null
 }
+
+export function resolveSystemName(systemName) {
+  if (typeof systemName === 'string' && systemName.trim()) {
+    return systemName.trim()
+  }
+  return 'external system'
+}
+
+export function driftHeadlineForSystem(systemName) {
+  return `Out of sync with ${resolveSystemName(systemName)}`
+}
+
+export function driftSyncActionLabel(systemName) {
+  return `Sync to ${resolveSystemName(systemName)}`
+}
+
+export function driftOfficialRecordLabel(systemName) {
+  return `Official ${resolveSystemName(systemName)} record`
+}
+
+export function driftInternalRealityLabel() {
+  return 'What internal signals say'
+}
+
+export function driftSnoozeActionLabel() {
+  return 'Snooze until next sync'
+}
+
+export function driftDismissActionLabel() {
+  return 'Dismiss'
+}
+
+export function driftReadOnlyWritebackNote(systemName) {
+  return `Read-only view — syncing back to ${resolveSystemName(systemName)} requires writeback permission.`
+}
+
+export function formatRelativeTime(isoTimestamp, nowMs = Date.now()) {
+  if (typeof isoTimestamp !== 'string' || !isoTimestamp.trim()) {
+    return null
+  }
+  const parsed = Date.parse(isoTimestamp.trim())
+  if (Number.isNaN(parsed)) {
+    return null
+  }
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000))
+  if (diffSec < 60) {
+    return 'just now'
+  }
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) {
+    return `${diffMin}m ago`
+  }
+  const diffHr = Math.floor(diffMin / 60)
+  if (diffHr < 24) {
+    return `${diffHr}h ago`
+  }
+  const diffDays = Math.floor(diffHr / 24)
+  if (diffDays < 30) {
+    return `${diffDays}d ago`
+  }
+  const diffMonths = Math.floor(diffDays / 30)
+  return `${diffMonths}mo ago`
+}
+
+export function formatLastSyncedAgo(isoTimestamp, nowMs = Date.now()) {
+  const rel = formatRelativeTime(isoTimestamp, nowMs)
+  return rel ? `Last synced ${rel}` : null
+}
+
+export function realityConfidenceBadge(realityConfidence) {
+  if (typeof realityConfidence !== 'number' || Number.isNaN(realityConfidence)) {
+    return { label: 'Needs review', tone: 'warn' }
+  }
+  if (realityConfidence <= 0.35) {
+    return { label: 'Strong disagreement', tone: 'bad' }
+  }
+  if (realityConfidence <= 0.7) {
+    return { label: 'Moderate disagreement', tone: 'warn' }
+  }
+  return { label: 'Early disagreement', tone: 'warn' }
+}
+
+export function realityConfidenceSummary(realityConfidence) {
+  if (typeof realityConfidence !== 'number' || Number.isNaN(realityConfidence)) {
+    return 'Recent internal signals disagree with the official record.'
+  }
+  const pct = Math.round(Math.max(0, Math.min(1, realityConfidence)) * 100)
+  if (realityConfidence <= 0.35) {
+    return `Strong disagreement with the official record (${pct}% alignment across recent signals).`
+  }
+  if (realityConfidence <= 0.7) {
+    return `Moderate disagreement with the official record (${pct}% alignment across recent signals).`
+  }
+  return `Early disagreement with the official record (${pct}% alignment across recent signals).`
+}
+
+export function plainSignalCredibilityLabel(tier) {
+  const clean = String(tier || '').trim().toLowerCase()
+  if (!clean) return null
+  if (clean === 't0' || clean === 'gold') return 'Verified primary source'
+  if (clean === 't1' || clean === 'high') return 'High credibility'
+  if (clean === 't2' || clean === 'medium') return 'Medium credibility'
+  if (clean === 't3' || clean === 'low') return 'Supporting note'
+  if (clean === 't4' || clean === 'unverified') return 'Unverified note'
+  return null
+}
