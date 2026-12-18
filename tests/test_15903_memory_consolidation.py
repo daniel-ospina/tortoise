@@ -450,6 +450,9 @@ def test_clarify_rest_routes_fatigue_cap_snooze_batch_accept_and_visibility(
             return entity_id == survivor_only
 
     monkeypatch.setattr(sm_routes, "_resolve_promotion_authority", lambda _o: _SurvivorOnlyPromotion())
+    r_caps = client.get("/v1/sense-making/clarify?limit=50").json()["items"]
+    merge_caps = next(it for it in r_caps if it["id"] == target_id)["capabilities"]
+    assert merge_caps["can_promote"] is False
     r_denied_cand = client.post(
         "/v1/sense-making/clarify/batch-accept",
         json={"item_ids": [target_id]},

@@ -3090,13 +3090,32 @@ async def get_clarify_queue(
         write_policy = _resolve_write_authority(scoped_org)
         for item in res["items"]:
             eids = item.get("entity_ids") or ()
-            primary_id = eids[0] if eids else item["id"]
-            item["capabilities"] = resolve_item_capabilities(
-                primary_id,
-                can_write=bool(capabilities.get("can_write")),
-                promotion_policy=promo_policy,
-                write_authority_policy=write_policy,
-            )
+            if item.get("kind") == "merge_entities":
+                gate_ids: list[str] = []
+                for eid in eids:
+                    if isinstance(eid, str) and eid and eid not in gate_ids:
+                        gate_ids.append(eid)
+                payload = item.get("payload")
+                if isinstance(payload, dict):
+                    for key in ("survivor_id", "candidate_id"):
+                        val = payload.get(key)
+                        if isinstance(val, str) and val and val not in gate_ids:
+                            gate_ids.append(val)
+            else:
+                gate_ids = [eids[0]] if eids else [item["id"]]
+            per_id_caps = [
+                resolve_item_capabilities(
+                    gid,
+                    can_write=bool(capabilities.get("can_write")),
+                    promotion_policy=promo_policy,
+                    write_authority_policy=write_policy,
+                )
+                for gid in gate_ids
+            ]
+            keys = set().union(*(c.keys() for c in per_id_caps)) if per_id_caps else set()
+            item["capabilities"] = {
+                k: all(bool(c.get(k)) for c in per_id_caps) for k in keys
+            }
         return res
 
     res = await _run_read(scoped_org, _do, op="sense_making.clarify_list")
