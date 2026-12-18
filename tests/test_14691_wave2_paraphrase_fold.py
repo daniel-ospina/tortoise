@@ -114,6 +114,13 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship if the build does not fail"),
         ("we ship if the build does not fail in staging",
          "we ship if the build does not fail"),
+        ("the deploy failed in staging",
+         "the deploy failed in production region"),
+        ("we ship to northern europe", "we ship to asia"),
+        ("we choose ColdPath Logistics as our delivery partner",
+         "we choose ColdPath Logistics or our delivery partner"),
+        ("we keep NordicFreight as our delivery partner",
+         "we keep NordicFreight but our delivery partner"),
         ("the build passed and the tests failed",
          "the tests failed or the build passed"),
         ("the flag is on and the cache is empty",
@@ -149,6 +156,9 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         assert decision.outcome not in svc.FOLD_OUTCOMES, (prior, candidate)
         assert record.decision != "NOOP", (prior, record.decision)
 
+    assert dedup_classify.rephrase_hit(
+        [("pt_prior", "the deploy failed in staging")],
+        "the deploy failed in production region") is None
     # A marker-bearing claim with an added qualifier is not an UPDATE/supersede
     # rival (the shared-content fold softening is fold-guard-only).
     assert v2.supersede_allowed(
@@ -296,7 +306,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "last will and testament", "no-show fee", "can opener",
                    "will smith", "good will industries", "will smith jr",
                    "may parker jones", "if insurance group", "Sales Dept.",
-                   "Order No.", "Acme Bros.", "Berlin Mfg."):
+                   "Order No.", "Acme Bros.", "Berlin Mfg.",
+                   "the will call fee policy", "no can opener policy",
+                   "the can recycling program"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved",
                        "No Capital Spend Approved This Quarter",

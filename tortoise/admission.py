@@ -741,9 +741,17 @@ _CLAIM_TITLE_CASE_FINITE: frozenset[str] = frozenset({
 })
 _CLAIM_MODAL_SUBJECTS: frozenset[str] = frozenset({
     "i", "we", "you", "he", "she", "it", "they",
-    "this", "that", "these", "those", "the", "a", "an",
-    "our", "my", "your", "their", "its",
 })
+
+
+def _modal_in_aux_position(tokens: list[str], idx: int) -> bool:
+    """A lowercase modal is a predicate only for a pronoun subject or a
+    following negator/auxiliary (`we will ship`, `will not ship`); after a
+    determiner it is a noun (`the will call fee policy`)."""
+    prev = tokens[idx - 1] if idx > 0 else ""
+    nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+    return (prev in _CLAIM_MODAL_SUBJECTS
+            or nxt in {"not", "no", "never", "be", "have", "do"})
 _CLAIM_MODALS: frozenset[str] = frozenset({
     "will", "would", "can", "cannot", "could", "should", "must",
     "may", "might", "shall",
@@ -756,8 +764,11 @@ def _claim_body_after_leading(tokens: list[str]) -> bool:
     Without a finite predicate, connective or participial head the rest is a
     noun phrase (`no show policy`, `can opener`), not a claim.
     """
-    if any(t in _CLAIM_FINITE_PREDICATE for t in tokens[1:]):
-        return True
+    for i, t in enumerate(tokens):
+        if i == 0 or t not in _CLAIM_FINITE_PREDICATE:
+            continue
+        if t not in _CLAIM_MODALS or _modal_in_aux_position(tokens, i):
+            return True
     if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(tokens[1:])):
         return True
     last = tokens[-1]
@@ -840,16 +851,12 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             if (t in _CLAIM_MODALS and idx + 1 < len(tokens)
                     and tokens[idx + 1] in {"and", "or"}):
                 continue
-            if t in _CLAIM_MODALS:
-                # A lowercase modal is a predicate only in aux position: after
-                # a subject pronoun/determiner, or before a negator/auxiliary.
-                # Otherwise it is a noun in a name (`good will industries`,
-                # `will smith jr`, `may parker jones`).
-                prev = tokens[idx - 1] if idx > 0 else ""
-                nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
-                if (prev not in _CLAIM_MODAL_SUBJECTS
-                        and nxt not in {"not", "no", "never", "be", "have", "do"}):
-                    continue
+            # A lowercase modal is a predicate only in aux position: after a
+            # subject pronoun, or before a negator/auxiliary. Otherwise it is a
+            # noun in a name (`good will industries`, `will smith jr`,
+            # `the will call fee policy`).
+            if t in _CLAIM_MODALS and not _modal_in_aux_position(tokens, idx):
+                continue
             return True
         if idx > 0 and t in _CLAIM_TITLE_CASE_FINITE:
             return True

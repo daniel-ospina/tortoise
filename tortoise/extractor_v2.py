@@ -11256,55 +11256,13 @@ _TEMPORAL_FRAME_NOUNS = (
     "night", "decade", "decades",
 )
 #: Frame/prepositional occurrences of `as` that are NOT clause connectives:
-#: temporal frames ("as of this check", "as at the start", "as per") and the
-#: predicative role marker ("as its/our delivery partner"). `as the client` /
-#: `as the build passes` stay clause connectives — the #5139 pins require it.
+#: temporal frames ("as of this check", "as at the start", "as per"). All
+#: other `as` — including a role phrase (`choosing X as its partner`) — stays
+#: in the connective slot: neutralising a role `as` would hide an `as`/`and`
+#: swap behind a one-sided broadening (#14691 review).
 _AS_FRAME_PREPOSITIONS = ("of", "at", "per")
-_AS_PREDICATIVE_DETERMINERS = ("its", "our", "their", "his", "her", "my",
-                             "your")
-#: Verbs that select a ROLE phrase (`chose X as its delivery partner`). Only
-#: a role-selecting verb licenses `as <possessive>` to be neutralised; a
-#: clause-level `as our build passes` stays the #5139 connective.
-_AS_ROLE_VERBS = (
-    "choose", "chooses", "chose", "chosen", "choosing",
-    "select", "selects", "selected", "selecting",
-    "name", "names", "named", "naming",
-    "regard", "regards", "regarded", "regarding",
-    "appoint", "appoints", "appointed", "appointing",
-    "designate", "designates", "designated",
-    "serve", "serves", "served", "serving",
-    "act", "acts", "acted", "acting",
-    "use", "uses", "used", "using",
-    "hire", "hires", "hired", "elect", "elects", "elected",
-    "revert", "reverts", "reverted", "return", "returns", "returned",
-    "switch", "switches", "switched", "promote", "promotes", "promoted",
-    "treat", "treats", "treated", "recognise", "recognised",
-    "recognize", "recognized", "keep", "keeps", "kept",
-)
 _AS_FRAME_RE = re.compile(
     r"\bas\s+(?=(?:" + "|".join(_AS_FRAME_PREPOSITIONS) + r")\b)")
-#: Role-complement nouns: only an `as <possessive> <role noun>` phrase is a
-#: predicative role (`chose X as its delivery partner`); a clause head
-#: (`as our audit found damage`) stays the #5139 connective.
-_AS_ROLE_NOUNS = (
-    "partner", "supplier", "vendor", "provider", "client", "customer",
-    "contractor", "consultant", "agency", "firm", "company", "carrier",
-    "distributor", "retailer", "manufacturer", "operator", "employer",
-    "advisor", "representative", "landlord", "tenant", "baseline",
-    "reference", "standard", "example", "model", "template", "source",
-    "proxy", "intermediary", "agent", "broker", "reseller", "sponsor",
-)
-_AS_ROLE_PREDICATIVE_RE = re.compile(
-    r"(\b(?:" + "|".join(_AS_ROLE_VERBS) + r")\b"
-    r"(?:(?![,;:!?]|\b(?:and|or|but|yet|so|then)\b)[^.;!?]){0,40}?)"
-    r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\s+"
-    r"(?:[a-z-]+\s+){0,2}(?:" + "|".join(_AS_ROLE_NOUNS) + r")\b"
-    # The role noun must END the role phrase: a clause predicate after it
-    # (`as our model predicts`, `as our standard requires`) is the #5139
-    # connective, not a predicative role.
-    r"(?=\s*(?:$|[.,;:!?—–)\]]"
-    r"|\b(?:and|or|but|yet|so|then|in|on|at|for|with|from|by|to|of|as"
-    r"|that|which|who)\b)))")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
     r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b"
     # Only a true trailing frame is neutralised: a clause head after the
@@ -11325,7 +11283,6 @@ def _clause_connectives(content: str) -> str:
     """
     text = _canonicalise_coordinations(_norm(content))
     text = _AS_FRAME_RE.sub("zzframe ", text)
-    text = _AS_ROLE_PREDICATIVE_RE.sub(r"\1zzframe ", text)
     text = _FOR_TEMPORAL_FRAME_RE.sub("zzframe ", text)
     return text
 
@@ -12670,7 +12627,7 @@ def _reordered_content(a: str, b: str) -> bool:
     ⛔ It refuses a fold, never a keep: a pair that merely reorders its clauses
     ("backpressure control is missing from the ingest queue" / "the ingest queue
     is missing backpressure control") is refused by THIS guard but still folded
-    by the committed lexical band (`fold_allowed` + `NOOP_MIN_OVERLAP`), because
+    by the NOOP lexical band (`noop_fold_allowed` + `NOOP_MIN_OVERLAP`), because
     the guard only gates the value-anchored arm. Measured on the #5080 corpus:
     it is the arm's last identity hole and it closes it without touching one
     paraphrase fixture.
@@ -13302,6 +13259,31 @@ def _noop_multi_site_substitution(a: str, b: str) -> bool:
     return False
 
 
+def _weak_anchor_bilateral_substitution(a: str, b: str) -> bool:
+    """True when a marker-free pair is a bilateral substitution on a weak anchor.
+
+    `hard_never_across_difference` drops the generic two-way arm and catches
+    minimal pairs, leaving an UNEQUAL-length disjoint substitution as its
+    documented residual. The NOOP lexical gate has no value-agreement or
+    shared-anchor precondition, so bound that residual here: a marker-free
+    bilateral difference must share at least 80% of the smaller side's content
+    (a real re-wording like "continuing to provide" / "keeping" keeps its
+    anchor; "staging" / "production region" does not).
+    """
+    if (_negation_markers(a) or _negation_markers(b)
+            or _condition_markers(a) or _condition_markers(b)):
+        return False
+    content_a, content_b = _content_tokens(a), _content_tokens(b)
+    if not content_a or not content_b:
+        return False
+    if not (content_a - content_b) or not (content_b - content_a):
+        return False
+    shared = content_a & content_b
+    if not shared:
+        return False
+    return len(shared) / min(len(content_a), len(content_b)) < 0.80
+
+
 def _noop_fold_difference(old_content: str, content: str) -> str | None:
     """The FOLD guard's refusal for the NOOP rung (#14691).
 
@@ -13324,6 +13306,9 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
         return "substituted_content"
     hard = hard_never_across_difference(old_content, content)
     if hard != "substituted_content":
+        if hard is None and _weak_anchor_bilateral_substitution(
+                old_content, content):
+            return "substituted_content"
         return hard
     if (_reordered_content(old_content, content)
             and not _identity_differences(old_content, content,
