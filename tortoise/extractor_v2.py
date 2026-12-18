@@ -11560,10 +11560,20 @@ def _polarity_drop(a: str, b: str,
     # one-sided state beside a shared state is missed.  `only_a` all-polarity
     # with `only_b` empty is exactly "a is b plus a state".
     only_a, only_b = content_a - content_b, content_b - content_a
-    if only_a and not only_b and only_a <= _POLARITY_MEMBERS \
+    if only_a and only_b:
+        # #14691 review: a TWO-SIDED polarity swap ("the flag is on and …" /
+        # "… and the flag is off") is a substitution on both sides. The FOLD
+        # guard drops the generic two-way arm, so without this arm the swap
+        # folded once the NOOP rung moved onto the fold guard. A permutation
+        # of the SAME member set (only_a/only_b empty) stays the pinned known
+        # limit (`test_a_multi_member_polarity_permutation_is_a_known_limit`).
+        if only_a <= _POLARITY_MEMBERS and only_b <= _POLARITY_MEMBERS:
+            return frozenset(only_a | only_b)
+        return frozenset()
+    if only_a and only_a <= _POLARITY_MEMBERS \
             and _state_predicate(a, only_a):
         return frozenset(only_a)
-    if only_b and not only_a and only_b <= _POLARITY_MEMBERS \
+    if only_b and only_b <= _POLARITY_MEMBERS \
             and _state_predicate(b, only_b):
         return frozenset(only_b)
     return frozenset()
@@ -12126,7 +12136,14 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     named = _proper_nouns(a) | _proper_nouns(b)
     _pronoun_arm = (_ENTITY_PRONOUNS - _FOLD_NEUTRAL_PRONOUNS
                     if fold_pronouns else _ENTITY_PRONOUNS)
-    if only_a and only_b and generic_substitution:
+    # #14691 review: the FOLD guard drops the generic two-way substitution arm
+    # for genuine re-wordings, but a bilateral pair with NOTHING shared has no
+    # anchor at all — "the cache is not the problem" / "the lock is not the
+    # real issue" is a substitution, not a paraphrase, and must stay refused
+    # even when the fold guard is the gate (its value-anchored arm already
+    # requires a shared anchor; the NOOP lexical rung does not).
+    if only_a and only_b and (generic_substitution
+                              or not (content_a & content_b)):
         out.add("substituted_content")
     elif (one_sided & _pronoun_arm) or (one_sided & named):
         # A pronoun on ONE side re-subjects the claim, and so does a name: "the
@@ -12799,17 +12816,25 @@ def _subset_fold_band(prior_content: str, candidate_content: str) -> bool:
     """Directional fold band for a candidate that is a SUBSET of the prior (#14691).
 
     Safe direction only: the candidate's content tokens must all be carried by
-    the prior (at least four content tokens, directional share >= 0.80) so the
-    prior carries a superset of the candidate's content and folding never drops
-    the candidate's distinguishing material. A candidate with ANY new content
-    token is not a subset and stays on the symmetric band / ADD path.
+    the prior (at least four content tokens) so the prior carries a superset of
+    the candidate's content and folding never drops the candidate's
+    distinguishing material. By construction the directional share (candidate
+    tokens found in the prior) is 1.0 here; the T1 rule's >= 0.80 band is a
+    superset of this condition. A candidate with ANY new content token is not a
+    subset and stays on the symmetric band / ADD path.
+
+    #14691 review: the candidate must also cover at least half of the prior's
+    content tokens. Without that bound a four-token candidate folded into ANY
+    much longer prior that happened to contain those tokens, however unrelated
+    the rest of the prior was; the candidate's subset check alone cannot see it.
     """
     cand = _content_tokens(candidate_content)
     prior = _content_tokens(prior_content)
-    if len(cand) < 4:
+    if len(cand) < 4 or not prior:
         return False
-    share = len(cand & prior) / len(cand)
-    return cand <= prior and share >= 0.80
+    if not cand <= prior:
+        return False
+    return len(cand) / len(prior) >= 0.50
 
 
 #: The CLOSED set of codes `_near_miss_code` may return (#15628). It names the
@@ -12863,7 +12888,8 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
                     attribute_ok: bool, tier_a: bool, gate: bool,
                     identity: Any, difference: Any, later: bool,
                     value_differs: bool, sig_equal: bool,
-                    current_date: str | None) -> str:
+                    current_date: str | None,
+                    fold_difference: Any = None) -> str:
     """Which rung of the ladder refused this prior — a code from
     ``_NEAR_MISS_CODES``, never a decision.
 
@@ -12912,8 +12938,14 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
                                               when=current_date):
         return "band"
     # ── UPDATE did not fire. The NOOP rung is what refused the pair now ──
-    if difference is not None:
-        return "value_difference"
+    # #14691 review: the NOOP rung is gated by `fold_difference`, so the
+    # near-miss names THAT refusal (value dimension → value_difference;
+    # identity dimension → identity) rather than `_boundary`'s `difference`,
+    # which the classifier no longer consults for the fold.
+    if fold_difference is not None:
+        if fold_difference in ("number", "date"):
+            return "value_difference"
+        return "identity"
     if not _attachments_preserved(prior, point):
         return "attachments"
     if not ((sig_equal and (tier_a or bool(mentions)) and gate)
@@ -12967,6 +12999,9 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
     if hard != "substituted_content":
         return hard
     if (_reordered_content(old_content, content)
+            and not _identity_differences(old_content, content,
+                                          generic_substitution=False,
+                                          fold_pronouns=True)
             and not _role_inversion(old_content, content)
             and not _reversed_shared_content(old_content, content)
             and not _pure_block_substitution(old_content, content)
@@ -13143,7 +13178,8 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                 tier_a=tier_a, gate=gate, identity=identity,
                 difference=difference, later=later,
                 value_differs=value_differs, sig_equal=sig_equal,
-                current_date=current_date)
+                current_date=current_date,
+                fold_difference=fold_difference)
         priors_scanned += 1
         # 2) UPDATE — priority over NOOP
         if gate and later and value_differs and not identity:
@@ -22148,6 +22184,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             int(_adm_stats.get("minutiae_entity") or 0)
             + int(_adm_stats.get("standalone_minutiae_points") or 0)
             + int(_adm_stats.get("standalone_minutiae_events") or 0))
+        result["stats"]["admission_claim_shaped_entities"] = int(
+            _adm_stats.get("claim_shaped_entity") or 0)
         result["stats"]["admission_points_demoted"] = _adm_stats.get(
             "points_demoted", 0)
         result["stats"]["admission_events_demoted"] = _adm_stats.get(

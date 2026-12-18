@@ -754,11 +754,20 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     tokens = _TOKEN_RE.findall(norm)
     if not tokens:
         return False
-    if tokens[0] in _CLAIM_LEADING_BLOCK:
+    # #14691 review: read the RAW CASING. A Title-Cased proper name
+    # (`Will Smith`, `Good Will Industries`, `No Frills`, `IF Insurance`) must
+    # not be read as a clause on the strength of a capitalised word that
+    # happens to spell an auxiliary/connective; only words the writer left
+    # lowercase are sentence function words.
+    raw_words = re.findall(r"[A-Za-z0-9]+", raw)
+    lower_words = {w.lower() for w in raw_words if w.islower()}
+    if tokens[0] in _CLAIM_LEADING_BLOCK and (
+            (raw_words and raw_words[0].islower()) or lower_words):
         return True
-    if any(t in _CLAIM_FINITE_PREDICATE for t in tokens):
+    if any(t in _CLAIM_FINITE_PREDICATE and t in lower_words for t in tokens):
         return True
-    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(norm):
+    lower_only = " ".join(w.lower() for w in raw_words if w.islower())
+    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(lower_only):
         return True
     content_tokens = [t for t in tokens if t not in _STOPWORDS]
     if len(content_tokens) >= 9 and any(
@@ -1422,6 +1431,7 @@ def admission_test(
                                 source, supports, _full_content} ],
           "stats":           {entities, admitted, entities_demoted, not_typed,
                               not_declared, ungrounded_entity, minutiae_entity,
+                              claim_shaped_entity,
                               points, points_admitted, points_demoted,
                               ungrounded_quote, standalone_minutiae_points,
                               standalone_minutiae_events,
@@ -1497,6 +1507,7 @@ def admission_test(
     admitted: list[Mapping] = []
     demoted_entities: list[tuple[Mapping, str, str]] = []
     declared_count = 0
+    _core_kinds = _core_concept_kinds()
     for entity in rows:
         kind_verdict = classify_kind(entity.get("kind"), universe)
         if kind_verdict != DECLARED:
@@ -1516,15 +1527,27 @@ def admission_test(
                                          "bare operational telemetry"))
                 stats["minutiae_entity"] += 1
                 continue
-        _full_kind, _local_kind = _spellings(entity.get("kind"))
-        _core_kinds = _core_concept_kinds()
-        _is_pack_kind = (_full_kind not in _core_kinds
-                         and _local_kind not in _core_kinds)
-        if not _is_pack_kind and is_claim_shaped_entity_name(name):
-            demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
-                                     "claim-shaped entity name"))
-            stats["claim_shaped_entity"] += 1
-            continue
+            # The claim-shape gate lives inside the grounding block so the
+            # documented `edus is None` back-compat contract (kind-only
+            # admission) is preserved; `edus` is always supplied on the real
+            # capture path.
+            _full_kind, _local_kind = _spellings(entity.get("kind"))
+            _kind_prefix = (_full_kind.split(":", 1)[0]
+                            if ":" in _full_kind else "")
+            if _kind_prefix and _kind_prefix != "core":
+                _is_pack_kind = True
+            elif not _core_kinds:
+                # Vocabulary unreadable: fail CLOSED (gate applies), never
+                # silently skip the gate for every entity.
+                _is_pack_kind = False
+            else:
+                _is_pack_kind = (_full_kind not in _core_kinds
+                                 and _local_kind not in _core_kinds)
+            if not _is_pack_kind and is_claim_shaped_entity_name(name):
+                demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
+                                         "claim-shaped entity name"))
+                stats["claim_shaped_entity"] += 1
+                continue
         admitted.append(entity)
 
     if declared_count == 0:

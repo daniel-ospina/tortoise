@@ -74,6 +74,15 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship if the tests fail and rollback if the build passes"),
         ("we paused for the build failed", "we paused and the build failed"),
         ("we shipped as the build passed", "we shipped and the build passed"),
+        # #14691 review: reordering must not bypass the other identity rules.
+        ("the build passed and the tests failed",
+         "the tests failed or the build passed"),
+        ("the flag is on and the cache is empty",
+         "the cache is empty and the flag is off"),
+        ("the cache is not the problem", "the lock is not the real issue"),
+        ("delivery capacity and the binding limit are set by the wholesale "
+         "licence network partners and regional teams in the northern area",
+         "delivery capacity binding limit"),
     ]
     for prior, candidate in refusals:
         decision, record = _fold_pair(prior, candidate)
@@ -169,6 +178,30 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
     assert result["stats"]["claim_shaped_entity"] == 1
     # Event CONTENTS are legitimately sentences and are never shape-gated.
     assert len(result["admitted_events"]) == 1
+
+    # Title-Cased proper names are names, not clauses — a capitalised word that
+    # spells an auxiliary/connective must not demote them (#14691 review).
+    for proper in ("Will Smith", "May Parker", "Good Will Industries",
+                   "No Frills", "IF Insurance", "That Place"):
+        assert admission.is_claim_shaped_entity_name(proper) is False, proper
+
+    # A pack-authored kind is never claim-shape-gated, even when its local name
+    # collides with a core kind (`product-strategy:workflow`).
+    pack_batch = {"entities": [{"name": bad_shape,
+                                "kind": "product-strategy:workflow"}],
+                  "points": [], "events": [], "operators": [],
+                  "relations": []}
+    pack_result = admission.admit_entities(
+        pack_batch, source="session:test", edus=edus)
+    assert [e["name"] for e in pack_result["entities"]] == [bad_shape]
+    assert pack_result["stats"]["claim_shaped_entity"] == 0
+
+    # The documented `edus is None` back-compat contract stays kind-only.
+    legacy = admission.admit_entities(
+        {"entities": [{"name": bad_shape, "kind": "core:rule"}],
+         "points": [], "events": [], "operators": [], "relations": []},
+        source=None, edus=None)
+    assert [e["name"] for e in legacy["entities"]] == [bad_shape]
 
 
 def _score_module():
