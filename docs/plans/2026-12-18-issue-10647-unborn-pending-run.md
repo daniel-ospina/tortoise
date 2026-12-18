@@ -8,7 +8,8 @@
 The body's original "sixth state in `tools/ci_queue_health.py`" was written
 2026-11-02. Since then other PRs landed parts of it: #10762 names a zero-job run at
 the head, #12037/#12046 put the `pending`/`requested` legs into the wait population,
-#13825/#13836 proved the `queued`-leg never-dispatched runs dead and excluded them.
+and #13825/#13836 proved the `queued`-leg never-dispatched runs dead and excluded
+them.
 What is left is the exact residual recorded in
 `docs/plans/2026-11-19-issue-13825-never-dispatched.md` §10.11 (lines 542-547):
 
@@ -52,7 +53,7 @@ issue's admission-stage "unborn" shape, not a concurrency hold.
 
 `tools/ci_check_repair.py`:
 
-5. `queue_congestion_apart_from_measured` recognises the new verdict token so a
+1. `queue_congestion_apart_from_measured` recognises the new verdict token so a
    `NO-VERDICT-WILL-ARRIVE` reading does not escalate every window to exit 1; the
    token is duplicated and pinned by a vocabulary test like the existing one.
 
@@ -82,6 +83,7 @@ issue's admission-stage "unborn" shape, not a concurrency hold.
 ## Tests
 
 `tests/test_ci_queue_health.py`:
+
 - unborn proof requires zero jobs + no holder + age floor + untruncated + head_branch
   (each condition's absence abstains, mutation-provable);
 - holder present → not unborn (the #9955/#14905 shape);
@@ -93,13 +95,16 @@ issue's admission-stage "unborn" shape, not a concurrency hold.
 - `congests_pr_apart_from` clearance.
 
 `tests/test_ci_check_repair.py`:
+
 - vocabulary pin for the new token;
 - `queue_congestion_apart_from_measured` returns True on a `NO-VERDICT-WILL-ARRIVE`
   reading and None on a cut feed.
 
 ### Review Scope Contract
+
 **Class:** gate-enforcement
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 an unborn proof excludes a run that is genuinely still waiting, silencing the alarm or authorising a cancel → each eligibility guard tested by removing it (holder, truncation, attempt-reported, head_branch, age floor, measured int 0); unprobed/unread stay waiters
 - R2 existing readings change byte-for-byte → existing `tests/test_ci_queue_health.py` suite stays green (new tokens emit only when a proof exists or a probe pass abstained)
 - R3 the zero-job repair deadlocks/escalates on the new verdict → token pin + `queue_congestion_apart_from` / `queue_congestion_apart_from_measured` tests
