@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16768-onboarding-exec.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16768-onboarding-write-executor"
+    },
+    {
+      "kind": "sha",
+      "value": "11fbbe79ecd240f1c4636a4f856a1ba4c522f43e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16768-onboarding-exec"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 468,
+  "ended_at": 1797614042,
+  "exit_code": 0,
+  "heartbeat_at": 1797614042,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16768-onboarding-exec-1797613574-p1202981-6c27d881",
+  "lease_until": 1797650642,
+  "pid": 1202981,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797613574,
+  "state": "DONE",
+  "tag": "fix-16768-onboarding-exec",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16768-onboarding-exec"
+}
