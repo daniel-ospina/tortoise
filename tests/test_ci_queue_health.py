@@ -5589,6 +5589,21 @@ def test_unborn_proof_guards_each_abstention_leaves_the_run_a_waiter(monkeypatch
     assert "no_verdict=1, no_verdict_unproven=1" in h.state_line
 
 
+def test_unborn_exhausted_deadline_probes_nothing(monkeypatch):
+    """#10647: an exhausted unborn-probe deadline probes NOTHING and leaves the run a
+    waiter (`unprobed`), mirroring `test_R8_an_exhausted_deadline_probes_nothing`."""
+    row = _unborn_pending_row(42062387969)
+    monkeypatch.setattr(Q, "read_runs", _feeds([row]))
+    probed: list[int] = []
+    monkeypatch.setattr(Q, "read_run_job_count",
+                        lambda repo, rid, timeout=None: (probed.append(rid), 0)[1])
+    health = Q.read_health("o/r", NOW, unborn_probe_deadline=1e-9)
+    assert probed == [], "an exhausted deadline spends no job read"
+    assert health.pr_no_verdict == 0, "nothing proved => still a waiter"
+    assert health.pr_no_verdict_unprobed == 1
+    assert health.oldest_pr_queued_age_seconds == 14 * 86400.0
+
+
 def test_unborn_budget_is_validated_before_any_read(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(Q, "read_runs",
