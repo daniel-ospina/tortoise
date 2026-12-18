@@ -2918,8 +2918,10 @@ def parity_difference(cache_props: Mapping[str, Any],
       ``explained_missing: [...]``, because the caller supplied the arguments and
       so knows which direction it asked. The two need different repairs
       (on either ANCHOR a destructive clear — a full ``record-restore``'s
-      whole-graph wipe (refused PRE-WIPE on a production server graph name,
-      #2944's L2 guard), or a graph-side ``REMOVE n.story_arc`` no instrument
+      whole-graph wipe (refused PRE-WIPE on an unconfirmed production server
+      graph name, #2944's L2 guard — an exact-name ``--confirm-production-graph
+      <EXACT_GRAPH_NAME>`` / ``allow_production_graph`` confirmation admits it,
+      #16802), or a graph-side ``REMOVE n.story_arc`` no instrument
       ships today — ⚠️ and the WIPE cannot be row-scoped: ``_wipe_all_nodes`` is
       ``MATCH (n) DETACH DELETE n``, so a graph holding ANY row whose PROSE neither
       ``public.{source,event}.story_arc`` nor ``public.session_narrative.narrative``
