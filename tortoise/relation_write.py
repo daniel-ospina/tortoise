@@ -451,7 +451,8 @@ def _produces_is_active(predicate: object) -> bool:
 
 def _meaning_orientation_outcome(predicate: object, semantics: object,
                                  src_kind: str | None,
-                                 dst_kind: str | None) -> str | None:
+                                 dst_kind: str | None,
+                                 registry: object = None) -> str | None:
     """The meaning's verdict on this STATED pair.
 
     Returns ``as_asked`` / ``reversed_orientation`` (or ``None`` when nothing
@@ -485,7 +486,9 @@ def _meaning_orientation_outcome(predicate: object, semantics: object,
             return None
         if meaning == "produces" and _produces_is_active(predicate):
             return ORIENTATION_REVERSED
-        pairs = (declared_relation_pairs_by_meaning() or {}).get(meaning)
+        pairs = ((declared_relation_pairs_by_meaning(registry)
+                  if registry is not None
+                  else declared_relation_pairs_by_meaning()) or {}).get(meaning)
         if not pairs:
             return None
         verdict = orient_declared_pair(
@@ -886,7 +889,8 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                           semantics: str | None = None,
                           stated_kinds: tuple[str | None, str | None] | None = None,
                           stated_names: tuple[str | None, str | None] | None = None,
-                          pair_names: tuple[str | None, str | None] | None = None
+                          pair_names: tuple[str | None, str | None] | None = None,
+                          registry: object = None
                           ) -> dict | None:
     """The DECLARED-orientation correction for this stated pair, or ``None``.
 
@@ -964,7 +968,7 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                 stated_kinds if stated_kinds is not None
                 else (src_kind, dst_kind))
             outcome = _meaning_orientation_outcome(
-                predicate, semantics, _st_src, _st_dst)
+                predicate, semantics, _st_src, _st_dst, registry)
             if outcome == ORIENTATION_REVERSED:
                 # The current pair is either the STATED order (the usual case)
                 # or the already-swapped one (an extractor-preoriented record
@@ -980,8 +984,10 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                     or pair_names is None
                     or tuple(pair_names) == tuple(stated_names))
                 if _in_stated_order:
-                    pairs = ((declared_relation_pairs_by_meaning() or {})
-                             .get(canonical_meaning)) or ()
+                    pairs = ((declared_relation_pairs_by_meaning(registry)
+                              if registry is not None
+                              else declared_relation_pairs_by_meaning()) or {}) \
+                        .get(canonical_meaning) or ()
                     if _produces_is_active(predicate):
                         # the passive row's pair is stated product -> producer;
                         # the active word places producer -> product.
@@ -1792,7 +1798,8 @@ def plan_relation_edges(
             # `stated_src`/`stated_dst`) answers the same question as a direct
             # plan (#15674 review P2).
             _orient_outcome = _meaning_orientation_outcome(
-                predicate, semantics, _guard_src_kind, _guard_dst_kind)
+                predicate, semantics, _guard_src_kind, _guard_dst_kind,
+                registry)
             _expected_realises = (
                 (_guard_dst_id, _guard_src_id)
                 if _orient_outcome == "reversed_orientation"
@@ -1885,7 +1892,8 @@ def plan_relation_edges(
                                                            _guard_dst_kind),
                                              stated_names=(_guard_src,
                                                            _guard_dst),
-                                             pair_names=(src, dst))
+                                             pair_names=(src, dst),
+                                             registry=registry)
                        if (declared_pairs is not None and not _abstain_ownership)
                        else None)
         if orientation is not None:
@@ -1960,7 +1968,7 @@ def plan_relation_edges(
                     # statement and is deduped silently.
                     _fold_onto(edges, kept_at, stated_predicate,
                                stated_qualifier=qualifier,
-                               effective_predicate=predicate)
+                               effective_predicate=edge.predicate)
                     landed = True
                     continue
                 routed = _routed_away_reason(edge.predicate)

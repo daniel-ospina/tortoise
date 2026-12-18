@@ -1273,6 +1273,9 @@ class TestCoMentionIsNotContainment:
             "Harbor is unable to contain Quickstart.",
             "Harbor refuses to include Quickstart.",
             "Harbor is likely to contain Quickstart.",
+            "Harbor can contain Quickstart.",
+            "Harbor seems to contain Quickstart.",
+            "Harbor includes nothing like Quickstart.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1470,6 +1473,19 @@ class TestCoMentionIsNotContainment:
             assert len(edges) == 1 and not drops, (rels, edges, drops)
             assert edges[0].folded == (), (rels, edges[0].folded)
 
+        # The shipped product/feature pair declares containment twice (a
+        # relations row `contains` + a hierarchy row `hasPart`): the two
+        # spellings are ONE containment fact in EITHER order too.
+        for rels in (
+            [{"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"},
+             {"src": "Harbor", "dst": "Quickstart", "predicate": "contains"}],
+            [{"src": "Harbor", "dst": "Quickstart", "predicate": "contains"},
+             {"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"}],
+        ):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert len(edges) == 1 and not drops, (rels, edges, drops)
+            assert edges[0].folded == (), (rels, edges[0].folded)
+
         # Two UNDECLARED containment spellings over unconstrained kinds were
         # never unified by a declaration: the second verb is NAMED as a fold
         # (not silently dropped), whichever order the statements arrive in.
@@ -1498,6 +1514,37 @@ class TestCoMentionIsNotContainment:
         assert (rows[0].container_kind, rows[0].part_kind) == (
             "venture:investment", "venture:program"), rows[0]
         assert rows[0].written_as == PART_FIRST, rows[0]
+
+        # The registry seam scopes the relations leg too, not only hierarchy.
+        class _Reg:
+            def list_relations(self):
+                return [{"predicate": "contains", "fromKind": "test:box",
+                         "toKind": "test:thing", "mechanism": "IMPL"}]
+
+        scoped = containment_declarations(registry=_Reg(), hierarchy=[])
+        assert any(r.container_kind == "test:box" and r.part_kind == "test:thing"
+                   for r in scoped), scoped
+
+        # The registry seam reaches the MEANING-keyed orientation leg too: a
+        # custom catalog's `realises` pair orients a reversed statement inside
+        # `plan_relation_edges(..., registry=...)`.
+        class _RegMeaning:
+            def list_relations(self):
+                return [{"predicate": "realises", "semantics": "realises",
+                         "fromKind": "test:feature",
+                         "toKind": "test:capability",
+                         "mechanism": "IMPL"}]
+
+        custom_idx = {
+            "Cap": [("id-c", "test:capability")],
+            "Feat": [("id-f", "test:feature")],
+        }
+        oriented, drops = plan_relation_edges(
+            [{"src": "Cap", "dst": "Feat", "predicate": "realises"}],
+            custom_idx, registry=_RegMeaning(), declared=())
+        assert not drops, drops
+        assert [(e.src_id, e.dst_id) for e in oriented] == [("id-f", "id-c")], oriented
+        assert oriented[0].orientation is not None, oriented[0]
 
         # A `part_first` declaration's AX `declaredFor` carries the pack's own
         # written order (part, container) — not re-ordered container-first.

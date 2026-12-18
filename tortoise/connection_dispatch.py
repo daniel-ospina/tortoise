@@ -515,7 +515,8 @@ def containment_declarations(
     predicate with extra steps.
     """
     if declared is None:
-        declared = declared_relation_pairs()
+        declared = (declared_relation_pairs(registry) if registry is not None
+                    else declared_relation_pairs())
     rows: list[ContainmentDeclaration] = []
     seen: set[tuple[str, str]] = set()
 
@@ -1860,9 +1861,10 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     # "unable to include", "refuses to include", "lacks".
     "fail", "fails", "failed", "failing", "unable", "refuse", "refuses",
     "refused", "refusing", "lack", "lacks", "lacked", "lacking",
-    # Hedges: a hedged clause asserts no containment fact.
-    "likely", "unlikely", "probably", "possibly", "perhaps", "should",
-    "shall", "ought",
+    # Modal / reportative hedges: a hedged clause asserts no containment fact.
+    "can", "likely", "unlikely", "probably", "possibly", "perhaps", "should",
+    "shall", "ought", "seem", "seems", "seemed", "appear", "appears",
+    "appeared", "reportedly", "allegedly", "said",
 })
 
 #: Contrastive / negating markers between a cue and its named end — "Harbor
@@ -1871,8 +1873,9 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
 _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
     "unlike", "except", "excluding", "than", "not", "no", "never",
     "cannot", "without", "neither", "nor", "none",
-    # "contains many features instead of / rather than Quickstart".
-    "instead", "rather", "apart",
+    # "contains many features instead of / rather than Quickstart", "includes
+    # nothing like Quickstart".
+    "instead", "rather", "apart", "nothing",
 })
 
 #: Trailing conditional/hedge tokens that make the whole claim non-asserted
