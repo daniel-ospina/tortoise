@@ -2194,8 +2194,8 @@ net of it).
 
 **Tests.** `tests/test_extractor_prompt_framing_10311.py` §6: per region, the clause with all three
 properties on the trusted side (immediately before the block, never inside it), a body-derived
-nonce that differs from a forged close, and a byte-unchanged body (rows intact; JSON parses back to
-the same dict); a forged `<<<END-UNTRUSTED-…>>>` inside graph content stays inside its block; no
+nonce that differs from a forged close, and a byte-unchanged body (rows intact; the embed body
+byte-equal to its `json.dumps` serialization); a forged `<<<END-UNTRUSTED-…>>>` inside graph content stays inside its block; no
 placeholder token in either region is re-expanded; a drops-the-clause-reddens mutant per region;
 all four `core_only`/`delta` template variants frame both regions; and the lookup-note test pins
 the #5095/#15456 notes outside the envelope (partial) and no envelope at all (degraded). The two

@@ -1235,11 +1235,10 @@ def test_both_graph_regions_carry_the_clause_and_a_body_derived_boundary():
         assert body == expected_bodies[region], (
             f"{region}: the body must reach the model byte-unchanged — got "
             f"{body!r}")
-    # the embed list is still JSON the model can parse
-    _, embed_body, _ = _only_envelope(prompt, "S2-EMBED-LIST")
-    assert json.loads(embed_body) == _GRAPH_EMBED, (
-        "the framed embed list must still round-trip as JSON")
-    # and the search rows keep their own `- id | ... | kind` shape
+    # the search rows keep their own `- id | ... | kind` shape
+    # (the embed body's byte-equality above already pins it to its exact
+    # `json.dumps(_GRAPH_EMBED)` serialization, so a separate json.loads
+    # round-trip here would be an unreachable duplicate — #16763 review)
     _, search_body, _ = _only_envelope(prompt, "S3-GRAPH-SEARCH-RESULTS")
     assert "- ent-1 | Goals 2026 | core:Goal" in search_body
     assert "- pt-1 | we adopted B over A | statement" in search_body
