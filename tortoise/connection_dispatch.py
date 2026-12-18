@@ -125,6 +125,7 @@ __all__ = [
     "BASELINE_COSINE_TAU",
     "CONTAINER_FIRST",
     "CONTAINMENT_DIRECTION",
+    "CONTAINMENT_POSSESSIVE_CUES",
     "DECISION_TYPES",
     "FAMILY_DECLARED",
     "FAMILY_IMPL",
@@ -147,6 +148,7 @@ __all__ = [
     "admissible_predicates",
     "batch_entities",
     "containment_declarations",
+    "containment_proposal_grounding",
     "dispatch_connections",
     "part_of_candidates",
     "stated_opposition",
@@ -1694,7 +1696,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     (ctoks, cat, pat, i, tok)
                     for ctoks, cat, pat in clause_spans
                     for i, tok in enumerate(ctoks)):
-                if token not in CONTAINMENT_CUES and token not in CONTAINMENT_CUES_ANCHORED:
+                if (token not in CONTAINMENT_CUES
+                        and token not in CONTAINMENT_CUES_ANCHORED
+                        and token not in CONTAINMENT_POSSESSIVE_CUES):
                     continue
                 # `part` alone is ordinary prose ("plays a part", "for the most
                 # part"): only the phrase `part of` states containment.
@@ -1718,6 +1722,70 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 # A trailing conditional/hedge governs the whole claim ("Harbor
                 # contains Quickstart if the plan ships" / "whenever …").
                 if _trailing_conditional(tokens, index + 1):
+                    continue
+                # The guarded possessive branch (`has`/`have` + direct object):
+                # "Product Y has a login feature." states containment; an
+                # auxiliary/perfect ("has been mentioned"), a negated object
+                # ("has no Quickstart"), a role/comparison tail ("has X as a
+                # customer") or a non-subject container does not. It sits AFTER
+                # the shared block-before/trailing guards so "If Harbor has
+                # Quickstart" and "Harbor may have Quickstart" stay unasserted.
+                if token in CONTAINMENT_POSSESSIVE_CUES:
+                    if (index + 1 < len(tokens)
+                            and tokens[index + 1] in {"been", "had", "being"}):
+                        continue
+                    if _contrast_before(tokens, index):
+                        continue
+                    container_before = any(
+                        0 <= index - j <= 8
+                        and not _contrast_before(tokens, j)
+                        and _subject_span_ok(tokens, index, j,
+                                              container_tokens)
+                        for j in container_at)
+                    if not container_before:
+                        continue
+                    for j in part_at:
+                        if not (0 < j - index <= 4):
+                            continue
+                        if any(t not in CONTAINMENT_POSSESSIVE_FILLERS
+                               for t in tokens[index + 1:j]):
+                            continue
+                        if _contrast_between(tokens, index, j):
+                            continue
+                        if _crosses_relative(tokens, index, j, part_tokens):
+                            continue
+                        # A role/comparison phrase ANYWHERE in a short tail
+                        # window ("as a customer", "being used as a customer",
+                        # "than …") is not containment; "as part of …" is a
+                        # containment restatement and stays allowed.
+                        blocked_tail = False
+                        for k in range(j + 1, min(len(tokens), j + 6)):
+                            t = tokens[k]
+                            if t not in _POSSESSIVE_TRAILING_BLOCK:
+                                continue
+                            if (t == "as" and k + 1 < len(tokens)
+                                    and tokens[k + 1] == "part"):
+                                continue
+                            blocked_tail = True
+                            break
+                        if blocked_tail:
+                            continue
+                        nxt = tokens[j + 1] if j + 1 < len(tokens) else ""
+                        as_part = (nxt == "as" and j + 2 < len(tokens)
+                                   and tokens[j + 2] == "part")
+                        appositive_head = (
+                            nxt in {"a", "an", "the"}
+                            and j + 2 < len(tokens)
+                            and tokens[j + 2] in _POSSESSIVE_PART_HEADS)
+                        if (nxt and nxt not in _POSSESSIVE_TAIL_ALLOWED
+                                and nxt not in part_tokens
+                                and not as_part and not appositive_head):
+                            continue
+                        if _trailing_conditional(tokens, j + 1):
+                            continue
+                        if _contrast_between(tokens, j, len(tokens)):
+                            continue
+                        return token
                     continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
                 # `contained` / `included` / `comprised` are passive only in
@@ -1830,6 +1898,218 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                      and not its_backref)):
                         return token
     return None
+
+
+def _declaration_kind_eq(left: object, right: object) -> bool:
+    """The WRITE path's containment kind equality (strict namespace).
+
+    `relation_write._containment_kind_eq` refuses to match two differently
+    namespaced kinds (`core:Product` is not `product-strategy:product`) while a
+    bare spelling matches a namespaced one. The proposal gate must orient with
+    THIS rule: using stage-3's tolerant `_kind_matches` would accept a reversed
+    proposal the writer then leaves un-reoriented, writing an inverted edge.
+    """
+    a, b = _kind_key(left), _kind_key(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if ":" in a and ":" in b:
+        return False
+    return a.rpartition(":")[2] == b.rpartition(":")[2]
+
+
+def _canonical_containment_semantics(value: str | None) -> str | None:
+    """`semantics` as `_assemble_relations` will actually carry it.
+
+    The closed Layer-2 vocabulary drops an out-of-vocabulary token while keeping
+    the relation (so `hasPart` + `semantics: banana` is a containment relation
+    whose semantics key vanished) and canonicalises retired spellings. An
+    unreadable vocabulary keeps the bounded string (matching the extractor's
+    fail-open import arm).
+    """
+    if not isinstance(value, str):
+        return None
+    sem = value.strip()
+    if not sem:
+        return None
+    try:
+        from .pack_registry import SEMANTICS_TRANSITION, SEMANTICS_VALUES
+    except Exception:  # noqa: BLE001, RUF100 — unreadable vocabulary keeps the string
+        return sem
+    transitions = {
+        str(k).strip().casefold(): str(v).strip()
+        for k, v in (SEMANTICS_TRANSITION or {}).items()}
+    retired = ((SEMANTICS_TRANSITION or {}).get(sem)
+               or transitions.get(sem.casefold()))
+    if retired is not None:
+        sem = str(retired).strip()
+    if not SEMANTICS_VALUES:
+        return sem
+    folded = {str(v).strip().casefold(): str(v).strip()
+              for v in SEMANTICS_VALUES}
+    return folded.get(sem.casefold())
+
+
+def containment_proposal_grounding(
+    embed_list: Mapping,
+    *,
+    src: str,
+    dst: str,
+    predicate: str,
+    src_kind: str = "",
+    dst_kind: str = "",
+    semantics: str | None = None,
+    declarations: Sequence[ContainmentDeclaration] | None = None,
+) -> dict:
+    """Do the supporting items STATE this model-proposed containment?
+
+    The model's ``relations[]`` carry no evidence field — orientation alone is
+    a type join, so a compatible pair of kinds is not a containment fact. This
+    helper reuses the anchored, directional :func:`_states_containment` check
+    on the supporting source items for a CONTAINMENT-class proposal only:
+
+    * membership aliases are normalised exactly as ``_assemble_relations``
+      does (``memberOf``/``hasMember`` -> effective ``hasPart``);
+    * an effective ``semantics`` other than absent/``hasPart`` makes the
+      relation a NON-containment meaning (``hasPart`` + ``semantics: access``
+      stays untouched, preserving ``#15642``);
+    * the declared container/part orientation comes from
+      :func:`containment_declarations` via :func:`_pair_matches` (forward or
+      reversed), falling back to the stated predicate's direction when kinds
+      are missing or ambiguous — ONE direction is checked, never both.
+
+    Returns ``{applicable, grounded, container, part, container_kind,
+    part_kind, declared_predicate, cue, reason}``. ``applicable=False`` when
+    this is not a containment-class relation (the caller passes it through).
+    """
+    pred = str(predicate or "").strip()
+    sem = semantics if isinstance(semantics, str) else ""
+    pred_fold = pred.casefold()
+    sem_fold = sem.strip().casefold()
+    eff_pred = pred
+    eff_sem = sem.strip() if sem.strip() else None
+    member_of = pred_fold == "memberof" or sem_fold == "memberof"
+    has_member = pred_fold == "hasmember" or sem_fold == "hasmember"
+    uses_alias = pred_fold == "uses" or sem_fold == "uses"
+    membership_alias = member_of or has_member
+    # Mirror `_assemble_relations`: `uses` normalises first and membership
+    # overrides it because the membership arm runs on the ORIGINAL folds too
+    # (`predicate=memberOf, semantics=uses` -> hasPart).
+    if uses_alias:
+        eff_pred = "access"
+        eff_sem = "access"
+    if membership_alias:
+        eff_pred = "hasPart"
+        eff_sem = "hasPart"
+    if not uses_alias and not membership_alias:
+        eff_sem = _canonical_containment_semantics(eff_sem)
+
+    decls = (list(declarations) if declarations is not None
+             else containment_declarations())
+    decl_preds = {
+        str(d.predicate or "").strip().casefold() for d in decls}
+    containment_preds = {
+        p.casefold() for p in CONTAINMENT_DIRECTION} | decl_preds
+    semantics_ok = (eff_sem is None
+                    or eff_sem.strip().casefold() == "haspart")
+    if not (eff_pred.casefold() in containment_preds and semantics_ok):
+        return {
+            "applicable": False, "grounded": False,
+            "container": "", "part": "",
+            "container_kind": "", "part_kind": "",
+            "declared_predicate": "", "cue": None,
+            "reason": (
+                f"not a containment-class relation (predicate={pred!r}, "
+                f"semantics={eff_sem!r}) — no containment evidence gate"),
+        }
+
+    src_name = str(src or "").strip()
+    dst_name = str(dst or "").strip()
+    s_kind = str(src_kind or "").strip()
+    d_kind = str(dst_kind or "").strip()
+    decl: ContainmentDeclaration | None = None
+    decl_is_forward = False
+    if s_kind and d_kind:
+        fwd = [d for d in decls
+               if _declaration_kind_eq(s_kind, d.container_kind)
+               and _declaration_kind_eq(d_kind, d.part_kind)]
+        rev = [d for d in decls
+               if _declaration_kind_eq(d_kind, d.container_kind)
+               and _declaration_kind_eq(s_kind, d.part_kind)]
+        if fwd and not rev:
+            decl = fwd[0]
+            decl_is_forward = True
+        elif rev and not fwd:
+            decl = rev[0]
+    if decl is not None:
+        if decl_is_forward:
+            container, part = src_name, dst_name
+        else:
+            container, part = dst_name, src_name
+        container_kind = decl.container_kind
+        part_kind = decl.part_kind
+        declared_predicate = decl.predicate
+    else:
+        if member_of:
+            container, part = dst_name, src_name
+            container_kind, part_kind = d_kind, s_kind
+        elif has_member:
+            container, part = src_name, dst_name
+            container_kind, part_kind = s_kind, d_kind
+        else:
+            direction = next(
+                (v for k, v in CONTAINMENT_DIRECTION.items()
+                 if k.casefold() == eff_pred.casefold()), None)
+            if direction is None:
+                row = next(
+                    (d for d in decls
+                     if str(d.predicate or "").strip().casefold()
+                     == eff_pred.casefold()), None)
+                if row is not None:
+                    decl = row
+                    direction = row.written_as
+                else:
+                    direction = CONTAINER_FIRST
+            if direction == PART_FIRST:
+                container, part = dst_name, src_name
+                container_kind, part_kind = d_kind, s_kind
+            else:
+                container, part = src_name, dst_name
+                container_kind, part_kind = s_kind, d_kind
+        declared_predicate = (decl.predicate if decl is not None
+                              else eff_pred)
+
+    part_tokens = _content_set(part)
+    part_fold = _fold(part)
+    part_items: list[int] = []
+    for item_index, item in _batch_items(embed_list):
+        names = {_fold(raw)
+                 for raw in _iter_names(item.get("about_entities"))}
+        content_tokens = _content_set(item.get("content"))
+        if ((part_fold and part_fold in names)
+                or (part_tokens and part_tokens <= content_tokens)):
+            part_items.append(item_index)
+    part_record = {"name": part, "items": sorted(part_items)}
+    cue = _states_containment(embed_list, part_record, part, container)
+    grounded = cue is not None
+    reason = (
+        f"anchored containment cue {cue!r} states {container} ⊃ {part} in "
+        "the supporting text" if grounded else
+        f"no anchored containment evidence for {container} ⊃ {part} in the "
+        "supporting text (a pair of compatible kinds is not containment "
+        "evidence)")
+    return {
+        "applicable": True,
+        "grounded": grounded,
+        "container": container,
+        "part": part,
+        "container_kind": container_kind,
+        "part_kind": part_kind,
+        "declared_predicate": declared_predicate,
+        "cue": cue,
+        "reason": reason,
+    }
 
 
 def _dispatch_part_of(
@@ -2121,6 +2401,39 @@ CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
     "consists", "consisting", "composed", "comprising", "belongs", "belong",
     "contains", "contain", "haspart", "partof", "part",
 })
+
+#: Possessive `has`/`have` direct-object cues — tightly guarded so a clear
+#: containment statement ("Product Y has a login feature.") passes while an
+#: auxiliary/perfect, negated, role/comparison or non-object use stays held.
+CONTAINMENT_POSSESSIVE_CUES: frozenset[str] = frozenset({"has", "have"})
+
+#: Tokens allowed between a possessive cue and its direct-object part
+#: ("has a login feature", "has one core module") — closed, and deliberately
+#: excluding negators/contrast markers so "has no Quickstart" is refused.
+CONTAINMENT_POSSESSIVE_FILLERS: frozenset[str] = frozenset({
+    "the", "a", "an", "its", "their", "our", "his", "her", "this",
+    "that", "these", "those", "one", "any", "some", "all", "both",
+    "several", "many", "few", "two", "three", "four", "five", "six",
+    "seven", "eight", "nine", "ten",
+}) | _POSSESSIVE_MODIFIERS
+
+#: Tokens that turn what follows the part into a role/comparison phrase rather
+#: than a contained object ("has Quickstart as a customer", "has X than Y").
+_POSSESSIVE_TRAILING_BLOCK: frozenset[str] = frozenset({
+    "as", "than", "like", "unlike", "compared", "versus", "vs",
+    "instead", "rather", "but", "while", "whereas", "although",
+    "though", "except", "excluding", "without",
+})
+
+#: Tokens allowed directly after the part of a possessive containment
+#: ("has a login feature", "has Quickstart and export", "..., a feature").
+#: Anything else ("problem", "being") is a peer head or a participial tail,
+#: not the contained object.
+_POSSESSIVE_TAIL_ALLOWED: frozenset[str] = (
+    _POSSESSIVE_PART_HEADS | _POSSESSIVE_MODIFIERS
+    | {"and", "or", "for", "in", "with", "to", "of", "on", "into",
+       "by", "from", "at"}
+)
 
 #: Verb-side cues: the container is the SUBJECT (before the cue) and the part
 #: the object (after it) — "Harbor contains Quickstart", not the inverse.
