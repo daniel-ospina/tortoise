@@ -1546,9 +1546,7 @@ def _anchors_at(tokens: Sequence[str],
 
 
 def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
-    out = set(tokens)
-    out.update(t[:-2] for t in tokens if t.endswith("'s"))
-    return out
+    return set(tokens) | {t[:-2] for t in tokens if t.endswith("'s")}
 
 
 def _subject_span_ok(tokens: Sequence[str], index: int, j: int,
