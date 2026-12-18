@@ -2417,15 +2417,41 @@ def _record_db():
 #: (every import of it here is a lazy `importorskip`).
 _DEADLOCK_SQLSTATE = "40P01"
 
-#: Attempts per migration FILE, not per call. Three: the server breaks a
-#: deadlock by aborting exactly ONE side, so a retry either wins outright or
-#: meets a second counterparty — a fourth attempt has been observed to add
-#: nothing but wall clock.
-_DDL_ATTEMPTS = 3
+#: Postgres' LOCK_NOT_AVAILABLE (55P03), raised when `lock_timeout` expires
+#: waiting for an ACCESS EXCLUSIVE lock another session holds. Retried beside
+#: the deadlock so contention fails fast and de-contends instead of waiting for
+#: the server's deadlock detector (#12822).
+_LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+
+#: The SQLSTATEs `_execute_ddl` retries. Both leave the transaction aborted and
+#: both are transient contention on a shared container; any other SQLSTATE is a
+#: real migration fault and propagates immediately.
+_RETRYABLE_DDL_SQLSTATES = frozenset({
+    _DEADLOCK_SQLSTATE, _LOCK_NOT_AVAILABLE_SQLSTATE,
+})
+
+#: Attempts per migration FILE, not per call. Five: enough bounded retries for
+#: a contended `lock_timeout` (2s) and a deadlocked cycle to de-contend, while
+#: a permanent fault still reaches the caller instead of spinning.
+_DDL_ATTEMPTS = 5
+
+#: Tiny bounded backoff between DDL retries — a de-contention nudge, not a
+#: policy. Multiplied by the attempt number.
+_DDL_RETRY_BACKOFF_SECONDS = 0.05
+
+#: Bound every DDL statement's lock wait so a held ACCESS EXCLUSIVE lock surfaces
+#: as a fast 55P03 retry instead of an indefinite stall (or a deadlock).
+_DDL_LOCK_TIMEOUT = "2s"
+
+#: Session-level PostgreSQL advisory lock key: serializes concurrent
+#: `_ensure_record_schema` appliers (several suites share one server, and the
+#: tenancy file takes ACCESS EXCLUSIVE on every record table). A fixed bigint
+#: within the signed 64-bit range; only this harness uses it.
+_RECORD_SCHEMA_LOCK_KEY = 0x5245434F52445343
 
 
 def _execute_ddl(conn, cur, sql: str) -> None:
-    """Execute one migration file, re-trying a Postgres DEADLOCK (40P01).
+    """Execute one migration file, re-trying DEADLOCK (40P01) and LOCK_TIMEOUT (55P03).
 
     ⛔ WHY THIS IS NOT A WORKAROUND (#13466). `_ensure_record_schema` re-applies
     `RECORD_REAPPLY_STEPS` on a LIVE container: several record suites share one
@@ -2465,13 +2491,15 @@ def _execute_ddl(conn, cur, sql: str) -> None:
             cur.execute(sql)
             return
         except Exception as e:  # the SQLSTATE is the test, not the exception type
-            if getattr(e, "pgcode", None) != _DEADLOCK_SQLSTATE:
+            if getattr(e, "pgcode", None) not in _RETRYABLE_DDL_SQLSTATES:
                 raise
             if attempt == _DDL_ATTEMPTS:
                 raise
             if not getattr(conn, "autocommit", True):
                 with contextlib.suppress(Exception):
                     conn.rollback()
+            if _DDL_RETRY_BACKOFF_SECONDS > 0:
+                time.sleep(_DDL_RETRY_BACKOFF_SECONDS * attempt)
 
 
 def _ensure_record_schema(conn) -> None:
@@ -2535,45 +2563,71 @@ def _ensure_record_schema(conn) -> None:
 
     _release_pooled_connections()
     with conn.cursor() as cur:
-        cur.execute("SELECT to_regclass('public.journal_event')")
-        if cur.fetchone()[0] is not None:
-            cur.execute(
-                "SELECT pg_get_expr(d.adbin, d.adrelid) "
-                "FROM pg_attrdef d "
-                "JOIN pg_attribute a "
-                "  ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
-                "WHERE d.adrelid = to_regclass('public.node_identity') "
-                "  AND a.attname = 'key_property'"
-            )
-            key_prop_row = cur.fetchone()
-            has_concept_key_prop = bool(
-                key_prop_row
-                and isinstance(key_prop_row[0], str)
-                and "'Concept'" in key_prop_row[0]
-            )
-            for path, creates in RECORD_REAPPLY_STEPS:
-                if has_concept_key_prop and path.name in _RETIRED_KEY_PROPERTY_REAPPLIES:
-                    continue
-                if creates is not None:
-                    # The relation name is inlined, never passed as a parameter,
-                    # so the stubbed cursor can see WHICH probe was answered
-                    # (`_StubCursor.fetchone`) — a stub that cannot tell the two
-                    # probes apart cannot model the container this branch is
-                    # for, which is how the missing entry above stayed green.
-                    cur.execute(f"SELECT to_regclass('{creates}')")
-                    if cur.fetchone()[0] is not None:
+        # Serialize appliers across the shared server with a SESSION-level
+        # advisory lock, and bound every DDL lock wait so a held ACCESS
+        # EXCLUSIVE lock fails fast as 55P03 (retried by `_execute_ddl`) rather
+        # than stalling or deadlocking (#12822, #13466). No `fetchone()` here:
+        # the advisory-lock statement returns a row but the stubbed cursor only
+        # answers `to_regclass` probes.
+        cur.execute(f"SELECT pg_advisory_lock({_RECORD_SCHEMA_LOCK_KEY})")
+        try:
+            cur.execute(f"SET lock_timeout = '{_DDL_LOCK_TIMEOUT}'")
+            cur.execute("SELECT to_regclass('public.journal_event')")
+            if cur.fetchone()[0] is not None:
+                cur.execute(
+                    "SELECT pg_get_expr(d.adbin, d.adrelid) "
+                    "FROM pg_attrdef d "
+                    "JOIN pg_attribute a "
+                    "  ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
+                    "WHERE d.adrelid = to_regclass('public.node_identity') "
+                    "  AND a.attname = 'key_property'"
+                )
+                key_prop_row = cur.fetchone()
+                has_concept_key_prop = bool(
+                    key_prop_row
+                    and isinstance(key_prop_row[0], str)
+                    and "'Concept'" in key_prop_row[0]
+                )
+                for path, creates in RECORD_REAPPLY_STEPS:
+                    if (has_concept_key_prop
+                            and path.name in _RETIRED_KEY_PROPERTY_REAPPLIES):
                         continue
-                # `_execute_ddl`, not `cur.execute`: this is the arm the record
-                # suites' module fixtures hit on a SHARED, autovacuuming server,
-                # where a deadlock aborts the file and must be retired — see
-                # `_execute_ddl` for the measured cycle (#13466).
+                    if creates is not None:
+                        # The relation name is inlined, never passed as a parameter,
+                        # so the stubbed cursor can see WHICH probe was answered
+                        # (`_StubCursor.fetchone`) — a stub that cannot tell the two
+                        # probes apart cannot model the container this branch is
+                        # for, which is how the missing entry above stayed green.
+                        cur.execute(f"SELECT to_regclass('{creates}')")
+                        if cur.fetchone()[0] is not None:
+                            continue
+                    # `_execute_ddl`, not `cur.execute`: this is the arm the record
+                    # suites' module fixtures hit on a SHARED, autovacuuming server,
+                    # where a deadlock aborts the file and must be retired — see
+                    # `_execute_ddl` for the measured cycle (#13466).
+                    _execute_ddl(conn, cur, path.read_text(encoding="utf-8"))
+                return
+            # ONE statement: the preamble's role guards are `DO $$ … $$` blocks, and
+            # splitting on ';' would shred them into unterminated dollar quotes.
+            _execute_ddl(conn, cur, _PREAMBLE)
+            for path in RECORD_MIGRATION_FILES:
                 _execute_ddl(conn, cur, path.read_text(encoding="utf-8"))
-            return
-        # ONE statement: the preamble's role guards are `DO $$ … $$` blocks, and
-        # splitting on ';' would shred them into unterminated dollar quotes.
-        _execute_ddl(conn, cur, _PREAMBLE)
-        for path in RECORD_MIGRATION_FILES:
-            _execute_ddl(conn, cur, path.read_text(encoding="utf-8"))
+        finally:
+            # A failed statement on a non-autocommit connection leaves the
+            # transaction ABORTED, so clean up through a fresh cursor after a
+            # rollback; callers normally hand in an autocommit connection.
+            if not getattr(conn, "autocommit", True):
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+            try:
+                with conn.cursor() as cleanup_cur:
+                    with contextlib.suppress(Exception):
+                        cleanup_cur.execute("RESET lock_timeout")
+                    with contextlib.suppress(Exception):
+                        cleanup_cur.execute(
+                            f"SELECT pg_advisory_unlock({_RECORD_SCHEMA_LOCK_KEY})")
+            except Exception:
+                pass
 
 
 def _ensure_metering_schema(conn) -> None:
@@ -7341,7 +7395,9 @@ class _StubCursor:
     """
 
     def __init__(self, log, present, deadlock_on=None, deadlocks=None,
-                 always_deadlock=False):
+                 always_deadlock=False, lock_unavailable_on=None,
+                 lock_unavailables=None, always_lock_unavailable=False,
+                 fail_on=None, fail_exc=None):
         self._log = log
         self._present = present
         self._deadlock_on = deadlock_on
@@ -7351,6 +7407,12 @@ class _StubCursor:
         #: successfully); `True` models a PERMANENT cycle, which must reach the
         #: caller after `_DDL_ATTEMPTS` rather than spin.
         self._always_deadlock = always_deadlock
+        self._lock_unavailable_on = lock_unavailable_on
+        self._lock_unavailables = (lock_unavailables
+                                   if lock_unavailables is not None else [])
+        self._always_lock_unavailable = always_lock_unavailable
+        self._fail_on = fail_on
+        self._fail_exc = fail_exc
 
     def __enter__(self):
         return self
@@ -7360,11 +7422,20 @@ class _StubCursor:
 
     def execute(self, sql, *args):
         self._log.append(sql)
+        if self._fail_on is not None and self._fail_on(sql):
+            raise self._fail_exc
         if self._deadlock_on is not None and self._deadlock_on(sql):
             self._deadlocks.append(sql)
             if self._always_deadlock or len(self._deadlocks) == 1:
                 raise _DeadlockDetected(
                     "deadlock detected (a simulated 40P01 — see _execute_ddl)")
+        if (self._lock_unavailable_on is not None
+                and self._lock_unavailable_on(sql)):
+            self._lock_unavailables.append(sql)
+            if (self._always_lock_unavailable
+                    or len(self._lock_unavailables) == 1):
+                raise _LockNotAvailable(
+                    "lock timeout (a simulated 55P03 — see _execute_ddl)")
 
     def fetchone(self):
         probed = re.findall(r"to_regclass\('([^']+)'\)", self._log[-1])
@@ -7373,18 +7444,29 @@ class _StubCursor:
 
 
 class _StubConn:
-    def __init__(self, *present, deadlock_on=None, always_deadlock=False):
+    def __init__(self, *present, deadlock_on=None, always_deadlock=False,
+                 lock_unavailable_on=None, always_lock_unavailable=False,
+                 fail_on=None, fail_exc=None):
         self.log = []
         self.deadlocks = []
+        self.lock_unavailables = []
         self._present = set(present)
         self._deadlock_on = deadlock_on
         self._always_deadlock = always_deadlock
+        self._lock_unavailable_on = lock_unavailable_on
+        self._always_lock_unavailable = always_lock_unavailable
+        self._fail_on = fail_on
+        self._fail_exc = fail_exc
 
     def cursor(self):
         return _StubCursor(self.log, self._present,
                            deadlock_on=self._deadlock_on,
                            deadlocks=self.deadlocks,
-                           always_deadlock=self._always_deadlock)
+                           always_deadlock=self._always_deadlock,
+                           lock_unavailable_on=self._lock_unavailable_on,
+                           lock_unavailables=self.lock_unavailables,
+                           always_lock_unavailable=self._always_lock_unavailable,
+                           fail_on=self._fail_on, fail_exc=self._fail_exc)
 
 
 def test_ensure_record_schema_narrows_a_container_migrated_by_an_older_tree():
@@ -7417,6 +7499,12 @@ class _DeadlockDetected(Exception):
     """
 
     pgcode = _DEADLOCK_SQLSTATE
+
+
+class _LockNotAvailable(Exception):
+    """A LOCK_NOT_AVAILABLE (55P03) from a bounded `lock_timeout`."""
+
+    pgcode = _LOCK_NOT_AVAILABLE_SQLSTATE
 
 
 def test_ensure_record_schema_retries_the_tenancy_migration_after_a_deadlock():
@@ -7470,6 +7558,65 @@ def test_ensure_record_schema_gives_up_after_the_bounded_deadlock_attempts():
     assert len(attempts) == _DDL_ATTEMPTS, (
         "the deadlock retry is UNBOUNDED — a permanent cycle must reach the "
         f"caller after {_DDL_ATTEMPTS} attempts, not {len(attempts)}")
+
+
+def test_ensure_record_schema_retries_after_a_lock_timeout(monkeypatch):
+    """A bounded `lock_timeout` (55P03) is retried like a deadlock (#12822).
+
+    `_ensure_record_schema` bounds its DDL lock wait so contention surfaces as
+    a fast `55P03` instead of an indefinite stall; `_execute_ddl` must retire
+    that transient refusal and re-send the WHOLE file, just as it does a
+    deadlock.
+    """
+    monkeypatch.setattr(
+        sys.modules[__name__], "_DDL_RETRY_BACKOFF_SECONDS", 0.0)
+    conn = _StubConn("public.journal_event",
+                     lock_unavailable_on=lambda sql: "point_app_tenant" in sql)
+    _ensure_record_schema(conn)
+
+    tenancy = [sql for sql in conn.log if "point_app_tenant" in sql]
+    assert len(tenancy) == 2, (
+        "the tenancy migration was not retried after a simulated 55P03: "
+        f"attempted {len(tenancy)} time(s)")
+    assert "CREATE POLICY session_narrative_app_tenant" in tenancy[-1], (
+        "the retry stopped short of the whole migration file")
+
+
+def test_ensure_record_schema_gives_up_after_bounded_lock_timeouts(monkeypatch):
+    """A permanent 55P03 reaches the caller after `_DDL_ATTEMPTS`, not a spin."""
+    monkeypatch.setattr(
+        sys.modules[__name__], "_DDL_RETRY_BACKOFF_SECONDS", 0.0)
+    conn = _StubConn("public.journal_event",
+                     lock_unavailable_on=lambda sql: "point_app_tenant" in sql,
+                     always_lock_unavailable=True)
+    with pytest.raises(_LockNotAvailable):
+        _ensure_record_schema(conn)
+
+    attempts = [sql for sql in conn.log if "point_app_tenant" in sql]
+    assert len(attempts) == _DDL_ATTEMPTS, (
+        "the lock-timeout retry is UNBOUNDED — a permanent contention must "
+        f"reach the caller after {_DDL_ATTEMPTS} attempts, not {len(attempts)}")
+
+
+def test_ensure_record_schema_releases_lock_and_timeout_on_failure():
+    """`finally` always resets `lock_timeout` and releases the advisory lock."""
+    conn = _StubConn("public.journal_event",
+                     fail_on=lambda sql: "point_app_tenant" in sql,
+                     fail_exc=RuntimeError("unretryable migration fault"))
+    with pytest.raises(RuntimeError, match="unretryable"):
+        _ensure_record_schema(conn)
+
+    lock_at = next(i for i, sql in enumerate(conn.log)
+                   if "pg_advisory_lock(" in sql)
+    unlock_at = next(i for i, sql in enumerate(conn.log)
+                     if "pg_advisory_unlock(" in sql)
+    ddl_at = next(i for i, sql in enumerate(conn.log)
+                  if "point_app_tenant" in sql)
+    assert lock_at < ddl_at < unlock_at, (
+        "the advisory lock must span the DDL and be released in finally")
+    assert any("SET lock_timeout" in sql for sql in conn.log)
+    assert any("RESET lock_timeout" in sql for sql in conn.log), (
+        "`lock_timeout` was not reset in finally after an unretryable error")
 
 
 def test_ensure_record_schema_leaves_the_app_role_able_to_write():
