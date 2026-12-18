@@ -301,3 +301,24 @@ def test_an_entity_mutated_state_cannot_write_the_record_only_marker():
             props_tail = bound.get("props")
             assert not (isinstance(props_tail, dict)
                         and "stub_completion" in str(props_tail)), stmt.sql
+
+
+def test_an_entity_mutated_state_keeps_the_legitimate_event_id_property():
+    """The stub-marker guard must not collaterally drop a legitimate `eventId`
+    state key (snake-collides with the envelope `event_id` record-only key)."""
+    point = rp.mutations_for(
+        {"type": "EntityMutated", "ts": "T", "id": "p_ev_9710",
+         "label": "Point", "op": "revise",
+         "state": {"eventId": "ev_authorable", "content": "c"}},
+        org_id="o", graph_id="g")
+    point_written = {col for stmt in point for col in stmt.param_columns}
+    point_values = {p for stmt in point for p in stmt.params}
+    assert "event_id" in point_written, point
+    assert "ev_authorable" in point_values, point
+    source = rp.mutations_for(
+        {"type": "EntityMutated", "ts": "T", "id": "src_ev_9710",
+         "label": "Source", "op": "revise",
+         "state": {"eventId": "ev_authorable", "url": "https://x.test/a"}},
+        org_id="o", graph_id="g")
+    source_written = {col for stmt in source for col in stmt.param_columns}
+    assert "event_id" in source_written, source
