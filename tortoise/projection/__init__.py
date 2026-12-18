@@ -10244,9 +10244,7 @@ def journal_epistemic_existence(events) -> dict:
                     # verdict and no node table to consult.
                     deletes.setdefault((lbl, rid), []).append(seq)
         elif (t == "EntityMutated"
-              and ev.get("op") in _ENTITY_MUTATION_STATE_OPS
-              and isinstance(ev.get("label"), str)
-              and ev.get("label") in _EPISTEMIC_BOUNDARY_LABELS):
+              and ev.get("op") in _ENTITY_MUTATION_STATE_OPS):
             # A state op is the graph fold's `SET n += $state` on
             # `(label, id)` — and the WHOLE map lands, so `state.id` moves the
             # BOUNDARY key (and, for Point/Subject/Object, the graph match key
@@ -10254,11 +10252,16 @@ def journal_epistemic_existence(events) -> dict:
             # it to every node carrying the id, and record what the mutation
             # did to (label, id) presence. Only for a CANONICAL label (the
             # fold's own pre-clause — a missing/unknown label returns 0 rather
-            # than mutating id-wide).
-            rid = ev.get("id")
-            state = ev.get("state")
-            if isinstance(rid, str) and isinstance(state, dict):
-                _apply_node_state(ev["label"], rid, state, seq)
+            # than mutating id-wide). #12211: canonicalize first via
+            # `_canonical_entity_label` so the membership test, the boundary
+            # key, and the lookup all read the same allowlisted literal.
+            canonical_label = _canonical_entity_label(ev.get("label"))
+            if (canonical_label is not None
+                    and canonical_label in _EPISTEMIC_BOUNDARY_LABELS):
+                rid = ev.get("id")
+                state = ev.get("state")
+                if isinstance(rid, str) and isinstance(state, dict):
+                    _apply_node_state(canonical_label, rid, state, seq)
         elif t == "PointsMerged":
             # #331: `or []` also covers an explicit "merge_ids": null.
             for mid in ev.get("merge_ids") or []:
@@ -11438,7 +11441,8 @@ def _apply_one(points: dict[str, dict], ev: dict,
     elif t == "EntityKindSet":
         from tortoise.skos_kind_resolver import explicit_type_ids
 
-        label = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
+        label = _canonical_entity_label(
+            ev.get("entity_label") or ev.get("entityLabel") or ev.get("label"))
         rid = ev.get("entity_id") or ev.get("entityId") or ev.get("id") or ev.get("key")
         if label != "Point" or not _writable_id(rid) or rid not in points:
             return
@@ -18782,6 +18786,14 @@ class FalkorProjection(
                         else:
                             detach_previous_reader(mid)
             elif t == "EntityMutated":
+                # #12211: resolve the allowlist to its own exact-`str` literal
+                # once, so EVERY consumer below (`_journal_forward_reference`,
+                # `_state_folds` keys, anchor comparisons, the fold itself)
+                # reads the same canonical label rather than a subclass whose
+                # `__str__` renders something else.
+                _canon_label = _canonical_entity_label(ev.get("label"))
+                if _canon_label is not None:
+                    ev = {**ev, "label": _canon_label}
                 # #3299 pass-1b rebuild parity: apply() folds the
                 # write-surface mutation record; the rebuild chain needs the
                 # SAME branch or a journaled delete silently falls through
@@ -19377,7 +19389,8 @@ class FalkorProjection(
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
             elif t == "EntityKindSet":
-                label = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
+                label = _canonical_entity_label(
+                    ev.get("entity_label") or ev.get("entityLabel") or ev.get("label"))
                 rid = ev.get("entity_id") or ev.get("entityId") or ev.get("id") or ev.get("key")
                 if (label == "Point" and isinstance(rid, str)
                         and kind_boundaries(rid, seq, ev, None)[1]):

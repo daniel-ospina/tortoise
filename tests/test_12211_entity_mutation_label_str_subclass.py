@@ -27,6 +27,12 @@ from tortoise.projection import (
     _CANONICAL_ENTITY_LABELS,
     FalkorProjection,
     _canonical_entity_label,
+    _owns_point,
+    hard_deleted_pairs,
+    journal_epistemic_existence,
+    journal_hard_delete_seqs,
+    journal_object_established,
+    journal_object_surviving_keys,
 )
 from tortoise.sdk import TortoiseSDK
 
@@ -71,7 +77,7 @@ def test_subclass_label_emits_canonical_label_on_every_fold_path():
     """Pre-fix, every statement below contains ``harmless`` (via ``__str__``)
     while the allowlist check still passes on ``"Event"``."""
     lie = _LieLabel("Event")
-    assert lie in _CANONICAL_ENTITY_LABELS
+    # Premise: the subclass passes hash/content membership by content.
     assert type(_canonical_entity_label(lie)) is str
     assert _canonical_entity_label(lie) == "Event"
     assert _canonical_entity_label(_LieLabel("Widget")) is None
@@ -99,6 +105,11 @@ def test_subclass_label_emits_canonical_label_on_every_fold_path():
                                  for q in state_queries), graph.queries
     assert any("OPTIONAL MATCH (n:Event {id:$id})" in q
                and "DETACH DELETE n" in q for q in graph.queries), graph.queries
+    # The canonical label keeps delete scoped to :Event — no legacy id-wide
+    # fallback branches a foreign kind into the statement.
+    assert all(":Event" in q for q in graph.queries), graph.queries
+    assert not any(tok in q for q in graph.queries
+                   for tok in (":Point", ":Object", ":Subject", ":Source"))
 
 
 @pytest.fixture
@@ -163,3 +174,54 @@ def test_live_mutation_and_subclass_label_replay_agree(sdk):
     })
     assert deleted == 1
     assert _event_count(proj, "ReplayDelete") == 0
+
+
+class _HashLieLabel(str):
+    """Content is canonical, but its hash misses the allowlist bucket."""
+
+    def __hash__(self) -> int:
+        return 123456789
+
+    def __str__(self) -> str:
+        return "harmless"
+
+
+def test_journal_helpers_canonicalize_subclass_labels():
+    """Every label-axis journal helper resolves through the canonical allowlist."""
+    lie = _HashLieLabel("Event")
+    assert lie not in _CANONICAL_ENTITY_LABELS
+    assert _canonical_entity_label(lie) == "Event"
+
+    assert _owns_point(_HashLieLabel("Event")) is False
+    assert _owns_point(_HashLieLabel("Point")) is True
+
+    deleted = journal_hard_delete_seqs([{
+        "type": _REC, "op": "delete", "label": lie, "id": "e1",
+    }])
+    assert set(deleted["e1"]) == {"Event"}
+
+    pairs = hard_deleted_pairs([{
+        "type": _REC, "op": "delete", "label": lie, "id": "e1",
+    }])
+    assert set(pairs) == {("Event", "e1")}
+
+    _, names = journal_object_surviving_keys([
+        {"type": "ObjectRegistered", "id": "o1", "name": "Old"},
+        {"type": _REC, "op": "restatus", "label": _HashLieLabel("Object"),
+         "id": "o1", "state": {"name": "New"}},
+    ])
+    assert names == frozenset({"New"})
+
+    established = journal_object_established([
+        {"type": _REC, "op": "restatus", "label": lie,
+         "id": "e1", "state": {"name": "X"}},
+    ])
+    assert established.ids == frozenset() and established.names == frozenset()
+
+    existence = journal_epistemic_existence([
+        {"type": "PointAdded", "point": {"id": "p1"}},
+        {"type": _REC, "op": "restatus", "label": _HashLieLabel("Point"),
+         "id": "p1", "state": {"id": "p2"}},
+    ])
+    assert existence[("Point", "p1")][1] == [1]
+    assert existence[("Point", "p2")][0] == [1]
