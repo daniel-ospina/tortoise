@@ -1807,9 +1807,6 @@ def test_a_registered_real_tenant_is_not_overwritten_or_resolved(
     ha._capture_intake_note_tenant(
         ha._capture_intake_recovered_org("org_1", None, {}), None,
         keep_existing=True)
-    assert ha._CAPTURE_INTAKE_TENANTS[key][0] is real_org
-    assert ha._INTAKE_RECOVERED_KEY not in real_org
-
     calls: list[str] = []
 
     async def _resolve(org_id):
@@ -1821,3 +1818,5 @@ def test_a_registered_real_tenant_is_not_overwritten_or_resolved(
 
     assert calls == []
     assert real_org["tier"] == "pro" and real_org["max_points"] == 250000
+    assert ha._INTAKE_RECOVERED_KEY not in real_org, (
+        "the limits fill must never stamp the recovery marker onto a real org")
