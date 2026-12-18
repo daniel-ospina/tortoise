@@ -436,7 +436,8 @@ def _inherit_tier_from_sources(
         return None
     try:
         rows = proj.g.ro_query(
-            "MATCH (m)-[:references|extractedFrom]->(s:Source) WHERE m.id = $sid "
+            "MATCH (m)-[:references|extractedFrom]->(s:Source) "
+            "WHERE m.id = $sid OR m.eventId = $sid "
             "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp",
             params={"sid": signal_id},
         ).result_set
@@ -486,7 +487,7 @@ def fetch_entity_signals(
         "MATCH (n)-[r]-(m) "
         f"WHERE type(r) IN [{rel_list}] "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent "
-        "RETURN DISTINCT coalesce(m.id, m.eventId) AS sid, labels(m) AS labels, properties(m) AS props",
+        "RETURN DISTINCT coalesce(m.id, m.eventId, m.url) AS sid, labels(m) AS labels, properties(m) AS props",
         params={"nid": node_id},
     ).result_set
     out: list[dict[str, Any]] = []

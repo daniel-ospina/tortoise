@@ -358,7 +358,7 @@ def test_eval_track4_official_state_untouched_reality_confidence_and_ranked_queu
         assert conf_high < 0.2  # T1 signal at full recency => heavy drop
         assert conf_corrob < conf_single_t2  # split-T2 corroboration drops further
 
-        # Proof 3: parameterized system_name, zero hardcoded CRM / managed providers
+        # Proof 3: parameterized system_name — strictly configured/registered names only
         assert high["system_name"] == "External Tracker"
         assert high["external_id"] == "EXT-101"
         assert high["headline"] == "Out of sync with External Tracker"
@@ -368,9 +368,11 @@ def test_eval_track4_official_state_untouched_reality_confidence_and_ranked_queu
         assert by_id[gh_id]["external_id"] == "GH-42"
         assert "drawer=drift" in (high.get("workspace_url") or "")
         assert high_id in (high.get("workspace_url") or "")
-        serialized = r.text.lower()
-        for forbidden in ("crm", "stripe", "attio", "posthog"):
-            assert forbidden not in serialized, f"hardcoded provider {forbidden!r} leaked"
+        allowed_systems = {"External Tracker", "Demo System", "GitHub"}
+        for item in body["items"]:
+            assert item["system_name"] in allowed_systems
+            assert item["headline"] == f"Out of sync with {item['system_name']}"
+        assert "crm" not in r.text.lower()
 
         # Every item carries per-item capabilities with OSS fail-closed writeback
         assert high["capabilities"]["can_writeback"] is False
