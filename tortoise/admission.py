@@ -749,6 +749,16 @@ _CLAIM_TITLE_CASE_FINITE: frozenset[str] = frozenset({
 _CLAIM_MODAL_SUBJECTS: frozenset[str] = frozenset({
     "i", "we", "you", "he", "she", "it", "they",
 })
+#: Common lexical predicates that signal a clause after a capitalised subject
+#: (`Marta Reyes owns delivery scheduling`), not a name.
+_CLAIM_LEXICAL_PREDICATES: frozenset[str] = frozenset({
+    "owns", "operates", "manages", "leads", "provides", "requires",
+    "needs", "holds", "keeps", "ships", "delivers", "approves",
+    "rejects", "buys", "sells", "runs", "uses", "includes",
+    "supports", "produces", "creates", "plans", "targets", "serves",
+    "works", "makes", "takes", "gives", "gets", "sets", "adds",
+    "opens", "closes", "reports", "confirms", "cancels", "schedules",
+})
 
 
 def _modal_in_aux_position(tokens: list[str], idx: int) -> bool:
@@ -941,6 +951,26 @@ def is_claim_shaped_entity_name(name: object) -> bool:
         if len(content_tokens) >= 6 and any(
                 t in _CLAIM_IRREGULAR_PARTICIPLES for t in tail):
             return True
+    # A short participial predicate after a subject (`delivery scheduled for
+    # tomorrow`) is a clause; a participle as modifier (`validated cold-chain
+    # certificate`, `with a validated ...`) is not.
+    if len(content_tokens) >= 3:
+        for i, t in enumerate(tokens):
+            if i == 0 or i + 1 >= len(tokens):
+                continue
+            if tokens[i - 1] in {"a", "an", "the"}:
+                continue
+            if (t in _CLAIM_REGULAR_PARTICIPLES
+                    or (t in _CLAIM_IRREGULAR_PARTICIPLES
+                        and t not in _CLAIM_TITLE_NOUN_HOMOGRAPHS)):
+                return True
+    # A capitalised subject followed by a lowercase lexical predicate and a
+    # remaining object (`Marta Reyes owns delivery scheduling`) is a clause.
+    if raw_words and raw_words[0][:1].isupper():
+        for i, w in enumerate(raw_words):
+            if (i > 0 and i < len(raw_words) - 1 and w.islower()
+                    and w in _CLAIM_LEXICAL_PREDICATES):
+                return True
     # A Title-Case claim with a leading negator and a participial predicate
     # (`No Capital Spend Approved`) still reads as a clause. Only DECLARED
     # participles count — a blanket suffix test demoted ordinary names

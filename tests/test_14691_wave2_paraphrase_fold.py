@@ -70,6 +70,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "morning slots.",
          "The growth goal depends on the delivery partner continuing to "
          "provide morning slots."),
+        ("the plan is approved 5 times",
+         "our plan is approved 5 times"),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -196,6 +198,16 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship 18 crates and boxes to Europe"),
         ("the contract requires fast delivery to depots at 3pm",
          "the contract requires slow delivery to regional depots at 3pm"),
+        ("the cat chased the dog in the park quickly",
+         "the dog chased the cat in the park"),
+        ("the manager hired the engineer for 10 days in the office at 3pm",
+         "the engineer hired the manager for 10 days quickly in the office at 3pm"),
+        ("the dog chased the cat in the park at 6pm",
+         "the cat chased the dog at the park at 6pm"),
+        ("we ship 5 widgets and 3 crates to the northern depot at 6pm",
+         "we ship 5 crates and 3 pallets to the northern depot at 6pm"),
+        ("our plan costs 5 dollars in total",
+         "the pound plan costs 5 dollars"),
         ("delivery capacity and the binding limit are set by the wholesale "
          "licence network partners and regional teams in the northern area",
          "delivery capacity binding limit"),
@@ -389,7 +401,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                        "Dogs Can Swim", "The Deploy Must Ship",
                        "the build will pass", "will we ship",
                        "Is the flag off", "Was the deploy successful",
-                       "Are we shipping", "Did the deploy fail"):
+                       "Are we shipping", "Did the deploy fail",
+                       "Marta Reyes owns delivery scheduling",
+                       "delivery scheduled for tomorrow"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
 
     # A pack-authored kind is never claim-shape-gated, even when its local name

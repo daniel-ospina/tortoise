@@ -12393,7 +12393,7 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # above it are (#5139/#5134), and never from the token: a reordering is
     # an inversion only when the frame that holds it did not change.  See
     # `_role_inversion`.
-    if _role_inversion(a, b):
+    if _role_inversion(a, b) or _role_inversion_beyond_soft_frame(a, b):
         out.add("substituted_content")
     # Negation and condition are SCOPE-bearing, and a set cannot express that:
     # "the cache is not the problem, the lock is" and "the cache is the
@@ -12474,34 +12474,59 @@ _RELATOR_FRAME_TOKENS = frozenset({
 })
 
 
+def _drop_tokens(text: str, drop: Counter) -> str:
+    kept: list[str] = []
+    for t in _guard_token_seq(text):
+        ident = _apostrophe_free(_deaccent(t))
+        if drop[ident] > 0:
+            drop[ident] -= 1
+            continue
+        kept.append(t)
+    return " ".join(kept)
+
+
 def _role_inversion_beyond_soft_frame(a: str, b: str) -> bool:
-    """Role inversion re-read with one-sided non-relator frame tokens removed."""
+    """Role inversion re-read past one-sided modifiers and relator swaps."""
     if _role_inversion(a, b):
         return True
+    # One-sided CONTENT modifiers (an added `quickly`) change the content
+    # multiset, so drop them first and re-read the exchange.
+    content_a = Counter(_content_token_seq(a))
+    content_b = Counter(_content_token_seq(b))
+    one_a, one_b = content_a - content_b, content_b - content_a
+    if one_a or one_b:
+        a1 = _drop_tokens(a, Counter(one_a))
+        b1 = _drop_tokens(b, Counter(one_b))
+        if _role_inversion(a1, b1):
+            return True
+        a, b = a1, b1
     frame_a, _ = _frame_and_content(a)
     frame_b, _ = _frame_and_content(b)
     count_a = Counter(t for _, t in frame_a)
     count_b = Counter(t for _, t in frame_b)
-    drop_a = Counter({t: n for t, n in (count_a - count_b).items()
-                      if t not in _RELATOR_FRAME_TOKENS})
-    drop_b = Counter({t: n for t, n in (count_b - count_a).items()
-                      if t not in _RELATOR_FRAME_TOKENS})
+    excess_a, excess_b = count_a - count_b, count_b - count_a
+    rel_a = Counter({t: n for t, n in excess_a.items()
+                     if t in _RELATOR_FRAME_TOKENS})
+    rel_b = Counter({t: n for t, n in excess_b.items()
+                     if t in _RELATOR_FRAME_TOKENS})
+    # A relator SWAP (`in` on one side, `at` on the other) is a frame change
+    # inside the same role template; a one-sided relator OMISSION (`from`
+    # dropped by an active/passive paraphrase) is the documented broadening.
+    # Only a PURE relator swap is normalised — a broader re-framing must not
+    # erase the frame and manufacture a role exchange out of a paraphrase.
+    only_relators = bool(
+        rel_a and rel_b
+        and not (excess_a - rel_a) and not (excess_b - rel_b))
+    if only_relators:
+        drop_a, drop_b = Counter(excess_a), Counter(excess_b)
+    else:
+        drop_a = Counter({t: n for t, n in excess_a.items()
+                          if t not in _RELATOR_FRAME_TOKENS})
+        drop_b = Counter({t: n for t, n in excess_b.items()
+                          if t not in _RELATOR_FRAME_TOKENS})
     if not drop_a and not drop_b:
         return False
-
-    def _drop(text: str, drop: Counter) -> str:
-        kept: list[str] = []
-        for t in _guard_token_seq(text):
-            ident = _apostrophe_free(_deaccent(t))
-            if drop[ident] > 0:
-                drop[ident] -= 1
-                continue
-            kept.append(t)
-        return " ".join(kept)
-
-    # One occurrence at a time, so a repeated determiner on one side is not
-    # erased wholesale.
-    return _role_inversion(_drop(a, drop_a), _drop(b, drop_b))
+    return _role_inversion(_drop_tokens(a, drop_a), _drop_tokens(b, drop_b))
 
 
 def _fold_values(content: str) -> tuple[str, ...]:
@@ -12578,7 +12603,6 @@ _FOLD_PARAPHRASE_SEQS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("delivery", "capacity", "demand", "binding", "limit", "on",
       "growth", "goal")),
 )
-
 
 def _is_committed_paraphrase_pair(a: str, b: str) -> bool:
     sa, sb = tuple(_content_token_seq(a)), tuple(_content_token_seq(b))
@@ -13029,8 +13053,10 @@ def value_anchored_paraphrase(a: str, b: str) -> str | None:
         return None
     # A value agreement does not license an unlisted predicate replacement:
     # the replace-block guard applies to the value-anchored arm too, with the
-    # committed paraphrase fixtures declared in `_FOLD_PARAPHRASE_BLOCKS`.
-    if _unequal_block_substitution(a, b):
+    # committed paraphrase fixtures declared in `_FOLD_PARAPHRASE_SEQS`.
+    if _unequal_block_substitution(a, b) or _bilateral_insert_delete(a, b):
+        return None
+    if _role_inversion_beyond_soft_frame(a, b):
         return None
     # #14691 review: a bilateral delete+insert with no replace block is a
     # substitution even when both sides carry the same value (`widgets`
@@ -13475,7 +13501,15 @@ def _bilateral_insert_delete(a: str, b: str) -> bool:
     dropped, daily added) is a bilateral substitution, not one-sided
     broadening, and must refuse.
     """
-    content_a, content_b = _content_tokens(a), _content_tokens(b)
+    def _normal(token: str) -> str:
+        return (token[:-1]
+                if token.endswith("s") and not token.endswith("ss")
+                and len(token) > 3 else token)
+
+    content_a = {_normal(t) for t in _content_tokens(a)
+                 if t not in _FOLD_NEUTRAL_PRONOUNS}
+    content_b = {_normal(t) for t in _content_tokens(b)
+                 if t not in _FOLD_NEUTRAL_PRONOUNS}
     if not (content_a - content_b) or not (content_b - content_a):
         # One-sided or same-multiset reorder is not a bilateral insert+delete.
         return False
@@ -13519,6 +13553,9 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
     hard = hard_never_across_difference(old_content, content)
     if hard != "substituted_content":
         if hard is None and _weak_anchor_bilateral_substitution(
+                old_content, content):
+            return "substituted_content"
+        if hard is None and _role_inversion_beyond_soft_frame(
                 old_content, content):
             return "substituted_content"
         return hard
