@@ -100,6 +100,11 @@ def test_high_water_hysteresis_schedules_one_async_drain_with_cooldown(
         schedule_bg_eviction=sched) is None
     assert calls == []
 
+    # Phase A — pure in-flight dedupe. Cooldown is disabled (0 s) so ONLY
+    # `_BG_IN_FLIGHT` can suppress a second write; deleting the in-flight
+    # guard in `schedule_background_eviction` fails this phase.
+    monkeypatch.setenv(pe.BG_EVICTION_COOLDOWN_ENV, "0")
+
     # used (120) >= high water (115): schedule async, return immediately even
     # though the background pass is blocked inside the worker.
     try:
@@ -111,7 +116,8 @@ def test_high_water_hysteresis_schedules_one_async_drain_with_cooldown(
             "the write path waited for the background pass to finish")
 
         # In-flight dedupe: a second write while the first pass is live must not
-        # submit another task.
+        # submit another task (cooldown=0, so in-flight is the only guard).
+        assert ORG in pe._BG_IN_FLIGHT
         assert enforce_allowances(
             limits, resource="points", meters={"graph_storage": _meter(120.0)},
             schedule_bg_eviction=sched) is None
@@ -120,6 +126,18 @@ def test_high_water_hysteresis_schedules_one_async_drain_with_cooldown(
         release.set()
 
     assert done.wait(2), "background eviction task did not finish"
+    # The worker clears `_BG_IN_FLIGHT` in its `finally:`; wait for it so the
+    # cooldown phase cannot race that cleanup.
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with pe._BG_COOLDOWN_LOCK:
+            if ORG not in pe._BG_IN_FLIGHT:
+                break
+        time.sleep(0.01)
+    with pe._BG_COOLDOWN_LOCK:
+        assert ORG not in pe._BG_IN_FLIGHT, (
+            "worker did not clear the in-flight marker")
+
     assert len(calls) == 1
     assert calls[0]["org_id"] == ORG
     assert calls[0]["allowance_mb"] == pytest.approx(85.0)
@@ -129,12 +147,36 @@ def test_high_water_hysteresis_schedules_one_async_drain_with_cooldown(
         "background eviction must run on a daemon thread so it never stalls "
         "process exit")
 
-    # Inside the per-org cooldown: suppressed.
+    # Phase B — pure cooldown suppression. Restore the default 300 s cooldown
+    # and reset scheduler state so a fresh pass is accepted, runs to completion,
+    # and stamps the per-org schedule time — then a repeat write is suppressed
+    # with `_BG_IN_FLIGHT` provably empty.
+    monkeypatch.delenv(pe.BG_EVICTION_COOLDOWN_ENV, raising=False)
+    pe.reset_background_state_for_tests()
+    started.clear()
+    done.clear()
+    release.set()
+    assert enforce_allowances(
+        limits, resource="points", meters={"graph_storage": _meter(120.0)},
+        schedule_bg_eviction=sched) is None
+    assert done.wait(2), "second background eviction task did not finish"
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with pe._BG_COOLDOWN_LOCK:
+            if ORG not in pe._BG_IN_FLIGHT:
+                break
+        time.sleep(0.01)
+    with pe._BG_COOLDOWN_LOCK:
+        assert ORG not in pe._BG_IN_FLIGHT, (
+            "in-flight marker was not cleared before the cooldown check")
+    assert len(calls) == 2, "second pass was not scheduled"
+
+    # Inside the per-org 300 s cooldown: suppressed by cooldown alone.
     assert enforce_allowances(
         limits, resource="points", meters={"graph_storage": _meter(120.0)},
         schedule_bg_eviction=sched) is None
     time.sleep(0.05)
-    assert len(calls) == 1, "cooldown did not suppress a repeat schedule"
+    assert len(calls) == 2, "cooldown did not suppress a repeat schedule"
 
 
 def test_invalid_env_ratios_fall_back_to_defaults(monkeypatch):
@@ -579,6 +621,29 @@ def test_derived_layer_copy_does_not_promise_eviction_when_meter_is_off(
     monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
     monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
     monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "0")
+    band = next(d for d in DIMENSIONS
+                if d.dimension == "graph_storage").cap_band
+    hard_stop = 102 * band.refuse_at
+    with pytest.raises(QuotaExceededError) as caught:
+        enforce_allowances(
+            _limits(max_graph_storage_mb=102),
+            resource="points",
+            meters={"graph_storage": _meter(329.0)},
+        )
+    message = str(caught.value)
+    lowered = message.lower()
+    assert "cold nodes are automatically evicted" not in lowered
+    assert "projection cache updates pause over this threshold" in lowered
+    assert f"eviction threshold {hard_stop:g}" in message
+
+
+def test_derived_layer_copy_does_not_promise_eviction_when_usage_signal_is_off(
+        monkeypatch):
+    """Armed eviction with the live meter on still must not promise
+    auto-eviction when the sanctioned usage signal is disabled."""
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "1")
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "0")
     band = next(d for d in DIMENSIONS
                 if d.dimension == "graph_storage").cap_band
     hard_stop = 102 * band.refuse_at
