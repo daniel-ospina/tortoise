@@ -2369,7 +2369,7 @@ _UNCHARGED_STATIC_SLOTS: dict[str, dict[str, str]] = {
         #: (a small static figure — the envelope is its bulk) rather than
         #: perturbing a published bundle.
         "embed_list_json": (
-            "the EMPTY list render (`{}`) inside its #10311/#10365 envelope; "
+            "the EMPTY list render (`{}`) inside its #10365 envelope; "
             "the real list is the solved embed row, which subtracts this "
             "render"),
         #: 0 tokens/call: a blank body renders as the EMPTY STRING (#10311
