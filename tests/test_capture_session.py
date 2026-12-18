@@ -7174,36 +7174,185 @@ def test_the_in_flight_409_is_NOT_written_to_the_org_last_error_on_the_mcp_surfa
     assert st.get("session_capture_last_error_claude") is None
 
 
-def test_mcp_capture_missing_max_sessions_fails_closed(tmp_path, monkeypatch):
-    """#4010: the capture bridge carries `max_sessions` only when it is
-    actually PRESENT, so a keyless limits dict reaches the sessions gate and
-    fails closed (#310 GAP-B) rather than being normalized to unlimited.
+def _override_capture_org(org: dict):
+    """Temporarily serve `org` as the authenticated team for /v1/sessions."""
+    from contextlib import contextmanager
 
-    This is the degraded `mcp_auth` shape — `{"org_id": ...}` after a
-    registry resolution failure. Mutation this REDs:
-    `org["max_sessions"] = limits.get("max_sessions")`, which would turn a
-    failed resolution into a SUCCESSFUL unlimited capture — the exact
-    fail-open class #4010 removes, and it would make MCP succeed where REST
-    returns 500 for the same dict.
+    @contextmanager
+    def _ctx():
+        previous = app.dependency_overrides.get(get_current_org)
+        app.dependency_overrides[get_current_org] = lambda: dict(org)
+        try:
+            yield
+        finally:
+            if previous is None:
+                app.dependency_overrides.pop(get_current_org, None)
+            else:
+                app.dependency_overrides[get_current_org] = previous
+
+    return _ctx()
+
+
+def test_capture_missing_max_points_fails_closed(consent_client, monkeypatch):
+    """#10133: the capture door's fail-closed limits-presence check binds on
+    `max_points` — the limit that actually binds on this lane — and runs on
+    EVERY capture path: normal, extraction-disabled store-only (#4258), keyless
+    store-only (#3892) and an unreadable value.
+
+    A degraded limits dict missing `max_points` must 500 (`Quota check failed`),
+    never silently become unlimited; `max_sessions` is not consulted (sessions
+    are unlimited for every tier, #4010).
+    """
+    _opt_in()
+    degraded = {k: v for k, v in _CONSENT_TEAM.items() if k != "max_points"}
+
+    # (1) normal capture (extraction armed, estimate gate above passes)
+    with _override_capture_org(degraded):
+        r = consent_client.post(
+            "/v1/sessions",
+            json={"conversation": _CONV, "session_id": "s-degraded-normal",
+                  "harness": "claude"})
+    assert r.status_code == 500, r.text
+    assert "max_points" in _detail_text(r), r.text
+
+    # (2) extraction-disabled store-only (#4258)
+    _ha._update_onboarding_state(_CONSENT_TEAM["org_id"], capture_extract=False)
+    with _override_capture_org(degraded):
+        r = consent_client.post(
+            "/v1/sessions",
+            json={"conversation": _CONV, "session_id": "s-degraded-disabled",
+                  "harness": "claude"})
+    assert r.status_code == 500, r.text
+    assert "max_points" in _detail_text(r), r.text
+
+    # (3) keyless store-only (#3892): no provider key and no mock seam
+    for env_name in (*provider_routing_env_names(), "TORTOISE_SESSION_LLM_MOCK"):
+        monkeypatch.delenv(env_name, raising=False)
+    with _override_capture_org(degraded):
+        r = consent_client.post(
+            "/v1/sessions",
+            json={"conversation": _CONV, "session_id": "s-degraded-keyless",
+                  "harness": "claude"})
+    assert r.status_code == 500, r.text
+    assert "max_points" in _detail_text(r), r.text
+
+    # (4) an unreadable max_points value is the same fail-closed class (#4051)
+    unreadable = {**_CONSENT_TEAM, "max_points": "not-a-number"}
+    with _override_capture_org(unreadable):
+        r = consent_client.post(
+            "/v1/sessions",
+            json={"conversation": _CONV, "session_id": "s-degraded-unreadable",
+                  "harness": "claude"})
+    assert r.status_code == 500, r.text
+    assert "max_points" in _detail_text(r), r.text
+
+    assert _session_count() == 0, (
+        "a fail-closed limits refusal must write no Session on any path")
+
+
+def test_capture_valid_limits_omitting_max_sessions_succeeds(consent_client):
+    """#10133: a valid limits dict that OMITS `max_sessions` (the vacuous
+    `sessions` proxy is gone) succeeds cleanly on normal and store-only paths,
+    with no 500."""
+    _opt_in()
+    no_sessions_key = {
+        k: v for k, v in _CONSENT_TEAM.items() if k != "max_sessions"}
+
+    with _override_capture_org(no_sessions_key):
+        r = consent_client.post(
+            "/v1/sessions",
+            json={"conversation": _CONV, "session_id": "s-nosessions-normal",
+                  "harness": "claude"})
+    assert r.status_code == 200, r.text
+
+    _ha._update_onboarding_state(_CONSENT_TEAM["org_id"], capture_extract=False)
+    with _override_capture_org(no_sessions_key):
+        r = consent_client.post(
+            "/v1/sessions",
+            json={"conversation": _CONV_B,
+                  "session_id": "s-nosessions-store-only",
+                  "harness": "claude"})
+    assert r.status_code == 200, r.text
+    assert _session_count() == 2, "both captures must have been stored"
+
+
+def test_capture_allowance_gate_still_enforced_after_sessions_proxy_removed(
+        consent_client):
+    """#10133: removing the vacuous `sessions` call must NOT drop the
+    ruled-dimension ALLOWANCE gate on capture. With `max_extraction_tokens: 0`
+    armed (the `capture_extraction` dimension is gated on `sessions`), even a
+    store-only capture — which skips the points estimate gate — is refused with
+    the 402 naming the dimension."""
+    _opt_in()
+    _ha._update_onboarding_state(_CONSENT_TEAM["org_id"], capture_extract=False)
+    armed = {**_CONSENT_TEAM, "max_extraction_tokens": 0}
+    with _override_capture_org(armed):
+        r = consent_client.post(
+            "/v1/sessions",
+            json={"conversation": _CONV,
+                  "session_id": "s-allowance-store-only", "harness": "claude"})
+    assert r.status_code == 402, r.text
+    assert "capture_extraction" in _detail_text(r), r.text
+    assert _session_count() == 0, "a refusal must write no Session"
+
+
+def test_capture_replay_remains_ungated_by_max_points_estimate(consent_client):
+    """#10133: a replay (zero new writes) is never 402-blocked by the
+    `max_points` estimate gate — the capture door's new presence check only
+    validates the limit, it does not count or refuse on it."""
+    _opt_in()
+    payload = {"conversation": _CONV, "session_id": "s-replay-maxpoints",
+               "harness": "claude"}
+    r1 = consent_client.post("/v1/sessions", json=payload)
+    assert r1.status_code == 200, r1.text
+    # A valid, readable, exhausted cap: a fresh capture would 402, but a replay
+    # skips the estimate gate and must succeed.
+    with _override_capture_org({**_CONSENT_TEAM, "max_points": 0}):
+        r2 = consent_client.post("/v1/sessions", json=payload)
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["extraction_mode"] == "replayed", r2.json()
+    assert _session_count() == 1, "a replay must mint zero new Sessions"
+
+
+def test_mcp_capture_missing_max_points_fails_closed(tmp_path, monkeypatch):
+    """#10133: the MCP capture bridge carries `max_points` only when the
+    resolved limits dict actually carries it, so a degraded dict fails closed
+    (500 naming `max_points`) instead of becoming an unlimited capture — while
+    a valid dict that merely omits `max_sessions` succeeds.
+
+    Mutation this REDs: synthesize `max_points` in the bridge
+    (`org["max_points"] = limits.get("max_points")`) and the degraded leg
+    serves an unlimited capture.
     """
     from tortoise.mcp_auth import _current_org_id, _current_org_limits
     from tortoise.mcp_server import tortoise_session_capture
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
-    with patched_tortoise_sdk(str(tmp_path / "mcp-keyshape.db")):
-        _provision_team("team-1727-keyshape")
-        tok_t = _current_org_id.set("team-1727-keyshape")
-        # `max_sessions` deliberately ABSENT — not set to None.
-        tok_l = _current_org_limits.set(
-            {"org_id": "team-1727-keyshape", "tier": "free",
-             "max_points": 100000})
+    org_id = "team-10133-mcp"
+    with patched_tortoise_sdk(str(tmp_path / "mcp-10133.db")):
+        _provision_team(org_id)
+        tok_t = _current_org_id.set(org_id)
+        # Degraded `mcp_auth` shape: no resolved limit at all.
+        tok_l = _current_org_limits.set({"org_id": org_id, "tier": "free"})
         try:
             result = tortoise_session_capture(
-                conversation=_CONV, harness="pi", session_id="s-keyshape")
+                conversation=_CONV, harness="pi", session_id="s-10133-degraded")
         finally:
-            _current_org_id.reset(tok_t)
             _current_org_limits.reset(tok_l)
-    assert result.get("status") == 500, result
-    assert "max_sessions" in str(result.get("error", "")), result
+        assert result.get("status") == 500, result
+        assert "max_points" in str(result.get("error", "")), result
+
+        # Valid limits dict that omits `max_sessions` (sessions unlimited,
+        # #4010): succeeds with no 500.
+        tok_l = _current_org_limits.set(
+            {"org_id": org_id, "tier": "free", "max_points": 100000})
+        try:
+            ok = tortoise_session_capture(
+                conversation=_CONV, harness="pi", session_id="s-10133-ok")
+        finally:
+            _current_org_limits.reset(tok_l)
+            _current_org_id.reset(tok_t)
+    assert not ok.get("error"), ok
+    assert ok.get("session_id") == "s-10133-ok", ok
 
 
 def test_mcp_capture_bridge_carries_the_allowance_keys(tmp_path, monkeypatch):
@@ -7213,7 +7362,7 @@ def test_mcp_capture_bridge_carries_the_allowance_keys(tmp_path, monkeypatch):
 
     Mutation this REDs: delete the `for _key in ALLOWANCE_KEYS.values()` loop in
     `tortoise_session_capture`, and a configured `max_extraction_tokens` never
-    reaches `_check_org_limit(org, "sessions")`, so an over-allowance capture is
+    reaches `quota.enforce_capture_limits`, so an over-allowance capture is
     served instead of refused.
     """
     from tortoise.mcp_auth import _current_org_id, _current_org_limits

@@ -287,8 +287,9 @@ def test_capture_sessions_gate_allowance_read_is_off_the_event_loop(
     """#9567 D12 (review round 10): the REST capture gate's allowance fill must
     not run its control-plane read ON the event loop.
 
-    ``_check_org_limit(org, "sessions")`` now FILLS any missing allowance key
-    from ``quota.resolve_org_limits`` — a SYNC read (``_orgs_row_fail_soft``
+    ``_check_capture_limits_off_loop`` (#10133 — the capture door's gate,
+    which replaced the vacuous ``sessions`` proxy) FILLS any missing allowance
+    key from ``quota.resolve_org_limits`` — a SYNC read (``_orgs_row_fail_soft``
     → ``httpx`` with a retry ladder under schema drift, or
     ``_make_sdk(namespace="registry")`` + a ``Team`` query). Pre-change that
     call did NO I/O at all (every resolver supplies ``max_sessions: None``, so
@@ -390,12 +391,12 @@ def test_capture_sessions_gate_carry_rides_its_own_substrate_lane(
     # carry FIRST. In Supabase mode the same code sends the carry to `_cp_offload`,
     # so the control-plane half is pinned at the seam instead of behind a whole
     # route: ``test_the_points_door_carries_the_allowance_on_the_control_plane_lane``
-    # and ``test_the_sessions_door_carries_the_allowance_on_the_control_plane_lane``
+    # and ``test_the_capture_door_carries_the_allowance_on_the_control_plane_lane``
     # (both in ``tests/test_allowance_gate.py``, one per gated door, mode patched).
     relevant = [(pool, op) for (pool, op) in seen
-                if op.startswith("check_org_limit.sessions")]
-    assert relevant == [("graph", "check_org_limit.sessions.allowance_carry"),
-                        ("graph", "check_org_limit.sessions")], (relevant, seen)
+                if op.startswith("check_capture_limits")]
+    assert relevant == [("graph", "check_capture_limits.allowance_carry"),
+                        ("graph", "check_capture_limits")], (relevant, seen)
 
 
 def test_the_capture_door_hands_the_carry_its_own_503_factory(client,
@@ -419,8 +420,8 @@ def test_the_capture_door_hands_the_carry_its_own_503_factory(client,
     sibling seam test; this one pins that the capture route reaches it.
 
     Mutation this REDs: drop ``unavailable=_capture_control_plane_unavailable``
-    from the door's ``_check_org_limit_off_loop`` call and ``seen["sessions"]``
-    is ``[None]``.
+    from the door's ``_check_capture_limits_off_loop`` call and
+    ``seen["sessions"]`` is ``[None]``.
     """
     import tortoise.hosted_api as ha
 

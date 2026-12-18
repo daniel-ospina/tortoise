@@ -15309,6 +15309,50 @@ def _carry_allowances(org: dict, resource: str) -> dict:
     return carry_resolved_allowances(org)
 
 
+def _run_quota_gate(org_id: str | None, resource: str, gate):
+    """Run one quota gate and map its two documented faults to the HTTP contract.
+
+    ONE construction site for both bodies so a gate (and its off-loop twin) can
+    never answer one fault with two different responses (#9567 review round 12):
+    a ``QuotaExceededError`` becomes the structured 402, and a ``QuotaCheckError``
+    becomes the documented fail-closed 500 through ``_raise_quota_check_failed``.
+    Shared by ``_check_org_limit`` and the capture door's
+    ``_check_capture_limits`` (#10133).
+    """
+    from tortoise.quota import (
+        QuotaCheckError,
+        QuotaExceededError,
+        quota_refusal_payload,
+    )
+    try:
+        return gate()
+    except QuotaExceededError as e:
+        # #4614: the refusal is a STRUCTURED, distinguishable state — a `code`
+        # plus the resource/used/limit the gate actually compared — not the
+        # bare prose string it was. A prose-only detail forced every consumer
+        # to match the message text, which our own clients are documented as
+        # forbidden from doing (`capture_spool.classify_failure`: "a
+        # capacity/billing refusal is a category, not a string"). The prose
+        # survives as `detail["message"]`, so #2789-aware readers
+        # (`website/apps/dashboard/src/main.jsx`'s `api()`, which maps
+        # `detail.message` -> `err.message`) are unaffected.
+        raise HTTPException(  # noqa: B904
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        )
+    except QuotaCheckError as e:
+        # The REFUSING SITE already logged at ERROR level — `_count_resource`
+        # for a counting failure (#686), the limit validation for an
+        # UNREADABLE limit (#4051, on BOTH the generic path and the `documents`
+        # derived branch) or a MISSING one (#4051 review round 5), the
+        # allowance-gate IMPORT guard in `_carry_allowances` (#9567), and
+        # `tortoise.allowance_gate` for every fail-closed refusal it raises.
+        # ``_raise_quota_check_failed`` only records the HTTP context, so the
+        # fault is never double-logged — and the off-loop twin emits the SAME
+        # body, because one fault must not have two answers (#9567 round 12).
+        _raise_quota_check_failed(org_id, resource, e)
+
+
 def _check_org_limit(org: dict, resource: str, *,
                      slot_credit: int = 0, sdk=None,
                      truth_carried: bool = False):
@@ -15410,8 +15454,10 @@ def _check_org_limit(org: dict, resource: str, *,
     * the async POINTS doors ride ``_check_org_limit_off_loop``, which hoists
       the fill onto ``_cp_offload``/``_graph_offload`` by substrate and then
       submits the count to the graph pool, as ``check_org_limit.points``;
-      the capture door rides the same twin as
-      ``check_org_limit.sessions`` (#9567 round 10 → main-repair 2026-11-04);
+      the capture door rides ``_check_capture_limits_off_loop`` (same
+      substrate split, ``quota.enforce_capture_limits``; #10133 replaced the
+      vacuous ``sessions`` proxy there — #9567 round 10 → main-repair
+      2026-11-04);
     * the DOCUMENTS door does NOT use this function or that seam: it calls
       ``enforce_org_limit(limits, "documents", …)`` directly, on a limits dict
       its caller resolved inline (``resolve_org_limits`` on the event loop, in
@@ -15489,13 +15535,9 @@ def _check_org_limit(org: dict, resource: str, *,
     # returns the dict UNCHANGED when the resolver has no record for this org
     # (`quota.OrgNotFoundError`) — nothing to arm, and the absence is the gate's
     # own "unconfigured = unlimited" default (#9567 review round 11).
-    from tortoise.quota import (
-        QuotaCheckError,
-        QuotaExceededError,
-        enforce_org_limit,
-        quota_refusal_payload,
-    )
-    try:
+    from tortoise.quota import enforce_org_limit
+
+    def _gate():
         # ⚠️ The allowance gate's IMPORT and CARRY live INSIDE this ``try``
         # (review round 10), factored into ``_carry_allowances`` so the off-loop
         # twin below runs the SAME code on a different lane. They used to sit
@@ -15505,7 +15547,7 @@ def _check_org_limit(org: dict, resource: str, *,
         # capture reported as failed with "internal capture error", i.e. OUR
         # fault presented as THEIR write failing — the #4051 class this module
         # promises never to produce.
-        org = _carry_allowances(org, resource)
+        carried = _carry_allowances(org, resource)
         # #4051 + #10180: the points/sessions/documents counts are TENANT-graph
         # counts, so the SDK they run against decides WHICH graph the cap is
         # measured on. Two orthogonal ways that went wrong, both closed by
@@ -15543,36 +15585,12 @@ def _check_org_limit(org: dict, resource: str, *,
         # `max_points`, so an eager resolve was measured as 0 -> 1 `_make_sdk` per
         # capture, 764 us of it embedded, on the event loop — for a count that
         # never ran. A caller that DOES pass `sdk=` has already paid it.
-        cache_fold = enforce_org_limit(
-            org, resource, slot_credit=slot_credit, sdk=sdk,
+        return enforce_org_limit(
+            carried, resource, slot_credit=slot_credit, sdk=sdk,
             truth_carried=truth_carried,
             sdk_factory=(None if sdk is not None
-                         else (lambda: _gate_sdk_for(org, resource))))
-    except QuotaExceededError as e:
-        # #4614: the refusal is a STRUCTURED, distinguishable state — a `code`
-        # plus the resource/used/limit the gate actually compared — not the
-        # bare prose string it was. A prose-only detail forced every consumer
-        # to match the message text, which our own clients are documented as
-        # forbidden from doing (`capture_spool.classify_failure`: "a
-        # capacity/billing refusal is a category, not a string"). The prose
-        # survives as `detail["message"]`, so #2789-aware readers
-        # (`website/apps/dashboard/src/main.jsx`'s `api()`, which maps
-        # `detail.message` -> `err.message`) are unaffected.
-        raise HTTPException(  # noqa: B904
-            status_code=402,
-            detail=quota_refusal_payload(e),
-        )
-    except QuotaCheckError as e:
-        # The REFUSING SITE already logged at ERROR level — `_count_resource`
-        # for a counting failure (#686), the limit validation for an
-        # UNREADABLE limit (#4051, on BOTH the generic path and the `documents`
-        # derived branch) or a MISSING one (#4051 review round 5), the
-        # allowance-gate IMPORT guard in `_carry_allowances` (#9567), and
-        # `tortoise.allowance_gate` for every fail-closed refusal it raises.
-        # ``_raise_quota_check_failed`` only records the HTTP context, so the
-        # fault is never double-logged — and the off-loop twin emits the SAME
-        # body, because one fault must not have two answers (#9567 round 12).
-        _raise_quota_check_failed(org_id, resource, e)
+                         else (lambda: _gate_sdk_for(carried, resource))))
+    cache_fold = _run_quota_gate(org_id, resource, _gate)
     # #13134: the gate's cache-fold verdict, threaded OUT rather than only left
     # in this context's ContextVar. The capture door's FOLD runs in a different
     # context (a capture-pool submission under a copy of the request's), so a
@@ -15746,6 +15764,63 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     return await _graph_offload(
         lambda: _check_org_limit(carried, resource, sdk=sdk,
                                  truth_carried=truth_carried), op=op)
+
+
+def _check_capture_limits(carried: dict, *, sdk=None,
+                          truth_carried: bool = False):
+    """The CAPTURE door's org gate (#10133) — see ``quota.enforce_capture_limits``.
+
+    Replaces the vacuous ``_check_org_limit_off_loop(org, "sessions", ...)``
+    this door used to make. Since #4010 every resolver supplies
+    ``max_sessions: None``, so that call could never 402 — its only remaining
+    work was the #310 fail-closed limits-presence contract (now re-pointed at
+    ``max_points``, the limit that actually binds on capture) and the
+    ruled-dimension ALLOWANCE gate on the ``sessions`` resource
+    (``graph_storage`` #13134 and ``capture_extraction``). Both live in
+    ``quota.enforce_capture_limits``, so this door shares ONE refusal mapping
+    (``_run_quota_gate``) and ONE off-loop seam with the points doors.
+
+    ``resource="points"`` names the limit whose readability/presence this gate
+    fails closed on; the 500 body carries the error text the gate itself
+    composed (e.g. ``team limits missing max_points for resource 'points'``).
+    """
+    org_id = carried.get("org_id")
+    if not org_id:
+        return None
+    from tortoise.quota import enforce_capture_limits
+
+    return _run_quota_gate(
+        org_id, "points",
+        lambda: enforce_capture_limits(
+            carried, sdk=sdk, truth_carried=truth_carried))
+
+
+async def _check_capture_limits_off_loop(org: dict, *,
+                                         op: str = "check_capture_limits",
+                                         sdk=None, unavailable=None,
+                                         truth_carried: bool = False):
+    """``_check_capture_limits`` for the CAPTURE door — each read on ITS lane.
+
+    Same substrate split as ``_check_org_limit_off_loop`` (#9567 review rounds
+    12/13): the allowance CARRY (``quota.resolve_org_limits``) is a
+    control-plane read, so it rides ``_cp_offload`` in Supabase mode and
+    ``_graph_offload`` in registry/self-host mode (the registry IS the graph
+    connection, #3718); the allowance METER / graph-storage seams then ride
+    ``_graph_offload`` alone. The fail-closed presence check on ``max_points``
+    reads nothing but the dict, and runs inside that same graph submission with
+    the allowance gate so one fault still has one answer.
+
+    ``unavailable`` (#10967) reaches the CARRY only: the capture door passes its
+    own capture-shaped factory (``_capture_control_plane_unavailable``) so a
+    control-plane stall is not rendered as a sign-in failure. The latent
+    ``capture_extraction`` meter residual inside the graph submission is #10949
+    (unchanged).
+    """
+    carried = await _carry_allowances_off_loop(org, "sessions", op=op,
+                                              unavailable=unavailable)
+    return await _graph_offload(
+        lambda: _check_capture_limits(carried, sdk=sdk,
+                                      truth_carried=truth_carried), op=op)
 
 
 def _ingest_rate_limited(admission, *, resource: str) -> HTTPException:
@@ -28783,8 +28858,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # #3892: a keyless capture mints ZERO non-episodic points (only the
     # episodic turn Points, which the points quota excludes), so the
     # extraction estimate must not 402-block it — same rationale as the
-    # replay skip above. `_check_org_limit(org, "sessions")` still runs, but
-    # sessions are unlimited since #4010, so it is vacuous in practice.
+    # replay skip above. The capture door's limits gate
+    # (`_check_capture_limits_off_loop`, #10133) still runs on this path, but it
+    # binds fail-closed on `max_points` presence + the allowance dimensions;
+    # the vacuous `max_sessions` check is gone (#4010).
     if (not session_existed or retry_failed_capture) and not store_only:
         est = _session_extraction_estimate(windowed)
         from tortoise.quota import count_org_usage
@@ -28942,112 +29019,42 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 detail=f"Quota check failed ({_ref}). Quote the reference if "
                        f"you report this.") from None
 
-    # ⚠️ #10133 — the SAME VACUOUS PROXY the commit lane lost in #4051: since
-    # #4010 every resolver supplies `max_sessions: None`, so the COUNTING half
-    # of this call can never 402 (it does not even count). It is NOT the
-    # org-limit gate for this lane; the binding one is the points ESTIMATE gate
-    # above, which is conditional on
-    # `(not session_existed or retry_failed_capture) and not store_only`. What
-    # this call still does is refuse (500) a limits dict with no `max_sessions`
-    # key at all — the #310 GAP-B presence check the MCP capture bridge relies on
-    # (`tests/test_capture_session.py::test_mcp_capture_missing_max_sessions_fails_closed`).
-    # Removing it needs that contract re-pointed at `max_points` AND a decision
-    # for the store-only lanes, so it is tracked separately rather than copied
-    # half-way here.
+    # ── #10133: THE CAPTURE DOOR'S ORG GATE (was: `_check_org_limit(org,
+    # "sessions")`) ────────────────────────────────────────────────────────────
+    # The old call was the same VACUOUS PROXY the commit lane lost in #4051:
+    # since #4010 every resolver supplies `max_sessions: None`, so its counting
+    # half could never 402 (it did not even count). Its two real duties are
+    # kept, and only the first is re-pointed:
     #
-    # ⚠️ #9567 D12 (review round 10) — OFF THE LOOP. This call is no longer the
-    # zero-I/O vacuous proxy the paragraph above describes: on the doors the
-    # allowance gate declares (`ALLOWANCE_GATED_RESOURCES`) it now FILLS any
-    # missing allowance key from `quota.resolve_org_limits` — a SYNC
-    # control-plane read (`_orgs_row_fail_soft` → `httpx` with a retry ladder
-    # under schema drift, or `_make_sdk(namespace="registry")` + a `Team`
-    # query). Run inline it would park the single uvicorn worker on every REST
-    # capture — including the store-only (#3892/#4258) and replay lanes that
-    # reach here having done NO other I/O — the #2988/#3498 class this file
-    # offloads at its other request doors. (No line pointer here on purpose:
-    # ``create_api_key`` AND ``rotate_api_key`` still run their ``api_keys``
-    # count INLINE on the loop — one root, #10954 — so a bare ``see :NNNN``
-    # would point a reader at a counter-example
-    # to this sentence, and a line number drifts on the next PR anyway.)
+    #   1. The #310 GAP-B fail-closed limits-presence contract now binds on
+    #      `max_points` — the limit that actually binds on this lane — and runs
+    #      on EVERY capture path (normal, store-only #3892/#4258, replay and
+    #      the MCP capture bridge), so a degraded limits dict still 500s
+    #      instead of becoming unlimited. A valid dict that merely omits
+    #      `max_sessions` (or carries `None`) succeeds cleanly. The points
+    #      ESTIMATE gate above (`count + est > max_points`) stays conditional on
+    #      `(not session_existed or retry_failed_capture) and not store_only`:
+    #      a replay writes no non-episodic points and must never 402.
+    #   2. The ruled-dimension ALLOWANCE gate on the `sessions` resource
+    #      (`graph_storage` #13134, `capture_extraction`) still runs on every
+    #      capture path — including store-only and replay — through
+    #      `quota.enforce_capture_limits`, which shares the SAME
+    #      `_enforce_ruled_allowances` helper as `quota.enforce_org_limit`.
+    #      Removing the sessions call therefore does NOT drop the MB cap check.
     #
-    # ⛔ "Off the loop" is not the whole rule (main-repair, 2026-11-04, after
-    # the #9567 round-12/13 pool split landed): `asyncio.to_thread` runs the
-    # call on the LOOP'S DEFAULT EXECUTOR, which carries this file's graph-lane
-    # work (`_commit_sync`, `_seed_demo_sync`). The gate's TWO ALLOWANCE reads
-    # sit on TWO substrates — the allowance CARRY is a control-plane read, the
-    # COUNT is a graph read — and round 12's rule is that a read is submitted to
-    # the pool ITS OWN substrate lives in. (For `sessions` there is also a THIRD
-    # read — the extractor's meter, riding INSIDE the count's graph submission.
-    # It is latent and is the SECOND DECLARED RESIDUAL below, filed as #10949,
-    # so "two reads" is exact about this seam and not about the whole gate.)
-    # Submitted as one blob to the default executor, a control-plane stall
-    # occupied a slot that the commit lane needs, and it answered
-    # `500 "Quota check failed"` where the identical stall on `/v1/points`
-    # answers `503 control_plane_unavailable` — one fault, two bodies, across
-    # two gated doors of one seam. So this door uses
-    # the SAME seam as the points doors (`_check_org_limit_off_loop`): carry on
-    # `_cp_offload`/`_graph_offload` by substrate, then the count on the graph
-    # pool. The CONTEXT story, stated exactly (review cycle 2 corrected an
-    # earlier over-claim): the COUNT and the registry-mode CARRY ride
-    # `_graph_offload`, which applies `confine_context` — the caller's
-    # contextvars reach them. The SUPABASE carry rides `_cp_offload`, whose
-    # control-plane pool does NOT copy the context, and needs none: the org id
-    # travels in the dict argument, and `supabase_control` declares no
-    # ContextVar. Safe on the MCP path for the same reason as before (the impl
-    # is awaited under its own loop in a worker thread).
-    # #8906: `sdk=` is passed for the same reason as the points doors — this is a
-    # TENANT-GRAPH resource, so an omitted sdk makes `_count_resource` mint
-    # `org_{org_id}` (the org DEFAULT graph) while a graph-bound key's Sessions
-    # land in its own `graph_namespace`. Vacuous TODAY only because every
-    # resolver emits `max_sessions: None` (#4010), so `enforce_org_limit` returns
-    # before counting; the moment a finite session cap ships, an omitted sdk
-    # re-arms #8906 on this door. Count on the handle the capture writes through.
-    # The seam forwards `sdk` verbatim to the count.
-    #
-    # ✅ RESOLVED (#10967) — retitled deliberately. This block used to be headed
-    # "⚠️ DECLARED RESIDUAL", and a reader scanning the gate for open residuals
-    # rightly stopped at the warning; the diagnosis that follows is still exact,
-    # so it is kept, with the fix appended rather than substituted.
-    #
-    # [was: DECLARED RESIDUAL, main-repair review cycle 1, P2] In Supabase mode the
-    # carry's bound miss now raises `_control_plane_unavailable()`, whose
-    # `message` is the SIGN-IN copy ("Sign-in is temporarily unavailable …", the
-    # copy-string contract with website/apps/dashboard/public/signup.html) — and
-    # this route records that message as the capture's last error
-    # (`_record_capture_last_error`). So a QUOTA stall on a capture renders as a
-    # sign-in failure. That copy is a repo-wide contract owned by the mint/claim
-    # path, so this repair does not unilaterally re-word it; the honest fix is a
-    # capture-shaped `unavailable=` factory threaded through
-    # `_carry_allowances_off_loop` (which already accepts one at `_cp_offload`),
-    # and it is named here rather than left for someone to discover from a
-    # dashboard line. Filed as #10967 (review cycle 6 required the id next to
-    # the claim, not only the diagnosis). The `error_code`
-    # (`control_plane_unavailable`) is correct either way.
-    #
-    # ✅ FIXED (#10967): that factory now exists — `_capture_control_plane_unavailable`,
-    # passed below — so this door's stall says the capture was not stored instead
-    # of blaming sign-in. Kept as the record of WHY the body is lane-shaped; do
-    # not re-widen it to the shared sign-in copy to "simplify" the seam.
-    #
-    # ⚠️ SECOND DECLARED RESIDUAL (main-repair review cycle 3, P1): for
-    # `resource="sessions"` the gate has a THIRD read, and it is a control-plane
-    # read that rides the GRAPH pool. `capture_extraction` is gated on
-    # `resources={"sessions"}` and its meter is `metering.get_capture_usage`,
-    # which in Supabase mode does two PostgREST round trips
-    # (`org_metering_anchor` + `metering_get_capture_usage`) — and it runs inside
-    # the `_graph_offload` submission that carries the count. With no
-    # `max_extraction_tokens` armed (every production resolver today) the
-    # dimension is absent and nothing is read, so this is LATENT, not live; the
-    # day a token allowance ships, a control-plane stall inside that submission
-    # exceeds `graph_offload_timeout_s()`, abandons a graph-pool worker holding
-    # its slot, and refuses a legitimate capture with
-    # `503 graph_unavailable` — the wrong dependency's copy, the round-12
-    # inversion in miniature. The proper fix is NOT local to this door: it needs
-    # the configured `capture_extraction` reading resolved inside the same
-    # control-plane submission as the carry and handed down, which means
-    # threading `meters=` through `quota.enforce_org_limit` (it calls
-    # `enforce_allowances(limits, org_id=…, resource=…)` with no meter
-    # override). Filed rather than absorbed: #10949.
+    # OFF THE LOOP, ON ITS OWN SUBSTRATE'S LANE (#9567 D12 review round 10,
+    # main-repair 2026-11-04): the allowance CARRY (`quota.resolve_org_limits`)
+    # is a sync control-plane read, so `_check_capture_limits_off_loop` routes
+    # it through `_cp_offload` in Supabase mode and `_graph_offload` in
+    # registry/self-host mode (the registry IS the graph connection, #3718) —
+    # never the loop's default executor, which carries the commit/seed graph
+    # work. The allowance meters then ride `_graph_offload` alone. In Supabase
+    # mode a carry bound miss would otherwise raise the sign-in copy
+    # (`_control_plane_unavailable`) into the capture's last-error row; the door
+    # passes its own `_capture_control_plane_unavailable` factory (#10967). The
+    # latent `capture_extraction` meter read inside the graph submission (no
+    # production resolver arms a token allowance) remains the declared residual
+    # #10949.
     # ⛔ #13134 — THIS DOOR NOW DECLARES WHETHER ITS WRITE IS TRUTH-CARRIED, and
     # that declaration is MEASURED, not assumed. `graph_storage` gates
     # `sessions` too (it used to be a bypass: `enforce_allowances` returns
@@ -29128,8 +29135,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
 
     if clear_cache_fold_denial is not None:
         clear_cache_fold_denial()
-    _capture_cache_denial = await _check_org_limit_off_loop(
-        org, "sessions", op="check_org_limit.sessions", sdk=sdk,
+    _capture_cache_denial = await _check_capture_limits_off_loop(
+        org, op="check_capture_limits", sdk=sdk,
         unavailable=_capture_control_plane_unavailable,
         truth_carried=_capture_truth_carried)
     if _capture_cache_denial is not None:
