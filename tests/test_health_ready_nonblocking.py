@@ -1063,10 +1063,11 @@ _ONBOARDING_OFFLOAD_BOUNDARIES = OFFLOAD_BOUNDARY_CALLEES | frozenset({
 #: remains listed for its other reads and the WRITE path — not for leg 72, whose
 #: ``count_org_usage`` callee is no longer called on the loop. Burn down under #4625.
 _KNOWN_ONBOARDING_INLINE_RESIDUAL = frozenset({
-    # capture path — remaining reads + the WRITE path (the receipt/last-error
-    # writers and the onboarding jsonb read-modify-write); #4625 writes only.
+    # capture path — remaining reads + the WRITE path (the receipt writer and
+    # the onboarding jsonb read-modify-write); #4625 writes only.
+    # `_record_capture_last_error` is offloaded now (#13722), so its body runs
+    # on the capture-write pool and is no longer reachable on the loop.
     "_capture_session_impl",
-    "_record_capture_last_error",   # the last-error WRITE chain
     "_reconcile_capture_receipts",  # reached inline from delete_session
     "_get_onboarding_state", "_update_onboarding_state",
     # #8686: their sync registry legs. `_update_onboarding_state` and
@@ -1090,8 +1091,9 @@ _KNOWN_ONBOARDING_INLINE_RESIDUAL = frozenset({
     # path ("github_connected": False) reached inline, so the same bounded-
     # mutation caveat applies.
     "github_disconnect",
-    # install probe + indexing lanes (write-side onboarding mirrors).
-    "session_install_probe", "_run_indexing", "_run_docs_indexing",
+    # indexing lanes (write-side onboarding mirrors). `session_install_probe`
+    # is offloaded now (#13722) and removed from this residual.
+    "_run_indexing", "_run_docs_indexing",
     # sync seed helpers reached ON-LOOP from their async routes.
     "_run_onboarding_seed", "_run_starter_seed",
     # invitee member-progress arm (graph/onboarding write) — reached inline

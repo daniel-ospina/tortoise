@@ -5931,6 +5931,35 @@ def test_an_unserialisable_reader_value_still_gets_an_ANSWER():
         "the value is COERCED, not dropped: the operator still sees what it was")
 
 
+def test_loop_block_frames_keep_a_tortoise_caller_under_a_deep_client_stack(
+        monkeypatch):
+    """#13722: a deep stdlib/httpx stack must not drop the Tortoise caller."""
+    import traceback
+
+    stack = [
+        traceback.FrameSummary("/app/tortoise/hosted_api.py", 29067,
+                               "_capture_session_impl"),
+        traceback.FrameSummary("/app/tortoise/hosted_api.py", 27904,
+                               "capture_session"),
+    ]
+    stack += [
+        traceback.FrameSummary(
+            "/usr/lib/python3.12/site-packages/httpx/_client.py",
+            900 + i, "_send_handling_auth")
+        for i in range(20)
+    ]
+    stack.append(traceback.FrameSummary(
+        "/usr/lib/python3.12/ssl.py", 1118, "read"))
+    monkeypatch.setattr(monitoring.traceback, "extract_stack",
+                        lambda _frames: stack)
+
+    rendered = monitoring._format_frames(sys._getframe())
+    assert len(rendered) == monitoring.LOOP_BLOCK_FRAME_LIMIT, rendered
+    assert any("hosted_api.py" in frame and "capture_session" in frame
+               for frame in rendered), rendered
+    assert rendered[-1] == "ssl.py:1118 in read", rendered
+
+
 def test_stopping_the_app_clears_every_registered_reader():
     """A registered reader must not outlive the app that registered it.
 

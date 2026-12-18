@@ -16246,3 +16246,35 @@ class TestHostedErrorBoundary16026:
         finally:
             _ha_mod._INDEX_JOBS.pop(job_id, None)
             _ha_mod._INDEX_JOB_OWNERS.pop(job_id, None)
+
+
+def test_install_probe_cas_runs_off_the_event_loop(client, monkeypatch):
+    """#13722: POST /v1/sessions/install-probe runs its onboarding CAS off-loop.
+
+    The install probe is the session-start hook path; its
+    `_mutate_jsonb_state_cas` loop is synchronous PostgREST/graph I/O and must
+    not run on the single uvicorn loop. The response fields and the persisted
+    state stay byte-compatible.
+    """
+    seen: list[str] = []
+    real_read = _ha_mod._read_onboarding_state_and_version
+
+    def _record(org_id):
+        seen.append(threading.current_thread().name)
+        return real_read(org_id)
+
+    monkeypatch.setattr(_ha_mod, "_read_onboarding_state_and_version", _record)
+    r = client.post("/v1/sessions/install-probe",
+                    json={"harness": "pi", "scope": "workspace",
+                          "workspace_id": "ws_13722"})
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    assert body["harness"] == "pi", body
+    assert body["scope"] == "workspace", body
+    assert body["installed_scopes"] == "repo-only", body
+    assert body["workspace_count"] == 1, body
+    assert body["record_off_stamped"] is False, body
+    assert seen, "install-probe CAS read never ran — this run proves nothing"
+    assert all(name != "MainThread" for name in seen), seen
+    state = _ha_mod._get_onboarding_state(TEST_ORG_ID)
+    assert state.get("install_probe_pi") == body["probe_at"]

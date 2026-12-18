@@ -256,12 +256,12 @@ def test_capture_event_mint_runs_off_the_event_loop(client, llm_mock,
         "`record_projection.replay`, so it parks the single uvicorn worker's "
         "loop for seconds and every concurrent `/v1/search` accrues that time "
         "as `pre_handler` (#10893: measured 5.5 s with capture.in_flight 8/8)")
-    assert str(seen["thread"]).startswith("capture-extract"), (
-        f"the session Event mint ran on {seen['thread']!r}, not the dedicated "
+    assert str(seen["thread"]).startswith(
+        ("tortoise-capture-write", "capture-extract")), (
+        f"the session Event mint ran on {seen['thread']!r}, not a dedicated "
         "capture pool — a long or stalled write there would occupy the SHARED "
         "default executor's workers and starve every other `to_thread` caller "
-        "(#3060); `_run_off_loop(_CAPTURE_EXECUTOR, ...)` is the seam the two "
-        "calls beside it already use")
+        "(#3060/#13722): the record phase rides `_CAPTURE_WRITE_EXECUTOR`")
     assert str(seen["name"]).startswith("session_"), (
         f"the mint was handed {seen['name']!r} — the off-load must change WHERE "
         "the write runs, never WHAT it writes (#4014/#1727 byte-parity with "

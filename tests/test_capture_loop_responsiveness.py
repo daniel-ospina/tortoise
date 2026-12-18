@@ -2634,8 +2634,9 @@ def test_capture_write_does_not_scale_loop_blocking_with_turns(
     assert writer_threads, (
         "the hosted capture never called the shared turn writer — the turn "
         "store is forked again or the write did not happen (#3086)")
-    assert all(name.startswith("capture-extract") for name in writer_threads), (
-        f"the turn writer ran on {writer_threads!r}, not the dedicated capture "
+    assert all(name.startswith(("tortoise-capture-write", "capture-extract"))
+               for name in writer_threads), (
+        f"the turn writer ran on {writer_threads!r}, not a dedicated capture "
         f"pool — the per-turn graph work is back on the event loop (#3086)")
 
     # The store is ONE batched transaction whatever thread runs it: exactly one
@@ -3998,3 +3999,106 @@ def test_the_receipt_write_runs_on_the_capture_pool(client, monkeypatch):
         "`pre_handler` (#10893). No needle in this table can see this leg (its "
         "statement is lane-dependent, and it is never an `OnboardingState` "
         "MERGE), which is why it is recorded here")
+
+
+# ── #13722: record writes must not queue behind extractions ─────────────────
+
+def test_capture_record_write_completes_while_extraction_pool_is_saturated(
+        client, monkeypatch):
+    """#13722: the ACK-critical record write survives a saturated extraction pool.
+
+    Occupies every `_CAPTURE_EXECUTOR` worker with a gate-held task (the shape
+    a stalled LLM extraction has), then issues a real `POST /v1/sessions` and
+    requires it to answer 200 while those workers are STILL blocked and the
+    Session + turns to be readable. If `_write_session_and_turns` (or the
+    record-phase mint/`:Source`) were still queued on the extraction pool, the
+    request could not return until the gate released.
+    """
+    import tortoise.hosted_api as ha_mod
+
+    monkeypatch.setattr(ha_mod, "_capture_ack_grace_s", lambda _request: 0.0)
+    gate = threading.Event()
+    entered = [threading.Event()
+               for _ in range(ha_mod._CAPTURE_EXECUTOR._max_workers)]
+
+    def _block(ev):
+        ev.set()
+        gate.wait(30.0)
+
+    futures = [ha_mod._CAPTURE_EXECUTOR.submit(_block, ev) for ev in entered]
+    try:
+        for ev in entered:
+            assert ev.wait(5.0), "could not occupy every extraction worker"
+        sid = f"s-13722-saturated-{time.monotonic_ns()}"
+        result: dict = {}
+
+        def _post():
+            try:
+                result["resp"] = client.post(
+                    "/v1/sessions",
+                    json={"conversation": _CONV, "session_id": sid})
+            except BaseException as exc:
+                result["exc"] = exc
+
+        poster = threading.Thread(target=_post, daemon=True)
+        poster.start()
+        poster.join(timeout=10.0)
+        assert not poster.is_alive(), (
+            "POST /v1/sessions blocked while the extraction pool was "
+            "saturated — the record write is still queued behind extractions "
+            "(#13722)")
+        assert "exc" not in result, result
+        assert result["resp"].status_code == 200, result["resp"].text[:300]
+        detail = client.get(f"/v1/sessions/{sid}")
+        assert detail.status_code == 200, detail.text[:300]
+        assert detail.json().get("turns") == len(_CONV), detail.text[:300]
+    finally:
+        gate.set()
+        for fut in futures:
+            fut.result(timeout=5.0)
+    # Let the deferred extraction/tail drain before the next test resets globals.
+    deadline = time.monotonic() + 20.0
+    while (time.monotonic() < deadline
+           and (ha_mod._CAPTURE_IN_FLIGHT or ha_mod._CAPTURE_SESSIONS)):
+        time.sleep(0.05)
+
+
+def test_capture_last_error_recording_runs_off_the_event_loop(
+        client, monkeypatch):
+    """#13722: the per-capture last-error onboarding write is off MainThread."""
+    import tortoise.hosted_api as ha_mod
+
+    seen: list[tuple[str, str]] = []
+    real_write = ha_mod._update_onboarding_state
+
+    def _record(org_id, _echo=True, **fields):
+        for key, value in fields.items():
+            if key.startswith("session_capture_last_error"):
+                seen.append((threading.current_thread().name,
+                             "set" if value else "clear"))
+        return real_write(org_id, _echo=_echo, **fields)
+
+    monkeypatch.setattr(ha_mod, "_update_onboarding_state", _record)
+    # 1) successful capture -> the report half clears last-error off the loop.
+    ok = client.post("/v1/sessions",
+                     json={"conversation": _CONV, "harness": "claude"})
+    assert ok.status_code == 200, ok.text[:300]
+    deadline = time.monotonic() + 20.0
+    while (not any(kind == "clear" for _name, kind in seen)
+           and time.monotonic() < deadline):
+        time.sleep(0.05)
+    # 2) refused capture -> capture_session records last-error off the loop.
+    def _refuse(*_a, **_k):
+        raise ha_mod.HTTPException(status_code=402, detail="quota boom")
+
+    monkeypatch.setattr(ha_mod, "_capture_session_impl", _refuse)
+    refused = client.post(
+        "/v1/sessions",
+        json={"conversation": _CONV, "harness": "claude",
+              "session_id": "s-13722-last-error"})
+    assert refused.status_code == 402, refused.text[:300]
+    kinds = {kind for _name, kind in seen}
+    assert kinds == {"clear", "set"}, seen
+    assert all(name != "MainThread" for name, _kind in seen), seen
+    assert ha_mod._get_onboarding_state(TEST_ORG_ID).get(
+        "session_capture_last_error_claude") == "quota boom"
