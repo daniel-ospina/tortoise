@@ -1321,6 +1321,22 @@ class TestCoMentionIsNotContainment:
             "Compared with Harbor, Acme contains Quickstart.",
             "As opposed to Harbor, Acme includes Quickstart.",
             "Different from Harbor, Acme contains Quickstart.",
+            # Ordinary-verb coordinate clauses, leading adjunct PPs, possessive
+            # peer heads, and participial modifiers.
+            "Harbor contains features and Quickstart provides export.",
+            "Harbor contains features, and Quickstart provides export.",
+            "Harbor contains search, and Quickstart handles export.",
+            "In addition to Harbor, Acme contains Quickstart.",
+            "Besides Harbor, Acme contains Quickstart.",
+            "Building on Harbor, Acme contains Quickstart.",
+            "With Harbor as a baseline, Acme contains Quickstart.",
+            "For teams using Harbor, Acme includes Quickstart.",
+            "Harbor's competitors include Quickstart.",
+            "Harbor's rivals include Quickstart.",
+            "Quickstart belongs to Harbor's team.",
+            "Quickstart is inside Harbor's roadmap.",
+            "Harbor contains a feature powering Quickstart.",
+            "Harbor includes a tool replacing Quickstart.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1389,6 +1405,9 @@ class TestCoMentionIsNotContainment:
             "Harbor's catalog includes Quickstart.",
             "Harbor's feature set contains Quickstart.",
             "Harbor ships Quickstart as part of its offering.",
+            "Harbor contains capabilities including Quickstart.",
+            "Once installed, Harbor contains Quickstart.",
+            "When configured, Harbor contains Quickstart.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (

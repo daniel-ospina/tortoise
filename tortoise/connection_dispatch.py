@@ -1407,11 +1407,35 @@ _RELATIVE_MARKERS: frozenset[str] = frozenset({
     "which", "that", "who", "whose", "whom",
 })
 
+#: Containment participles that legitimately sit between the cue and the part
+#: ("capabilities including Quickstart") — other `-ing` forms mark a reduced
+#: relative ("a feature powering Quickstart") which scopes the part out.
+_ING_CONTAINMENT: frozenset[str] = frozenset({
+    "including", "comprising", "consisting", "containing",
+})
+
+#: Nouns a possessive container may modify and still name the container
+#: ("Harbor's features include Quickstart") — a relational/peer head
+#: ("Harbor's competitors", "Harbor's team") does not.
+_POSSESSIVE_PART_HEADS: frozenset[str] = frozenset({
+    "feature", "features", "catalog", "capability", "capabilities",
+    "product", "products", "suite", "set", "offering", "offerings",
+    "portfolio", "family", "range", "component", "components", "part",
+    "parts", "module", "modules", "tool", "tools", "functionality",
+    "platform",
+})
+
 
 def _crosses_relative(tokens: Sequence[str], a: int, b: int) -> bool:
-    """Does a relative-clause marker sit between positions ``a`` and ``b``?"""
+    """Does a relative/participial scope boundary sit between ``a`` and ``b``?"""
     lo, hi = (a, b) if a < b else (b, a)
-    return any(t in _RELATIVE_MARKERS for t in tokens[lo + 1:hi])
+    for token in tokens[lo + 1:hi]:
+        if token in _RELATIVE_MARKERS:
+            return True
+        if (len(token) > 4 and token.endswith("ing")
+                and token not in _ING_CONTAINMENT):
+            return True
+    return False
 
 
 def _anchor_matches(token: str, wanted: frozenset[str]) -> bool:
@@ -1419,6 +1443,21 @@ def _anchor_matches(token: str, wanted: frozenset[str]) -> bool:
     if token in wanted:
         return True
     return token.endswith("'s") and token[:-2] in wanted
+
+
+def _container_anchor_at(tokens: Sequence[str],
+                         wanted: frozenset[str]) -> list[int]:
+    """Container anchor positions; a possessive names the container only when
+    it modifies a part/collection head ("Harbor's features", not "Harbor's
+    competitors")."""
+    out: list[int] = []
+    for i, token in enumerate(tokens):
+        if token in wanted or (
+                token.endswith("'s") and token[:-2] in wanted
+                and i + 1 < len(tokens)
+                and tokens[i + 1] in _POSSESSIVE_PART_HEADS):
+            out.append(i)
+    return out
 
 
 def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
@@ -1530,8 +1569,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     continue
                 clause_spans.append((
                     ctoks,
-                    [i for i, t in enumerate(ctoks)
-                     if _anchor_matches(t, container_tokens)]
+                    _container_anchor_at(ctoks, container_tokens)
                     if container_present else [],
                     [i for i, t in enumerate(ctoks)
                      if _anchor_matches(t, part_tokens)] if part_present else [],
@@ -2021,8 +2059,30 @@ _CLAUSE_VERB_HINTS: frozenset[str] = frozenset({
     "is", "are", "was", "were", "be", "been", "being", "am",
     "has", "have", "had", "do", "does", "did", "will", "would",
     "can", "could", "may", "might", "must", "shall", "should",
-    "exists", "remain", "remains", "seem", "seems", "appear",
-    "appears", "works", "runs", "ships", "benefit", "benefits",
+})
+
+
+def _looks_like_verb(token: str) -> bool:
+    """Broad finite-verb signal for a conjunct follower: known auxiliaries /
+    cues plus ordinary 3rd-person, past and participial endings ("provides",
+    "handles", "generated")."""
+    if token in _CLAUSE_VERB_HINTS or token in _CONTAINMENT_VERB_CUES:
+        return True
+    if len(token) >= 4 and token.endswith(("ed", "ing")):
+        return True
+    return (len(token) >= 4 and token.endswith("s")
+            and not token.endswith(("ss", "'s")))
+
+
+#: Tokens that open a leading subordinate / adjunct phrase closed by a comma
+#: ("Once installed, Harbor contains …"; "In addition to Harbor, Acme …").
+_LEADING_PHRASE_STARTERS: frozenset[str] = frozenset({
+    "in", "besides", "with", "for", "on", "from", "by", "at", "as",
+    "building", "including", "given", "after", "before", "during",
+    "through", "without", "regarding", "concerning", "considering",
+    "when", "whenever", "once", "while", "whereas", "although",
+    "though", "if", "unless", "provided", "assuming", "until",
+    "wherever", "unlike", "like", "except", "excluding",
 })
 
 
@@ -2044,8 +2104,7 @@ def _split_clauses(chunk: str) -> list[str]:
     for i in range(1, len(parts), 2):
         delimiter, following = parts[i], parts[i + 1]
         tokens = set(_raw_token_seq(following))
-        has_finite = bool(tokens & (_CLAUSE_VERB_HINTS
-                                    | _CONTAINMENT_VERB_CUES))
+        has_finite = any(_looks_like_verb(t) for t in tokens)
         bare = delimiter.strip()
         if bare == ";":
             split = True
@@ -2055,7 +2114,7 @@ def _split_clauses(chunk: str) -> list[str]:
                 left_tokens & (CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED))
         elif bare == ",":
             left = _raw_token_seq(clauses[-1])
-            split = bool(left) and left[0] in _CONTAINMENT_CONTRAST
+            split = (bool(left) and left[0] in _LEADING_PHRASE_STARTERS)
         else:
             # A bare conjunction at the START of the sentence has no left
             # clause to split from; keeping it in-clause lets the leading-
