@@ -121,6 +121,22 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         ("we ship to northern europe", "we ship to asia"),
         ("the client approved the blue widget plan in the northern region",
          "the client rejected the blue widget plan quickly in the northern region"),
+        ("the contract requires fast delivery to depots if the build passes",
+         "the contract requires slow delivery to regional depots if the build passes"),
+        ("we ship widgets if the build doesn\u2019t pass",
+         "we ship widgets if the tests suite doesn't pass"),
+        ("the team provides a temperature log for every delivery and stores "
+         "crates in the northern depot",
+         "the team keeps a temperature log for every delivery and stores "
+         "crates in the northern depot"),
+        ("we ship widgets and crates to the northern depot",
+         "we ship crates to the northern depot daily"),
+        ("the cache is not the problem, we ship widgets and crates to the "
+         "northern depot",
+         "the cache is not the problem, we ship crates to the northern "
+         "depot daily"),
+        ("we add restaurant widgets across northern europe depots quickly",
+         "we add goal widgets across northern europe depots"),
         ("we shipped the order in the morning and the client confirmed receipt",
          "we cancelled the order quickly in the morning and the client confirmed receipt"),
         ("we choose ColdPath Logistics as our delivery partner",
