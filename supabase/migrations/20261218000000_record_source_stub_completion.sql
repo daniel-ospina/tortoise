@@ -17,11 +17,11 @@
 -- the row. It is a RECORD-ONLY column: `cache_projection._TABLE_BOOKKEEPING`
 -- classifies it as bookkeeping so it never becomes a `:Source` property.
 --
--- FALSE is an `_upsert_source` creator (`record_projection` writes it for a
--- `SourceCreated` record that does not state `_stub_completion`); TRUE is a
--- capture stub completion; NULL means "not stated" (rows written before this
--- migration, and rows from the other writer — `DocumentCreated`, whose live
--- clause does not carry the `_upsert_source` creator-only defaults).
+-- FALSE is an `_upsert_source` CREATE arm (the `SourceCreated` record states
+-- `_stub_completion=False` when the write found no node and ON CREATE ran);
+-- TRUE is a capture stub completion; NULL means "not stated" (rows written
+-- before this migration, an ON-MATCH `SourceCreated` over an existing node,
+-- and rows from the other writer — `DocumentCreated`).
 ALTER TABLE public.source
   ADD COLUMN IF NOT EXISTS stub_completion boolean;
 

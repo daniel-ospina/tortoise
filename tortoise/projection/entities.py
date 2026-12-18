@@ -2675,6 +2675,9 @@ class _EntityHandlers:
         # reason `_stub` (the Event stub discriminator) is in `_SUBJECT_HANDLED`
         # / `_OBJECT_HANDLED`, and it is not a declared node prop.
         "_stub_completion",
+        # #9710: the record-only column spelling / camelCase alias of the same
+        # discriminator — never a node property (same home as `_stub_completion`).
+        "stub_completion", "stubCompletion",
         # #9451: the SIBLING discriminator on the same `SourceCreated` record, and
         # for the same reason it belongs here — a payload key that decides replay
         # behaviour is server-managed, not a node property. Only

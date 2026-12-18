@@ -10502,6 +10502,15 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             "'_stub_completion' is a server-managed capture-completion "
             "discriminator and cannot be set via props."
         )
+    # #9710: the record-only COLUMN spelling is the same server-managed
+    # discriminator under its other name — neither it nor the camelCase form
+    # may be written through a props bag (the record then projects it as a
+    # graph prop, and the record layer reads it as the marker arm).
+    if "stub_completion" in props or "stubCompletion" in props:
+        raise ValueError(
+            "'stub_completion' is a server-managed record-only discriminator "
+            "and cannot be set via props."
+        )
     # #9451: the sibling key on the same `SourceCreated` record. It states that
     # the record's `ingestedAt` is the instant the write STORED (not the capture
     # clock), which is what licenses the fold's ON MATCH arm to apply it — so a
@@ -79547,6 +79556,12 @@ class TortoiseSDK:
                 "discriminator and cannot be set via props — it is set only "
                 "by the session-capture writer (#5097)."
             )
+        # #9710: the record-only column spelling of the same discriminator.
+        if "stub_completion" in props or "stubCompletion" in props:
+            raise ValueError(
+                "'stub_completion' is a server-managed record-only "
+                "discriminator and cannot be set via props (#9710)."
+            )
         # #9451: its sibling on the same record — `True` declares the record's
         # `ingestedAt` to be the instant the write STORED, which the fold's ON
         # MATCH arm then applies. Same class: a forged key moves a `:Source`'s
@@ -80209,8 +80224,17 @@ class TortoiseSDK:
             _src_ws: list = []
             _out_version = int((_stored_before or {}).get("version") or 1)
             if _stored_before is None or (not _old_hash and _new_hash):
+                # #9710: an explicit `_stub_completion=False` marks the CREATE
+                # arm (no node existed before the write), so the record layer
+                # can tell a creator row from an ON-MATCH `SourceCreated` over
+                # an existing stub/creator. The key is server-managed (already
+                # in `_META_KEYS` / `_RECORD_ONLY_KEYS` / the caller refusals),
+                # and `_upsert_source` reads it with `bool(...)` either way.
+                _create_marker = ({"_stub_completion": False}
+                                  if _stored_before is None else {})
                 _src_committed = self._emit_event(
-                    "SourceCreated", write_sink=_src_ws, **payload)
+                    "SourceCreated", write_sink=_src_ws,
+                    **{**payload, **_create_marker})
                 _out_version = int((_stored_before or {}).get("version") or 1)
             elif _new_hash and _new_hash != _old_hash:
                 _src_committed = self._emit_event(
@@ -80314,9 +80338,11 @@ class TortoiseSDK:
             _sd_src_emitted = False
             _sd_src_ok: bool | None = None
             if _sd_stored_src is None or (not _sd_old_hash and _sd_new_hash):
+                _sd_create_marker = ({"_stub_completion": False}
+                                     if _sd_stored_src is None else {})
                 _sd_src_ok = self._emit_event(
                     "SourceCreated", write_sink=_sd_src_ws, record_sink=_sd_src_rs,
-                    **_sd_payload,
+                    **{**_sd_payload, **_sd_create_marker},
                 )
                 _sd_src_emitted = True
             elif _sd_new_hash and _sd_new_hash != _sd_old_hash:
@@ -80491,7 +80517,9 @@ class TortoiseSDK:
                 # `test_a_stub_completion_still_emits_a_create`); a hashless
                 # re-check now falls through to the no-op test, which suppresses
                 # it only if the write really does leave the node unchanged.
-                self._emit_event("SourceCreated", **payload)
+                _create_marker = ({"_stub_completion": False}
+                                  if _stored_before is None else {})
+                self._emit_event("SourceCreated", **{**payload, **_create_marker})
             elif _new_hash and _new_hash != _old_hash:
                 # The version transition. `previousContentHash` is the whole
                 # point: it is what makes the PRIOR version addressable after

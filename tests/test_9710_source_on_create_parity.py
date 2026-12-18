@@ -162,3 +162,57 @@ def test_a_document_created_row_does_not_gain_the_upsert_source_defaults():
     props = cp.node_from_row("Source", row).props
     assert "externalId" not in props
     assert "contentHash" not in props
+
+
+def test_creator_record_states_the_creator_arm_and_the_marker_is_sticky():
+    """#9710 review: the stated marker arm is payload-driven, not type-guessed.
+
+    A creator `SourceCreated` states `_stub_completion=False` (the CREATE arm);
+    a payload `stub_completion` spelling cannot write the record column; and
+    the conflict update is first-stated-wins so a later stub completion cannot
+    strip a creator node's `version`/`externalId`.
+    """
+    record = {"type": "SourceCreated", "ts": "2026-12-18T00:00:00Z",
+              "id": "src_creator_9710", "url": "https://example.test/doc",
+              "_stub_completion": False}
+    statements = rp.mutations_for(record, org_id="org-9710", graph_id="graph-9710")
+    upsert = next(s for s in statements
+                  if s.sql.startswith("INSERT INTO public.source ("))
+    bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
+    assert bound["stub_completion"] is False
+    assert ("stub_completion = COALESCE(source.stub_completion, "
+            "EXCLUDED.stub_completion)") in upsert.sql
+
+    for forged in (
+        {"type": "DocumentCreated", "ts": "2026-12-18T00:00:00Z",
+         "id": "doc_forge_9710", "url": "doc_forge_9710",
+         "stub_completion": True},
+        {"type": "SourceVersioned", "ts": "2026-12-18T00:00:00Z",
+         "id": "src_forge_9710", "url": "https://example.test/doc",
+         "stubCompletion": True},
+    ):
+        stmts = rp.mutations_for(forged, org_id="org-9710",
+                                  graph_id="graph-9710")
+        stmt = next(x for x in stmts
+                    if x.sql.startswith("INSERT INTO public.source ("))
+        assert "stub_completion" not in stmt.param_columns, forged
+        bound = dict(zip(stmt.param_columns, stmt.params, strict=True))
+        assert "stub_completion" not in bound["props"], forged
+
+
+def test_the_sdk_states_the_creator_arm_on_create_and_not_on_match(tmp_path):
+    """The creator emission carries `_stub_completion=False`; the ON-MATCH
+    `SourceCreated` (an existing node) states no marker."""
+    import json
+
+    from tortoise.sdk import TortoiseSDK
+
+    log_path = tmp_path / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "tortoise.db"), event_log_path=log_path)
+    url = "https://example.test/sdk-creator-9710"
+    sdk.register_source(url, "web")
+    sdk.register_source(url, "web", summary="a new summary")
+    created = [json.loads(line) for line in log_path.read_text().splitlines()
+               if json.loads(line).get("type") == "SourceCreated"]
+    assert created and created[0].get("_stub_completion") is False
+    assert len(created) >= 2 and "_stub_completion" not in created[1]

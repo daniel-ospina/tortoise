@@ -3777,6 +3777,11 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # `cache_projection` copies back onto the node verbatim. Same class as the
     # sibling `contains_session` above.
     "_stub_completion",
+    # #9710: the record-only COLUMN spelling (and its camelCase alias), the
+    # same discriminator under its other name — a payload key must never write
+    # the column directly (`_split_properties` would map `stub_completion` into
+    # `public.source.stub_completion` because the migration column exists).
+    "stub_completion", "stubCompletion",
     # #9451: the sibling discriminator on the same record — "this record's
     # `ingestedAt` is the instant the live write STORED", which selects
     # `_upsert_source`'s ON MATCH behaviour. Same three homes as `_stub_completion`
@@ -4993,10 +4998,13 @@ def _upsert_statement(
                         "THEN COALESCE(source.kind_concept_id, EXCLUDED.kind_concept_id) "
                         "ELSE source.kind_concept_id END")
             if column == "stub_completion":
-                # A stub-completion marker is sticky: a later record that does
-                # not restate it must never flip TRUE back to a creator FALSE.
-                return ("stub_completion = CASE WHEN source.stub_completion IS TRUE "
-                        "THEN TRUE ELSE EXCLUDED.stub_completion END")
+                # First stated arm wins: a row created as a creator (FALSE)
+                # must keep the live node's `version`/`externalId` even when a
+                # later capture record states TRUE, and a row that completed a
+                # stub (TRUE) must never flip back to a creator. NULL (not
+                # stated) yields to the first statement of the fact.
+                return ("stub_completion = COALESCE(source.stub_completion, "
+                        "EXCLUDED.stub_completion)")
         return f"{column} = EXCLUDED.{column}"
 
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
@@ -9459,19 +9467,16 @@ def _declared_mutations(
         # creator-only defaults without fabricating them on a node the live
         # fold leaves bare. Written only when the payload states it, so a later
         # record that does not re-state the flag cannot clear it.
-        if (node.table == "source"
+        if (node.table == "source" and "_stub_completion" in record
                 and "stub_completion" in columns.get("source", frozenset())):
-            if "_stub_completion" in record:
-                col_values["stub_completion"] = bool(record["_stub_completion"])
-            elif record_type == "SourceCreated":
-                # #9710 review: mark an `_upsert_source` CREATOR explicitly
-                # (FALSE), so the cache rule can gate the creator-only defaults
-                # on a STATED arm. A `DocumentCreated` row stays NULL: that is
-                # `_upsert_document`'s node, whose live clause writes neither
-                # `externalId` nor a hash-less `contentHash`, so the rule must
-                # not apply `_upsert_source` defaults to it. Legacy
-                # pre-migration rows are also NULL and keep their prior shape.
-                col_values["stub_completion"] = False
+            # #9710: the marker arm rides the payload's own `_stub_completion`
+            # key. `create_source` states FALSE explicitly on its CREATE arm
+            # (no node before the write) and leaves the key absent on an
+            # ON-MATCH `SourceCreated`, `_materialize_session_source` states
+            # TRUE, and `DocumentCreated`/legacy records state nothing — so a
+            # row's NULL marker stays "unknown/other writer" and the cache rule
+            # derives no `_upsert_source` defaults for it.
+            col_values["stub_completion"] = bool(record["_stub_completion"])
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA
