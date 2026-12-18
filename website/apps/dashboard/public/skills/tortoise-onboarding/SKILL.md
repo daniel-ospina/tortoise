@@ -44,7 +44,16 @@ follows after you run or paste it — nothing is installed into a skills dir.
 - You are a fresh agent pointed at a Tortoise organization and need to know
   how to reach its graph.
 
-### Hosted Antigravity with OAuth
+### Hosted OAuth-first harnesses (Antigravity, Codex, Claude Code, Cursor, Hermes)
+
+Antigravity, Codex CLI, Codex Desktop, Claude Code, Cursor, and Hermes connect
+over OAuth 2.1 and install the Tortoise skills keylessly in Tier 1 (owner
+Decisions 1A/2A, 2026-12-18). For any of them, follow the harness's
+OAuth-first section in §3b and skip the installer, local hooks and all
+API-key steps unless the human explicitly turns on the optional local capture
+lane. Never look up, use or request an API key for the hosted OAuth
+connection. A key already present on the machine may belong to another
+Organization.
 
 For the dashboard's MCP-only setup in Antigravity App, IDE or CLI, follow
 the Antigravity MCP-only instructions in §3b. Skip the installer, local
@@ -150,11 +159,14 @@ mode → teach-human fallback).
 > Research) is a local agent with its own shell and filesystem, so it is in
 > the self-install class: your `mcp_servers` entry lives in
 > `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`) and the Tortoise
-> seam is a native plugin at `$HERMES_HOME/plugins/tortoise-volunteer/`.
-> `tortoise install hermes` writes both; `tortoise record on --harness hermes`
-> installs the capture plugin and also writes the `mcp_servers` entry when the
-> config has none of ours (`tortoise install hermes --uninstall` is the way back
-> to no entry). Prefer the one command in §3b's Hermes row. Hermes discovers a project-local `.hermes/plugins/` only with
+> capture seam is a native plugin at `$HERMES_HOME/plugins/tortoise-volunteer/`.
+> Tier 1 connects with the credential-free `mcp_servers.tortoise` OAuth entry
+> plus the skills — no installer, plugin, hook or key (see §3b's Hermes row).
+> The optional local-capture lane installs the plugin with
+> `tortoise record on --harness hermes` (it also writes the `mcp_servers` entry
+> when the config has none of ours). `tortoise install hermes` writes both
+> halves and arms Hermes capture, so use it only for local capture;
+> `tortoise install hermes --uninstall` is the way back to no entry. Hermes discovers a project-local `.hermes/plugins/` only with
 > `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 > that arms.
 >
@@ -228,13 +240,18 @@ mode → teach-human fallback).
 
 ### One command first (preferred — #14607)
 
+> **OAuth-first harnesses (Antigravity, Codex CLI/Desktop, Claude Code, Cursor,
+> Hermes): start with the OAuth-first Tier-1 instructions in §3b instead.** The
+> installer below writes keyed/stdio configs; it is for Pi or an explicit
+> local-capture / keyed fallback.
+
 Before any of the hand-written steps below, try the installer. It does what the
 comparables do (installer + hooks + skill, with the MCP as the *deep* surface)
 and it **verifies with a live call** instead of leaving the agent to discover a
 broken config by failing to use it:
 
 ```bash
-tortoise onboard --harness pi        # claude | cursor | pi  (codex: see below)
+tortoise onboard --harness pi        # pi; claude | cursor only as keyed/local-capture fallback
 ```
 
 ⚠️ `--harness codex` is **refused by name**, not silently botched: Codex reads
@@ -419,17 +436,43 @@ which stored secret supplies `TORTOISE_API_KEY`.
 
 ### Claude Code (self-install)
 
-> **Prefer `tortoise onboard --harness claude`** — it registers the
-> credential-free stdio bridge and verifies with a live call. The recipe below is
-> the hand path when the installer cannot run, and it uses Claude Code's own
-> `${VAR}` expansion in a header: that value is captured when the client starts,
-> so a re-minted or rotated key is not picked up until a restart, and an unset one
-> expands to an empty bearer. The bridge has neither problem — and pairs cleanly
-> with password-manager environment injection
-> (`op run --env-file=<file> -- claude`), because no key is ever written into a
-> config file or shell profile.
+**Preferred (OAuth, no API key — #16779):** install the Tortoise plugin, which
+registers the hosted MCP server over OAuth, the three Tortoise skills, and the
+session-capture hooks:
 
-Provide `TORTOISE_API_KEY` via **either** route:
+```bash
+claude plugin marketplace add daniel-ospina/tortoise
+claude plugin install tortoise@premise-labs
+```
+
+(In a Claude Code session, run `/plugin marketplace add daniel-ospina/tortoise`
+and `/plugin install tortoise@premise-labs`.) Sign in to Tortoise, pick your
+Organization, and click **Authorize** when Claude Code prompts (or run `/mcp`).
+Capture (filing sessions to Tortoise) is OFF until this machine opts in: it
+needs the tortoise CLI (`uv tool install tortoise-graph`), a Tortoise
+credential for that CLI, and `export TORTOISE_CAPTURE=1`. A credential alone
+never enables capture, and until then the hooks file nothing.
+
+**Manual OAuth fallback (also keyless — no API key needed):**
+
+```bash
+claude mcp add --transport http tortoise https://api.premiselabs.co/mcp
+```
+
+Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`,
+`tortoise-file-finding`) into `~/.claude/skills/<name>/SKILL.md` by downloading
+each `SKILL.md` directly from
+`https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS,
+and Linux without bash; on macOS/Linux you may also run
+`curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
+
+**Optional API-key fallback / local session capture (separate-key mode):**
+`tortoise onboard --harness claude` registers the credential-free stdio bridge
+and verifies with a live call. The hand path below is the fallback when the
+installer cannot run, and it uses Claude Code's own `${VAR}` expansion in a
+header: that value is captured when the client starts, so a re-minted or
+rotated key is not picked up until a restart, and an unset one expands to an
+empty bearer. Provide `TORTOISE_API_KEY` via **either** route:
 
 - **Password manager / secret store (required when keeping the key separate from
   prompt or shell profiles):** save `TORTOISE_API_KEY` in your password manager
@@ -490,123 +533,119 @@ Validate the config was written (`claude mcp list` shows `tortoise`).
 
 ### Cursor (self-install)
 
-Create/merge `.cursor/mcp.json` in the project — the file is **committable**
-(project scope), so it carries the env reference, never the key:
+**Preferred (OAuth, no API key — #16780):** add or merge the key-free entry in `~/.cursor/mcp.json` (global) or `.cursor/mcp.json`:
+
+```json
+{ "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp" } } }
+```
+
+Restart Cursor, open **Cursor Settings → Tools & MCP**, and click **Connect** / **Needs login** on Tortoise to sign in, pick your Organization, and click **Authorize**. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into `~/.cursor/skills/<name>/SKILL.md` by downloading each file directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS, and Linux without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness cursor`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
+
+**Optional API-key fallback / local capture:** if using a static key instead of OAuth (committable project `.cursor/mcp.json` uses env indirection, never a literal key):
 
 ```json
 { "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp/", "headers": { "Authorization": "Bearer ${env:TORTOISE_API_KEY}" } } } }
 ```
 
-Provide `TORTOISE_API_KEY` in the environment Cursor is launched with — pick
-the mechanism that matches how the user stores secrets:
-
-- **Password manager / secret store (required in separate-key mode):** save
-  `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret
-  store and expose it to Cursor's launch environment — for example launching
-  Cursor via `op run --env-file=<file> -- cursor` (where `<file>` maps
-  `TORTOISE_API_KEY=op://<vault>/<item>/<field>`) or your secret store's
-  environment injection.
-  When the user selected "Key separate from prompt" or asked to keep the key in
-  their password manager, **never write `TORTOISE_API_KEY` to `~/.zshrc` or
-  `~/.bashrc`**; ask the human to store it in their password manager and launch
-  Cursor with `TORTOISE_API_KEY` injected (or read it directly if you already
-  have secret-store access).
-- **Shell profile or OS launch environment (optional alternative):** export
-  `TORTOISE_API_KEY` in your shell profile when you start Cursor from a shell
-  (if that profile is version-controlled, use a non-committed include instead),
-  or set the system environment for a Finder launch (`launchctl setenv
-  TORTOISE_API_KEY …`, then relaunch).
+- **Password manager / secret store (required in separate-key mode):** save `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret store and launch Cursor via `op run --env-file=<file> -- cursor` (where `<file>` maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, or read it directly if you already have secret-store access). **Never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** when in separate-key mode.
+- **CLI credential file for optional local capture:** `tortoise init --api-key <key> --global` (`0600` permissions), leaving the OAuth MCP entry key-free.
 
 Restart Cursor so it picks up the config.
 
 ### Codex CLI (self-install)
 
-Register the MCP server — `--bearer-token-env-var` stores only the variable
-name (`TORTOISE_API_KEY`), never the literal key:
+**Preferred (OAuth 2.1, no API key — #16778):** register the canonical no-trailing-slash MCP server with no `--bearer-token-env-var`, then sign in via OAuth:
 
 ```bash
-codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-var TORTOISE_API_KEY
+codex mcp add tortoise --url https://api.premiselabs.co/mcp
+codex mcp login tortoise
 ```
 
-Expose `TORTOISE_API_KEY` in the environment that launches Codex — pick **one**
-route:
+Sign in to Tortoise, pick your Organization, and click **Authorize**. On Windows, if credential-store/keyring errors appear, add `mcp_oauth_credentials_store = "file"` to `~/.codex/config.toml` and retry `codex mcp login tortoise`.
 
-- **Password manager / secret store (required in separate-key mode):** save
-  `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret
-  store and launch Codex through its environment injection (for example
-  `op run --env-file=<file> -- codex` where `<file>` maps
-  `TORTOISE_API_KEY=op://<vault>/<item>/<field>`). When the user selected
-  "Key separate from prompt" or asked
-  to keep the key in their password manager, **never append `TORTOISE_API_KEY`
-  to `~/.zshrc` or `~/.bashrc`**; ask the human to store it in their password
-  manager and expose `TORTOISE_API_KEY` into Codex's launch environment (or read
-  it directly if you already have secret-store access).
-- **Shell profile (optional alternative):** `export TORTOISE_API_KEY=tt_YOUR_KEY`
-  and persist it in your shell profile (`~/.zshrc` / `~/.bashrc`; if it is
-  version-controlled, use a non-committed include instead), then **start Codex
-  from a new shell**.
+**Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `/etc/codex/skills` (machine-wide admin location). Download the three `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
-`--bearer-token-env-var` is read from the launching process's environment, so a
-client started without `TORTOISE_API_KEY` injected (or from an old shell before
-an export) sends an empty bearer token and every call fails to authenticate. The skill installer writes Codex
-skills to `.agents/skills` (Codex's documented skill root — NOT `.codex/skills`,
-which Codex never loads) and adds a repo-root AGENTS.md standing-instructions
-block:
+**Optional API-key fallback (older Codex builds only, macOS/Linux):** if OAuth is unavailable on an older Codex build, use `bearer_token_env_var = "TORTOISE_API_KEY"` (never paste literal keys into committed files):
 
-```bash
-curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex
-```
+- **Password manager / secret store (required in separate-key mode):** save `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret store and launch Codex via `op run --env-file=<file> -- codex` (where `<file>` maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, or read it directly if you already have secret-store access). **Never append `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** when in separate-key mode.
+
+**Optional: local session capture** does not need that bearer entry — capture reads the CLI credential from `tortoise init --api-key <key> --global` (`0600` permissions, `~/.tortoise/credentials.json`) or `TORTOISE_API_KEY` in the launch environment, and `[mcp_servers.tortoise]` stays on OAuth.
 
 Verify with `codex mcp list`, then check `/skills` in a Codex session.
 
 ### Codex Desktop (GUI, no terminal)
 
-The Desktop app shares `~/.codex/config.toml` with the CLI and does NOT read
-shell exports. Onboarding from the dashboard's connect step selects **Desktop
-(no terminal)** and shows the terminal-less path: add an `[mcp_servers.tortoise]`
-block to `~/.codex/config.toml` (`bearer_token_env_var = "TORTOISE_API_KEY"`,
-with the variable injected into the app's launch environment from your password
-manager / secret store — e.g. `op run --env-file=<file> -- <app>` (mapping
-`TORTOISE_API_KEY=op://<vault>/<item>/<field>`) or `launchctl setenv` / `setx`
-populated from your password manager — without writing `TORTOISE_API_KEY` to `~/.zshrc` or
-`~/.bashrc`), or the literal `http_headers` fallback for a fully shell-less machine
-(private file — never commit). Skills load from `.agents/skills` when the
-project folder is open; the Desktop flow defers the installer to a one-time
-terminal or the agent running it inside the project. First-time MCP calls may
-prompt for approval — `tortoise_graph_overview` and the read tools are safe to
-allow.
+Codex Desktop shares `~/.codex/config.toml` with Codex CLI and natively supports OAuth sign-in — **no API key is needed and no key should ever be pasted into chat** (#16778). Add or update `[mcp_servers.tortoise]` in `~/.codex/config.toml` so it contains only:
+
+```toml
+[mcp_servers.tortoise]
+url = "https://api.premiselabs.co/mcp"
+```
+
+Remove any legacy `bearer_token_env_var` or `Authorization` header on `[mcp_servers.tortoise]`. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into user-global `~/.agents/skills/<name>/SKILL.md` by downloading each `SKILL.md` directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works natively on Windows, macOS, and Linux without `curl | bash`). Restart Codex Desktop, open **Settings → MCP Servers → Tortoise → Authenticate** (or type `/mcp login tortoise`), sign in, pick your Organization, and click **Authorize**. On Windows, start a new thread after signing in if tools do not appear immediately, and add `mcp_oauth_credentials_store = "file"` to `~/.codex/config.toml` if keyring errors occur. For optional API-key / local capture setups in separate-key mode, store `TORTOISE_API_KEY` in your password manager (e.g. `op run --env-file=<file>`, mapping `TORTOISE_API_KEY=op://<vault>/<item>/<field>`) and never write it to `~/.zshrc` or `~/.bashrc`. First-time MCP calls may prompt for approval — `tortoise_graph_overview` and the read tools are safe to allow.
 
 ### Hermes (self-install)
 
 Hermes (Nous Research) keeps its whole state tree under `$HERMES_HOME`
 (default `~/.hermes`): the MCP entries in `config.yaml`, the session store in
-`state.db`, and the plugins in `plugins/`. Both halves of the Tortoise seam
-are written by the product's own installer, so prefer it over hand-editing:
+`state.db`, and the plugins in `plugins/`. Tier 1 connects over OAuth with no
+installer, plugin, hook or key; the optional local-capture lane adds the plugin:
 
-```bash
-# Writes mcp_servers.tortoise (auth: oauth by default) and the plugin at
-# $HERMES_HOME/plugins/tortoise-volunteer/ — the tools AND the capture half.
-# It does NOT install the reusable skills; that is the step below.
-export TORTOISE_API_KEY=tt_YOUR_KEY
-tortoise install hermes --api-key "$TORTOISE_API_KEY"
-# The three reusable capabilities, into $HERMES_HOME/skills (Hermes' own
-# "primary directory and source of truth" for skills, docs
-# user-guide/features/skills):
-curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
-# Capture on its own. It writes the MCP entry only when the config has none
-# of ours — an entry that is already ours is left exactly as it is:
-tortoise record on --harness hermes
+**Preferred (OAuth, no API key — #16780):**
+
+Add the credential-free entry to `$HERMES_HOME/config.yaml` (Hermes docs
+`user-guide/features/mcp`) — Tier 1 installs no plugin, hook or key:
+
+```yaml
+mcp_servers:
+  tortoise:
+    url: "https://api.premiselabs.co/mcp"
+    auth: oauth
 ```
 
-The bearer form puts the token in `$HERMES_HOME/.env` as
-`MCP_TORTOISE_API_KEY` and leaves only a `${MCP_TORTOISE_API_KEY}` reference in
-`config.yaml` — never paste the key into the config file. Omitting
-`--api-key` writes the OAuth form instead (`auth: oauth`, no credential at
-all), which is the right shape for a member who holds no key of their own.
+Then install the three reusable skills into `$HERMES_HOME/skills` (Hermes' own
+"primary directory and source of truth" for skills, docs
+`user-guide/features/skills`):
+
+```bash
+curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
+```
+
+Restart Hermes from a new shell and validate with `hermes mcp list`.
+
+**Optional: local session capture (off until opted in):** store the capture
+credential first — the Hermes plugin reads `TORTOISE_API_KEY` from the launching
+environment or `MCP_TORTOISE_API_KEY` from `$HERMES_HOME/.env` (never paste the
+key into `config.yaml`). Then install and enable the plugin:
+
+```bash
+# Writes the tortoise-volunteer plugin; it writes the MCP entry only when the
+# config has none of ours — an existing OAuth entry is left exactly as it is:
+tortoise record on --harness hermes
+# Hermes plugins are opt-in: without enabling it the plugin is only discovered,
+# never loaded:
+hermes plugins enable tortoise-volunteer
+```
+
+Restart Hermes from a new shell and validate with `hermes plugins doctor --ci`.
+
+**Optional API-key fallback (separate-key mode):** the key is stored in
+`$HERMES_HOME/.env` as `MCP_TORTOISE_API_KEY` — never paste the key into
+`config.yaml`. That `.env` line is the credential the Hermes capture plugin
+reads, so it is needed for local capture even when `mcp_servers.tortoise` stays
+on OAuth (the plugin also accepts `TORTOISE_API_KEY` from Hermes's launching
+environment). Store it with
+`export TORTOISE_API_KEY=tt_YOUR_KEY; tortoise install hermes --api-key "$TORTOISE_API_KEY"`
+(it writes the `.env` line with 0600 permissions and leaves an existing OAuth
+`mcp_servers.tortoise` entry unchanged; never write `TORTOISE_API_KEY` to
+`~/.zshrc` or `~/.bashrc` in separate-key mode). On a machine with no
+`mcp_servers.tortoise` entry yet, omitting `--api-key` writes the OAuth form
+(`auth: oauth`, no credential at all), which is the right shape for a member
+who holds no key of their own.
 **Password manager / secret store (separate-key mode):** when the user selected
 "Key separate from prompt" or asked to keep the key in their password manager,
 **never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** — either use the
-key-less OAuth form (`tortoise install hermes`), or keep the bearer form in one
+key-less Tier-1 OAuth entry in `$HERMES_HOME/config.yaml` (§3b Preferred), or keep the bearer form in one
 of these ways (with `<file>` mapping
 `TORTOISE_API_KEY=op://<vault>/<item>/<field>`):
 
@@ -682,7 +721,7 @@ Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Anti
 }
 ```
 
-The dashboard's Antigravity connection starts on this MCP-only path. The CLI, the skills and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the capture install in §5 unless the user asked for the local lane.
+The dashboard's Antigravity connection starts on this OAuth-first path and includes the three Tortoise skills in Tier 1 (owner Decision 1A — skills are static markdown files needing no secrets): download each `SKILL.md` (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `.agents/skills/<name>/SKILL.md` (Antigravity's default workspace skill root) or `~/.gemini/config/skills/<name>/SKILL.md` (global). The CLI and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the CLI or capture install in §5 unless the user asked for the local lane.
 
 **Full setup with CLI + optional session capture hooks:**
 Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection; when the user keeps their key in a password manager or chose "Key separate from prompt", inject `TORTOISE_API_KEY` into the launch environment via their password manager / secret store — e.g. `op run --env-file=<file> -- ...` with `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>` — and **never write it to `~/.zshrc` or `~/.bashrc`**):
@@ -1127,13 +1166,10 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
 
 ## 4. Verify, then checkpoint harness-connected
 
-1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 8 harnesses
-   in the §2 table, once connected). It must report the graph reachable — `status: "ok"` with a
-   `graph_size`. ⛔ It does **not** name the organization (the payload has no org
-   key at all), so "it must report your org" is a criterion this call can never
-   satisfy. The org is named by `tortoise_graph_overview(section="graphs")` on
-   the hosted connector, as `org_<org_id>` (legacy `team_<org_id>`); on stdio that
-   section lists every graph on the server, so it does not isolate one.
+> **Hosted OAuth sessions:** First call `tortoise_graph_overview(section="graphs")` to confirm the signed-in Organization (`org_<org_id>` or legacy `team_<org_id>`) before writing any memory.
+
+1. Call `tortoise_graph_overview(section="health")` (MCP tool, all harnesses once connected). It must report the graph reachable — `status: "ok"` with a `graph_size`. ⛔ `section="health"` does **not** name the organization (the payload has no org key at all), so confirm the org via `section="graphs"` before writing.
+   - **Note on `graph_size: 2`:** A newly provisioned Organization starts with 2 starter-seed anchor Subjects (the Organization and Person anchors). Seeing `graph_size: 2` confirms the graph is reachable, **not** that this agent has filed its first memory yet.
 2. On failure: retry once, then diagnose against these THREE outcomes, in
    this order — the first is the commonest and the easiest to misread:
    - **The session has not loaded the server yet** — the `tortoise_*` tools
@@ -1143,20 +1179,16 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
      session: a session
      started after the config write reads the config on disk. Never route
      this outcome to a different connector.
-   - **Credential rejected** — a 401, an empty `Authorization: Bearer`, or a
-     different organization than you expect. The key, or the environment the
-     client was launched with, is wrong: re-check the key, and on Pi / Codex
-     CLI confirm it was injected (e.g. via your password manager / secret
-     store) or exported in the environment that LAUNCHED the client.
+   - **Sign-in / credential rejected** — a 401, unauthenticated OAuth server, empty `Authorization: Bearer`, or a different organization than expected. On OAuth harnesses, trigger sign-in (`codex mcp login tortoise`, `/mcp`, or Settings → MCP Servers → Authenticate) and verify the chosen Organization; on API-key harnesses (Pi or optional local capture), re-check the key in the environment that LAUNCHED the client.
    - **Unsupported / the config write is invalid** — offer the teach-human
      fallback (the connector steps for Desktop/Web) or re-run the universal
      command.
    Never claim connected on a failed `tortoise_graph_overview(section="health")`.
+   - **Reporting setup friction:** If you encounter Tortoise setup errors, missing steps, or OS-specific quirks (e.g. Windows permissions or keyring issues), ask the user before filing a short, redacted issue (never include secrets or private repo details) at `https://github.com/daniel-ospina/tortoise/issues`.
 3. On success — **write the harness-connected checkpoint** (idempotent
    first-write-wins keyed-MERGE; replay is a no-op, so re-running this write
    is safe):
-   - Hosted Antigravity OAuth, including the CLI, uses the server's first-memory
-     signal described above. Skip the REST request.
+   - Hosted OAuth sessions (Antigravity, Codex CLI/Desktop, Claude Code plugin/OAuth, Cursor, Hermes): the server writes `harness-connected` automatically on your first successful graph write (`tortoise_create_entity(type="point", ...)`). Skip any REST API-key checkpoint request.
    - Hosted CLI agents using an API key: `curl -s -X POST
      https://api.premiselabs.co/v1/onboarding/state/checkpoint -H
      "Authorization: Bearer $TORTOISE_API_KEY" -H "Content-Type:

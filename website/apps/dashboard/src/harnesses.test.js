@@ -16,7 +16,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   HARNESS_ORDER, HARNESS_NAMES, HARNESS_SELF_INSTALL, HARNESS_TEACH_HUMAN,
-  CODEX_DESKTOP_COMMAND,
   HARNESS_INTRO, HARNESS_INSTALL, HARNESS_STEPS, HARNESS_SKILLS, HARNESS_PERSIST,
   HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS,
   HARNESS_COPY_LABEL, HARNESS_CONTINUE_LABEL,
@@ -33,7 +32,7 @@ import {
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
   HARNESS_OAUTH_FIRST, HARNESS_OAUTH_FIRST_LOCAL_LANE, harnessMcpKeyless,
   connectKeyBlockLeaf, allMcpKeyless, recordingBlockLeaf,
-  localLaneSelected, groupOwnsKeyAffordance,
+  localLaneSelected, groupOwnsKeyAffordance, localLaneKeyOwner,
 } from './harnesses.js'
 
 const KEY = 'tt_w2_test_key'
@@ -87,106 +86,112 @@ test('DE2E-5: the 9-harness vocabulary — self-install (6) + teach-human (3, in
     'OAuth harnesses are teach-human')
 })
 
-test('#16016: Antigravity is OAuth-FIRST for the hosted MCP, and HARNESS_OAUTH does not move', () => {
-  // Owner decision 2026-12-13 (#16016 comment 7682671435): the hosted Antigravity
-  // MCP connection starts on OAuth; the local CLI/hooks are an opt-in that still
-  // needs a key. `HARNESS_OAUTH` means "no key anywhere", so adding Antigravity
-  // there would delete the local lane's only key entry point. It stays untouched.
+test('#16016: OAuth-FIRST local harnesses stay distinct from HARNESS_OAUTH and leave Pi keyed', () => {
+  // Owner decisions 2026-12-13 & 2026-12-18 (#16016 / #16778 / #16779 / #16780):
+  // Antigravity, Codex CLI, Codex Desktop, Claude Code, Cursor, and Hermes connect
+  // their hosted MCP over OAuth 2.1; local capture hooks stay an opt-in that needs a key.
   assert.deepEqual(HARNESS_OAUTH, ['claude-desktop', 'claude-web', 'chatgpt'],
-    'the unconditional key-less list must not move: other harnesses are out of scope')
-  assert.deepEqual([...HARNESS_OAUTH_FIRST], ['antigravity'],
-    'the OAuth-FIRST vocabulary holds exactly the leaf the owner approved')
+    'the unconditional cloud-connector list stays separate from OAuth-FIRST local leaves')
+  assert.deepEqual([...HARNESS_OAUTH_FIRST].sort(),
+    ['antigravity', 'claude', 'codex', 'codexDesktop', 'cursor', 'hermes'],
+    'the OAuth-FIRST vocabulary holds every OAuth-capable local harness')
+  const chooserLeaves = new Set([
+    ...HARNESS_FAMILIES.map((f) => f.id),
+    ...HARNESS_FAMILIES.flatMap((f) => f.surfaces.map((s) => s.id)),
+  ])
   for (const leaf of HARNESS_OAUTH_FIRST) {
     assert.ok(!HARNESS_OAUTH.includes(leaf),
-      `${leaf}: OAuth-FIRST is not OAuth-only — its local lane still needs a credential`)
-    assert.ok(HARNESS_FAMILY_IDS.includes(leaf), `${leaf}: an OAuth-FIRST leaf must be choosable`)
+      `${leaf}: OAuth-FIRST is not OAuth-only — its optional local lane still needs a credential`)
+    assert.ok(chooserLeaves.has(leaf), `${leaf}: an OAuth-FIRST leaf must be choosable`)
     assert.ok(HARNESS_RECORDER[leaf],
       `${leaf}: a local lane is only meaningful where the install writes a real recorder`)
     assert.ok(HARNESS_OAUTH_FIRST_LOCAL_LANE[leaf],
       `${leaf}: the local lane must be declared, not implied`)
+    assert.equal(harnessMcpKeyless(leaf), true, `${leaf}: OAuth-FIRST MCP connection needs no key`)
   }
-  // The ONE predicate: does the MCP connection need a key?
-  assert.equal(harnessMcpKeyless('antigravity'), true)
   for (const leaf of HARNESS_OAUTH) assert.equal(harnessMcpKeyless(leaf), true, leaf)
-  for (const leaf of ['claude', 'codex', 'codexDesktop', 'cursor', 'pi', 'hermes']) {
-    assert.equal(harnessMcpKeyless(leaf), false, `${leaf}: a keyed MCP connection must ask for a key`)
-  }
+  assert.equal(harnessMcpKeyless('pi'), false, 'pi: keyed MCP connection still asks for a key')
   assert.equal(harnessMcpKeyless(null), false, 'an unpicked leaf asks for nothing')
 })
 
 test('#16016: the connect step\'s key block, lede and capture owner follow the leaf set', () => {
-  // Behavioural coverage for the three cases the wizard must get right without
-  // rendering React: NEW (Antigravity only), RETURNING (existing key / probe),
-  // and MIXED (Antigravity plus a keyed leaf).
-  // New user, Antigravity only: no key block anywhere.
   assert.equal(connectKeyBlockLeaf(['antigravity']), null)
+  assert.equal(connectKeyBlockLeaf(['codexDesktop']), null)
+  assert.equal(connectKeyBlockLeaf(['claude', 'codex', 'cursor', 'hermes']), null)
   assert.equal(connectKeyBlockLeaf(['antigravity', 'claude-web']), null,
     'OAuth-FIRST plus OAuth-only is still a key-free page')
   assert.equal(connectKeyBlockLeaf([]), null, 'nothing picked, nothing asked')
-  // Mixed: the first keyed leaf owns the single key block, in tick order.
-  assert.equal(connectKeyBlockLeaf(['antigravity', 'cursor']), 'cursor')
-  assert.equal(connectKeyBlockLeaf(['cursor', 'antigravity']), 'cursor')
-  assert.equal(connectKeyBlockLeaf(['codex', 'cursor']), 'codex')
-  // The lede reads the WHOLE set. A keyless page may say "no key"; a mixed page
-  // may not, or the key block below contradicts the sentence above.
+  // Mixed with the keyed leaf (`pi`): `pi` owns the single key block, in any tick order.
+  assert.equal(connectKeyBlockLeaf(['antigravity', 'pi']), 'pi')
+  assert.equal(connectKeyBlockLeaf(['pi', 'codexDesktop']), 'pi')
+  // The lede reads the WHOLE set.
   assert.equal(allMcpKeyless(['antigravity']), true)
+  assert.equal(allMcpKeyless(['codex', 'codexDesktop', 'claude']), true)
   assert.equal(allMcpKeyless(['antigravity', 'claude-web']), true)
-  assert.equal(allMcpKeyless(['antigravity', 'cursor']), false)
+  assert.equal(allMcpKeyless(['antigravity', 'pi']), false)
   assert.equal(allMcpKeyless([]), false, 'an empty selection claims nothing')
-  assert.equal(allMcpKeyless(['cursor']), false)
+  assert.equal(allMcpKeyless(['pi']), false)
 })
 
 test('#16016: the capture switch follows a recorder that is actually installed', () => {
-  // Block 4 ("Extract agent sessions into memory") is the ORG setting, so it
-  // renders once, on the first ticked leaf whose install writes a recorder. An
-  // OAuth-FIRST leaf only writes one after the user selects its local lane.
   const noLane = () => false
-  const laneOn = (leaf) => leaf === 'antigravity'
+  const laneOn = (leaf) => leaf === 'antigravity' || leaf === 'codexDesktop'
   assert.equal(recordingBlockLeaf(['antigravity'], noLane), null,
     'no recorder on this machine yet, so no capture switch may be promised')
+  assert.equal(recordingBlockLeaf(['codexDesktop'], noLane), null,
+    'Codex Desktop OAuth-only must not promise a capture recorder before opt-in')
   assert.equal(recordingBlockLeaf(['antigravity'], laneOn), 'antigravity')
-  assert.equal(recordingBlockLeaf(['antigravity', 'cursor'], noLane), 'cursor',
-    'a later recorder leaf still owns the switch — the local lane being off must not delete it')
-  assert.equal(recordingBlockLeaf(['antigravity', 'cursor'], laneOn), 'antigravity',
-    'tick order decides, as it does for every other recorder pair')
-  assert.equal(recordingBlockLeaf(['claude'], noLane), 'claude', 'a non-lane leaf is unaffected')
+  assert.equal(recordingBlockLeaf(['codexDesktop'], laneOn), 'codexDesktop')
+  assert.equal(recordingBlockLeaf(['antigravity', 'pi'], noLane), 'pi',
+    'a later keyed recorder leaf still owns the switch when OAuth-first local lane is off')
+  assert.equal(recordingBlockLeaf(['antigravity', 'pi'], laneOn), 'antigravity',
+    'tick order decides when both recorders are active')
+  assert.equal(recordingBlockLeaf(['pi'], noLane), 'pi', 'a keyed recorder leaf is unaffected')
   assert.equal(recordingBlockLeaf(['claude-desktop'], noLane), null, 'a teach-human leaf has no recorder')
 })
 
 test('#16016: a local choice applies only to the chosen team and a supported agent', () => {
   for (const orgId of [null, 'team-a']) {
     const choice = { orgId }
-    assert.equal(localLaneSelected(choice, 'antigravity', orgId), true)
-    assert.equal(localLaneSelected(choice, 'antigravity', 'team-b'), false)
-    assert.equal(localLaneSelected(undefined, 'antigravity', orgId), false)
-    assert.equal(localLaneSelected(null, 'antigravity', orgId), false)
-    assert.equal(localLaneSelected(choice, 'cursor', orgId), false)
+    for (const leaf of ['antigravity', 'codex', 'codexDesktop', 'claude', 'cursor', 'hermes']) {
+      assert.equal(localLaneSelected(choice, leaf, orgId), true, leaf)
+      assert.equal(localLaneSelected(choice, leaf, 'team-b'), false, leaf)
+      assert.equal(localLaneSelected(undefined, leaf, orgId), false, leaf)
+      assert.equal(localLaneSelected(null, leaf, orgId), false, leaf)
+    }
+    assert.equal(localLaneSelected(choice, 'pi', orgId), false)
+    assert.equal(localLaneSelected(choice, 'claude-web', orgId), false)
   }
 })
 
-test('#16016: the key affordance is reachable on an Antigravity-only page', () => {
+test('#16016: the key affordance is reachable on an Antigravity-only page and single-owner on multi-select', () => {
   // The page has ONE key affordance. A keyed leaf owns it; when NO ticked leaf
-  // needs a key, the optional lane owns it — otherwise the lane's only key path
-  // renders `harnessDisplayName(null)` and nothing else (three PROVE reviewers
-  // found exactly that dead end).
-  assert.equal(groupOwnsKeyAffordance('antigravity', null, true), true,
+  // needs a key, exactly ONE OAuth-first lane-on leaf owns it — otherwise the
+  // lane's only key path renders `harnessDisplayName(null)` and nothing else
+  // (three PROVE reviewers found exactly that dead end).
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, 'antigravity'), true,
     'keyless page + lane on: this group must render the mint/paste affordance')
-  assert.equal(groupOwnsKeyAffordance('antigravity', null, false), false,
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, null), false,
     'lane off: no key is requested')
-  assert.equal(groupOwnsKeyAffordance('antigravity', 'cursor', true), false,
+  assert.equal(groupOwnsKeyAffordance('antigravity', 'cursor', 'antigravity'), false,
     'mixed page: the keyed leaf owns it, this group only points at it')
-  assert.equal(groupOwnsKeyAffordance('cursor', 'cursor', false), true,
+  assert.equal(groupOwnsKeyAffordance('cursor', 'cursor', null), true,
     'the keyed owner renders it, exactly as before')
-  assert.equal(groupOwnsKeyAffordance('codex', 'cursor', false), false)
-  // The two answers are mutually exclusive for every leaf set, which is the
-  // no-duplicate property R2 rests on.
-  for (const [owner, lane] of [[null, true], [null, false], ['cursor', true], ['cursor', false]]) {
-    // A leaf with no local lane is never "lane on" — the caller passes its own
-    // effective state, exactly as main.jsx does.
-    const owners = ['antigravity', 'cursor'].filter(
-      (leaf) => groupOwnsKeyAffordance(leaf, owner, leaf === 'antigravity' && lane))
-    assert.equal(owners.length, owner === null ? (lane ? 1 : 0) : 1,
-      `owner=${owner} lane=${lane}: exactly one (or zero) group renders the affordance`)
+  assert.equal(groupOwnsKeyAffordance('codex', 'cursor', null), false)
+  // Multi-select: TWO OAuth-first lanes on, no keyed leaf -> ONE owner, so
+  // `#wizard-paste-row` stays unique in the document (#15764 invariant).
+  const laneOnBoth = (leaf) => leaf === 'antigravity' || leaf === 'claude'
+  assert.equal(localLaneKeyOwner(['antigravity', 'claude'], laneOnBoth), 'antigravity')
+  assert.equal(localLaneKeyOwner(['antigravity', 'claude'], () => false), null)
+  assert.equal(localLaneKeyOwner(['claude', 'antigravity'], laneOnBoth), 'claude',
+    'tick order decides the single owner')
+  for (const [owner, lanes] of [[null, () => false], [null, laneOnBoth], ['cursor', laneOnBoth], ['cursor', () => false]]) {
+    const laneOwner = localLaneKeyOwner(['antigravity', 'claude', 'cursor'], lanes)
+    const owners = ['antigravity', 'claude', 'cursor'].filter(
+      (leaf) => groupOwnsKeyAffordance(leaf, owner, laneOwner))
+    const expected = owner !== null ? 1 : (laneOwner ? 1 : 0)
+    assert.equal(owners.length, expected,
+      `owner=${owner} laneOwner=${laneOwner}: exactly one (or zero) group renders the affordance`)
   }
 })
 
@@ -228,23 +233,14 @@ test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate 
   }
 })
 
-test('#3430: the ONE rendered config block survives; the unrendered per-harness blocks are gone', () => {
-  // #3430: `UNIVERSAL_COMMAND` carried one block per harness, but only the Codex
-  // Desktop leaf was ever rendered — `main.jsx` imports and renders exactly that
-  // one call — measured at `6b38829fc` (the parent of the #3430 commit), where
-  // `rg -n 'UNIVERSAL_COMMAND' src/main.jsx` returns exactly two hits: the import
-  // and render site :8780. Naming the sha matters: at `da525339a` the same command
-  // returns nothing, so "the parent commit" would not reproduce. The other seven
-  // were copy no user saw,
-  // while `DE2E-5` asserted against them: the suite could keep passing while the
-  // product said something else. The constant is now that one block.
-  assert.equal(typeof CODEX_DESKTOP_COMMAND, 'function')
-  const cmd = CODEX_DESKTOP_COMMAND(KEY)
-  assert.ok(cmd && cmd.length > 0, 'codexDesktop command non-empty')
-  // Re-adding a per-harness block is a DECISION (render it in main.jsx first),
-  // not a tidy-up — so pin the deletion rather than a leaf count.
-  for (const gone of ['UNIVERSAL_COMMAND', 'UNIVERSAL_COMMAND_HARNESSES']) {
-    assert.equal(HARNESS_MODULE[gone], undefined, `${gone} must stay deleted (#3430)`)
+test('#3430/#16778: retired paste-able config blocks stay deleted (none renders in main.jsx)', () => {
+  // #3430 deleted the unrendered per-harness `UNIVERSAL_COMMAND` map; #16778
+  // (Decision 2A) retired Codex Desktop's key-bearing TOML wall and moved it
+  // onto the OAuth-first wizard prompt, so no paste-able config block remains.
+  // Re-adding one is a DECISION (render it in main.jsx first), not a tidy-up —
+  // so pin the deletion rather than a leaf count.
+  for (const gone of ['UNIVERSAL_COMMAND', 'UNIVERSAL_COMMAND_HARNESSES', 'CODEX_DESKTOP_COMMAND']) {
+    assert.equal(HARNESS_MODULE[gone], undefined, `${gone} must stay deleted (#3430/#16778)`)
   }
 })
 
@@ -368,25 +364,13 @@ test('#2936: analyticsHarnessOf maps the UI-only leaf, and refuses the unattribu
   assert.deepEqual([...chooserLeaves].filter((l) => analyticsHarnessOf(l) == null), ['chatgpt'])
 })
 
-test('#2328/#2329: Codex Desktop variant — terminal-less config path, .agents/skills, no .codex/skills', () => {
-  // #3430: the Codex CLI block that used to sit beside this one was rendered
-  // nowhere (an agent-driven harness gets a prompt, not a paste-able block —
-  // #3232), so only the Desktop block remains. The CLI mechanics are the AGENT's
-  // job now, which is why nothing here names `codex mcp add`.
-  const desktop = CODEX_DESKTOP_COMMAND(KEY)
-  assert.ok(desktop && desktop.length > 0, 'codexDesktop command non-empty')
-  assert.match(desktop, /\[mcp_servers\.tortoise\]/, 'desktop: config.toml mcp_servers block')
-  assert.match(desktop, /bearer_token_env_var = "TORTOISE_API_KEY"/, 'desktop: env-var-name bearer')
-  assert.match(desktop, /launchctl setenv TORTOISE_API_KEY/, 'desktop: macOS env path')
-  assert.match(desktop, /setx TORTOISE_API_KEY/, 'desktop: Windows env path')
-  assert.match(desktop, /http_headers = \{ Authorization/, 'desktop: literal-header fallback')
-  assert.match(desktop, /\.agents\/skills/, 'desktop: skills in .agents/skills (#2329)')
-  assert.match(desktop, /--harness codex/, 'desktop: skill installer deferral command')
-  // .codex/skills may appear ONLY as the disambiguation "(not .codex/skills)"
-  // — never as a target path or install instruction.
-  if (desktop.includes('.codex/skills')) {
-    assert.ok(desktop.includes('not .codex/skills'), '.codex/skills only as negated disambiguation')
-  }
+test('#2328/#2329/#16778: Codex Desktop is OAuth-first with ~/.agents/skills and no keyed TOML wall', () => {
+  // Decision 2A (#16778): Desktop renders the unified OAuth-first prompt, not
+  // the retired key-bearing TOML paste block.
+  const desktop = wizardPromptText('codexDesktop', 1, KEY, 'included')
+  assert.match(desktop, /~\/\.agents\/skills/, 'desktop: skills in user-global ~/.agents/skills (#2329)')
+  assert.match(desktop, /url = "https:\/\/api\.premiselabs\.co\/mcp"/, 'desktop: canonical key-free MCP url')
+  assert.ok(!/bearer_token_env_var\s*=\s*"/.test(desktop), 'desktop: no keyed bearer TOML wall')
   assert.equal(HARNESS_COPY_LABEL.codexDesktop, 'Copy instructions')
   assert.ok(HARNESS_INTRO.codexDesktop && HARNESS_INTRO.codexDesktop.includes('~/.codex/config.toml'), 'desktop intro names the config file')
 })
@@ -401,16 +385,9 @@ test('DE2E-5: the RENDERED self-install prompts carry the MCP URL and the skill 
       .filter(Boolean).join('\n')
     assert.ok(text.length > 0, `${h}: renders a connect prompt`)
     assert.match(text, /https:\/\/api\.premiselabs\.co\/mcp\/?/, `${h}: rendered prompt names the MCP URL`)
-    // #16016 (owner decision 2026-12-13): an OAuth-FIRST leaf's hosted prompt
-    // deliberately installs NOTHING, so the skill installer moved to its optional
-    // local prompt. The guard is relocated, not dropped: every self-install leaf
-    // still names the installer in the copy a user is handed.
-    if (HARNESS_OAUTH_FIRST.includes(h)) {
-      assert.match(antigravityLocalSetupText(KEY, 'included'), /install-tortoise-skills\.sh/,
-        `${h}: the OPTIONAL local prompt names the skill installer`)
-    } else {
-      assert.match(text, /install-tortoise-skills\.sh/, `${h}: rendered prompt names the skill installer`)
-    }
+    // Decision 1A (2026-12-18): every self-install harness (including OAuth-FIRST
+    // leaves) installs Tortoise skills directly in Tier 1 (OS-neutral + bash option).
+    assert.match(text, /install-tortoise-skills\.sh/, `${h}: rendered prompt names the skill installer`)
   }
   // ⛔ AND THE INSTALLER MUST ACCEPT EVERY HARNESS THE PROMPT SENDS IT (#15545
   // review): the assertion above only proved the prompt NAMES the installer. A
@@ -570,19 +547,13 @@ test('the RENDERED wizard prompts never inline a Bearer header or a project conf
   // project config file that gets committed.
   const piPrompt = wizardPromptText('pi', 1, KEY, 'included')
   assert.match(piPrompt, /shell profile/, 'pi prompt sends the key to the shell profile')
-  // ⛔ `["\s:=]*` — the `=` matters: the shipped literal-header form is
-  // `Authorization = "Bearer …"` (CODEX_DESKTOP_COMMAND offers it as the documented
-  // fallback), and a class without `=` cannot see it. Measured: the narrow class
-  // returns false for exactly the form the product ships.
+  // ⛔ `["\s:=]*` — the `=` matters: a literal-header form can be
+  // `Authorization = "Bearer …"`, and a class without `=` cannot see it.
   assert.ok(!/Authorization["\s:=]*Bearer/i.test(piPrompt), 'pi prompt never inlines a Bearer header')
   assert.ok(!piPrompt.includes('.mcp.json'), 'pi prompt names no project config file — the agent writes it')
-  // Scope: EVERY wizard prompt — all six harnesses that render one, not just the
-  // four self-install leaves. `HARNESS_SELF_INSTALL` alone left the two connector
-  // leaves (claude-desktop/claude-web) uncovered here, while the title named the
-  // whole population (review cycle 3). The Codex Desktop block is deliberately
-  // OUT of scope: it offers `Authorization = "Bearer ${key}"` as the documented
-  // no-shell fallback, in a private file the copy tells the human to chmod 600 —
-  // a designed exception, not an oversight.
+  // Scope: EVERY wizard prompt — all harnesses that render one, not just the
+  // self-install leaves (an earlier revision left the connector leaves uncovered
+  // while the title named the whole population).
   const withPrompts = HARNESS_ORDER.filter((h) => h !== 'chatgpt')
   // #15607: eight now — Antigravity joined the population.
   assert.equal(withPrompts.length, 8, 'eight harnesses render a wizard prompt')
@@ -599,7 +570,7 @@ test('DE2E-2 copy sweep: rendered connect copy never says "team"/"workspace"', (
   // #3430: this swept the deleted universal commands; sweep what renders now —
   // the one surviving config block, every rendered prompt (both live modes are
   // covered by wizardPrompts.test.js), and every rendered intro.
-  const parts = [CODEX_DESKTOP_COMMAND(KEY)]
+  const parts = []
   for (const h of HARNESS_ORDER) {
     for (const step of [1, 2]) parts.push(wizardPromptText(h, step, KEY, 'included') || '')
     parts.push(HARNESS_INTRO[h] || '')

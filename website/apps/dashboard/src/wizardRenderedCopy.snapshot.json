@@ -25,7 +25,12 @@
       "{ install_probe_claude: true }"
     ],
     "leaf": [
-      "'claude'"
+      "'claude'",
+      "'codex'",
+      "'codexDesktop'",
+      "'cursor'",
+      "'hermes'",
+      "'antigravity'"
     ],
     "h": [
       "\"claude\"",
@@ -79,17 +84,6 @@
         {
           "label": "",
           "text": "After restarting, paste this to confirm the connection and save your first memory:",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "wizard-caption",
-      "kind": "data",
-      "renders": [
-        {
-          "label": "",
-          "text": "Edit ~/.codex/config.toml (create it if missing) — Codex Desktop and the CLI share this file. Copy the block, paste it in, then fully quit and reopen Codex Desktop:",
           "tags": []
         }
       ]
@@ -275,7 +269,32 @@
       "kind": "expression",
       "renders": [
         {
-          "label": "",
+          "label": "leaf='claude'",
+          "text": "The Tortoise plugin connects over OAuth, so no API key is needed for MCP tools or skills. When Claude Code prompts you to authenticate (or when you run /mcp), sign in to Tortoise, pick your Organization, and click Authorize.",
+          "tags": []
+        },
+        {
+          "label": "leaf='codex'",
+          "text": "This connection signs in with OAuth, so no API key is created or stored. After setup, run codex mcp login tortoise, sign in to Tortoise, pick your Organization, and click Authorize. On Windows, if credential-store errors appear, add mcp_oauth_credentials_store = \"file\" to ~/.codex/config.toml and retry.",
+          "tags": []
+        },
+        {
+          "label": "leaf='codexDesktop'",
+          "text": "This connection signs in with OAuth, so no API key is created or pasted into chat. After restarting Codex Desktop, open Settings → MCP Servers → Tortoise → Authenticate (or type /mcp login tortoise), sign in to Tortoise, pick your Organization, and click Authorize. On Windows, start a new thread after signing in if tools do not appear right away, and add mcp_oauth_credentials_store = \"file\" to ~/.codex/config.toml if keyring errors occur.",
+          "tags": []
+        },
+        {
+          "label": "leaf='cursor'",
+          "text": "This connection signs in with OAuth, so no API key is created or stored. After restarting Cursor, open Cursor Settings → Tools & MCP, click Connect or Needs login on Tortoise, sign in to Tortoise, pick your Organization, and click Authorize.",
+          "tags": []
+        },
+        {
+          "label": "leaf='hermes'",
+          "text": "This connection signs in with OAuth, so no API key is created or stored. When Hermes connects to the tortoise MCP server, complete the Tortoise sign-in, pick your Organization, and click Authorize.",
+          "tags": []
+        },
+        {
+          "label": "leaf='antigravity'",
           "text": "This connection signs in with OAuth, so no API key is created or stored. If Antigravity marks the server as needing authentication, choose Authenticate in Customizations → Installed → MCP Servers (or /mcp in the Antigravity CLI), sign in to Tortoise, pick your Organization, then Authorize. Antigravity may ask you to paste the authorization code back into Antigravity. To disconnect, remove the tortoise entry from that file.",
           "tags": []
         }
@@ -286,8 +305,33 @@
       "kind": "expression",
       "renders": [
         {
-          "label": "",
-          "text": "Off by default. Show instructions to install the Tortoise CLI, three skills and session capture hooks on this machine. Local setup needs a Tortoise API key. Hiding these instructions leaves existing installations and capture settings unchanged. The hosted connection uses OAuth.",
+          "label": "leaf='claude'",
+          "text": "Off by default. The plugin already includes the hooks, but capture stays off until you install the Tortoise CLI, add a Tortoise API key, and set TORTOISE_CAPTURE=1 on this machine (macOS/Linux). Hiding these instructions leaves existing capture settings unchanged. The hosted connection uses OAuth.",
+          "tags": []
+        },
+        {
+          "label": "leaf='codex'",
+          "text": "Off by default. Show instructions to install the Tortoise CLI and session capture hooks on this machine (macOS/Linux; Windows capture hooks are not yet available). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.",
+          "tags": []
+        },
+        {
+          "label": "leaf='codexDesktop'",
+          "text": "Off by default. Show instructions to install the Tortoise CLI and session capture hooks on this machine (macOS/Linux; Windows capture hooks are not yet available). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.",
+          "tags": []
+        },
+        {
+          "label": "leaf='cursor'",
+          "text": "Off by default. Show instructions to install the Tortoise CLI and local IDE session capture hooks on this machine (macOS/Linux; Cursor cloud chats are not captured). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.",
+          "tags": []
+        },
+        {
+          "label": "leaf='hermes'",
+          "text": "Off by default. Show instructions to install the Tortoise CLI and Hermes capture plugin on this machine (macOS/Linux). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.",
+          "tags": []
+        },
+        {
+          "label": "leaf='antigravity'",
+          "text": "Off by default. Show instructions to install the Tortoise CLI and session capture hooks on this machine (macOS/Linux). Local setup needs a Tortoise API key. Hiding these instructions leaves existing installations and capture settings unchanged. The hosted connection uses OAuth.",
           "tags": []
         }
       ]
@@ -309,29 +353,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Paste this into your agent to add the local setup:",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "wizard-caption",
-      "kind": "data",
-      "renders": [
-        {
-          "label": "",
-          "text": "Your API key is inside the block below, so keep it private.",
-          "tags": []
-        }
-      ]
-    },
-    {
-      "family": "wizard-note",
-      "kind": "local-const",
-      "renders": [
-        {
-          "label": "",
-          "text": "Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "text": "Paste this into your agent to add local session capture:",
           "tags": []
         }
       ]
@@ -373,8 +395,58 @@
           "tags": []
         },
         {
+          "label": "displayName='Pi',onboarding=null,leaf='codex'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding=null,leaf='codexDesktop'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding=null,leaf='cursor'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding=null,leaf='hermes'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding=null,leaf='antigravity'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
           "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='claude'",
           "text": "Success. Pi just called Tortoise.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='codex'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='codexDesktop'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='cursor'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='hermes'",
+          "text": "We haven't seen Pi call Tortoise yet.",
+          "tags": []
+        },
+        {
+          "label": "displayName='Pi',onboarding={ install_probe_claude: true },leaf='antigravity'",
+          "text": "We haven't seen Pi call Tortoise yet.",
           "tags": []
         }
       ]
@@ -474,7 +546,7 @@
         },
         {
           "label": "wizardHarness=\"hermes\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
-          "text": "tortoise install hermes --api-key tk_snapshot\n\n# Session capture for Hermes (#15545)\n# Installing this extension IS the opt-in: unlike the Claude Code, Codex and\n# Cursor hooks it reads no TORTOISE_CAPTURE opt-in, so the shipped capture\n# step can never silently do nothing.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Data sources >\n# Agent sessions). It never enables capture.\n# The plugin registers pre_llm_call (recall) and on_session_end plus\n# on_session_finalize (capture). Hermes documents both session hooks as\n# firing at the end of a conversation and at CLI/gateway teardown; neither\n# carries the conversation, so the plugin reads the turns from\n# $HERMES_HOME/state.db (the same store tortoise sessions import reads).\n# The seam is the plugin entry module, tortoise/hermes-plugin/__init__.py, which\n# the installer copies beside plugin.yaml into\n# $HERMES_HOME/plugins/tortoise-volunteer/.\n# Install it with the product's own seam installer (it writes the plugin,\n# merges the mcp_servers.tortoise entry and refuses a directory it cannot\n# prove it wrote):\ntortoise record on --harness hermes\n# Stop recording later without disconnecting the tools:\ntortoise record off --harness hermes\n# Backfill past Hermes sessions with (a separate, consent-gated path):\ntortoise sessions import --harness hermes --file <state.db>\n\n# Install the Tortoise skills (how-to-use-tortoise, tortoise-decide, tortoise-file-finding):\ncurl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes\n\n# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=tk_snapshot",
+          "text": "tortoise install hermes --api-key tk_snapshot\n\n# Session capture for Hermes (#15545)\n# Installing this extension IS the opt-in: unlike the Claude Code, Codex and\n# Cursor hooks it reads no TORTOISE_CAPTURE opt-in, so the shipped capture\n# step can never silently do nothing.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Data sources >\n# Agent sessions). It never enables capture.\n# The plugin registers pre_llm_call (recall) and on_session_end plus\n# on_session_finalize (capture). Hermes documents both session hooks as\n# firing at the end of a conversation and at CLI/gateway teardown; neither\n# carries the conversation, so the plugin reads the turns from\n# $HERMES_HOME/state.db (the same store tortoise sessions import reads).\n# The seam is the plugin entry module, tortoise/hermes-plugin/__init__.py, which\n# the installer copies beside plugin.yaml into\n# $HERMES_HOME/plugins/tortoise-volunteer/.\n# Install it with the product's own seam installer (it writes the plugin,\n# merges the mcp_servers.tortoise entry and refuses a directory it cannot\n# prove it wrote):\ntortoise record on --harness hermes\n# Hermes plugins are opt-in even once installed — enable it or it is only\n# discovered, never loaded:\nhermes plugins enable tortoise-volunteer\n# Stop recording later without disconnecting the tools:\ntortoise record off --harness hermes\n# Backfill past Hermes sessions with (a separate, consent-gated path):\ntortoise sessions import --harness hermes --file <state.db>\n\n# Install the Tortoise skills (how-to-use-tortoise, tortoise-decide, tortoise-file-finding):\ncurl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes\n\n# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=tk_snapshot",
           "tags": []
         },
         {

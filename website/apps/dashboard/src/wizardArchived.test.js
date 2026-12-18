@@ -1667,7 +1667,7 @@ test('#3802: imported wizard copy is reachable and unambiguous', () => {
   // belongs exclusively to that archived wizard.
   const archivedOnly = classified.rows.filter(r => !r.live && r.archived).map(r => r.name)
   assert.deepEqual(archivedOnly.sort(), [
-    'HARNESS_INSTALL', 'HARNESS_PERSIST', 'HARNESS_SKILLLESS', 'HARNESS_SKILLS',
+    'HARNESS_COPY_LABEL', 'HARNESS_INSTALL', 'HARNESS_INTRO', 'HARNESS_PERSIST', 'HARNESS_SKILLLESS', 'HARNESS_SKILLS',
     'HARNESS_SKILLS_IN_PROMPT', 'HARNESS_SKILLS_IN_STEPS', 'HARNESS_STEPS',
   ])
 })

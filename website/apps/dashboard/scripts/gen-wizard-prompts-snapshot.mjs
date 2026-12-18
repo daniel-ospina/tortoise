@@ -40,10 +40,14 @@ import { dirname, join } from 'node:path'
 import {
   ANTIGRAVITY_LOCAL_NOTE,
   ANTIGRAVITY_OAUTH_NOTE,
+  FRICTION_REPORT_LINE,
+  LOCAL_CAPTURE_NOTES,
+  OAUTH_FIRST_NOTES,
   ONBOARDING_INSTRUCTIONS,
   WIZARD_CAPTIONS,
   WIZARD_LEDE,
   antigravityLocalSetupText,
+  localCaptureSetupText,
   wizardPromptText,
   wizardWorkflowsText,
 } from '../src/wizardPrompts.js'
@@ -51,20 +55,17 @@ import {
   HARNESS_CAPTURE_INSTALL,
   HARNESS_INTRO,
   HARNESS_NAMES,
+  HARNESS_OAUTH_FIRST,
   HARNESS_SELF_INSTALL,
   HARNESS_STEPS,
   PI_CAPTURE_INSTALL,
   SKILLS_LIST,
-  CODEX_DESKTOP_COMMAND,
 } from '../src/harnesses.js'
 
 // The harnesses with a live dashboard surface, DERIVED from `HARNESS_SELF_INSTALL`
-// (the declaration that makes a harness a live self-install leaf) rather than
-// hand-listed — a hand-list is not forced to grow with a new leaf, which is how
-// the Antigravity prompt shipped unpinned (#16038 review, cycle 4). Plus the
-// config-writing and connector leaves that are not self-install: #9660's
-// `chatgpt` family (steps 1 and 2), and the two OAuth connectors.
-const HARNESSES = [...HARNESS_SELF_INSTALL, 'claude-desktop', 'claude-web', 'chatgpt']
+// plus `codexDesktop` (#16778 unified 2-step OAuth prompt) and the three cloud
+// connector leaves (`claude-desktop`, `claude-web`, `chatgpt`).
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt']
 // Both are live: main.jsx:2906 `useState('included')`, passed to every prompt.
 const MODES = ['included', 'separate']
 const KEY = 'tk_snapshot' // deterministic: the renders must not depend on a real key
@@ -81,14 +82,10 @@ for (const harness of HARNESSES) {
   }
 }
 
-// The ONE config-writing leaf still rendered as a single paste-able block
-// (Codex Desktop — no terminal, #2827/#3232). The other harnesses are
-// agent-driven, so their universal-command copy was deleted rather than
-// pinned: pinning copy nobody renders is what let #3430's suite keep
-// asserting a claim the product no longer makes. Pinned here so a change to
-// it is a reviewed diff, and so the Python side can check the same string
-// without parsing JavaScript source.
-const commands = { codexDesktop: CODEX_DESKTOP_COMMAND(KEY) }
+// No paste-able config blocks are pinned: Decision 2A (#16778) retired Codex
+// Desktop's key-bearing TOML wall, and every leaf now renders the OAuth-first
+// prompt (`wizardPromptText`). Pinning unrendered copy would let a suite keep
+// asserting a claim the product no longer makes (#3430).
 
 // The remaining live, data-driven surfaces.
 const harnessIntro = HARNESS_INTRO
@@ -107,18 +104,26 @@ const snapshot = {
   onboardingInstructions: ONBOARDING_INSTRUCTIONS,
   prompts,
   promptsSeparate,
-  workflows: wizardWorkflowsText(KEY, 'included'),
-  workflowsSeparate: wizardWorkflowsText(KEY, 'separate'),
+  workflows: wizardWorkflowsText('', 'included', ORG),
+  workflowsSeparate: wizardWorkflowsText('', 'separate', ORG),
   captions: WIZARD_CAPTIONS,
-  commands,
   harnessIntro,
   harnessSteps,
   captureInstall: HARNESS_CAPTURE_INSTALL,
   piCaptureInstall: PI_CAPTURE_INSTALL,
-  // #16016: the optional Antigravity local lane is a LIVE agent-facing surface
-  // (main.jsx renders it when the user selects the switch), so both key modes are
-  // pinned. Its `separate` render is pinned with a KEY passed in, because the
-  // property that matters is that separate mode IGNORES it.
+  frictionReportLine: FRICTION_REPORT_LINE,
+  // #16016 / #16778 / #16779 / #16780: every OAuth-FIRST leaf's optional local
+  // capture lane (both key modes) and human-facing notes are pinned.
+  oauthFirstLocalSetup: Object.fromEntries(
+    HARNESS_OAUTH_FIRST.map((leaf) => [
+      leaf,
+      {
+        included: localCaptureSetupText(leaf, KEY, 'included'),
+        separate: localCaptureSetupText(leaf, KEY, 'separate'),
+      },
+    ]),
+  ),
+  oauthFirstNotes: { oauth: OAUTH_FIRST_NOTES, local: LOCAL_CAPTURE_NOTES },
   antigravityLocalSetup: {
     included: antigravityLocalSetupText(KEY, 'included'),
     separate: antigravityLocalSetupText(KEY, 'separate'),
@@ -128,8 +133,12 @@ const snapshot = {
     included: wizardPromptText('antigravity', 2, KEY, 'included', ORG),
     separate: wizardPromptText('antigravity', 2, KEY, 'separate', ORG),
   },
-  // …and the two human-facing notes plus the two lede sentences, so the copy a
-  // user reads is a reviewed diff even though it lives in JSX-consumed constants.
+  oauthOrganizationCheck: Object.fromEntries(
+    [...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt'].map((leaf) => [
+      leaf,
+      wizardPromptText(leaf, 2, KEY, 'included', ORG),
+    ]),
+  ),
   antigravityNotes: { oauth: ANTIGRAVITY_OAUTH_NOTE, local: ANTIGRAVITY_LOCAL_NOTE },
   wizardLede: WIZARD_LEDE,
 }
@@ -137,4 +146,4 @@ const snapshot = {
 const out = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'wizardPrompts.snapshot.json')
 writeFileSync(out, JSON.stringify(snapshot, null, 2) + '\n')
 console.log(`wrote ${out} (${Object.keys(prompts).length} prompts × ${MODES.length} modes, `
-  + `${Object.keys(commands).length} commands, ${Object.keys(harnessSteps).length} step sets)`)
+  + `${Object.keys(harnessSteps).length} step sets)`)
