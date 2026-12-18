@@ -1029,7 +1029,7 @@ def test_each_name_region_frame_is_load_bearing(monkeypatch):
     real = v2._render_untrusted_block
     all_names = {name for name, _ in _FRAMING_PROPERTIES}
     for label, slug in _RESOLUTION_SLUGS:
-        other_slug = [s for _l, s in _RESOLUTION_SLUGS if s != slug][0]
+        other_slug = next(s for _lab, s in _RESOLUTION_SLUGS if s != slug)
 
         def unframed_only(inner_label: str, inner_body: str,
                           _target: str = label) -> str:
@@ -1047,7 +1047,7 @@ def test_each_name_region_frame_is_load_bearing(monkeypatch):
         assert observed == all_names, (
             f"an unframed {label} region must red every framing property, "
             f"observed {sorted(observed)}")
-        other_label = [l for l, s in _RESOLUTION_SLUGS if s != slug][0]
+        other_label = next(lab for lab, s in _RESOLUTION_SLUGS if s != slug)
         assert _framing_gaps(prompt, other_label) == [], (
             "the mutant must leave the OTHER region framed — otherwise this "
             "case cannot tell which block its guard measures")
