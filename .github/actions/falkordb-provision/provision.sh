@@ -120,12 +120,24 @@ for candidate in "${IMAGE_CANDIDATES[@]}"; do
 done
 if [ -z "$RUN_IMAGE" ]; then
   for candidate in "${IMAGE_CANDIDATES[@]}"; do
-    if docker pull "$candidate" >/dev/null 2>&1; then
+    # #9793/#16559: surface docker's OWN failure text instead of discarding it.
+    # A daemon-socket permission refusal, a full disk or a registry error used to
+    # read only as "pull failed", so a dark matrix was unattributable from the
+    # log (measured on pi-cell-4: `ci-runner` was outside the docker group and
+    # every pull died in ~25 ms with the reason discarded). Progress output goes
+    # to stdout and the diagnostic to stderr, so capture both and print the tail
+    # bounded.
+    if pull_out="$(docker pull "$candidate" 2>&1)"; then
       RUN_IMAGE="$candidate"
       log "pulled $candidate (requested $IMAGE)"
       break
     fi
     log "pull failed for $candidate — trying the next source"
+    if [ -n "$pull_out" ]; then
+      tail -n 20 <<<"$pull_out" | while IFS= read -r line; do
+        log "  docker: $line"
+      done
+    fi
   done
 fi
 if [ -z "$RUN_IMAGE" ]; then

@@ -2245,15 +2245,17 @@ def test_the_dev_installer_caps_the_memory_and_bounds_the_restart_loop(monkeypat
 
 
 def _run_ci_provision(tmp_path, *, mode: str, cap: str | None = None,
-                      inspect_stderr: str = ""):
+                      inspect_stderr: str = "", pull_stderr: str = ""):
     """Run the REAL provision.sh with a stub `docker`, returning (result, argv log).
 
     A stub on PATH rather than a source-level grep: the defect is an argv that
     reaches docker, so the guard has to read the argv docker really got.
     ``mode`` is ``healthy`` (PING answers), ``killed`` (never answers, docker
-    reports the kernel killed it), or ``gone`` (never answers and `docker
+    reports the kernel killed it), ``gone`` (never answers and `docker
     inspect` FAILS — which is UNKNOWN, not absence; ``inspect_stderr`` supplies
-    docker's own wording when the case is genuinely an absence).
+    docker's own wording when the case is genuinely an absence), or
+    ``unpullable`` (no image is present locally and every pull fails with
+    ``pull_stderr`` — the #16559 shape).
     """
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True, exist_ok=True)
@@ -2275,6 +2277,7 @@ def _run_ci_provision(tmp_path, *, mode: str, cap: str | None = None,
     if cap is not None:
         env[MEMORY_CAP_ENV] = cap
     env["INSPECT_STDERR"] = inspect_stderr
+    env["PULL_STDERR"] = pull_stderr
     script = ACTION_DIR / "falkordb-provision" / "provision.sh"
     result = subprocess.run(
         ["bash", str(script)], capture_output=True, text=True, env=env,
@@ -2314,6 +2317,13 @@ def _write_ci_docker_stub(bindir: Path, mode: str) -> Path:
             '  exec) exit 1 ;;\n'
             '  inspect) printf "true 137\\n" ;;\n'
         )
+    elif mode == "unpullable":
+        # No image locally and every pull fails with docker's own diagnostic
+        # (#16559: permission denied on the daemon socket).
+        answers = (
+            '  image) exit 1 ;;\n'
+            '  pull) printf "%s" "$PULL_STDERR" >&2; exit 1 ;;\n'
+        )
     else:  # gone
         # `docker inspect` FAILS: a wedged daemon, a timeout, or a container
         # removed by hand. That is UNKNOWN, not evidence of absence (see
@@ -2345,7 +2355,7 @@ def test_the_stubbed_docker_seams_are_POSIX_parseable(tmp_path):
     the portable check: the stub is POSIX, and POSIX shells (dash, bash-3.2 in
     POSIX mode) reject a bash-4 terminator too, so this reds on Linux as well.
     """
-    for mode in ("healthy", "killed", "gone"):
+    for mode in ("healthy", "killed", "gone", "unpullable"):
         bindir = tmp_path / mode / "bin"
         bindir.mkdir(parents=True, exist_ok=True)
         stub = _write_ci_docker_stub(bindir, mode)
@@ -2378,6 +2388,46 @@ def test_the_ci_provision_caps_the_container_memory(tmp_path):
             f"swap must EQUAL the memory cap, not docker's 2x default: {line}"
         )
         assert cap == MEMORY_CAP_DEFAULT, line
+
+
+def test_the_ci_provision_surfaces_dockers_own_pull_error(tmp_path):
+    """#9793/#16559: the pull diagnostic must reach the step log, not `/dev/null`.
+
+    On pi-cell-4 every candidate pull died in ~25 ms with
+    `permission denied while trying to connect to the Docker daemon socket` and
+    `>/dev/null 2>&1` discarded it, so the matrix went dark with only the
+    generic `pull failed` line. The same shape applies to postgres-provision,
+    which shares the resolution loop.
+    """
+    reason = (
+        "Error response from daemon: permission denied while trying to connect "
+        "to the Docker daemon socket"
+    )
+    result, _log = _run_ci_provision(tmp_path, mode="unpullable", pull_stderr=reason)
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert reason in out, out
+
+    bindir = tmp_path / "pg-bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    _write_ci_docker_stub(bindir, "unpullable")
+    gh_env = tmp_path / "pg-gh_env"
+    gh_env.write_text("")
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        "DOCKER_LOG": str(tmp_path / "pg-docker.log"),
+        "GITHUB_ENV": str(gh_env),
+        "POSTGRES_IMAGE": "postgres:16",
+        "PULL_STDERR": reason,
+    }
+    pg = subprocess.run(
+        ["bash", str(ACTION_DIR / "postgres-provision" / "provision.sh")],
+        capture_output=True, text=True, env=env, timeout=120,
+    )
+    pg_out = pg.stdout + pg.stderr
+    assert pg.returncode != 0, pg_out
+    assert reason in pg_out, pg_out
 
 
 def test_the_ci_provision_names_a_memory_kill_instead_of_merely_unhealthy(tmp_path):
