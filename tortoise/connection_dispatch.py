@@ -1474,17 +1474,32 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             # An interrogative or negated/hedged/conditional clause states no fact.
             if "?" in delimiter:
                 continue
-            tokens = _raw_token_seq(chunk)
-            if not tokens:
+            sentence_tokens = _raw_token_seq(chunk)
+            if not sentence_tokens:
                 continue
-            token_set = set(tokens)
-            container_present = container_tokens <= token_set
-            part_present = part_tokens <= token_set
-            container_at = [i for i, t in enumerate(tokens)
-                            if t in container_tokens] if container_present else []
-            part_at = [i for i, t in enumerate(tokens)
-                       if t in part_tokens] if part_present else []
-            for index, token in enumerate(tokens):
+            sentence_set = set(sentence_tokens)
+            # Presence is SENTENCE-wide so the anaphor/wrong-side guards can
+            # see a container named in another clause ("Quickstart is part of
+            # it, and Harbor is a product" must NOT hook the anaphor to Harbor);
+            # the anchored windows below are CLAUSE-bounded.
+            container_present = container_tokens <= sentence_set
+            part_present = part_tokens <= sentence_set
+            clause_spans = []
+            for clause in _CLAUSE_BREAK_RE.split(chunk):
+                ctoks = _raw_token_seq(clause)
+                if not ctoks:
+                    continue
+                clause_spans.append((
+                    ctoks,
+                    [i for i, t in enumerate(ctoks)
+                     if t in container_tokens] if container_present else [],
+                    [i for i, t in enumerate(ctoks)
+                     if t in part_tokens] if part_present else [],
+                ))
+            for tokens, container_at, part_at, index, token in (
+                    (ctoks, cat, pat, i, tok)
+                    for ctoks, cat, pat in clause_spans
+                    for i, tok in enumerate(ctoks)):
                 if token not in CONTAINMENT_CUES and token not in CONTAINMENT_CUES_ANCHORED:
                     continue
                 # `part` alone is ordinary prose ("plays a part", "for the most
@@ -1504,6 +1519,14 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 if _trailing_conditional(tokens, index + 1):
                     continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
+                # `contained` is passive only in `contained in/by/within …`;
+                # active past tense ("Harbor contained Quickstart") is a verb
+                # cue with the container BEFORE it, and "Quickstart contained
+                # Harbor" must not invert into Harbor ⊃ Quickstart.
+                if token == "contained":
+                    passive = (index + 1 < len(tokens)
+                               and tokens[index + 1] in {"in", "by", "within"})
+                    is_verb = not passive
                 # An object pronoun right after the cue (never a demonstrative),
                 # and only in the part's own item so its subject is this part.
                 anaphor = own_item and any(
@@ -1847,9 +1870,9 @@ CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
 #: Verb-side cues: the container is the SUBJECT (before the cue) and the part
 #: the object (after it) — "Harbor contains Quickstart", not the inverse.
 _CONTAINMENT_VERB_CUES: frozenset[str] = frozenset({
-    "contains", "contain", "includes", "include", "included", "haspart",
-    "comprise", "comprises", "comprised", "consists", "consisting",
-    "composed", "comprising",
+    "contains", "contain", "contained", "includes", "include", "included",
+    "haspart", "comprise", "comprises", "comprised", "consists",
+    "consisting", "composed", "comprising",
 })
 
 #: Negation / conditional / hedge tokens BEFORE a cue that make the clause
@@ -1894,6 +1917,16 @@ _CONTAINMENT_POST_CONDITIONAL: frozenset[str] = frozenset({
 CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
     "it", "itself",
 })
+
+
+#: Clause boundary inside a sentence: punctuation or a coordinating /
+#: subordinating conjunction. A cue's anchor must sit in the SAME clause —
+#: "Harbor contains features, and Quickstart is separate" states no
+#: containment of Quickstart.
+_CLAUSE_BREAK_RE = re.compile(
+    r",|;|(?<![A-Za-z0-9_])"
+    r"(?:and|but|while|whereas|although|though|yet|however|nor|or)"
+    r"(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 # ── 2. declared pack relations — domain/range-constrained closed choice ────

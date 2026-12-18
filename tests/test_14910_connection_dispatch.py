@@ -1276,6 +1276,13 @@ class TestCoMentionIsNotContainment:
             "Harbor can contain Quickstart.",
             "Harbor seems to contain Quickstart.",
             "Harbor includes nothing like Quickstart.",
+            # Active past tense in the inverse direction, and anchors that cross
+            # a comma / coordinating-clause boundary.
+            "Quickstart contained Harbor.",
+            "Harbor contains features, and Quickstart is separate.",
+            "Harbor contains search, while Quickstart is separate.",
+            "Harbor contains features, but Quickstart is separate.",
+            "Quickstart is part of it, and Harbor is a product.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1324,6 +1331,8 @@ class TestCoMentionIsNotContainment:
             "Quickstart is part of Harbor.",
             "Harbor contains Quickstart.",
             "Harbor contains Quickstart, not Acme.",
+            "Harbor contained Quickstart.",
+            "Quickstart is contained in Harbor.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (
