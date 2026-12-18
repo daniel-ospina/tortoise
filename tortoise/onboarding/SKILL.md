@@ -546,7 +546,7 @@ codex mcp login tortoise
 
 Sign in to Tortoise, pick your Organization, and click **Authorize**. On Windows, if credential-store/keyring errors appear, add `mcp_oauth_credentials_store = "file"` to `~/.codex/config.toml` and retry `codex mcp login tortoise`.
 
-**Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `$CODEX_HOME/skills`. Download the three `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may also run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`).
+**Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `/etc/codex/skills` (machine-wide admin location). Download the three `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may also run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`).
 
 **Optional API-key fallback / local capture (macOS/Linux):** if OAuth is unavailable on an older Codex build or when opting into local capture hooks, use `bearer_token_env_var = "TORTOISE_API_KEY"` (never paste literal keys into committed files):
 
