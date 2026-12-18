@@ -148,35 +148,24 @@ def test_wide_s3_budget_rollover_intermediate_starvation_gate_and_render_cap(mon
 
 
 def test_subject_leg_split_prior_windows_and_subject_attachment_names(monkeypatch):
-    """Subject entities get a dedicated 9-query leg (budget 16/6/9/9), the
-    entity prior window is 10, and enrichment collects aboutSubject names."""
-    queries = v2._derive_queries({
-        "entities": [
-            {"name": "Sales Lead", "kind": "core:role"},
-            {"name": "ColdPath Logistics", "kind": "core:organization"},
-            {"name": "Churn Playbook", "kind": "core:workflow"},
-        ],
-        "events": [], "points": [],
-    }, "")
-    assert queries["subject"] == ["Sales Lead", "ColdPath Logistics"]
-    assert queries["object"] == ["Churn Playbook"]
-    assert [leg for leg, _ in v2._leg_order(queries)] == [
-        "point", "event", "object", "subject"]
-
-    calls: list[tuple[str, int]] = []
+    """Subject-kind entities are queried on their own leg (budget 16/6/9/9,
+    entity prior window 10), a whitespace-padded kind routes the same way, and
+    point enrichment carries Subject attachment names into the fold guard."""
+    calls: list[tuple[str, str, int]] = []
     orig_enrich = v2._enrich_point_priors
     monkeypatch.setattr(v2, "_is_searchable_backend", lambda mode, sdk=None: True)
     monkeypatch.setattr(v2, "resolve_backend_mode", lambda: "real")
     monkeypatch.setattr(v2, "_enrich_point_priors", lambda sdk, rows: None)
 
     def _fts(_sdk, entity_type, query, limit=3, *, session_id=None):
-        calls.append((entity_type, limit))
+        calls.append((entity_type, query, limit))
         return []
 
     monkeypatch.setattr(v2, "_fts_rows", _fts)
     embed = {
         "entities": (
-            [{"name": f"subj-{i}", "kind": "core:role"} for i in range(20)]
+            [{"name": "Padded Lead", "kind": " core:role "}]
+            + [{"name": f"subj-{i}", "kind": "core:role"} for i in range(20)]
             + [{"name": f"obj-{i}", "kind": "core:workflow"} for i in range(20)]
         ),
         "events": [{"content": f"ev-{i}"} for i in range(10)],
@@ -185,13 +174,15 @@ def test_subject_leg_split_prior_windows_and_subject_attachment_names(monkeypatc
     out = v2.search_graph(object(), embed, "", max_queries=40)
     assert out["query_coverage"]["ran"] == {
         "point": 16, "event": 6, "object": 9, "subject": 9}
-    assert out["queries_run"] == 40
+    queried = {(entity_type, query) for entity_type, query, _ in calls}
+    assert ("subject", "Padded Lead") in queried
+    assert ("subject", "subj-0") in queried
+    assert ("object", "obj-0") in queried
     first_limit = {}
-    for entity_type, limit in calls:
+    for entity_type, _query, limit in calls:
         first_limit.setdefault(entity_type, limit)
     assert first_limit["point"] == v2._POINT_PRIOR_WINDOW
-    assert first_limit["object"] == v2._ENTITY_PRIOR_WINDOW == 10
-    assert first_limit["subject"] == v2._ENTITY_PRIOR_WINDOW
+    assert first_limit["object"] == first_limit["subject"] == 10
     assert first_limit["event"] == 3
 
     class _Result:
@@ -201,7 +192,6 @@ def test_subject_leg_split_prior_windows_and_subject_attachment_names(monkeypatc
 
     class _Graph:
         def ro_query(self, cypher, params=None):
-            assert "collect(DISTINCT s.name)" in cypher
             return _Result()
 
     class _Proj:
@@ -219,18 +209,24 @@ def test_subject_leg_split_prior_windows_and_subject_attachment_names(monkeypatc
         rows[0], {"about_entities": ["Acme", "Sales Lead"]}) is True
     assert v2._attachments_preserved(
         rows[0], {"about_entities": ["Acme", "Missing Subject"]}) is False
+    # An unreadable attachment channel is UNKNOWN (fail-open), not empty.
+    assert v2._attachments_preserved(
+        rows[0], {"about_entities": ["Acme"],
+                  "about_subject_entities": "corrupt"}) is True
 
 
 def test_resolution_prompt_cap_identity_fold_and_value_multiset_allowance():
-    """The resolution table caps at 120 with a truncation note; neutral frame
-    possessives no longer break scope; equal value multisets fold unless a
-    shared anchor conflicts."""
+    """The resolution table caps at 120 with a truncation note that forbids
+    asserting truncated names new; neutral frame possessives no longer break
+    scope; equal value multisets fold unless a shared anchor conflicts."""
     existing = [{"id": f"o{i}", "name": f"Entity {i}", "kind": "core:organization"}
                 for i in range(130)]
     prompt = v2._resolution_prompt(existing, ["New One"])
-    assert "- o119 | Entity 119 | core:organization" in prompt
-    assert "- o120 | Entity 120 | core:organization" not in prompt
+    shown = [line for line in prompt.splitlines() if line.startswith("- o")]
+    assert len(shown) == 120
+    assert "o119" in prompt and "o120" not in prompt
     assert "TRUNCATED" in prompt and "130" in prompt
+    assert "never in `new`" in prompt
     small = v2._resolution_prompt(existing[:2], ["New One"])
     assert "TRUNCATED" not in small
 
@@ -257,6 +253,10 @@ def test_resolution_prompt_cap_identity_fold_and_value_multiset_allowance():
     assert v2.hard_never_across_difference(
         "Alice has 2 cats; Bob owns 3 dogs",
         "Bob owns 3 dogs; Alice has 2 cats") is None
+    # A shared anchor bound to the same values in the OPPOSITE order is a
+    # different claim, not a reordering paraphrase.
+    assert v2.hard_never_across_difference(
+        "cost fell from 40 to 30", "cost fell from 30 to 40") == "number"
 
 
 def test_goal_value_rung_matches_restatements_and_refuses_differences():

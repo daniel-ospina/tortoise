@@ -3701,6 +3701,12 @@ def _leg_for_entity_kind(kind: object) -> str:
     """
     from tortoise.kind_layers import declares_subject
 
+    # Callers split the model's raw kind differently (``_derive_queries`` reads
+    # it verbatim, ``execute_embed`` strips it), so normalise HERE — the one
+    # routing home — or derivation and created-record coverage disagree on a
+    # whitespace-padded kind and the subject leg never runs for it.
+    if isinstance(kind, str):
+        kind = kind.strip()
     return "subject" if declares_subject(kind) else "object"
 
 
@@ -3813,7 +3819,9 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
                                   # The only thing that selection could still do
                                   # here is move which ids survive the ``limit``
                                   # cut (per-leg: ``_POINT_PRIOR_WINDOW`` on the
-                                  # point leg, the caller's ``limit`` elsewhere),
+                                  # point leg, ``_ENTITY_PRIOR_WINDOW`` on the
+                                  # object/subject legs, the caller's ``limit``
+                                  # on the event leg),
                                   # and this is the CAPTURE path — the
                                   # one place a wrong prior is persisted, not
                                   # merely displayed. No-op for the non-Point legs
@@ -4852,12 +4860,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     ``retrieval.is_turn_echo_row``). Callers that cannot name their session
     pass nothing and get the unfiltered priors.
 
-    ⛔ ``limit`` is the ENTITY and EVENT legs' window only. The point leg does
-    not read it: it asks for ``_POINT_PRIOR_WINDOW`` (40) whatever the caller
-    passes, because its question is "is this CLAIM already here" over whole
-    sentences, where a 3-row window returned the true prior in 3 of 30 measured
-    cases (#14691). A caller passing ``limit=1`` therefore gets 40 point rows.
-    The RETURNED list is the uncut, query-major UNION (it is what
+    ⛔ ``limit`` is the EVENT leg's window only. The point leg asks for
+    ``_POINT_PRIOR_WINDOW`` (40) whatever the caller passes, because its
+    question is "is this CLAIM already here" over whole sentences, where a
+    3-row window returned the true prior in 3 of 30 measured cases (#14691),
+    and both entity legs (``object``/``subject``) ask for
+    ``_ENTITY_PRIOR_WINDOW`` (10) so an existing entity is recalled rather than
+    re-created. A caller passing ``limit=1`` therefore gets 40 point rows and
+    10 entity rows. The RETURNED list is the uncut, query-major UNION (it is what
     ``classify_consolidation`` adjudicates against); only the RENDER of it is
     capped, by ``_render_search_results`` → ``_round_robin_points``.
 
@@ -8961,17 +8971,27 @@ def _resolution_prompt(existing: list[dict], new_names: list[str],
     else:
         context = ""
         rule = ""
+    contract = (
+        "Return {\"resolutions\":[{\"name\": ..., \"resolves_to\": "
+        "existing-id-or-name}], \"new\": [names that are NOT any "
+        "existing entity]} — every resolution must match an id or exact "
+        "name in the EXISTING ENTITIES table, and EVERY new name must "
+        "appear in exactly one of the two lists. An ambiguous name goes "
+        "in NEITHER list: it is held, never asserted new.")
+    if trunc_note:
+        # A name whose existing entity was truncated off the table cannot be
+        # PROVEN new: listing it in `new` is a create licence (a duplicate),
+        # so the truncated contract holds it instead.
+        contract += (
+            " ⚠️ THE TABLE IS TRUNCATED: an existing entity may lie beyond the "
+            "shown rows, so a name that matches no shown row cannot be proven "
+            "new — it MUST go in NEITHER list (held), never in `new`.")
     return (f"EXISTING ENTITIES (id | name | kind):\n{table}\n\n"
             f"{trunc_note}"
             f"{context}"
             f"NEW ENTITY NAMES:\n{names}\n\n"
             f"{rule + ' ' if rule else ''}"
-            "Return {\"resolutions\":[{\"name\": ..., \"resolves_to\": "
-            "existing-id-or-name}], \"new\": [names that are NOT any "
-            "existing entity]} — every resolution must match an id or exact "
-            "name in the EXISTING ENTITIES table, and EVERY new name must "
-            "appear in exactly one of the two lists. An ambiguous name goes "
-            "in NEITHER list: it is held, never asserted new.")
+            f"{contract}")
 
 
 def resolve_entities(entity_refs: list[dict], search: dict,
@@ -12367,16 +12387,18 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
         if vals_a != vals_b:
             # #14691: equal value MULTISETS in different order are a paraphrase
             # reordering its clauses, not a different claim — unless a SHARED
-            # anchor token is bound to a different set of values on the two
+            # anchor token is bound to a different value SEQUENCE on the two
             # sides ("we have 2 cats and 3 dogs" vs "we have 3 cats and 2
-            # dogs" binds `have` to 2 on one side and 3 on the other).
+            # dogs" binds `have` to 2 on one side and 3 on the other; "cost
+            # fell from 40 to 30" vs "from 30 to 40" binds `fell` to the
+            # opposite order, a different claim).
             bindings_a, bindings_b = _value_bindings(a), _value_bindings(b)
-            by_anchor_a: dict[str, set[str]] = {}
+            by_anchor_a: dict[str, list[str]] = {}
             for anchor, value in bindings_a:
-                by_anchor_a.setdefault(anchor, set()).add(value)
-            by_anchor_b: dict[str, set[str]] = {}
+                by_anchor_a.setdefault(anchor, []).append(value)
+            by_anchor_b: dict[str, list[str]] = {}
             for anchor, value in bindings_b:
-                by_anchor_b.setdefault(anchor, set()).add(value)
+                by_anchor_b.setdefault(anchor, []).append(value)
             for anchor in set(by_anchor_a) & set(by_anchor_b):
                 if by_anchor_a[anchor] != by_anchor_b[anchor]:
                     return "number"
@@ -12523,11 +12545,19 @@ def _row_attachment_ids(row: dict) -> frozenset[str] | None:
     lacks. A row carrying NEITHER key is UNKNOWN (``None``) and stays fail-open,
     matching the pre-existing ``_attachments_preserved`` posture.
     """
-    object_ids = _attachment_ids(row.get("about_entities"))
-    subject_ids = _attachment_ids(row.get("about_subject_entities"))
-    if object_ids is None and subject_ids is None:
-        return None
-    return (object_ids or frozenset()) | (subject_ids or frozenset())
+    ids: set[str] = set()
+    named = False
+    for key in ("about_entities", "about_subject_entities"):
+        if key not in row:
+            continue
+        named = True
+        channel = _attachment_ids(row[key])
+        if channel is None:
+            # PRESENT but unreadable is UNKNOWN, not empty — otherwise one bad
+            # channel silently reads as "names nothing" and fails closed.
+            return None
+        ids |= channel
+    return frozenset(ids) if named else None
 
 
 def _attachments_preserved(prior: dict, candidate: dict) -> bool:
