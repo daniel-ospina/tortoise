@@ -196,6 +196,7 @@ from tortoise.monitoring import (  # #2850/2953 liveness-readiness decouple
     start_stall_watchdog,
     workload_enter,
     workload_exit,
+    write_offload_timeout_s,
 )
 from tortoise.monitoring import (
     health_probe_interval as _health_probe_interval,  # #2988: shared with selfhost
@@ -10317,17 +10318,28 @@ async def _async_audit(
     if _rec_ctx is not None:
         detail = dict(detail or {})
         detail["recorded_by"] = _rec_ctx.to_dict()
-    await asyncio.to_thread(
-        _audit_logger.append,
-        org_id=org_id,
-        actor_user_id=actor_user_id,
-        operation=operation,
-        resource_type=resource_type,
-        resource_id=resource_id,
-        ip_address=ip,
-        user_agent=ua,
-        detail=detail,
-    )
+    try:
+        await run_control_plane_call(
+            _monitoring.confine_context(
+                lambda: _audit_logger.append(
+                    org_id=org_id,
+                    actor_user_id=actor_user_id,
+                    operation=operation,
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    ip_address=ip,
+                    user_agent=ua,
+                    detail=detail,
+                )
+            ),
+            op=f"audit.{operation}",
+            pool="telemetry",
+        )
+    except ControlPlaneOffloadError as exc:
+        _logger.warning(
+            "audit write off-loop bound/refusal for org=%s op=%s: %s",
+            org_id, operation, exc,
+        )
 
 
 # ── Per-org Event Log (tenant replay surface, #692) ────────────
@@ -17955,6 +17967,50 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
                 raise refuse(again) from None
 
 
+async def _write_offload(fn, *, op: str, unavailable=None, timeout=None):
+    """#16804: run ONE interactive write-path unit on the dedicated write lane.
+
+    Mirrors :func:`_read_offload` (#10602): keeps interactive REST writes
+    (``create_point``, ``create_object``, ``create_subject``) off both the
+    loop's shared default ``asyncio.to_thread`` executor (6–8 threads on 2 vCPU)
+    and ``_CAPTURE_EXECUTOR`` so saturated capture/commit work cannot starve
+    interactive writes into 504 Gateway Timeouts.
+
+    Preserves per-attempt ``monitoring.confine_context`` (actor/record-tenant/
+    metering ContextVars), daemon shutdown guarantees (#2850), one-time
+    request-owned cold embedder load exemption (#4055), and fail-closed 503
+    ``graph_unavailable`` on lane saturation.
+    """
+    bound = write_offload_timeout_s() if timeout is None else timeout
+    try:
+        from tortoise.embeddings import current_load_owner
+    except Exception:  # noqa: BLE001, RUF100 — optional embedder; no bound may depend on it
+        owner = None
+    else:
+        owner = current_load_owner()
+    reference = time.monotonic()
+    exempted = False
+    while True:
+        submitted = _monitoring.confine_context(fn)
+        try:
+            return await run_control_plane_call(
+                submitted, op=op, pool="write", timeout=bound)
+        except ControlPlaneOffloadError as exc:
+            refuse = (_graph_unavailable if unavailable is None
+                      else unavailable)
+            if (exempted or exc.refused or exc.in_flight is None
+                    or not _mcp_auth._cold_setup_ran_during(
+                        reference, owner)):
+                raise refuse(exc) from None
+            exempted = True
+            await _mcp_auth._drain_cold_setup()
+            try:
+                return await reawait_control_plane_call(
+                    exc.in_flight, op=op, pool="write", timeout=bound)
+            except ControlPlaneOffloadError as again:
+                raise refuse(again) from None
+
+
 async def _capture_session_probe_off_loop(org: dict, session_id: str):
     """#4625 leg 62: the capture's SDK open + projection attach + session probe.
 
@@ -18823,7 +18879,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
             with cache_fold_denial_scope(cache_fold):
                 return sdk._create_object(body.name, **props)
 
-        node = await asyncio.to_thread(_write_object)
+        node = await _write_offload(_write_object, op="write.create_object")
+    except HTTPException:
+        raise
     except QuotaExceededError as e:
         raise HTTPException(
             status_code=402,
@@ -18895,7 +18953,9 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
             with cache_fold_denial_scope(cache_fold):
                 return sdk._create_subject(body.name, **_kind)
 
-        node = await asyncio.to_thread(_write_subject)
+        node = await _write_offload(_write_subject, op="write.create_subject")
+    except HTTPException:
+        raise
     except QuotaExceededError as e:
         raise HTTPException(
             status_code=402,
@@ -18997,12 +19057,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             operation="rest.create_point",
             idempotency_key=_idem_key)
         try:
-            _idem_store = await asyncio.to_thread(_open_write_idem_store)
+            _idem_store = await _write_offload(
+                _open_write_idem_store, op="write.create_point.idem_open")
             # Fast replay only AFTER _data_sdk_offloaded has validated graph
             # admission/ownership (a revoked/missing graph must still 403, never
             # serve a cached 200). Clean RESOLVED replays skip quota/metering/audit.
-            _replayed, _stored = await asyncio.to_thread(
-                _idem_store.lookup_resolved, _idem_fp)
+            _replayed, _stored = await _write_offload(
+                lambda: _idem_store.lookup_resolved(_idem_fp),
+                op="write.create_point.idem_lookup")
         except IdempotencyStoreUnavailable:
             raise HTTPException(
                 status_code=503,
@@ -19018,10 +19080,17 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     def _schedule_release(owner: str) -> None:
         """Off-loop a best-effort ledger release (never block the event loop)."""
         try:
-            fut = _event_loop.run_in_executor(
-                None, _idem_store.release, _idem_fp, owner)
-        except RuntimeError:
-            return
+            fut = _monitoring.control_plane_worker("write").submit(
+                _monitoring.confine_context(
+                    lambda: _idem_store.release(_idem_fp, owner)
+                )
+            )
+        except Exception:
+            try:
+                fut = _event_loop.run_in_executor(
+                    None, _idem_store.release, _idem_fp, owner)
+            except RuntimeError:
+                return
 
         def _consume(f):
             with contextlib.suppress(Exception):
@@ -19035,7 +19104,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         # the gate. Shield the offloaded acquire so a cancelled request releases
         # a claim that lands after cancellation instead of stranding it.
         _acquire_task = asyncio.ensure_future(
-            asyncio.to_thread(_idem_store.acquire, _idem_fp))
+            _write_offload(
+                lambda: _idem_store.acquire(_idem_fp),
+                op="write.create_point.idem_acquire",
+            )
+        )
         try:
             _idem_state, _idem_payload = await asyncio.shield(_acquire_task)
         except asyncio.CancelledError:
@@ -19098,7 +19171,9 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             if isinstance(exc, asyncio.CancelledError):
                 _schedule_release(_idem_owner)
             else:
-                await asyncio.to_thread(_idem_store.release, _idem_fp, _idem_owner)
+                await _write_offload(
+                lambda: _idem_store.release(_idem_fp, _idem_owner),
+                op="write.create_point.idem_release")
         raise
 
     try:
@@ -19223,7 +19298,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             return stored, cache_fold, list(sdk._dirty_roots)
 
         _write_task = asyncio.ensure_future(
-            asyncio.to_thread(_write_with_idem))
+            _write_offload(_write_with_idem, op="write.create_point"))
         try:
             result, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
         except asyncio.CancelledError:
@@ -19342,8 +19417,9 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # inline would re-open the #3718 "no sync I/O on the loop" invariant the
     # `asyncio.to_thread` write above exists to hold.
     if _credential_is_agent(org) and not org.get("graph_id"):
-        await asyncio.to_thread(
-            _maybe_file_harness_connected, org["org_id"])
+        await _write_offload(
+            lambda: _maybe_file_harness_connected(org["org_id"]),
+            op="write.create_point.onboarding")
     # #308 (R1, delta 8): one Point created → one point_create event.
     await _abuse_record_points(request, org, 1)
 
@@ -34370,9 +34446,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # exists to avoid.
     org = await _carry_allowances_off_loop(
         org, "points", op="commit_session.points")
-    # One worker hand-off of the whole synchronous region (see the note above).
-    # The lock lives inside `_commit_sync`, not around this await.
-    return await asyncio.to_thread(_commit_sync)
+    # #16804: run bulk session commits on `_CAPTURE_EXECUTOR` rather than the
+    # shared default `asyncio.to_thread` executor so heavy commits cannot starve
+    # default-executor callers, while interactive writes stay isolated on the
+    # dedicated `write` daemon pool. The lock still lives inside `_commit_sync`.
+    return await _run_off_loop(_CAPTURE_EXECUTOR, _commit_sync)
 
 
 # ── The session projection (#5498) ────────────────────────────────────────

@@ -5218,6 +5218,22 @@ CONTROL_PLANE_READ_WORKER_NAME = "tortoise-read"
 CONTROL_PLANE_READ_WORKERS = 8
 CONTROL_PLANE_READ_BACKLOG = 128
 
+#: #16804: dedicated daemon pool for interactive REST writes (``create_point``,
+#: ``create_object``, ``create_subject``). Mirrors ``CONTROL_PLANE_READ_*``
+#: (#10602): keeps interactive writes isolated from both the loop's shared
+#: default ``asyncio.to_thread`` executor (6–8 threads on 2 vCPU) and the
+#: background ``_CAPTURE_EXECUTOR`` so saturated capture/commit work cannot
+#: starve interactive writes into 504s. Daemon threads preserve #2850 shutdown.
+CONTROL_PLANE_WRITE_WORKER_NAME = "tortoise-write"
+CONTROL_PLANE_WRITE_WORKERS = 8
+CONTROL_PLANE_WRITE_BACKLOG = 128
+CONTROL_PLANE_WRITE_TIMEOUT_S = 8.0
+
+
+def write_offload_timeout_s() -> float:
+    """#16804: the interactive write lane's wait bound, resolved at call time."""
+    return CONTROL_PLANE_WRITE_TIMEOUT_S
+
 #: #10602: the read lane's WAIT BOUND — the whole point of owning the lane.
 #:
 #: A submitted read spends its bound QUEUED OR RUNNING (``_await_future`` starts
@@ -5746,6 +5762,10 @@ def control_plane_worker(pool: str = "auth") -> _SingleSlotWorker:
         return daemon_worker(CONTROL_PLANE_READ_WORKER_NAME,
                              workers=CONTROL_PLANE_READ_WORKERS,
                              max_backlog=CONTROL_PLANE_READ_BACKLOG)
+    if pool == "write":
+        return daemon_worker(CONTROL_PLANE_WRITE_WORKER_NAME,
+                             workers=CONTROL_PLANE_WRITE_WORKERS,
+                             max_backlog=CONTROL_PLANE_WRITE_BACKLOG)
     if pool == "oauth":
         return daemon_worker(CONTROL_PLANE_OAUTH_WORKER_NAME,
                              workers=CONTROL_PLANE_OAUTH_WORKERS,
