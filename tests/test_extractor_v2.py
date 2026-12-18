@@ -4329,6 +4329,28 @@ def _hand_built_master() -> dict:
             "core:milestone": "A milestone event — a dated achievement or "
                               "checkpoint reached",
         },
+        # #10061 / #16667 (owner-ruled SKOS `Concept.behavior.altitude`): the
+        # core kinds' effective altitude tiers, mirrored from the production
+        # master (`_compute_master_altitudes` over the LIVE pack manifests —
+        # `dev`/`venture` declare the core kinds' altitudes via `broader`).
+        # The hand-built master must carry the SAME grouping (core kinds only;
+        # `_render_master_core_only` filters to objects ∪ subjects ∪ events
+        # anyway) or the FIX K production-render comparison reds on the shipped
+        # ALTITUDE TIERS section. Order matches `_compute_master_altitudes`'
+        # iteration (objects → subjects → events), and the tier order is the
+        # renderer's own (`spine`, `execution`, `ops`).
+        "altitude_groups": {
+            "spine": ["core:user", "core:skill", "core:tool", "core:workflow",
+                      "core:agreement", "core:standard", "core:strategy",
+                      "core:plan", "core:goal", "core:target", "core:indicator",
+                      "core:outcome", "core:rule", "core:organization",
+                      "core:team", "core:role", "core:legalPerson",
+                      "core:naturalPerson", "core:agent", "core:decision"],
+            "execution": ["core:Project", "core:experiment", "core:milestone"],
+            "ops": ["core:WorkItem", "core:Problem", "core:occurrence",
+                    "core:deployment", "core:review", "core:meeting",
+                    "core:friction"],
+        },
         "pack_kinds": {
             # Representative only — the core-only render drops the whole
             # section (pack vocabulary is typed by the classify-later stage).
@@ -8580,13 +8602,17 @@ class TestCompactReferenceClosure:
         def half_offered(sel):
             return sum(1 for a, b in pairs if (a in sel) != (b in sel))
 
-        # `must_discriminate` is False where the namespace's pairings are ALL
-        # intra-namespace (`marketing`: campaign→content→channel, all
-        # `marketing:*`): a namespace that selects on its own trigger words
-        # selects its every kind, so no relation can be half-offered and the
-        # pre-fix side is trivially zero. That is a property of the catalog, not
-        # a hole — the discriminating namespaces are the ones with a FOREIGN
-        # pairing, and there the pre-fix list must be visibly broken.
+        # `must_discriminate` is True for every shipped namespace now: each
+        # declares at least one FOREIGN pairing, so the trigger-words-alone
+        # selection leaves those relations half-offered and the pre-fix list is
+        # visibly broken. (#16667 added the `marketing` ↔ `product-strategy`
+        # bridges — campaign→product/feature/valueProposition,
+        # audience↔customerSegment, keyword→product/customerSegment — so
+        # `marketing` moved from the intra-namespace-only column to the
+        # discriminating one.) The `False` branch is retained as a guard for a
+        # future namespace whose pairings are ALL intra-namespace: a namespace
+        # that selects on its own trigger words selects its every kind, so no
+        # relation can be half-offered and the pre-fix side is trivially zero.
         stories = {
             "deploy the hotfix and fix the CI test failure": ("dev", True),
             "the board reviewed the investment mandate last week":
@@ -8594,7 +8620,7 @@ class TestCompactReferenceClosure:
             "our product feature addresses a customer segment":
                 ("product-strategy", True),
             "the campaign ran on a new channel for the audience":
-                ("marketing", False),
+                ("marketing", True),
         }
         regressed = {}
         for story, (ns, must_discriminate) in stories.items():
@@ -8644,13 +8670,22 @@ class TestCompactReferenceClosure:
         spelled in the brief, so it cannot be the missing half). The
         asymmetry itself is unchanged — `agent-ops:rationale` is still a
         declared `pointKind` with no `kindDef` — see the docs note.
+
+        #16667/#16793 MOVED this set (same size, one swapped): `marketing:keyword`
+        gained `behavior.altitude: spine`, and a concept carrying any
+        `VALID_KINDDEF_KEYS` behavior key becomes a `kindDef` (so it LEFT the
+        residual — it is now offered by the brief, with an empty description);
+        `dev:software` is a NEW scopeNote-only specialization
+        (`broader: product-strategy:component`) — the same deliberate shape as
+        `dev:api`/`dev:database`, so it is declared-but-brief-less and ENTERS
+        the residual. The asymmetry itself is unchanged.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
         residual = {e for _, a, b in _declared_pack_relations()
                     for e in (a, b) if e not in pack_kinds}
         assert residual == {
-            "dev:api", "dev:database", "marketing:keyword",
+            "dev:api", "dev:database", "dev:software",
         }, (
             "the declared-but-brief-less endpoint set moved. If it GREW, the "
             "\"zero half-offered relations\" claim (extractor_v2 docstring, "
@@ -8752,9 +8787,14 @@ class TestCompactReferenceClosure:
         `marketing:` story would pull 33 of the 46 shipped kinds.
 
         Pinned so a later "generalise it" change is visible rather than silent:
-        these kinds are referenced by NO selected pack's endpoint, so their
-        absence is a stated cost of the narrowing, not a dangling reference. If
-        this starts failing, the decision moved — update it here and in
+        the `pm:` kinds are referenced by NO selected pack's endpoint (they are
+        reachable only through `dev`'s `depends_on`, which the reference closure
+        does NOT follow), so their absence is a stated cost of the narrowing, not
+        a dangling reference. `marketing:` is the opposite after #16667: it IS
+        reachable through declared reference edges
+        (`product-strategy:feature` → `marketing:campaign`/`marketing:content`),
+        so the closure pulls it — asserted below as the positive counterpart. If
+        either side starts failing, the decision moved — update it here and in
         `_select_pack_kinds`' docstring rather than deleting the test.
         """
         m = v2.build_master_list()
@@ -8763,4 +8803,15 @@ class TestCompactReferenceClosure:
             m["pack_kinds"], m["pack_refs"])
         assert "dev:issue" in hit
         assert not [k for k in hit if k.startswith("pm:")], list(hit)
-        assert not [k for k in hit if k.startswith("marketing:")], list(hit)
+        # #16667: the reference closure now REACHES `marketing` — the
+        # `product-strategy:feature` → `marketing:campaign`/`marketing:content`
+        # bridges are declared edges, so a dev story that reaches
+        # `product-strategy:feature` transitively pulls every `marketing:` kind.
+        # The namespace closure over `depends_on` is STILL not taken: `dev`
+        # declares `depends_on: [product-strategy, pm]` and `pm:` is absent
+        # (no reference edge reaches it), which is the decision this test pins.
+        assert {k for k in hit if k.startswith("marketing:")} == {
+            "marketing:audience", "marketing:campaign", "marketing:channel",
+            "marketing:competitorContent", "marketing:content",
+            "marketing:keyword",
+        }, list(hit)

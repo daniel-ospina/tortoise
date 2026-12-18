@@ -41,6 +41,11 @@ EVENTS
 - core:friction — A friction event — a discovered obstacle, pain point, or workflow failure
 - core:milestone — A milestone event — a dated achievement or checkpoint reached
 
+ALTITUDE TIERS (SKOS Concept.behavior.altitude)
+- SPINE — BUSINESS SPINE (durable model — goals, segments, pains, products/features, journeys, channels, components/interfaces, actors, decisions): core:user, core:skill, core:tool, core:workflow, core:agreement, core:standard, core:strategy, core:plan, core:goal, core:target, core:indicator, core:outcome, core:rule, core:organization, core:team, core:role, core:legalPerson, core:naturalPerson, core:agent, core:decision
+- EXECUTION — EXECUTION (initiatives — projects, epics, campaigns, programs, sprints, milestones; link upward to Spine): core:Project, core:experiment, core:milestone
+- OPS — DAILY OPS (work & runtime — issues, PRs, code, bugs, incidents, routine events; NEVER promote Daily Ops chatter into Spine kinds): core:WorkItem, core:Problem, core:occurrence, core:deployment, core:review, core:meeting, core:friction
+
 USER-PERSONAL-STATE VOCABULARY (Tier-A classification hint — the VALUE is the fact, retain verbatim; these are NOT kinds: do NOT emit them as entity/event/point kinds)
 - personal_best: A personal record/achievement VALUE — times, distances, scores, quantities ('my personal best 5K time is 27:12'). The VALUE is the fact; retain it verbatim.
 - schedule: A recurring commitment VALUE — regular times, days, frequencies ('gym at 6pm', 'standup at 9:30'). The TIME is the fact; retain it verbatim.
