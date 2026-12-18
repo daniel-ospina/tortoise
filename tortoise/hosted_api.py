@@ -38255,6 +38255,24 @@ async def _provision_graph(org: dict, name: str,
                 await _run_off_loop(
                     _PROVISION_HOOK_EXECUTOR,
                     lambda: _provision_graph_record(org["id"], graph["id"]))
+            except asyncio.CancelledError:
+                # ⚠️ `CancelledError` is a BaseException, so the `except
+                # Exception` below does NOT catch it. The graph and key are
+                # already durable here; `_run_off_loop` awaits a wrapped future,
+                # and cancelling that future cancels a still-QUEUED hook so it
+                # never runs at all. Publish the gap before letting the
+                # cancellation propagate — otherwise a cancelled create leaves
+                # its record silently UNCUT with `/health` reading `ok: true`.
+                # If the worker was already RUNNING and later succeeds, the
+                # hook's own `clear_uncut_graph` retracts this transient entry.
+                note_uncut_graph(
+                    org["id"], graph["id"], reason="provision_failed")
+                _logger.error(
+                    "graph %s (%s) was created but its record-cursor hook was "
+                    "CANCELLED before it could arm the record — its record "
+                    "stays UNCUT until its row is ARMED: %s",
+                    graph["id"], org["id"], uncut_graph_remedy(org["id"]))
+                raise
             except Exception:
                 note_uncut_graph(
                     org["id"], graph["id"], reason="provision_failed")

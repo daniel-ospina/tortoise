@@ -627,12 +627,13 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
     ha = _patch_provision_graph_fakes(monkeypatch)
 
     loop_thread: dict[str, int] = {}
-    hook_threads: list[int] = []
+    hook_threads: list[tuple[int, str]] = []
     calls: list[tuple[str, str]] = []
 
     def _hook(org_id, graph_id):
         calls.append((org_id, graph_id))
-        hook_threads.append(threading.get_ident())
+        hook_threads.append(
+            (threading.get_ident(), threading.current_thread().name))
 
     monkeypatch.setattr(ha, "_provision_graph_record", _hook)
 
@@ -647,10 +648,14 @@ def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
     assert len(calls) == 1, calls
     assert calls[0] == ("org-14582", returned["graph"]["id"]), (
         f"the hook was called with the wrong graph: {calls!r}")
-    assert hook_threads[0] != loop_thread["id"], (
+    assert hook_threads[0][0] != loop_thread["id"], (
         "the creation hook ran ON the event-loop thread — a record connect or "
         "statement bound of 3 s would park `/health` and every other request "
         "this worker serves")
+    assert hook_threads[0][1].startswith("provision-hook"), (
+        "the creation hook ran on the loop's shared default executor — a "
+        "long/stallable hook would starve unrelated tenants (#3060 doctrine); "
+        f"got thread {hook_threads[0][1]!r}")
 
 
 def test_provision_graph_offload_failure_is_best_effort_and_published(
@@ -674,6 +679,32 @@ def test_provision_graph_offload_failure_is_best_effort_and_published(
     assert returned["graph"]["id"], "the graph creation must still succeed"
     assert rw.armed_but_uncut_reasons() == {"provision_failed": 1}, (
         "an offload failure must publish the uncut gap on /health — got "
+        f"{rw.armed_but_uncut_reasons()!r}")
+
+
+def test_cancelled_offload_still_publishes_the_uncut_gap(monkeypatch):
+    """A cancelled offload must publish the gap before it propagates.
+
+    `CancelledError` is a BaseException, and `asyncio.wrap_future` cancels a
+    still-queued hook future, so the hook can never run while the graph and key
+    are already durable. Without the CancelledError arm the graph stays UNCUT
+    and `/health` still reads `ok: true`."""
+    import asyncio
+
+    ha = _patch_provision_graph_fakes(monkeypatch)
+
+    async def _cancelled(*_a, **_kw):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(ha, "_run_off_loop", _cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ha._provision_graph(
+            {"id": "org-14582", "tier": "pro", "max_graphs": None},
+            "graph-14582", None, None))
+
+    assert rw.armed_but_uncut_reasons() == {"provision_failed": 1}, (
+        "a cancelled offload must still publish the uncut gap on /health — got "
         f"{rw.armed_but_uncut_reasons()!r}")
 
 
