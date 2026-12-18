@@ -12287,6 +12287,12 @@ _FOLD_NEUTRAL_PRONOUNS = frozenset({
 #: the FOLD guard.  Absolute months/days are never dropped.
 _FOLD_DATE_FRAME = frozenset({"today"})
 
+#: The same words as a matcher, used where a relative day frames the claim and
+#: must not hide a role inversion from the fold-guard override below.
+_FOLD_DATE_FRAME_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(w) for w in sorted(_FOLD_DATE_FRAME))
+    + r")\b", re.IGNORECASE)
+
 
 def _fold_values(content: str) -> tuple[str, ...]:
     """The claim's value sequence — ``_value_bindings`` without the anchors.
@@ -13054,6 +13060,12 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
                                           generic_substitution=False,
                                           fold_pronouns=True)
             and not _role_inversion(old_content, content)
+            # A relative day ("today") is a fold-frame date word, so the hard
+            # guard ignores it — but it must not hide a role inversion: strip
+            # it and re-read the exchange on the same template.
+            and not _role_inversion(
+                _FOLD_DATE_FRAME_RE.sub(" ", old_content),
+                _FOLD_DATE_FRAME_RE.sub(" ", content))
             and not _reversed_shared_content(old_content, content)
             and not _pure_block_substitution(old_content, content)
             and not _pure_single_slot_substitution(old_content, content)):
