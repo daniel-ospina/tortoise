@@ -15868,16 +15868,21 @@ def _durations_row_comment(name: str) -> str:
 #: keeps talking past it cannot satisfy it.
 _ADOPTED_SWEEP_BASIS_RE = re.compile(
     r"ci-timing (?:junit-census\+top-15|top-15) \d{4}-\d{2}-\d{2} \(run [^)]*\)"
-    # ⛔ TWO TAIL SHAPES, because a refresh has TWO outcomes: it ADOPTS the reading
-    # (`; was N`) or, when the reading is a lower bound or the row is not provable,
-    # it HOLDS the previous value and writes `: <why>; kept N` (`tools/ci_timing.py`
-    # ~:3189-3193, appended as the tail). Matching only the first made the escape
-    # refuse a CORRECT refresh of a held row (measured: `test_worker_topology.py`'s
-    # committed tail `… ; kept 5.6` did not match), and this pin's own row is
-    # reachable by it — one test means `declared == 1`, so it is never `provable`
-    # and a LOWER reading is HELD (#13722 review cycle 7, P2).
+    # ⛔ THREE TAIL SHAPES, because a refresh has THREE outcomes: it ADOPTS the
+    # reading (`; was N`), it re-bases from a CENSUS-CORROBORATED reading
+    # (`: census-corroborated; was N`, #10035 — every production refresh passes
+    # the corroboration set, so a census-backed re-base now ALWAYS writes this
+    # shape), or, when the reading is a lower bound or the row is not provable,
+    # it HOLDS the previous value and writes `: <why>; kept N`
+    # (`tools/ci_timing.py` ~:3189-3193, appended as the tail). Matching only the
+    # first made the escape refuse a CORRECT refresh of a held row (measured:
+    # `test_worker_topology.py`'s committed tail `… ; kept 5.6` did not match),
+    # and matching only the first two made the #10035 corroborated re-base red
+    # two different rows on the next weekly refresh — the exact
+    # writer-persists-a-map-the-guards-reject shape #10035 exists to close.
     r"(?:;[ \t]*was [0-9]+(?:\.[0-9]+)?"
-    r"|:.*;[ \t]*kept [0-9]+(?:\.[0-9]+)?)?[ \t]*$")
+    r"|:.*;[ \t]*kept [0-9]+(?:\.[0-9]+)?"
+    r"|:.*;[ \t]*was [0-9]+(?:\.[0-9]+)?)?[ \t]*$")
 
 
 def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
@@ -15952,6 +15957,11 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
         "the adopted-sweep escape rejects the refresher's OWN adopted-basis tail, so a "
         "correctly refreshed reading would red this pin and the cheapest green is an "
         "unmeasured `DEFAULT_FAST_WEIGHT`")
+    assert _ADOPTED_SWEEP_BASIS_RE.search(
+        "ci-timing junit-census+top-15 2026-12-01 (run 45100000000): census-corroborated; "
+        "was 2.0"), (
+        "the adopted-sweep escape rejects the refresher's own census-corroborated "
+        "re-base tail (#10035), so a correct refresh would red this pin")
     # ⛔ …AND ITS OTHER OUTCOME, the HELD tail (`: <why>; kept N`), graded against a
     # REAL committed row rather than a hand-typed string: a refresh that HOLDS a
     # value writes this shape, and refusing it would red a correct refresh of a row

@@ -7144,6 +7144,29 @@ def test_refresh_refuses_a_map_whose_held_equal_pin_the_render_split(
         mirror_rows)
     assert ci_timing.validate_refreshed_manifest(mirrored) == []
 
+    # …and an UNCORROBORATED window reading may not become the pair's weight —
+    # neither its own nor its sibling's through the pin (#10035 review, P2).
+    # The corroborated side's reading becomes the pair's weight in BOTH cases;
+    # before the fix the window outlier leaked through the pin into the sibling
+    # and the rendered pair was SPLIT apart by the new gate.
+    mixed, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_measured.py": 50.0, "test_pinned.py": 100.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_pinned.py"})
+    mixed_rows = yaml.safe_load(mixed)["durations"]
+    assert mixed_rows["test_pinned.py"] == mixed_rows["test_measured.py"] == 50.0, (
+        mixed_rows)
+    assert ci_timing.validate_refreshed_manifest(mixed) == []
+    mirror_mixed, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_measured.py": 8.0, "test_pinned.py": 25.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    mm_rows = yaml.safe_load(mirror_mixed)["durations"]
+    assert mm_rows["test_pinned.py"] == mm_rows["test_measured.py"] == 25.0, mm_rows
+    assert ci_timing.validate_refreshed_manifest(mirror_mixed) == []
+
 
 _STALE_FLAT_DEFAULT_CLAIM_MANIFEST = """\
 surfaces:

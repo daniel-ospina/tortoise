@@ -3014,6 +3014,15 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     # file with no duration yet is added below instead of refusing the whole
     # refresh (#4364).
     resolved = _resolve_to_manifest_keys(weights, classified_keys)
+    # #10035: the same resolution the coverage witness goes through — a
+    # corroboration set keyed differently from the rows would guard a file while
+    # the weight came from another. Computed BEFORE the pin loop below, because
+    # an uncorroborated WINDOW reading may not become a weight — not its own and
+    # not its sibling's through the pin (#10035 review, P2).
+    uncorroborated_by_key: set[str] = set()
+    if uncorroborated:
+        uncorroborated_by_key = set(_resolve_to_manifest_keys(
+            {path: 0.0 for path in uncorroborated}, classified_keys))
     # A HELD-EQUAL pin (#3400): the map declares the rows that borrow a sibling's
     # reading because the suite requires them to agree — today
     # `test_mcp_rename_table.py` = `test_bridge_table.py`, asserted by
@@ -3022,14 +3031,26 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     # 2026-10-26 refresh wrote 21.2 and 2.2 for a pinned pair whose note says they
     # carry one weight; the pair takes the LARGER reading, per the pin's own note.
     for pinned, sibling in _held_equal_pins(manifest_text).items():
-        if pinned in resolved and sibling in resolved:
-            # BOTH rows take the LARGER reading: writing only the pinned row left
-            # the pair SPLIT whenever that row measured higher, which the new
-            # `held_equal_pin_issues` gate now (rightly) refuses — turning a
-            # valid both-measured sweep into a refusal (#10035 review). One-sided
-            # propagation when only ONE side is measured stays #12979.
-            resolved[pinned] = resolved[sibling] = max(resolved[pinned],
-                                                       resolved[sibling])
+        if pinned not in resolved or sibling not in resolved:
+            continue
+        pinned_ok = pinned not in uncorroborated_by_key
+        sibling_ok = sibling not in uncorroborated_by_key
+        if not (pinned_ok or sibling_ok):
+            # Neither reading may become a weight — the pair keeps its priors.
+            continue
+        # BOTH rows take the LARGER CORROBORATED reading: writing only the pinned
+        # row left the pair SPLIT whenever that row measured higher, which the
+        # new `held_equal_pin_issues` gate now (rightly) refuses, and an
+        # uncorroborated window reading on one side may not leak into the other
+        # through the pin. The pair now carries a corroborated weight on both
+        # rows, so the corroboration hold no longer applies to either. One-sided
+        # propagation when only ONE side is measured stays #12979.
+        candidate = max(
+            ([resolved[pinned]] if pinned_ok else [])
+            + ([resolved[sibling]] if sibling_ok else []))
+        resolved[pinned] = resolved[sibling] = candidate
+        uncorroborated_by_key.discard(pinned)
+        uncorroborated_by_key.discard(sibling)
     # The coverage witness is keyed by MEASURED path (that is what the collector
     # supplies), and the rows are keyed by MANIFEST key — so it is put through the
     # SAME resolution, which is what makes it impossible for a witness to describe
@@ -3043,13 +3064,6 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     if coverage:
         _resolve_to_manifest_keys({path: 0.0 for path in coverage}, classified_keys)
         coverage_by_key = dict(coverage)
-    # #10035: the same resolution the coverage witness goes through — a
-    # corroboration set keyed differently from the rows would guard a file while
-    # the weight came from another.
-    uncorroborated_by_key: set[str] = set()
-    if uncorroborated:
-        uncorroborated_by_key = set(_resolve_to_manifest_keys(
-            {path: 0.0 for path in uncorroborated}, classified_keys))
     floors = _declared_floors(manifest_text)
     kept_as_lower_bound = 0
     kept_at_declared_cap = 0
