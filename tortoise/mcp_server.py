@@ -15952,6 +15952,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 finally:
                     _INTERACTIVE_WRITE_LANE.reset(tok)
 
+            result: Any = None
             while True:
                 submitted = _mon.confine_context(_run_on_write_lane)
                 try:
