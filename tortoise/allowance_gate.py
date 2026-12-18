@@ -206,10 +206,11 @@ mutex. These doors satisfy both: the
 ``points`` doors run it through ``hosted_api._check_org_limit_off_loop``
 (Supabase → the
 control-plane pool, self-host → the graph pool, because the registry IS the
-graph connection), the capture door runs it through the SAME twin
-(``_check_org_limit_off_loop``, ``check_org_limit.sessions`` — it used to run
-the whole check on a bare worker thread, which put a control-plane read on the
-loop's default executor; main-repair 2026-11-04),
+graph connection), the capture door runs it through the SAME substrate split
+(``_check_capture_limits_off_loop``, ``check_capture_limits`` — the gate is
+``quota.enforce_capture_limits`` since #10133 removed the vacuous ``sessions``
+proxy; it used to run the whole check on a bare worker thread, which put a
+control-plane read on the loop's default executor; main-repair 2026-11-04),
 and ``POST /v1/sessions/commit`` runs the carry in the HANDLER, before its
 per-graph commit lock is taken, handing the stamped dict down (review round 13
 — held inside that lock, a control-plane stall was a network wait every other
@@ -230,9 +231,10 @@ inheriting whichever pool or lock the rest of its work uses is how
 review round 12 (a PostgREST read on the graph pool) and round 13 (the same
 read inside the commit lock) both happened.
 
-⚠️ **RESIDUAL, named rather than hidden:** the ``sessions`` door is
-``_check_org_limit(org, "sessions")`` in ``hosted_api._capture_session_impl``,
-and it runs unconditionally — including the store-only lanes (keyless #3892 and
+⚠️ **RESIDUAL, named rather than hidden:** the ``sessions`` allowance door is
+``quota.enforce_capture_limits`` in ``hosted_api._capture_session_impl`` (#10133;
+it replaced ``_check_org_limit(org, "sessions")``), and it runs unconditionally —
+including the store-only lanes (keyless #3892 and
 extraction-disabled #4258, both CLOSED) and replays, which make no provider call and cannot
 move the token meter. So an exhausted token allowance would also refuse a
 zero-token capture on that one door. Narrowing it needs the check moved into the
@@ -1631,8 +1633,9 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
     _dimension(
         "capture_extraction", ALLOWANCE_KEYS["capture_extraction"],
         meter=_extraction_tokens,
-        # ``sessions`` is the capture lane's door (``_check_org_limit(org,
-        # "sessions")``) and it is the ONLY operation that spends extraction
+        # ``sessions`` is the capture lane's door (``quota.enforce_capture_limits``,
+        # called from ``hosted_api._check_capture_limits_off_loop``) and it is the
+        # ONLY operation that spends extraction
         # tokens. The write doors are deliberately NOT gated on this dimension:
         # a token allowance exhausted mid-window must not refuse a points write
         # that spends no tokens — a cap that blocks an unrelated fix is the

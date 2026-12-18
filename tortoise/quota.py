@@ -1605,6 +1605,199 @@ def _graph_storage_bg_scheduler(sdk: object, org_id: str | None):
     return _schedule
 
 
+def _enforce_ruled_allowances(limits: dict, resource: str, org_id: str, *,
+                              sdk=None, truth_carried: bool = False):
+    """The ruled-dimension ALLOWANCE half of ``enforce_org_limit``.
+
+    ONE seam, two doors: ``enforce_org_limit`` runs it for the node-counted
+    resources, and :func:`enforce_capture_limits` (#10133) runs it for the
+    CAPTURE door's ``sessions`` allowance dimensions (``graph_storage`` +
+    ``capture_extraction``). Keeping it a helper is what makes the capture gate
+    the SAME enforcement on the SAME substrate seams — a second copy of the
+    import guard / meter plumbing is how one door's allowance drifts off the
+    other's.
+
+    ── #5331/#9567 D11-D12: the DIMENSIONS THE OWNER RULED ──────────
+    The gate below counts NODES and enforces ``max_points``. The ruled storage/
+    LLM dimensions are BYTES (Postgres, graph MB) and TOKENS (extraction), and
+    a node count is explicitly NOT the model (#4495/#5331). So they are
+    enforced HERE, ahead of the legacy node count, through the ONE declared
+    registry (``cost_dimensions``) — see ``tortoise/allowance_gate.py``.
+
+    ⛔ ONE DIMENSION IS ARMED — since #13084 this call is NOT a dict-miss for
+    everything. ``resolve_org_limits`` emits ``max_graph_storage_mb`` for every
+    PAID tier (solo 77 / pro 102 / team 615 decimal MB, from
+    ``pricing.storage_limits``), so ``enforce_allowances`` below compares the
+    tenant's measured graph residency against it on the ``points`` and
+    ``documents`` doors and raises ``QuotaExceededError`` past the 1.5x hard
+    stop (115.5 / 153 / 922.5 MB measured). That is the answer to "what can
+    refuse a write": the graph cap can, and this is the call it refuses from.
+    ``free``/``anon`` carry ``0`` and are UNARMED (an unset amount is not a cap
+    of zero), and the other two dimensions stay unconfigured — a dict-miss
+    each — because ``postgres_storage`` is BLOCKED on a per-org byte meter and
+    ``capture_extraction`` has no resolved allowance. The ordering the storage
+    architecture requires (wire the meter, then configure) is what #13084
+    completed for the graph dimension.
+    """
+    try:
+        from .allowance_gate import enforce_allowances
+    except Exception as e:
+        # A swallowed import here would emit an unmapped 500 this gate promises
+        # never to produce (#4051). The gate's own drift check is deliberately
+        # LOUD at import (a renamed dimension is a hard failure), so the
+        # loudness is preserved inside the documented refusal type instead of
+        # escaping as a KeyError/ImportError.
+        _logger.error(
+            "allowance gate unavailable (fail-closed): team=%s error=%r",
+            org_id, e, exc_info=True)
+        raise QuotaCheckError(
+            # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
+            # tenant body via `_raise_quota_check_failed`'s
+            # `detail=f"Quota check failed: {error}"`, and an import-time
+            # `OSError`/`SyntaxError` carries an absolute server path in its message.
+            # The curated remedy stays; the cause is already logged at ERROR above.
+            "the allowance gate is unavailable - refusing rather than "
+            "checking a limit whose guard cannot be imported") from e
+    # #13134: the gate RETURNS the cache-fold verdict it published (and still
+    # sets the ContextVar for a fold in this context). Carrying it back is what
+    # lets a door whose fold runs in ANOTHER context honour the verdict — see
+    # `_check_org_limit_off_loop` in hosted_api, whose capture door hands it to
+    # the write lane as data (`cache_fold_denial=`) rather than re-publishing it
+    # into the request context (the #13829 lifetime rule).
+    _meters, _make_room = _graph_storage_write_seams(sdk, org_id)
+    _schedule_bg = _graph_storage_bg_scheduler(sdk, org_id)
+    return enforce_allowances(limits, org_id=org_id, resource=resource,
+                              truth_carried=truth_carried,
+                              meters=_meters, make_room=_make_room,
+                              schedule_bg_eviction=_schedule_bg)
+
+
+def _validated_limit(limits: dict, resource: str, org_id: str) -> int | None:
+    """Validate + coerce ONE resource's limit key (fail-closed, #310/#4051).
+
+    Returns the coerced int, or ``None`` when the limit is PRESENT and null
+    (explicitly unlimited). Raises ``QuotaCheckError`` when the key is MISSING
+    or its value cannot be read as a number — the two fail-closed states that
+    must never collapse into "unlimited".
+
+    Shared by ``enforce_org_limit``'s generic path and
+    :func:`enforce_capture_limits` (#10133), whose limit check is the
+    presence/readability validation of ``max_points`` alone (no count — the
+    capture lane's points cap is the estimate-aware gate in
+    ``hosted_api._capture_session_impl``).
+    """
+    limit_key = _RESOURCE_LIMIT_KEYS.get(resource)
+    if limit_key is None:
+        raise QuotaCheckError(f"unknown quota resource: {resource!r}")
+    limit = limits.get(limit_key)
+    if limit is None:
+        # An explicitly-None limit means UNLIMITED (Team tier: users/graphs
+        # stored null) — skip enforcement (#683). Distinguish from a MISSING
+        # key, which is fail-closed (#310 GAP-B): never silently fall back to
+        # lenient caps.
+        # #4010: sessions is no longer the exception to that rule. The flat
+        # 1000 it fell back to was an inherited code fallback, never a
+        # ratified cap (see the module comment above), so it has no constant
+        # to fall back to and its resolved value is always the explicit None
+        # — the lenient `if resource == "sessions": limit =
+        # DEFAULT_MAX_SESSIONS` branch is deleted, not relocated.
+        if limit_key in limits:
+            return None
+        # ERROR level, for the reason the unreadable-limit refusal below states:
+        # `_check_org_limit`'s docstring promises a data-fault refusal is logged
+        # with org_id and resource, and this one raised SILENTLY, so that caller
+        # demoted the whole class to DEBUG and the fault was ops-invisible. It
+        # matters more since #4051 removed the commit lane's `max_sessions`
+        # proxy: this is now the commit lane's ONLY presence gate, and a limits
+        # dict built without the key refuses every write (a real path —
+        # docs/plans/2026-09-11-2977-object-retraction.md records a live
+        # "quota check failed: team limits missing max_points" 500 from a stub
+        # team).
+        _logger.error(
+            "quota limit missing (fail-closed): team=%s resource=%s field=%s",
+            org_id, resource, limit_key)
+        raise QuotaCheckError(f"team limits missing {limit_key} for resource {resource!r}")
+    # #4051: the limit is read from the org's OWN source (the resolved
+    # `<limit_key>` value) — and a value that cannot be READ as a number is
+    # refused, never treated as unlimited. Before this, a non-numeric limit
+    # reached the comparison below and raised a bare `TypeError` OUT of the
+    # gate: refused only by accident, with no message naming the field, and
+    # invisible to every caller that handles the documented `QuotaCheckError`.
+    # ⚠️ SCOPE — this validates the dict the GATE IS GIVEN. Since #10136 every
+    # stored-limit READER (auth resolvers, `_org_limits_from_node`, the
+    # reservation writers and the invitation-seat writers) coerces through
+    # `quota.coerce_limit`, so an unreadable stored value is refused there, by
+    # field name and at ERROR, before any gate sees it — the auth wrappers map
+    # that `QuotaCheckError` to a structured refusal. This validation stays as
+    # the defense-in-depth contract for a limits dict handed straight to the
+    # gate (a test seam or an internal caller); THE LANE INVENTORY LIVES HERE,
+    # ONCE — do not restate it at a caller or in a test docstring.
+    #   • `invite_to_org` reads NO stored limit at all: its seat gate checks
+    #     active + pending invitations against the TIER's hardcoded number
+    #     (`pro` = 2) and refuses with a named 402, so it has no unreadable
+    #     stored-limit class.
+    # OverflowError is the same class as TypeError/ValueError (`int(float('inf'))`).
+    try:
+        return int(limit)
+    except (TypeError, ValueError, OverflowError):
+        # ERROR level, like `_count_resource`'s own failure path (#686): this
+        # raises BEFORE the count, so it must not rely on that log — and the
+        # pre-change crash (a bare TypeError) DID reach `logger.exception` +
+        # Sentry, so a silent refusal here would downgrade a money-gate data
+        # fault to an ops-invisible 500 (#4051 review round 4).
+        _logger.error(
+            "quota limit unreadable (fail-closed): team=%s resource=%s "
+            "field=%s value=%r", org_id, resource, limit_key, limit)
+        raise QuotaCheckError(
+            f"team limits {limit_key} unreadable for resource {resource!r} "
+            f"({limit!r})") from None
+
+
+def enforce_capture_limits(limits: dict | None, *, sdk=None,
+                           truth_carried: bool = False):
+    """The CAPTURE door's org gate (#10133).
+
+    Two things, and nothing else:
+
+    1. The fail-closed presence/readability check on the limit that actually
+       BINDS on this lane, ``max_points`` (#310 GAP-B / #4051). The
+       ``max_sessions`` key is deliberately NOT consulted: sessions are
+       unlimited for every tier (#4010), so a valid limits dict that omits that
+       key (or carries it as ``None``) must be served cleanly.
+    2. The ruled-dimension ALLOWANCE gate on the ``sessions`` resource — the
+       declared dimensions are ``graph_storage`` (#13134, the fold's door) and
+       ``capture_extraction`` — through the SAME helper ``enforce_org_limit``
+       uses, so a store-only (#3892/#4258) or replay capture cannot skip it now
+       that the vacuous ``max_sessions`` call is gone.
+
+    It does NOT count nodes and cannot 402 on ``max_points``: the capture lane's
+    points cap is the estimate-aware gate in
+    ``hosted_api._capture_session_impl`` (``count + est > max_points``), which
+    is conditional on ``(not session_existed or retry_failed_capture) and not
+    store_only`` — an idempotent replay writes no non-episodic points and must
+    stay ungated.
+
+    The presence check runs FIRST so a degraded limits dict is refused with the
+    documented ``QuotaCheckError`` before any meter is read: an unreadable
+    ``max_points`` must never be hidden behind an allowance reading.
+
+    Returns the allowance gate's ``CacheFoldDenial`` (or ``None``), exactly as
+    ``enforce_org_limit`` does.
+    """
+    if limits is None:
+        return None
+    org_id = limits.get("org_id")
+    if not org_id:
+        return None
+    # Both literals are declared in `GATEABLE_RESOURCES`; keep the allow-list
+    # invariant explicit, mirroring `enforce_org_limit`'s guard.
+    if not {"sessions", "points"} <= GATEABLE_RESOURCES:
+        raise QuotaCheckError("unknown quota resource: 'sessions'/'points'")
+    _validated_limit(limits, "points", org_id)
+    return _enforce_ruled_allowances(
+        limits, "sessions", org_id, sdk=sdk, truth_carried=truth_carried)
+
+
 def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                       slot_credit: int = 0, sdk_factory=None,
                       truth_carried: bool = False):
@@ -1747,61 +1940,15 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
     if resource not in GATEABLE_RESOURCES:
         raise QuotaCheckError(f"unknown quota resource: {resource!r}")
 
-    # ── #5331/#9567 D11-D12: the DIMENSIONS THE OWNER RULED ──────────
-    # The gate below counts NODES and enforces ``max_points``. The ruled storage/
-    # LLM dimensions are BYTES (Postgres, graph MB) and TOKENS (extraction), and
-    # a node count is explicitly NOT the model (#4495/#5331). So they are
-    # enforced HERE, ahead of the legacy node count, through the ONE declared
-    # registry (``cost_dimensions``) — see ``tortoise/allowance_gate.py``.
-    #
-    # ⛔ ONE DIMENSION IS ARMED — since #13084 this call is NOT a dict-miss for
-    # everything. ``resolve_org_limits`` emits ``max_graph_storage_mb`` for every
-    # PAID tier (solo 77 / pro 102 / team 615 decimal MB, from
-    # ``pricing.storage_limits``), so ``enforce_allowances`` below compares the
-    # tenant's measured graph residency against it on the ``points`` and
-    # ``documents`` doors and raises ``QuotaExceededError`` past the 1.5x hard
-    # stop (115.5 / 153 / 922.5 MB measured). That is the answer to "what can
-    # refuse a write": the graph cap can, and this is the call it refuses from.
-    # ``free``/``anon`` carry ``0`` and are UNARMED (an unset amount is not a cap
-    # of zero), and the other two dimensions stay unconfigured — a dict-miss
-    # each — because ``postgres_storage`` is BLOCKED on a per-org byte meter and
-    # ``capture_extraction`` has no resolved allowance. The ordering the storage
-    # architecture requires (wire the meter, then configure) is what #13084
-    # completed for the graph dimension.
     # The legacy ``points`` count below is deliberately RETAINED (it is a real
     # node cap with its own #4051 history); it is a LEGACY dimension whose unit
     # the owner has replaced, and it stays until an allowance is configured.
-    try:
-        from .allowance_gate import enforce_allowances
-    except Exception as e:
-        # A swallowed import here would emit an unmapped 500 this gate promises
-        # never to produce (#4051). The gate's own drift check is deliberately
-        # LOUD at import (a renamed dimension is a hard failure), so the
-        # loudness is preserved inside the documented refusal type instead of
-        # escaping as a KeyError/ImportError.
-        _logger.error(
-            "allowance gate unavailable (fail-closed): team=%s error=%r",
-            org_id, e, exc_info=True)
-        raise QuotaCheckError(
-            # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
-            # tenant body via `_raise_quota_check_failed`'s
-            # `detail=f"Quota check failed: {error}"`, and an import-time
-            # `OSError`/`SyntaxError` carries an absolute server path in its message.
-            # The curated remedy stays; the cause is already logged at ERROR above.
-            "the allowance gate is unavailable - refusing rather than "
-            "checking a limit whose guard cannot be imported") from e
-    # #13134: the gate RETURNS the cache-fold verdict it published (and still
-    # sets the ContextVar for a fold in this context). Carrying it back is what
-    # lets a door whose fold runs in ANOTHER context honour the verdict — see
-    # `_check_org_limit_off_loop` in hosted_api, whose capture door hands it to
-    # the write lane as data (`cache_fold_denial=`) rather than re-publishing it
-    # into the request context (the #13829 lifetime rule).
-    _meters, _make_room = _graph_storage_write_seams(sdk, org_id)
-    _schedule_bg = _graph_storage_bg_scheduler(sdk, org_id)
-    _cache_denial = enforce_allowances(limits, org_id=org_id, resource=resource,
-                                       truth_carried=truth_carried,
-                                       meters=_meters, make_room=_make_room,
-                                       schedule_bg_eviction=_schedule_bg)
+    #
+    # #5331/#9567 D11-D12: the ruled-dimension allowance half (and its import
+    # guard / meter seams) lives in `_enforce_ruled_allowances`, shared with the
+    # capture door's `enforce_capture_limits` (#10133).
+    _cache_denial = _enforce_ruled_allowances(
+        limits, resource, org_id, sdk=sdk, truth_carried=truth_carried)
     # ── documents: DERIVED-CONSTANT cap (T2-P2a, #1726) — handled BEFORE the
     # pricing-keyed generic path. Deliberately NOT in _RESOURCE_LIMIT_KEYS: a
     # pricing.json max_documents field would ripple through tier_limits /
@@ -1849,71 +1996,11 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                 resource="documents", used=count, limit=limit,
             )
         return _cache_denial
-    limit_key = _RESOURCE_LIMIT_KEYS.get(resource)
-    if limit_key is None:
-        raise QuotaCheckError(f"unknown quota resource: {resource!r}")
-    limit = limits.get(limit_key)
+    limit = _validated_limit(limits, resource, org_id)
     if limit is None:
-        # An explicitly-None limit means UNLIMITED (Team tier: users/graphs
-        # stored null) — skip enforcement (#683). Distinguish from a MISSING
-        # key, which is fail-closed (#310 GAP-B): never silently fall back to
-        # lenient caps.
-        # #4010: sessions is no longer the exception to that rule. The flat
-        # 1000 it fell back to was an inherited code fallback, never a
-        # ratified cap (see the module comment above), so it has no constant
-        # to fall back to and its resolved value is always the explicit None
-        # — the lenient `if resource == "sessions": limit =
-        # DEFAULT_MAX_SESSIONS` branch is deleted, not relocated.
-        if limit_key in limits:
-            return _cache_denial
-        # ERROR level, for the reason the unreadable-limit refusal below states:
-        # `_check_org_limit`'s docstring promises a data-fault refusal is logged
-        # with org_id and resource, and this one raised SILENTLY, so that caller
-        # demoted the whole class to DEBUG and the fault was ops-invisible. It
-        # matters more since #4051 removed the commit lane's `max_sessions`
-        # proxy: this is now the commit lane's ONLY presence gate, and a limits
-        # dict built without the key refuses every write (a real path —
-        # docs/plans/2026-09-11-2977-object-retraction.md records a live
-        # "quota check failed: team limits missing max_points" 500 from a stub
-        # team).
-        _logger.error(
-            "quota limit missing (fail-closed): team=%s resource=%s field=%s",
-            org_id, resource, limit_key)
-        raise QuotaCheckError(f"team limits missing {limit_key} for resource {resource!r}")
-    # #4051: the limit is read from the org's OWN source (the resolved
-    # `<limit_key>` value) — and a value that cannot be READ as a number is
-    # refused, never treated as unlimited. Before this, a non-numeric limit
-    # reached the comparison below and raised a bare `TypeError` OUT of the
-    # gate: refused only by accident, with no message naming the field, and
-    # invisible to every caller that handles the documented `QuotaCheckError`.
-    # ⚠️ SCOPE — this validates the dict the GATE IS GIVEN. Since #10136 every
-    # stored-limit READER (auth resolvers, `_org_limits_from_node`, the
-    # reservation writers and the invitation-seat writers) coerces through
-    # `quota.coerce_limit`, so an unreadable stored value is refused there, by
-    # field name and at ERROR, before any gate sees it — the auth wrappers map
-    # that `QuotaCheckError` to a structured refusal. This validation stays as
-    # the defense-in-depth contract for a limits dict handed straight to the
-    # gate (a test seam or an internal caller); THE LANE INVENTORY LIVES HERE,
-    # ONCE — do not restate it at a caller or in a test docstring.
-    #   • `invite_to_org` reads NO stored limit at all: its seat gate checks
-    #     active + pending invitations against the TIER's hardcoded number
-    #     (`pro` = 2) and refuses with a named 402, so it has no unreadable
-    #     stored-limit class.
-    # OverflowError is the same class as TypeError/ValueError (`int(float('inf'))`).
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError, OverflowError):
-        # ERROR level, like `_count_resource`'s own failure path (#686): this
-        # raises BEFORE the count, so it must not rely on that log — and the
-        # pre-change crash (a bare TypeError) DID reach `logger.exception` +
-        # Sentry, so a silent refusal here would downgrade a money-gate data
-        # fault to an ops-invisible 500 (#4051 review round 4).
-        _logger.error(
-            "quota limit unreadable (fail-closed): team=%s resource=%s "
-            "field=%s value=%r", org_id, resource, limit_key, limit)
-        raise QuotaCheckError(
-            f"team limits {limit_key} unreadable for resource {resource!r} "
-            f"({limit!r})") from None
+        # The key is present and null → explicitly unlimited (#683); the
+        # allowance verdict above still travels back.
+        return _cache_denial
     count = _count_resource(org_id, resource,
                             sdk=_resolve_count_sdk(
                                 sdk, sdk_factory, org_id=org_id,

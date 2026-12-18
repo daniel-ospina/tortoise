@@ -701,8 +701,8 @@ def test_an_org_the_resolver_has_no_record_for_is_served_at_the_rest_seam(
         monkeypatch):
     """The REST convergence point must NOT turn a missing org record into a 500.
 
-    ``sessions`` is the door the capture route takes; ``max_sessions`` is None,
-    so nothing else can refuse and a raise here is the lookup miss alone.
+    ``points`` is a gated resource whose resolved `max_points` is None, so
+    nothing else can refuse and a raise here is the lookup miss alone.
 
     Mutation this REDs: drop the ``except OrgNotFoundError: return limits`` arm
     in ``carry_resolved_allowances`` and this raises ``HTTPException(500)``, i.e.
@@ -715,7 +715,7 @@ def test_an_org_the_resolver_has_no_record_for_is_served_at_the_rest_seam(
         quota, "resolve_org_limits",
         lambda org_id: (_ for _ in ()).throw(
             quota.OrgNotFoundError(f"Team {org_id!r} not found in registry")))
-    assert _check_org_limit(_rest_org(), "sessions") is None
+    assert _check_org_limit(_rest_org(), "points") is None
 
 
 def test_the_no_record_state_is_still_a_fail_closed_QuotaCheckError():
@@ -778,7 +778,8 @@ def test_a_resolver_fault_at_the_rest_seam_is_the_documented_500(monkeypatch):
     Mutation this REDs: hoist ``carry_resolved_allowances(org)`` above the
     ``try:`` in ``hosted_api._check_org_limit`` (the round-9 shape) and the bare
     ``QuotaCheckError`` escapes instead of the mapped ``HTTPException`` — the
-    #4051 class. Asserted on ``sessions``: the capture door the seam serves.
+    #4051 class. Asserted on ``points``: a gated resource whose `max_points` is
+    None, so only the carry fault can refuse.
     """
     from fastapi import HTTPException
 
@@ -787,7 +788,7 @@ def test_a_resolver_fault_at_the_rest_seam_is_the_documented_500(monkeypatch):
 
     monkeypatch.setattr(quota, "resolve_org_limits", _fault_resolver)
     with pytest.raises(HTTPException) as exc:
-        _check_org_limit(_rest_org(), "sessions")
+        _check_org_limit(_rest_org(), "points")
     assert exc.value.status_code == 500, exc.value
     detail = str(exc.value.detail)
     assert detail.startswith("Quota check failed:"), detail
@@ -942,15 +943,16 @@ def test_the_points_door_carries_the_allowance_on_the_control_plane_lane(
                     ("graph", "check_org_limit.points")], seen
 
 
-def test_the_sessions_door_carries_the_allowance_on_the_control_plane_lane(
+def test_the_capture_door_carries_the_allowance_on_the_control_plane_lane(
         monkeypatch):
-    """The CAPTURE door's carry rides the control-plane pool; its count does not.
+    """The CAPTURE door's (#10133) carry rides the control-plane pool; its
+    graph-lane gate does not.
 
-    The same seam serves ``/v1/sessions`` with ``resource="sessions"``, and the
-    split IS the seam: the two ALLOWANCE reads sit on two substrates, so they
-    must be submitted to two pools — the carry to ``_cp_offload`` (the PostgREST
-    lane) and the count to ``_graph_offload``. The capture door had no pin for
-    its control-plane half: the route-level pin in
+    ``_check_capture_limits_off_loop`` serves ``/v1/sessions``, and the split IS
+    the seam: the two ALLOWANCE reads sit on two substrates, so they must be
+    submitted to two pools — the carry to ``_cp_offload`` (the PostgREST lane)
+    and the allowance/presence gate to ``_graph_offload``. The capture door had
+    no pin for its control-plane half: the route-level pin in
     ``tests/test_capture_loop_responsiveness.py``
     (``test_capture_sessions_gate_carry_rides_its_own_substrate_lane``) runs
     registry/self-host mode, where BOTH halves legitimately ride the graph pool
@@ -960,8 +962,8 @@ def test_the_sessions_door_carries_the_allowance_on_the_control_plane_lane(
 
     Mutation this REDs: move the carry in ``_carry_allowances_off_loop`` from
     ``_cp_offload`` to ``_graph_offload`` (round 12's inversion) and the first
-    entry below becomes ``('graph', 'check_org_limit.sessions.allowance_carry')``
-    — the carry still exists and still names itself, it simply rides the WRONG
+    entry below becomes ``('graph', 'check_capture_limits.allowance_carry')`` —
+    the carry still exists and still names itself, it simply rides the WRONG
     pool, which is what this list is here to see.
 
     The other half of the old defect is pinned one door up, in
@@ -991,11 +993,11 @@ def test_the_sessions_door_carries_the_allowance_on_the_control_plane_lane(
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(quota, "resolve_org_limits", lambda oid: {"org_id": oid})
 
-    asyncio.run(ha._check_org_limit_off_loop(
-        _rest_org(), "sessions", op="check_org_limit.sessions"))
+    asyncio.run(ha._check_capture_limits_off_loop(
+        _rest_org(), op="check_capture_limits"))
 
-    assert seen == [("cp", "check_org_limit.sessions.allowance_carry"),
-                    ("graph", "check_org_limit.sessions")], seen
+    assert seen == [("cp", "check_capture_limits.allowance_carry"),
+                    ("graph", "check_capture_limits")], seen
 
 
 def test_a_control_plane_bound_miss_on_the_carry_is_the_CONTROL_PLANE_503(

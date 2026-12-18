@@ -2902,7 +2902,9 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
     # ── 2. REST surface: every `_check_org_limit*` / `enforce_org_limit` site ──
     rest_src = Path(inspect.getsourcefile(hosted_api)).read_text()
     rest_tree = ast.parse(rest_src)
-    gate_names = {"_check_org_limit", "_check_org_limit_off_loop", "enforce_org_limit"}
+    gate_names = {"_check_org_limit", "_check_org_limit_off_loop", "enforce_org_limit",
+                  "_check_capture_limits", "_check_capture_limits_off_loop",
+                  "enforce_capture_limits"}
     rest_sites: list[tuple[str, str, str, str | None]] = []
 
     def _walk_rest(node, top_owner: str):
@@ -2940,7 +2942,9 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("create_object", "_check_org_limit_off_loop", "'points'"): "True",
         ("create_subject", "_check_org_limit_off_loop", "'points'"): "True",
         ("create_point", "_check_org_limit_off_loop", "'points'"): "_point_truth_carried",
-        ("_capture_session_impl", "_check_org_limit_off_loop", "'sessions'"): "_capture_truth_carried",
+        # #10133: the capture door rides the capture-shaped gate (checks
+        # `max_points` presence + ruled allowances, no vacuous `sessions` cap)
+        ("_capture_session_impl", "_check_capture_limits_off_loop", ""): "_capture_truth_carried",
     }
     assert rest_fail_closed == {
         ("create_api_key", "_check_org_limit", "'api_keys'"),

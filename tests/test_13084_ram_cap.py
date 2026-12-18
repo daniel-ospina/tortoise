@@ -219,20 +219,27 @@ def test_the_refusal_names_the_dimension_and_the_meter_caveat():
 #: do — so the set of call sites is pinned below, not left to inspection.
 _GATE_ENTRY_POINTS = frozenset({
     "_check_org_limit", "_check_org_limit_off_loop", "_enforce_quota",
-    "enforce_allowances", "enforce_org_limit",
+    "_check_capture_limits", "_check_capture_limits_off_loop",
+    "enforce_capture_limits",
+    "enforce_allowances", "enforce_org_limit", "_enforce_ruled_allowances",
 })
 
 #: ⛔ THE DECLARED DOOR LIST — every allowance-gate call site in the package, as
 #: ``(module, enclosing function, resource it gates)``. ``None`` marks a SEAM that
-#: forwards a caller-supplied resource (``hosted_api._check_org_limit``,
-#: ``mcp_server._enforce_quota``, ``quota.enforce_org_limit``).
+#: forwards a caller-supplied resource (``hosted_api._check_org_limit_gate``,
+#: ``mcp_server._enforce_quota``, ``quota._enforce_ruled_allowances``) or a
+#: seam whose resource is not a constant literal (the capture gate chain,
+#: `_check_capture_limits*`).
 #:
 #: Each entry is a claim that the enclosing function is a WRITE door. Adding one
 #: is a deliberate act with a reviewer looking at it — that is the whole point:
 #: an armed cap that a READ could reach would stop a tenant reading its own graph.
 _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
-    # the REST seams (both forward their caller's resource)
-    ("tortoise/hosted_api.py", "_check_org_limit", None),
+    # the REST seams (they forward their caller's resource;
+    # `_check_org_limit_gate` is the closure inside `_check_org_limit` that
+    # holds the one `enforce_org_limit` call, #10133 — uniquely named so a read
+    # handler cannot shadow the declared door with a closure of its own)
+    ("tortoise/hosted_api.py", "_check_org_limit_gate", None),
     ("tortoise/hosted_api.py", "_check_org_limit_off_loop", None),
     # the REST write doors
     ("tortoise/hosted_api.py", "create_object", "points"),
@@ -240,10 +247,15 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/hosted_api.py", "create_point", "points"),
     ("tortoise/hosted_api.py", "create_api_key", "api_keys"),
     ("tortoise/hosted_api.py", "rotate_api_key", "api_keys"),
-    ("tortoise/hosted_api.py", "_capture_session_impl", "sessions"),
+    # #10133: the CAPTURE door's gate chain — the vacuous `sessions` proxy was
+    # replaced by `_check_capture_limits_off_loop` -> `_check_capture_limits`
+    # -> `quota.enforce_capture_limits` (checks `max_points` presence +
+    # the ruled allowances on `sessions`). Still the capture WRITE door.
+    ("tortoise/hosted_api.py", "_capture_session_impl", None),
+    ("tortoise/hosted_api.py", "_check_capture_limits_off_loop", None),
+    ("tortoise/hosted_api.py", "_check_capture_limits", None),
     ("tortoise/hosted_api.py", "_commit_region", "points"),
     ("tortoise/hosted_api.py", "_seed_demo_sync", "points"),
-    ("tortoise/hosted_api.py", "_run_docs_indexing", "documents"),
     ("tortoise/hosted_api.py", "_docs_quota_check", "documents"),
     ("tortoise/hosted_api.py", "_points_quota_check", "points"),
     # #15164 (#14919): the REST ingest route — `ingest_graph_bundle` gates the
@@ -261,8 +273,11 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/mcp_server.py", "_enforce_quota", None),
     ("tortoise/mcp_server.py", "_gated", None),
     ("tortoise/mcp_server.py", "tortoise_onboarding_demo_create", None),
-    # the gate itself: the one production call, plus the observed-only report
+    # the gate itself: the one production call (shared by `enforce_org_limit`
+    # and `enforce_capture_limits`, #10133), plus the observed-only report
+    ("tortoise/quota.py", "_enforce_ruled_allowances", None),
     ("tortoise/quota.py", "enforce_org_limit", None),
+    ("tortoise/quota.py", "enforce_capture_limits", "sessions"),
     ("tortoise/quota.py", "org_quota_state", None),
 })
 
