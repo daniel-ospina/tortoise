@@ -2570,6 +2570,38 @@ def _with_search_scope_help(tool: Any, name: str) -> Any:
     return tool.model_copy(update={"parameters": parameters})
 
 
+def _with_write_question_open_choice(tool: Any, name: str) -> Any:
+    """Advertise `choice: int | None = None` on `tortoise_write_question`.
+
+    Schema-only widening (same pattern as `_with_search_scope_help`): the
+    registered handler's fingerprint and `served_attributes` are pinned by the
+    frozen `config/surface-manifest.yml`, so the served default/nullable shape
+    is authored here instead of in the handler's signature. The handler accepts
+    an omitted/None choice at runtime through the SDK's open-decision arm.
+    """
+    if name != "tortoise_write_question":
+        return tool
+    parameters = dict(getattr(tool, "parameters", None) or {})
+    properties = dict(parameters.get("properties") or {})
+    if "choice" not in properties:
+        return tool
+    properties["choice"] = {
+        "anyOf": [{"type": "integer"}, {"type": "null"}],
+        "default": None,
+        "title": "Choice",
+        "description": (
+            "0-indexed option index, or null/omitted to file an OPEN decision "
+            "(no selection)."
+        ),
+    }
+    required = [
+        r for r in (parameters.get("required") or []) if r != "choice"
+    ]
+    parameters["properties"] = properties
+    parameters["required"] = required
+    return tool.model_copy(update={"parameters": parameters})
+
+
 def _with_graph_argument(tool: Any, name: str) -> Any:
     """Advertise the optional `graph` parameter on a registered tool (#9340).
 
@@ -2684,6 +2716,7 @@ class FastMCPAdapter:
             )
             tool = _with_graph_argument(tool, entry.name)
             tool = _with_search_scope_help(tool, entry.name)
+            tool = _with_write_question_open_choice(tool, entry.name)
             self._mcp.add_tool(tool)
 
 

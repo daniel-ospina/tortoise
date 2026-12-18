@@ -47699,7 +47699,7 @@ class TortoiseSDK:
         )
 
     def write_question(self, options: list[str], evidence: list[str],
-                       choice: int,
+                       choice: int | None = None,
                        option_entities: list[str] | None = None,
                        criteria_entities: list[str] | None = None) -> dict:
         """File a QUESTION with its options and the evidence behind them (#4282 row 20).
@@ -47748,8 +47748,16 @@ class TortoiseSDK:
                 ``option_entities`` is also given these are its LABELS and the two
                 lists must be the same length; they may be omitted, and then the
                 entities' own names label the decision.
-            evidence: list of evidence statements behind the choice
-            choice: 0-indexed index into the options (the preferred option)
+            evidence: list of evidence statements behind the choice. An entry may
+                be a plain string (attached to the chosen option, or to the sole
+                option of an open one-option decision) or a dict. A dict may
+                carry ``text``/``id`` plus an optional per-option target
+                ``{"option_index": i, "text": "...", "polarity": "refutes"}``
+                or ``{"option_id": "..."}`` so arguments can attach to specific
+                options before a winner exists.
+            choice: 0-indexed index into the options (the preferred option), or
+                ``None`` to file an OPEN decision (``status='live'``, no
+                ``endedAt``, zero ``selectedIn`` edges).
             option_entities: ids of EXISTING entities to use as the options. Use
                 this to decide between things the graph already knows; omit it and
                 one draft ``WorkItem`` is minted per description.
@@ -47760,11 +47768,13 @@ class TortoiseSDK:
                 ``statement`` Point. An ``evidence`` entry may likewise be a dict
                 ``{"id": "<existing entity id>"}``.
 
-        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...],
-        criteria_ids: [...]} —
+        Returns {decision_id, outcome, selected_option_id, status, option_ids:
+        [...], evidence_ids: [...], criteria_ids: [...]} —
         ``decision_id`` is the decision **Event**'s id, ``option_ids`` names the
         option ENTITIES, and ``outcome`` is the reply ECHO of the selected option's
-        id. ⛔ The echo is not a stored field: since #15195 the record's selection
+        id (``None`` for an open decision, whose ``status`` is ``"open"``;
+        a concluded decision reports ``status="concluded"`` and echoes
+        ``selected_option_id``). ⛔ The echo is not a stored field: since #15195 the record's selection
         IS the ``selectedIn`` edge, and ``outcome`` survives in this reply only as
         the answer to "which one did you choose" (removing the key would be a
         breaking contract change for no benefit).
@@ -47782,7 +47792,7 @@ class TortoiseSDK:
                                    criteria_entities=criteria_entities)
 
     def _file_decision(self, options: list[str], evidence: list[str],
-                       choice: int,
+                       choice: int | None = None,
                        option_entities: list[str] | None = None,
                        criteria_entities: list[str] | None = None) -> dict:
         """File a simple decision directly to the graph — no EP, no calibration,
@@ -47813,7 +47823,7 @@ class TortoiseSDK:
                 _cache_denial=_cache_denial)
 
     def _file_decision_body(self, options: list[str], evidence: list[str],
-                            choice: int,
+                            choice: int | None = None,
                             option_entities: list[str] | None = None,
                             criteria_entities: list[str] | None = None,
                             *, _cache_denial: Any = None) -> dict:
@@ -47869,8 +47879,13 @@ class TortoiseSDK:
             if not options:
                 raise ValueError("At least one option required")
             labels = list(options)
-        if choice < 0 or choice >= len(labels):
-            raise ValueError(f"choice={choice} out of range [0, {len(labels)-1}]")
+        if choice is not None:
+            if isinstance(choice, bool) or not isinstance(choice, int):
+                raise ValueError(
+                    f"choice must be an integer index or None, got {choice!r}")
+            if choice < 0 or choice >= len(labels):
+                raise ValueError(
+                    f"choice={choice} out of range [0, {len(labels)-1}]")
 
         # D4 Option A (#16673): existing entities serving directly as criteria.
         # Validate them like option_entities (an id that names nothing is
@@ -47897,6 +47912,73 @@ class TortoiseSDK:
                         f"{_cmissing}. It takes EXISTING ids (a Goal or other "
                         "entity playing the criterion role) — omit it and pass "
                         "statement strings in evidence instead")
+
+        # Evidence entries: plain strings attach to the chosen option, or to the
+        # sole option of an open decision; dict entries may target a specific
+        # option (``option_index`` / ``option_id``) and carry a polarity.
+        evidence_plan: list[tuple[str, int | None, str | None, Any, str]] = []
+        for ev in evidence:
+            if isinstance(ev, dict):
+                pol_raw = ev.get("polarity")
+                pol = (str(pol_raw).strip().lower()
+                       if pol_raw is not None else "supports")
+                if pol not in ("supports", "refutes"):
+                    raise ValueError(
+                        "evidence polarity must be 'supports' or 'refutes', "
+                        f"got {pol_raw!r}")
+                has_selector = (
+                    "option_index" in ev or "option_id" in ev
+                )
+                if has_selector:
+                    oi = ev.get("option_index")
+                    oid = ev.get("option_id")
+                    if oi is None and oid is None:
+                        raise ValueError(
+                            "an evidence entry naming an option must carry "
+                            "option_index or option_id")
+                    if oi is not None:
+                        if isinstance(oi, bool) or not isinstance(oi, int):
+                            raise ValueError(
+                                f"evidence option_index must be an integer, "
+                                f"got {oi!r}")
+                        if oi < 0 or oi >= len(labels):
+                            raise ValueError(
+                                f"evidence option_index={oi} out of range "
+                                f"[0, {len(labels)-1}]")
+                    if oid is not None:
+                        oid = str(oid)
+                        if option_entities is None:
+                            raise ValueError(
+                                "evidence option_id requires option_entities "
+                                "(ids of existing options) — a newly-minted "
+                                "option has no id before the call")
+                        if oid not in option_ids:
+                            raise ValueError(
+                                f"evidence option_id {oid!r} is not one of the "
+                                "decision's options")
+                    if oi is not None and oid is not None and option_ids[oi] != oid:
+                        raise ValueError(
+                            f"evidence option_index={oi} names "
+                            f"{option_ids[oi]!r} but option_id names {oid!r}")
+                    if ev.get("id"):
+                        evidence_plan.append(
+                            ("entity", oi, oid, ev, pol))
+                    elif ev.get("text"):
+                        evidence_plan.append(("text", oi, oid, ev, pol))
+                    else:
+                        raise ValueError(
+                            "an option-targeted evidence entry needs "
+                            "`text` or `id`")
+                elif ev.get("id"):
+                    evidence_plan.append(("entity", None, None, ev, pol))
+                elif ev.get("text"):
+                    evidence_plan.append(("text", None, None, ev, pol))
+                else:
+                    raise ValueError(
+                        "an evidence dict must carry `id`, `text`, or an "
+                        "option selector (option_index/option_id)")
+            else:
+                evidence_plan.append(("plain", None, None, ev, "supports"))
 
         # Existing-entity evidence ids (``{"id": ...}``) get the same fail-closed
         # existence check as options/criteria: a dangling id would otherwise be
@@ -47933,12 +48015,16 @@ class TortoiseSDK:
                     label, objectKind=DEFAULT_OPTION_KIND, status="draft")
                 option_ids.append(node["id"])
             _created_opt_label = "Object"
-        chosen_id = option_ids[choice]
+        chosen_id = option_ids[choice] if choice is not None else None
 
-        # 2. The DECISION — one Event for the whole deliberation (§1).
+        # 2. The DECISION — one Event for the whole deliberation (§1). When
+        # `choice is None` it stays OPEN (row 2 of the state table: `status`
+        # `live`, no `endedAt`, zero `selectedIn` edges).
         now = _now_iso()
+        decision_name = (f"Decision: {labels[choice]}"
+                         if choice is not None else f"Decision: {labels[0]}")
         decision = self._create_event(
-            f"Decision: {labels[choice]}",
+            decision_name,
             eventKind="decision",
             startedAt=now,
             status="live",
@@ -47949,78 +48035,114 @@ class TortoiseSDK:
         for oid in option_ids:
             self._create_edge(PARTICIPATION_PREDICATE, oid, decision_id)
 
-        # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): promote draft chosen option.
-        stored = proj.g.ro_query(
-            "MATCH (n) WHERE coalesce(n.id, n.eventId) = $i "
-            "RETURN n.status, labels(n) LIMIT 1",
-            params={"i": chosen_id},
-        ).result_set
-        _chosen_status = stored[0][0] if stored else None
-        _chosen_label = (
-            (stored[0][1][0] if stored and stored[0][1] else None)
-            or _created_opt_label
-        )
-        if not stored:
-            _rec_chosen = self._lookup_nodes_in_record(
-                [chosen_id], labels=("Point", "Subject", "Object", "Event"),
-            ).get(chosen_id)
-            if _rec_chosen is not None:
-                _chosen_label, _rec_cprops = _rec_chosen
-                _chosen_status = _rec_cprops.get("status")
-        if _chosen_status == "draft":
-            if _cache_denial is not None:
-                _promo_committed = self._journal_entity_mutation(
-                    _chosen_label or "Object", chosen_id, "restatus",
-                    state={"status": "live"})
-                if _promo_committed is False:
-                    from .live_write import raise_write_not_landed
-                    raise_write_not_landed(
-                        chosen_id, getattr(proj, "graph_name", None), [],
-                        operation="write_question")
-                if _promo_committed is not True:
-                    _raise_cache_fold_quota_exceeded(_cache_denial)
-            else:
-                self.update_knowledge(chosen_id, status="live")
+        # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): promote draft chosen
+        # option. An OPEN decision promotes nothing.
+        if choice is not None:
+            stored = proj.g.ro_query(
+                "MATCH (n) WHERE coalesce(n.id, n.eventId) = $i "
+                "RETURN n.status, labels(n) LIMIT 1",
+                params={"i": chosen_id},
+            ).result_set
+            _chosen_status = stored[0][0] if stored else None
+            _chosen_label = (
+                (stored[0][1][0] if stored and stored[0][1] else None)
+                or _created_opt_label
+            )
+            if not stored:
+                _rec_chosen = self._lookup_nodes_in_record(
+                    [chosen_id],
+                    labels=("Point", "Subject", "Object", "Event"),
+                ).get(chosen_id)
+                if _rec_chosen is not None:
+                    _chosen_label, _rec_cprops = _rec_chosen
+                    _chosen_status = _rec_cprops.get("status")
+            if _chosen_status == "draft":
+                if _cache_denial is not None:
+                    _promo_committed = self._journal_entity_mutation(
+                        _chosen_label or "Object", chosen_id, "restatus",
+                        state={"status": "live"})
+                    if _promo_committed is False:
+                        from .live_write import raise_write_not_landed
+                        raise_write_not_landed(
+                            chosen_id, getattr(proj, "graph_name", None), [],
+                            operation="write_question")
+                    if _promo_committed is not True:
+                        _raise_cache_fold_quota_exceeded(_cache_denial)
+                else:
+                    self.update_knowledge(chosen_id, status="live")
 
-        # 5. Evidence / criteria, IMPL'd to the CHOSEN OPTION. An evidence
-        # entry may name an existing entity (``{"id": ...}``) or be a plain
-        # string, which mints the usual statement Point. criteria_entities are
-        # named existing entities wired directly — never re-minted (#16673).
+        # 5. Evidence / criteria. An evidence entry may name an existing entity
+        # (``{"id": ...}``), be a plain string, or target a specific option
+        # before a winner exists. Plain evidence attaches to the chosen option
+        # (or to the sole option of an open decision — ambiguous otherwise).
+        def _evidence_target(oi: int | None, oid: str | None) -> str:
+            if oi is not None:
+                return option_ids[oi]
+            if oid is not None:
+                return oid
+            if chosen_id is not None:
+                return chosen_id
+            if len(option_ids) == 1:
+                return option_ids[0]
+            raise ValueError(
+                "An un-targeted evidence entry is ambiguous for an open "
+                "decision with multiple options — attach it with "
+                "{'option_index': i, ...} or {'option_id': ...}.")
+
         evidence_ids = []
-        for ev in evidence:
-            if isinstance(ev, dict) and ev.get("id"):
-                ev_id = str(ev["id"])
+        for kind, oi, oid, payload, pol in evidence_plan:
+            target_id = _evidence_target(oi, oid)
+            mechanism = "NAND" if pol == "refutes" else "IMPL"
+            if kind == "entity":
+                ev_id = str(payload["id"])
                 evidence_ids.append(ev_id)
-                self._create_operator("IMPL", ev_id, [chosen_id])
+                self._create_operator(mechanism, ev_id, [target_id])
                 continue
-            ev_point = self._create_point("statement", ev)
+            ev_text = (payload if isinstance(payload, str)
+                       else str(payload.get("text")))
+            ev_point = self._create_point("statement", ev_text)
             evidence_ids.append(ev_point["id"])
-            self._create_operator("IMPL", ev_point["id"], [chosen_id])
+            self._create_operator(mechanism, ev_point["id"], [target_id])
+        criteria_targets = (
+            [chosen_id] if chosen_id is not None else list(option_ids)
+        )
         for cid in criteria_ids:
-            self._create_operator("IMPL", cid, [chosen_id])
+            for target_id in criteria_targets:
+                self._create_operator("IMPL", cid, [target_id])
 
-        # 6. The SELECTION — `(chosen)-[:selectedIn]->(decision)`.
-        from .decide_wiring import SELECTION_PREDICATE
-        _selection = self.link_entities(SELECTION_PREDICATE, chosen_id,
-                                        decision_id)
-        _selection_echo = ({
-            key: _selection[key]
-            for key in ("close_readings", "concluded", "added_to_menu")
-            if isinstance(_selection, dict) and key in _selection
-        })
+        # 6. The SELECTION — `(chosen)-[:selectedIn]->(decision)`. An OPEN
+        # decision writes ZERO selection edges.
+        _selection_echo: dict = {}
+        if chosen_id is not None:
+            from .decide_wiring import SELECTION_PREDICATE
+            _selection = self.link_entities(SELECTION_PREDICATE, chosen_id,
+                                            decision_id)
+            _selection_echo = ({
+                key: _selection[key]
+                for key in ("close_readings", "concluded", "added_to_menu")
+                if isinstance(_selection, dict) and key in _selection
+            })
 
         return {
             "decision_id": decision_id,
             "outcome": chosen_id,
+            "selected_option_id": chosen_id,
+            "status": "open" if chosen_id is None else "concluded",
             "option_ids": option_ids,
             "evidence_ids": evidence_ids,
             "criteria_ids": criteria_ids,
             **_selection_echo,
         }
 
-    def record_decision(self, approver_id: str, artifact_id: str,
-                        point_ids: list[str],
-                        decision_content: str | None = None) -> dict:
+    def record_decision(self, approver_id: str | None = None,
+                        artifact_id: str | None = None,
+                        point_ids: list[str] | None = None,
+                        decision_content: str | None = None,
+                        *, decision_id: str | None = None,
+                        selected_option_id: str | None = None,
+                        goal_id: str | None = None,
+                        promote_to_work: bool = False,
+                        work_title: str | None = None) -> dict:
         """Record that a question was resolved — the human approval (#4282 row 21).
 
         ``beta-sdk-surface.md`` row 21: *"**Record that a question was resolved**, by
@@ -48050,6 +48172,15 @@ class TortoiseSDK:
             decision_content: optional content override for the approval record
                 (default ``"human approval of <artifact>"``).
 
+        Decision-selection arm (additive, called with ``decision_id`` +
+        ``selected_option_id`` instead of ``approver_id``/``artifact_id``/
+        ``point_ids``): records ``selectedIn`` from the chosen option to the
+        live decision Event, promotes a draft WorkItem option to ``live``, and
+        when ``promote_to_work=True`` runs the shared Decision → Work handoff
+        (create/promote the Initiative/WorkItem, ``addresses`` to ``goal_id``,
+        and a durable semantic handoff edge — ``produces`` from the decision and
+        ``realises`` from a newly-created WorkItem to the chosen option).
+
         ⛔ THE ``Args`` BLOCK IS PART OF THE CONTRACT, not decoration (#12915
         review F5). #5121/#5316 fixed the D10 wording *on the public verb* and
         ``tests/test_taxonomy.py::TestRetiredDocumentLabelClaims`` pins it there —
@@ -48062,8 +48193,75 @@ class TortoiseSDK:
         making the pin read a private helper would satisfy the letter of the test
         while deleting the guarantee.
         """
+        selection_arm = (
+            decision_id is not None or selected_option_id is not None
+        )
+        if selection_arm:
+            if (approver_id is not None or artifact_id is not None
+                    or point_ids is not None):
+                raise ValueError(
+                    "record_decision: the decision-selection arm (decision_id/"
+                    "selected_option_id) and the humanApproval claims arm "
+                    "(approver_id/artifact_id/point_ids) are separate calls — "
+                    "pass one, not both")
+            if not decision_id or not selected_option_id:
+                raise ValueError(
+                    "record_decision decision-selection arm requires both "
+                    "decision_id and selected_option_id")
+            return self._record_decision_selection(
+                decision_id, selected_option_id, goal_id=goal_id,
+                promote_to_work=promote_to_work, work_title=work_title)
+        if approver_id is None or artifact_id is None or point_ids is None:
+            raise ValueError(
+                "record_decision requires approver_id, artifact_id and point_ids "
+                "— or decision_id and selected_option_id for the "
+                "decision-selection arm")
         return self._file_human_approval(approver_id, artifact_id, point_ids,
                                          decision_content)
+
+    def _record_decision_selection(self, decision_id: str,
+                                   selected_option_id: str, *,
+                                   goal_id: str | None = None,
+                                   promote_to_work: bool = False,
+                                   work_title: str | None = None) -> dict:
+        """Decision-selection arm of :meth:`record_decision` (private seam)."""
+        from . import decide_wiring
+
+        if promote_to_work:
+            promoted = decide_wiring.promote_decision_option(
+                self, decision_id, selected_option_id,
+                goal_id=goal_id, title=work_title, kind="core:WorkItem")
+            sel = promoted.get("selection_result")
+            out = {
+                "decision_id": promoted.get("decision_id", decision_id),
+                "selected_option_id": promoted.get("option_id",
+                                                   selected_option_id),
+                "status": "concluded",
+                "initiative_id": promoted.get("initiative_id"),
+                "work_item_id": promoted.get("initiative_id"),
+                "goal_id": promoted.get("goal_id"),
+                "decision_point_id": None,
+                "selection": sel,
+            }
+        else:
+            selected = decide_wiring.select_decision_option(
+                self, decision_id, selected_option_id)
+            sel = selected.get("selection_result")
+            out = {
+                "decision_id": selected.get("decision_id", decision_id),
+                "selected_option_id": selected_option_id,
+                "status": "concluded",
+                "initiative_id": None,
+                "work_item_id": None,
+                "goal_id": goal_id,
+                "decision_point_id": None,
+                "selection": sel,
+            }
+        if isinstance(sel, dict):
+            for key in ("close_readings", "concluded", "added_to_menu"):
+                if key in sel:
+                    out[key] = sel[key]
+        return out
 
     def _file_human_approval(self, approver_id: str, artifact_id: str,
                              point_ids: list[str],

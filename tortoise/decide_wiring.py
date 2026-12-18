@@ -799,3 +799,340 @@ def damped_factor_ids(targets: list[str]) -> list[str]:
         if op_id not in seen:
             seen.append(op_id)
     return seen
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Wave 3B.3 — Decision selection & Decision → Work promotion (ONE writer)
+#
+# Both the HTTP UI (`POST /decisions/{id}/promote-option`) and the SDK
+# `record_decision(decision_id=..., selected_option_id=..., promote_to_work=...)`
+# call the helpers below. The decision's selection is always the `selectedIn`
+# edge from the CHOSEN OPTION to the decision Event; the Work handoff is a
+# durable semantic edge (`produces` decision → WorkItem, and `realises`
+# WorkItem → chosen option when the WorkItem is a distinct entity), never the
+# EP-inert `related` association.
+# ═══════════════════════════════════════════════════════════════════════════
+
+WORK_REALISES_PREDICATE = "realises"
+WORK_PRODUCES_PREDICATE = "produces"
+
+
+class DecisionPromotionConflict(ValueError):
+    """A promoted Initiative/WorkItem name collides with an existing Object."""
+
+
+def _link_with_visibility(sdk, visibility, *args, **kwargs):
+    if visibility is None:
+        return sdk.link_entities(*args, **kwargs)
+    from . import decision_readings
+
+    with decision_readings.visibility_scope(visibility):
+        return sdk.link_entities(*args, **kwargs)
+
+
+def _node_labels_props(sdk, node_id: str) -> tuple[list[str], dict]:
+    proj = sdk._get_proj()
+    rows = proj.g.ro_query(
+        "MATCH (n) WHERE coalesce(n.id, n.eventId) = $id "
+        "RETURN labels(n), properties(n) LIMIT 1",
+        params={"id": node_id},
+    ).result_set
+    if rows:
+        return list(rows[0][0] or []), dict(rows[0][1] or {})
+    lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+    if callable(lookup):
+        hit = lookup(
+            [node_id], labels=("Point", "Subject", "Object", "Event")
+        ).get(node_id)
+        if hit is not None:
+            return [hit[0]], dict(hit[1] or {})
+    return [], {}
+
+
+def _validate_decision_option(sdk, decision_id: str, option_id: str):
+    from . import decision_lifecycle, live
+
+    d_labels, d_props = _node_labels_props(sdk, decision_id)
+    if not d_labels or "Event" not in d_labels:
+        raise ValueError(f"Decision {decision_id!r} is not an Event")
+    if not decision_lifecycle.names_a_decision(d_props.get("eventKind")):
+        raise ValueError(f"Entity {decision_id!r} is not a decision event")
+    if d_props.get("eventKind") != "decision":
+        raise ValueError(
+            f"Decision {decision_id!r} has eventKind {d_props.get('eventKind')!r}; "
+            "selection requires the literal kind 'decision'"
+        )
+    if live.is_terminal_status(
+        d_props.get("status"),
+        bool(d_props.get("outdated")),
+        is_closed=d_props.get("isClosed"),
+        stage_slot=d_props.get("pipelineSlot"),
+    ):
+        raise ValueError(
+            f"Decision {decision_id!r} is ended (status={d_props.get('status')!r}) "
+            "— it was called off or replaced"
+        )
+
+    proj = sdk._get_proj()
+    menu = proj.g.ro_query(
+        "MATCH (o)-[:consideredIn]->(d:Event) "
+        "WHERE coalesce(o.id, o.eventId) = $oid "
+        "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
+        params={"oid": option_id, "did": decision_id},
+    ).result_set
+    if not menu:
+        has_record = getattr(sdk, "_has_edge_in_record", None)
+        if not (
+            callable(has_record)
+            and has_record(option_id, decision_id, "consideredIn")
+        ):
+            raise ValueError(
+                f"Option {option_id!r} is not in the consideredIn menu of "
+                f"decision {decision_id!r}"
+            )
+
+    o_labels, o_props = _node_labels_props(sdk, option_id)
+    if not o_labels:
+        raise ValueError(f"Option {option_id!r} does not exist")
+    return decision_id, o_labels, o_props
+
+
+def select_decision_option(sdk, decision_id: str, option_id: str, *,
+                           visibility=None, promote_draft: bool = True) -> dict:
+    """Record a decision's selection (`option -[:selectedIn]-> decision`).
+
+    Selection is the trigger at close: a draft Object option is promoted to
+    `live`. The decision Event's own lifecycle is stamped by the `selectedIn`
+    write door (it sets `endedAt`/`status=live`), so no second lifecycle writer
+    exists here.
+    """
+    _validate_decision_option(sdk, decision_id, option_id)
+    o_labels, o_props = _node_labels_props(sdk, option_id)
+    if (
+        promote_draft
+        and "Object" in o_labels
+        and o_props.get("status") == "draft"
+    ):
+        sdk.update_knowledge(option_id, status="live")
+    res = _link_with_visibility(
+        sdk, visibility, SELECTION_PREDICATE, option_id, decision_id
+    )
+    return {
+        "decision_id": decision_id,
+        "option_id": option_id,
+        "selection_result": res,
+    }
+
+
+def _edge_direction(g, label: str, a_id: str, b_id: str) -> str | None:
+    rows = g.ro_query(
+        "MATCH (a)-[r]->(b) "
+        "WHERE (type(r) = $label OR (type(r) = 'IMPL' AND r.label = $label)) "
+        "AND coalesce(a.id, a.eventId, a.url) = $a "
+        "AND coalesce(b.id, b.eventId, b.url) = $b "
+        "RETURN coalesce(r.direction, '->') LIMIT 1",
+        params={"label": label, "a": a_id, "b": b_id},
+    ).result_set
+    if rows and rows[0] and rows[0][0]:
+        return str(rows[0][0])
+    return None
+
+
+def _delete_labelled_edge(sdk, label: str, a_id: str, b_id: str) -> None:
+    from .projection import _cache_write_authorized
+    from .projection_eviction import _graph_query
+
+    g = sdk._get_proj().g
+    with _cache_write_authorized("decide-wiring.rollback"):
+        _graph_query(
+            g,
+            "MATCH (a)-[r]->(b) "
+            "WHERE (type(r) = $label OR (type(r) = 'IMPL' AND r.label = $label)) "
+            "AND coalesce(a.id, a.eventId, a.url) = $a "
+            "AND coalesce(b.id, b.eventId, b.url) = $b "
+            "DELETE r",
+            params={"label": label, "a": a_id, "b": b_id},
+        )
+
+
+def _create_promoted_object(sdk, name: str, *, kind: str, visibility) -> str:
+    from .entity_identity import _live_holders_same_entity
+    from .sense_making import _admit_node
+
+    g = sdk._get_proj().g
+    holders, _name_props = _live_holders_same_entity(g, "Object", name)
+    if holders:
+        existing = next((str(h) for h in holders if h), None)
+        if existing and _admit_node(visibility, existing):
+            detail = (
+                f"Initiative {name!r} already exists as {existing!r}; "
+                "pass its id instead of creating a new one."
+            )
+        else:
+            detail = f"Initiative {name!r} could not be created; choose another name."
+        raise DecisionPromotionConflict(detail)
+    result = sdk.create_entity("object", name, objectKind=kind)
+    node_id = str((result.get("node") or {}).get("id") or "")
+    if not node_id:
+        raise ValueError("Object creation returned no id")
+    identity = result.get("identity") or {}
+    outcome = identity.get("outcome")
+    if outcome is not None and outcome != "minted":
+        if _admit_node(visibility, node_id):
+            detail = f"Initiative {name!r} resolved to an existing entity {node_id!r}."
+        else:
+            detail = f"Initiative {name!r} could not be created; choose another name."
+        raise DecisionPromotionConflict(detail)
+    return node_id
+
+
+def promote_decision_option(sdk, decision_id: str, option_id: str | None = None,
+                            *, selected_option_id: str | None = None,
+                            goal_id: str | None = None,
+                            title: str | None = None,
+                            work_title: str | None = None,
+                            kind: str = "core:Project",
+                            visibility=None) -> dict:
+    """Select an option and promote it to Work — the shared Decision → Work handoff.
+
+    Preserves the option's `selectedIn` provenance, promotes (or creates) the
+    resulting Initiative/WorkItem Object, wires `addresses` to `goal_id` when
+    given, and attaches a durable semantic handoff edge instead of the EP-inert
+    `related` association: `produces` from the decision Event to the WorkItem,
+    and `realises` from a newly-created WorkItem back to the chosen option.
+
+    Rollback is part of the contract: a failure after mutating the option or
+    writing the goal edge restores the option's fields, restores/removes the
+    goal edge, and deletes a newly-created Initiative.
+    """
+    if option_id is None:
+        option_id = selected_option_id
+    if not option_id:
+        raise ValueError(
+            "promote_decision_option requires an option id "
+            "(`option_id=` or `selected_option_id=`)"
+        )
+    if title is None and work_title is not None:
+        title = work_title
+    if title is not None:
+        title = str(title)
+
+    decision_id, o_labels, o_props = _validate_decision_option(
+        sdk, decision_id, option_id
+    )
+    g = sdk._get_proj().g
+    created_initiative_id: str | None = None
+    created_nodes = 0
+    original_status = o_props.get("status")
+    original_name = o_props.get("name")
+    touched_option = False
+    goal_edge_touched = False
+    goal_edge_prior_direction: str | None = None
+    initiative_id: str | None = None
+
+    try:
+        if "Object" in o_labels:
+            initiative_id = option_id
+            touched_option = True
+            upd: dict = {"status": "live"}
+            if title:
+                upd["name"] = title.strip()
+            sdk.update_knowledge(initiative_id, **upd)
+            if goal_id:
+                goal_edge_prior_direction = _edge_direction(
+                    g, "addresses", initiative_id, goal_id
+                )
+                _link_with_visibility(
+                    sdk, visibility, "addresses", initiative_id, goal_id,
+                    direction="->"
+                )
+                goal_edge_touched = True
+            link_res = _link_with_visibility(
+                sdk, visibility, SELECTION_PREDICATE, initiative_id, decision_id
+            )
+            _link_with_visibility(
+                sdk, visibility, WORK_PRODUCES_PREDICATE,
+                decision_id, initiative_id
+            )
+        else:
+            init_title = str(
+                title
+                or o_props.get("content")
+                or o_props.get("name")
+                or "Initiative"
+            ).strip()
+            initiative_id = _create_promoted_object(
+                sdk, init_title, kind=kind, visibility=visibility
+            )
+            created_initiative_id = initiative_id
+            created_nodes = 1
+            _link_with_visibility(
+                sdk, visibility, WORK_REALISES_PREDICATE,
+                initiative_id, option_id
+            )
+            if goal_id:
+                goal_edge_prior_direction = _edge_direction(
+                    g, "addresses", initiative_id, goal_id
+                )
+                _link_with_visibility(
+                    sdk, visibility, "addresses", initiative_id, goal_id,
+                    direction="->"
+                )
+                goal_edge_touched = True
+            link_res = _link_with_visibility(
+                sdk, visibility, SELECTION_PREDICATE, option_id, decision_id
+            )
+            _link_with_visibility(
+                sdk, visibility, WORK_PRODUCES_PREDICATE,
+                decision_id, initiative_id
+            )
+    except Exception:
+        if goal_edge_touched and goal_id and initiative_id:
+            try:
+                if goal_edge_prior_direction is None:
+                    _delete_labelled_edge(
+                        sdk, "addresses", initiative_id, goal_id
+                    )
+                else:
+                    _link_with_visibility(
+                        sdk, visibility, "addresses", initiative_id, goal_id,
+                        direction=goal_edge_prior_direction,
+                    )
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "failed to restore addresses edge %s->%s",
+                    initiative_id, goal_id,
+                )
+        if created_initiative_id:
+            try:
+                sdk.delete_knowledge(created_initiative_id)
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "failed to roll back initiative %s", created_initiative_id
+                )
+        elif touched_option:
+            try:
+                restore: dict = {"status": original_status}
+                if title:
+                    restore["name"] = original_name
+                sdk.update_knowledge(option_id, **restore)
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "failed to restore option fields for %s", option_id
+                )
+        raise
+
+    return {
+        "decision_id": decision_id,
+        "option_id": option_id,
+        "initiative_id": initiative_id,
+        "goal_id": goal_id,
+        "selection_result": link_res,
+        "created_nodes": created_nodes,
+    }
