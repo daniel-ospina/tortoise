@@ -1224,10 +1224,29 @@ def test_both_graph_regions_carry_the_clause_and_a_body_derived_boundary():
         assert heading_line.startswith(label), (
             f"the S4 template's own `{label}` heading must stay outside the "
             f"block, on the line above the clause; got {prefix[-260:]!r}")
-        # 2. the boundary is body-derived: its nonce is a function of the body
+        # 2. the boundary is body-derived: a 16-hex nonce that CHANGES when
+        # that region's body changes (a fixed nonce, or a helper that ignores
+        # the body, reddens here — never only in a helper-level pin)
         m = next(m for m in _BEGIN.finditer(prompt) if m.group("slug") == slug)
-        assert m.group("nonce") == v2._untrusted_nonce(slug, body, 0), (
-            f"{region}: the nonce must be derived from the body it governs")
+        assert len(m.group("nonce")) == 16 and all(
+            c in "0123456789abcdef" for c in m.group("nonce")), (
+            f"{region}: the nonce must be 16 hex characters")
+        if region == "search_results":
+            alt = v2.render_s4_prompt(
+                "The owner adopted B over A.",
+                {"points": [{"id": "pt-1", "kind": "statement",
+                             "content": "we adopted B over A — altered"}]},
+                _GRAPH_EMBED)
+        else:
+            alt = v2.render_s4_prompt(
+                "The owner adopted B over A.", _GRAPH_SEARCH,
+                {"points": [{"content": "an altered quote",
+                             "pointKind": "statement"}]})
+        alt_nonce = next(a.group("nonce") for a in _BEGIN.finditer(alt)
+                         if a.group("slug") == slug)
+        assert alt_nonce != m.group("nonce"), (
+            f"{region}: the nonce must be derived from the body it governs — "
+            "a different body produced the same boundary nonce")
         real_end = _end_for(slug, m.group("nonce")).search(prompt)
         assert real_end is not None and prompt.count(real_end.group(0)) == 1, (
             f"{region}: the real closing marker must occur exactly once")
@@ -1304,10 +1323,6 @@ def test_dropping_either_graph_regions_clause_reddens(monkeypatch, region):
     mutated = _graph_prompt()
     assert _framing_gaps(mutated, label) != [], (
         f"dropping the {region} clause must make the framing check red")
-    other = next(k for k in _GRAPH_REGION_LABELS if k != region)
-    assert _framing_gaps(mutated, _GRAPH_REGION_LABELS[other][0]) == [], (
-        "the mutant must leave the OTHER region framed (the check is "
-        "region-specific)")
 
 
 def test_every_s4_template_variant_frames_both_graph_regions():

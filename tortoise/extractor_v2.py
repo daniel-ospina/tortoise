@@ -5631,7 +5631,12 @@ def _search_results_parts(search: dict) -> tuple[str, str]:
 
 
 def _render_search_results(search: dict) -> str:
-    """The S4 prompt's view of the S3 lookup — and the TRUTH about what it checked.
+    """The direct-caller view of the S3 lookup — and the TRUTH about what it checked.
+
+    `render_s4_prompt` no longer calls this: it routes `{search_results}`
+    through `_render_search_region(*_search_results_parts(search))` so the
+    lookup note stays OUTSIDE the untrusted envelope and only the graph rows
+    are framed (#10365). This composed form is kept for direct callers/tests.
 
     #5095 (§4.4 G3): this used to answer a degraded lookup with *"no existing
     items available"* and an instruction to treat everything as new — a claim

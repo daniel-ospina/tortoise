@@ -2178,15 +2178,15 @@ structural-prior note — our #5095/#15456 emission and identity instructions) s
 envelope, on the trusted side; only the graph rows are framed. A degraded or hit-less lookup
 carries no rows, so it renders its note with no envelope at all.
 
-**Cost, measured at this head (no model call).** The envelope is a fixed addition per region,
-independent of body length: **+347 chars** (+349 UTF-8 bytes) for `S3 GRAPH SEARCH RESULTS` and
-**+317 chars** (+319 UTF-8 bytes) for `S2 EMBED LIST` (clause + slug-derived begin/end markers +
-newlines). A full S4 render on the §6 test
-fixture (one entity/point/event per search leg, a 4-key embed object) moves **42,418 → 43,082
+**Cost, measured at this head (no model call; the shared clause carries the `#10440` wording).**
+The envelope is a fixed addition per region, independent of body length: **+670 chars** (+672
+UTF-8 bytes) for `S3 GRAPH SEARCH RESULTS` and **+640 chars** (+642 UTF-8 bytes) for `S2 EMBED
+LIST` (clause + slug-derived begin/end markers + newlines). A full S4 render on the §6 test
+fixture (one entity/point/event per search leg, a 4-key embed object) moves **42,741 → 44,051
 chars** undated; with `session_date="2026-12-18T00:00:00+00:00"` a dated render adds 796 chars on
-both sides (**43,214 → 43,878**). `cl100k` moves **10,157 → 10,361 tokens** undated and **10,384 →
-10,588** with that date (**+204 tokens**, **+2.0 %** dated). The
-static S4 render (`story=""`, `{}`/`{}`) moves **42,123 → 42,440 chars** (+317 — only the
+both sides (**43,537 → 44,847**). `cl100k` moves **10,223 → 10,559 tokens** undated and **10,450 →
+10,786** with that date (**+336 tokens**, **+3.22 %** dated). The
+static S4 render (`story=""`, `{}`/`{}`) moves **42,123 → 42,763 chars** (+640 — only the
 `embed_list_json` envelope, since an empty search renders no block); the `#14343` cost
 decomposition's `_UNCHARGED_STATIC_SLOTS` note for `embed_list_json` is updated to say the static
 slot now holds the empty `{}` inside its `#10365` envelope (still exempt: the real list row solves
