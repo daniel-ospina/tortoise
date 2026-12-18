@@ -1426,14 +1426,50 @@ _POSSESSIVE_PART_HEADS: frozenset[str] = frozenset({
 })
 
 
-def _crosses_relative(tokens: Sequence[str], a: int, b: int) -> bool:
-    """Does a relative/participial scope boundary sit between ``a`` and ``b``?"""
+_ANTECEDENT_SKIP: frozenset[str] = frozenset({
+    "a", "an", "the", "of", "to", "in", "on", "for", "with", "by",
+    "as", "is", "are", "was", "were", "be", "been", "being", "and",
+    "or", "but", "from", "at", "into", "than", "then", "also",
+    "very", "all", "any",
+})
+
+_PAST_PARTICIPLE_IRREGULAR: frozenset[str] = frozenset({
+    "written", "built", "made", "run", "held", "led", "driven",
+    "known", "seen", "given", "taken", "done", "shown",
+})
+
+
+def _crosses_relative(tokens: Sequence[str], a: int, b: int,
+                      anchor_tokens: frozenset[str]) -> bool:
+    """Does a relative/participial scope boundary sit between ``a`` and ``b``?
+
+    A relative pronoun whose antecedent IS the anchor ("Harbor, which
+    contains …", "Harbor is a product that contains …") stays in scope; one
+    whose antecedent is another noun ("part of Acme, which contains …")
+    crosses. `whose` always introduces a different subject ("Harbor is a
+    product whose competitors include …").
+    """
     lo, hi = (a, b) if a < b else (b, a)
-    for token in tokens[lo + 1:hi]:
+    for pos in range(lo + 1, hi):
+        token = tokens[pos]
         if token in _RELATIVE_MARKERS:
+            if token == "whose":
+                return True
+            p = pos - 1
+            while p >= 0 and tokens[p] in _ANTECEDENT_SKIP:
+                p -= 1
+            if p >= 0 and _anchor_matches(tokens[p], anchor_tokens):
+                continue
+            if (p >= 1 and tokens[p - 1] in {
+                    "a", "an", "the", "is", "are", "was", "were"}):
+                continue
             return True
         if (len(token) > 4 and token.endswith("ing")
                 and token not in _ING_CONTAINMENT):
+            return True
+        if (pos + 1 < len(tokens) and tokens[pos + 1] == "by"
+                and (token.endswith(("ed", "en"))
+                     or token in _PAST_PARTICIPLE_IRREGULAR)):
             return True
     return False
 
@@ -1445,11 +1481,10 @@ def _anchor_matches(token: str, wanted: frozenset[str]) -> bool:
     return token.endswith("'s") and token[:-2] in wanted
 
 
-def _container_anchor_at(tokens: Sequence[str],
-                         wanted: frozenset[str]) -> list[int]:
-    """Container anchor positions; a possessive names the container only when
-    it modifies a part/collection head ("Harbor's features", not "Harbor's
-    competitors")."""
+def _anchors_at(tokens: Sequence[str],
+                wanted: frozenset[str]) -> list[int]:
+    """Anchor positions; a possessive names the anchor only when it modifies a
+    part/collection head ("Harbor's features", not "Harbor's competitors")."""
     out: list[int] = []
     for i, token in enumerate(tokens):
         if token in wanted or (
@@ -1569,10 +1604,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     continue
                 clause_spans.append((
                     ctoks,
-                    _container_anchor_at(ctoks, container_tokens)
+                    _anchors_at(ctoks, container_tokens)
                     if container_present else [],
-                    [i for i, t in enumerate(ctoks)
-                     if _anchor_matches(t, part_tokens)] if part_present else [],
+                    _anchors_at(ctoks, part_tokens) if part_present else [],
                 ))
             for tokens, container_at, part_at, index, token in (
                     (ctoks, cat, pat, i, tok)
@@ -1622,12 +1656,14 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     container_before = any(
                         0 <= index - j <= 8
                         and not _contrast_before(tokens, j)
-                        and not _crosses_relative(tokens, j, index)
+                        and not _crosses_relative(tokens, j, index,
+                                                  container_tokens)
                         for j in container_at)
                     part_after_at = [j for j in part_at
                                      if 0 < j - index <= 8
                                      and not _contrast_between(tokens, index, j)
-                                     and not _crosses_relative(tokens, index, j)]
+                                     and not _crosses_relative(
+                                         tokens, index, j, part_tokens)]
                     part_after = bool(part_after_at)
                     # An anaphor is not a part anchor when the part is already
                     # named on the WRONG side (co-subject): "Harbor and
@@ -1644,18 +1680,19 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     container_after = any(
                         0 < j - index <= 4
                         and not _contrast_between(tokens, index, j)
-                        and not _crosses_relative(tokens, index, j)
+                        and not _crosses_relative(tokens, index, j,
+                                                  container_tokens)
                         for j in container_at)
                     part_ok = (part_present
                                and (any(j < index
                                         and not _crosses_relative(
-                                            tokens, j, index)
+                                            tokens, j, index, part_tokens)
                                         for j in part_at)
                                     or any(j > index
                                            and not _contrast_between(
                                                tokens, index, j)
                                            and not _crosses_relative(
-                                               tokens, index, j)
+                                               tokens, index, j, part_tokens)
                                            for j in part_at)))
                     if container_after and part_ok:
                         return token
@@ -1671,7 +1708,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     # ("… part of it, and Harbor is a product") stays blocked.
                     its_backref = (
                         any(t == "its" for t in tokens[index + 1:index + 3])
-                        and any(j < index for j in container_at))
+                        and any(jc < jp for jc in container_at
+                                for jp in part_at))
                     if (anaphor and part_ok
                             and not (container_present and not container_after
                                      and not its_backref)):

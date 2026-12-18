@@ -1316,7 +1316,6 @@ class TestCoMentionIsNotContainment:
             "Harbor is a product whose competitors include Quickstart.",
             "Harbor is part of Acme, which contains Quickstart.",
             "Harbor is a feature of Acme that includes Quickstart.",
-            "Acme includes Harbor, which contains Quickstart.",
             "In contrast to Harbor, Acme contains Quickstart.",
             "Compared with Harbor, Acme contains Quickstart.",
             "As opposed to Harbor, Acme includes Quickstart.",
@@ -1337,6 +1336,18 @@ class TestCoMentionIsNotContainment:
             "Quickstart is inside Harbor's roadmap.",
             "Harbor contains a feature powering Quickstart.",
             "Harbor includes a tool replacing Quickstart.",
+            # Inverse possessive backrefs, past-participle reduced relatives,
+            # and part-side possessive peer heads.
+            "Quickstart competes with Harbor as part of its strategy.",
+            "Quickstart depends on Harbor as part of its architecture.",
+            "The Quickstart team owns Harbor as part of its roadmap.",
+            "Quickstart includes Harbor as part of its suite.",
+            "Harbor contains a tool used by Quickstart.",
+            "Harbor includes a module owned by Quickstart.",
+            "Harbor contains a component powered by Quickstart.",
+            "Harbor includes a report written by Quickstart.",
+            "Harbor includes Quickstart's competitors.",
+            "Harbor includes Quickstart's rivals.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1408,6 +1419,12 @@ class TestCoMentionIsNotContainment:
             "Harbor contains capabilities including Quickstart.",
             "Once installed, Harbor contains Quickstart.",
             "When configured, Harbor contains Quickstart.",
+            # Relative clauses whose antecedent IS the anchor stay in scope.
+            "Harbor is a product that contains Quickstart.",
+            "Harbor, which contains Quickstart, ships today.",
+            "Harbor is the platform that includes Quickstart.",
+            "Quickstart is a feature that belongs to Harbor.",
+            "Acme includes Harbor, which contains Quickstart.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (
