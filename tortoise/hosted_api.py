@@ -62552,12 +62552,12 @@ def _new_org_collision_name(org_name: str, org_id: str) -> str:
     between payment intent and webhook).
 
     #16812: ``org_name`` is validated by the shared free-text display-name
-    rule in BOTH lanes (<= 64 Unicode code points, no control chars); still
-    no parentheses so legacy readers/validators never trip, and Python str
-    slicing is by code point so a non-BMP name never splits a surrogate. 8 id
-    chars (32 bits) of entropy keeps a *second* collision vanishingly
-    unlikely; if one did happen the raise surfaces as a 500 + ops log rather
-    than silently stranding money."""
+    rule in BOTH lanes (<= 64 Unicode code points, no control chars). The
+    suffix is a space plus 8 id chars, and Python str slicing is by code point
+    so a non-BMP name never splits a surrogate. 8 id chars (32 bits) of
+    entropy keeps a *second* collision vanishingly unlikely; if one did happen
+    the raise surfaces as a 500 + ops log rather than silently stranding
+    money."""
     suffix = str(org_id or "")[:8]
     return f"{org_name[: 63 - len(suffix)].rstrip()} {suffix}"
 

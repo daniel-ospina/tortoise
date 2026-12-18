@@ -910,6 +910,34 @@ def test_key_create_default_bind_still_prints_mirror_hint(
     assert "assumes the default serve bind/port" in proc.stdout
 
 
+def test_key_create_mints_opaque_graph_and_reuse_does_not_double_seed(local_db):
+    """#16812: CLI key create mints graph_name=org_{tid} (never org_{name}),
+    writes exactly one TeamMeta, and a repeat run reuses without double-seeding."""
+    import argparse
+
+    from tortoise.__main__ import _cmd_key_create
+
+    _db, _key, _env, cli_sdk = local_db
+    reg = cli_sdk._get_registry()
+    rows = reg.query(
+        "MATCH (t:Team {name:'test'}) RETURN t.id, t.graph_name").result_set
+    assert len(rows) == 1, rows
+    tid, graph = rows[0]
+    assert graph == f"org_{tid}", (tid, graph)
+    assert graph != "org_test"
+    assert cli_sdk._get_proj().db.select_graph(graph).query(
+        "MATCH (m:TeamMeta) RETURN count(m)").result_set[0][0] == 1
+
+    # second run: reuse branch, no duplicate TeamMeta
+    rc = _cmd_key_create(argparse.Namespace(name="test", bind="127.0.0.1",
+                                            port=8000))
+    assert rc == 0
+    assert len(reg.query(
+        "MATCH (t:Team {name:'test'}) RETURN t.id").result_set) == 1
+    assert cli_sdk._get_proj().db.select_graph(graph).query(
+        "MATCH (m:TeamMeta) RETURN count(m)").result_set[0][0] == 1
+
+
 def test_bootstrap_key_persists_and_verifies(local_db):
     """The key printed by `tortoise key create` authenticates via apikey_verify
     after a restart on the canonical DB (survives server restart)."""

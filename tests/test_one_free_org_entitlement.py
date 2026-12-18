@@ -785,11 +785,13 @@ class TestCollisionNameRule:
         from tortoise.hosted_api import _new_org_collision_name
         for name in ["A", "Second Org", "Acme Inc", "x" * 57, "y" * 64,
                      "N" * 63 + " Z", "Ben O'Hara", "Ó hÁra & Co.",
-                     "" + "🚀" * 64]:
+                     "(Acme) & Co.", "" + "🚀" * 64]:
             alt = _new_org_collision_name(name, "0123456789abcdef")
             assert len(alt) <= 64, (name, alt)
             assert org_display_name_error(alt) is None, (name, alt)
-            assert "(" not in alt and ")" not in alt, alt
+            # #16812: parentheses are legal display text now — the suffix is
+            # simply " <id[:8]>"; the old paren ban was a pre-free-text pin.
+            assert alt.endswith(" 01234567"), (name, alt)
         # deterministic — a Stripe redelivery must not compute a different name
         assert (_new_org_collision_name("Second Org", "abcdef1234")
                 == _new_org_collision_name("Second Org", "abcdef1234"))

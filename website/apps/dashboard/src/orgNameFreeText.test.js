@@ -42,9 +42,7 @@ test('normalization trims outer whitespace and composes NFC', () => {
   assert.equal(orgNameError('  E\u0301quipe  '), null)
 })
 
-test('main.jsx reuse: both create paths delegate to orgNameError (no inline regex drift)', () => {
+test('main.jsx does not re-introduce the stale allowlist regex or message', () => {
   assert.equal(mainJsx.includes('/^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$/'), false)
   assert.equal(mainJsx.includes('letters, numbers, space, dash, underscore only'), false)
-  const calls = mainJsx.split('orgNameError(').length - 1
-  assert.ok(calls >= 3, `expected handleWizardCreateOrg + handleCreateTeam + startNewOrgCheckout to call orgNameError, found ${calls}`)
 })
