@@ -2150,7 +2150,7 @@ snap_run() { # <shell snippet> — snapshot env + a stubbed _gh_curl (list + cre
     GH_TOKEN=test-token
     REPO=daniel-ospina/tortoise
     GH_SEARCH_FAILED_SENTINEL=__gh_search_failed__
-    GH_OPEN_LIST_PAGE_CAP=50
+    GH_OPEN_LIST_PAGE_CAP="${SNAP_PAGE_CAP:-50}"
     GH_OPEN_SNAPSHOT_FILE="$SNAP_CACHE"
     GH_OPEN_SNAPSHOT_DETAIL="$SNAP_DETAIL"
     _gh_curl() {
@@ -2188,8 +2188,17 @@ for _k in SWEEP_CONFIG_ERROR SWEEP_OFF_STALE SWEEP_NO_COVERAGE WATCHER_DOWN APP_
 done
 assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
   "15132a. 8 consecutive gh_find_open calls make ONE REST list request"
-assert_eq "$(cat "$SNAP_PATHS")" "/repos/daniel-ospina/tortoise/issues?labels=dr:backup&state=open&per_page=100&page=1" \
-  "15132a. the read uses the REST issues list endpoint (never /search/issues)"
+# Assert the ENDPOINT and required parameters, not a literal parameter order:
+# adding e.g. `sort=created` to stabilise pagination is a legitimate improvement
+# and must not red this test.
+SNAP_PATH1="$(cat "$SNAP_PATHS")"
+assert_match "$SNAP_PATH1" '^/repos/daniel-ospina/tortoise/issues\?' \
+  "15132a. the read uses the REST issues list endpoint"
+assert_not_match "$SNAP_PATH1" 'search/issues' \
+  "15132a. ... never /search/issues"
+assert_contains "$SNAP_PATH1" 'labels=dr' "15132a. ... filtered to the dr:backup label"
+assert_contains "$SNAP_PATH1" 'state=open' "15132a. ... to open issues"
+assert_match "$SNAP_PATH1" '[?&]page=1(&|$)' "15132a. ... starting at page 1"
 assert_eq "$(snap_run "gh_find_open RECONCILE_FAILED ''")" "" \
   "15132a. a PR-only match in the list is ignored"
 assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
@@ -2261,6 +2270,52 @@ assert_contains "$(snap_fail 000 '')" "$SNAP_SENTINEL" \
   "15132b. a transport failure (HTTP 000) still returns the sentinel"
 assert_contains "$(snap_fail 000 '')" "HTTP 000" \
   "15132b. a transport failure detail names HTTP 000"
+# ── 15132c. the page cap, cache-failure and knob-validation fail-closed paths ─
+# A full page at the cap must REFUSE (a silent truncation would miss an exact
+# match and file a duplicate); a failed fetch must NOT be cached (a cached []
+# reads as "no incident" for the rest of the run); a corrupt cache must be
+# discarded, not trusted; and an invalid GH_OPEN_LIST_PAGE_CAP must fail closed
+# (a non-numeric/0/negative cap made the walk perform zero requests and return
+# [] with exit 0 — the #3029 fail-open class).
+: > "$SNAP_CACHE"; : > "$SNAP_COUNT"
+SNAP_LIST_CODE=403; SNAP_LIST_BODY='{"message":"API rate limit exceeded"}'
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a failed list fetch returns the sentinel"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132c. ... after one list request"
+SNAP_LIST_CODE=200; SNAP_LIST_BODY=""
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "108" \
+  "15132c. the next lookup RETRIES (the failure was not cached) and adopts"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "2" \
+  "15132c. ... issuing a second list request"
+printf 'not json at all' > "$SNAP_CACHE"; : > "$SNAP_COUNT"
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "108" \
+  "15132c. a corrupt/unreadable cache is discarded and refetched"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132c. ... with one list request"
+: > "$SNAP_CACHE"; : > "$SNAP_COUNT"
+SNAP_PAGE_CAP=1
+SNAP_LIST_BODY="$(python3 -c 'import json;print(json.dumps([{"number":2000+i,"title":"[DR] OTHER — filler %d" % i} for i in range(100)]))')"
+SNAP_LIST_CODE=200
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a full page at the page cap fails closed (no truncated snapshot)"
+assert_contains "$(snap_run 'gh_search_failure_detail')" "exceeded 1 pages" \
+  "15132c. ... and the detail names the page cap"
+: > "$SNAP_CACHE"; : > "$SNAP_COUNT"; SNAP_LIST_BODY=""
+SNAP_PAGE_CAP=abc
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a non-numeric GH_OPEN_LIST_PAGE_CAP fails closed (never a silent empty snapshot)"
+assert_contains "$(snap_run 'gh_search_failure_detail')" "not a positive page count" \
+  "15132c. ... and names the bad knob"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "0" \
+  "15132c. ... with zero list requests (no partial walk)"
+SNAP_PAGE_CAP=0
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. GH_OPEN_LIST_PAGE_CAP=0 fails closed"
+SNAP_PAGE_CAP=-3
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a negative GH_OPEN_LIST_PAGE_CAP fails closed"
+SNAP_PAGE_CAP=50
 SNAP_LIST_BODY=""; SNAP_LIST_CODE="200"
 rm -rf "$SNAP_DIR" "$SNAP_EXT"
 
@@ -2652,7 +2707,7 @@ export GH_ISSUE_STATE=open
 export STUB_COMMENTS_JSON='[]'
 run_driver
 assert_eq "$RC" 1 "74. a page-2 exact match exits RED (1)"
-assert_match "$(cat "$LOG")" "GH GET .*/issues\\?labels=dr:backup&state=open&per_page=100&page=2" "74. the list walk reached page 2"
+assert_match "$(cat "$LOG")" 'GH GET [^ ]*/issues\?[^ ]*[?&]page=2(&|$)' "74. the list walk reached page 2"
 assert_not_match "$(cat "$LOG")" "search/issues" "74. the driver never calls the Search API"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "74. the page-2 exact match files NO duplicate"
 assert_match "$(cat "$LOG")" 'AWS put-object body=\{"kind":"POOL_STALE","issue_number":42' "74. the page-2 issue number is adopted (only the walk could see it)"

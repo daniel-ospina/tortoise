@@ -766,6 +766,16 @@ gh_search_failure_detail() { # -> bracketed diagnostic suffix for a failed open-
 gh_list_open_dr_issues() { # -> JSON array of open non-PR dr:backup issues; non-zero on failure
   local page=1 items="[]" json part n tmp code snippet detail pcap
   pcap="${GH_OPEN_LIST_PAGE_CAP:-50}"
+  # An UNVALIDATED page cap is a FAIL-OPEN (#3029's class): a non-numeric, 0,
+  # or negative value makes `[ "$page" -le "$pcap" ]` error or be false on
+  # iteration 1, so the walk performs ZERO requests and returns `[]` with exit
+  # 0 — read by every caller as "no open incident" (duplicate filing / silent
+  # non-resolve). Refuse it: an invalid bound means the walk's bound is unknown.
+  case "$pcap" in ''|*[!0-9]*) pcap="" ;; esac
+  if [ -z "$pcap" ] || [ "${#pcap}" -gt 3 ] || [ "$pcap" -lt 1 ]; then
+    gh_open_failure_note "GH_OPEN_LIST_PAGE_CAP='${GH_OPEN_LIST_PAGE_CAP:-}' is not a positive page count — refusing an empty/unbounded snapshot walk"
+    return 1
+  fi
   tmp="$(mktemp)"
   # clear any stale detail from a previous failed read in this run
   gh_open_failure_note ""
