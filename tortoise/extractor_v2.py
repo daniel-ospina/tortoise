@@ -12209,8 +12209,10 @@ def _marker_operand_entries(content: str) -> list[tuple[bool, list[str]]]:
             start = i + span
             end = start
             while end < len(seq):
-                next_span, _ = _marker_span_at(seq, end)
-                if next_span:
+                next_span, next_is_cond = _marker_span_at(seq, end)
+                # A nested negation is part of the condition's operand, not the
+                # end of it; only the next CONDITION marker closes the span.
+                if next_span and next_is_cond:
                     break
                 end += 1
             out.append((True, [

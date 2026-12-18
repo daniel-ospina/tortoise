@@ -739,6 +739,11 @@ _CLAIM_TITLE_CASE_FINITE: frozenset[str] = frozenset({
     "is", "are", "was", "were", "be", "been", "being", "am",
     "has", "have", "had", "does", "did",
 })
+_CLAIM_MODAL_SUBJECTS: frozenset[str] = frozenset({
+    "i", "we", "you", "he", "she", "it", "they",
+    "this", "that", "these", "those", "the", "a", "an",
+    "our", "my", "your", "their", "its",
+})
 _CLAIM_MODALS: frozenset[str] = frozenset({
     "will", "would", "can", "cannot", "could", "should", "must",
     "may", "might", "shall",
@@ -835,11 +840,28 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             if (t in _CLAIM_MODALS and idx + 1 < len(tokens)
                     and tokens[idx + 1] in {"and", "or"}):
                 continue
+            if t in _CLAIM_MODALS:
+                # A lowercase modal is a predicate only in aux position: after
+                # a subject pronoun/determiner, or before a negator/auxiliary.
+                # Otherwise it is a noun in a name (`good will industries`,
+                # `will smith jr`, `may parker jones`).
+                prev = tokens[idx - 1] if idx > 0 else ""
+                nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+                if (prev not in _CLAIM_MODAL_SUBJECTS
+                        and nxt not in {"not", "no", "never", "be", "have", "do"}):
+                    continue
             return True
         if idx > 0 and t in _CLAIM_TITLE_CASE_FINITE:
             return True
-    lower_only = " ".join(w.lower() for w in raw_words if w.islower())
-    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(lower_only):
+    connective_words = [w.lower() for w in raw_words if w.islower()]
+    # A leading `if`/`when` in a noun phrase (`if insurance group`) is not a
+    # clause connective when the body carries no clause material.
+    if (connective_words and first_lower
+            and tokens[0] in _CLAIM_LEADING_BLOCK
+            and not _claim_body_after_leading(tokens)
+            and connective_words[0] == first_lexeme):
+        connective_words = connective_words[1:]
+    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(connective_words)):
         return True
     content_tokens = [t for t in tokens if t not in _STOPWORDS]
     # Only the declared IRREGULAR participles count as a participial clause
