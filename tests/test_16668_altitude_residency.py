@@ -25,6 +25,7 @@ from tortoise.pack_registry import PackRegistry
 from tortoise.projection_eviction import (
     ALTITUDE_BOOSTER,
     PRODUCTION_HOT_FLOOR,
+    _altitude_for_kind,
     make_room,
     rank_from_usage_signal,
     select,
@@ -256,12 +257,16 @@ def test_kind_resolution_uses_label_scheme_and_canonical_ids(registry):
         # `decision` is a no-altitude Point kind and a spine Event kind: the
         # Point must not borrow the Event's altitude.
         ("Point", "legacy-decision", {"pointKind": "decision"}),
+        ("Point", "point-milestone", {"pointKind": "milestone"}),
+        ("Event", "event-decision", {"eventKind": "decision"}),
         ("Event", "event-milestone", {"eventKind": "milestone"}),
     ])
     usage = _usage(
         *((ORG, "Source", k, 2.0)
           for k in ("research-doc", "brief-doc", "diary")),
         (ORG, "Point", "legacy-decision", 2.0),
+        (ORG, "Point", "point-milestone", 2.0),
+        (ORG, "Event", "event-decision", 2.0),
         (ORG, "Event", "event-milestone", 2.0),
     )
     ranked = rank_from_usage_signal(
@@ -271,9 +276,28 @@ def test_kind_resolution_uses_label_scheme_and_canonical_ids(registry):
     assert by_key["brief-doc"].altitude == "execution"
     assert by_key["diary"].altitude == "ops"
     assert by_key["legacy-decision"].altitude is None
+    assert by_key["point-milestone"].altitude is None
+    assert by_key["event-decision"].altitude == "spine"
     assert by_key["event-milestone"].altitude == "execution"
     assert (by_key["research-doc"].score > by_key["brief-doc"].score
             > by_key["diary"].score)
+
+
+def test_resolver_fault_fails_closed_without_fallthrough():
+    """A conflicting-kind resolver fault yields no boost, never the next slug."""
+    calls = []
+
+    class _FaultyRegistry:
+        def resolve_altitude(self, kind):
+            calls.append(kind)
+            if kind == "cpt_conflict":
+                raise RuntimeError("behavior conflict")
+            return "spine"
+
+    assert _altitude_for_kind(
+        ("cpt_conflict", None, None, "research"), _FaultyRegistry(), "Object"
+    ) is None
+    assert calls == ["cpt_conflict"]
 
 
 def test_fresh_daily_ops_outranks_old_untouched_spine(registry):

@@ -235,16 +235,20 @@ def _label_kind_scheme(label: str | None) -> str | None:
             CORE_POINT_TYPES_SCHEME,
             CORE_SOURCE_TYPES_SCHEME,
             CORE_SUBJECT_TYPES_SCHEME,
+            SCHEME_IDS,
         )
     except Exception:
         return None
-    return {
+    slug = {
         "Object": CORE_OBJECT_TYPES_SCHEME,
         "Subject": CORE_SUBJECT_TYPES_SCHEME,
         "Point": CORE_POINT_TYPES_SCHEME,
         "Event": CORE_EVENT_TYPES_SCHEME,
         "Source": CORE_SOURCE_TYPES_SCHEME,
     }.get(label or "")
+    # `ConceptCache.resolve_by_label` compares against `rec.scheme_id`, which
+    # is `SCHEME_IDS[slug]` (`cs_core:eventTypes`), never the bare slug.
+    return SCHEME_IDS.get(slug, slug) if slug else None
 
 
 def _resolve_altitude_candidate(
@@ -274,20 +278,25 @@ def _resolve_altitude_candidate(
                 if cleaned in cache._concepts:
                     return True, _clean_altitude(cache.effective_altitude(cleaned))
                 return False, None
-            from .skos_kind_resolver import CORE_OTHER_SLUG
-
-            rec = cache.resolve_kind_or_other(
-                cleaned, scheme_id=scheme_id, include_deprecated=True)
-            if rec is not None and getattr(rec, "slug", None) != CORE_OTHER_SLUG:
-                return True, _clean_altitude(cache.effective_altitude(rec.id))
-            # A scheme-scoped slug with no colon is a miss in ITS scheme: never
-            # fall through to another scheme (`decision` would become spine).
-            if scheme_id is not None and ":" not in cleaned:
-                return False, None
+            if scheme_id is not None:
+                # Use `resolve_by_label` directly: `resolve_kind_or_other` has an
+                # unscoped deterministic-map fallback that crosses schemes
+                # (`Point`+`milestone` would become an Event).
+                matches = cache.resolve_by_label(
+                    cleaned, scheme_id=scheme_id, include_deprecated=True)
+                if matches:
+                    rec = matches[0]
+                    return True, _clean_altitude(cache.effective_altitude(rec.id))
+                # A pack kind (`pack:slug`) lives in its own scheme; a bare
+                # slug missing from ITS scheme stays a miss.
+                if ":" not in cleaned:
+                    return False, None
             alt = cache.resolve_altitude(cleaned)
             return alt is not None, _clean_altitude(alt)
         except Exception:
-            return False, None
+            # A resolver FAULT (e.g. a behavior conflict) is terminal: fail
+            # closed to no boost, never fall through to another candidate.
+            return True, None
     # Plain/mock registry: unqualified resolver, newest API first.
     resolver = getattr(registry, "resolve_altitude", None)
     if not callable(resolver):
@@ -297,7 +306,7 @@ def _resolve_altitude_candidate(
     try:
         resolved = resolver(cleaned)
     except Exception:
-        return False, None
+        return True, None
     cleaned_alt = _clean_altitude(resolved)
     return cleaned_alt is not None, cleaned_alt
 
@@ -322,9 +331,13 @@ def _altitude_for_kind(
     elif isinstance(raw_kind, (list, tuple)):
         doc_scheme = None
         try:
-            from .skos_kind_resolver import CORE_DOCUMENT_GENRES_SCHEME
+            from .skos_kind_resolver import (
+                CORE_DOCUMENT_GENRES_SCHEME,
+                SCHEME_IDS,
+            )
 
-            doc_scheme = CORE_DOCUMENT_GENRES_SCHEME
+            doc_scheme = SCHEME_IDS.get(
+                CORE_DOCUMENT_GENRES_SCHEME, CORE_DOCUMENT_GENRES_SCHEME)
         except Exception:
             pass
         # A legacy single value is the label's own raw kind; the 4-tuple is
