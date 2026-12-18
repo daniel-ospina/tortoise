@@ -139,9 +139,12 @@ Exit (single run):
      64 = usage error
 
 Exit (--sweep):
-      0 = the sweep completed, every cancel POST it issued was accepted and the
-          run was OBSERVED `completed` (nothing permitted is also 0 — the JSON
-          names every run it read)
+      0 = the sweep completed; every cancel POST it issued was accepted and the
+          run was OBSERVED `completed` — EXCEPT a candidate whose `/cancel` the
+          API refused TERMINALLY (the frozen zero-job residue, #12906), which is
+          recorded as `terminal_refusal`, counted in the JSON `terminal_refused`
+          list and the summary line, and is deliberately not an alarm (nothing
+          permitted is also 0 — the JSON names every run it read)
       1 = at least one cancel POST failed, or an accepted cancel was observed
           still non-completed after the force-cancel fallback — the run may
           still hold its concurrency group (the JSON names which)
@@ -896,7 +899,10 @@ def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list
     """
     live_pending: set[tuple[str, str]] = set()
     for row in rows:
-        if row.get("status") != "pending" or row.get("event") not in SWEEP_EVENTS:
+        if row.get("status") != "pending":
+            continue
+        event = row.get("event")
+        if not isinstance(event, str) or event not in SWEEP_EVENTS:
             continue
         owned = _owning_pr(row, prs, repo)
         if owned is None:
@@ -913,7 +919,8 @@ def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list
         rid = row.get("id")
         if type(rid) is not int or rid in seen:
             continue
-        if row.get("event") not in SWEEP_EVENTS:
+        event = row.get("event")
+        if not isinstance(event, str) or event not in SWEEP_EVENTS:
             continue
         status = row.get("status")
         if not isinstance(status, str) or status not in CANCELLABLE_STATUSES:
@@ -1002,12 +1009,16 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         "unsettled": [r["run"] for r in records
                       if r.get("verdict") == "PERMIT" and r.get("post_rc") == 0
                       and not r.get("settled") and not r.get("unreadable")],
+        "terminal_refused": [r["run"] for r in records
+                             if r.get("verdict") == "PERMIT"
+                             and r.get("terminal_refusal")],
         "records": records,
     }
     lines = [f"ci_cancel_guard sweep: {len(candidates)} candidate(s), "
              f"{payload['evaluated']} evaluated, {payload['permitted']} permitted, "
              f"{len(payload['cancelled'])} cancelled-and-observed-completed, "
-             f"{len(payload['unsettled'])} accepted-but-unsettled"
+             f"{len(payload['unsettled'])} accepted-but-unsettled, "
+             f"{len(payload['terminal_refused'])} terminal-refusal"
              + (" [feed TRUNCATED — more runs than one page]" if truncated else "")]
     for r in records:
         tail = ""

@@ -1233,11 +1233,14 @@ def test_sweep_treats_a_terminal_cancel_refusal_as_reported_not_a_post_failure(f
     fixture.touch("cancel.terminal")
     r = guard(fixture, "--sweep", "--apply", "--json")
     assert r.returncode == 0, r.stdout + r.stderr
-    rec = json.loads(r.stdout)["records"][0]
+    payload = json.loads(r.stdout)
+    rec = payload["records"][0]
     assert rec["verdict"] == "PERMIT"
     assert rec["post_rc"] == 1
     assert rec["terminal_refusal"] is True
     assert rec["applied"] is False
+    assert payload["terminal_refused"] == [5001], "the refusal is counted, not silent"
+    assert payload["cancelled"] == []
 
 
 def test_sweep_reports_an_unreadable_settle_as_a_fail_closed_abstention(fixture):
@@ -1413,6 +1416,24 @@ def test_sweep_a_terminal_refusal_does_not_starve_the_cancellable_holder(fixture
     assert payload["evaluated"] == 2, "the frozen refusal did not consume the budget"
     assert payload["cancelled"] == [5003], payload
     assert fixture.cancelled() == ["5003"]
+
+
+def test_sweep_ignores_a_malformed_event_field_instead_of_crashing(fixture):
+    """A feed row whose `event` is a JSON object/list is unhashable: a bare
+    `row.get('event') not in SWEEP_EVENTS` raised TypeError and exited 1 — the
+    code reserved for a failed cancel POST. It must be skipped (nothing acted on,
+    exit 0)."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    bad = _run_row(5001, sha=HEAD_OLD)
+    bad["event"] = {"x": 1}
+    bad_pending = _live_pending(5900)
+    bad_pending["event"] = ["pull_request"]
+    _seed_sweep(fixture, [bad], [bad_pending])
+    r = guard(fixture, "--sweep", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["candidates"] == 0
+    assert payload["evaluated"] == 0
 
 
 def test_sweep_bound_by_max_and_usage_errors(fixture):
