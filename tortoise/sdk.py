@@ -1604,9 +1604,10 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
     ABSENT from ``entity_data`` — never on the content being falsy. Keying on
     falsiness would relabel every empty point as faulted in.
 
-    Returns ``{id: entry}`` in the same shape the graph branches build, so the hit
-    builder downstream cannot tell the two stores apart by shape (it should not —
-    the field contract is the same), and it applies the label rather than the
+    Returns ``{id: entry}`` carrying the hit-builder's field contract — content
+    and kind plus the lifecycle, provenance, validity-window and capture fields
+    the record answers (``#15517``) — so the hit builder downstream cannot tell
+    the two stores apart by shape, and it applies the label rather than the
     shape.
     """
     from .record_serve import (
@@ -1672,7 +1673,11 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                 "quote": props.get("quote") or "",
                 "source_turn_id": props.get("source_turn_id"),
                 "span_start": props.get("span_start"),
-                "span_end": props.get("span_end")}
+                "span_end": props.get("span_end"),
+                "validFrom": props.get("validFrom"),
+                "validTo": props.get("validTo"),
+                "expiredAt": props.get("expiredAt"),
+                "eventId": props.get("eventId")}
 
     out: dict = {}
     if hit_props is not None:

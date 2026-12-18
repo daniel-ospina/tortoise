@@ -779,8 +779,11 @@ def _healthy_keyword_query(sdk):
     read = sdk._tortoise_fts_query
 
     def healthy(query, **options):
-        trace = []
-        rows = read(query, **options, _elevated_timeout_ms=5000, leg_trace=trace)
+        options.setdefault("_elevated_timeout_ms", 5000)
+        trace = options.get("leg_trace")
+        if trace is None:
+            trace = options["leg_trace"] = []
+        rows = read(query, **options)
         print("keyword", query, [row.get("id") for row in rows], [leg.get("reason") for leg in trace])
         return rows
 

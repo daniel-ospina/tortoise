@@ -2545,8 +2545,13 @@ def _resolve_source_stub(
         return source, normalized, _SourceType(), _SourceType()
     if not rows:
         if registration:
-            # A registration names an address. A former owner's literal or
-            # deterministic ID is not evidence that it still owns the URL.
+            # An ID spelling that resolves to the live owner addresses that
+            # owner directly: keep its stored url instead of re-filing the id
+            # as a new URL spelling. A URL spelling still names an address, so
+            # a former owner's literal or deterministic ID is not evidence
+            # that it still owns the URL.
+            if source.exists and source.id == ref:
+                return source, normalize_source_url(source.url), _SourceType(), _SourceType()
             return SourceKey(id=source.id, url=ref, alias=ref), normalized, _SourceType(), _SourceType()
         if source.exists:
             return source, normalize_source_url(source.url), _SourceType(), _SourceType()
