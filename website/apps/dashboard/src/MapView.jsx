@@ -164,6 +164,9 @@ export function MapView({
 
   const [goals, setGoals] = useState([])
   const [goalEdges, setGoalEdges] = useState([])
+  // True when the goals response was capped: its edges only span the returned slice,
+  // so an edge-less goal cannot be proven unplaced.
+  const [goalsTruncated, setGoalsTruncated] = useState(false)
   const [workData, setWorkData] = useState(null)
   const [focusedWorkItem, setFocusedWorkItem] = useState(null)
   const [workMutationRev, setWorkMutationRev] = useState(0)
@@ -576,7 +579,10 @@ export function MapView({
           (focusParams.lifecycle && focusParams.lifecycle !== 'active'),
       )
       const [gRes, dRes, fRes, bpRes, focusRes] = await Promise.all([
-        api.listGoals(focusParams),
+        // The Focus Bar's Lifecycle filter must actually gate drafts: listGoals defaults
+        // includeDrafts=true, which the server ORs with `lifecycle`, so sending that
+        // default would make lifecycle=active list drafts anyway.
+        api.listGoals({ ...focusParams, includeDrafts: includeFocusDrafts }),
         api.listDecisions({ includeLoggedNotes, ...focusParams }),
         api.getFeeds().catch(() => ({ connected: [], catalog: [] })),
         shouldFetchBlueprint
@@ -601,6 +607,7 @@ export function MapView({
       const visibleDecisions = includeLoggedNotes ? rawDecisions : structuredDecisions
       setGoals(gList)
       setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
+      setGoalsTruncated(Boolean(gRes?.truncated))
       setDecisions(visibleDecisions)
       setStructuredDecisionCount(nextStructuredCount)
       setLoggedNotesCount(nextLoggedNotesCount)
@@ -856,6 +863,7 @@ export function MapView({
   useEffect(() => {
     setGoals([])
     setGoalEdges([])
+    setGoalsTruncated(false)
     setWorkData(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
@@ -898,6 +906,7 @@ export function MapView({
     // newly selected graph's name.
     setGoals([])
     setGoalEdges([])
+    setGoalsTruncated(false)
     setWorkData(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
@@ -978,6 +987,15 @@ export function MapView({
       return res
     } catch (err) {
       setActionError(err?.message || 'Action was rejected by the server.')
+      if (opts.reloadOnError) {
+        // A multi-write action can fail halfway: re-read so the UI shows what the
+        // server actually holds instead of the pre-action snapshot.
+        try {
+          await reloadWorkspace()
+        } catch {
+          /* keep the original write error visible */
+        }
+      }
       // Rethrow so callers do not treat a rejected write as success (e.g. a failed
       // Retract must not show a green "retracted" notice or close the editor).
       throw err
@@ -1147,35 +1165,41 @@ export function MapView({
 
   const handleBulkPlaceGoals = useCallback(
     (goalIds, targetParentId) =>
-      runWrite(async () => {
-        for (const gid of goalIds) {
-          if (!gid || gid === targetParentId) continue
-          await api.linkRelation({
-            from_id: targetParentId,
-            to_id: gid,
-            predicate: 'hasPart',
-          })
-        }
-      }),
+      runWrite(
+        async () => {
+          for (const gid of goalIds) {
+            if (!gid || gid === targetParentId) continue
+            await api.linkRelation({
+              from_id: targetParentId,
+              to_id: gid,
+              predicate: 'hasPart',
+            })
+          }
+        },
+        // The loop is N sequential writes: a failure on write k leaves 1..k-1 placed on
+        // the server, so the workspace must still reload to stop showing them as unplaced.
+        { reloadOnError: true },
+      ),
     [api, runWrite],
   )
 
   const handleMarkTopLevelGoals = useCallback(
     (goalObjs) =>
       runWrite(async () => {
+        // "Mark top-level" is a PRESENTATION preference only — it moves a goal out of the
+        // Standalone tray into the connected group, stored per-browser (localStorage).
+        // It must NEVER write the graph: `goalState` is the goal's ACHIEVEMENT axis
+        // (met/active/blocked/unmet/superseded/abandoned — GOAL_STATE_VALUES, #7856/#13035),
+        // so patching it to 'active' here would silently rewrite a met/blocked goal's
+        // achievement state, and publishing a draft belongs to the separate Publish action.
         const nextTop = new Set(topLevelGoalIds)
         for (const goal of goalObjs) {
-          if (!goal?.id) continue
-          if (goal.is_draft) {
-            await api.promoteEntity(goal.id)
-          }
-          await api.patchEntity(goal.id, { goalState: 'active' })
-          nextTop.add(goal.id)
+          if (goal?.id) nextTop.add(goal.id)
         }
         setTopLevelGoalIds(nextTop)
         saveTopLevelGoalIds(orgId, resolvedGraphId, nextTop)
       }),
-    [api, runWrite, topLevelGoalIds, orgId, resolvedGraphId],
+    [runWrite, topLevelGoalIds, orgId, resolvedGraphId],
   )
 
   const handleSearch = useCallback((q, opts) => api.search(q, opts), [api])
@@ -1540,8 +1564,15 @@ export function MapView({
             ? entityNeighborhood?.entity?.title || historyState.data?.entity?.title || ''
             : modelInstances?.kind?.kind_label || 'Data Model'
 
+  // The Focus Bar filters only the lens LISTS: the goal-cascade and decision-graph
+  // detail views (getGoalCascade / getDecisionGraph) take no focus params, so the
+  // bar is hidden there rather than showing a filter count that does not apply.
+  const isDetailView =
+    (mode === 'goal' && Boolean(selectedGoalId || cascade)) ||
+    (mode === 'decision' && Boolean(selectedDecisionId || decisionGraph))
+
   const showFocusBar =
-    (mode === 'goal' || mode === 'work' || mode === 'decision') &&
+    ((mode === 'goal' || mode === 'work' || mode === 'decision') && !isDetailView) &&
     !isEmptyGraph &&
     !graphsPending &&
     (goals.length > 0 ||
@@ -1914,6 +1945,7 @@ export function MapView({
           cascade={cascade}
           overview={isAllGoalsOverview ? { goals, edges: goalEdges } : null}
           totalGoalCount={goals.length}
+          goalsTruncated={goalsTruncated}
           canWrite={canWrite}
           feeds={feeds}
           externalInspector={externalInspector}

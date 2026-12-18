@@ -909,6 +909,12 @@ def test_list_sense_making_goals_returns_inter_goal_edges_and_honours_visibility
 
         res = list_sense_making_goals(sdk)
         assert [g["id"] for g in res["goals"]] == [g1, g2, g3]
+        # A capped list says so: its edges only span the returned slice, so the UI
+        # must not infer "unplaced" from an incomplete edge set.
+        assert res["truncated"] is False
+        capped = list_sense_making_goals(sdk, limit=2)
+        assert capped["count"] == 2
+        assert capped["truncated"] is True
         edges = res["edges"]
         assert any(e["from_id"] == g1 and e["to_id"] == g2 and e["epistemic"] is True for e in edges)
         assert any(e["from_id"] == g2 and e["to_id"] == g3 and e["epistemic"] is False for e in edges)

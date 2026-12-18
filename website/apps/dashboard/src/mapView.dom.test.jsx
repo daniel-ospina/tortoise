@@ -339,8 +339,9 @@ describe('MapView', () => {
     const goalCalls = fetchMock.mock.calls
       .map(([u]) => String(u))
       .filter((u) => u.includes('/sense-making/goals'))
-    expect(goalCalls.length).toBeGreaterThan(0)
-    expect(goalCalls.every((u) => u.includes('include_drafts=true'))).toBe(true)
+    const cascadeCalls = goalCalls.filter((u) => u.includes('/sense-making/goals/g-1'))
+    expect(cascadeCalls.length).toBeGreaterThan(0)
+    expect(cascadeCalls.every((u) => u.includes('include_drafts=true'))).toBe(true)
 
     await waitFor(() => expect(screen.getByText('Shadow traffic replay')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: /^Publish$/ }))
@@ -1280,6 +1281,9 @@ describe('MapView', () => {
           capabilities: { can_write: true },
         })
       }
+      if (s.includes('/sense-making/work?') && s.includes('parent_id=g-1') && s.includes('offset=1')) {
+        return jsonResponse({ detail: 'Could not load the next page' }, 500)
+      }
       if (s.includes('/sense-making/work?') && s.includes('parent_id=g-1')) {
         return jsonResponse({
           mode: 'children',
@@ -1298,8 +1302,8 @@ describe('MapView', () => {
               has_children: false,
             },
           ],
-          total_count: 1,
-          has_more: false,
+          total_count: 2,
+          has_more: true,
           capabilities: { can_write: true },
         })
       }
@@ -1404,10 +1408,20 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByText('Automated canary gates')).toBeTruthy())
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/work?') && String(u).includes('parent_id=g-1'))).toBe(true)
 
+    // A failed "Load more" surfaces an error row with Retry instead of failing silently
+    fireEvent.click(screen.getByRole('button', { name: /Load more \(1 remaining\)/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
+    expect(screen.getByText('Could not load the next page')).toBeTruthy()
+
     // Quick-filter narrows visible rows
     fireEvent.change(screen.getByLabelText('Filter visible work items'), { target: { value: 'canary' } })
     expect(screen.getByText('Automated canary gates')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Filter visible work items'), { target: { value: '' } })
+
+    // Keyboard selection: a row is reachable with Tab + Enter (no mouse required)
+    fireEvent.keyDown(screen.getByText('Automated canary gates').closest('tr'), { key: 'Enter' })
+    await waitFor(() => expect(screen.getByLabelText('Selected work item details')).toBeTruthy())
+    expect(navigated.at(-1)).toBe('#/map/work/epic-canary')
 
     // Expand unlinked tray and select an item -> opens Inspector and updates #/map/work/:id
     fireEvent.click(unlinkedBtn)
@@ -1578,11 +1592,50 @@ describe('MapView', () => {
       { from_id: 'g-parent', to_id: 'g-solo-2', predicate: 'hasPart' },
     ])
 
-    // Mark top-level on Standalone Goal 3 -> patches goalState: 'active' and moves it out of standalone tray
+    // Mark top-level on Standalone Goal 3 moves it out of the standalone tray as a
+    // LOCAL view preference: the goal's achievement axis (`goalState`) must NOT be
+    // written — patching it to 'active' would silently rewrite a met/blocked goal.
     fireEvent.click(screen.getByLabelText('Select Standalone Goal 3'))
     fireEvent.click(screen.getByRole('button', { name: 'Mark top-level' }))
-    await waitFor(() => expect(patchedCalls).toHaveLength(1))
-    expect(patchedCalls[0].url).toContain('/sense-making/entities/g-solo-3')
-    expect(patchedCalls[0].body).toEqual({ goalState: 'active' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Standalone \/ Unplaced Goals \(10\)/i })).toBeTruthy(),
+    )
+    expect(patchedCalls).toHaveLength(0)
+  })
+
+  test('does not claim goals are unplaced when the goal list was truncated', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-1', title: 'Alpha goal', kind_label: 'Goal', status: 'live' },
+            { id: 'g-2', title: 'Beta goal', kind_label: 'Goal', status: 'live' },
+          ],
+          edges: [],
+          count: 2,
+          truncated: true,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-trunc"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Alpha goal')).toBeTruthy())
+    expect(screen.getByText('Beta goal')).toBeTruthy()
+    // Edges only span the capped slice, so "unplaced" cannot be inferred from them.
+    expect(screen.queryByRole('button', { name: /Standalone \/ Unplaced Goals/i })).toBeNull()
   })
 })
