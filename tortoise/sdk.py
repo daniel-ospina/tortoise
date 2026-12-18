@@ -49266,11 +49266,18 @@ class TortoiseSDK:
                     "RETURN s.id, properties(s), s.status",
                     params={"a": author, **_ns_params},
                 ).result_set
-                _vis_live = [
-                    r for r in _name_rows
-                    if is_id_visible(r[0], _vis)
-                    and not is_terminal_status(r[2], False)
-                ]
+                _vis_live = []
+                for r in _name_rows:
+                    if not is_id_visible(r[0], _vis):
+                        continue
+                    props = r[1] or {}
+                    if not is_terminal_status(
+                        r[2],
+                        bool(props.get("outdated")),
+                        is_closed=props.get("isClosed"),
+                        stage_slot=props.get("pipelineSlot"),
+                    ):
+                        _vis_live.append(r)
                 if len(_vis_live) == 1:
                     sub = _vis_live[0][1]
                 elif len(_vis_live) >= 2:

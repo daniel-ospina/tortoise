@@ -344,3 +344,40 @@ def test_spine_locked_in_visibility_does_not_leak_through_grounding(tmp_path: Pa
         assert hidden_hist["grounding"]["locked_in"] is False
     finally:
         sdk.close()
+
+
+def test_spine_position_ended_cards_are_hidden_from_active_view(
+    tmp_path: Path,
+) -> None:
+    """A position-axis ended node is not an active card; completed reveals it."""
+    sdk, _ids = _seed_established_spine_graph(tmp_path)
+    try:
+        live_id = sdk.create_entity(
+            "object", "Live control product",
+            objectKind="product-strategy:product",
+        )["node"]["id"]
+        closed_id = sdk.create_entity(
+            "object", "Closed product",
+            objectKind="product-strategy:product",
+        )["node"]["id"]
+        slot_id = sdk.create_entity(
+            "object", "Terminal-slot product",
+            objectKind="product-strategy:product",
+        )["node"]["id"]
+        sdk._update_entity(closed_id, isClosed=True)
+        sdk._update_entity(slot_id, pipelineSlot="terminal")
+
+        active_ids = {c["id"] for c in business_spine_projection(sdk)["items"]}
+        assert live_id in active_ids
+        assert closed_id not in active_ids, (
+            "an isClosed node leaked onto the active spine")
+        assert slot_id not in active_ids, (
+            "a terminal-slot node leaked onto the active spine")
+
+        completed_ids = {
+            c["id"] for c in business_spine_projection(
+                sdk, lifecycle="completed")["items"]
+        }
+        assert {live_id, closed_id, slot_id} <= completed_ids
+    finally:
+        sdk.close()

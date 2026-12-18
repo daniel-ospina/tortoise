@@ -410,6 +410,19 @@ def similarity(a: str, b: str) -> float:
 
 # ── Scan ─────────────────────────────────────────────────────────────────
 
+
+def _terminal_entity_predicate(label: str) -> str:
+    """The layer's OWN terminal predicate, over both lifecycle and position axes.
+
+    Delegates to :mod:`entity_reads` (which picks the Object/Subject status
+    family rather than the Point default) and is imported locally to keep this
+    module's import graph acyclic.
+    """
+    from .entity_reads import _layer_terminal_predicate
+
+    return _layer_terminal_predicate(label)
+
+
 #: The entity-universe read. ``status`` is a derived cache (§2.6); a terminal
 #: entity is a different incarnation (#3590 R5) and is never a merge candidate.
 _ENTITY_READ = (
@@ -421,8 +434,7 @@ _ENTITY_READ = (
     # alias onto a node the system itself says is no longer the entity, and the
     # real survivor never learns the variant (review F3).
     "AND n.resolved_from IS NULL "
-    "AND (n.status IS NULL OR NOT n.status IN ['superseded','deprecated',"
-    "     'archived','retracted']) "
+    "AND {terminal} "
     "RETURN n.id, n.name, n.canonical_name, n.{kind}, n.createdAt, "
     "       coalesce(n.dedup_reviewed, ''), n.dedup_target_id, "
     "       n.dedup_rejected_targets, n.externalIds"
@@ -479,7 +491,11 @@ def _read_entities(graph, label: str) -> list[dict]:
     """Read every live ``label`` entity the scan can compare. Raises on failure."""
     try:
         rows = graph.query(
-            _ENTITY_READ.format(label=label, kind=_KIND_PROP[label])
+            _ENTITY_READ.format(
+                label=label,
+                kind=_KIND_PROP[label],
+                terminal=_terminal_entity_predicate(label),
+            )
         ).result_set
     except Exception as exc:
         raise EntityScanUnavailable(
@@ -1029,8 +1045,7 @@ def find_live_holder(graph, label: str, folded: str) -> list[tuple[str, str]]:
         rows = graph.query(
             f"MATCH (n:{label}) "
             "WHERE n.id IS NOT NULL "
-            "AND (n.status IS NULL OR NOT n.status IN ['superseded','deprecated',"
-            "     'archived','retracted']) "
+            f"AND {_terminal_entity_predicate(label)} "
             "AND (n.canonical_name = $k OR "
             "     (typeof(n.aliases) = 'List' AND $k IN n.aliases)) "
             "RETURN n.id, (n.canonical_name = $k)",
@@ -1756,11 +1771,12 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         if candidate_label == survivor_label
         else []
     )
+    from .live import ending_axes
+
     prior_merged_status = (
         str(candidate_status)
         if candidate_status
-        and str(candidate_status) not in (
-            "superseded", "deprecated", "archived", "retracted")
+        and not ending_axes(str(candidate_status))
         else "live"
     )
     dependents = _dependents_of(graph, candidate_id)
@@ -2036,8 +2052,10 @@ def reverse_entity_merge(
 
     # 4. Restore merged_id to live and record rejected_pair so resolver does
     #    not immediately re-propose (survivor_id, merged_id).
+    from .live import ending_axes
+
     prior_status = str(receipt.get("prior_merged_status") or "live")
-    if prior_status in ("superseded", "deprecated", "archived", "retracted"):
+    if ending_axes(prior_status):
         prior_status = "live"
     prior_rejected = [
         str(t) for t in (merged_props.get("dedup_rejected_targets") or [])

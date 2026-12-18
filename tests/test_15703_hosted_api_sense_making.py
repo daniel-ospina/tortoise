@@ -1315,3 +1315,48 @@ def test_model_blueprint_kind_instances_neighborhood_and_search_groups(sense_mak
     search = client.get("/v1/sense-making/search?q=Checkout")
     assert search.status_code == 200, search.text
     assert any(it["id"] == svc and it["search_group"] == "object" for it in search.json()["items"])
+
+
+def test_decision_position_axis_ending_refuses_select_and_promote(
+    sense_making_client,
+):
+    """A decision ended only on the position axis is refused on both doors."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        cases = {}
+        for key in ("closed", "slot", "live", "draft"):
+            props = {"status": "draft"} if key == "draft" else {}
+            did = sdk.create_entity(
+                "event", f"Decision {key}", eventKind="decision", **props,
+            )["node"]["id"]
+            opt = sdk.create_entity(
+                "object", f"Option {key}", objectKind="core:Project",
+            )["node"]["id"]
+            sdk.link_entities("consideredIn", opt, did)
+            cases[key] = (did, opt)
+        sdk._update_entity(cases["closed"][0], isClosed=True)
+        sdk._update_entity(cases["slot"][0], pipelineSlot="terminal")
+    finally:
+        sdk.close()
+
+    for key in ("closed", "slot"):
+        did, opt = cases[key]
+        sel = client.post(f"/v1/decisions/{did}/select", json={"option_id": opt})
+        assert sel.status_code == 422, (key, sel.text)
+        prom = client.post(
+            f"/v1/decisions/{did}/promote-option",
+            json={"option_id": opt},
+        )
+        assert prom.status_code == 422, (key, prom.text)
+
+    for key in ("live", "draft"):
+        did, opt = cases[key]
+        sel = client.post(f"/v1/decisions/{did}/select", json={"option_id": opt})
+        assert sel.status_code == 200, (key, sel.text)
+        prom = client.post(
+            f"/v1/decisions/{did}/promote-option",
+            json={"option_id": opt},
+        )
+        assert prom.status_code == 200, (key, prom.text)
