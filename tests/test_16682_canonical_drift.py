@@ -197,7 +197,11 @@ def _attach_source_signal(
     observed_status: str | None = None,
 ) -> str:
     url = f"https://signals.example.test/{slug}"
-    src = sdk.register_source(url, "document", title=text, tier=tier)
+    # Use the production evidence-age clock (``sourceDate``), not a test-only
+    # ``observedAt`` prop on Sources.
+    src = sdk.register_source(
+        url, "document", title=text, tier=tier, sourceDate=observed_at
+    )
     sid = str(src.get("id") or (src.get("node") or {}).get("id") or url)
     from tortoise.projection_eviction import _graph_query
 
@@ -205,13 +209,11 @@ def _attach_source_signal(
         sdk._get_proj().g,
         "MATCH (n:Object {id:$nid}), (s:Source) WHERE s.id = $sid OR s.url = $url "
         "MERGE (s)-[:references]->(n) "
-        "SET s.observedAt = $obs, s.contradictsOfficialState = $flag, "
-        "    s.observedStatus = $obs_status",
+        "SET s.contradictsOfficialState = $flag, s.observedStatus = $obs_status",
         {
             "nid": entity_id,
             "sid": sid,
             "url": url,
-            "obs": observed_at,
             "flag": bool(contradicts),
             "obs_status": observed_status,
         },
@@ -442,6 +444,36 @@ def test_eval_track4_structural_contradiction_forms_and_clean_baseline(drift_env
         # No drift evaluated for non-canonical nodes
         plain = sdk.create_entity("object", "Plain entity", objectKind="core:Project")["node"]["id"]
         assert canonical_binding_from_props(_raw_props(sdk, plain)) is None
+
+        # Legacy eventId-keyed canonical :Event is in the queue, and its tier is
+        # inherited from a (Source)-[:references]->(Event) provenance link.
+        from tortoise.projection_eviction import _graph_query
+
+        g = sdk._get_proj().g
+        _graph_query(
+            g,
+            "CREATE (e:Event {eventId: 'EV-ENT-1', canonicalSystem: 'External Tracker', "
+            "externalId: 'EXT-EV-1', lastSyncedAt: $sync, officialState: 'open'}) "
+            "CREATE (sig:Event {eventId: 'EV-SIG-1', observedStatus: 'closed', "
+            "createdAt: $fresh}) "
+            "CREATE (sig)-[:aboutEvent]->(e)",
+            {"sync": _SYNC_BASE, "fresh": _days_ago(1)},
+        )
+        ev_url = "https://signals.example.test/ev-sig"
+        sdk.register_source(
+            ev_url, "document", title="Event contradiction", tier="T0",
+            sourceDate=_days_ago(1),
+        )
+        _graph_query(
+            g,
+            "MATCH (sig:Event {eventId: 'EV-SIG-1'}), (s:Source {url: $url}) "
+            "MERGE (s)-[:references]->(sig)",
+            {"url": ev_url},
+        )
+        ev_items = client.get("/v1/sense-making/drift").json()["items"]
+        ev_item = next(it for it in ev_items if it["entity_id"] == "EV-ENT-1")
+        assert ev_item["status"] == "drift"
+        assert ev_item["contradicting_signals"][0]["credibility_tier"] == "T0"
     finally:
         sdk.close()
 
@@ -490,6 +522,7 @@ def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
         assert ok["writeback"]["dry_run"] is True
         assert ok["status"] == "clean"
         assert ok["reconverged"] is True
+        assert ok["reversible"] is False
         assert "drawer=drift" in (ok.get("workspace_url") or "")
         assert ok["capabilities"]["can_writeback"] is True
         # Official state was NOT overwritten by the internal signal
@@ -619,6 +652,18 @@ def test_eval_track4_snooze_until_sync_and_dismiss_restore_undo(drift_env):
         raw_dismissed = _raw_props(sdk, ent_id)
         assert raw_dismissed.get("driftDismissedAt") is not None
         assert raw_dismissed.get("driftDismissReason") == "known stale"
+
+        # An equivalent ISO serialization of the same instant is NOT a new sync:
+        # dismissal stays episode-scoped to the sync instant, not its spelling.
+        _graph_query(
+            sdk._get_proj().g,
+            "MATCH (n:Object {id:$id}) SET n.lastSyncedAt = $sync",
+            {"id": ent_id, "sync": "2026-07-01T00:00:00Z"},
+        )
+        assert all(
+            it["entity_id"] != ent_id
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        )
 
         # Undo/Restore (8s toast) cleanly reverses dismissal back into the queue
         r_restore = client.post(

@@ -23,13 +23,14 @@ hosted ``security_bindings``):
     importance, and recency. Actively snoozed (until ``lastSyncedAt`` advances)
     and dismissed items are excluded from the queue.
 
-Reconciliation actions (all reversible):
+Reconciliation actions (snooze/dismiss reversible; writeback audited):
   - ``writeback`` — gated by the auth-free OSS :class:`WriteAuthorityPolicy`
     protocol (``can_writeback`` defaults to ``False``; fails closed with
     ``403 INSUFFICIENT_WRITEBACK_AUTHORITY``). Invokes a registered
     provider-agnostic writeback adapter (default: a clean dry-run hook) that
     records the writeback intent and advances ``lastSyncedAt`` on confirmed
-    re-sync so drift reconverges to clean.
+    re-sync so drift reconverges to clean. Writeback pushes to the external
+    system and is not locally undoable (another sync/writeback reverses it).
   - ``snooze`` — suppresses drift until ``lastSyncedAt`` advances (next sync) or
     explicit un-snooze.
   - ``dismiss`` — dismisses the drift alert with audit metadata; fully reversible
@@ -386,8 +387,30 @@ def _signal_contradicts_official(
     return False
 
 
+# Observation/evidence-age clock preference for a signal node: explicit
+# ``observedAt`` first, then the repo's canonical evidence-age clock
+# ``sourceDate`` / ``createdAt`` / ``ingestedAt`` (see source_credibility), so a
+# Source's node-creation/update metadata never re-freshens old evidence and an
+# old Source is never mistaken for a post-sync observation. ``updatedAt`` is
+# last: metadata bumps cannot resurrect a stale signal.
+_SIGNAL_OBSERVED_AT_KEYS = (
+    "observedAt",
+    "observed_at",
+    "sourceDate",
+    "source_date",
+    "createdAt",
+    "created_at",
+    "validFrom",
+    "ingestedAt",
+    "ingested_at",
+    "timestamp",
+    "updatedAt",
+    "updated_at",
+)
+
+
 def _signal_observed_at(sig_props: Mapping[str, Any]) -> str | None:
-    for key in ("observedAt", "observed_at", "createdAt", "created_at", "updatedAt", "updated_at", "timestamp", "validFrom"):
+    for key in _SIGNAL_OBSERVED_AT_KEYS:
         val = sig_props.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -439,7 +462,11 @@ def _inherit_tier_from_sources(
     try:
         rows = proj.g.ro_query(
             "MATCH (m)-[:references|extractedFrom]->(s:Source) "
-            "WHERE m.id = $sid OR m.eventId = $sid "
+            "WHERE coalesce(m.id, m.eventId, m.url) = $sid "
+            "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp "
+            "UNION "
+            "MATCH (s:Source)-[:references]->(m) "
+            "WHERE coalesce(m.id, m.eventId, m.url) = $sid "
             "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp",
             params={"sid": signal_id},
         ).result_set
@@ -485,7 +512,7 @@ def fetch_entity_signals(
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
     rel_list = ", ".join(f"'{r}'" for r in _SIGNAL_REL_TYPES)
     rows = proj.g.ro_query(
-        "MATCH (n) WHERE n.id = $nid "
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
         "MATCH (n)-[r]-(m) "
         f"WHERE type(r) IN [{rel_list}] "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent "
@@ -557,6 +584,20 @@ def _recency_factor(age_days: float) -> float:
     return max(_RECENCY_FLOOR, decay)
 
 
+def _sync_snapshot_matches(snapshot: Any, current: str | None) -> bool:
+    """Compare an episode snapshot with ``lastSyncedAt`` by instant, never by
+    raw string serialization (equivalent ISO spellings are the same sync)."""
+    snap_raw = str(snapshot) if snapshot is not None else ""
+    curr_raw = str(current) if current is not None else ""
+    if not snap_raw and not curr_raw:
+        return True
+    snap_dt = _parse_ts(snapshot)
+    curr_dt = _parse_ts(current)
+    if snap_dt is not None and curr_dt is not None:
+        return snap_dt == curr_dt
+    return snap_raw == curr_raw
+
+
 def _drift_status_for(
     props: Mapping[str, Any],
     last_synced_at: str | None,
@@ -566,12 +607,15 @@ def _drift_status_for(
     """Derive the item status; snooze/dismiss are episode-scoped by ``lastSyncedAt``."""
     if not has_drift:
         return "clean"
-    current = last_synced_at or ""
     dismissed_at = props.get("driftDismissedAt")
-    if dismissed_at is not None and (props.get("driftDismissedAtSync") or "") == current:
+    if dismissed_at is not None and _sync_snapshot_matches(
+        props.get("driftDismissedAtSync"), last_synced_at
+    ):
         return "dismissed"
     snoozed_at = props.get("driftSnoozedAt")
-    if snoozed_at is not None and (props.get("driftSnoozedUntilSync") or "") == current:
+    if snoozed_at is not None and _sync_snapshot_matches(
+        props.get("driftSnoozedUntilSync"), last_synced_at
+    ):
         return "snoozed"
     return "drift"
 
@@ -871,10 +915,11 @@ def list_drift_queue(
 
     rows = proj.g.ro_query(
         "MATCH (n) "
-        "WHERE n.id IS NOT NULL "
+        "WHERE coalesce(n.id, n.eventId, n.url) IS NOT NULL "
         "AND (n.canonicalSystem IS NOT NULL OR n.canonical_system IS NOT NULL "
         "     OR n.externalIds IS NOT NULL) "
-        "RETURN n.id AS eid, labels(n) AS labels, properties(n) AS props"
+        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, "
+        "       properties(n) AS props"
     ).result_set
 
     items: list[dict[str, Any]] = []
@@ -944,7 +989,13 @@ def list_drift_queue(
 
 
 # ── Reconciliation actions (reversible) ──────────────────────────────────────
-def _set_node_props(proj: Any, entity_id: str, updates: Mapping[str, Any]) -> None:
+def _set_node_props(
+    proj: Any,
+    entity_id: str,
+    updates: Mapping[str, Any],
+    *,
+    labels: Sequence[str] | None = None,
+) -> None:
     if not updates:
         return
     set_parts: list[str] = []
@@ -956,9 +1007,16 @@ def _set_node_props(proj: Any, entity_id: str, updates: Mapping[str, Any]) -> No
             pk = f"p{idx}"
             params[pk] = value
             set_parts.append(f"n.{key} = ${pk}")
+    where = "coalesce(n.id, n.eventId, n.url) = $nid"
+    label_list = [str(lbl) for lbl in (labels or ()) if lbl]
+    if label_list:
+        # Scope the write to the resolved node's labels so a shared id across
+        # labels cannot stamp drift state onto a different entity kind.
+        params["node_labels"] = label_list
+        where += " AND any(l IN labels(n) WHERE l IN $node_labels)"
     _graph_query(
         proj.g,
-        "MATCH (n) WHERE n.id = $nid SET " + ", ".join(set_parts),
+        "MATCH (n) WHERE " + where + " SET " + ", ".join(set_parts),
         params,
     )
 
@@ -990,13 +1048,15 @@ def _reload_props(
     visibility: Any,
     vis_set: frozenset[str] | None,
 ) -> dict[str, Any]:
-    try:
-        _canonical, _labels, props = _load_entity(
-            proj, entity_id, visibility=visibility, vis_set=vis_set
-        )
-        return props
-    except Exception:
-        return {}
+    """Re-read the entity after a reconciliation write.
+
+    Fail closed: a failed reload raises rather than returning ``{}`` (which
+    would read as ``clean``/``reconverged`` over an unverified write).
+    """
+    _canonical, _labels, props = _load_entity(
+        proj, entity_id, visibility=visibility, vis_set=vis_set
+    )
+    return props
 
 
 def perform_drift_writeback(
@@ -1020,7 +1080,7 @@ def perform_drift_writeback(
     """
     proj = sdk._get_proj()
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
-    canonical, _labels, props, binding = _require_binding(
+    canonical, labels, props, binding = _require_binding(
         proj, entity_id, visibility=visibility, vis_set=vis_set
     )
     ref_now = now or _now_dt()
@@ -1093,13 +1153,13 @@ def perform_drift_writeback(
         # Confirmed re-sync closes the drift episode: lapse episode-scoped actions.
         for key in _DRIFT_SNOOZE_PROPS + _DRIFT_DISMISS_PROPS:
             updates[key] = None
-    _set_node_props(proj, canonical, updates)
+    _set_node_props(proj, canonical, updates, labels=labels)
 
     refreshed = _reload_props(proj, canonical, visibility, vis_set)
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
     )
-    status_after = (after or {}).get("status") or "clean"
+    status_after = (after or {}).get("status") or "unknown"
     return {
         "entity_id": canonical,
         "system_name": binding["system_name"],
@@ -1119,7 +1179,9 @@ def perform_drift_writeback(
         "reality_confidence": (after or {}).get("reality_confidence", 1.0),
         "status": status_after,
         "reconverged": confirmed and status_after == "clean",
-        "reversible": True,
+        # Writeback pushes to the external canonical system; there is no local
+        # undo endpoint (re-sync/another writeback is the reversal path).
+        "reversible": False,
         "capabilities": None,
     }
 
@@ -1139,7 +1201,7 @@ def set_drift_snooze(
     un-snooze. Reversible."""
     proj = sdk._get_proj()
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
-    canonical, _labels, _props, binding = _require_binding(
+    canonical, labels, _props, binding = _require_binding(
         proj, entity_id, visibility=visibility, vis_set=vis_set
     )
     ref_now = now or _now_dt()
@@ -1155,7 +1217,7 @@ def set_drift_snooze(
     else:
         updates = {key: None for key in _DRIFT_SNOOZE_PROPS}
         action = "unsnooze"
-    _set_node_props(proj, canonical, updates)
+    _set_node_props(proj, canonical, updates, labels=labels)
     refreshed = _reload_props(proj, canonical, visibility, vis_set)
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
@@ -1168,7 +1230,7 @@ def set_drift_snooze(
         "snoozed": bool(snoozed) and (after or {}).get("status") == "snoozed",
         "snoozed_at": at if snoozed else None,
         "snoozed_until_sync": _snapshot_sync(binding["last_synced_at"]) if snoozed else None,
-        "status": (after or {}).get("status") or "clean",
+        "status": (after or {}).get("status") or "unknown",
         "reality_confidence": (after or {}).get("reality_confidence", 1.0),
         "last_synced_at": (after or {}).get("last_synced_at") or binding["last_synced_at"],
         "reversible": True,
@@ -1189,7 +1251,7 @@ def dismiss_drift(
     :func:`restore_drift` for the 8-second Undo toast)."""
     proj = sdk._get_proj()
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
-    canonical, _labels, _props, binding = _require_binding(
+    canonical, labels, _props, binding = _require_binding(
         proj, entity_id, visibility=visibility, vis_set=vis_set
     )
     ref_now = now or _now_dt()
@@ -1203,6 +1265,7 @@ def dismiss_drift(
             "driftDismissedAtSync": _snapshot_sync(binding["last_synced_at"]),
             "driftDismissReason": reason,
         },
+        labels=labels,
     )
     refreshed = _reload_props(proj, canonical, visibility, vis_set)
     after = read_visible_drift_state(
@@ -1217,7 +1280,7 @@ def dismiss_drift(
         "dismissed_at": at,
         "dismissed_by": actor_id,
         "reason": reason,
-        "status": (after or {}).get("status") or "clean",
+        "status": (after or {}).get("status") or "unknown",
         "reversible": True,
         "undo_window_seconds": 8,
     }
@@ -1236,7 +1299,7 @@ def restore_drift(
     """Undo dismiss/snooze — restores the drift alert into the active queue."""
     proj = sdk._get_proj()
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
-    canonical, _labels, _props, binding = _require_binding(
+    canonical, labels, _props, binding = _require_binding(
         proj, entity_id, visibility=visibility, vis_set=vis_set
     )
     ref_now = now or _now_dt()
@@ -1248,7 +1311,7 @@ def restore_drift(
     }
     for key in _DRIFT_SNOOZE_PROPS + _DRIFT_DISMISS_PROPS:
         updates[key] = None
-    _set_node_props(proj, canonical, updates)
+    _set_node_props(proj, canonical, updates, labels=labels)
     refreshed = _reload_props(proj, canonical, visibility, vis_set)
     after = read_visible_drift_state(
         proj, {**refreshed, "id": canonical}, visibility=visibility, visible_ids=visible_ids, now=ref_now
@@ -1258,10 +1321,10 @@ def restore_drift(
         "system_name": binding["system_name"],
         "external_id": binding["external_id"],
         "action": "restore",
-        "restored": True,
+        "restored": after is not None,
         "restored_at": at,
         "restored_by": actor_id,
-        "status": (after or {}).get("status") or "clean",
+        "status": (after or {}).get("status") or "unknown",
         "reality_confidence": (after or {}).get("reality_confidence", 1.0),
         "last_synced_at": (after or {}).get("last_synced_at") or binding["last_synced_at"],
         "reversible": True,
