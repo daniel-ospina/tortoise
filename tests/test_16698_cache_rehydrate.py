@@ -1,0 +1,412 @@
+"""#16698 — automatic cache replacing (admission-controlled re-hydration).
+
+One coarse behaviour per test, on an embedded FalkorDB store with the Record
+Postgres door stubbed at the connection/cursor seam:
+
+* a walk on an evicted seed hydrates the seed + closed 1-hop closure from the
+  record (cache-only; the record and journal are never written);
+* the second walk resolves from FalkorDB directly (no record read/hydrate);
+* a pathological fan-out past the neighbour bound truncates cleanly and says so;
+* with `TORTOISE_CACHE_REHYDRATE=0` the pre-existing 0-edge `faulted-in` answer
+  is reproduced unchanged;
+* a hot faulted-in search hit is promoted only after admission (2 touches),
+  cooldown suppresses repeat promotions, and `usage_signal.record_serves`
+  stamps the promoted node recency.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+
+import pytest
+
+from tortoise import cache_projection as cp
+from tortoise import cache_rehydrate, record_serve, record_writer
+from tortoise.residency import (
+    COVERAGE_PARTIAL,
+    ResidencyDeclaration,
+    declare_residency,
+)
+from tortoise.sdk import TortoiseSDK
+
+_LABEL_BY_TABLE = {table: label for label, table in cp.NODE_TABLES.items()}
+
+
+class _FakeRecord:
+    def __init__(self, rows=None, relations=None):
+        self.rows = dict(rows or {})  # {(label, key): row}
+        self.relations = list(relations or [])
+        self.sql: list[tuple[str, tuple]] = []
+        self.tenant = "org1"
+
+
+class _FakeCursor:
+    """Minimal Record Postgres cursor dispatching on the SQL shape."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self._record = conn.record
+        self._rows: list[dict] = []
+        self.description = None
+        self.connection = None  # avoid the SAVEPOINT lifecycle-RPC path
+
+    def execute(self, sql, params=None):
+        text = sql or ""
+        ps = tuple(params or ())
+        self._record.sql.append((text, ps))
+        if "current_setting('app.current_org_id'" in text:
+            self._rows = [{"tenant": self._record.tenant, "bypassing": False}]
+        elif "set_config('app.current_org_id'" in text or "record_lifecycle_events_for_batch" in text:
+            self._rows = []
+        elif "FROM public.relation" in text:
+            _org, _graph, sl, sk, tl, tk, limit = ps
+            matched = [r for r in self._record.relations
+                       if (r["src_label"], r["src_key"]) == (sl, sk)
+                       or (r["tgt_label"], r["tgt_key"]) == (tl, tk)]
+            self._rows = matched[:limit]
+        elif "FROM public." in text and "node_key = ANY(%s)" in text:
+            table = text.split("FROM public.", 1)[1].split()[0]
+            _org, _graph, keys = ps
+            label = _LABEL_BY_TABLE[table]
+            key_set = set(keys)
+            self._rows = [row for (lbl, k), row in self._record.rows.items()
+                          if lbl == label and k in key_set]
+        elif "FROM public." in text and "node_key = %s" in text:
+            table = text.split("FROM public.", 1)[1].split()[0]
+            _org, _graph, key = ps
+            label = _LABEL_BY_TABLE[table]
+            row = self._record.rows.get((label, key))
+            self._rows = [row] if row else []
+        else:
+            self._rows = []
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def close(self):
+        pass
+
+
+class _FakeConn:
+    def __init__(self, record):
+        self.record = record
+        self.autocommit = False
+        self.closed = False
+
+    def cursor(self, *args, **kwargs):
+        return _FakeCursor(self)
+
+    def close(self):
+        self.closed = True
+
+
+def _point_row(key, content):
+    return {"id": key, "content": content, "point_kind": "statement",
+            "props": {}}
+
+
+def _object_row(key, name):
+    return {"id": key, "name": name, "props": {}}
+
+
+def _relation(src_label, src_key, tgt_label, tgt_key, rel_type="IMPL"):
+    return {"org_id": "org1", "graph_id": "g1", "rel_type": rel_type,
+            "src_label": src_label, "src_key": src_key,
+            "tgt_label": tgt_label, "tgt_key": tgt_key,
+            "idx": 0, "props": {}}
+
+
+@pytest.fixture(autouse=True)
+def _use_shared_embedded_db(shared_embedded_db):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_cache_rehydrate_state(monkeypatch):
+    cache_rehydrate.reset_rehydrate_counts()
+    cache_rehydrate.reset_admission_state()
+    for name in (cache_rehydrate.REHYDRATE_ENV, "TORTOISE_RESIDENCY",
+                 "TORTOISE_PROJECTION_EVICTION_ARMED",
+                 cache_rehydrate.REHYDRATE_MIN_TOUCHES_ENV,
+                 cache_rehydrate.REHYDRATE_WINDOW_S_ENV,
+                 cache_rehydrate.REHYDRATE_COOLDOWN_S_ENV,
+                 cache_rehydrate.REHYDRATE_MAX_NEIGHBORS_ENV,
+                 cache_rehydrate.REHYDRATE_TIMEOUT_S_ENV,
+                 "TORTOISE_USAGE_SIGNAL", "TORTOISE_USAGE_SIGNAL_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    yield
+    cache_rehydrate.reset_rehydrate_counts()
+    cache_rehydrate.reset_admission_state()
+
+
+def _fresh_sdk():
+    db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_rehydrate_"),
+                           "test.db")
+    return TortoiseSDK(db_path)
+
+
+def _install_record(monkeypatch, record):
+    conns: list[_FakeConn] = []
+
+    def _open_record(*args, **kwargs):
+        conn = _FakeConn(record)
+        conns.append(conn)
+        return conn
+
+    monkeypatch.setattr(record_serve, "open_record", _open_record)
+    return conns
+
+
+def _arm_partial_residency(sdk, monkeypatch):
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    declare_residency(
+        sdk._get_proj().g,
+        ResidencyDeclaration(coverage=COVERAGE_PARTIAL))
+
+
+def _read_only_sql(sql_log):
+    writers = ("INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "DROP",
+               "TRUNCATE", "ALTER")
+    bad = []
+    for text, _params in sql_log:
+        upper = text.lstrip().upper()
+        if "SELECT" not in upper and "SET" not in upper:
+            bad.append(text)
+            continue
+        # A SELECT may not smuggle a data-modifying CTE / statement.
+        if any(upper.startswith(w) or f" {w} " in upper for w in writers):
+            bad.append(text)
+    return bad
+
+
+# ── 1. first walk hydrates the seed + closed 1-hop closure, cache-only ─────
+
+
+def test_first_walk_hydrates_seed_and_closed_closure_without_record_writes(
+        monkeypatch):
+    from tortoise import cache_projection
+
+    sdk = _fresh_sdk()
+    try:
+        seed_key, nbr_key = "p-cold-16698", "o-nbr-16698"
+        record = _FakeRecord(
+            rows={("Point", seed_key): _point_row(seed_key, "the demoted claim"),
+                  ("Object", nbr_key): _object_row(nbr_key, "Acme Corp")},
+            relations=[_relation("Point", seed_key, "Object", nbr_key)],
+        )
+        conns = _install_record(monkeypatch, record)
+        _arm_partial_residency(sdk, monkeypatch)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+        # The journal / event stream must not be written.
+        monkeypatch.setattr(
+            sdk, "_emit_event",
+            lambda *a, **k: pytest.fail("rehydration must not journal"))
+
+        project_records_calls = []
+        real_project = cache_projection.project_records
+
+        def _spy_project(g, plan):
+            project_records_calls.append(conns[0].closed)
+            return real_project(g, plan)
+
+        monkeypatch.setattr(cache_projection, "project_records", _spy_project)
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            res = sdk._recall_subgraph(seed_key, depth=1, completeness="full")
+
+        assert res["stats"]["hydrated"] is True
+        assert res["stats"]["residency"] == "faulted-in"
+        assert res["stats"]["truncated"] is False
+        node_ids = {n["id"] for n in res["nodes"]}
+        assert {seed_key, nbr_key} <= node_ids, res["nodes"]
+        assert any(e["source"] == seed_key and e["target"] == nbr_key
+                   for e in res["edges"]), res["edges"]
+        assert project_records_calls == [True], (
+            "the read-only record connection must be closed before the FalkorDB "
+            "write")
+        assert conns and all(c.closed for c in conns)
+        assert _read_only_sql(record.sql) == [], (
+            "rehydration must write ZERO rows to the Record Postgres")
+        assert sdk._event_log_path is None or not os.path.exists(
+            sdk._event_log_path)
+    finally:
+        sdk.close()
+
+
+# ── 2. second walk resolves from FalkorDB with no record read / hydrate ────
+
+
+def test_second_walk_hits_hydrated_cache_without_record_read(monkeypatch):
+    sdk = _fresh_sdk()
+    try:
+        seed_key, nbr_key = "p-cold-2-16698", "o-nbr-2-16698"
+        record = _FakeRecord(
+            rows={("Point", seed_key): _point_row(seed_key, "claim two"),
+                  ("Object", nbr_key): _object_row(nbr_key, "Beta")},
+            relations=[_relation("Point", seed_key, "Object", nbr_key)],
+        )
+        conns = _install_record(monkeypatch, record)
+        _arm_partial_residency(sdk, monkeypatch)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+        with record_writer.use_record_tenant("org1", "g1"):
+            sdk._recall_subgraph(seed_key, depth=1, completeness="full")
+
+        # Now the seed is resident: the second walk must not read the record or
+        # call the hydrator at all.
+        cache_rehydrate.reset_rehydrate_counts()
+        opens_before = len(conns)
+        monkeypatch.setattr(
+            cache_rehydrate, "hydrate_node_closure",
+            lambda *a, **k: pytest.fail("second walk must hit the cache"))
+        monkeypatch.setattr(
+            record_serve, "open_record",
+            lambda *a, **k: pytest.fail("second walk must not read the record"))
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            res2 = sdk._recall_subgraph(seed_key, depth=1, completeness="full")
+
+        assert "hydrated" not in res2["stats"]
+        assert {seed_key, nbr_key} <= {n["id"] for n in res2["nodes"]}
+        assert len(conns) == opens_before
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] == 0
+    finally:
+        sdk.close()
+
+
+# ── 3. pathological fan-out truncates cleanly ───────────────────────────────
+
+
+def test_pathological_fanout_truncates_cleanly(monkeypatch):
+    sdk = _fresh_sdk()
+    try:
+        seed_key = "p-hub-16698"
+        rows = {("Point", seed_key): _point_row(seed_key, "hub claim")}
+        relations = []
+        for i in range(8):
+            nk = f"p-fan-{i}-16698"
+            rows[("Point", nk)] = _point_row(nk, f"fan claim {i}")
+            relations.append(_relation("Point", seed_key, "Point", nk))
+        record = _FakeRecord(rows=rows, relations=relations)
+        _install_record(monkeypatch, record)
+        _arm_partial_residency(sdk, monkeypatch)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_MAX_NEIGHBORS_ENV, "2")
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            res = sdk._recall_subgraph(seed_key, depth=1, completeness="full")
+
+        assert res["stats"]["hydrated"] is True
+        assert res["stats"]["truncated"] is True
+        assert len(res["nodes"]) <= 3, res["nodes"]
+        assert cache_rehydrate.rehydrate_counts()["truncated"] >= 1
+    finally:
+        sdk.close()
+
+
+# ── 4. counter-test: rehydrate disabled reproduces the pre-fix answer ───────
+
+
+def test_disabled_rehydrate_keeps_the_old_faulted_in_one_node_answer(
+        monkeypatch):
+    sdk = _fresh_sdk()
+    try:
+        seed_key = "p-cold-off-16698"
+        record = _FakeRecord(
+            rows={("Point", seed_key): _point_row(seed_key, "still cold")})
+        _install_record(monkeypatch, record)
+        _arm_partial_residency(sdk, monkeypatch)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "0")
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            res = sdk._recall_subgraph(seed_key, depth=1, completeness="full")
+
+        assert len(res["nodes"]) == 1
+        assert res["nodes"][0]["id"] == seed_key
+        assert res["nodes"][0]["residency"] == "faulted-in"
+        assert res["edges"] == []
+        assert res["stats"]["depth"] == 0
+        assert res["stats"]["residency"] == "faulted-in"
+        assert res["stats"]["truncated"] is False
+        assert "hydrated" not in res["stats"]
+        # Nothing was written into the cache.
+        seeds_after, exact_after = sdk._resolve_subgraph_seed(
+            seed_key, exact_only=True)
+        assert seeds_after == [] and exact_after is False
+        assert cache_rehydrate.rehydrate_counts()["attempts"] == 0
+    finally:
+        sdk.close()
+
+
+# ── 5. fault-in admission & cooldown + recency stamping ────────────────────
+
+
+def test_fault_in_missing_admission_cooldown_and_recency_stamp(
+        monkeypatch, tmp_path):
+    from tortoise.sdk import _fault_in_missing
+
+    sdk = _fresh_sdk()
+    try:
+        hot_key = "p-hot-16698"
+        record = _FakeRecord(
+            rows={("Point", hot_key): _point_row(hot_key, "hot claim")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+        usage_path = tmp_path / "usage.jsonl"
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(usage_path))
+
+        scheduled: list[int] = []
+        real_enqueue = cache_rehydrate.enqueue_rehydration
+
+        def _spy_enqueue(sdk_arg, **kwargs):
+            n = real_enqueue(sdk_arg, **kwargs)
+            scheduled.append(n)
+            return n
+
+        monkeypatch.setattr(cache_rehydrate, "enqueue_rehydration", _spy_enqueue)
+        hit_props = {hot_key: {"content": "hot claim",
+                               "pointKind": "statement"}}
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            first = _fault_in_missing(sdk, "point", [hot_key],
+                                      hit_props=hit_props)
+            assert first[hot_key]["residency"] == "faulted-in"
+            second = _fault_in_missing(sdk, "point", [hot_key],
+                                       hit_props=hit_props)
+            third = _fault_in_missing(sdk, "point", [hot_key],
+                                      hit_props=hit_props)
+            assert second[hot_key]["residency"] == "faulted-in"
+            assert third[hot_key]["residency"] == "faulted-in"
+
+        # 1st touch schedules 0; 2nd promotes 1; 3rd is suppressed by cooldown.
+        assert scheduled == [0, 1, 0], scheduled
+
+        # The background promotion lands the node and stamps its recency.
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            counts = cache_rehydrate.rehydrate_counts()
+            if counts["hydrated"] >= 1 and usage_path.exists() \
+                    and usage_path.read_text().strip():
+                break
+            time.sleep(0.05)
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] == 1
+        resident, resident_exact = sdk._resolve_subgraph_seed(
+            hot_key, exact_only=True)
+        assert resident_exact is True
+        assert ("Point", hot_key) in resident
+        events = [json.loads(line)
+                  for line in usage_path.read_text().splitlines() if line]
+        serves = [e for e in events if e.get("event") == "serve"]
+        assert any(e.get("label") == "Point" and e.get("key") == hot_key
+                   and e.get("tenant") == "org1" for e in serves), events
+    finally:
+        sdk.close()

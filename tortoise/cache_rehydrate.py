@@ -1,0 +1,626 @@
+"""Automatic cache replacing — admission-controlled re-hydration into FalkorDB (#16698).
+
+`STORAGE-ARCHITECTURE.md` §2.0 / §3 and `SEARCH-ARCHITECTURE.md` §7 make
+FalkorDB a derived hot cache of the authoritative Record Postgres
+(`derived = replay(journal)`). Bounded-cache eviction
+(`TORTOISE_PROJECTION_EVICTION_ARMED=1`) removes cold nodes from that cache,
+and this module is its paired half: **a walk materialises its seeds first** —
+a node the cache cannot see is written back (seed + closed 1-hop closure) from
+the record before the graph is traversed, and a hot faulted-in search hit is
+promoted asynchronously once admission control admits it.
+
+Three properties are enforced rather than promised:
+
+* **Bounded admission.** General read misses are admitted only after
+  `>= 2` touches inside the window (`TORTOISE_REHYDRATE_MIN_TOUCHES`), while an
+  explicit graph-walk seed miss promotes immediately; every promotion stamps a
+  cooldown (`TORTOISE_REHYDRATE_COOLDOWN_S`) so repeated misses cannot thrash.
+* **Bounded closure.** At most `TORTOISE_REHYDRATE_MAX_NEIGHBORS` incident
+  relations are materialised per seed; a fan-out past the bound is truncated
+  cleanly and reported (`RehydrateResult.truncated`).
+* **Cache-only writes.** The record is read inside a read-only, tenant-scoped
+  transaction and is NEVER written; the JSONL journal is NEVER appended. The
+  only write is `cache_projection.project_records(proj.g, plan)` inside
+  `projection._replay_write_scope()`, i.e. derived state recomputed from its
+  authoritative source (`#13990` C11 parity boundary: `ENTITY_UNION_LABELS` =
+  `Point`, `Object`, `Subject`).
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+
+_logger = logging.getLogger(__name__)
+
+#: Explicit arming flag. When unset/blank the default follows the pair it
+#: exists to pair: residency armed AND projection eviction armed.
+REHYDRATE_ENV = "TORTOISE_CACHE_REHYDRATE"
+REHYDRATE_MIN_TOUCHES_ENV = "TORTOISE_REHYDRATE_MIN_TOUCHES"
+REHYDRATE_WINDOW_S_ENV = "TORTOISE_REHYDRATE_WINDOW_S"
+REHYDRATE_COOLDOWN_S_ENV = "TORTOISE_REHYDRATE_COOLDOWN_S"
+REHYDRATE_MAX_NEIGHBORS_ENV = "TORTOISE_REHYDRATE_MAX_NEIGHBORS"
+REHYDRATE_TIMEOUT_S_ENV = "TORTOISE_REHYDRATE_TIMEOUT_S"
+
+_DEFAULT_MIN_TOUCHES = 2
+_DEFAULT_WINDOW_S = 3600.0
+_DEFAULT_COOLDOWN_S = 60.0
+_DEFAULT_MAX_NEIGHBORS = 50
+_DEFAULT_TIMEOUT_S = 1.5
+
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_FALSY = frozenset({"0", "false", "no", "off"})
+
+#: Bounded admission state: never grows without limit under scan traffic.
+_MAX_TRACKED_KEYS = 4096
+#: Bounded background backlog: excess promotions are dropped, not queued.
+_MAX_PENDING = 256
+
+_COUNTER_NAMES: tuple[str, ...] = (
+    "attempts",
+    "hydrated",
+    "skipped_disabled",
+    "skipped_cooldown",
+    "skipped_admission",
+    "skipped_unserved_label",
+    "not_found",
+    "errors",
+    "truncated",
+)
+_COUNTS: dict[str, int] = {name: 0 for name in _COUNTER_NAMES}
+_COUNTS_LOCK = threading.Lock()
+
+
+def _count(name: str, delta: int = 1) -> None:
+    with _COUNTS_LOCK:
+        _COUNTS[name] = _COUNTS.get(name, 0) + int(delta)
+
+
+def rehydrate_counts() -> dict[str, int]:
+    """A copy of the process's re-hydration counters."""
+    with _COUNTS_LOCK:
+        return dict(_COUNTS)
+
+
+def reset_rehydrate_counts() -> None:
+    """Zero the counters — for a test, or for a meter that reports deltas."""
+    with _COUNTS_LOCK:
+        for name in _COUNTER_NAMES:
+            _COUNTS[name] = 0
+
+
+def enabled() -> bool:
+    """Is automatic cache replacing armed? Never raises.
+
+    Explicit values of `TORTOISE_CACHE_REHYDRATE` win in both directions; an
+    unset/blank (or unrecognised) value follows the pair this feature exists to
+    pair: residency armed AND projection eviction armed.
+    """
+    try:
+        raw = os.environ.get(REHYDRATE_ENV)
+        if raw is not None:
+            token = str(raw).strip().lower()
+            if token in _TRUTHY:
+                return True
+            if token in _FALSY:
+                return False
+        from . import projection_eviction
+        from .residency import residency_enabled
+
+        return bool(residency_enabled() and projection_eviction.eviction_armed())
+    except Exception:  # noqa: BLE001, RUF100 — a broken install must not arm anything
+        return False
+
+
+def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = int(float(str(raw).strip()))
+    except (TypeError, ValueError):
+        _logger.warning("cache_rehydrate: %s=%r is not a number — using %s",
+                        name, raw, default)
+        return default
+    if value < minimum:
+        _logger.warning("cache_rehydrate: %s=%r is below %s — using %s",
+                        name, raw, minimum, default)
+        return default
+    return value
+
+
+def _env_seconds(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        _logger.warning("cache_rehydrate: %s=%r is not a number — using %s s",
+                        name, raw, default)
+        return default
+    if value != value or value < 0:  # NaN or negative
+        _logger.warning("cache_rehydrate: %s=%r is not usable — using %s s",
+                        name, raw, default)
+        return default
+    return value
+
+
+def min_touches_config() -> int:
+    return _env_int(REHYDRATE_MIN_TOUCHES_ENV, _DEFAULT_MIN_TOUCHES, minimum=1)
+
+
+def window_seconds() -> float:
+    return _env_seconds(REHYDRATE_WINDOW_S_ENV, _DEFAULT_WINDOW_S)
+
+
+def cooldown_seconds() -> float:
+    return _env_seconds(REHYDRATE_COOLDOWN_S_ENV, _DEFAULT_COOLDOWN_S)
+
+
+def max_neighbors_config() -> int:
+    return _env_int(REHYDRATE_MAX_NEIGHBORS_ENV, _DEFAULT_MAX_NEIGHBORS)
+
+
+def timeout_seconds() -> float:
+    return _env_seconds(REHYDRATE_TIMEOUT_S_ENV, _DEFAULT_TIMEOUT_S)
+
+
+@dataclass(frozen=True)
+class RehydrateResult:
+    """What one closure re-materialisation did."""
+
+    hydrated: bool
+    nodes_written: int = 0
+    relations_written: int = 0
+    truncated: bool = False
+    reason: str = ""
+
+
+# ── Admission control & deduplication ──────────────────────────────────────
+
+
+@dataclass
+class _AdmissionEntry:
+    touches: list[float]
+    promoted_at: float | None = None
+
+
+_ADMISSION_LOCK = threading.RLock()
+_ADMISSION: OrderedDict[tuple[str, str, str, str], _AdmissionEntry] = OrderedDict()
+
+
+def reset_admission_state() -> None:
+    """Clear the bounded admission window — for a test."""
+    with _ADMISSION_LOCK:
+        _ADMISSION.clear()
+
+
+def record_touch_and_should_admit(org_id: str, graph_id: str, label: str,
+                                  key: str, *, immediate: bool = False,
+                                  now: float | None = None) -> bool:
+    """Record one touch for a node miss and decide whether to promote it.
+
+    A coordinate inside `cooldown_s` of its last promotion is refused (the
+    cooldown is checked before either arm, so `immediate` cannot bypass it).
+    `immediate=True` (an explicit graph-walk seed miss) promotes at once;
+    otherwise touches inside `window_s` accumulate until `min_touches` is met.
+    """
+    moment = time.time() if now is None else float(now)
+    window = window_seconds()
+    cooldown = cooldown_seconds()
+    threshold = max(1, min_touches_config())
+    coord = (str(org_id), str(graph_id), str(label), str(key))
+    with _ADMISSION_LOCK:
+        entry = _ADMISSION.get(coord)
+        if entry is None:
+            entry = _AdmissionEntry(touches=[])
+            _ADMISSION[coord] = entry
+            while len(_ADMISSION) > _MAX_TRACKED_KEYS:
+                _ADMISSION.popitem(last=False)
+        else:
+            _ADMISSION.move_to_end(coord)
+        if entry.promoted_at is not None and (moment - entry.promoted_at) < cooldown:
+            with contextlib.suppress(Exception):
+                _count("skipped_cooldown")
+            return False
+        if immediate:
+            entry.promoted_at = moment
+            entry.touches.clear()
+            return True
+        entry.touches.append(moment)
+        cutoff = moment - window
+        entry.touches = [t for t in entry.touches if t >= cutoff]
+        if len(entry.touches) >= threshold:
+            entry.promoted_at = moment
+            entry.touches.clear()
+            return True
+        with contextlib.suppress(Exception):
+            _count("skipped_admission")
+        return False
+
+
+# ── Record read + cache-only projection ────────────────────────────────────
+
+
+def _fold_lifecycle_nodes(cur: Any, *, org_id: str, graph_id: str, label: str,
+                          nodes: list[Any]) -> list[Any]:
+    """Apply the record's event-stream lifecycle fold to a batch of nodes.
+
+    Mirrors `record_serve.read_nodes_batch` (same `_lifecycle_events` stream,
+    same Object carrier-population guard) so a rehydrated node carries the same
+    lifecycle value a rebuild would materialise.
+    """
+    from .cache_projection import (
+        EVENT_STREAM_FOLDS,
+        _lifecycle_events,
+        apply_event_stream_folds,
+    )
+    from .record_serve import carrier_population_nodes
+
+    if label not in EVENT_STREAM_FOLDS or not nodes:
+        return nodes
+    targets: list[str] = []
+    target_ids: list[str] = []
+    for node in nodes:
+        name = node.props.get("name")
+        if isinstance(name, str) and name:
+            targets.append(name)
+        for coord in (node.key, str(node.key), node.props.get("id")):
+            if isinstance(coord, str) and coord:
+                target_ids.append(coord)
+    events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
+                               targets=targets, target_ids=target_ids)
+    fold_nodes = tuple(nodes)
+    if label == "Object":
+        fold_nodes = carrier_population_nodes(
+            cur, org_id=org_id, graph_id=graph_id, label=label,
+            nodes=fold_nodes, events=events)
+    folded_by_key = {n.key: n for n in apply_event_stream_folds(fold_nodes, events)}
+    return [folded_by_key.get(node.key, node) for node in nodes]
+
+
+def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
+                          label: str, keys: Iterable[str],
+                          apply_folds: bool = True) -> list[Any]:
+    """Batch-fetch nodes for one label with the `read_nodes_batch` SQL shape."""
+    from .cache_projection import (
+        NODE_TABLES,
+        UnprojectableRecord,
+        _rows,
+        node_from_row,
+    )
+
+    unique = sorted({k for k in keys if isinstance(k, str) and k})
+    if not unique:
+        return []
+    table = NODE_TABLES.get(label)
+    if table is None:
+        return []
+    rows = _rows(
+        cur,
+        f"SELECT * FROM public.{table} "
+        "WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s)",
+        (org_id, graph_id, unique),
+    )
+    built = []
+    for row in rows:
+        try:
+            built.append(node_from_row(label, row))
+        except UnprojectableRecord as exc:
+            _logger.debug("cache_rehydrate: skipping unprojectable %s row: %s",
+                          label, exc)
+    if apply_folds:
+        return _fold_lifecycle_nodes(cur, org_id=org_id, graph_id=graph_id,
+                                     label=label, nodes=built)
+    return built
+
+
+def _read_incident_relations(cur: Any, *, org_id: str, graph_id: str,
+                             label: str, key: str, limit: int) -> list[dict[str, Any]]:
+    """Incident relation rows for `(label, key)`, bounded to `limit`."""
+    from .cache_projection import RELATION_TABLE, _rows
+
+    return _rows(
+        cur,
+        f"SELECT * FROM public.{RELATION_TABLE} "
+        "WHERE org_id = %s AND graph_id = %s AND "
+        "((src_label = %s AND src_key = %s) OR "
+        " (tgt_label = %s AND tgt_key = %s)) "
+        "LIMIT %s",
+        (org_id, graph_id, label, key, label, key, int(limit)),
+    )
+
+
+def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
+                         key: str, max_neighbors: int | None = None,
+                         timeout_s: float | None = None, conn: Any = None,
+                         tenant_id: str | None = None,
+                         record_usage: bool = True) -> RehydrateResult:
+    """Read a node's seed + closed 1-hop closure from the record into the cache.
+
+    The record transaction is read-only and tenant-scoped; the only write is
+    the cache projection inside `projection._replay_write_scope()`. Any failure
+    degrades to `RehydrateResult(hydrated=False, reason=...)` — a caller's read
+    must never crash because a background repair could not run.
+    """
+    from .cache_projection import (
+        NODE_TABLES,
+        UnprojectableRecord,
+        node_from_row,
+        project_records,
+        record_plan,
+        relation_from_row,
+    )
+    from .record_serve import ENTITY_UNION_LABELS
+
+    _count("attempts")
+    if label not in ENTITY_UNION_LABELS:
+        _count("skipped_unserved_label")
+        return RehydrateResult(False, reason="unserved_label")
+    if not isinstance(key, str) or not key:
+        _count("not_found")
+        return RehydrateResult(False, reason="not_found")
+    table = NODE_TABLES.get(label)
+    if table is None:
+        _count("skipped_unserved_label")
+        return RehydrateResult(False, reason="unserved_label")
+
+    eff_max = (max_neighbors_config() if max_neighbors is None
+               else max_neighbors)
+    try:
+        eff_max = max(0, int(eff_max))
+    except (TypeError, ValueError):
+        eff_max = _DEFAULT_MAX_NEIGHBORS
+    eff_timeout = (timeout_seconds() if timeout_s is None else timeout_s)
+    try:
+        timeout_ms = max(1, round(float(eff_timeout) * 1000))
+    except (TypeError, ValueError):
+        timeout_ms = max(1, round(_DEFAULT_TIMEOUT_S * 1000))
+
+    from .record_projection import scope_connection
+    from .record_serve import NODE_KEY_COLUMN, _read_row
+
+    owns_conn = False
+    nodes_by_coord: dict[tuple[str, str], Any] = {}
+    relations: list[Any] = []
+    truncated = False
+    try:
+        if conn is None:
+            from .record_serve import open_record
+            # `consistent_read=True` opens REPEATABLE READ, READ ONLY so the
+            # record is provably never written by this door, and the statement
+            # timeout is the caller's bound (clamped by the door's ceiling).
+            conn = open_record(statement_timeout_ms=timeout_ms,
+                               consistent_read=True)
+            owns_conn = True
+        # Install the RLS tenant scope (same ONE door `_scoped_read_cursor` /
+        # `read_nodes_batch` use) and reuse this cursor for the closure reads.
+        cur = scope_connection(conn, org_id)
+        row = _read_row(conn, org_id=org_id, graph_id=graph_id, table=table,
+                        key_column=NODE_KEY_COLUMN, key=key)
+        if row is None:
+            _count("not_found")
+            return RehydrateResult(False, reason="not_found")
+        try:
+            seed_node = node_from_row(label, row)
+        except UnprojectableRecord as exc:
+            _logger.debug("cache_rehydrate: seed %s %r unprojectable: %s",
+                          label, key, exc)
+            _count("errors")
+            return RehydrateResult(False, reason="unprojectable")
+        nodes_by_coord[(seed_node.label, seed_node.key)] = seed_node
+
+        rel_rows = _read_incident_relations(
+            cur, org_id=org_id, graph_id=graph_id, label=label, key=key,
+            limit=eff_max + 1)
+        truncated = len(rel_rows) > eff_max
+        if truncated:
+            _count("truncated")
+        rel_rows = rel_rows[:eff_max]
+        for rel_row in rel_rows:
+            try:
+                relations.append(relation_from_row(rel_row))
+            except UnprojectableRecord as exc:
+                _logger.debug("cache_rehydrate: skipping unprojectable relation "
+                              "row: %s", exc)
+
+        # Distinct neighbour coordinates (excluding the seed) whose labels the
+        # record can project, grouped per label for one batched read each.
+        seed_coord = (seed_node.label, seed_node.key)
+        neighbours: dict[str, set[str]] = {}
+        for rel in relations:
+            for coord in ((rel.src_label, rel.src_key),
+                          (rel.tgt_label, rel.tgt_key)):
+                if coord == seed_coord or coord[0] not in NODE_TABLES:
+                    continue
+                neighbours.setdefault(coord[0], set()).add(coord[1])
+        for n_label, n_keys in neighbours.items():
+            raw_fetched = _fetch_nodes_by_label(
+                cur, org_id=org_id, graph_id=graph_id, label=n_label,
+                keys=n_keys, apply_folds=False)
+            for node in raw_fetched:
+                nodes_by_coord[(node.label, node.key)] = node
+        # Apply the event-stream lifecycle fold ONCE per label across the seed
+        # and its neighbours (a pure replay, but one stream read per label).
+        by_label: dict[str, list[Any]] = {}
+        for node in nodes_by_coord.values():
+            by_label.setdefault(node.label, []).append(node)
+        for n_label, group in by_label.items():
+            for node in _fold_lifecycle_nodes(
+                    cur, org_id=org_id, graph_id=graph_id, label=n_label,
+                    nodes=group):
+                nodes_by_coord[(node.label, node.key)] = node
+    except Exception as exc:  # noqa: BLE001, RUF100 — a repair must never crash a read
+        _logger.debug("cache_rehydrate: record closure read failed for %s %r: %s",
+                      label, key, exc)
+        _count("errors")
+        return RehydrateResult(False, reason="error")
+    finally:
+        if owns_conn and conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    filtered_relations = [
+        rel for rel in relations
+        if (rel.src_label, rel.src_key) in nodes_by_coord
+        and (rel.tgt_label, rel.tgt_key) in nodes_by_coord
+    ]
+    written_nodes = list(nodes_by_coord.values())
+    if not written_nodes:
+        _count("not_found")
+        return RehydrateResult(False, reason="not_found")
+
+    try:
+        plan = record_plan(written_nodes, filtered_relations)
+        graph = getattr(proj, "g", None)
+        if graph is None:
+            raise RuntimeError("projection has no graph handle")
+        from .projection import _replay_write_scope
+
+        with _replay_write_scope():
+            project_records(graph, plan)
+    except Exception as exc:  # noqa: BLE001, RUF100 — keep the read surface up
+        _logger.warning("cache_rehydrate: cache projection failed for %s %r: %s",
+                        label, key, exc)
+        _count("errors")
+        return RehydrateResult(False, reason="error")
+
+    # Best-effort invalidation of any projection-owned cache/snapshot so a
+    # materialised taxonomy node is visible to the next read.
+    with contextlib.suppress(Exception):
+        invalidate = getattr(proj, "_invalidate_graph_concept_cache", None)
+        if callable(invalidate):
+            invalidate()
+
+    # Best-effort recency stamping: a just-replaced node must score hot, not
+    # like a fresh miss, or the next eviction pass would immediately remove it.
+    if record_usage:
+        with contextlib.suppress(Exception):
+            from . import usage_signal
+
+            if usage_signal.enabled():
+                by_label: dict[str, list[dict[str, Any]]] = {}
+                for node in written_nodes:
+                    by_label.setdefault(node.label, []).append(
+                        {"id": node.key})
+                use_tenant = tenant_id or org_id
+                for n_label, rows in by_label.items():
+                    usage_signal.record_serves(
+                        n_label, rows, tenant_id=use_tenant)
+
+    _count("hydrated")
+    return RehydrateResult(
+        hydrated=True,
+        nodes_written=len(written_nodes),
+        relations_written=len(filtered_relations),
+        truncated=truncated,
+    )
+
+
+# ── Async background promotion queue ───────────────────────────────────────
+
+_EXECUTOR_LOCK = threading.Lock()
+_EXECUTOR: ThreadPoolExecutor | None = None
+_PENDING = 0
+
+
+def _executor() -> ThreadPoolExecutor:
+    global _EXECUTOR
+    with _EXECUTOR_LOCK:
+        if _EXECUTOR is None:
+            _EXECUTOR = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="cache-rehydrate")
+        return _EXECUTOR
+
+
+def _run_promotion(sdk: Any, org_id: str, graph_id: str, label: str,
+                   key: str, tenant_id: str | None) -> None:
+    global _PENDING
+    try:
+        proj = sdk._get_proj()
+        hydrate_node_closure(proj, org_id=org_id, graph_id=graph_id,
+                             label=label, key=key, tenant_id=tenant_id)
+    except Exception:  # noqa: BLE001, RUF100 — background repair, never fatal
+        _logger.debug("cache_rehydrate: background promotion failed for %s %r",
+                      label, key, exc_info=True)
+        _count("errors")
+    finally:
+        with _EXECUTOR_LOCK:
+            _PENDING = max(0, _PENDING - 1)
+
+
+def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
+                        items: Sequence[tuple[str, str]],
+                        immediate: bool = False) -> int:
+    """Admission-control and enqueue background promotions. Returns scheduled.
+
+    Never raises: an unarmed or saturated queue simply schedules nothing, and
+    the caller's read proceeds unaffected.
+    """
+    global _PENDING
+    try:
+        if not enabled():
+            with contextlib.suppress(Exception):
+                _count("skipped_disabled", max(1, len(items)))
+            return 0
+        if not isinstance(org_id, str) or not isinstance(graph_id, str):
+            return 0
+        try:
+            from .record_serve import ENTITY_UNION_LABELS
+        except Exception:  # pragma: no cover
+            return 0
+        seen: set[tuple[str, str]] = set()
+        scheduled = 0
+        tenant_id = None
+        with _EXECUTOR_LOCK:
+            pending_now = _PENDING
+        for item in items or ():
+            if not (isinstance(item, tuple) and len(item) == 2):
+                continue
+            label, key = item
+            if not isinstance(label, str) or not isinstance(key, str) or not key:
+                continue
+            if (label, key) in seen:
+                continue
+            seen.add((label, key))
+            if label not in ENTITY_UNION_LABELS:
+                with contextlib.suppress(Exception):
+                    _count("skipped_unserved_label")
+                continue
+            # Capacity first: a saturated queue must not consume a promotion's
+            # cooldown/admission slot only to drop the work.
+            if pending_now >= _MAX_PENDING:
+                with contextlib.suppress(Exception):
+                    _count("skipped_admission")
+                continue
+            if not record_touch_and_should_admit(
+                    org_id, graph_id, label, key, immediate=immediate):
+                continue
+            with _EXECUTOR_LOCK:
+                if _PENDING >= _MAX_PENDING:
+                    with contextlib.suppress(Exception):
+                        _count("skipped_admission")
+                    continue
+                _PENDING += 1
+                pending_now += 1
+            try:
+                _executor().submit(_run_promotion, sdk, org_id, graph_id,
+                                   label, key, tenant_id)
+                scheduled += 1
+            except Exception:  # noqa: BLE001, RUF100
+                with _EXECUTOR_LOCK:
+                    _PENDING = max(0, _PENDING - 1)
+                _logger.debug("cache_rehydrate: enqueue failed", exc_info=True)
+                _count("errors")
+        return scheduled
+    except Exception:  # noqa: BLE001, RUF100 — never let promotion break a read
+        _logger.debug("cache_rehydrate: enqueue_rehydration failed", exc_info=True)
+        return 0
