@@ -888,11 +888,12 @@ def _apply_source_on_create_defaults(
     (`DocumentCreated` — `_upsert_document` writes `title=coalesce($title,
     s.title)` with NO `url` fallback, preserves a hash-less `contentHash` as
     absent, and writes no `externalId` — an ON-MATCH `SourceCreated`, or a
-    pre-migration legacy row whose writer the row cannot name): nothing is
-    derived, so no `_upsert_source` create default is fabricated on it.
-    Adopting a default on the NULL arm is REFUSED because it would fabricate
-    on `DocumentCreated` (the second review round of #9710 removed exactly
-    that); legacy rows are therefore a stated residual, not an accident.
+    pre-migration legacy row whose writer the row cannot name). On a
+    `DocumentCreated` row (its `document_kind` is non-NULL) the two
+    writer-SHARED identity derivations (`urlAliases`, and `canonicalUrl` where
+    `id != url`) apply; no divergent `_upsert_source` create default is
+    fabricated on it, and a legacy row without a document kind stays the
+    stated residual.
 
     `id` needs no rule here: after #15702 it is the MERGE key, so
     `node_from_row` has already projected it from the contract key.
@@ -932,8 +933,6 @@ def _apply_source_on_create_defaults(
         if isinstance(raw_marker, bool) and tail_stub is None:
             tail_stub = raw_marker
     marker = row_stub if row_stub is not None else tail_stub
-    if marker is None:
-        return
     stub_completion = marker is True
 
     url = props.get("url")
@@ -947,8 +946,27 @@ def _apply_source_on_create_defaults(
         # raw row and a served (`node_from_row`) row answer the same question.
         return all(row.get(column) is None for column in columns)
 
-    if props.get("title") is None and _silent("title") and url:
-        props["title"] = url
+    if marker is None:
+        # The NULL-marker arm is either a `DocumentCreated` row (the document
+        # fold always stamps a non-NULL `document_kind`) or a legacy/ON-MATCH
+        # row whose writer the row cannot name. On a document row the two
+        # writer-SHARED identity derivations apply (`_upsert_document` stamps
+        # `urlAliases` and, where `id != url`, `canonicalUrl`); the divergent
+        # `_upsert_source` creator/stub defaults stay gated on a stated arm,
+        # and a legacy row without a document kind remains the stated residual.
+        if (row.get("document_kind") is not None
+                or row.get("documentKind") is not None):
+            if (props.get("canonicalUrl") is None
+                    and _silent("canonical_url", "canonicalUrl")
+                    and url and props.get("id") != url):
+                from .source_identity import normalize_source_url
+
+                props["canonicalUrl"] = normalize_source_url(url)
+            if (props.get("urlAliases") is None
+                    and _silent("url_aliases", "urlAliases") and url):
+                props["urlAliases"] = [url]
+        return
+
     if (props.get("canonicalUrl") is None
             and _silent("canonical_url", "canonicalUrl")
             and url and props.get("id") != url):
@@ -958,6 +976,8 @@ def _apply_source_on_create_defaults(
     if (props.get("urlAliases") is None
             and _silent("url_aliases", "urlAliases") and url):
         props["urlAliases"] = [url]
+    if props.get("title") is None and _silent("title") and url:
+        props["title"] = url
     if (props.get("contentHash") is None
             and _silent("content_hash", "contentHash")):
         props["contentHash"] = ""

@@ -169,7 +169,7 @@ def test_a_document_created_row_does_not_gain_the_upsert_source_defaults():
     assert "stub_completion" not in upsert.param_columns
 
     row = {"id": "doc-9710", "url": "doc-9710", "source_kind": "document",
-           "stub_completion": None, "props": {}}
+           "document_kind": "", "stub_completion": None, "props": {}}
     props = cp.node_from_row("Source", row).props
     assert "externalId" not in props
     assert "contentHash" not in props
@@ -177,6 +177,24 @@ def test_a_document_created_row_does_not_gain_the_upsert_source_defaults():
     # writes `title=coalesce($title, s.title)` with NO url fallback, so a
     # title-less document's live node carries no title at all.
     assert "title" not in props
+    # `urlAliases` IS writer-shared: `_upsert_document` stamps it from the URL.
+    assert props["urlAliases"] == ["doc-9710"]
+
+
+def test_the_stub_marker_column_is_only_written_from_a_bool_source_created():
+    """`DocumentCreated`/`SourceVersioned`/non-bool markers stay NULL."""
+    for record in (
+        {"type": "DocumentCreated", "ts": "T", "id": "doc_gate_9710",
+         "url": "doc_gate_9710", "_stub_completion": True},
+        {"type": "SourceVersioned", "ts": "T", "id": "src_gate_9710",
+         "url": "https://x.test/a", "_stub_completion": True},
+        {"type": "SourceCreated", "ts": "T", "id": "src_gate2_9710",
+         "url": "https://x.test/a", "_stub_completion": None},
+    ):
+        stmts = rp.mutations_for(record, org_id="o", graph_id="g")
+        stmt = next(x for x in stmts
+                    if x.sql.startswith("INSERT INTO public.source ("))
+        assert "stub_completion" not in stmt.param_columns, record
 
 
 def test_parity_does_not_explain_a_record_STATED_title_as_a_derived_default():

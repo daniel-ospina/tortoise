@@ -9479,16 +9479,16 @@ def _declared_mutations(
         # fold leaves bare. Written only when the payload states it, so a later
         # record that does not re-state the flag cannot clear it.
         col_values.pop("stub_completion", None)
-        if (node.table == "source" and "_stub_completion" in record
+        if (record_type == "SourceCreated" and node.table == "source"
+                and isinstance(record.get("_stub_completion"), bool)
                 and "stub_completion" in columns.get("source", frozenset())):
             # #9710: the marker arm rides the payload's own `_stub_completion`
-            # key. `create_source` states FALSE explicitly on its CREATE arm
-            # (no node before the write) and leaves the key absent on an
-            # ON-MATCH `SourceCreated`, `_materialize_session_source` states
-            # TRUE, and `DocumentCreated`/legacy records state nothing — so a
-            # row's NULL marker stays "unknown/other writer" and the cache rule
-            # derives no `_upsert_source` defaults for it.
-            col_values["stub_completion"] = bool(record["_stub_completion"])
+            # key on a `SourceCreated` record ONLY (the two stated producers:
+            # `create_source`'s CREATE arm FALSE, the capture completion TRUE).
+            # `DocumentCreated`, `SourceVersioned`, and a non-bool marker stay
+            # NULL — "unknown/other writer" — so the cache rule applies no
+            # divergent `_upsert_source` defaults for them.
+            col_values["stub_completion"] = record["_stub_completion"]
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA
