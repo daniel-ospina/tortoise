@@ -100,7 +100,13 @@ THE FOUR PROPERTIES, AND WHERE EACH LIVES
    so only a silent row's VALUE is supplied. Reading it as a widening is the
    field-set/value conflation this paragraph exists to avoid. Its bound is the
    drift pin, not an exactness test: the plan is compared against the VIEW, and a
-   constant the VIEW carries is on both sides of that comparison. A **second**
+   constant the VIEW carries is on both sides of that comparison. Its
+   ROW-DERIVED sibling — the same value-filling class, but the value is computed
+   from the row (`url`, the record-only `stub_completion` column) instead of a
+   constant — is :data:`_ON_CREATE_ROW_RULES` (#9710): the `:Source` create
+   family (`title`, `canonicalUrl`, `urlAliases`, `contentHash`, `sourceKind`,
+   `is_episodic`, and the creator-only `version`/`externalId` the fold suppresses
+   for a stub completion). A **second**
    declared exception is :data:`DERIVED_FROM_RECORD` (§2.6's DERIVED half,
    #9974): a property the record is FORBIDDEN to store and the cache must COMPUTE
    from the columns it does carry — `status` from a supersession carrier
@@ -217,7 +223,7 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -324,6 +330,7 @@ __all__ = [
     "declared_key",
     "episodic_source_declined_properties",
     "episodic_source_prose_properties",
+    "fold_on_create_derived_default",
     "is_episodic_source_node",
     "is_relationship_target",
     "node_from_row",
@@ -624,12 +631,16 @@ RECORD_BOOKKEEPING_COLUMNS: frozenset[str] = frozenset({
     "rel_type", "src_label", "src_key", "tgt_label", "tgt_key",
 })
 
-#: Coordinates that are bookkeeping on ONE table only. `public.relation.id` is
+#: Columns that are bookkeeping on ONE table only. `public.relation.id` is
 #: the row's own identity column (`bigint GENERATED ALWAYS AS IDENTITY`), not an
 #: edge property — while on `public.point`/`public.event`, `id` IS a property
-#: and the Event's key lives in `event_id`.
+#: and the Event's key lives in `event_id`. `public.source.stub_completion` is
+#: the record-only stub-completion discriminator (#9710): the cache's ON CREATE
+#: rule reads it to decide the creator-only defaults, and it must never become
+#: a `:Source` property.
 _TABLE_BOOKKEEPING: dict[str, frozenset[str]] = {
     "relation": frozenset({"id"}),
+    "source": frozenset({"stub_completion"}),
 }
 
 
@@ -711,8 +722,8 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #: defaulted, "the caller named none" and "the caller named other" are the same
 #: value at that arm, and the stored kind is clobbered.
 #:
-#: EXCLUDED, each with its reason — the fold's OTHER `ON CREATE` defaults are
-#: not applied here, and the reasons are not all "it is not a constant":
+#: EXCLUDED from THIS table, each with its reason — the fold's OTHER
+#: `ON CREATE` defaults are not constants, and several are supplied elsewhere:
 #:
 #: * `status` — PROJECTION-OWNED CACHE (§2.6/
 #:   `record_projection.OpDispatch.never_store`); the schema has no column for it.
@@ -724,37 +735,17 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #:   a default stands in where the record is SILENT).
 #: * `createdAt` (`coalesce($ca, $now)`) — not a constant: the default is the
 #:   REBUILD INSTANT, so there is nothing for a table to pin.
-#: * `Source.sourceKind` — ONTOLOGY §4.6 REQUIRED, `public.source.source_kind`
-#:   NULLABLE, and `s.sourceKind=$sk` IS the same construction as Subject's…
-#:   but the fold has TWO defaults for it, so there is no single constant to
-#:   transcribe: `_upsert_source` passes `ev.get("sourceKind", "document")`,
-#:   while `_mint_source_stub` (`projection/edges.py`) defaults to
-#:   `"agentSession"` for a `session:` ref and `"document"` otherwise — its own
-#:   docstring records that `session:` stubs minted as `document` were the wart
-#:   #5012 removed. Defaulting a NULL row to `"document"` would therefore
-#:   FABRICATE the wrong kind on every session Source, so the value is not one
-#:   this table can hold; it needs the prefix rule (or a record column that
-#:   states it). Tracked in #9710.
-#: * `Source.is_episodic` (`s.is_episodic=$ep`, TRUE only for a `session:` ref)
-#:   — the same prefix-conditional shape as `sourceKind`, and the flag
-#:   `graph-scripts/backfill_is_episodic.py` reads to exclude a session Source
-#:   from its one-time backfill. `source.is_episodic` is placed PRIMARY and
-#:   NULLABLE, so a silent row loses it exactly like the kinds. Tracked in
-#:   #9710.
-#: * `Source.title = coalesce($title, $url)` and the other copies in the same
-#:   clauses (`canonicalUrl`, `urlAliases=[$raw_url]`, `ingestedAt`, and
-#:   `id = coalesce($id, $url)`) — not CONSTANTS: a copy of another record
-#:   column, or the write instant.
-#: * `Source`'s `contentHash` (`coalesce($hash, '')`), `externalId` and
-#:   `version` (`CASE WHEN $stub_completion THEN NULL … END`) — constant-VALUED
-#:   for a creator record, and still excluded, because that clause emits the
-#:   value conditionally: a record that COMPLETES a stub gets `NULL` (the
-#:   property stays absent, #5097), and `public.source` has no column that tells
-#:   the two apart — so applying the constant would fabricate `version=1` /
-#:   `externalId=''` on a node the live fold leaves bare (and `version` is a
-#:   creator-only ordinal the record deliberately never writes). Constant is not
-#:   the only test: the value must be DECIDABLE FROM THE ROW.
-#:   Both residuals are tracked in #9710, not silently absorbed here.
+#: * The `:Source` create-time values (`sourceKind`, `is_episodic`, `title`,
+#:   `canonicalUrl`, `urlAliases`, `contentHash`, `version`, `externalId`) are
+#:   NOT constants this table can hold: they are a prefix rule, a copy of
+#:   `url`, a normalised URL, or a CREATOR-ONLY default the fold suppresses
+#:   when `$stub_completion` is true. They are supplied by the per-label
+#:   ROW-DERIVED rule :data:`_ON_CREATE_ROW_RULES` (`_apply_source_on_create_defaults`,
+#:   #9710) — applied by `node_from_row` after this table — which reads
+#:   `public.source.stub_completion` (the record-only column that carries the
+#:   discriminator) so a stub completion keeps `version`/`externalId` absent
+#:   exactly as the live fold leaves it. `id` needs no rule: it is the contract
+#:   key since #15702.
 #:
 #: ✅ `:Event` IS DECLARED HERE — ONE NAME OF SEVEN (#9721). `_upsert_event`
 #: (`projection/entities.py`) builds a `props` dict of DEFAULTS — `eventKind`
@@ -826,11 +817,11 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #:
 #: ⚠️ **STILL NOT TOTAL, and the bound is named rather than implied.** Besides
 #: the five writer-class `:Event` names above (plus the sequenced
-#: `classificationLevel`), the `:Source` create clauses stay undeclared
+#: `classificationLevel`), the remaining `:Source` create family
 #: (`_materialize_connector_source`, `_upsert_document`, `_mint_source_stub`:
-#: the prefix-conditional `sourceKind`, `documentKind`, `title=$url`,
-#: `contentHash=''`, and the `_stub` adoption marker the fold clears) — #9710,
-#: not this table (see the exclusions above).
+#: the prefix-conditional `sourceKind`/`documentKind`, `_stub` adoption marker)
+#: is not carried by this constants table — the `:Source` values #9710 declared
+#: are supplied by the row rule :data:`_ON_CREATE_ROW_RULES` instead.
 #:
 #: So: the table plus the exclusions above are what the pin below covers. It is
 #: not a census of every `ON CREATE` value in the fold, and it must not be read
@@ -851,6 +842,140 @@ FOLD_ON_CREATE_DEFAULTS: dict[str, dict[str, Any]] = {
     # node, and `classificationLevel` is sequenced behind those five.
     "Event": {"eventKind": ""},
 }
+
+
+def _apply_source_on_create_defaults(
+    row: Mapping[str, Any], props: dict[str, Any]
+) -> None:
+    """Derive the fold's `ON CREATE` Source values from the row itself (#9710).
+
+    `projection/entities.py::_upsert_source` writes, under `ON CREATE`:
+
+        s.title         = coalesce($title, $url)
+        s.canonicalUrl  = coalesce(_prev_pins.sourceCanonicalUrl, $cu)
+        s.urlAliases    = [$raw_url]
+        s.contentHash   = coalesce($hash, '')
+        s.sourceKind    = coalesce($sk, _prev_pins.sourceKind)
+        s.version       = CASE WHEN $stub_completion THEN NULL ELSE 1 END
+        s.externalId    = CASE WHEN $stub_completion THEN NULL ELSE $ext END
+        s.is_episodic   = $ep   (session: refs only, edges.py::_mint_source_stub)
+
+    and `_mint_source_stub` (`projection/edges.py`) writes the same shape for
+    the structural stub. Those are not constants and not another record column:
+    they are a copy, a URL normalisation, a prefix rule, or a creator-only
+    default conditioned on `$stub_completion`. The record row holds the inputs
+    (`url`, the `stub_completion` column #9710 adds), so this rule supplies the
+    same fallback the fold supplies where the row is SILENT (`None`/absent),
+    and never overwrites an explicit value.
+
+    `version`/`externalId`: `public.source.version` is never written by the
+    record (the record deliberately carries no recomputed ordinal — `sdk.py`),
+    so a creator row states `None` and the fold's own create default (`1` /
+    `''`) is supplied. A STUB COMPLETION (`_stub_completion` record flag, stored
+    on the record-only `stub_completion` column) suppresses both, exactly as
+    the fold's `CASE WHEN $stub_completion THEN NULL …` does — a stub mint never
+    writes either. The flag is read from the row column, then the legacy/sparse
+    key spellings, and only a real bool counts (a placeholder string is not a
+    discriminator).
+
+    `id` needs no rule here: after #15702 it is the MERGE key, so
+    `node_from_row` has already projected it from the contract key.
+
+    `createdAt`/`ingestedAt` are NOT derived: a stored instant is preserved
+    by `_props_from_row`, and an ABSENT write instant stays absent — the fold's
+    `coalesce($ca, $now)` is the REBUILD clock, which is volatile by
+    construction and has no record home (#9710 body).
+
+    `canonicalUrl` is deliberately NOT derived for a LEGACY raw-url row whose
+    `id` IS its url (pre-#15702 shape): #16378 keeps an absent canonicalUrl on
+    those so `source_identity.resolve_source` can adopt them after checking
+    for an existing canonical owner (`test_cache_projection_live`:
+    `test_rebuild_preserves_the_registered_owner_before_adopting_a_legacy_url`).
+    A modern opaque-id row gets the normalised URL the fold stamps.
+    """
+    # The stub-completion discriminator is never a node property. A `props` tail
+    # spelling is consumed here (and dropped) in case a foreign/sparse row
+    # carries it there; the record column (if present) is authoritative.
+    row_stub: bool | None = None
+    for marker_key in ("stub_completion", "_stub_completion", "stubCompletion"):
+        raw_marker = row.get(marker_key)
+        if isinstance(raw_marker, bool):
+            row_stub = raw_marker
+            break
+    tail_stub: bool | None = None
+    for marker_key in ("stub_completion", "_stub_completion", "stubCompletion"):
+        raw_marker = props.pop(marker_key, None)
+        if isinstance(raw_marker, bool) and tail_stub is None:
+            tail_stub = raw_marker
+    stub_completion = bool(row_stub if row_stub is not None else (tail_stub or False))
+
+    url = props.get("url")
+    if not isinstance(url, str):
+        url = ""
+
+    def _silent(column: str) -> bool:
+        # The record ROW must be silent about the column: a row that STATED a
+        # value the projection declined (e.g. an EPISODIC Source's declined
+        # name) must not get it back from a default.
+        return row.get(column) is None
+
+    if props.get("title") is None and _silent("title") and url:
+        props["title"] = url
+    if (props.get("canonicalUrl") is None and _silent("canonical_url")
+            and url and props.get("id") != url):
+        from .source_identity import normalize_source_url
+
+        props["canonicalUrl"] = normalize_source_url(url)
+    if props.get("urlAliases") is None and _silent("url_aliases") and url:
+        props["urlAliases"] = [url]
+    if props.get("contentHash") is None and _silent("content_hash"):
+        props["contentHash"] = ""
+    if props.get("sourceKind") is None and _silent("source_kind"):
+        props["sourceKind"] = (
+            "agentSession" if url.startswith("session:") else "document"
+        )
+    if (url.startswith("session:") and props.get("is_episodic") is None
+            and _silent("is_episodic")):
+        props["is_episodic"] = True
+    if not stub_completion:
+        if props.get("version") is None and _silent("version"):
+            props["version"] = 1
+        if props.get("externalId") is None and _silent("external_id"):
+            props["externalId"] = ""
+
+
+#: The per-label `ON CREATE` rules the record ROW decides — the fourth class
+#: of fold-derived default (#9710), next to :data:`FOLD_ON_CREATE_DEFAULTS`
+#: (constants), :data:`DERIVED_FROM_RECORD` (a cache-owned derivation) and
+#: :data:`EVENT_STREAM_FOLDS` (a stream fold). Unlike a constant, these values
+#: depend on the row (`url`, `stub_completion`), so they cannot live in a
+#: `{prop: value}` table; the rule is DECLARED here once, per label, and applied
+#: by `node_from_row` after the constants.
+_ON_CREATE_ROW_RULES: dict[
+    str, Callable[[Mapping[str, Any], dict[str, Any]], None]
+] = {
+    "Source": _apply_source_on_create_defaults,
+}
+
+
+def fold_on_create_derived_default(
+    label: str, prop: str, value: Any, props: Mapping[str, Any]
+) -> bool:
+    """Whether `value` is a declared row-derived ON CREATE default for `label`.
+
+    The single reader `record_serve.parity_difference` uses to explain these
+    asymmetries without re-implementing the rule: the same declaration
+    `node_from_row` applies answers whether the value matches what it would
+    derive from `props`. A label with no rule answers False.
+    """
+    rule = _ON_CREATE_ROW_RULES.get(label)
+    if rule is None:
+        return False
+    probe = dict(props)
+    probe.pop(prop, None)
+    rule({}, probe)
+    return prop in probe and probe[prop] == value
+
 
 #: The CACHE-owned lifecycle properties, DERIVED from record COLUMNS — the
 #: *other half* of §2.6's split, and the half the CACHE had no owner for (#9974).
@@ -3101,6 +3226,13 @@ def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
     # LIVE on rebuild, which is #9974 itself. Truthiness (not the record views'
     # `IS NOT NULL`) is deliberate: an empty carrier is measured to coexist with
     # a LIVE node; see DERIVED_FROM_RECORD's bound.
+    # The fold's row-DERIVED `ON CREATE` values (#9710): a copy, a URL
+    # normalisation, a prefix rule or a creator-only default the ROW itself
+    # decides. Applied after the constants, on the same silence rule (a value the
+    # record states is never replaced).
+    row_rule = _ON_CREATE_ROW_RULES.get(label)
+    if row_rule is not None:
+        row_rule(row, props)
     for prop, sources, value in DERIVED_FROM_RECORD.get(label, ()):
         if props.get(prop) is None and any(props.get(src) for src in sources):
             props[prop] = value

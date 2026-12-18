@@ -533,6 +533,14 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # no table (`creates=None`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261217030000_record_lifecycle_events_rls_rpc.sql", None),
+    # #9710 — `public.source.stub_completion` (the record-only stub-completion
+    # discriminator). Re-apply safe by construction: `ADD COLUMN IF NOT EXISTS`
+    # plus an idempotent `COMMENT ON COLUMN`. Re-applied because the readers
+    # PARSE THE FILES: `record_projection.table_columns()` now reports the
+    # column and `cache_projection` reads it, so a container that predates this
+    # file would answer `42703 UndefinedColumn` on a Source record row.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261218000000_record_source_stub_completion.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

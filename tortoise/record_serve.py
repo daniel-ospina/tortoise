@@ -2975,6 +2975,7 @@ def parity_difference(cache_props: Mapping[str, Any],
         _refused,
         cache_forbidden_columns,
         episodic_source_declined_properties,
+        fold_on_create_derived_default,
         is_episodic_source_node,
         placement_spellings,
         unserved_vector_declined_properties,
@@ -3018,8 +3019,21 @@ def parity_difference(cache_props: Mapping[str, Any],
     # refuse. Resolved ONCE per comparison, like the decline above.
     declined_vectors = unserved_vector_declined_properties(label)
 
+    # A merged view of both sides for evaluating a row-DERIVED default (its
+    # derivation reads `url`/`id`/the stub-completion marker, which the side
+    # holding the derived field also carries).
+    derived_context: dict[str, Any] = {**cache_props, **record_props}
+
     def _is_fold_default(field_name: str, value: Any) -> bool:
-        return field_name in defaults and value == defaults[field_name]
+        if field_name in defaults and value == defaults[field_name]:
+            return True
+        # The fold's ROW-DERIVED ON CREATE values (#9710) are explained the
+        # same way: a value `node_from_row` derives from the row itself
+        # (`title=url`, the normalised `canonicalUrl`, the URL alias, the
+        # creator-only `version`/`externalId`, the `session:` prefix kind/
+        # flag) is the cache reproducing the fold, not an invention.
+        return fold_on_create_derived_default(
+            label, field_name, value, derived_context)
 
     unexplained: dict[str, Any] = {}
     explained: dict[str, Any] = {}

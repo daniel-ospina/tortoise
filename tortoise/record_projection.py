@@ -490,6 +490,14 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # jsonb RLS barrier. Contributes no COLUMN or table; listed for registry
     # closure pinned by `tests/test_9231_record_migrations_trigger.py`.
     "20261217030000_record_lifecycle_events_rls_rpc.sql",
+    # #9710 — the `:Source` stub-completion discriminator recorded as a
+    # record-only COLUMN (`public.source.stub_completion` boolean). The
+    # journal payload already carries `_stub_completion` (kept out of the
+    # `props` tail by `_RECORD_ONLY_KEYS`); the column makes the fact decidable
+    # from the ROW so `cache_projection`'s per-label ON CREATE rule can
+    # suppress the creator-only `version`/`externalId` defaults on a stub
+    # completion.
+    "20261218000000_record_source_stub_completion.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -9439,6 +9447,16 @@ def _declared_mutations(
                 col_values["document_kind"] = _SqlExpr("''")
         _inject_kind_concept_columns(node.table, col_values, columns, record)
         _bind_derived_columns(node, col_values, derived, columns)
+        # #9710 — the stub-completion discriminator rides the record's own
+        # `_stub_completion` payload key (server-managed, stripped from the
+        # props tail by `_RECORD_ONLY_KEYS`) onto a RECORD-ONLY COLUMN so the
+        # cache projection's per-label ON CREATE rule can decide the
+        # creator-only defaults without fabricating them on a node the live
+        # fold leaves bare. Written only when the payload states it, so a later
+        # record that does not re-state the flag cannot clear it.
+        if (node.table == "source" and "_stub_completion" in record
+                and "stub_completion" in columns.get("source", frozenset())):
+            col_values["stub_completion"] = bool(record["_stub_completion"])
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA

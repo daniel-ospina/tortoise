@@ -1,0 +1,141 @@
+"""#9710 — `Source`'s `ON CREATE` record→cache parity.
+
+`projection/entities.py::_upsert_source` writes create-time properties the
+record row cannot carry verbatim (a copy of `url`, a normalised URL, the URL
+alias list, constant defaults, and the `$stub_completion`-suppressed creator
+ordinal/identifier). `cache_projection.node_from_row` therefore derives them
+through ONE declared per-label rule (`cache_projection._ON_CREATE_ROW_RULES`)
+instead of scattering ad-hoc defaults.
+
+Measured contract:
+  * a SPARSE Source row (`url`/`id` set, optional columns NULL) materialises
+    the values the live fold writes on CREATE;
+  * a POPULATED row keeps every explicit value;
+  * a STUB-COMPLETION row (`stub_completion=True`, recorded as the record-only
+    column from the journal's `_stub_completion` flag) does NOT gain the
+    creator-only `version`/`externalId`;
+  * `Object`/`Subject` explicit `createdAt` is preserved and an absent write
+    instant is never fabricated (it is the volatile rebuild clock).
+"""
+from __future__ import annotations
+
+from tortoise import cache_projection as cp
+from tortoise import record_projection as rp
+from tortoise.source_identity import normalize_source_url
+
+
+def test_sparse_source_row_matches_the_folds_on_create_props():
+    source_id = "src_sparse_9710"
+    url = "https://example.test/a?utm_source=x"
+    node = cp.node_from_row("Source", {"id": source_id, "url": url, "props": {}})
+    props = node.props
+
+    assert props["id"] == source_id
+    assert props["title"] == url
+    assert props["canonicalUrl"] == normalize_source_url(url)
+    assert props["urlAliases"] == [url]
+    assert props["contentHash"] == ""
+    assert props["sourceKind"] == "document"
+    assert props["version"] == 1
+    assert props["externalId"] == ""
+    # Non-session rows never gain the session-only flag.
+    assert "is_episodic" not in props
+
+
+def test_populated_source_row_preserves_every_explicit_value():
+    explicit = {
+        "id": "src_full_9710",
+        "url": "https://example.test/a",
+        "title": "Explicit title",
+        "canonical_url": "https://example.test/canonical",
+        "url_aliases": ["https://example.test/alias"],
+        "content_hash": "explicit-hash",
+        "version": 7,
+        "external_id": "ext-9710",
+        "source_kind": "web",
+        "is_episodic": False,
+    }
+    props = cp.node_from_row("Source", {**explicit, "props": {}}).props
+
+    assert props["title"] == explicit["title"]
+    assert props["canonicalUrl"] == explicit["canonical_url"]
+    assert props["urlAliases"] == explicit["url_aliases"]
+    assert props["contentHash"] == explicit["content_hash"]
+    assert props["version"] == explicit["version"]
+    assert props["externalId"] == explicit["external_id"]
+    assert props["sourceKind"] == explicit["source_kind"]
+    assert props["is_episodic"] is explicit["is_episodic"]
+
+
+def test_a_session_source_row_gets_the_prefix_rule_kind_and_flag():
+    session_id = "session:s-parity-9710"
+    props = cp.node_from_row(
+        "Source", {"id": "src_sess_9710", "url": session_id, "props": {}}).props
+
+    assert props["sourceKind"] == "agentSession"
+    assert props["is_episodic"] is True
+
+
+def test_a_stub_completion_row_does_not_gain_creator_only_defaults():
+    """The record row carries the discriminator the journal payload states.
+
+    `sdk._materialize_session_source` emits `_stub_completion=True`; the record
+    layer stores it on the record-only `public.source.stub_completion` column
+    (never the props tail or a node property) so `node_from_row` can suppress
+    the fold's creator-only `version`/`externalId` defaults exactly as
+    `_upsert_source` does on `$stub_completion`.
+    """
+    record = {
+        "type": "SourceCreated", "ts": "2026-12-18T00:00:00Z",
+        "id": "src_stub_9710", "url": "session:s-stub-9710",
+        "sourceKind": "agentSession", "contentHash": "h-stub",
+        "_stub_completion": True,
+    }
+    statements = rp.mutations_for(record, org_id="org-9710", graph_id="graph-9710")
+    upsert = next(s for s in statements
+                  if s.sql.startswith("INSERT INTO public.source ("))
+    assert "stub_completion" in upsert.sql
+    marker_index = upsert.param_columns.index("stub_completion")
+    assert upsert.params[marker_index] is True
+    # The transport key itself never reaches the props tail.
+    assert "_stub_completion" not in upsert.params[-1]
+
+    row = {
+        "id": "src_stub_9710", "url": "session:s-stub-9710",
+        "source_kind": "agentSession", "content_hash": "h-stub",
+        "stub_completion": True, "props": {},
+    }
+    props = cp.node_from_row("Source", row).props
+    assert "version" not in props, "a stub completion gained a version ordinal"
+    assert "externalId" not in props, "a stub completion gained an externalId"
+    # The copies the fold writes for BOTH arms are still supplied.
+    assert props["title"] == row["url"]
+    assert props["canonicalUrl"] == normalize_source_url(row["url"])
+    assert props["urlAliases"] == [row["url"]]
+    assert props["sourceKind"] == "agentSession"
+    assert props["is_episodic"] is True
+
+
+def test_an_explicit_created_at_is_preserved_and_an_absent_one_is_not_fabricated():
+    """`createdAt = coalesce($ca, $now)` is the write/rebuild instant.
+
+    A stored instant must survive the projection; an absent one has no record
+    home and must stay absent (it is the volatile rebuild clock, not a value
+    the loader may invent — #9710 body).
+    """
+    object_props = cp.node_from_row(
+        "Object", {"id": "obj-9710", "name": "Widget",
+                   "created_at": "2026-01-02T03:04:05Z", "props": {}}).props
+    assert object_props["createdAt"] == "2026-01-02T03:04:05Z"
+
+    subject_props = cp.node_from_row(
+        "Subject", {"id": "sub-9710", "name": "Team",
+                    "created_at": "2026-06-07T08:09:10Z", "props": {}}).props
+    assert subject_props["createdAt"] == "2026-06-07T08:09:10Z"
+
+    absent_object = cp.node_from_row(
+        "Object", {"id": "obj-9710-absent", "name": "Widget", "props": {}}).props
+    assert "createdAt" not in absent_object
+    absent_subject = cp.node_from_row(
+        "Subject", {"id": "sub-9710-absent", "name": "Team", "props": {}}).props
+    assert "createdAt" not in absent_subject

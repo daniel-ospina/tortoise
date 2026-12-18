@@ -109,6 +109,10 @@ MIGRATIONS = sorted(
         # #15783 (#15705 Phase 3) — adds `kind_concept_id` across the 5 entity
         # tables and `genre_concept_id` on `source`.
         "20261214022242_record_skos_columns.sql",
+        # #9710 — the RECORD-ONLY `public.source.stub_completion` boolean that
+        # carries the capture stub-completion discriminator to the cache's
+        # per-label ON CREATE rule (no placement row: it is never a node prop).
+        "20261218000000_record_source_stub_completion.sql",
     )
 )
 

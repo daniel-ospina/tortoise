@@ -704,9 +704,23 @@ def test_a_not_projectable_column_in_the_RECORD_is_NOT_an_invention():
 
     diff = rs.parity_difference(served, dict(row), label="Source")
     assert diff.clean, diff.as_dict()
-    assert set(diff.explained_missing) == {"story_arc"}, diff.as_dict()
-    # The explanation is the DECLARATION's, not a list curated here.
-    assert set(diff.explained_missing) <= cache_forbidden_columns("source")
+    # `explained_missing` is the cache-side fields the record lacks: the
+    # declared not-projectable `story_arc`, PLUS any fold `ON CREATE` value the
+    # record row is silent about (#9634 constants + #9710 row-derived defaults,
+    # read off the ONE declaration rather than re-listed here).
+    from tortoise.cache_projection import fold_on_create_derived_default
+
+    derived = {
+        prop for prop, value in served.items()
+        if prop not in row
+        and fold_on_create_derived_default("Source", prop, value, {**row, **served})
+    }
+    assert set(diff.explained_missing) == {"story_arc"} | derived, diff.as_dict()
+    assert derived, "the fixture carries no #9710 row-derived default to explain"
+    # The explanation is the DECLARATION's, not a list curated here:
+    # `story_arc` is the not-projectable class and the rest are the declared
+    # fold-derived defaults, never a hand-curated name.
+    assert set(diff.explained_missing) - derived <= cache_forbidden_columns("source")
 
     # …and the amnesty is that class only, in this direction too.
     invented = rs.parity_difference(served,
