@@ -1448,10 +1448,14 @@ def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
     proj = FalkorProjection(str(tmp_path / "embedq-16529.db"),
                             graph_name="tortoise")
     try:
-        # Seed a synchronous vector for the node (async off).
+        # Seed a synchronous vector for the node (async off). The width is the
+        # store's declared EMBEDDING_DIM so the test runs identically on the
+        # embedded lane (no index; any width) and a URI-set lane where the
+        # shared graph carries a Point vector index at that width.
+        dim = embeddings.EMBEDDING_DIM
         monkeypatch.delenv(embed_seam.ENV_WRITE_ASYNC, raising=False)
         monkeypatch.setattr(embeddings, "encode_for_row",
-                            lambda *a, **k: [0.5, 0.5, 0.5, 0.5], raising=True)
+                            lambda *a, **k: [0.5] * dim, raising=True)
         proj._upsert_object({"id": "obj-real-1", "name": "widget",
                              "title": "A"})
         rows = proj.g.ro_query(
@@ -1463,7 +1467,7 @@ def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
         monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
         monkeypatch.setattr(
             embed_seam, "encode_texts",
-            lambda texts, **kw: [[0.25, 0.25, 0.25, 0.25] for _ in texts])
+            lambda texts, **kw: [[0.25] * dim for _ in texts])
         proj._upsert_object({"id": "obj-real-1", "name": "widget",
                              "title": "B"})
         embed_seam.shutdown_write_async(drain=True, timeout=10.0)
