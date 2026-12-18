@@ -462,6 +462,15 @@ _AUDIT_EXECUTOR = ThreadPoolExecutor(
 _INTERACTIVE_WRITE_EXECUTOR = ThreadPoolExecutor(
     max_workers=8, thread_name_prefix="tortoise-interactive-write")
 
+# #16804: bulk session commits (`POST /v1/sessions/commit`) get their OWN
+# bounded pool — never `_CAPTURE_EXECUTOR` (multi-minute LLM extractions park
+# its workers, #13722), never `_CAPTURE_WRITE_EXECUTOR` (a capture burst
+# starves interactive writes there — #16768's exact measured failure), never
+# `_ONBOARDING_WRITE_EXECUTOR`, and never the loop's shared default
+# `asyncio.to_thread` executor the PR's bulkhead isolation is moving work off.
+_SESSION_COMMIT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="tortoise-session-commit")
+
 
 def run_interactive_write(fn, /, *args, **kwargs):
     """Run ONE interactive write body on the dedicated interactive-write pool.
@@ -508,6 +517,8 @@ def _dispose_capture_executor() -> None:
         _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _SESSION_COMMIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -34624,13 +34635,14 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # exists to avoid.
     org = await _carry_allowances_off_loop(
         org, "points", op="commit_session.points")
-    # #16804: run bulk session commits on `_CAPTURE_WRITE_EXECUTOR` rather than
-    # the shared default `asyncio.to_thread` executor (which would starve
-    # default-executor callers) and never `_CAPTURE_EXECUTOR` (whose workers
-    # long LLM extractions can occupy for minutes). Interactive writes stay
-    # isolated on the dedicated `write` daemon pool. The lock still lives inside
-    # `_commit_sync`.
-    return await _run_off_loop(_CAPTURE_WRITE_EXECUTOR, _commit_sync)
+    # #16804: run bulk session commits on their OWN bounded pool — never the
+    # shared default `asyncio.to_thread` executor (which would starve
+    # default-executor callers), never `_CAPTURE_EXECUTOR` (long LLM extractions
+    # park its workers) and never `_CAPTURE_WRITE_EXECUTOR` (a background capture
+    # burst can starve an interactive write there — #16768). Interactive writes
+    # stay isolated on the dedicated `write` daemon pool. The lock still lives
+    # inside `_commit_sync`.
+    return await _run_off_loop(_SESSION_COMMIT_EXECUTOR, _commit_sync)
 
 
 # ── The session projection (#5498) ────────────────────────────────────────

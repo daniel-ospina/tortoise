@@ -85,7 +85,7 @@ def _saturate_executors(loop: asyncio.AbstractEventLoop,
 
     def _hold():
         started.wait(timeout=5.0)
-        release.wait(timeout=10.0)
+        release.wait(timeout=30.0)
 
     futs = [default_exec.submit(_hold) for _ in range(default_exec._max_workers)]
     futs += [capture_exec.submit(_hold) for _ in range(capture_exec._max_workers)]
@@ -176,16 +176,16 @@ def test_write_offload_and_audit_survive_default_and_capture_executor_saturation
             assert not telemetry_submitted, (
                 "_async_audit must not consume the unrecoverable telemetry lane")
 
-            # Bulk capture writes / commit_session route onto _CAPTURE_WRITE_EXECUTOR,
-            # so parked LLM extractions on _CAPTURE_EXECUTOR cannot starve them.
+            # Bulk session commits have their OWN dedicated pool, so parked
+            # extractions or capture record writes cannot starve them.
             commit_thread = await asyncio.wait_for(
                 hosted_api._run_off_loop(
-                    hosted_api._CAPTURE_WRITE_EXECUTOR,
+                    hosted_api._SESSION_COMMIT_EXECUTOR,
                     lambda: threading.current_thread().name,
                 ),
                 timeout=1.5,
             )
-            assert "tortoise-capture-write" in commit_thread
+            assert "tortoise-session-commit" in commit_thread
         finally:
             release.set()
             for f in futs:
@@ -1147,3 +1147,237 @@ def test_capture_stalled_worker_deadline_releases_its_in_flight_slot(
 
     asyncio.run(_run())
     assert baseline == hosted_api._CAPTURE_IN_FLIGHT
+
+
+
+# ── REST write-route isolation, abandoned-acquire release, commit-session lane ──
+
+ORG_16804_REST = "org_16804_rest"
+
+
+@pytest.fixture
+def rest_env(tmp_path, monkeypatch):
+    """Hosted API app over an isolated embedded graph + idempotency/audit dirs."""
+    ha = hosted_api
+    db_path = str(tmp_path / "hosted.db")
+    monkeypatch.setenv("TORTOISE_DB_URI", "")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_path)
+    monkeypatch.setenv("TORTOISE_WRITE_IDEMPOTENCY_DIR", str(tmp_path / "idem"))
+    monkeypatch.setenv("TORTOISE_AUDIT_FALLBACK_DIR", str(tmp_path / "audit"))
+    monkeypatch.setenv("TORTOISE_API_KEY", "")
+    monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+    monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
+    original_init = ha.TortoiseSDK.__init__
+
+    def _patched_init(self, db_path_arg=None, *, namespace=None,
+                      graph_name=None, **kwargs):
+        original_init(self, db_path, namespace=namespace,
+                      graph_name=graph_name)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+    ha._FALLBACK_KEEPALIVE.clear()
+    team = {
+        "org_id": ORG_16804_REST, "key_id": "test-key-001", "tier": "free",
+        "graph_id": None, "scopes": [], "legacy_full_access": True,
+        "delegation_depth": None, "created_by_key_id": None,
+        "max_users": 1, "max_graphs": 1, "max_points": 10000,
+        "max_api_keys": 2,
+    }
+    ha.app.dependency_overrides[ha.get_current_org] = lambda: dict(team)
+    try:
+        yield ha, db_path, team
+    finally:
+        ha.app.dependency_overrides.clear()
+        ha._FALLBACK_KEEPALIVE.clear()
+
+
+def test_rest_write_routes_isolated_from_saturated_default_and_capture_executors(
+        rest_env, monkeypatch):
+    """#16804: POST /v1/points, /v1/objects and /v1/subjects complete while
+    BOTH the loop's default executor and _CAPTURE_EXECUTOR are saturated,
+    and the point route's onboarding step rides the dedicated write lane."""
+    import httpx
+
+    ha, _db_path, _team = rest_env
+    seen = {"thread": None}
+
+    def _probe_onboarding(org_id):
+        seen["thread"] = threading.current_thread().name
+
+    monkeypatch.setattr(ha, "_maybe_file_harness_connected", _probe_onboarding)
+    # ASGITransport awaits the FULL middleware stack, including the
+    # post-response embed-metering flush (#4488 — a separate pre-existing lane
+    # whose `to_thread` intentionally runs after the response was sent). Treat
+    # its tally as empty so this test measures the route's own write path.
+    from tortoise import embed_metering
+    monkeypatch.setattr(
+        embed_metering.EmbedTally, "is_empty", lambda self: True)
+
+    async def _run():
+        loop = asyncio.get_running_loop()
+        tiny_default = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+        tiny_capture = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+        loop.set_default_executor(tiny_default)
+        monkeypatch.setattr(ha, "_CAPTURE_EXECUTOR", tiny_capture)
+        release, futs = _saturate_executors(loop, tiny_default, tiny_capture)
+        try:
+            transport = httpx.ASGITransport(app=ha.app)
+            async with httpx.AsyncClient(transport=transport,
+                                         base_url="http://test") as ac:
+                for path, body in (
+                    ("/v1/points", {"content": "saturated point",
+                                    "dedup": False}),
+                    ("/v1/objects", {"name": "SaturatedObject"}),
+                    ("/v1/subjects", {"name": "SaturatedSubject"}),
+                ):
+                    resp = await asyncio.wait_for(
+                        ac.post(path, json=body), timeout=20.0)
+                    assert resp.status_code == 200, (
+                        f"{path}: {resp.status_code} {resp.text[:300]}")
+            assert seen["thread"] and "tortoise-write" in seen["thread"], (
+                "onboarding step did not run on the write lane: "
+                f"{seen['thread']!r}")
+        finally:
+            release.set()
+            for fut in futs:
+                fut.result(timeout=5.0)
+            tiny_default.shutdown(wait=True)
+            tiny_capture.shutdown(wait=True)
+
+    asyncio.run(_run())
+
+
+def test_create_point_abandoned_idempotency_acquire_releases_claim(
+        rest_env, monkeypatch):
+    """#16804 review: when the bounded write lane abandons a RUNNING idempotency
+    `acquire`, a claim that lands later must be released so a retry with the
+    same key is not refused with 409 idempotency_key_in_flight with no write."""
+    import httpx
+
+    from tortoise import write_idempotency as wid
+
+    ha, _db_path, _team = rest_env
+    real_write_offload = ha._write_offload
+    original_acquire = wid.WriteIdempotencyStore.acquire
+    acquire_calls: list[int] = []
+
+    def _slow_acquire(self, *args, **kwargs):
+        acquire_calls.append(1)
+        if len(acquire_calls) == 1:
+            time.sleep(0.5)
+        return original_acquire(self, *args, **kwargs)
+
+    async def _bounded_acquire(fn, *, op, **kwargs):
+        if op == "write.create_point.idem_acquire":
+            kwargs["timeout"] = 0.1
+        return await real_write_offload(fn, op=op, **kwargs)
+
+    monkeypatch.setattr(wid.WriteIdempotencyStore, "acquire", _slow_acquire)
+    monkeypatch.setattr(ha, "_write_offload", _bounded_acquire)
+    payload = {"content": "late acquire point", "dedup": False,
+               "idempotency_key": "late-acquire-key"}
+
+    async def _run():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://test") as ac:
+            r1 = await ac.post("/v1/points", json=payload)
+            assert r1.status_code == 503, r1.text
+            assert r1.json()["detail"]["error_code"] == "graph_unavailable"
+            # Let the abandoned acquire land and its scheduled release run.
+            await asyncio.sleep(0.8)
+            return await asyncio.wait_for(
+                ac.post("/v1/points", json=payload), timeout=5.0)
+
+    r2 = asyncio.run(_run())
+    assert r2.status_code == 200, r2.text
+    assert len(acquire_calls) == 2
+
+
+def test_commit_session_runs_off_capture_and_default_executors(
+        rest_env, monkeypatch):
+    """#16804: POST /v1/sessions/commit must not run inline or submit to
+    _CAPTURE_EXECUTOR (long LLM extractions park its workers),
+    _CAPTURE_WRITE_EXECUTOR (capture bursts starve interactive writes there,
+    #16768) or the shared default executor; it completes while all are
+    saturated."""
+    import httpx
+
+    from tortoise import commit_idempotency, commit_schema, pack_state
+
+    ha, _db_path, _team = rest_env
+    fake_payload = SimpleNamespace(
+        session_id="s-16804", client_commit_id="c-16804",
+        entities=[], points=[], operators=[], events=[], supersessions=[])
+
+    class _FakeStore:
+        def __init__(self, sdk):
+            pass
+
+        def get(self, cid):
+            return SimpleNamespace(status="fully_written")
+
+    class _FakeSDK:
+        def _get_proj(self):
+            return object()
+
+    async def _fake_data_sdk(org, **kw):
+        return _FakeSDK()
+
+    async def _fake_graph_offload(fn, **kw):
+        return fn()
+
+    async def _fake_carry(org, resource, **kw):
+        return org
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _fake_data_sdk)
+    monkeypatch.setattr(ha, "_graph_offload", _fake_graph_offload)
+    monkeypatch.setattr(ha, "_carry_allowances_off_loop", _fake_carry)
+    monkeypatch.setattr(pack_state, "graph_installed_namespaces",
+                        lambda sdk: None)
+    monkeypatch.setattr(commit_schema, "compile_vocab", lambda **kw: {})
+    monkeypatch.setattr(
+        commit_schema, "validate_payload_dict",
+        lambda raw, **kw: (SimpleNamespace(
+            ok=True, code=None, warnings=[], errors={}), fake_payload))
+    monkeypatch.setattr(commit_schema, "domain_block_warnings", lambda w: [])
+    monkeypatch.setattr(commit_idempotency, "CommitRecordStore", _FakeStore)
+
+    async def _run():
+        loop = asyncio.get_running_loop()
+        executors = [
+            concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            for _ in range(3)
+        ]
+        tiny_default, tiny_capture, tiny_capture_write = executors
+        loop.set_default_executor(tiny_default)
+        monkeypatch.setattr(ha, "_CAPTURE_EXECUTOR", tiny_capture)
+        monkeypatch.setattr(ha, "_CAPTURE_WRITE_EXECUTOR", tiny_capture_write)
+        release = threading.Event()
+        started = threading.Barrier(2 * len(executors) + 1)
+
+        def _hold():
+            started.wait(timeout=5.0)
+            release.wait(timeout=30.0)
+
+        futs = [ex.submit(_hold) for ex in executors for _ in range(2)]
+        started.wait(timeout=5.0)
+        try:
+            transport = httpx.ASGITransport(app=ha.app)
+            async with httpx.AsyncClient(transport=transport,
+                                         base_url="http://test") as ac:
+                resp = await asyncio.wait_for(
+                    ac.post("/v1/sessions/commit", json={"stub": True}),
+                    timeout=5.0)
+            assert resp.status_code == 200, (
+                resp.status_code, resp.text[:300])
+            assert resp.json()["duplicate"] is True
+            assert resp.json()["session_id"] == "s-16804"
+        finally:
+            release.set()
+            for fut in futs:
+                fut.result(timeout=5.0)
+            for ex in executors:
+                ex.shutdown(wait=True)
+
+    asyncio.run(_run())
