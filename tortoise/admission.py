@@ -822,8 +822,9 @@ def _claim_body_after_leading(tokens: list[str]) -> bool:
     if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(tokens[1:])):
         return True
     last = tokens[-1]
-    return bool(last in _CLAIM_IRREGULAR_PARTICIPLES
-                or last in _CLAIM_REGULAR_PARTICIPLES)
+    return bool(last in _CLAIM_REGULAR_PARTICIPLES
+                or (last in _CLAIM_IRREGULAR_PARTICIPLES
+                    and last not in _CLAIM_TITLE_NOUN_HOMOGRAPHS))
 
 
 _CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
@@ -959,6 +960,12 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             if i == 0 or i + 1 >= len(tokens):
                 continue
             if tokens[i - 1] in {"a", "an", "the"}:
+                continue
+            # A following content token means the participle is a pre-nominal
+            # modifier (`vendor approved list`, `pre-approved vendor`); a
+            # predicate takes a frame/prepositional complement
+            # (`delivery scheduled for tomorrow`).
+            if i + 1 == len(tokens) or tokens[i + 1] not in _STOPWORDS:
                 continue
             if (t in _CLAIM_REGULAR_PARTICIPLES
                     or (t in _CLAIM_IRREGULAR_PARTICIPLES

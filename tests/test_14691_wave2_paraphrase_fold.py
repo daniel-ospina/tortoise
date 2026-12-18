@@ -70,8 +70,7 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "morning slots.",
          "The growth goal depends on the delivery partner continuing to "
          "provide morning slots."),
-        ("the plan is approved 5 times",
-         "our plan is approved 5 times"),
+        ("the plan is approved 5 times", "our plan is approved 5 times"),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -83,6 +82,9 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
 
     refusals = [
         ("the plan is approved", "our plan is approved"),
+        ("the plan is not approved", "our plan is not approved"),
+        ("the plan is not approved 5 times",
+         "our plan is not approved 5 times"),
         ("the deploy succeeded at 3pm", "the deploy failed at 3pm"),
         ("the cat chased the dog", "the dog chased the cat"),
         ("we ship and test", "we ship or test"),

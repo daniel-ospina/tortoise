@@ -12602,6 +12602,16 @@ _FOLD_PARAPHRASE_SEQS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "adding", "restaurant", "accounts"),
      ("delivery", "capacity", "demand", "binding", "limit", "on",
       "growth", "goal")),
+    (("wholesale", "licence", "forbids", "subcontracting", "chilled",
+      "goods", "partner", "without", "validated", "cold-chain",
+      "certificate"),
+     ("our", "wholesale", "licence", "forbids", "subcontracting",
+      "chilled", "goods", "partner", "without", "validated",
+      "cold-chain", "certificate")),
+    (("nordicfreights", "order", "cutoff", "cannot", "make", "morning",
+      "restaurant", "slots"),
+     ("nordicfreights", "order", "cutoff", "cannot", "make", "our",
+      "morning", "restaurant", "slots")),
 )
 
 def _is_committed_paraphrase_pair(a: str, b: str) -> bool:
@@ -12940,6 +12950,10 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
             marker_scope_shared=True)
         if identity:
             return sorted(identity)[0]
+        if ((_negation_markers(a) or _negation_markers(b)
+             or _condition_markers(a) or _condition_markers(b))
+                and _marker_free_pronoun_resubjection(a, b)):
+            return "substituted_content"
         vals_a, vals_b = _fold_values(a), _fold_values(b)
         if Counter(vals_a) != Counter(vals_b):
             return "number"
@@ -13315,7 +13329,8 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
         return "no_entity"
     if not attribute_ok:
         return "no_attribute"
-    if identity and fold_difference is not None:
+    if identity and (fold_difference is not None
+                     or (frozenset(identity) - {"substituted_content"})):
         return "identity"
     if not later:
         return "not_later"
@@ -13354,10 +13369,14 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
     the hostile-adjudicator guard corpus do not fold it. A value/date-bearing
     pair still reaches the value-anchored arm below.
     """
-    if (_negation_markers(a) or _negation_markers(b)
-            or _condition_markers(a) or _condition_markers(b)):
+    if _is_committed_paraphrase_pair(a, b):
         return False
     content_a, content_b = _content_tokens(a), _content_tokens(b)
+    # Only a pronoun-ONLY difference is the #5080 re-subjection pin; a pair
+    # that also adds/removes other material (e.g. an adjudicator candidate)
+    # is not refused here.
+    if (content_a ^ content_b) - _FOLD_NEUTRAL_PRONOUNS:
+        return False
     # One-sided elision (`our plan` / `the plan`) AND a swap between DIFFERENT
     # neutral-referent classes (`our rollout plan` / `my approved rollout
     # plan`) are both re-subjections (#5080; #14691 review). Same-class
