@@ -269,12 +269,16 @@ def _auto_eviction_active() -> bool:
     """Are background cold-node evictions actually armed and ordered?
 
     Fail-soft False: refusal copy may only promise automatic eviction when the
-    eviction hook is armed AND the sanctioned usage signal is enabled.
+    eviction hook is armed, the sanctioned usage signal is enabled, AND the
+    live graph-storage meter is in force — with `TORTOISE_LIVE_GRAPH_METER=0`
+    the gate reads the durable ledger, which eviction cannot move.
     """
     try:
         from . import projection_eviction, usage_signal
 
-        return bool(projection_eviction.eviction_armed() and usage_signal.enabled())
+        return bool(projection_eviction.eviction_armed()
+                    and usage_signal.enabled()
+                    and meter_is_live())
     except Exception:
         return False
 

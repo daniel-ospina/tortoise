@@ -155,6 +155,13 @@ def test_invalid_env_ratios_fall_back_to_defaults(monkeypatch):
 
     monkeypatch.setattr(pe, "_run_org_bounded_pass", _fake_pass)
 
+    # If `nan` were not rejected, `110 < nan` is False so it would wrongly
+    # schedule; with the default 1.15 fallback the high water is 115 and 110
+    # stays below it.
+    assert pe.schedule_background_eviction(
+        object(), org_id=ORG, allowance_mb=100.0, stop_mb=150.0,
+        used_mb=110.0) is False
+    assert seen == []
     # Default high water 1.15 * 100 = 115, so used=120 still triggers.
     assert pe.schedule_background_eviction(
         object(), org_id=ORG, allowance_mb=100.0, stop_mb=150.0,
@@ -163,6 +170,158 @@ def test_invalid_env_ratios_fall_back_to_defaults(monkeypatch):
     # Default low water 0.85 * 100 = 85 (min with 150*0.9 = 135).
     assert seen[0][0] == pytest.approx(85.0)
     assert seen[0][1] == pytest.approx(150.0)
+
+
+def test_background_eviction_propagates_ambient_tenant_context(monkeypatch):
+    """The worker thread keeps the MCP lane's ambient record-tenant scope."""
+    from tortoise import record_writer
+
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.delenv("TORTOISE_LIVE_GRAPH_METER", raising=False)
+
+    done = threading.Event()
+    observed: list[dict] = []
+
+    def _fake_pass(sdk, *, org_id, allowance_mb, stop_mb, graph_id=None,
+                   dimension=None, _stats_out=None):
+        observed.append({
+            "graph_id": graph_id,
+            "tenant": record_writer.record_tenant_effective(None),
+            "thread": threading.current_thread().name,
+        })
+        done.set()
+        return True
+
+    monkeypatch.setattr(pe, "_run_org_bounded_pass", _fake_pass)
+
+    with record_writer.use_record_tenant(ORG, "g_ctx_15576"):
+        assert pe.schedule_background_eviction(
+            object(), org_id=ORG, allowance_mb=100.0, stop_mb=150.0,
+            used_mb=120.0) is True
+    assert done.wait(2)
+    assert observed[0]["tenant"] == (ORG, "g_ctx_15576")
+    assert observed[0]["graph_id"] == "g_ctx_15576"
+    assert observed[0]["thread"].startswith("proj-evict-bg")
+
+
+def test_background_eviction_bounds_threads_to_worker_slots(monkeypatch):
+    """A burst spawns at most `_BG_MAX_WORKERS` threads; a refused org is not
+    put in cooldown once a slot frees up."""
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.delenv("TORTOISE_LIVE_GRAPH_METER", raising=False)
+
+    release = threading.Event()
+    started: list[str] = []
+    started_lock = threading.Lock()
+    two_started = threading.Event()
+
+    def _fake_pass(sdk, *, org_id, allowance_mb, stop_mb, graph_id=None,
+                   dimension=None, _stats_out=None):
+        with started_lock:
+            started.append(org_id)
+            if len(started) >= 2:
+                two_started.set()
+        release.wait(5)
+        return True
+
+    monkeypatch.setattr(pe, "_run_org_bounded_pass", _fake_pass)
+
+    def _schedule(org: str) -> bool:
+        return pe.schedule_background_eviction(
+            object(), org_id=org, allowance_mb=100.0, stop_mb=150.0,
+            used_mb=120.0)
+
+    try:
+        assert _schedule("org-a") is True
+        assert _schedule("org-b") is True
+        assert two_started.wait(2)
+        # Both slots are occupied: the third org is refused immediately and
+        # no third thread is spawned.
+        assert _schedule("org-c") is False
+        time.sleep(0.05)
+        with started_lock:
+            assert sorted(started) == ["org-a", "org-b"]
+        release.set()
+        # The refused attempt must not have stamped org-c's cooldown.
+        accepted = False
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if _schedule("org-c"):
+                accepted = True
+                break
+            time.sleep(0.01)
+        assert accepted, "refused org-c was stuck behind a phantom cooldown"
+    finally:
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while pe._BG_IN_FLIGHT and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+
+def test_background_eviction_owns_its_sdk_after_request_sdk_closes(
+        monkeypatch, tmp_path):
+    """The worker uses a fresh SDK, never the request SDK a handler closes."""
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.delenv("TORTOISE_LIVE_GRAPH_METER", raising=False)
+
+    request_sdk = TortoiseSDK(
+        db_path=str(tmp_path / "bg_evict.db"), namespace=ORG,
+        _skip_embed_warmup=True)
+    request_sdk._record_tenant = (ORG, "gid_bg15576")
+
+    entered = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+    observed: list[dict] = []
+
+    def _fake_pass(sdk, *, org_id, allowance_mb, stop_mb, graph_id=None,
+                   dimension=None, _stats_out=None):
+        observed.append({
+            "sdk": sdk,
+            "closed": getattr(sdk, "_t_closed", False),
+            "db_path": getattr(sdk, "_db_path", None),
+            "tenant": getattr(sdk, "_record_tenant", None),
+            "graph_id": graph_id,
+        })
+        entered.set()
+        release.wait(5)
+        done.set()
+        return True
+
+    monkeypatch.setattr(pe, "_run_org_bounded_pass", _fake_pass)
+
+    try:
+        assert pe.schedule_background_eviction(
+            request_sdk, org_id=ORG, allowance_mb=100.0, stop_mb=150.0,
+            used_mb=120.0) is True
+        assert entered.wait(2), "background pass never started"
+        # The hosted handler closes its request-scoped SDK before the worker
+        # is released; the worker must already own an independent handle.
+        request_sdk.close()
+        assert request_sdk._proj is None
+        release.set()
+        assert done.wait(2)
+        assert observed[0]["sdk"] is not request_sdk
+        assert observed[0]["closed"] is False
+        assert observed[0]["db_path"] == str(tmp_path / "bg_evict.db")
+        assert observed[0]["tenant"] == (ORG, "gid_bg15576")
+        assert observed[0]["graph_id"] == "gid_bg15576"
+        # Worker-owned SDK is closed by the task's finally.
+        deadline = time.monotonic() + 2.0
+        while not getattr(observed[0]["sdk"], "_t_closed", False):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        assert getattr(observed[0]["sdk"], "_t_closed", False) is True
+        assert request_sdk._proj is None
+    finally:
+        release.set()
+        request_sdk.close()
+        deadline = time.monotonic() + 2.0
+        while pe._BG_IN_FLIGHT and time.monotonic() < deadline:
+            time.sleep(0.01)
 
 
 # ── 2. hourly sweep eviction helper ─────────────────────────────────────────
@@ -189,7 +348,7 @@ def test_sweep_eviction_drains_over_high_water_and_is_fail_soft(monkeypatch):
     calls: list[dict] = []
 
     def _fake_pass(sdk, *, org_id, allowance_mb, stop_mb, graph_id=None,
-                   dimension=None):
+                   dimension=None, _stats_out=None):
         calls.append({"org_id": org_id, "allowance_mb": allowance_mb,
                       "stop_mb": stop_mb, "graph_id": graph_id})
         return True
@@ -244,6 +403,22 @@ def test_sweep_eviction_drains_over_high_water_and_is_fail_soft(monkeypatch):
         per_graph_mb={GRAPH: 130.0}) is None
 
 
+def test_sweep_eviction_requires_live_meter(monkeypatch):
+    """With TORTOISE_LIVE_GRAPH_METER=0 the sweep must not delete nodes."""
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "0")
+    monkeypatch.setattr(
+        quota, "resolve_org_limits",
+        lambda org: {"org_id": org, "tier": "pro",
+                     "max_graph_storage_mb": 100})
+    called: list[int] = []
+    monkeypatch.setattr(
+        pe, "_run_org_bounded_pass", lambda *a, **k: called.append(1) or True)
+    assert pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=130.0,
+        per_graph_mb={GRAPH: 130.0}) is None
+    assert called == []
+
 
 def test_sweep_resolves_real_default_graph_id_through_production_path(monkeypatch):
     """The synthesized default row carries graph_id='default' + alias_ids.
@@ -296,7 +471,8 @@ def test_sweep_resolves_real_default_graph_id_through_production_path(monkeypatc
         per_graph_mb={GRAPH: 130.0})
 
     assert out["triggered"] is True
-    assert out["swept"] is True
+    assert out["swept"] is False
+    assert out["refresh_needed"] is True
     assert seen, "production path did not validate the record population"
     assert all(gid == "g_real15576" for gid, _tenant in seen)
     assert all(tenant == (ORG, "g_real15576") for _gid, tenant in seen)
@@ -395,3 +571,25 @@ def test_derived_layer_copy_does_not_promise_eviction_when_unarmed(monkeypatch):
     assert "durable in the Postgres record" in message
     for retired in ("upgrade your plan", "hard stop", "allowance reached"):
         assert retired not in lowered
+
+
+def test_derived_layer_copy_does_not_promise_eviction_when_meter_is_off(
+        monkeypatch):
+    """Armed eviction with the live meter off must not promise auto-eviction."""
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+    monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "0")
+    band = next(d for d in DIMENSIONS
+                if d.dimension == "graph_storage").cap_band
+    hard_stop = 102 * band.refuse_at
+    with pytest.raises(QuotaExceededError) as caught:
+        enforce_allowances(
+            _limits(max_graph_storage_mb=102),
+            resource="points",
+            meters={"graph_storage": _meter(329.0)},
+        )
+    message = str(caught.value)
+    lowered = message.lower()
+    assert "cold nodes are automatically evicted" not in lowered
+    assert "projection cache updates pause over this threshold" in lowered
+    assert f"eviction threshold {hard_stop:g}" in message
