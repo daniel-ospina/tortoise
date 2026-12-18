@@ -541,6 +541,61 @@ def test_the_live_seam_threads_the_derived_columns_into_replay(encoder, monkeypa
     assert derived[1] == {"embedding": [0.125] * 384}, derived
 
 
+def test_the_derived_index_join_reaches_every_record_in_a_replay_batch():
+    """#13334 — `replay_plan` joins `derived` per record on BOTH of its arms.
+
+    The sibling seam test above pins the producing side (which index gets an
+    entry). This pins the consuming side: `replay_plan` looks the entry up by
+    the record's OWN index — on the `allocate=True` arm and on the default
+    `allocate=False` arm alike. Mutating either `.get(index)` to `.get(0)`
+    leaves every other test in this file green while every record after index 0
+    in a batch silently drops (or steals) its derived vector.
+
+    One multi-record batch, distinct vectors at two indices, driven through both
+    arms: the index-1 Object must bind ITS vector and the index-0 Source must
+    bind ITS OWN (never the Object's). Assertions read the bound value, not SQL
+    text or line numbers.
+    """
+    records = [
+        {"type": "SourceCreated", "id": "src-1",
+         "url": "https://example.com/a", "title": "a source",
+         "_searchText": "a source"},
+        {"type": "ObjectRegistered", "id": "obj-1", "name": "Acme Corp"},
+    ]
+    derivative = {
+        0: {"embedding": [0.25] * 384},
+        1: {"embedding": [0.5] * 384},
+    }
+
+    def _embedding(plan, arm: str, prefix: str) -> str:
+        upserts = [s for s in plan if s.sql.startswith(prefix)]
+        assert len(upserts) == 1, f"[{arm}] expected one {prefix.strip()} upsert"
+        assert "embedding" in upserts[0].param_columns, (
+            f"[{arm}] {prefix.strip()} upsert dropped its derived embedding — "
+            "`derived` was looked up under the wrong record index")
+        bound = upserts[0].params[
+            upserts[0].param_columns.index("embedding")]
+        assert isinstance(bound, str), (
+            f"[{arm}] the {type(bound).__name__} vector was bound directly "
+            "to a jsonb column")
+        return bound
+
+    for allocate in (False, True):
+        arm = "allocate" if allocate else "default"
+        plan = rp.replay_plan(records, org_id="org", graph_id="g",
+                              allocate=allocate, derived=derivative)
+        source_bound = _embedding(plan, arm, "INSERT INTO public.source ")
+        object_bound = _embedding(plan, arm, "INSERT INTO public.object ")
+        assert object_bound.startswith("[0.5, 0.5,"), (
+            f"[{arm}] the indexed record did not carry its OWN vector: "
+            f"{object_bound[:40]}")
+        assert source_bound.startswith("[0.25, 0.25,"), (
+            f"[{arm}] the index-0 record did not carry its own vector: "
+            f"{source_bound[:40]}")
+        assert not source_bound.startswith("[0.5,"), (
+            f"[{arm}] the index-0 record borrowed the index-1 vector")
+
+
 def test_replay_forwards_the_derived_columns_to_the_PLAN(monkeypatch):
     """The junction below the live seam, which had no witness (review of #13265 P2).
 
