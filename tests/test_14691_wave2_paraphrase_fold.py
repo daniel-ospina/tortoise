@@ -64,6 +64,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship if the build passes, and we test"),
         ("we ship this widget to Europe in 3 days",
          "we ship the widget to Europe in 3 days"),
+        ("we do not ship at 3.5 degrees",
+         "we do not ship at 3.5 degrees today"),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -181,6 +183,12 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship the blue and green widget to the store and hold the rest"),
         ("we do not ship widgets, we sell red units",
          "we do not ship widgets, we sell blue crates and boxes"),
+        ("the client approved 3 blue widget plan in the northern region",
+         "the client rejected 3 blue widget plan quickly in the northern region"),
+        ("we ship 18 widgets to Europe",
+         "we ship 18 crates and boxes to Europe"),
+        ("the contract requires fast delivery to depots at 3pm",
+         "the contract requires slow delivery to regional depots at 3pm"),
         ("delivery capacity and the binding limit are set by the wholesale "
          "licence network partners and regional teams in the northern area",
          "delivery capacity binding limit"),
@@ -193,6 +201,11 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
     assert dedup_classify.rephrase_hit(
         [("pt_prior", "the deploy failed in staging")],
         "the deploy failed in production region") is None
+    assert dedup_classify.rephrase_hit(
+        [("pt_prior",
+          "the client approved 3 blue widget plan in the northern region")],
+        "the client rejected 3 blue widget plan quickly in the northern region"
+    ) is None
     # A marker-bearing claim with an added qualifier is not an UPDATE/supersede
     # rival (the shared-content fold softening is fold-guard-only).
     assert v2.supersede_allowed(
@@ -366,7 +379,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                        "Will We Approve This Spend",
                        "Should We Buy More Stock", "The Build Will Pass",
                        "Dogs Can Swim", "The Deploy Must Ship",
-                       "the build will pass", "will we ship"):
+                       "the build will pass", "will we ship",
+                       "Is the flag off", "Was the deploy successful",
+                       "Are we shipping", "Did the deploy fail"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
 
     # A pack-authored kind is never claim-shape-gated, even when its local name

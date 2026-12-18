@@ -882,7 +882,7 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             if t in _CLAIM_MODALS and not _modal_in_aux_position(tokens, idx):
                 continue
             return True
-        if idx > 0 and t in _CLAIM_TITLE_CASE_FINITE:
+        if (idx > 0 or len(tokens) >= 3) and t in _CLAIM_TITLE_CASE_FINITE:
             return True
         if (t in _CLAIM_MODALS and idx > 0 and len(tokens) >= 3):
             # Title-Case modal in clause position: determiner-led subject (`The

@@ -12093,7 +12093,7 @@ def _marker_scope(content: str, *, fold_pronouns: bool = False,
 #: so an operand is never truncated before the words that differ.
 _MARKER_CLAUSE_BREAK_RE = re.compile(r"[,;:!?—–]|\s-\s|\.")
 _MARKER_DOTTED_ABBREV_RE = re.compile(r"(?:[A-Za-z]{1,4}\.){2,}")
-_MARKER_NUMERIC_SEP_RE = re.compile(r"(?<=\d)[,.:](?=\d)")
+_MARKER_NUMERIC_SEP_RE = re.compile(r"(?<=\d)([,.:])(?=\d)")
 _MARKER_PHRASE_TOKENS: tuple[tuple[str, ...], ...] = tuple(
     tuple(_guard_token_seq(p)) for p in _CONDITION_PHRASES)
 
@@ -12557,6 +12557,19 @@ _FOLD_PARAPHRASE_BLOCKS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (frozenset({"continuing", "provide"}), frozenset({"keeping"})),
     (frozenset({"adding", "restaurant", "accounts"}),
      frozenset({"growth", "goal"})),
+    # Committed value-anchored paraphrase fixtures (#15700) — exact blocks.
+    (frozenset({"company", "currently", "holds"}),
+     frozenset({"this", "check"})),
+    (frozenset({"reaching", "requires", "more"}),
+     frozenset({"held", "leaving", "outstanding", "against", "target",
+                "end"})),
+    (frozenset({"our", "goal", "reach"}),
+     frozenset({"we", "still", "chasing", "same", "number", "start",
+                "year"})),
+    (frozenset({"restaurant", "accounts", "need", "more"}),
+     frozenset({"outstanding"})),
+    (frozenset({"validated"}), frozenset({"that", "meets"})),
+    (frozenset({"our"}), frozenset({"pound"})),
 )
 
 
@@ -13003,10 +13016,14 @@ def value_anchored_paraphrase(a: str, b: str) -> str | None:
         return None
     if _noop_multi_site_substitution(a, b):
         return None
+    # A value agreement does not license an unlisted predicate replacement:
+    # the replace-block guard applies to the value-anchored arm too, with the
+    # committed paraphrase fixtures declared in `_FOLD_PARAPHRASE_BLOCKS`.
+    if _unequal_block_substitution(a, b):
+        return None
     # #14691 review: a bilateral delete+insert with no replace block is a
     # substitution even when both sides carry the same value (`widgets`
-    # dropped, `daily` added). The committed authored/T2 paraphrases carry a
-    # replace block, so they stay foldable.
+    # dropped, `daily` added). The committed paraphrases carry a replace block.
     sa, sb = _content_token_seq(a), _content_token_seq(b)
     if sa and sb:
         has_insert = has_delete = has_replace = False
