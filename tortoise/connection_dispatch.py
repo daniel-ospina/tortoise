@@ -494,6 +494,9 @@ class ContainmentDeclaration:
 
 def containment_declarations(
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    *,
+    registry: object = None,
+    hierarchy: Sequence[Any] | None = None,
 ) -> list[ContainmentDeclaration]:
     """Every CONTAINMENT row the loaded packs declare — and nothing else.
 
@@ -512,7 +515,8 @@ def containment_declarations(
     predicate with extra steps.
     """
     if declared is None:
-        declared = declared_relation_pairs()
+        declared = (declared_relation_pairs(registry) if registry is not None
+                    else declared_relation_pairs())
     rows: list[ContainmentDeclaration] = []
     seen: set[tuple[str, str]] = set()
 
@@ -550,22 +554,37 @@ def containment_declarations(
                 else:
                     add(second, first, predicate, PART_FIRST,
                         f"relations:{predicate}")
-    try:
-        from .pack_hierarchy import declared_hierarchy
+    if hierarchy is None:
+        try:
+            from .pack_hierarchy import declared_hierarchy
 
-        for h in declared_hierarchy():
-            add(h.from_kind, h.to_kind, h.predicate or "hasPart",
-                CONTAINER_FIRST, f"hierarchy:{h.pack}:{h.path}")
-    except Exception as exc:  # noqa: BLE001, RUF100 — a dispatch must not raise
-        # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 5, finding 3). This was
-        # `logger.debug`, so the `part_of` hierarchy leg could contribute ZERO
-        # candidates with nothing in the log at the default level — the same silence
-        # removed from two sibling legs in this PR. Direction is fail-safe (fewer
-        # containment links), which is why it is a warning rather than a raise.
-        logger.warning(
-            "connection_dispatch: hierarchy declarations unreadable (%s: %s) — the "
-            "part_of containment candidates are NOT being generated for this dispatch",
-            type(exc).__name__, exc)
+            hierarchy = declared_hierarchy(registry)
+        except Exception as exc:  # noqa: BLE001, RUF100 — a dispatch must not raise
+            # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 5, finding 3). This was
+            # `logger.debug`, so the `part_of` hierarchy leg could contribute ZERO
+            # candidates with nothing in the log at the default level — the same silence
+            # removed from two sibling legs in this PR. Direction is fail-safe (fewer
+            # containment links), which is why it is a warning rather than a raise.
+            logger.warning(
+                "connection_dispatch: hierarchy declarations unreadable (%s: %s) — the "
+                "part_of containment candidates are NOT being generated for this dispatch",
+                type(exc).__name__, exc)
+            hierarchy = ()
+    for h in hierarchy:
+        # The hierarchy's `from_kind -> to_kind` agrees with its declared
+        # predicate's written order (a `partOf` row is part -> container), so the
+        # container PART slots come from the direction, never assumed from_kind
+        # = container: a `partOf` hierarchy row would otherwise store the pair
+        # backwards. Same rule for both the dispatch and `relation_write`'s
+        # orientation leg (which reads `written_as`).
+        declared_predicate = h.predicate or "hasPart"
+        direction = CONTAINMENT_DIRECTION.get(declared_predicate, CONTAINER_FIRST)
+        if direction == PART_FIRST:
+            add(h.to_kind, h.from_kind, declared_predicate, direction,
+                f"hierarchy:{h.pack}:{h.path}")
+        else:
+            add(h.from_kind, h.to_kind, declared_predicate, direction,
+                f"hierarchy:{h.pack}:{h.path}")
     return rows
 
 
@@ -1384,22 +1403,433 @@ def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
     return _content_set(text)
 
 
-def _states_containment(embed_list: Mapping, part: Mapping) -> bool:
-    """Does the part's own batch text state a containment relationship?
+_RELATIVE_MARKERS: frozenset[str] = frozenset({
+    "which", "that", "who", "whose", "whom",
+})
 
-    The single-candidate band's second evidence arm, read from the part's OWN
-    items rather than the candidate's name: a cross-sentence statement ("the
-    newest capability inside it is X") names no container beside the part, so
-    ``shared_items`` is 0, but the text still says containment. A bare
-    co-mention list carries no cue from :data:`CONTAINMENT_CUES`.
+#: Tokens allowed between a prepositional cue and its immediate object
+#: ("part of Harbor", "contained in the Harbor") — a container buried inside a
+#: larger NP ("included by users of Harbor") is not the cue's object.
+_PREP_OBJECT_ALLOWED: frozenset[str] = frozenset({
+    "in", "by", "within", "of", "to", "the", "a", "an", "as", "its",
+    "this", "that", "these", "those", "our", "their", "his", "her",
+    "into", "on", "at",
+})
+
+#: Containment participles that legitimately sit between the cue and the part
+#: ("capabilities including Quickstart") — other `-ing` forms mark a reduced
+#: relative ("a feature powering Quickstart") which scopes the part out.
+_ING_CONTAINMENT: frozenset[str] = frozenset({
+    "including", "comprising", "consisting", "containing",
+})
+
+#: Nouns a possessive container may modify and still name the container
+#: ("Harbor's features include Quickstart") — a relational/peer head
+#: ("Harbor's competitors", "Harbor's team") does not.
+_POSSESSIVE_PART_HEADS: frozenset[str] = frozenset({
+    "feature", "features", "catalog", "capability", "capabilities",
+    "product", "products", "suite", "set", "offering", "offerings",
+    "portfolio", "family", "range", "component", "components", "part",
+    "parts", "module", "modules", "tool", "tools", "functionality",
+    "platform",
+})
+
+#: Adjectives allowed between a possessive and its head noun ("Harbor's own
+#: features", "Harbor's core capabilities").
+_POSSESSIVE_MODIFIERS: frozenset[str] = frozenset({
+    "own", "core", "key", "main", "primary", "secondary", "new", "full",
+    "entire", "complete", "basic", "standard", "existing", "current",
+    "latest", "major", "minor", "critical", "important", "various",
+    "multiple", "other", "public", "internal", "shared", "common",
+})
+
+#: Function words/adverbs allowed between a verb cue's subject and the cue
+#: ("Harbor also contains", "Harbor has long contained" would over-allow; only
+#: neutral fillers here). Anything else between anchor and cue is a different
+#: subject ("Harbor documentation states the platform includes …").
+_SUBJECT_FILLER: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "has", "have",
+    "had", "do", "does", "did", "will", "would", "can", "could", "may",
+    "might", "must", "shall", "should", "also", "clearly", "usually",
+    "often", "actually", "directly", "still", "now", "then", "only",
+    "always", "never", "not", "no", "just", "already", "generally",
+    "typically", "simply", "currently", "commonly", "largely", "mostly",
+    "the", "a", "an", "as", "inc", "ltd", "co", "corp", "plc",
+    "llc",
+})
+
+#: Prepositions/participles that place the container inside a modifying NP,
+#: not as the clause subject ("the alternative to Harbor contains …", "the
+#: teams using Harbor include …").
+_PREP_BEFORE_CONTAINER: frozenset[str] = frozenset({
+    "to", "using", "behind", "of", "in", "with", "for", "from", "at",
+    "on", "by", "about", "against", "inside", "within", "into",
+    "including", "across", "over", "under", "near", "via", "through",
+    "during", "after", "before", "along", "around", "beyond", "between",
+    "among", "per", "as",
+})
+
+
+_ANTECEDENT_SKIP: frozenset[str] = frozenset({
+    "a", "an", "the", "of", "to", "in", "on", "for", "with", "by",
+    "as", "is", "are", "was", "were", "be", "been", "being", "and",
+    "or", "but", "from", "at", "into", "than", "then", "also",
+    "very", "all", "any",
+})
+
+_PAST_PARTICIPLE_IRREGULAR: frozenset[str] = frozenset({
+    "written", "built", "made", "run", "held", "led", "driven",
+    "known", "seen", "given", "taken", "done", "shown",
+})
+
+
+def _crosses_relative(tokens: Sequence[str], a: int, b: int,
+                      anchor_tokens: frozenset[str]) -> bool:
+    """Does a relative/participial scope boundary sit between ``a`` and ``b``?
+
+    A relative pronoun whose antecedent IS the anchor ("Harbor, which
+    contains …", "Harbor is a product that contains …") stays in scope; one
+    whose antecedent is another noun ("part of Acme, which contains …")
+    crosses. `whose` always introduces a different subject ("Harbor is a
+    product whose competitors include …").
     """
-    items = set(part.get("items") or ())
-    if not items:
+    lo, hi = (a, b) if a < b else (b, a)
+    for pos in range(lo + 1, hi):
+        token = tokens[pos]
+        if token in _RELATIVE_MARKERS:
+            if token == "whose":
+                return True
+            p = pos - 1
+            while p >= 0 and tokens[p] in _ANTECEDENT_SKIP:
+                p -= 1
+            if p >= 0 and _anchor_matches(tokens[p], anchor_tokens):
+                continue
+            if p >= 1 and tokens[p - 1] in {"is", "are", "was", "were"}:
+                continue
+            if (p >= 2 and tokens[p - 1] in {"a", "an", "the"}
+                    and tokens[p - 2] in {"is", "are", "was", "were"}):
+                continue
+            return True
+        if (len(token) > 4 and token.endswith("ing")
+                and token not in _ING_CONTAINMENT
+                and token not in _POSSESSIVE_PART_HEADS):
+            return True
+        if (pos + 1 < len(tokens) and tokens[pos + 1] == "by"
+                and (token.endswith(("ed", "en"))
+                     or token in _PAST_PARTICIPLE_IRREGULAR)):
+            return True
+    return False
+
+
+def _anchor_matches(token: str, wanted: frozenset[str]) -> bool:
+    """Does a raw token name a wanted token, allowing a possessive `'s`?"""
+    if token in wanted:
+        return True
+    return token.endswith("'s") and token[:-2] in wanted
+
+
+def _anchors_at(tokens: Sequence[str],
+                wanted: frozenset[str]) -> list[int]:
+    """Anchor positions; a possessive names the anchor only when it modifies a
+    part/collection head ("Harbor's features", not "Harbor's competitors")."""
+    out: list[int] = []
+    for i, token in enumerate(tokens):
+        if token in wanted:
+            out.append(i)
+        elif token.endswith("'s") and token[:-2] in wanted:
+            k = i + 1
+            while k < len(tokens) and tokens[k] in _POSSESSIVE_MODIFIERS:
+                k += 1
+            if k < len(tokens) and tokens[k] in _POSSESSIVE_PART_HEADS:
+                out.append(i)
+    return out
+
+
+def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
+    return set(tokens) | {t[:-2] for t in tokens if t.endswith("'s")}
+
+
+def _subject_span_ok(tokens: Sequence[str], index: int, j: int,
+                     container_tokens: frozenset[str]) -> bool:
+    """Is the container at ``j`` the verb cue's grammatical SUBJECT?"""
+    if j > 0 and tokens[j - 1] in _PREP_BEFORE_CONTAINER:
         return False
-    text = " ".join(str(item.get("content") or "")
-                    for index, item in _batch_items(embed_list)
-                    if index in items)
-    return bool(set(_raw_token_seq(text)) & CONTAINMENT_CUES)
+    between = tokens[j + 1:index]
+    if any(t in _RELATIVE_MARKERS for t in between):
+        return not _crosses_relative(tokens, j, index, container_tokens)
+    allowed = _SUBJECT_FILLER | _POSSESSIVE_PART_HEADS | _POSSESSIVE_MODIFIERS
+    # A coordinated predicate shares the same subject ("Harbor provides X
+    # and includes Y"): what follows the conjunction is that predicate's own.
+    for k in range(len(between) - 1, -1, -1):
+        if between[k] in {"and", "but"}:
+            between = between[k + 1:]
+            break
+    trimmed = list(between)
+    while trimmed and trimmed[-1] in _SUBJECT_FILLER:
+        trimmed.pop()
+    if (trimmed and trimmed[0] in {"the", "a", "an"}
+            and trimmed[-1] in _POSSESSIVE_PART_HEADS):
+        return True
+    return all(t in allowed or t[-1:].isdigit() for t in between)
+
+
+def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
+    """Does a contrastive/negating marker sit between a cue and its named end?"""
+    for k in range(start + 1, end):
+        token = tokens[k]
+        if token not in _CONTAINMENT_CONTRAST:
+            continue
+        # "not only X" is additive, not a negation of X.
+        if (token == "not" and k + 1 < len(tokens)
+                and tokens[k + 1] in {"only", "just"}):
+            continue
+        return True
+    return False
+
+
+def _contrast_before(tokens: Sequence[str], position: int) -> bool:
+    """Does a contrast marker open the clause before ``position``?
+
+    Scans back to the clause start, not a fixed window: a modifier can sit
+    between `unlike` and the name, and so can a long noun phrase ("Unlike the
+    older enterprise products in our portfolio like Harbor, Acme contains …").
+    """
+    return any(t in _CONTAINMENT_CONTRAST for t in tokens[:position])
+
+
+def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
+    """Does a conditional / time-subordinate clause attach to this cue?
+
+    Bounded to the clause around the cue: a later relative clause's `when`
+    ("inside it is salience decay, which lowers a claim's weight when nothing
+    references it") does not make the containment conditional.
+    """
+    tail = tokens[start:start + 8]
+    # A relative clause opens its own scope: a `when` inside "which lowers
+    # weight when unused" does not condition the containment claim.
+    for k, token in enumerate(tail):
+        if token in {"which", "that", "who", "whose", "whom"}:
+            tail = tail[:k]
+            break
+    if any(t in _CONTAINMENT_POST_CONDITIONAL for t in tail):
+        return True
+    return any(tail[k] in {"as", "so"} and tail[k + 1] == "long"
+               for k in range(len(tail) - 1))
+
+
+def _states_containment(embed_list: Mapping, part: Mapping,
+                        part_name: object,
+                        container_name: object) -> str | None:
+    """The ANCHORED, DIRECTIONAL containment cue the document states.
+
+    The single-candidate band's second evidence arm: the part has 0 shared items
+    with the candidate container, yet the document states the containment (a
+    cross-sentence "the newest capability inside it is X").
+
+    Three traps this arm must not fall into (all measured on `#14910`):
+
+    * **a cue word alone is not a statement** — "Quickstart includes search and
+      export" bound `Harbor contains Quickstart` on a bare co-mention;
+    * **a demonstrative is not the container** — "a key part of this roadmap" /
+      "belongs to this team" bound via `this`;
+    * **direction matters** — "Quickstart contains Harbor" states the INVERSE of
+      `Harbor contains Quickstart`, and "includes …, unlike Harbor" is not a
+      containment statement about Harbor at all.
+
+    So a cue counts only in ONE sentence that also names the candidate container
+    (or, in the part's OWN item, an object pronoun right after the cue: "inside
+    it"), with the ends on the side the cue states. Direction: prepositional
+    cues (`inside`/`within`/`contained`/`part of`/`belongs to`) put the container
+    AFTER the cue; verb cues (`contains`/`includes`/`hasPart`/…) put the
+    container BEFORE it and the part AFTER it.
+    """
+    part_items = set(part.get("items") or ())
+    part_tokens = _content_set(part_name)
+    container_tokens = _content_set(container_name)
+    if not part_tokens or not container_tokens:
+        return None
+    for item_index, item in _batch_items(embed_list):
+        own_item = item_index in part_items
+        _text = str(item.get("content") or "")
+        # Protect periods inside decimals / abbreviations from the sentence
+        # split ("Harbor v2.0 contains Quickstart", "Harbor Inc. contains …").
+        _text = re.sub(r"(?<=\d)\.(?=\d)", "\u2024", _text)
+        _text = re.sub(r"\b(Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)[.]",
+                       "\\1\u2024", _text, flags=re.IGNORECASE)
+        _text = re.sub(r"\b([ei])[.]g[.]", "\\1\u2024g\u2024", _text,
+                       flags=re.IGNORECASE)
+        _text = re.sub(r"\b([ei])[.]e[.]", "\\1\u2024e\u2024", _text,
+                       flags=re.IGNORECASE)
+        pieces = re.split(r"([.!?;]+|\n+)", _text)
+        for piece_index in range(0, len(pieces), 2):
+            chunk = pieces[piece_index].replace("\u2024", ".")
+            delimiter = (pieces[piece_index + 1]
+                         if piece_index + 1 < len(pieces) else "")
+            # An interrogative or negated/hedged/conditional clause states no fact.
+            if "?" in delimiter:
+                continue
+            sentence_tokens = _raw_token_seq(chunk)
+            if not sentence_tokens:
+                continue
+            sentence_set = _token_set_with_possessives(sentence_tokens)
+            # Presence is SENTENCE-wide so the anaphor/wrong-side guards can
+            # see a container named in another clause ("Quickstart is part of
+            # it, and Harbor is a product" must NOT hook the anaphor to Harbor);
+            # the anchored windows below are CLAUSE-bounded.
+            container_present = container_tokens <= sentence_set
+            part_present = part_tokens <= sentence_set
+            clause_spans = []
+            for clause in _split_clauses(
+                    chunk, part_tokens | container_tokens):
+                ctoks = _raw_token_seq(clause)
+                if not ctoks:
+                    continue
+                clause_spans.append((
+                    ctoks,
+                    _anchors_at(ctoks, container_tokens)
+                    if container_present else [],
+                    _anchors_at(ctoks, part_tokens) if part_present else [],
+                ))
+            for tokens, container_at, part_at, index, token in (
+                    (ctoks, cat, pat, i, tok)
+                    for ctoks, cat, pat in clause_spans
+                    for i, tok in enumerate(ctoks)):
+                if token not in CONTAINMENT_CUES and token not in CONTAINMENT_CUES_ANCHORED:
+                    continue
+                # `part` alone is ordinary prose ("plays a part", "for the most
+                # part"): only the phrase `part of` states containment.
+                if (token == "part"
+                        and (index + 1 >= len(tokens)
+                             or tokens[index + 1] != "of")):
+                    continue
+                # Negation / conditional / hedge BEFORE the cue ("does not
+                # contain", "no longer contains", "if Harbor contains", "may
+                # or may not contain") makes the statement non-asserted.
+                before = tokens[:index]
+                subordinate_phrase = any(
+                    k + 2 < len(tokens)
+                    and tokens[k + 2] == "as"
+                    and ((tokens[k] == "as" and tokens[k + 1] in {"long", "soon"})
+                         or (tokens[k] == "so" and tokens[k + 1] == "long"))
+                    for k in range(len(before)))
+                if (subordinate_phrase
+                        or any(t in _CONTAINMENT_BLOCK_BEFORE for t in before)):
+                    continue
+                # A trailing conditional/hedge governs the whole claim ("Harbor
+                # contains Quickstart if the plan ships" / "whenever …").
+                if _trailing_conditional(tokens, index + 1):
+                    continue
+                is_verb = token in _CONTAINMENT_VERB_CUES
+                # `contained` / `included` / `comprised` are passive only in
+                # `… in/by/within …`; active voice ("Harbor contained
+                # Quickstart") is a verb cue with the container BEFORE it, and
+                # "Quickstart contained Harbor" must not invert into Harbor ⊃
+                # Quickstart.
+                if token in {"contained", "included", "comprised"}:
+                    passive = (index + 1 < len(tokens)
+                               and tokens[index + 1] in {"in", "by", "within"})
+                    is_verb = not passive
+                # An object pronoun right after the cue (never a demonstrative),
+                # and only in the part's own item so its subject is this part.
+                closing_anaphor = any(
+                    t in CONTAINMENT_ANAPHORA
+                    for t in tokens[index + 1:index + 3])
+                anaphor = own_item and closing_anaphor
+                if is_verb:
+                    container_before = any(
+                        0 <= index - j <= 8
+                        and not _contrast_before(tokens, j)
+                        and _subject_span_ok(tokens, index, j,
+                                             container_tokens)
+                        for j in container_at)
+                    # Passive locative fronting ("In Harbor, Quickstart is
+                    # included"): container inside the locative PP before the
+                    # part, with a passive auxiliary between part and cue.
+                    _AUX = {"is", "are", "was", "were", "be", "been", "being",
+                            "also", "typically", "usually", "commonly", "now",
+                            "then", "fully", "generally"}
+                    _LOC_PREPS = {"in", "inside", "within", "on", "at"}
+                    passive_fronted = (
+                        token in {"included", "contained", "comprised"}
+                        and any(
+                            0 <= index - j <= 8
+                            and any(
+                                tokens[k] in _LOC_PREPS
+                                and all(
+                                    t in _POSSESSIVE_MODIFIERS
+                                    | {"the", "a", "an"}
+                                    for t in tokens[k + 1:j])
+                                for k in range(j))
+                            and not _contrast_before(tokens, j)
+                            and any(
+                                j < p < index
+                                and all(t in _AUX
+                                        for t in tokens[p + 1:index])
+                                for p in part_at)
+                            for j in container_at))
+                    subject_it = (
+                        index > 0
+                        and tokens[index - 1] in {"it", "itself"}
+                        and container_present)
+                    part_after_at = [j for j in part_at
+                                     if 0 < j - index <= 8
+                                     and not _contrast_between(tokens, index, j)
+                                     and not _crosses_relative(
+                                         tokens, index, j, part_tokens)]
+                    part_after = bool(part_after_at)
+                    # An anaphor is not a part anchor when the part is already
+                    # named on the WRONG side (co-subject): "Harbor and
+                    # Quickstart include it" / "Harbor, like Quickstart,
+                    # includes it" are not Harbor containing Quickstart.
+                    anaphor_ok = anaphor and not (part_present and not part_after)
+                    if (container_before or passive_fronted or subject_it) \
+                            and (part_after or anaphor_ok or passive_fronted):
+                        return token
+                else:
+                    # Prepositional cues take the container as their IMMEDIATE
+                    # object (a small noun phrase): a container inside a later
+                    # relative/subordinate clause ("part of the suite that
+                    # includes Harbor") is not the cue's object.
+                    container_after = any(
+                        0 < j - index <= 4
+                        and all(t in _PREP_OBJECT_ALLOWED
+                                for t in tokens[index + 1:j])
+                        and not _contrast_between(tokens, index, j)
+                        and not _crosses_relative(tokens, index, j,
+                                                  container_tokens)
+                        for j in container_at)
+                    part_ok = (part_present
+                               and (any(0 < index - j <= 8
+                                        and _subject_span_ok(
+                                            tokens, index, j, part_tokens)
+                                        for j in part_at)
+                                    or any(0 < j - index <= 8
+                                           and not _contrast_between(
+                                               tokens, index, j)
+                                           and not _crosses_relative(
+                                               tokens, index, j, part_tokens)
+                                           for j in part_at)))
+                    if container_after and part_ok:
+                        return token
+                    # An anaphor cannot override a named container explicitly on
+                    # the WRONG side of the cue: "Harbor belongs to it" says
+                    # Harbor is the part — the inverse of Harbor containing it.
+                    # It also needs the part NAMED in the sentence: the item
+                    # being about the part does not make its subject the part
+                    # ("The admin can find settings inside it.").
+                    # Possessive `its` may refer back to a container named
+                    # earlier in the SAME clause ("Harbor ships Quickstart as
+                    # part of its offering"); a bare `it` in another clause
+                    # ("… part of it, and Harbor is a product") stays blocked.
+                    its_backref = (
+                        closing_anaphor
+                        and any(jc < jp for jc in container_at
+                                for jp in part_at))
+                    if ((anaphor or its_backref) and part_ok
+                            and not (container_present and not container_after
+                                     and not its_backref)):
+                        return token
+    return None
 
 
 def _dispatch_part_of(
@@ -1506,9 +1936,14 @@ def _dispatch_part_of(
             not single_candidate
             and int(candidates[0]["shared_items"])
             > int(candidates[1]["shared_items"]))
+        containment_cue = (
+            _states_containment(embed_list, part, part.get("name"),
+                                candidates[0].get("name"))
+            if single_candidate and int(candidates[0]["shared_items"]) == 0
+            else None)
         has_document_evidence = (
             int(candidates[0]["shared_items"]) > 0
-            or _states_containment(embed_list, part))
+            or containment_cue is not None)
         choice: dict = {}
         if store_backed:
             offered = [str(c["name"])
@@ -1591,9 +2026,10 @@ def _dispatch_part_of(
                 if answer is None or answer == NONE:
                     stats["held"] += 1
                     if answer is None and single_candidate and not has_document_evidence:
-                        why = ("no document-context evidence: the document only "
+                        why = ("no document-context evidence: the document "
                                "mentions this part beside its one declared "
-                               "container candidate and states no containment")
+                               "container candidate but states no anchored "
+                               "containment")
                     elif answer is None:
                         why = ("ambiguous parent: the document names more than "
                                "one declared container and none leads on context")
@@ -1636,6 +2072,9 @@ def _dispatch_part_of(
                 scope_note = ("cross-document: the parent already exists in the "
                               f"graph ({store_id}) and this document names no "
                               "container; ")
+            elif containment_cue:
+                scope_note = (f"document context: {cand['shared_items']} shared "
+                              f"item(s); containment cue {containment_cue!r}; ")
             else:
                 scope_note = (f"document context: {cand['shared_items']} shared "
                               "item(s); ")
@@ -1664,18 +2103,233 @@ REUSE_CUES: frozenset[str] = frozenset({
     "consumed", "once",
 })
 
-#: Words that STATE a containment relationship. Used ONLY when a single
-#: declared container candidate shares NO batch item with the part — the
-#: co-mention case a bare candidate count cannot tell from a cross-sentence
-#: containment. Closed set: conservative enough that a mere "X and Y were
-#: mentioned" control carries none of them, while the cross-sentence and
-#: cross-paragraph tiers ("... inside it ...") state it.
+#: Unambiguous PREPOSITIONAL containment cues (the part is the contained end
+#: and the container follows the cue: "inside it", "within Harbor", "contained
+#: in Harbor"). Used ONLY when a single declared container candidate shares NO
+#: batch item with the part — never on a bare co-mention.
 CONTAINMENT_CUES: frozenset[str] = frozenset({
-    "inside", "within", "contains", "contain", "contained", "includes",
-    "include", "included", "comprise", "comprises", "comprised", "consists",
-    "consisting", "composed", "comprising", "belongs", "belong", "haspart",
-    "partof", "part",
+    "inside", "within", "contained",
 })
+
+#: Anchored cues: require a same-sentence anchor to the candidate (its name on
+#: the side the cue states, or an object pronoun right after the cue in the
+#: part's own item) AND the direction to agree. `haspart`/`partof` are the
+#: tokeniser's real lowercase spellings of `hasPart`/`partOf` (a bare `hasp`
+#: matched nothing).
+CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
+    "includes", "include", "included", "comprise", "comprises", "comprised",
+    "consists", "consisting", "composed", "comprising", "belongs", "belong",
+    "contains", "contain", "haspart", "partof", "part",
+})
+
+#: Verb-side cues: the container is the SUBJECT (before the cue) and the part
+#: the object (after it) — "Harbor contains Quickstart", not the inverse.
+_CONTAINMENT_VERB_CUES: frozenset[str] = frozenset({
+    "contains", "contain", "contained", "includes", "include", "included",
+    "haspart", "comprise", "comprises", "comprised", "consists",
+    "consisting", "composed", "comprising",
+})
+
+#: Negation / conditional / hedge tokens BEFORE a cue that make the clause
+#: non-asserted: "Harbor does not contain Quickstart", "If Harbor contains …".
+_CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
+    "not", "no", "never", "cannot", "without", "neither", "nor", "none",
+    "if", "whether", "unless", "may", "might", "could", "would",
+    # Failure / refusal / absence constructions: "fails to contain",
+    # "unable to include", "refuses to include", "lacks".
+    "fail", "fails", "failed", "failing", "unable", "refuse", "refuses",
+    "refused", "refusing", "lack", "lacks", "lacked", "lacking",
+    # Modal / reportative hedges: a hedged clause asserts no containment fact.
+    "can", "likely", "unlikely", "probably", "possibly", "perhaps", "should",
+    "shall", "ought", "must", "seem", "seems", "seemed", "appear", "appears",
+    "appeared", "reportedly", "allegedly", "alleged", "said", "claim",
+    "claims", "claimed", "claiming", "rarely", "seldom", "hardly",
+    "barely", "nowhere", "supposedly", "expected", "believed", "thought",
+    "considered", "apparently", "seemingly", "ostensibly",
+    # Leading conditional / subordinate clauses: "When Harbor contains …",
+    # "While Harbor contains …" — a conditional premise states no fact.
+    "when", "whenever", "until", "provided", "assuming", "wherever",
+    "while", "whereas", "although", "though", "once",
+})
+
+#: Contrastive / negating markers between a cue and its named end — "Harbor
+#: includes search and export, unlike Quickstart" states Quickstart is NOT
+#: included, and "inside Harbor is not Quickstart" negates the containment.
+_CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
+    "unlike", "except", "excluding", "than", "not", "no", "never",
+    "cannot", "without", "neither", "nor", "none",
+    # "contains many features instead of / rather than Quickstart", "includes
+    # nothing like Quickstart".
+    "instead", "rather", "apart", "nothing",
+    # Subordinate-clause conjunctions between a cue and an anchor: "Harbor
+    # contains search while Quickstart is separate", "contains everything but
+    # Quickstart", and comparators "Acme, like Harbor, contains Quickstart".
+    "while", "whereas", "although", "though", "but", "like", "similar", "with",
+    # Leading contrast phrases: "In contrast to Harbor, …", "Compared with
+    # Harbor, …", "As opposed to Harbor, …", "Different from Harbor, …".
+    "contrast", "compared", "opposed", "different", "versus", "vs",
+})
+
+#: Trailing conditional/hedge tokens that make the whole claim non-asserted
+#: ("Harbor contains Quickstart if the plan ships" / "whenever …").
+_CONTAINMENT_POST_CONDITIONAL: frozenset[str] = frozenset({
+    "if", "whether", "unless", "may", "might", "could", "would",
+    "when", "whenever", "until", "provided", "assuming", "wherever",
+    "reportedly", "allegedly", "supposedly", "apparently", "seemingly",
+    "ostensibly", "perhaps", "probably", "possibly", "likely", "unlikely",
+})
+
+
+#: Object pronouns that can stand for the candidate container in an anaphoric
+#: containment phrase ("the newest capability inside it is X"). ⛔ Demonstratives
+#: (`this`/`that`/`these`/`those`) and the plural `them` are deliberately
+#: ABSENT — "a key part of this roadmap", "belongs to this team" and "belongs
+#: to them" are not statements about the candidate container.
+CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
+    "it", "itself", "its",
+})
+
+
+#: Clause boundary inside a sentence: a comma/semicolon introducing a
+#: coordinating or subordinating conjunction. A cue's anchor must sit in the
+#: SAME clause — "Harbor contains features, and Quickstart is separate" states
+#: no containment of Quickstart. Deliberately NOT a bare comma (appositives:
+#: "Harbor, the catalog product, contains Quickstart") nor a bare conjunction
+#: (coordinated objects: "Harbor contains search and Quickstart").
+_CLAUSE_BREAK_RE = re.compile(
+    r"(;"
+    r"|,\s*(?:and|but|while|whereas|although|though|yet|however|nor|or)\b"
+    r"|:|—|–"
+    r"|,"
+    r"|(?<![A-Za-z0-9_])"
+    r"(?:and|but|while|whereas|although|though|yet|however|nor|or)"
+    r"(?![A-Za-z0-9_]))",
+    re.IGNORECASE)
+
+#: Tokens that make a `, and`/`, or` follower a real clause rather than a
+#: serial-comma list item ("search, export, and Quickstart").
+_CLAUSE_VERB_HINTS: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "has", "have", "had", "do", "does", "did", "will", "would",
+    "can", "could", "may", "might", "must", "shall", "should",
+})
+
+
+#: Determiners/prepositions before a plural noun (`for teams`, `in all
+#: tiers`) — an `-s` token there is a noun, not a 3rd-person verb.
+_BEFORE_NOUN_S: frozenset[str] = frozenset({
+    "for", "in", "of", "all", "the", "a", "an", "on", "with", "to",
+    "by", "from", "at", "its", "their", "our", "his", "her", "any",
+    "some", "these", "those", "several", "many", "most", "each",
+    "every", "no", "other",
+})
+
+#: Fronted conditional/subordinate starters whose full clause governs the
+#: main clause (a reduced adjunct like "Once installed" does not).
+_CONDITIONAL_STARTERS: frozenset[str] = frozenset({
+    "if", "unless", "when", "whenever", "once", "while", "whereas",
+    "although", "though", "provided", "assuming", "until", "wherever",
+    "as",
+})
+
+
+def _looks_like_verb(token: str, tokens: Sequence[str], i: int,
+                     anchors: frozenset[str] = frozenset()) -> bool:
+    """Broad finite-verb signal for a conjunct follower: known auxiliaries /
+    cues plus ordinary 3rd-person, past and participial endings ("provides",
+    "handles", "generated"). A final `-s` word, one after a preposition /
+    determiner, or a part/collection head ("Quickstart features designed") is
+    a noun, not a finite verb."""
+    if token in _CLAUSE_VERB_HINTS or token in _CONTAINMENT_VERB_CUES:
+        return True
+    if token in _POSSESSIVE_PART_HEADS:
+        return False
+    nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+    if len(token) >= 4 and token.endswith("ed"):
+        if nxt in anchors:
+            return False
+        return nxt not in {"for", "by", "in", "of", "with", "to", "from",
+                           "at", "on", "that", "which"}
+    if len(token) >= 4 and token.endswith("ing"):
+        return nxt not in _POSSESSIVE_PART_HEADS and nxt not in anchors
+    return bool(len(token) >= 4 and token.endswith("s")
+                and not token.endswith(("ss", "'s"))
+                and nxt is not None
+                and (i == 0 or (tokens[i - 1] not in _BEFORE_NOUN_S
+                                and not tokens[i - 1].endswith("s"))))
+
+
+#: Tokens that open a leading subordinate / adjunct phrase closed by a comma
+#: ("Once installed, Harbor contains …"; "In addition to Harbor, Acme …").
+_LEADING_PHRASE_STARTERS: frozenset[str] = frozenset({
+    "in", "besides", "with", "for", "on", "from", "by", "at", "as",
+    "building", "including", "given", "after", "before", "during",
+    "through", "without", "regarding", "concerning", "considering",
+    "when", "whenever", "once", "while", "whereas", "although",
+    "though", "if", "unless", "provided", "assuming", "until",
+    "wherever", "unlike", "like", "except", "excluding",
+})
+
+
+def _split_clauses(chunk: str,
+                   anchors: frozenset[str] = frozenset()) -> list[str]:
+    """Clause-bounded pieces of a sentence.
+
+    * `;` always splits.
+    * A conjunction (with or without a comma) splits ONLY when the follower
+      carries a finite verb (or its own containment cue); otherwise it is a
+      list/coordination item ("Harbor contains search, export, and Quickstart")
+      and stays in the cue's clause.
+    * A bare comma splits only when it closes a LEADING contrast phrase
+      ("Unlike Acme, Harbor contains …"); an appositive comma never splits.
+    * A dash/colon splits only when the follower carries a verb and the left
+      side already holds a cue (so "Harbor — a product — contains X" stays).
+    """
+    parts = _CLAUSE_BREAK_RE.split(chunk)
+    clauses = [parts[0]]
+    for i in range(1, len(parts), 2):
+        delimiter, following = parts[i], parts[i + 1]
+        follow = _raw_token_seq(following)
+        has_finite = any(_looks_like_verb(t, follow, k, anchors)
+                         for k, t in enumerate(follow))
+        bare = delimiter.strip()
+        if bare == ";":
+            split = True
+        elif bare in {":", "—", "–"}:
+            left_tokens = set(_raw_token_seq(clauses[-1]))
+            split = has_finite and bool(
+                left_tokens & (CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED))
+        elif bare == ",":
+            left = _raw_token_seq(clauses[-1])
+            if not left or (left[0] in {"in", "inside", "within"}
+                            and (len(left) <= 2
+                                 or any(_anchor_matches(t, anchors)
+                                        for t in left))):
+                split = False
+            elif left[0] in _CONDITIONAL_STARTERS:
+                # A reduced adjunct ("Once installed", "When configured") is
+                # discarded and the main clause asserts; a full subordinate
+                # clause ("If the plan ships", "When Harbor contains …") stays
+                # attached so the block-before guard sees its subordinator.
+                split = len(left[1:]) <= 1
+            else:
+                split = left[0] in _LEADING_PHRASE_STARTERS
+        else:
+            # A bare conjunction at the START of the sentence has no left
+            # clause to split from; keeping it in-clause lets the leading-
+            # conditional guard ("While Harbor contains …") see it. A follower
+            # that starts with the verb/cue is a coordinated predicate sharing
+            # the same subject ("Harbor provides X and includes Y").
+            starts_verb = bool(follow) and (
+                follow[0] in _CONTAINMENT_VERB_CUES
+                or _looks_like_verb(follow[0], follow, 0, anchors))
+            split = (has_finite and bool(_raw_token_seq(clauses[-1]))
+                     and not starts_verb)
+        if split:
+            clauses.append(following)
+        else:
+            clauses[-1] = clauses[-1] + " " + delimiter + " " + following
+    return clauses
 
 
 # ── 2. declared pack relations — domain/range-constrained closed choice ────

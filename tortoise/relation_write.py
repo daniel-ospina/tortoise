@@ -166,11 +166,12 @@ ACCOUNTING
 ----------
 ``written + dropped + folded`` reconciles with the stated population, on EVERY
 arm — including the four where it did not (#11548 round 3 P2 + review F3) — with
-TWO disclosed exceptions, named in the last two bullets and repeated here so the
-headline cannot be read as unqualified: two statements that the ORIENTATION leg
-(``#14304``) or an effective-spelling dedup (a containment re-predication beside
-the same declared spelling) folds into one edge report ``written=1`` for a
-stated population of ``2``.
+TWO disclosed exceptions, named in the bullets below and repeated here so the
+headline cannot be read as unqualified: (a) two statements that the ORIENTATION
+leg (``#14304``) folds into one edge, and (b) two CONTAINMENT spellings over one
+pair that the containment re-predication leg unifies (``contains`` / ``hasPart``
+/ ``partOfSprint``), each report ``written=1`` for a stated population of
+``2``.
 
 * a refused edge that carried a fold reports one drop per LOST MEANING (never a
   bare "1 drop" for two statements);
@@ -210,14 +211,20 @@ stated population of ``2``.
   sentence, not the count.
 * ⚠️ THE EFFECTIVE-SPELLING DEDUP IS THE SECOND SUCH CASE, and is
   ORDER-DEPENDENT the same way: two statements that resolve to the SAME
-  effective spelling — a containment re-predicated to the pack's declared
-  containment (``contains`` → ``partOfSprint``) beside a statement already
-  spelled ``partOfSprint`` — plan ONE edge. The kept edge carries the effective
-  ``label``; in the order where the second statement's verb equals that label
-  ``_fold_onto`` records NO fold (``written=1, dropped=0, folded=0`` for a
-  population of ``2``), and in the other order the second verb is recorded as a
+  effective spelling — a re-predicated verb beside a statement already spelled
+  the declared way — plan ONE edge. The kept edge carries the effective
+  `label`; in the order where the second statement's verb equals that label
+  `_fold_onto` records NO fold (`written=1, dropped=0, folded=0` for a
+  population of `2`), and in the other order the second verb is recorded as a
   fold of the declared spelling. The graph result is identical in both orders;
-  only this receipt's accounting differs.
+  only this receipt's accounting differs. ⚠️ TWO containment spellings over
+  one pair (`contains`, `hasPart`, `partOfSprint` …) are ONE containment fact
+  once the declaration/orientation leg re-predicates them to the SAME
+  effective spelling, so they dedupe with `folded=0` in EITHER input order,
+  exactly like a literal repeat — `written=1, dropped=0, folded=0` for two
+  stated relations is intended here, not a lost meaning. Two containment verbs
+  a declaration NEVER unified (`contains` + `decomposesInto` on unconstrained
+  kinds) are a real fold and stay named on `RelationEdge.folded`.
 
 RESIDUALS THIS LEG DOES NOT CLOSE (measured, not assumed)
 ---------------------------------------------------------
@@ -444,7 +451,8 @@ def _produces_is_active(predicate: object) -> bool:
 
 def _meaning_orientation_outcome(predicate: object, semantics: object,
                                  src_kind: str | None,
-                                 dst_kind: str | None) -> str | None:
+                                 dst_kind: str | None,
+                                 registry: object = None) -> str | None:
     """The meaning's verdict on this STATED pair.
 
     Returns ``as_asked`` / ``reversed_orientation`` (or ``None`` when nothing
@@ -478,7 +486,9 @@ def _meaning_orientation_outcome(predicate: object, semantics: object,
             return None
         if meaning == "produces" and _produces_is_active(predicate):
             return ORIENTATION_REVERSED
-        pairs = (declared_relation_pairs_by_meaning() or {}).get(meaning)
+        pairs = ((declared_relation_pairs_by_meaning(registry)
+                  if registry is not None
+                  else declared_relation_pairs_by_meaning()) or {}).get(meaning)
         if not pairs:
             return None
         verdict = orient_declared_pair(
@@ -879,7 +889,8 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                           semantics: str | None = None,
                           stated_kinds: tuple[str | None, str | None] | None = None,
                           stated_names: tuple[str | None, str | None] | None = None,
-                          pair_names: tuple[str | None, str | None] | None = None
+                          pair_names: tuple[str | None, str | None] | None = None,
+                          registry: object = None
                           ) -> dict | None:
     """The DECLARED-orientation correction for this stated pair, or ``None``.
 
@@ -957,7 +968,7 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                 stated_kinds if stated_kinds is not None
                 else (src_kind, dst_kind))
             outcome = _meaning_orientation_outcome(
-                predicate, semantics, _st_src, _st_dst)
+                predicate, semantics, _st_src, _st_dst, registry)
             if outcome == ORIENTATION_REVERSED:
                 # The current pair is either the STATED order (the usual case)
                 # or the already-swapped one (an extractor-preoriented record
@@ -973,8 +984,10 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                     or pair_names is None
                     or tuple(pair_names) == tuple(stated_names))
                 if _in_stated_order:
-                    pairs = ((declared_relation_pairs_by_meaning() or {})
-                             .get(canonical_meaning)) or ()
+                    pairs = ((declared_relation_pairs_by_meaning(registry)
+                              if registry is not None
+                              else declared_relation_pairs_by_meaning()) or {}) \
+                        .get(canonical_meaning) or ()
                     if _produces_is_active(predicate):
                         # the passive row's pair is stated product -> producer;
                         # the active word places producer -> product.
@@ -1196,8 +1209,16 @@ def _containment_kind_eq(left: object, right: object) -> bool:
     return a.rpartition(":")[2] == b.rpartition(":")[2]
 
 
+#: Sentinel for `_containment_orientation(..., declarations=...)`: OMITTED means
+#: "read the process-wide catalog" (the legacy 3-arg callers, notably
+#: ``extractor_v2``), while an explicit ``None``/``[]`` ABSTAINS — so a caller
+#: that scoped its own catalog seam never silently falls back to the global one.
+_CONTAINMENT_DECLARATIONS_UNSET: object = object()
+
+
 def _containment_orientation(
     predicate: str, src_kind: str | None, dst_kind: str | None,
+    declarations: object = _CONTAINMENT_DECLARATIONS_UNSET,
 ) -> tuple[dict | None, str] | None:
     """Declaration-driven orientation for a CONTAINMENT statement.
 
@@ -1227,7 +1248,7 @@ def _containment_orientation(
         from .connection_dispatch import (
             CONTAINER_FIRST,
             CONTAINMENT_DIRECTION,
-            containment_declarations,
+            PART_FIRST,
         )
         from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
@@ -1238,10 +1259,13 @@ def _containment_orientation(
     if not (isinstance(src_kind, str) and src_kind.strip()
             and isinstance(dst_kind, str) and dst_kind.strip()):
         return None
-    try:
-        declarations = containment_declarations()
-    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
-        return None
+    if declarations is _CONTAINMENT_DECLARATIONS_UNSET:
+        try:
+            from .connection_dispatch import containment_declarations
+
+            declarations = containment_declarations()
+        except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+            return None
     if not declarations:
         return None
     # What the STATED spelling claims: container end and part end.
@@ -1269,9 +1293,10 @@ def _containment_orientation(
         declared_container_is_src = not claimed_container_is_src
     else:
         declared_container_is_src = claimed_container_is_src
-    decl_direction = CONTAINMENT_DIRECTION.get(match.predicate, CONTAINER_FIRST)
-    # The declared predicate's own written order fixes which end is written first.
-    want_src_is_container = decl_direction == CONTAINER_FIRST
+    # The declaration's OWN written order fixes which end is written first —
+    # read from the declaration row (which stage 3 also reads), never re-derived
+    # from a second lookup that can disagree with a `partOf` hierarchy row.
+    want_src_is_container = match.written_as == CONTAINER_FIRST
     swap = want_src_is_container != declared_container_is_src
     if not swap and predicate == match.predicate:
         return None
@@ -1286,8 +1311,14 @@ def _containment_orientation(
             "evidence": ("declared-containment"
                          if not reversed_vs_decl
                          else "declared-containment-reversed"),
-            "declaredFor": [{"fromKind": match.container_kind,
-                             "toKind": match.part_kind}],
+            # `declaredFor` carries the declaration in its own WRITTEN order —
+            # a `partOf` row is (part, container) exactly as the pack row spells
+            # it, never re-ordered to container-first.
+            "declaredFor": (
+                [{"fromKind": match.part_kind, "toKind": match.container_kind}]
+                if match.written_as == PART_FIRST
+                else [{"fromKind": match.container_kind,
+                       "toKind": match.part_kind}]),
             "message": (
                 f"containment '{predicate}' ({src_kind} -> {dst_kind}) is "
                 f"re-oriented to the declared containment "
@@ -1300,6 +1331,7 @@ def _containment_orientation(
 def _fold_onto(
     edges: list[RelationEdge], kept_at: int, stated_predicate: str,
     *, stated_qualifier: str | None = None,
+    effective_predicate: str | None = None,
 ) -> None:
     """Record a second, DIFFERENT stated verb absorbed by the edge at ``kept_at``.
 
@@ -1336,6 +1368,29 @@ def _fold_onto(
     kept_label = (kept_base if kept.qualifier is None
                   else f"{kept_base}:{kept.qualifier}")
     if label == kept_label or label in kept.folded:
+        return
+    # Two CONTAINMENT spellings over the same pair (`contains` / `hasPart` /
+    # `partOfSprint`) are ONE fact once the declaration or the orientation leg
+    # has re-predicated them to the SAME effective spelling: then it is not a
+    # lost second meaning. Without this the plan was input-order dependent —
+    # `[card contains S, S partOfSprint card]` recorded no fold, the reverse
+    # order recorded `contains` as folded.
+    # ⛔ Only when they actually resolve to the same effective spelling. Two
+    # undeclared containment verbs over one pair (`contains` +
+    # `decomposesInto` on unconstrained kinds) were NEVER unified by a
+    # declaration: the second is a distinct stated verb folded onto the first
+    # edge and must be NAMED, or the receipt reads `written=1, dropped=0,
+    # folded=0` for two statements with an input-order-dependent keeper.
+    try:
+        from .connection_dispatch import CONTAINMENT_DIRECTION
+        both_containment = (stated_predicate in CONTAINMENT_DIRECTION
+                            and kept.stated_predicate in CONTAINMENT_DIRECTION)
+    except Exception:  # noqa: BLE001, RUF100 — a cue read must not raise
+        both_containment = False
+    effective = (effective_predicate
+                 if effective_predicate is not None else stated_predicate)
+    if (both_containment and stated_qualifier == kept.qualifier
+            and effective == kept_base):
         return
     edges[kept_at] = dataclasses.replace(
         kept, folded=(*kept.folded, label))
@@ -1584,6 +1639,11 @@ def plan_relation_edges(
     #: row and answering differently for two rows of one capture.
     declared_pairs: dict | None = None
     declared_pairs_read = False
+    #: The containment declarations, read ONCE against the SAME catalog seams
+    #: (`declared`/`registry`) the rest of the plan reads — the leg must not
+    #: consult the process-wide catalog when the caller named another one.
+    containment_rows: list | None = None
+    containment_rows_read = False
     #: #15642 — the pairs the narrative states as `serves`, as ``(provider,
     #: consumer)``. `"Y serves X"` and `"X dependsOn Y"` are ONE fact from
     #: opposite ends, so the second spelling must not be written as well: it
@@ -1738,7 +1798,8 @@ def plan_relation_edges(
             # `stated_src`/`stated_dst`) answers the same question as a direct
             # plan (#15674 review P2).
             _orient_outcome = _meaning_orientation_outcome(
-                predicate, semantics, _guard_src_kind, _guard_dst_kind)
+                predicate, semantics, _guard_src_kind, _guard_dst_kind,
+                registry)
             _expected_realises = (
                 (_guard_dst_id, _guard_src_id)
                 if _orient_outcome == "reversed_orientation"
@@ -1807,9 +1868,21 @@ def plan_relation_edges(
             try:
                 from .relation_guards import declared_relation_pairs
 
-                declared_pairs = declared_relation_pairs()
+                declared_pairs = (declared_relation_pairs(registry)
+                                  if registry is not None
+                                  else declared_relation_pairs())
             except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
                 declared_pairs = None
+        if not containment_rows_read:
+            containment_rows_read = True
+            try:
+                from .connection_dispatch import containment_declarations
+
+                containment_rows = containment_declarations(
+                    declared_pairs if declared_pairs is not None else {},
+                    hierarchy=declared_edges)
+            except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+                containment_rows = None
         _abstain_ownership = _subject_or_unresolved_ownership_abstain(
             predicate, src_kind, dst_kind)
         orientation = (_declared_orientation(predicate, src_kind, dst_kind,
@@ -1819,7 +1892,8 @@ def plan_relation_edges(
                                                            _guard_dst_kind),
                                              stated_names=(_guard_src,
                                                            _guard_dst),
-                                             pair_names=(src, dst))
+                                             pair_names=(src, dst),
+                                             registry=registry)
                        if (declared_pairs is not None and not _abstain_ownership)
                        else None)
         if orientation is not None:
@@ -1843,10 +1917,11 @@ def plan_relation_edges(
                     orientation = participates
                     src_id, dst_id = dst_id, src_id
                     src_kind, dst_kind = dst_kind, src_kind
-                elif (declared_pairs is not None
+                elif (declared_pairs is not None and containment_rows
                       and (semantics is None or not semantics.strip()
                            or semantics.strip().casefold() == "haspart")):
-                    containment = _containment_orientation(predicate, src_kind, dst_kind)
+                    containment = _containment_orientation(
+                        predicate, src_kind, dst_kind, containment_rows)
                     if containment is not None:
                         orientation, predicate = containment
                         if orientation is not None:
@@ -1891,7 +1966,9 @@ def plan_relation_edges(
                     # same edge. A different verb is a second meaning folded
                     # onto it and is NAMED; a literal repeat is the same
                     # statement and is deduped silently.
-                    _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
+                    _fold_onto(edges, kept_at, stated_predicate,
+                               stated_qualifier=qualifier,
+                               effective_predicate=edge.predicate)
                     landed = True
                     continue
                 routed = _routed_away_reason(edge.predicate)
@@ -1969,7 +2046,9 @@ def plan_relation_edges(
             key = (predicate, src_id, dst_id)
             kept_at = structural_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
+                _fold_onto(edges, kept_at, stated_predicate,
+                           stated_qualifier=qualifier,
+                           effective_predicate=predicate)
                 continue
             routed = _routed_away_reason(predicate)
             if routed:
@@ -2006,7 +2085,9 @@ def plan_relation_edges(
             key = (mechanism, src_id, dst_id)
             kept_at = direct_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
+                _fold_onto(edges, kept_at, stated_predicate,
+                           stated_qualifier=qualifier,
+                           effective_predicate=label)
                 continue
             direct_at[key] = len(edges)
             edges.append(RelationEdge(
@@ -2081,17 +2162,17 @@ def apply_relation_edges(
     a stated relation that produced no edge of its own is never silent — and
     ``written + dropped + folded`` reconciles with the stated population
     (``folded`` counts MEANINGS, so one edge that absorbed two verbs counts 2).
-    ⚠️ TWO EXCEPTIONS, stated rather than left to be found: two statements that
-    become the SAME edge after the ORIENTATION leg ran (``A owns B`` and
-    ``B --ownedBy--> A``, #14304), or that resolve to the SAME effective
-    spelling after a containment re-predication (``contains`` → the declared
-    ``partOfSprint`` beside a statement already spelled ``partOfSprint``),
-    are one edge and are deduped — silently, and for the orientation pair only
-    the FIRST spelling's correction reaches ``orientation``/``warnings``/
-    ``reoriented``; the module header's two order-dependence bullets are the
-    full disclosure. Two statements can therefore yield ``written=1, dropped=0,
-    folded=0`` with one of them unaccounted, and that is intended, not a lost
-    meaning.
+    ⚠️ TWO EXCEPTIONS, stated rather than left to be found: (a) two statements
+    that become the SAME edge after the ORIENTATION leg ran (“A owns B” and
+    “B --ownedBy--> A”, #14304) are one edge and are deduped — silently, and
+    for the orientation pair only the FIRST spelling's correction reaches
+    ``orientation``/``warnings``/``reoriented``; the module header's two
+    order-dependence bullets are the full disclosure; and (b) two containment
+    spellings over one pair (``contains`` / ``hasPart`` / ``partOfSprint``)
+    re-predicated onto the declared spelling are one fact and also dedupe
+    silently with ``folded=0``. Two statements can therefore yield
+    ``written=1, dropped=0, folded=0`` with one of them unaccounted, and that is
+    intended, not a lost meaning.
     That holds on the REFUSAL arm too: a refused edge that had absorbed a
     meaning yields one drop row per lost MEANING, so a refused fold is counted
     as the loss it is rather than reported as ``written=0, dropped=1`` for a
@@ -2221,18 +2302,21 @@ def apply_relation_edges(
             # an edge the writer had just refused — a lost meaning described as
             # safely absorbed, and one short on the loss count (#11548 review
             # round 2, BLOCKER).
+            kept_meaning = edge.stated_predicate or edge.label or edge.predicate
+            written_detail = (f" (written as {edge.label!r})"
+                              if edge.label and edge.label != kept_meaning else "")
             collapsed.append({
                 "src": edge.src_name,
                 "dst": edge.dst_name,
                 "predicate": edge.predicate,
-                "kept": edge.label or edge.stated_predicate,
+                "kept": kept_meaning,
                 "folded": list(edge.folded),
                 "reason": (
                     f"{', '.join(repr(v) for v in edge.folded)} bound the same "
                     f"mechanism {edge.predicate!r} between this pair, and "
                     f"create_direct_edge is one edge per (src, tgt, type) — the "
                     f"meaning was folded onto "
-                    f"{edge.label or edge.stated_predicate!r} (#11237; ONTOLOGY "
+                    f"{kept_meaning!r}{written_detail} (#11237; ONTOLOGY "
                     f"§3.9 gives an Object→Object pair no carrying operator to "
                     f"hold a second one)"),
             })
