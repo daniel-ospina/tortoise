@@ -1982,7 +1982,7 @@ def test_tortoise_decide_skill_ships_the_workflow():
         "primer links it, so this gate has no subject (#8066)")
     src = DECIDE_SKILL.read_text()
     for marker in ("tortoise-decide", "options", "criteria", "findings",
-                   "IMPL", "NAND", "mitigation", "confidence"):
+                   "IMPL", "NAND", "relevance modifier", "confidence"):
         assert marker in src, f"skill missing the {marker!r} step"
     # Tool-based (MCP): the skill must reference the graph-write tools, not
     # require a local FalkorDB.

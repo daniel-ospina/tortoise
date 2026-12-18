@@ -5,9 +5,9 @@ domain: capability
 type: Workflow
 status: live
 tags: [tortoise, graph, epistemology, knowledge-graph, operations, search, entity-type, pack, decision-comparison, discovery]
-summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL vs NAND), the charge/magnitude modulation ladder (#14936), supersession cleanup, sourceKind taxonomy, annotation rules, decision comparison workflow, structural discovery, and ID fragmentation. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
+summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL, NAND, and coherence), the charge/magnitude modulation ladder, supersession cleanup, sourceKind taxonomy, SKOS domain kinds and topics, annotation rules, decision comparison workflow, structural discovery, and ingest workflows. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
 created: 2026-07-14
-updated: 2026-12-11
+updated: 2026-12-18
 allowed-tools: read write edit bash grep find
 ---
 
@@ -23,7 +23,7 @@ The graph-write operations in this skill are identical for every Tortoise deploy
 
 ### Hosted (cloud)
 
-Your agent reaches the graph through the Tortoise **MCP server** at `https://api.premiselabs.co/mcp/`, authenticated with a Bearer API key (`TORTOISE_API_KEY`). If you installed the skills via the onboarding wizard, the MCP server is already wired. Configuring it by hand? Use the equivalent project-scoped `.mcp.json` entry: `{"type": "http", "url": "https://api.premiselabs.co/mcp/", "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}` — that file is **committable**, so it carries the env reference, never the key. A project-scope server stays **⏸ Pending approval** until you approve it once — start `claude` in the project and allow the prompt, or run `/mcp`. Every operation below maps to a `tortoise_*` MCP tool. No local database, SDK, `.env`, or graph-scripts.
+Your agent reaches the graph through the Tortoise **MCP server** at `https://api.premiselabs.co/mcp/`, authenticated via **OAuth 2.1** (keyless sign-in in supported clients) or a Bearer API key (`TORTOISE_API_KEY`). If you installed the skills via the onboarding wizard, the MCP server is already wired. Configuring a project-scoped `.mcp.json` entry by hand with a key? Use `{"type": "http", "url": "https://api.premiselabs.co/mcp/", "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}` — that file is **committable**, so it carries the env reference, never the key. A project-scope server stays **⏸ Pending approval** until you approve it once — start `claude` in the project and allow the prompt, or run `/mcp`. Every operation below maps to a `tortoise_*` MCP tool. No local database, SDK, `.env`, or graph-scripts.
 
 ### Self-hosted
 
@@ -35,9 +35,9 @@ The write operations appear once in this skill (by operation name). Invoke them 
 
 | Operation | Hosted — MCP tool | Self-hosted — SDK |
 |---|---|---|
-| Create entity / point | `tortoise_create_entity(type="point"\|"object"\|"subject"\|"event"\|"document"\|"diary", name=..., props={...})` | `sdk.create_entity(type, name, **props)` |
+| Create entity / point | `tortoise_create_entity(type="point"\|"object"\|"subject"\|"event"\|"document"\|"diary", name=..., props={...})` (`document` creates a `:Source` with `sourceKind="document"`) | `sdk.create_entity(type, name, **props)` |
 | Ingest a DOCUMENT or note (extract → Points) | `tortoise_ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` | `sdk.ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` |
-| Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation="IMPL"\|"NAND", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage |
+| Create operator (IMPL / NAND / coherence edge) | `tortoise_link_entities(relation="IMPL"\|"NAND"\|"coherence", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage (`"coherence"` operators are MCP-only today) |
 | Add relevance modifier on operator | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not a relevance modifier |
 | Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
 | Supersede node | `tortoise_supersede_knowledge(old_id=..., new_id=...)` | `sdk.supersede_knowledge(old_id, new_id)` |
@@ -68,8 +68,9 @@ Some clients refuse a write before it reaches Tortoise. ChatGPT currently blocks
 |------|-----------|----------|
 | **IMPL** | A implies/supports B | Evidence supports a claim or option |
 | **NAND** | A contradicts B | Evidence conflicts with a claim or option |
+| **coherence** | A is a necessary condition, prerequisite, or part of B | Structural/prerequisite dependency (for example `dependsOn` or `hasPart`) where losing A undermines B |
 
-## Relevance Modifiers & Operator Rating (SUPPORT, #6151)
+## Relevance Modifiers & Operator Rating (SUPPORT)
 
 Two independent axes control how much an epistemic connection counts in EP:
 
@@ -116,7 +117,7 @@ When a claim faces challenge, you have two tools. They address different things:
 
 ### Quick Decision Tree
 
-```
+```text
 Challenge received:
 ├─ Claim is FACTUALLY WRONG? → NAND the Point directly (truth attack)
 ├─ Claim is TRUE but OVERSTATED / WEAK FIT? → tortoise_adjust_relationship(id=<op>, reason=..., magnitude=..., charge="decrease")
@@ -134,25 +135,27 @@ Challenge received:
 
 ## SourceKind Taxonomy & Session Provenance
 
+`sourceKind` describes **what kind of source** an artifact is: `document`, `conversation`, `agentSession`, `github_issue`, `github_pr`, `slack_message`, `linear_card`, `linear_cycle`, `meeting_transcript`, `meeting_minutes`, or `meeting_summary`. Pass a credibility tier separately via `tier=` on `tortoise_register_source(url=..., sourceKind=..., tier=...)` — never put `T0`–`T4` in `sourceKind`:
+
 | Tier | Label | Description |
 |------|-------|-------------|
-| T0 | Direct Observation | First-hand empirical evidence |
-| T1 | Primary Source | Original document, raw data |
-| T2 | Secondary Source | Analysis, interpretation of primary sources |
-| T3 | Tertiary Source | Synthesis, summaries, encyclopedias |
+| T0 | Direct Observation | First-hand empirical evidence / meta-analysis |
+| T1 | Primary Source | Peer-reviewed / original document, raw data |
+| T2 | Secondary Source | Expert analysis, interpretation of primary sources |
+| T3 | Tertiary Source | Anecdotal / synthesis, summaries |
 | T4 | Speculative | Hypothetical, unverified claims |
 
-**Session provenance (#8171):** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ **You do not do this by hand for a whole document:** `tortoise_ingest_knowledge(text=..., source_url=..., source_kind=...)` registers the `:Source` and stamps `extractedFrom` on every Point it extracts (see [Ingest Workflow](#ingest-workflow-the-bundle-surface) → "One document at a time"). The props-field route below is for a SINGLE claim whose source you are naming yourself. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the CLOSED declared set `_VALID_EDGE_PREDICATES` — 27 predicates: the `about*` family, `references`, `wasDerivedFrom`, `consideredIn`/`selectedIn`, the org/part/role predicates (`ownedBy`, `managedBy`, `hasMember`, `holdsRole`, `memberOf`, `reportsTo`, `hasPart`, `participatesIn`), `dependsOn`, `related`, `realises`, `serves`, `access` and the verbs `performs`/`produces`/`uses`/`authoredBy` — and `extractedFrom` is not one of them). Materialization is per node kind, and the distinction matters: `extractedFrom` WIRES a **Point** and a **document** — a document is the only ENTITY type it is declared for (`_ENTITY_SOURCE_LABELS = {"document": "Source"}`), so the `:Source` and the edge ARE created. There is no **top-level** `source=` argument (the signature is `(type, name, props, goalState)`), but `source` is accepted INSIDE `props`: `props={"source": {"url": ...}}` is the inline route that wires a `document`/`object`/`subject`/`event` through `references` (measured: `(Source)-[:references]->(Object)`). On an `object`/`subject`/`event` a declared `extractedFrom` is stored as a plain, NON-traversable property and the reply carries an `extracted_from_inert` advisory whose remedy names exactly that inline `source`. To attach provenance to an existing **entity** after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — the provenance writer, and note `from_id` is the SOURCE side.
+**Session provenance:** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ **You do not do this by hand for a whole document:** `tortoise_ingest_knowledge(text=..., source_url=..., source_kind=...)` registers the `:Source` and stamps `extractedFrom` on every Point it extracts (see [Ingest Workflow](#ingest-workflow-the-bundle-surface) → "One document at a time"). The props-field route below is for a SINGLE claim whose source you are naming yourself. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the closed declared set of structural edge predicates — the `about*` family, `references`, `wasDerivedFrom`, `consideredIn`/`selectedIn`, the org/part/role predicates (`ownedBy`, `managedBy`, `hasMember`, `holdsRole`, `memberOf`, `reportsTo`, `hasPart`, `participatesIn`), `dependsOn`, `related`, `realises`, `serves`, `access`, and `performs`/`produces`/`uses`/`authoredBy` — and `extractedFrom` is not one of them). Materialization is per node kind, and the distinction matters: `extractedFrom` wires a **Point** and a **document** (`document` materializes as `:Source`), so the `:Source` and the edge are created. There is no top-level `source=` argument (the signature is `(type, name, props, goalState)`), but `source` is accepted inside `props`: `props={"source": {"url": ...}}` is the inline route that wires a `document`/`object`/`subject`/`event` through `references` (`(Source)-[:references]->(Object)`). On an `object`/`subject`/`event` a declared `extractedFrom` is stored as a plain, non-traversable property and the reply carries an `extracted_from_inert` advisory whose remedy names that inline `source`. To attach provenance to an existing **entity** after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — note `from_id` is the source side.
 
 ## Decision Provenance: Tracing Criteria to Customer Needs
 
 A decision's criteria shouldn't float. They should trace back to who needs them and why. The chain flows from customer-facing needs down to architecture choices:
 
-```
-[domain concepts from expansion packs] → Criterion → Argument → Option
+```text
+[domain entities from expansion packs] → Criterion (statement Point) → Argument (statement Point) → Option (entity)
 ```
 
-Each link is an IMPL connection. The specific pointKinds in the chain depend on the expansion packs loaded. Load the packs, check their registered kinds and relations, and wire the chain accordingly.
+Each link is an IMPL connection. Check installed pack namespaces (`tortoise_graph_overview(section="namespaces")`) and active topic concepts (`tortoise_graph_overview(section="tags")`), file criteria and findings as `statement` Points, and wire the chain accordingly.
 
 The chain is auditable in both directions:
 
@@ -167,7 +170,7 @@ When superseding a node — ⛔ **the arm is LABEL-DRIVEN, and only a Point move
 
 1. Create the replacement node via `tortoise_create_entity(...)`
 2. Call `tortoise_supersede_knowledge(old_id, new_id)` (self-hosted: `sdk.supersede_knowledge(old_id, new_id)`). A **Point** gets the full supersede: `status='superseded'`, `supersededBy`, and **every edge moved** from old to new. An **Object**/**Subject** gets the FAMILY supersede: `status='superseded'`, `supersededBy` (the successor's NAME), `supersededAt` — and **NO edge transfer**, deliberately (`transfer_edges` is POINT-ONLY and is REFUSED on an Object/Subject rather than silently dropped).
-3. Verify per the arm you took: for a Point, the edges moved; for an Object/Subject there is **nothing to verify** — re-point its edges yourself, or the live `IMPL`/`NAND` edges into it survive as orphaned belief (the audit report calls that **lost belief**, #11826).
+3. Verify per the arm you took: for a Point, the edges moved; for an Object/Subject there is **nothing to verify** — re-point its edges yourself, or the live `IMPL`/`NAND` edges into it survive as orphaned belief (the audit report calls that **lost belief**).
 
 ## Annotation Rules
 
@@ -201,9 +204,9 @@ When superseding a node — ⛔ **the arm is LABEL-DRIVEN, and only a Point move
 
 The most common high-value agent operation: comparing candidate options against criteria and evidence, then ranking them read-only with EP scenario propagation (`tortoise_rank_options`). See the `tortoise-decide` skill for the full 8-step decision protocol.
 
-## Pattern (#15147 model)
+## Pattern
 
-```
+```text
 1. Create a decision Event: tortoise_create_entity(type="event", name=..., props={"eventKind": "decision"})
 2. Create/reference options as ordinary entities (draft Objects if not yet real; existing entities as-is)
    and link each to the decision via consideredIn (or tortoise_choices)
@@ -215,7 +218,7 @@ The most common high-value agent operation: comparing candidate options against 
 7. Close by recording selectedIn via tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>) and endedAt on the decision Event (use tortoise_choices for mutually exclusive option sets, not selection)
 ```
 
-⛔ **Never write `pointKind: "option"`, `"criterion"`, or `"evidence"`.** Those are roles, not kinds (#14910 / #15147). Options are entities; criteria and findings are `statement` Points; the decision is an `Event` with `eventKind: "decision"`.
+⛔ **Never write `pointKind: "option"`, `"criterion"`, or `"evidence"`.** Those are roles, not kinds. Options are entities; criteria and findings are `statement` Points; the decision is an `Event` with `eventKind: "decision"`.
 
 **Key insight:** `tortoise_rank_options` runs a read-only what-if scenario over the decision's committed neighbourhood plus its draft options. More `IMPL` → higher scenario confidence. More `NAND` → lower confidence. Modulated operators → scaled relevance (`w_eff = w * m`).
 
@@ -270,7 +273,7 @@ Tortoise supports two search modes for different use cases.
 (`hybrid` with `kind=` and no `query`) returns the low-confidence points too, and that is what a reviewer needs to
 see. Narrowing is always YOUR call: `min_confidence=0.5`, or `order_by="confidence"`, on the `hybrid` read.
 
-⛔ **An argument the selected arm cannot apply is REFUSED, never dropped** (#15429). The error tells you which
+⛔ **An argument the selected arm cannot apply is REFUSED, never dropped.** The error tells you which
 mode applies it, so read the error instead of retrying the same call: `query=` and the ranking/filter knobs belong
 to `hybrid`; a property filter belongs to `full_text`; `agent`/`topics`/`after`/`before` to `sessions`;
 `title`/`body`/`repo` to `issue_insight`. `include_retracted` is this door's only ended-rows switch — the read's
@@ -330,16 +333,16 @@ Every search result includes an `ep` object with:
 
 Non-Point entities skip EP annotation (no confidence breakdown in results).
 
-## Pack-Aware Search
+## Pack-Aware Search & SKOS Taxonomy
 
-Kind values are expanded through pack registries before queries execute. When you search for a kind like `WorkItem`, the system automatically includes:
+Domain kinds, document genres, and topic tags live as W3C SKOS `ConceptScheme` and `Concept` hierarchies registered by active expansion packs. When you filter by a kind (or topic tag), Tortoise automatically expands it across:
 
-- **subclassOf**: Subclasses registered in packs (e.g., `dev:issue`, `pm:issue`)
-- **equivalentTo**: Bidirectional equivalents (e.g., `dev:issue` ↔ `pm:issue`)
+- **`broader` / `narrower`:** Narrower concepts registered under a parent concept (e.g., `dev:issue` and `pm:issue` under `WorkItem`)
+- **`exactMatch`:** Bidirectional cross-pack equivalences (e.g., `dev:issue` ↔ `pm:issue`)
 
-This means `tortoise_search_knowledge(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. No manual kind expansion needed.
+This means `tortoise_search_knowledge(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. Likewise, `tortoise_search_knowledge(mode="tag", tag="<topic>")` expands narrower topics under the same SKOS hierarchy, and `tortoise_graph_overview(section="tags")` lists all active SKOS Topic Concepts in the graph.
 
-Pack relations are queryable via `list_relations()`, which returns declared edge schemas with fromKind/toKind/mechanism triplets across all installed packs.
+Inspect installed pack namespaces and kind counts with `tortoise_graph_overview(section="namespaces")` (self-hosted SDK: `sdk.graph_overview(section="namespaces")`), active node-label totals with `tortoise_graph_overview(section="taxonomy")`, or installed packs via `GET /v1/packs`.
 
 ## Degradation Behavior
 
@@ -356,31 +359,29 @@ A 500ms timeout caps all strategies. If all FalkorDB strategies fail, the system
 
 ## Creating Relationships with Semantic Labels
 
-A relationship has **three layers** (ONTOLOGY §8): the **mechanism** (`IMPL` / `NAND`) and the
-**direction** it records; the **semantics** (the meaning vocabulary); and the **predicate** — the
+A relationship has **three layers** (ONTOLOGY §8): the **mechanism** (`IMPL`, `NAND`, or `coherence`) and the
+**direction** it records (`->`, `<-`, `<->`, or `-`); the **semantics** (the meaning vocabulary); and the **predicate** — the
 specific verb, which is the `label` parameter. **Declare the meaning and the write path resolves the
-direction** — the model's chain step that used to have no way to run (#7852 W1):
+direction automatically:**
 
 | semantics (Layer 2) | mechanism | resolves to | When to Use |
 |--------------|-----------|-------------------|-------------|
-| **addresses** | IMPL | unidirectional (A→B) | "Feature addresses Need", "Task implements Feature" |
-| **supports** | IMPL | unidirectional (A→B) | Evidence bears on a claim |
-| **refutes** | NAND | unidirectional (A→B) | The directed attack — attacker's truth penalizes the target, no back-pressure |
-| **mutuallySupportive** | IMPL | bidirectional (A↔B) | Each reinforces the other |
-| **mutuallyExclusive** | NAND | bidirectional (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |
-| **hasPart** | IMPL | bidirectional (parts↔whole) | Composition — "Epic hasPart Issue", "Product hasPart Feature" |
-| **related** / **transacts** | — | `-` in the model; the runtime records the caller/default direction | Neutral association. The model says no confidence transfers — but the runtime stores no `-` value yet, so the write path falls through and records `bidirectional` (unless you pass `direction=`). The four-value **storage** migration is the open half of #7852; for a genuinely transfer-free association use the plain (operator-less) `related` edge. |
+| **addresses** | IMPL | `->` (A→B) | "Feature addresses Need", "Task implements Feature" |
+| **supports** | IMPL | `->` (A→B) | Evidence bears on a claim |
+| **refutes** | NAND | `->` (A→B) | The directed attack — attacker's truth penalizes the target, no back-pressure |
+| **produces** | IMPL | `<-` (B→A) | Declared edge product → producer (`asset → program`); confidence flows producer → product (`program → asset`) |
+| **mutuallySupportive** | IMPL | `<->` (A↔B) | Each reinforces the other |
+| **mutuallyExclusive** | NAND | `<->` (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |
+| **hasPart** / **dependsOn** | IMPL (or `coherence` operator) | `<-` (B→A) | Composition or prerequisite — "Epic hasPart Issue", "Service dependsOn DB" |
+| **related** / **transacts** | — | `-` (no transfer) | Neutral association: stored as `-` so the connection exists with zero confidence transfer (or use a plain operator-less `related` structural edge) |
 
 **`semantics` is resolved by the write path, and the basis it used is recorded** on the operator as
 `direction_basis` (`explicit` = the caller stated a non-default direction, `semantics` = the declared
 meaning resolved it, `default` = neither). An explicit non-default `direction=` still outranks the
 meaning; the signature default (`bidirectional`) does not. `label` is a **different input** — the
 Layer-3 predicate (the domain verb: `fixes`, `deploysTo`, `bearsOn`) — and it does not affect the
-direction. An unknown word **warns and the write proceeds** (warn-not-block, never refuses); a retired
-word (e.g. `opposes`) resolves to its canonical replacement. (Hosted: `tortoise_link_entities(..., operator=True, semantics=...)`;
+direction. An unknown word **warns and the write proceeds** (warn-not-block, never refuses). (Hosted: `tortoise_link_entities(..., operator=True, semantics=...)`;
 self-hosted: `sdk.link_entities`.)
-
-**Backward compatibility:** existing operators without a `direction` property default to bidirectional in EP (with a warning log). Self-hosted: run `graph-scripts/migrate_direction.py` to backfill `direction` on existing operators per their old semantics (NAND / hasPart / part-of → bidirectional; other IMPL → unidirectional). Hosted tenants do not run graph-scripts — the hosted API does not expose them.
 
 **Strength:** Set via `tortoise_refresh_confidence(scope="baseline", point_id=operator_id, alpha=..., beta=...)`. ⛔ **stdio/operator surface only** — this tool is `http_policy=False`, so it is NOT in the hosted tenant HTTP tool list (`tools/list` never shows it); a hosted agent must reach an operator surface. And it is MCP-only: the SDK's `refresh_confidence(scope="changed"|"graph", claims=...)` RECOMPUTES and cannot set a prior. High alpha = strong support. High beta = strong contradiction.
 
@@ -416,23 +417,29 @@ sdk.graph_overview(section="sources")
 
 Returns ONE ROW PER SOURCE — `[{"url", "sourceKind", "points"}]`, ordered by `points` DESC (NOT grouped by `sourceKind`) — where data came FROM.
 
-## Pack Registry
+## Namespaces, Labels & Topics
 
-Packs declare what KINDS and RELATIONS can exist:
+Inspect installed pack namespaces, node-label totals, and active SKOS Topic Concepts:
 
 ```python
-# What edge types are registered across all installed packs?
-sdk.list_relations()  # returns fromKind/toKind/mechanism triplets
+# Installed pack namespaces and kind counts
+sdk.graph_overview(section="namespaces")
+# or via MCP: tortoise_graph_overview(section="namespaces")
 
-# What kinds does a pack declare (including subclass/equivalence expansion)?
-sdk.expand_kind("WorkItem")  # returns ["WorkItem", "dev:issue", "pm:issue", ...]
+# Node-label totals ({Point, Event, Subject, Object, Source})
+sdk.graph_overview(section="taxonomy")
+# or via MCP: tortoise_graph_overview(section="taxonomy")
+
+# Active SKOS Topic Concepts in the graph
+sdk.graph_overview(section="tags")
+# or via MCP: tortoise_graph_overview(section="tags")
 ```
 
 ## Discovery Checklist
 
-- [ ] Ran `tortoise_graph_overview(section="pointkinds")` before creating new points — know what structural types exist
+- [ ] Ran `tortoise_graph_overview(section="pointkinds")` / `section="namespaces"` before creating new entities — know what kinds and packs exist
 - [ ] Ran `tortoise_graph_overview(section="sources")` if the data has provenance — know where existing data came from
-- [ ] Used pack-registered kinds for new points (check `list_relations()` / `expand_kind()`)
+- [ ] Ran `tortoise_graph_overview(section="tags")` before tagging claims with new topics
 - [ ] For decision comparisons: ranked candidates read-only via `tortoise_rank_options(decision=<decision_id>)`
 
 ---
@@ -470,13 +477,13 @@ sdk.graph_overview(section="pointkinds")
 
 Or via MCP:
 
-```
+```text
 tortoise_graph_overview(section="structure")  # returns {total, operators, gateN_*, gate_total}; zero total on an empty/wrong graph
 ```
 
 ## Common Failure Mode
 
-```
+```text
 Agent: "Let me search for licensing evidence..."
        (TORTOISE_DB_URI unset → MCP server refused to start, or a script fell back
         to embedded/empty redislite)
@@ -495,31 +502,15 @@ Restart the MCP server after changing the URI — the connection is resolved onc
 
 ## Self-Hosted: SDK Props Convention
 
-`create_point(kind, content, **props)` takes **flattened** kwargs. Direct SDK callers may pass a nested `props={"k": v}` dict (mirroring the MCP tool signature) — the SDK now flattens it automatically (#218). A dict-valued `props` property is illegal in FalkorDB ("Property values can only be of primitive types"), so the flatten is the single place handling both conventions.
+`sdk.create_entity(type, name, props={...})` accepts properties in `props` (or flattened kwargs) and stores only primitive values in FalkorDB.
 
 ---
 
-# ID Fragmentation
+# Treat Entity IDs as Opaque
 
-**Point IDs are NOT uniformly ULIDs. Don't assume the ID format.**
-
-| Format | Example | Origin |
-|--------|---------|--------|
-| **ULID** (canonical) | `01JR8KZ5V7X2M3N4P6Q8R9T0W1` | `create_point` with ULID generation |
-| **19fc-hash** | `19fc8a3b4c5d6e7f8a9b0c1d2e3f4a5b` | Early creation path |
-| **Numeric** | `42`, `1337` | Legacy/bulk-imported points |
-| **Prefixed** | `letta-abc123`, `op-xyz789`, `ARCH_001`, `SVBP_002` | Legacy systems, specific graph-scripts |
-
-## What This Means
-
-- **Always use the returned `id` property** — never construct or guess an ID
-- **Store IDs, not derive them** — if you need to reference a point later, save its `id` from the response
-- **Search by content, not ID** — content dedup and `tortoise_search_knowledge` handle resolution; you don't need to know the format
-
-## Related Issues
-
-- **#44 (FIXED):** `traverse` used to leak internal FalkorDB node IDs instead of public Point IDs. Fixed — traverse now returns the canonical `id` property.
-- **#52 (DONE):** Audit script validates ID format consistency across the graph and ULID validation in `create_point`.
+- **Always use the returned `id` property** — never construct or guess an ID.
+- **Store IDs, do not derive them** — if you need to reference a node later, save its `id` from the response.
+- **Search by content, not ID** — content dedup and `tortoise_search_knowledge` handle resolution without knowing the ID format.
 
 ---
 
@@ -542,7 +533,7 @@ tortoise_ingest_knowledge(text=<the markdown>, title=<name>, source_url=<url>,
 
 What one call does, in this order:
 
-1. **Scrubs secrets** (#4911) before anything is stored.
+1. **Scrubs secrets** before anything is stored.
 2. **Registers the `:Source`** under a content hash, so re-ingesting a document
    that COMPLETED is skipped (`status: "skipped_already_processed"`, 0 new
    Points) — a retry after a completed call is the safe move. ⛔ It is **not** a
@@ -580,19 +571,12 @@ The batch cap on `items=` is a count (`ERR_QUOTA` past it); `threshold` and
 `agent_name` are the dedup knobs there.
 
 **Is this a replacement for the bundle?** They answer different questions. Use
-`tortoise_ingest_knowledge(text=...)` when the SOURCE OF TRUTH is prose the
+`tortoise_ingest_knowledge(text=...)` when the source of truth is prose the
 server should extract from. Use the bundle / `write_knowledge_batch` below when
 you already know the exact Points, entities, sources and edges to write and you
 want gated `draft` promotion. Neither one is a directory walker: mining a whole
 corpus of staged documents is `tortoise mine-docs --dir <corpus> --db <graph>`, a
-**self-hosted CLI verb on every transport** (#1724), not a tool.
-
-⛔ **Do not call a retired name for this.** The older session-capture,
-checkpoint and conversation-mining doors were all retired FORWARD into this one
-(#3883): they still answer through the warning shim and each reply names the
-container, but new work uses `tortoise_ingest_knowledge`. Their names are
-deliberately NOT repeated here — a served skill that spells a retired tool name
-hands an agent an instruction its granted tool list cannot execute.
+**self-hosted CLI verb**, not an MCP tool.
 
 ## The Bundle Shape
 
@@ -600,14 +584,14 @@ hands an agent an instruction its granted tool list cannot execute.
 (SDK) take ONE heterogeneous bundle with four
 sections: `points` (statements — `kind` defaults to `statement`; `event` is
 NOT a write kind — use an ENTITY item `type:"event"` for episodic records),
-`entities` (subject/object/event/document), `sources` (url + sourceKind),
+`entities` (subject/object/event/document), `sources` (url + canonical `sourceKind`),
 and `connections` (operator/relation edges between them).
 
 ```json
 {
   "points": [{"ref": "p1", "kind": "statement", "content": "A implies B."}],
   "entities": [{"ref": "s1", "type": "subject", "name": "Acme"}],
-  "sources": [{"ref": "src1", "url": "https://example.com/r", "sourceKind": "report"}],
+  "sources": [{"ref": "src1", "url": "https://example.com/r", "sourceKind": "document"}],
   "connections": [{"ref": "c1", "from": "p1", "to": "s1", "relation": "authoredBy"}]
 }
 ```
@@ -635,10 +619,9 @@ and terminal statuses too). The sanctioned promotion routes:
   draft→live promote. ⚠️ `scope="promote"` is **stdio/operator-surface only**
   (`http_policy=False`): a hosted HTTP client does not see this tool, so use
   `tortoise_update_knowledge` there.
-- `promotion_policy="auto"` opts into #131 parity (source auto-promotion on
-  first edge write) — the migration path from the old default.
+- `promotion_policy="auto"` promotes ingested points immediately instead of keeping them as `draft`.
 
-The response carries `warnings` (never fatal) — see the THIRTEEN-key table.
+The response carries `warnings` (never fatal) — see the THIRTEEN-key table below.
 
 ## Idempotent resubmission
 
@@ -667,32 +650,7 @@ by the retry (content+kind fallback scan), never duplicated.
 | `mitigation` / `reify: true` | Operator point | `{"operator_id", "deduped"}` |
 | `relation` | Structural edge | `{"relation", "from", "to", "deduped"}` |
 
-⛔ **Point↔Point relations are operator-mediated** (owner ruling 2026-10-13, tortoise #8499) — an
-operator-less edge carries no operator node, so it can be neither mitigated nor annotated, and it
-cannot carry the epistemic weighting a Point's relations claim. (Durability was the ruling's
-original third argument — plain direct edges were journaled but never replayed, so `rebuild_all`
-lost them — but #8499 landed the `DirectEdgeCreated` replay fold, so they survive a rebuild now
-too; the ruling does not rest on that argument any more.) The direct shape is reserved for
-`Object↔Object`, where no epistemic weighting is claimed. Write `reify: true` to say the operator
-route explicitly; a plain spelling that gets re-routed is reported as the `point_mediated_route`
-warning. Note `ingest`'s connection contract admits only plain `:Point` endpoints today (sole
-carve-out: an `Event` on the operator route), so in practice every plain `IMPL`/`NAND` in a bundle
-is operator-mediated and returns the bare operator-id string — the `{direct_edge, from, to}`
-descriptor is what `create_direct_edge` returns for an `Object↔Object` pair, while `create_edge`
-writes a *relation* edge (`{relation, from, to}`) instead.
-
-Multi-item `to` on a plain IMPL/NAND connection: use `reify:true` /
-mitigation (the operator route) or split into singular connections.
-
-## §6.6 behavior changes (migration lines)
-
-- **Default policy flipped auto→gated** — `promotion_policy="auto"` is the
-  opt-in parity mode (migration).
-- **Multi-item `to` on plain IMPL/NAND** becomes a Phase-1 rejection —
-  migrate via `reify:true`/mitigation or split.
-- **Same-pair plain connections differing only in `label`** become Phase-1
-  rejections — migrate via `reify:true` ×2 (the operator route preserves
-  both labels).
+⛔ **Point↔Point relations are operator-mediated** — an operator-less edge carries no operator node, so it can be neither modulated nor annotated, and it cannot carry the epistemic weighting a Point's relations claim. The direct shape is reserved for `Object↔Object`, where no epistemic weighting is claimed. Write `reify: true` to state the operator route explicitly; a plain spelling that gets re-routed is reported as the `point_mediated_route` warning. Multi-item `to` on a plain `IMPL`/`NAND` connection requires `reify: true` (or a relevance modifier), or splitting into singular connections; same-pair plain connections differing only in `label` likewise require `reify: true` so both labels are preserved.
 
 ## Warnings — the THIRTEEN keys (closed set)
 
@@ -706,13 +664,11 @@ divergence — report it:
 `direction_dropped_resubmit` · `direction_changed_resubmit` ·
 `point_mediated_route` · `duplicate_target_deduped`
 
-The set is CLOSED at thirteen and `docs/INGEST_CONTRACT.md` §3.2 is the
-canonical table (key 13 is `duplicate_target_deduped`, the repeated-target
-collapse #9750 added).
+The set is closed at thirteen and `docs/INGEST_CONTRACT.md` is the canonical table.
 
-## Query-back verification (J8 exit state)
+## Query-back verification
 
-After ingest, VERIFY what you wrote: `tortoise_explore_connections` /
+After ingest, verify what you wrote: `tortoise_explore_connections` /
 `tortoise_search_knowledge(mode="full_text", kind="statement")` reach the
 ingested knowledge (promoted/live content), and
 `tortoise_list_knowledge(kind="batch", id=batch_id)` audits the exact stamped

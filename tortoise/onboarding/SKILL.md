@@ -11,9 +11,9 @@ updated: 2026-10-14
 allowed-tools: read write bash
 ---
 
-> ⛔ **This is the single live onboarding script.** `AGENT_ONBOARDING.md` and its deployed copies are ARCHIVED under `tortoise/onboarding/archive/` (M8, epic #1976) — never create a second live onboarding script. Edit THIS file; the deployed mirror (`website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md`) is byte-identical by test.
+> ⛔ **This is the single live onboarding script.** Edit THIS file; the deployed mirror (`website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md`) is kept byte-identical.
 >
-> **#4365 — delivered as INSTRUCTIONS, never installed as a skill.** Onboarding is a
+> **Delivered as INSTRUCTIONS, never installed as a skill.** Onboarding is a
 > one-time setup FLOW, not a reusable capability, so this document is READ — at the
 > served URL (`https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`),
 > printed by `tortoise init` as `onboarding_prompt_url`, or named by the dashboard's
@@ -38,7 +38,7 @@ follows after you run or paste it — nothing is installed into a skills dir.
   that run the skill installer, plus 2 teach-human leaves) or runs it in a
   terminal.
   (A 9th harness — ChatGPT — connects key-less via OAuth and never runs this
-  command; see the #1701 note beneath the harness table.)
+  command; see the ChatGPT note beneath the harness table.)
 - The Setup guide card / Overview says the organization is waiting on
   "Connect your agent".
 - You are a fresh agent pointed at a Tortoise organization and need to know
@@ -99,7 +99,7 @@ serves the read — install first, see the self-hosted bullet below.)
   $TORTOISE_API_KEY"` (same projection). If the org is grandfathered (node
   absent) the FLOW keys serve defaults — treat them as read-only. **CLI agents
   only:** a ChatGPT connector never takes this header and has no key to send —
-  if you are ChatGPT, ignore this bullet and the #1701 note beneath the harness
+  if you are ChatGPT, ignore this bullet and the ChatGPT note beneath the harness
   table applies instead.
 - **Self-hosted:** install the SUPPORTED path FIRST —
   Docker Compose daemon + FalkorDB sidecar (section 3a). Embedded without Docker
@@ -113,11 +113,11 @@ serves the read — install first, see the self-hosted bullet below.)
   section 3a). **Those two are all it serves:** the other hosted onboarding
   routes — `PATCH /v1/onboarding/state`, `session-recording`, the GitHub
   connect/status routes, and the checkpoint — have NO self-hosted twin, so
-  §5's `PATCH` guidance is hosted-only. **The session-recording MCP tool is
-  LISTED on the self-hosted daemon, but its write does NOT land there** — the
-  self-hosted deployment has no control-plane `Team` node for it to write, and
-  the write is a `MATCH`-no-op that still reports success — so do not rely on
-  it to change the setting self-hosted.
+  §5's `PATCH` guidance is hosted-only. **For self-hosted deployments, the
+  session-recording MCP tool (`tortoise_manage_sources(action="enable"|"disable",
+  source="agent_sessions")`) works:** it writes to the deployment's own
+  `:OnboardingState` node and is readable under `onboarding.operational` — use
+  the MCP tool rather than the hosted-only `PATCH` route.
   Do NOT checkpoint: the daemon serves no checkpoint route, and
   the self-hosted lane records `harness-connected` / `first-points-filed`
   server-side itself. The self-hosted init owns the onboarding node
@@ -130,7 +130,7 @@ Branch on what you find:
 | `completed_steps` already contains `harness-connected` | Tell the user their agent is already connected; stop (idempotent). Post-completion re-entry is a no-op — the onboarding tools retire from tools/list once the org completes. |
 | `restart_pending` is the boolean `true` (`completed_steps` has `connection-written` but not `harness-connected`) | The MCP config is already WRITTEN — the file is on disk; only the restart verification is outstanding. Do **NOT** re-walk §2–§3 (and do not re-litigate the collision protocol against a config that already holds the answer). Confirm the config is intact, tell the user to relaunch from a NEW shell, then proceed to §4. |
 | `restart_pending` is `'unavailable'` | The server could not read the graph. This is NEITHER "pending" NOR "not pending" — a graph outage must never be read as "the config is already written". Re-read before acting, and do not tell the user the config is written. |
-| `fork` is `null` (never chosen) | **Do NOT guess or persist a fork** — the fork card is a human decision (presentation fork, never a billing gate). Tell the user the fork card is waiting in the dashboard wizard and re-read the state after they choose. The answer is **changeable while setup is unfinished** (#14907 stage 6 — the server accepts a different value until the Organization is complete, and for any org that did not INHERIT its fork: a compact org's inherited answer is final), so if the user changes their mind, that is a normal edit on the card, not an error: point them at it rather than claiming the choice is permanent. |
+| `fork` is `null` (never chosen) | **Do NOT guess or persist a fork** — the fork card is a human decision (presentation fork, never a billing gate). Tell the user the fork card is waiting in the dashboard wizard and re-read the state after they choose. The answer is **changeable while setup is unfinished** (the server accepts a different value until the Organization is complete, and for any org that did not INHERIT its fork: a compact org's inherited answer is final), so if the user changes their mind, that is a normal edit on the card, not an error: point them at it rather than claiming the choice is permanent. |
 | `fork` is `'build'` | Connect as usual; the build fork completes on the two acts the server OBSERVES — `harness-connected` + `first-points-filed` — never on a catalog render, and not decide-based — so no decide nudge is required later. |
 | `fork` is `'self'` | Connect as usual; the decide nudge (section 4) applies later. |
 | First connect on a fresh org | Proceed to section 2. |
@@ -155,7 +155,7 @@ If you are unsure which row applies (e.g. a wrapper/terminal agent), assume
 the config-writing class — you can verify after writing (section 3, failure
 mode → teach-human fallback).
 
-> **#15545 — Hermes is the fifth config-writing harness.** Hermes (Nous
+> **Hermes is the fifth config-writing harness.** Hermes (Nous
 > Research) is a local agent with its own shell and filesystem, so it is in
 > the self-install class: your `mcp_servers` entry lives in
 > `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`) and the Tortoise
@@ -170,7 +170,7 @@ mode → teach-human fallback).
 > `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 > that arms.
 >
-> **#15607 / #16022 — Antigravity is the sixth config-writing harness.** Google
+> **Antigravity is the sixth config-writing harness.** Google
 > Antigravity (App / CLI / standalone IDE) is a local agent with its own shell
 > and filesystem, and it reads customization from two scopes: workspace
 > `.agents/` (project) and `~/.gemini/config/` (global —
@@ -199,7 +199,7 @@ mode → teach-human fallback).
 > `call_mcp_tool` with `ServerName "tortoise"` rather than expecting a bare
 > `tortoise_*` name in the tool list.
 >
-> **#1701 — ChatGPT is a 9th harness, outside this table.** ChatGPT connects
+> **ChatGPT is a 9th harness, outside this table.** ChatGPT connects
 > key-less through OpenAI's custom MCP server (chatgpt.com/plugins → Add →
 > Add custom MCP server → fill the dialog: Name `Tortoise`, Connection
 > **Server URL**, Server URL `https://api.premiselabs.co/mcp`, Authentication
@@ -238,7 +238,7 @@ mode → teach-human fallback).
 > fallback, never a setup you present as durable. **Hosted? Skip to §3b**
 > (the dashboard universal command + per-harness rows).
 
-### One command first (preferred — #14607)
+### One command first (preferred)
 
 > **OAuth-first harnesses (Antigravity, Codex CLI/Desktop, Claude Code, Cursor,
 > Hermes): start with the OAuth-first Tier-1 instructions in §3b instead.** The
@@ -274,8 +274,8 @@ ACTUALLY RUNS reads unconditionally; on `pi` that is `~/.pi/agent/mcp.json` for 
 built-in and `.mcp.json` / `~/.pi/agent/.mcp.json` for the `mcp-client` extension),
 `project` (force the repo's own file, reviewable in a diff), or `user` (force the
 harness's global catalog). ⛔ A green `--scope user` install on a pi whose built-in
-loader is the one running wrote `~/.pi/agent/.mcp.json`, which nothing reads — that
-is #14904, and why `auto` exists. Also `--no-hooks`, `--no-instructions`.
+loader is the one running wrote `~/.pi/agent/.mcp.json`, which nothing reads —
+which is why `auto` exists. Also `--no-hooks`, `--no-instructions`.
 
 **When the MCP does not load, ask the product why — not a search engine:**
 
@@ -354,10 +354,9 @@ Claude Code **requires** a `type` on a remote entry — `claude mcp add
 --transport http` writes `"type": "http"`, and a hand-written `.mcp.json`
 entry must carry it (a `url` with no `type` is read as stdio and the server is
 skipped); Cursor and Pi infer the transport from `url` and carry **no** `type`
-— that is also the tested shape in `tortoise/__main__.py::_harness_mcp_config`
-and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
+— matching `tortoise onboard` and the dashboard wizard.
 
-**API key storage — password manager / secret store vs. shell profile (#16048):**
+**API key storage — password manager / secret store vs. shell profile:**
 Every keyed harness below reads its credential variable from its launching
 environment (`TORTOISE_API_KEY`, or `MCP_TORTOISE_API_KEY` for Hermes's bearer
 entry — see the Hermes section). Exporting it in a shell profile (`~/.zshrc` / `~/.bashrc`) is only
@@ -436,7 +435,7 @@ which stored secret supplies `TORTOISE_API_KEY`.
 
 ### Claude Code (self-install)
 
-**Preferred (OAuth, no API key — #16779):** install the Tortoise plugin, which
+**Preferred (OAuth, no API key):** install the Tortoise plugin, which
 registers the hosted MCP server over OAuth, the three Tortoise skills, and the
 session-capture hooks:
 
@@ -533,7 +532,7 @@ Validate the config was written (`claude mcp list` shows `tortoise`).
 
 ### Cursor (self-install)
 
-**Preferred (OAuth, no API key — #16780):** add or merge the key-free entry in `~/.cursor/mcp.json` (global) or `.cursor/mcp.json`:
+**Preferred (OAuth, no API key):** add or merge the key-free entry in `~/.cursor/mcp.json` (global) or `.cursor/mcp.json`:
 
 ```json
 { "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp" } } }
@@ -554,7 +553,7 @@ Restart Cursor so it picks up the config.
 
 ### Codex CLI (self-install)
 
-**Preferred (OAuth 2.1, no API key — #16778):** register the canonical no-trailing-slash MCP server with no `--bearer-token-env-var`, then sign in via OAuth:
+**Preferred (OAuth 2.1, no API key):** register the canonical no-trailing-slash MCP server with no `--bearer-token-env-var`, then sign in via OAuth:
 
 ```bash
 codex mcp add tortoise --url https://api.premiselabs.co/mcp
@@ -575,7 +574,7 @@ Verify with `codex mcp list`, then check `/skills` in a Codex session.
 
 ### Codex Desktop (GUI, no terminal)
 
-Codex Desktop shares `~/.codex/config.toml` with Codex CLI and natively supports OAuth sign-in — **no API key is needed and no key should ever be pasted into chat** (#16778). Add or update `[mcp_servers.tortoise]` in `~/.codex/config.toml` so it contains only:
+Codex Desktop shares `~/.codex/config.toml` with Codex CLI and natively supports OAuth sign-in — **no API key is needed and no key should ever be pasted into chat**. Add or update `[mcp_servers.tortoise]` in `~/.codex/config.toml` so it contains only:
 
 ```toml
 [mcp_servers.tortoise]
@@ -591,7 +590,7 @@ Hermes (Nous Research) keeps its whole state tree under `$HERMES_HOME`
 `state.db`, and the plugins in `plugins/`. Tier 1 connects over OAuth with no
 installer, plugin, hook or key; the optional local-capture lane adds the plugin:
 
-**Preferred (OAuth, no API key — #16780):**
+**Preferred (OAuth, no API key):**
 
 Add the credential-free entry to `$HERMES_HOME/config.yaml` (Hermes docs
 `user-guide/features/mcp`) — Tier 1 installs no plugin, hook or key:
@@ -705,7 +704,7 @@ projects for the current OS user only; note that older Antigravity builds used
 > customization order is in the built-in `agy-customizations` docs
 > (`docs/mcp_servers.md`, `SKILL.md`). The
 > `~/.gemini/antigravity/mcp_config.json` → `~/.gemini/config/` migration was
-> observed on a live macOS install (2026-12-12, #16022) — no current page states
+> observed on a live macOS install — no current page states
 > it, so it is recorded as an observation, not a citation.
 
 **MCP-only setup (zero local CLI/hooks required):**
@@ -748,8 +747,8 @@ between the two `mcp_config.json` files for `mcpServers`, and its settings
 page (`antigravity.google/docs/settings`) gives only a runtime rule for a
 shared name — "the server that is already running keeps it" — while its
 built-in `agy-customizations` docs give the customization order **workspace
-(`.agents/`) → declared configs → global (`~/.gemini/config/`) → built-in**
-(#16022, read live). Neither settles a DIFFERING `mcpServers` entry, so
+(`.agents/`) → declared configs → global (`~/.gemini/config/`) → built-in**.
+Neither settles a DIFFERING `mcpServers` entry, so
 identical entries are the only shape where the question cannot change the
 answer. **The workspace file never carries a token**: `.agents/mcp_config.json` lives in a project that may be committed,
 and Antigravity documents no `${VAR}` indirection for `headers` — so
@@ -781,13 +780,13 @@ session. Capture is opt-in per machine (`export TORTOISE_CAPTURE=1`);
 `tortoise record off --harness antigravity` stops it and leaves the MCP entry in
 place.
 
-> **Live verification status (#15607 / #16011 / #16022):** Verified live on
+> **Live verification status:** Verified live on
 > macOS Google Antigravity — OAuth connects on the first try against
 > `https://api.premiselabs.co/mcp` (no trailing slash), lazy tool loading works
 > via `call_mcp_tool(ServerName="tortoise", ...)` with cached schemas under
 > `~/.gemini/antigravity/mcp/tortoise/`, and `transcript.jsonl` records use
 > `type: "USER_INPUT"` / `"PLANNER_RESPONSE"`, which `parse_antigravity` maps
-> to `user` / `assistant` (#16012).
+> to `user` / `assistant`.
 >
 > Judge capture by Tortoise's OWN artifacts rather than by the client's log: a
 > failed import leaves `~/.tortoise/capture-errors/antigravity.json`, and a
@@ -849,16 +848,13 @@ not because the config expands it — pick **one** route:
 document uses — the MCP HTTP client (`tortoise/mcp_client.py`), the hosted SDK
 (`tortoise/sdk.py`), the CLI (`tortoise/__main__.py`), and
 `serve --http --auth static` (`tortoise/auth.py`). The MCP HTTP client
-**additionally accepts `TORTOISE_MCP_API_KEY` as an alias** — #5200 *proposed*
-that alias and is still OPEN, so it is landed by the #10605 fix in
-`tortoise/mcp_client.py` and not by a change of its own — because the fleet host
-exports that name; the recipes below do not rely on it, so nothing
-here changes. Giving the MCP credential a
-different name is a legitimate policy choice (#3615) — but `TORTOISE_API_KEY` is the
+**additionally accepts `TORTOISE_MCP_API_KEY` as an alias** in
+`tortoise/mcp_client.py`. Giving the MCP credential a
+different name is a legitimate policy choice — but `TORTOISE_API_KEY` is the
 name the client resolves (`mcp_client.py`), so a differently-named credential that
 is NOT also aliased is simply not found: the bridge refuses by name
 (`MCP-KEY-EMPTY`) while every entry point above goes unauthenticated — a
-config-name mismatch that reads as an auth failure (#5153). If the profile names it
+config-name mismatch that reads as an auth failure. If the profile names it
 separately, alias it:
 
 ```bash
@@ -869,7 +865,7 @@ export TORTOISE_MCP_API_KEY=tt_YOUR_KEY           # the MCP Bearer header
 export TORTOISE_API_KEY="$TORTOISE_MCP_API_KEY"
 ```
 
-What gates hosted capture is **per-surface**, and not yet uniform (#3615):
+What gates hosted capture is **per-surface**, and not yet uniform:
 
 - **The consent-gated in-repo paths** fail closed on the explicit
   `TORTOISE_CAPTURE=1` opt-in (`tortoise/capture_consent.py`); the credential
@@ -904,14 +900,14 @@ plus those two fields — for EVERY harness, Cursor included. ⛔ ON `pi` IT ALS
 WRITES **`"lazy": false`** AND **`"timeoutMs": 60000`**, and those are the two
 fields that matter: `pi`'s loader merges layers per field, so a block that omits
 `lazy` **inherits `lazy: true` from a machine-level base** and the tools never
-appear at session start — that is `#14897` exactly. Pasting the block above on a
+appear at session start. Pasting the block above on a
 `pi` host is therefore only complete once those two fields are added:
 
 ```json
 { "mcpServers": { "tortoise": { "command": "python3", "args": ["-m", "tortoise.mcp_bridge"], "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }, "lazy": false, "timeoutMs": 60000 } } }
 ```
 
-⛔ **AND WHICH LOADER RUNS DECIDES WHICH FILE AND WHICH KEYS (#14904).** The two
+⛔ **AND WHICH LOADER RUNS DECIDES WHICH FILE AND WHICH KEYS.** The two
 fields above belong to the `mcp-client` EXTENSION. pi's **built-in** loader — ON by
 default, and NOT replaced by that extension — reads a different pair
 (`.pi/mcp.json` project, `~/.pi/agent/mcp.json` user; its project layer only after
@@ -946,7 +942,7 @@ records the defect it came from.
 > **Resolution order — BOTH layers are read, and they MERGE PER FIELD.** Pi
 > walks up from the current directory to the git top-level for the repo's
 > `.mcp.json`, AND reads `~/.pi/agent/.mcp.json` as the hub's base layer
-> (`resolveMcpConfigPaths` + `mergeMcpLayers`, agent-infra #104/#3612 — the
+> (`resolveMcpConfigPaths` + `mergeMcpLayers` — the
 > older "first file wins" shim `resolveMcpJsonPath` is a BACK-COMPAT SHIM whose
 > own docstring says it is "exactly the shape that made the base inert").
 > **The repo wins each field it SETS and inherits each field it omits**, so a
@@ -982,7 +978,7 @@ records the defect it came from.
 >    no rewrite. Same `url` with a DIFFERENT KEY VARIABLE (e.g.
 >    `${TORTOISE_MCP_API_KEY}`) is a **policy difference, not a defect**: a
 >    profile may deliberately name its MCP credential separately — worth
->    preserving, because capture gating is per-surface (#3615): the in-repo
+>    preserving, because capture gating is per-surface: the in-repo
 >    consent-gated paths fail closed on explicit `TORTOISE_CAPTURE=1`, while the
 >    Pi `reflect-hook` requires explicit `"cloud": true` in
 >    `~/.pi/agent/tortoise-config.json` since `agent-infra` `7e77470e4`
@@ -994,7 +990,7 @@ records the defect it came from.
 >    misconfiguration to repair. It is only *complete*, though, when that
 >    variable is also aliased to `TORTOISE_API_KEY` (see **1. Expose
 >    `TORTOISE_API_KEY`** above): an entry expanded from an unaliased variable sends an empty Bearer
->    and 401s (#5153), so report which of the two states you found. Only a
+>    and 401s, so report which of the two states you found. Only a
 >    genuinely BROKEN entry (wrong `url`, missing or headerless
 >    `Authorization`) is yours to correct — and only after the confirm gate.
 >    A home/base entry is left untouched and its FIELDS are inherited where the
@@ -1038,7 +1034,7 @@ records the defect it came from.
 >
 > Preserving the prior entry does **not** certify it: a preserved local stdio
 > entry can be broken in more than one way — a wrong port or password, and the
-> hosted-key rejection above. agent-infra #639 covers both. Preserve it so the
+> hosted-key rejection above. Preserve it so the
 > switch stays recoverable in one step — not as an endorsement of it.
 
 **3. Restart Pi from a NEW shell (or via your password manager's environment
@@ -1069,7 +1065,7 @@ verify: its MCP client was built before the export.
 
 ### Claude Desktop (teach-human)
 
-You cannot edit local files. Walk the human through the key-less OAuth Connectors flow (#5304, matching the dashboard):
+You cannot edit local files. Walk the human through the key-less OAuth Connectors flow (matching the dashboard):
 
 1. Open Claude Desktop → **Settings → Connectors → Add custom connector**.
 2. Name: `Tortoise`
@@ -1086,7 +1082,7 @@ advanced/local stdio setups only.
 
 ### Claude Web (teach-human)
 
-Guide the human through the key-less OAuth Connectors flow (#5304, matching the dashboard):
+Guide the human through the key-less OAuth Connectors flow (matching the dashboard):
 
 1. `claude.ai` → **Settings → Connectors → Add custom connector**, name it
    `Tortoise`.
@@ -1146,7 +1142,7 @@ a rewrite would delete the fence line and promote its contents to live
 instructions. With NO markers at all there is nothing to disambiguate — the
 block is appended where the file ends, which is INSIDE the unclosed fence, so
 the installer warns (`AGENTS.md has an UNTERMINATED code fence`) instead of
-refusing, which would change what the pre-#3429 installer did. A block that
+refusing. A block that
 already sits BELOW the open fence is in the same position as an append — it is
 replaced in place, inside the fence — so that case warns too. A clean pair ABOVE
 the open fence is the one case that does NOT warn: it is rewritten where it
@@ -1208,10 +1204,8 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
      click. The user still leaves that step with Continue/Skip; the server
      writes
      `harness-connected` itself on your first successful graph write. Verify
-     with the ADVERTISED `tortoise_graph_overview(section="health")` — the legacy
-     `tortoise_health` name is retired, so it is absent from `tools/list` and
-     will not appear in this connector's tool grant (#3883). This
-     document is your live path (#4836).
+     with `tortoise_graph_overview(section="health")` (or
+     `tortoise_check_connection`). This document is your live path.
 4. Report to the user: "✅ Tortoise is connected and verified." The Setup
    guide card on the dashboard advances from the server-observed connection —
    never from a dashboard click (lane B3, 2026-09-16).
@@ -1225,16 +1219,16 @@ embedded; state read unavailable (self-hosted) → re-read before acting, and do
 NOT checkpoint — the daemon serves no checkpoint route, and the self-hosted
 lane records `harness-connected` / `first-points-filed` server-side itself.
 
-## 5. Capture setup — ask, then install in the prompt (#3517)
+## 5. Capture setup — ask, then install in the prompt
 
 Run this ONCE per organization, after §4 verifies the connection and BEFORE any
-capture happens. **Recording is a SETTING, not a consent ritual** (epic #1714
-B2): recording is default-ON, the legal basis is contract + notice (T&C /
+capture happens. **Recording is a SETTING, not a consent ritual**:
+recording is default-ON, the legal basis is contract + notice (T&C /
 privacy policy), the off-switch is a product setting, and **no consent record,
 no consent gate and no approval bound to the install exist or should be built**.
 The ask stays because installing software into someone's harness is a change to
 their machine — and the facts you print come from the ONE renderer, never from
-your own prose (epic #1714 decision 1: the disclosure is generated from runtime
+your own prose (the disclosure is generated from runtime
 structured data via a **non-LLM template**, because a wrong disclosure is a UX
 bug).
 
@@ -1260,9 +1254,8 @@ setting, even after an earlier decline (see the re-enable pin below).
    path inside the harness's own root. Never report an install you did not
    resolve — a mistyped or foreign artifact installs silently and captures
    nothing.
-   The **symlinked target** and the two-part store-proven verification behind
-   this step are #3515's mechanism (and #3512's home for it); this section wires
-   what it finds and **never re-implements the installer**. If the resolved path
+   This section wires
+   what the installer sets up and **never re-implements the installer**. If the resolved path
    is outside the harness's own root, stop and report it rather than writing
    through the link.
 2. **Verify behaviourally, not by exit code:**
@@ -1271,7 +1264,7 @@ setting, even after an earlier decline (see the re-enable pin below).
    install succeeded. ⚠️ For Antigravity a green verify proves only that the
    seam is WIRED: the probe writes the tolerated `role` / `content` shape, not
    the live `type: "USER_INPUT"` / `"PLANNER_RESPONSE"` records a real session
-   uses (`tortoise/session_verify.py`, and #16012 for the mapping). Judge that
+   uses (`tortoise/session_verify.py`). Judge that
    one by Tortoise's own artifacts
    (`~/.tortoise/capture-errors/antigravity.json` versus a receipt under
    `~/.tortoise/import-receipts/`), never by the verify verb alone.
@@ -1282,7 +1275,7 @@ setting, even after an earlier decline (see the re-enable pin below).
    - CLI agent (no MCP tool listed yet): `PATCH /v1/onboarding/state` with
      `{"session_recording": true}`
    Both write `session_recording` + `capture_revised`, and nothing else.
-   **Self-hosted: the MCP tool path works (#8686).** The write lands on the
+   **Self-hosted: the MCP tool path works.** The write lands on the
    deployment's own `:OnboardingState` node (create-on-write), and the state
    read reports it under `operational`. The daemon still serves no `PATCH`
    route, so the CLI path is hosted-only — use the MCP tool self-hosted. You
@@ -1314,7 +1307,7 @@ setting, even after an earlier decline (see the re-enable pin below).
    `PATCH /v1/onboarding/state` with `{"session_recording": false}`). That is
    `session_recording=false` + `capture_revised=true`, exactly the yes-branch
    key set with the opposite value — never a different set of keys.
-   **Self-hosted: the decline persists (#8686)** — the MCP tool writes the same
+   **Self-hosted: the decline persists** — the MCP tool writes the same
    key set as hosted, onto the deployment's own node. You may confirm it took.
 3. **Confirm honestly** with
    `tortoise session disclosure --harness <harness> --kind declined`: nothing was
@@ -1331,11 +1324,11 @@ time through the tool, through the dashboard toggle, or by answering this ask
 yes. An implementation that short-circuits on `capture_revised` would strand
 them, so the parity test asserts the re-enable write lands.
 
-**Self-hosted, this path works too (#8686)** — the re-enable write lands on the
+**Self-hosted, this path works too** — the re-enable write lands on the
 same owned node, so the tool, the dashboard toggle and a "yes" to this ask all
 reach the one state path.
 
-### Future-only session capture and Day-1 seeding (#16018)
+### Future-only session capture and Day-1 seeding
 
 Session-capture hooks record **future sessions only**; they do not bulk-import
 past chat logs. When a user asks how to populate Tortoise on Day 1, recommend
@@ -1366,8 +1359,8 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
 | stop for the WHOLE Organization — captures are refused for every machine | `tortoise_manage_sources(action="disable", source="agent_sessions")` (CLI on hosted: `PATCH /v1/onboarding/state` with `{"session_recording": false}`) | server-side; no terminal needed |
 | stop on THIS machine — the recorder is removed locally, the Organization's setting is untouched | `tortoise record off --harness <harness>` | in a shell on that machine |
 
-- **`tortoise record off --harness <harness>`** is the local act (#14907 stage
-  5, decoupled from memory injection in #15816). It stops session capture for
+- **`tortoise record off --harness <harness>`** is the local act (decoupled
+  from memory injection). It stops session capture for
   that harness — removing capture-only hook scripts and registrations for
   `claude` / `codex` / `cursor` / `antigravity`, removing `tortoise-capture.ts`
   for `pi`, and setting `capture.harnesses.<harness> = false` in
@@ -1377,7 +1370,7 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   `volunteer-turn.sh`, `tortoise-session-start.sh`, `tortoise-volunteer.ts`, and
   the Hermes/OpenClaw plugins) are all left untouched. It is idempotent (a
   second run reports there was nothing to stop).
-- **Automatic memory injection is wired and ON by default (#15816)** across
+- **Automatic memory injection is wired and ON by default** across
   `tortoise install <harness>`, `tortoise onboard --harness <harness>`, and the
   Claude Code plugin (`plugins/tortoise/`). Manage it independently of session
   recording via `tortoise inject status|on|off|set --harness <harness>`, a
@@ -1408,7 +1401,7 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   session for that harness is deleted (`DELETE /v1/sessions/{id}` recomputes the
   bucket and clears an orphaned receipt). Anything else they try locally will
   leave the row as it is, and that is the honest answer.
-- **These are NOT MCP tools** (#14907: "we don't add it to the MCP"). Stopping a
+- **These are NOT MCP tools.** Stopping a
   recorder is a local act that needs the shell, and the dashboard's Settings row
   hands the user the sentence to give you rather than a button that cannot reach
   their machine.
@@ -1418,11 +1411,11 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   `tortoise hooks upgrade` are internal diagnostics — do not show them to the
   user as the way to stop anything.
 
-## 6. Choose what Tortoise remembers (data sources — #3513)
+## 6. Choose what Tortoise remembers (data sources)
 
 The hosted wizard asks this at step 3, before `done`. The self-hosted prompt
 asks the **same question, in the same order**, so the two surfaces expose
-**equivalent** capture behaviour (epic #1714 R12/J8). Ask it as a setting, not
+**equivalent** capture behaviour. Ask it as a setting, not
 a consent gate — every source is optional and reversible, and the user can
 change it any time from `Settings → Data sources`.
 
@@ -1430,7 +1423,7 @@ change it any time from `Settings → Data sources`.
 > (`session_recording`, section 5) is a **real, observable switch** on a
 > self-hosted install — the write lands, and the state read reports the stored
 > operational keys under `operational` (`GET /v1/onboarding/state`), so reversibility **may** be promised for that
-> tile (#8686). Self-hosted, the two GitHub tiles are writable through
+> tile. Self-hosted, the two GitHub tiles are writable through
 > `tortoise_manage_sources` as well (the flag write lands on the deployment's
 > own `:OnboardingState` node via the self-host branch of
 > `_update_onboarding_state`) — both directions, but only the OFF one is
@@ -1467,7 +1460,7 @@ connect** — turning issues off never disconnects GitHub for documents (the
   enable intent the same way:
   `tortoise_manage_sources(action="enable", source="<the tile's source>")`,
   through the same tool surface the hosted wizard uses — one state path, never a
-  second copy of the flag. **Self-hosted: the `agent_sessions` write lands (#8686)** — it goes
+  second copy of the flag. **Self-hosted: the `agent_sessions` write lands** — it goes
   through the owned onboarding-state node, so you may report the answer as
   applied. The two GitHub tiles are writable self-hosted too, but only in the OFF
   direction: their `disable` intent write lands, while `enable` needs a connected
@@ -1496,7 +1489,7 @@ connect** — turning issues off never disconnects GitHub for documents (the
 - **Capture disclosure** — see the copy contract in section 8 (fired at the
   user's first capture, not during install).
 
-### Enabling a data source (thin UI, capable backend, agent-addressable — #3540)
+### Enabling a data source (thin UI, capable backend, agent-addressable)
 
 The dashboard's job is to **show** what exists and its state; the **wiring**
 (connect, enable, scope, start an index) lives in the backend and is reachable
@@ -1505,14 +1498,14 @@ flow. Each integration this document covers is enable/connectable **and**
 state-readable from that surface — **with ONE exception: the daemon serves no
 onboarding *enable/connect* write route at all, so none of the connect legs
 below works self-hosted** (agent-session recording does, because it writes
-through the owned onboarding-state node, not a connect route — #8686). (It does
+through the owned onboarding-state node, not a connect route). (It does
 serve the onboarding FLOW: read it with `tortoise_manage_sources(action="list")`
 (its `onboarding` key, the same payload as `GET /v1/onboarding/state`), and file
 the two seed anchors with `POST /v1/onboarding/seed` — section 1.)
 
 - **GitHub issues** — authorise from the **dashboard**: `POST /v1/onboarding/github/connect`
   (the OAuth handshake is deliberately NOT an agent-callable MCP tool — it never
-  accepted credentials through the model, and since #4282 Phase 3.2 it is off the
+  accepted credentials through the model, and is off the
   MCP surface entirely), then
   `tortoise_manage_sources(action="enable", source="github_issues")`; read state with
   `tortoise_manage_sources(action="list")` (`sources.github_issues`). ⏺ **No per-repo scope:** the call takes no
@@ -1527,20 +1520,16 @@ the two seed anchors with `POST /v1/onboarding/seed` — section 1.)
   (read it back as `sources.agent_sessions.enabled` in the tool's `list` payload;
   the raw flag is `session_recording` at the TOP level of the hosted projection's
   `onboarding` key, and under `onboarding.operational` only on a self-hosted
-  deployment — `read_selfhost_state` is what nests it, #8686). **Self-hosted this is the
+  deployment — `read_selfhost_state` is what nests it). **Self-hosted this is the
   ONE connect-style leg that works** — both the write and the read-back land on
-  the deployment's own node. Both were fixed by #8686; before it, the write
-  no-opped and reported success anyway.
+  the deployment's own node.
 - **GitHub documents** — `tortoise_manage_sources(action="enable",
   source="github_documents")`; it starts the docs index job and reports the
   `job_id` and `state` — `started` when a new walk was minted,
   `reused` when an in-flight one was adopted. The REST twins stay for the dashboard
-  (`POST /v1/index/docs`, status `GET /v1/index/docs/{job_id}`). This source now
-  HAS a tool: the surface approval and the manifest re-cut are recorded in
-  `docs/product/canonical-mcp-tools.md` (#3540, under the #4282 rule). Pinned by
-  `tests/test_tool_registry.py` (`TestAgentAddressableIntegrations`).
+  (`POST /v1/index/docs`, status `GET /v1/index/docs/{job_id}`).
   **Extracting claims FROM a whole staged corpus is a self-hosted CLI verb,
-  not a tool** (#1724): `tortoise mine-docs --dir <corpus> --db <graph>` walks
+  not a tool**: `tortoise mine-docs --dir <corpus> --db <graph>` walks
   the staged corpus and writes **draft** `statement` Points with
   `extractedFrom` → the document Source. It is deterministic (no LLM, no
   tokens) and re-mining an unchanged corpus adds 0 Points. It is CLI-only on
@@ -1556,7 +1545,7 @@ read **first**, and let the grid render what the backend already exposes. An
 integration whose only enable path is a bespoke UI flow is a design bug, not a
 feature.
 
-### First-run context discovery (onboarding only — #15763)
+### First-run context discovery (onboarding only)
 
 Run this **only when the graph is sparse or the user is making their first
 onboarding decision** — never re-run a business-context interview on every
@@ -1587,7 +1576,7 @@ Tortoise.
    doors, picked by size. Never transcribe a document by hand:
    - **A whole document** (README, roadmap, strategy memo, Notion export): hand
      the raw Markdown to `tortoise_ingest_knowledge(text=..., title=...,
-     source_url=..., source_kind=...)`. The server scrubs secrets (#4911),
+     source_url=..., source_kind=...)`. The server scrubs secrets,
      registers the `:Source` under a content hash (so re-ingesting a document
      that COMPLETED is skipped, `status: "skipped_already_processed"`; a
      `partial` ingest is NOT a duplicate-free retry, so read `status` and
@@ -1626,7 +1615,7 @@ connection):
 2. **File the decision as an Event, options as entities, and criteria/findings
    as `statement` Points** with `tortoise_create_entity`:
    - one decision Event (`type="event"`, `props={"eventKind": "decision"}`) —
-     persisting this Event observes `decide-completed` automatically (#15763),
+     persisting this Event observes `decide-completed` automatically,
    - one entity per option (`type="object"`, `props={"objectKind": ..., "status": "draft"}`
      for a new candidate, or reuse the existing entity id if it already exists),
      linked to the decision via `consideredIn`,
@@ -1637,9 +1626,6 @@ connection):
    beliefs), group mutually exclusive alternatives with `tortoise_choices` if
    applicable, and record the chosen option(s) via
    `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`.
-   (Legacy `pointKind="decision"`/`"option"` writes remain recognized by
-   `decide-completed` for backward compatibility, but new decisions should use
-   the Event + entity model above.)
 3. **Confirm with the user before wiring:** list the criteria (for value)
    and the options (for completeness).
 4. **Wire criteria → options** with `tortoise_link_entities` (`target_ids=[…]` selects the operator writer):
@@ -1650,10 +1636,7 @@ connection):
 5. **Use a relevance modifier, not NAND, for fit.** When a finding is true but matters
    less — or matters MORE — express it on the OPERATOR with
    `tortoise_adjust_relationship(action='mitigate')` with `magnitude=` and
-   `charge=` — the pre-#14936 numeric `strength=` still answers on that door, but ONLY
-   as a DEPRECATED dampening alias (a non-negative amount in [0, 1]: it lowers relevance
-   and never boosts — a boost is `charge='increase'`), so do not copy it into new code —
-   and never NAND the option for a bad fit. When you can
+   `charge=` — and never NAND the option for a bad fit. When you can
    grade how much the connection contributes, rate it with
    `tortoise_update_knowledge(annotation={...})` (bias, precision, consistency,
    directness — all four are required arguments).
@@ -1677,8 +1660,8 @@ connection):
    `compute_operator_weight`, and the legacy `mitigation_strength` number
    maps onto the `decrease` ladder.
 
-   **Rating semantics — the SUPPORT direction (#6151 owner ruling, PR #8181;
-   single source: `tortoise/weights.py` → `annotation_factor`).** Rating an
+   **Rating semantics — the SUPPORT direction (single source:
+   `tortoise/weights.py` → `annotation_factor`).** Rating an
    operator is not a cosmetic note: its four dimensions — `bias`, `precision`,
    `consistency`, `directness`, all FOUR required arguments — combine into a
    symmetric, bounded multiplier on the operator's EP weight, so a well-rated
@@ -1708,27 +1691,22 @@ connection):
 
 ## 8. Capture-announcement COPY CONTRACT (W6 implements the trigger)
 
-Owned here (epic #1976 §3 + §8 timing pin). At the user's FIRST capture —
+At the user's FIRST capture —
 the first time a session/conversation is filed to the graph — the agent says
 ONE line, non-blocking:
 
 > "Heads up: I'll remember this session so you can recall it later. View/delete in Settings → Captured sessions."
 
-**That line is the W2-pinned copy, and it is now RENDERED from the disclosure's
-single source of truth** (`tortoise/config/capture_disclosure.json`,
-`templates.first_capture_line`) rather than authored here. It stays quoted
-because `tests/test_onboarding_variants.py`
-(`test_skill_capture_announcement_copy_contract_present`) pins this literal as
-the W2 copy contract — and `tests/test_capture_disclosure_template.py` asserts
-the quoted line is **byte-equal** to the template's render, so the two cannot
-drift. Edit the template, not this quote:
+**That line is rendered from the disclosure's single source of truth**
+(`tortoise/config/capture_disclosure.json`, `templates.first_capture_line`)
+rather than authored here. Edit the template, not this quote:
 
 ```bash
 tortoise session disclosure --harness <harness> --json   # → .first_capture_line
 ```
 
 Never author this copy yourself: the facts must match what is recorded and
-where it goes (epic #1714 decision 1 — a wrong disclosure is a UX bug).
+where it goes (a wrong disclosure is a UX bug).
 
 ### Step/state accounting — the render NEVER touches `capture-disclosed`
 
@@ -1771,30 +1749,24 @@ disclosure reads onboarding state and is otherwise pure, so:
   CUSTOM-graph-bound credential never gets it: it is `False` there by design).
 
 The accounting is declared once, in code
-(`tortoise/capture_disclosure.py::step_accounting`) and asserted by
-`tests/test_onboarding_session_recording_parity.py`.
+(`tortoise/capture_disclosure.py::step_accounting`).
 
 Contract notes:
 
-- **Two layers (#3615).** *Server recording policy* is per-organization,
-  default-ON (ToS-covered) with a quiet 409 off-switch (#1927) — unchanged.
+- **Two layers.** *Server recording policy* is per-organization,
+  default-ON (ToS-covered) with a quiet 409 off-switch — unchanged.
   *Client transmission authorization* is per-host and requires the EXPLICIT
   opt-in `TORTOISE_CAPTURE=1`; a credential (`TORTOISE_API_KEY`) never enables
   capture on those consent-gated paths. On hook paths there is no
   in-conversation turn, so that opt-in IS the consent act and this line is the
   disclosure that follows it. The Pi `reflect-hook` uses its own explicit
-  opt-in (`"cloud": true` in `~/.pi/agent/tortoise-config.json` since
-  `agent-infra` `7e77470e4`, rather than `TORTOISE_CAPTURE`; pre-`7e77470e4`
-  checkouts captured on credential presence alone).
+  opt-in (`"cloud": true` in `~/.pi/agent/tortoise-config.json`).
 - **Timing:** first capture only, in-conversation, one line, non-blocking.
-  The off-switch stays quiet-409 (no re-gate, #1927).
-- **Destination (#2002):** `Settings → Captured sessions` — the capture
+  The off-switch stays quiet-409 (no re-gate).
+- **Destination:** `Settings → Captured sessions` — the capture
   view/delete home (`<h3 id="settings-capture-heading">`). NOT
   `Settings → Data sources`, which is the SIBLING home holding the four
-  source toggles: it lists no sessions and offers no delete. Earlier epic
-  design docs (#1976 §W4/W6) nested it under the source toggles section, but
-  #2180 shipped both homes as siblings, so the announcement names the
-  view/delete home directly. Do not "restore" the older wording.
+  source toggles: it lists no sessions and offers no delete.
 - **Checkpoint:** the announcement's completion writes the `capture-disclosed`
   NODE CHECKPOINT (`{"step":"capture-disclosed"}` via the checkpoint
   surface — an ORG-WIDE agent credential only, that surface refuses any
@@ -1802,10 +1774,9 @@ Contract notes:
   first-write-wins and `first_capture` is its `created`) — it is never a
   card-counted step (the Setup guide renders it
   uncounted).
-- **Ownership:** W2 owns this copy; W6 owns the trigger placement +
-  Settings view/delete. Hook-driven auto-capture has no in-conversation turn
-  at capture time — it runs only under the explicit client opt-in (#3615),
-  and W6's trigger covers the in-conversation surfaces. Do not drift the
+- **Ownership:** Hook-driven auto-capture has no in-conversation turn
+  at capture time — it runs only under the explicit client opt-in,
+  and the in-conversation trigger covers interactive surfaces. Do not drift the
   wording.
 
 ## Pointers

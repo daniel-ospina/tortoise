@@ -406,7 +406,6 @@ def test_skill_markers_contract():
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"
-    assert "migration" in text.lower(), "§6.6 migration-line marker"
     for key in sorted(WARNING_KEYS):
         assert key in text, f"skill warnings section missing {key!r}"
 

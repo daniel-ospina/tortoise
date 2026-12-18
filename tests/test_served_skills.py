@@ -52,19 +52,9 @@ NEW_SKILLS = ("research-domain", "analyse-for-contradictions")
 SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding")
 
 # Pre-existing served-skill names that are NOT advertised tools, pinned EXACTLY
-# so the set can only shrink. A fix REDs this test (shrink the map — that is the
-# ratchet working); a new stale name REDs it too. The #1652 skills
-# (`analyse-for-contradictions`, `research-domain`) and the three MIRRORS have
-# all shrunk out; only the `tortoise-onboarding` ChatGPT-disclosure row remains
-# (`tortoise_health`, tracked by #16653). See #16642.
-KNOWN_STALE_TOOL_NAMES = {
-    # #16642: `analyse-for-contradictions` and `research-domain` (authored in this repo)
-    # were updated to use only live advertised MCP tools, shrinking both entries out of
-    # this stale-tool ratchet completely.
-    # #4282: `tortoise/onboarding/SKILL.md` is authored in THIS repo. `tortoise_health`
-    # remains solely in its ChatGPT retirement disclosure (tracked separately in #16653).
-    "tortoise-onboarding": {"tortoise_health"},
-}
+# so the set can only shrink. All served skills — including the upstream mirrors
+# and `tortoise-onboarding` — now name only live advertised MCP tools (#16653).
+KNOWN_STALE_TOOL_NAMES: dict[str, set[str]] = {}
 
 # A `tortoise_` token followed by at least one name character. The bare
 # `tortoise_*` wildcard used in prose does not match (the `*` is not a name

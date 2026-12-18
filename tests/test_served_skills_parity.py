@@ -3432,10 +3432,6 @@ KIND_TOKEN = re.compile(r"\b([a-z][a-z0-9_-]*):([A-Za-z][A-Za-z0-9]*)\b")
 # An equivalence claim made in prose: two backticked names joined by ↔.
 EQUIVALENCE_CLAIM = re.compile(r"`([A-Za-z][\w:.-]*)`\s*↔\s*`([A-Za-z][\w:.-]*)`")
 
-# A live return-value claim: `expand_kind("K")  # returns ["a", "b", ...]`.
-EXPAND_EXAMPLE = re.compile(
-    r'expand_kind\(\s*"([^"]+)"\s*\)[^\n]*#\s*returns?\s*\[([^\]]*)\]')
-
 # Kinds a served skill may name although no pack declares them, pinned EXACTLY so
 # the set can only shrink (the `KNOWN_STALE_TOOL_NAMES` idiom). It is EMPTY, and
 # `pm:task` is the one entry this class ever had — #9046 removed it. A fix REDs
@@ -3541,34 +3537,6 @@ def test_9046_every_equivalence_the_served_skills_claim_holds_both_ways():
         "a served skill claims an equivalence the packs do not declare:\n"
         + "\n".join(f"  - {name}: {pair}\n      {lhs}\n      {rhs}"
                     for name, pair, lhs, rhs in untrue))
-
-
-def test_9046_the_expand_kind_examples_match_what_the_registry_returns():
-    """A served ``expand_kind("K")  # returns [...]`` example must be a live value.
-
-    This line is the one an agent trusts most, because it is presented as output
-    rather than as guidance — #9046's example listed `pm:task` among the kinds
-    `expand_kind("WorkItem")` returns, which it never was.
-    """
-    registry = _pack_registry()
-
-    checked = 0
-    for path in _served_skill_files():
-        for kind, listed in EXPAND_EXAMPLE.findall(path.read_text(encoding="utf-8")):
-            claimed = re.findall(r'"([^"]+)"', listed)
-            actual = registry.expand_kind(kind)
-            absent = [c for c in claimed if c not in actual]
-            assert not absent, (
-                f"{path.parent.name} documents "
-                f"`expand_kind({kind!r})` as returning {claimed}, but it does not "
-                f"return {absent}. Actual: {actual}")
-            checked += 1
-
-    assert checked, (
-        "no `expand_kind(\"K\")  # returns [...]` example was found in the served "
-        "skills — this guard has gone dark. If the example was deliberately "
-        "removed, delete this test rather than leaving a check that passes while "
-        "observing nothing")
 
 
 # #8748: exercise the actual classifier with no network or GitHub credentials.

@@ -1,107 +1,108 @@
 ---
-title: "Onboarding — the in-dashboard wizard (#1976 / #14907)"
-type: decisions
+title: "Onboarding"
+type: guide
 domain: operations
 doc_status: live
 created: 2026-08-23
-updated: 2026-12-10
+updated: 2026-12-18
 ownedBy: epistemic-team
 ---
 
-# Onboarding wizard
+# Onboarding
 
-The first-run experience is a 5-step getting-started wizard **inside the
-dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
-`harnesses.js`, `main.jsx`):
+You can connect Tortoise to your AI agent in three ways: through the
+in-dashboard setup wizard, with a one-line prompt in your agent, or by
+installing the Tortoise plugin for Claude Code or Codex.
 
-1. **Create your Organization** — creates the user's Organization (required,
-   editable name) or lets them accept a pending invitation.
-2. **Choose how you'll use Tortoise** — presentation fork (`For my internal
-   setup`, `Build an application on top`, or `Not sure yet — decide later`).
-   Changeable while setup is unfinished (`#14907`) — ⛔ **except for a COMPACT
-   Organization, which is never changeable** whatever its status: it inherited
-   its fork at creation and `write_fork` refuses the change (`forkAnswerChangeable`,
-   `wizardFlow.js`; `tortoise/onboarding/state.py`).
-3. **Connect your agent harness** — progressive-reveal multi-select checklist
-   covering 9 harness leaves across Claude (Code [plugin route + fallback],
-   Desktop, Web), Codex, Cursor, Pi, Hermes, Antigravity, and ChatGPT. Includes
-   per-harness session recording controls, and — for the leaves that carry a
-   recorder seam, **not** the three teach-human leaves (Claude Desktop, Claude
-   Web, ChatGPT) — a live per-harness connection status strip with
-   `Re-check connection`, plus a non-blocking advance warning with a copyable
-   diagnostic prompt.
-4. **Additional data sources** — optional integrations grid (`MemorySources`
-   component shared with `Settings → Data sources`) for GitHub issues,
-   GitHub documents, and upcoming connectors.
-5. **You're all set** — clean success screen. It hands over a **starter prompt
-   switcher** (`DECIDE_PROMPT_OPTIONS` in `wizardPrompts.js`: *Product:
-   Prioritize next 2 weeks*, *Engineering: Build vs. buy*, *Founder: Validate
-   next assumption*, and *Seed: Import repo docs and decisions*, the Day-1
-   seeding chip added by #16018), a copyable card for the selected prompt, and the
-   persistent-memory payoff note (`DECIDE_PAYOFF_NOTE`). `main.jsx`'s
-   `isBuildFork ? … : …` renders that block in the ELSE arm — the **self** fork —
-   so the **build** fork's done page is its connection report instead, headed
-   `Finish connecting in your app` until the server observes a write.
-   (`#15763`, an owner ruling that **OVERRIDES** `#14907` DECISION 12's single
-   prompt; the diagnosis prompt is DECISION 13.)
+## In-dashboard setup wizard
 
-## Agent-native discovery & 1-line setup (#15902)
+When you first sign in to <https://app.premiselabs.co>, a 5-step getting-started
+wizard guides you through setup:
 
-Outside the in-dashboard wizard, coding agents and users can start with a single prompt:
+1. **Create your Organization** — create a new Organization or accept a pending
+   invitation.
+2. **Choose how you'll use Tortoise** — pick whether you are setting up
+   Tortoise for your own workflow, building an application on top of it, or
+   deciding later. You can change this choice while setup is still in progress
+   (unless your Organization inherited its setup mode from an existing
+   workspace).
+3. **Connect your agent** — select one or more supported harnesses: Claude Code,
+   Claude Desktop, Claude Web, Codex, Cursor, Pi, Hermes, Antigravity, or
+   ChatGPT. OAuth-capable harnesses connect directly through your Tortoise
+   account with no API key to copy. Harnesses with local session capture also
+   show a live connection check and recording controls.
+4. **Additional data sources** — optionally connect GitHub issues, GitHub
+   documents, or other integrations (also available anytime under
+   **Settings → Data sources**).
+5. **You're all set** — pick a starter prompt (for example, prioritizing work,
+   running a build-vs.-buy decision, validating an assumption, or seeding your
+   graph from repository docs) and start working with your connected agent.
+
+If you leave setup early, resume anytime from **Settings → Setup guide**.
+
+## One-line agent setup
+
+Outside the dashboard wizard, paste a single prompt into any coding agent:
 
 ```text
 Set up Tortoise with me: https://premiselabs.co/setup.md
 ```
 
-Public discovery endpoints served from `website/` on `https://premiselabs.co`:
+Tortoise also publishes machine-readable discovery endpoints on
+`https://premiselabs.co`:
 
-- `https://premiselabs.co/llms.txt` — concise overview, when to use / when not to use Tortoise, and credential-safe MCP links.
-- `https://premiselabs.co/llms-full.txt` — expanded epistemic graph overview and the registered MCP tools (`config/surface-manifest.yml`): 26 served over hosted HTTP, with the 3 stdio-only tools marked.
-- `https://premiselabs.co/setup.md` — harness-by-harness setup guide (OAuth-first for Antigravity and OAuth-capable harnesses, password-manager-friendly key handling, `#3540` no-secrets-through-LLM invariant).
-- `https://premiselabs.co/.well-known/mcp.json` — machine-readable MCP endpoint (`https://api.premiselabs.co/mcp`) and OAuth 2.1 discovery metadata.
+- `https://premiselabs.co/setup.md` — harness-by-harness setup guide (OAuth-first
+  for supported harnesses, secret-safe key handling for API-key harnesses).
+- `https://premiselabs.co/llms.txt` — concise product overview and MCP links.
+- `https://premiselabs.co/llms-full.txt` — full epistemic graph overview and
+  registered MCP tools.
+- `https://premiselabs.co/.well-known/mcp.json` — MCP endpoint
+  (`https://api.premiselabs.co/mcp`) and OAuth 2.1 discovery metadata.
 
-## Shipped skills vs. optional next set (#4643 / #1652 / #15762)
+## Claude Code and Codex plugins
 
-- **Core shipped set (3 skills, installed by `install-tortoise-skills.sh` and
-  authored in `daniel-ospina/tortoise-skills-and-integrations`, sha-pinned in
-  `config/served-skills-upstream.yml`):**
-  - `how-to-use-tortoise` — safe graph write operations, `#14936` signed
-    relevance modulation, `#6151` operator rating (SUPPORT), `#15147`
-    Event/entity decision model, search modes, and discovery on the live
-    29-tool MCP surface.
-  - `tortoise-decide` — the 8-step decision workflow (`eventKind: decision`
-    Event, ordinary/draft option entities, `consideredIn`/`selectedIn`
-    participation edges, read-only scenario ranking via `tortoise_rank_options`).
-  - `tortoise-file-finding` — filing a research finding as a `statement` Point
-    with `:Source` provenance (`extractedFrom`) and surfacing connection
+For Claude Code and Codex, the Tortoise plugin installs the hosted OAuth MCP
+server and the three core skills in one step (plus optional session capture and
+memory-injection hooks in Claude Code):
+
+- **Claude Code:** run `/plugin marketplace add daniel-ospina/tortoise` followed
+  by `/plugin install tortoise@premise-labs`, then restart Claude Code and sign
+  in when prompted.
+- **Codex:** add the `premise-labs` marketplace from `daniel-ospina/tortoise`
+  and install the `tortoise` plugin, then sign in with your Tortoise account.
+
+See [plugins/tortoise/README.md](../plugins/tortoise/README.md) for full plugin
+details and capture opt-in instructions.
+
+## Core skills vs. optional skills
+
+- **Core skills (3 skills, installed by default via the plugin or skills installer):**
+  - `how-to-use-tortoise` — safe graph writes, signed relevance modifiers,
+    operator ratings, the Event/entity decision model, search modes, and
+    discovery across the MCP tool surface.
+  - `tortoise-decide` — structured decision workflow (decision Event, option
+    entities, `consideredIn` / `selectedIn` edges, and read-only scenario
+    ranking via `tortoise_rank_options`).
+  - `tortoise-file-finding` — filing research findings as `statement` Points
+    with source provenance (`extractedFrom`) and surfacing connection
     candidates.
-- **Onboarding instructions (read, not installed — `#4365`):**
-  `tortoise/onboarding/SKILL.md` (mirrored byte-identically to
-  `website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md`).
-- **Optional next set (served at `https://app.premiselabs.co/skills/<name>/SKILL.md`,
-  deliberately not installed by default — `#1652`):**
-  - `research-domain` — graph-guided research loop (`tortoise_check_confidence(recall=True, mode="gaps", ...)`).
-  - `analyse-for-contradictions` — read-only contradiction audit against the graph.
+- **Onboarding instructions (read during setup, not installed as a skill):**
+  `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`
+- **Optional skills (available at `https://app.premiselabs.co/skills/<name>/SKILL.md`, not installed by default):**
+  - `research-domain` — graph-guided research loop using
+    `tortoise_check_confidence(recall=True, mode="gaps", ...)`.
+  - `analyse-for-contradictions` — read-only contradiction audit against your
+    graph.
 
-## Server-owned completion state
+## How setup completion works
 
-Onboarding progress is held in the graph (`tortoise/onboarding/state.py`,
-`tortoise/onboarding/selfhost.py`) and observed server-side — never from a
-dashboard click:
+Onboarding progress is tracked automatically by the server as you use Tortoise
+— never by clicking a manual "Done" button:
 
-- `harness-connected` + `first-points-filed`: observed on a real agent write.
-- `decide-completed`: observed on a decision-shaped **Point** — a write whose
-  `pointKind` is `decision` or `option` (`DECISION_SHAPED_POINT_KINDS`) through
-  `tortoise_create_entity(type="point", …)` — **and** on a persisted decision
-  **Event**, via the `elif _entity_type == "event"` arm of `create_entity`
-  (`tortoise/mcp_server.py`; `DECISION_SHAPED_EVENT_KINDS` = `decision`, matched
-  with the namespace stripped, so `core:decision` counts — `#15763`). Ordinary
-  events (meeting, deployment, …) observe nothing. Also `tortoise_write_question`.
-  (`tortoise_file_decision` still RESOLVES through the `#3883` warning shim, whose
-  message names `tortoise_write_question`; it is retired, not advertised.)
-- Returning users with incomplete setup resume through `Settings → Setup guide`
-  (`setupGuide.js`). Completed Organizations never re-enter the wizard.
-
-**Design rules:** free tier is the default (no card); data sources stay
-optional; the raw API key never leaves the app origin (`#1082`); GitHub tokens
-are per-org encrypted; and the wizard is gated on `authed && !mountError`.
+- **Connected & first memories filed:** recorded automatically when your agent
+  writes its first memory to your graph.
+- **First decision completed:** recorded automatically when your agent persists
+  a decision Event (`eventKind: "decision"`) or creates a decision question via
+  `tortoise_write_question`.
+- **Defaults:** the free tier requires no credit card, additional data sources
+  are always optional, and credentials are never passed through an LLM.
