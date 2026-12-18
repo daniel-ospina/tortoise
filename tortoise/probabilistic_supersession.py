@@ -319,11 +319,11 @@ def fetch_node_sources(
     has_scope = visibility is not None or vis_set is not None
     rows = proj.g.ro_query(
         "MATCH (n)-[:references|extractedFrom]->(s:Source) "
-        "WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp "
         "UNION "
         "MATCH (s:Source)-[:references]->(n) "
-        "WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp",
         params={"nid": node_id},
     ).result_set
@@ -354,7 +354,7 @@ def fetch_node_grounding(
     ``tortoise/ranking.py::compute_structural_grounding`` plus its lock-in flag."""
     has_scope = visibility is not None or vis_set is not None
     meta_rows = proj.g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false) "
         "LIMIT 1",
         params={"nid": node_id},
@@ -373,7 +373,7 @@ def fetch_node_grounding(
     # Also collect sources from inbound claims about this Object/Subject
     claim_src_rows = proj.g.ro_query(
         "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
-        "WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "MATCH (p)-[:references|extractedFrom]->(s:Source) "
         "RETURN DISTINCT p.id AS pid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
         params={"nid": node_id},
@@ -393,8 +393,9 @@ def fetch_node_grounding(
 
     # Cross-spine neighbor diversity: Decision Events, Goal objects/points, distinct kinds
     nbr_rows = proj.g.ro_query(
-        "MATCH (n)-[r]-(m) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
-        "AND coalesce(m.id, m.eventId, m.url) <> $nid "
+        "MATCH (n)-[r]-(m) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+        "AND coalesce(m.id, '') <> $nid AND coalesce(m.eventId, '') <> $nid "
+        "AND coalesce(m.url, '') <> $nid "
         "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
         "RETURN DISTINCT coalesce(m.id, m.eventId, m.url), labels(m), "
         "       m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
@@ -462,7 +463,7 @@ def _serialize_sources(sources: list[dict[str, Any]]) -> str:
 
 def _node_props_by_id(proj: Any, node_id: str) -> tuple[list[str], dict[str, Any]] | None:
     rows = proj.g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "AND (n:Point OR n:Object OR n:Subject OR n:Event) "
         "RETURN labels(n), properties(n) LIMIT 1",
         params={"nid": node_id},
@@ -494,7 +495,7 @@ def _decision_downstream_review(
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     sel_rows = proj.g.ro_query(
-        "MATCH (d:Event) WHERE coalesce(d.id, d.eventId, d.url) = $did "
+        "MATCH (d:Event) WHERE (d.id = $did OR d.eventId = $did OR d.url = $did) "
         "MATCH (w)-[:selectedIn]->(d) "
         "RETURN DISTINCT coalesce(w.id, w.eventId, w.url) AS wid, w.name AS name, "
         "       labels(w) AS labels, w.objectKind AS okind",
@@ -529,7 +530,7 @@ def _decision_downstream_review(
             "reason": "selected by the superseded decision — review before continuing work",
         })
     dep_rows = proj.g.ro_query(
-        "MATCH (d:Event) WHERE coalesce(d.id, d.eventId, d.url) = $did "
+        "MATCH (d:Event) WHERE (d.id = $did OR d.eventId = $did OR d.url = $did) "
         "MATCH (dep)-[:dependsOn]->(d) "
         "WHERE dep:Event "
         "RETURN DISTINCT coalesce(dep.id, dep.eventId, dep.url) AS dep_id, "
@@ -685,7 +686,7 @@ def evaluate_and_record_supersession(
     # Band 1 or Band 2: record contested supersession non-destructively!
     # Predecessor stays status='live' (never erased or terminalized).
     proj.g.query(
-        "MATCH (old) WHERE coalesce(old.id, old.eventId, old.url) = $old_id "
+        "MATCH (old) WHERE (old.id = $old_id OR old.eventId = $old_id OR old.url = $old_id) "
         "AND (old:Point OR old:Object OR old:Subject OR old:Event) "
         "SET old.supersessionBand = $band, "
         "    old.supersessionCandidateId = $new_id, "
@@ -712,7 +713,7 @@ def evaluate_and_record_supersession(
         },
     )
     proj.g.query(
-        "MATCH (nw) WHERE coalesce(nw.id, nw.eventId, nw.url) = $new_id "
+        "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
         "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
         "SET nw.supersessionTargetId = $old_id, "
         "    nw.supersessionBand = $band, "
@@ -791,7 +792,7 @@ def stamp_settled_supersession(
     now = str(meta.get("updated_at") or _now_iso())
     prior_status = str(meta.get("prior_status") or "live")
     proj.g.query(
-        "MATCH (old) WHERE coalesce(old.id, old.eventId, old.url) = $old_id "
+        "MATCH (old) WHERE (old.id = $old_id OR old.eventId = $old_id OR old.url = $old_id) "
         "AND (old:Point OR old:Object OR old:Subject OR old:Event) "
         "SET old.supersessionBand = $band, "
         "    old.supersessionCandidateId = $new_id, "
@@ -822,7 +823,7 @@ def stamp_settled_supersession(
         },
     )
     proj.g.query(
-        "MATCH (nw) WHERE coalesce(nw.id, nw.eventId, nw.url) = $new_id "
+        "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
         "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
         "SET nw.supersessionTargetId = $old_id, "
         "    nw.supersessionBand = $band, "
@@ -1080,7 +1081,7 @@ def reject_supersession_challenge(
     old_id, cand_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
     now = _now_iso()
     proj.g.query(
-        "MATCH (old) WHERE coalesce(old.id, old.eventId, old.url) = $old_id "
+        "MATCH (old) WHERE (old.id = $old_id OR old.eventId = $old_id OR old.url = $old_id) "
         "AND (old:Point OR old:Object OR old:Subject OR old:Event) "
         "REMOVE old.supersessionBand, old.supersessionCandidateId, old.supersessionChallengeId, "
         "       old.supersessionLLR, old.supersessionConfidence, old.supersessionRatio, "
@@ -1090,7 +1091,7 @@ def reject_supersession_challenge(
     )
     if cand_id:
         proj.g.query(
-            "MATCH (nw) WHERE coalesce(nw.id, nw.eventId, nw.url) = $new_id "
+            "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
             "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
             "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
             "       nw.supersessionChallengeId, nw.supersessionSources "
@@ -1158,7 +1159,21 @@ def restore_superseded_node(
         # Restore an Event cleanly via the Event lifecycle door — never write
         # Point-only CORRECTS/outdated semantics onto it. Clear the endedAt we
         # stamped for a decision that had not ended (and any draft's endedAt),
-        # returning the record to its prior active status.
+        # returning the record to its prior active status. Only reverses actual
+        # supersession state: a plain draft/live/deprecated record is not this
+        # door's business and keeps its lifecycle word.
+        has_supersession_state = (
+            str(props.get("status") or "live").strip().lower() == "superseded"
+            or bool(props.get("supersessionBand"))
+            or bool(props.get("supersessionPriorStatus"))
+            or bool(props.get("supersessionLockedIn"))
+        )
+        if not has_supersession_state:
+            raise ValueError(
+                f"Event restore: {old_id!r} carries no supersession state "
+                f"(status={props.get('status')!r}) — restore only reverses a "
+                "superseded or contested record."
+            )
         clear: dict[str, Any] = {
             "status": prior_status,
             "supersededBy": None,
@@ -1206,7 +1221,7 @@ def restore_superseded_node(
 
     if cand_id:
         proj.g.query(
-            "MATCH (nw) WHERE coalesce(nw.id, nw.eventId, nw.url) = $new_id "
+            "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
             "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
             "SET nw.supersessionLockedIn = false, nw.supersessionUpdatedAt = $now "
             "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
