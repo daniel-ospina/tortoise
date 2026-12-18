@@ -1,0 +1,283 @@
+"""#15576 — background batched eviction cadence + derived-cache copy.
+
+Covers the three behaviours of the cadence:
+1. Hysteresis + non-blocking background scheduling (below high water silent,
+   above high water drains asynchronously toward low water, cooldown and
+   in-flight dedupe suppress duplicate work, invalid env ratios fall back).
+2. `run_sweep_eviction_if_needed` drains when over high water, skips below it,
+   and stays fail-soft on exceptions/unarmed mode.
+3. `derived_layer=True` refusal copy drops the retired upgrade/hard-stop
+   language while keeping exact numeric payloads; non-derived dimensions keep
+   their existing copy.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from tortoise import backup_sweep, quota
+from tortoise import projection_eviction as pe
+from tortoise.allowance_gate import (
+    DIMENSIONS,
+    MeterReading,
+    enforce_allowances,
+    reset_signal_state_for_tests,
+)
+from tortoise.quota import QuotaExceededError
+
+ORG = "team-15576"
+GRAPH = "org_team_15576"
+
+
+@pytest.fixture(autouse=True)
+def _clean_state():
+    reset_signal_state_for_tests()
+    pe.reset_production_state_for_tests()
+    yield
+    pe.reset_production_state_for_tests()
+    reset_signal_state_for_tests()
+
+
+def _limits(**overrides) -> dict:
+    return {"org_id": ORG, "tier": "pro", "max_points": None,
+            "max_api_keys": None, "max_sessions": None, "max_users": None,
+            "max_graphs": None, **overrides}
+
+
+def _meter(used: float):
+    def _read(_org: str) -> MeterReading:
+        return MeterReading(
+            used=used,
+            measured_at=datetime.now(UTC).isoformat(),
+            estimated=True,
+            note="SAMPLING ESTIMATE that excludes the HNSW vector index",
+        )
+    return _read
+
+
+# ── 1. hysteresis + non-blocking background scheduler ───────────────────────
+
+
+def test_high_water_hysteresis_schedules_one_async_drain_with_cooldown(
+        monkeypatch):
+    """Above high water → one async drain; below → none; bursts batch."""
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.delenv("TORTOISE_LIVE_GRAPH_METER", raising=False)
+
+    started = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+    calls: list[dict] = []
+
+    def _fake_pass(sdk, *, org_id, allowance_mb, stop_mb, graph_id=None,
+                   dimension=None):
+        calls.append({
+            "org_id": org_id,
+            "allowance_mb": allowance_mb,
+            "stop_mb": stop_mb,
+            "thread": threading.current_thread().name,
+        })
+        started.set()
+        release.wait(5)
+        done.set()
+        return True
+
+    monkeypatch.setattr(pe, "_run_org_bounded_pass", _fake_pass)
+
+    sched = quota._graph_storage_bg_scheduler(object(), ORG)
+    assert callable(sched), "armed + live meter must supply a scheduler"
+
+    limits = _limits(max_graph_storage_mb=100)
+
+    # warn_at (100) <= used (110) < high water (115): no background drain.
+    assert enforce_allowances(
+        limits, resource="points", meters={"graph_storage": _meter(110.0)},
+        schedule_bg_eviction=sched) is None
+    assert calls == []
+
+    # used (120) >= high water (115): schedule async, return immediately even
+    # though the background pass is blocked inside the worker.
+    try:
+        assert enforce_allowances(
+            limits, resource="points", meters={"graph_storage": _meter(120.0)},
+            schedule_bg_eviction=sched) is None
+        assert started.wait(2), "background eviction task was never started"
+        assert done.wait(0.05) is False, (
+            "the write path waited for the background pass to finish")
+
+        # In-flight dedupe: a second write while the first pass is live must not
+        # submit another task.
+        assert enforce_allowances(
+            limits, resource="points", meters={"graph_storage": _meter(120.0)},
+            schedule_bg_eviction=sched) is None
+        assert len(calls) == 1, f"duplicate in-flight scheduling: {calls}"
+    finally:
+        release.set()
+
+    assert done.wait(2), "background eviction task did not finish"
+    assert len(calls) == 1
+    assert calls[0]["org_id"] == ORG
+    assert calls[0]["allowance_mb"] == pytest.approx(85.0)
+    assert calls[0]["stop_mb"] == pytest.approx(150.0)
+    assert calls[0]["thread"].startswith("proj-evict-bg")
+
+    # Inside the per-org cooldown: suppressed.
+    assert enforce_allowances(
+        limits, resource="points", meters={"graph_storage": _meter(120.0)},
+        schedule_bg_eviction=sched) is None
+    time.sleep(0.05)
+    assert len(calls) == 1, "cooldown did not suppress a repeat schedule"
+
+
+def test_invalid_env_ratios_fall_back_to_defaults(monkeypatch):
+    """Non-finite / non-positive ratio overrides fall back, never disarm."""
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.delenv("TORTOISE_LIVE_GRAPH_METER", raising=False)
+    monkeypatch.setenv(pe.EVICTION_HIGH_WATER_RATIO_ENV, "nan")
+    monkeypatch.setenv(pe.EVICTION_LOW_WATER_RATIO_ENV, "-1")
+
+    seen: list[tuple[float, float]] = []
+    done = threading.Event()
+
+    def _fake_pass(sdk, *, org_id, allowance_mb, stop_mb, graph_id=None,
+                   dimension=None):
+        seen.append((allowance_mb, stop_mb))
+        done.set()
+        return True
+
+    monkeypatch.setattr(pe, "_run_org_bounded_pass", _fake_pass)
+
+    # Default high water 1.15 * 100 = 115, so used=120 still triggers.
+    assert pe.schedule_background_eviction(
+        object(), org_id=ORG, allowance_mb=100.0, stop_mb=150.0,
+        used_mb=120.0) is True
+    assert done.wait(2)
+    # Default low water 0.85 * 100 = 85 (min with 150*0.9 = 135).
+    assert seen[0][0] == pytest.approx(85.0)
+    assert seen[0][1] == pytest.approx(150.0)
+
+
+# ── 2. hourly sweep eviction helper ─────────────────────────────────────────
+
+
+class _Db:
+    def select_graph(self, name):
+        return SimpleNamespace(name=name)
+
+
+def test_sweep_eviction_drains_over_high_water_and_is_fail_soft(monkeypatch):
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    monkeypatch.setattr(
+        quota, "resolve_org_limits",
+        lambda org: {"org_id": org, "tier": "pro",
+                     "max_graph_storage_mb": 100})
+    monkeypatch.setattr(
+        backup_sweep, "_sweep_graph_list",
+        lambda registry, org: [{
+            "graph_id": "gid-15576", "kind": "default",
+            "namespace": GRAPH, "graph_name": GRAPH,
+        }])
+
+    calls: list[dict] = []
+
+    def _fake_pass(sdk, *, org_id, allowance_mb, stop_mb, graph_id=None,
+                   dimension=None):
+        calls.append({"org_id": org_id, "allowance_mb": allowance_mb,
+                      "stop_mb": stop_mb, "graph_id": graph_id})
+        return True
+
+    monkeypatch.setattr(pe, "_run_org_bounded_pass", _fake_pass)
+
+    # Below high water (115): skip the pass.
+    below = pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=110.0,
+        per_graph_mb={GRAPH: 110.0})
+    assert below["triggered"] is False
+    assert below["org_id"] == ORG
+    assert below["used_mb"] == 110.0
+    assert below["high_water_mb"] == pytest.approx(115.0)
+    assert calls == []
+
+    # Over high water: run one bounded pass targeting low water (85).
+    over = pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=130.0,
+        per_graph_mb={GRAPH: 130.0})
+    assert over["triggered"] is True and over["swept"] is True
+    assert over["used_mb"] == 130.0
+    assert over["high_water_mb"] == pytest.approx(115.0)
+    assert over["low_water_mb"] == pytest.approx(85.0)
+    assert len(calls) == 1
+    assert calls[0]["org_id"] == ORG
+    assert calls[0]["allowance_mb"] == pytest.approx(85.0)
+    assert calls[0]["stop_mb"] == pytest.approx(150.0)
+    assert calls[0]["graph_id"] == "gid-15576"
+
+    # Unarmed: None, and no pass.
+    monkeypatch.delenv(pe.EVICTION_ARMED_ENV, raising=False)
+    assert pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=130.0,
+        per_graph_mb={GRAPH: 130.0}) is None
+
+    # Invalid inputs / exceptions are fail-soft (None, never raise).
+    monkeypatch.setenv(pe.EVICTION_ARMED_ENV, "1")
+    assert pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=float("nan"),
+        per_graph_mb={GRAPH: 130.0}) is None
+    assert pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=130.0,
+        per_graph_mb={GRAPH: float("inf")}) is None
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("limits exploded")
+
+    monkeypatch.setattr(quota, "resolve_org_limits", _boom)
+    assert pe.run_sweep_eviction_if_needed(
+        _Db(), object(), org_id=ORG, total_mb=130.0,
+        per_graph_mb={GRAPH: 130.0}) is None
+
+
+# ── 3. derived-cache copy vs non-derived copy ───────────────────────────────
+
+
+def test_derived_layer_copy_is_working_set_and_non_derived_is_unchanged():
+    band = next(d for d in DIMENSIONS
+                if d.dimension == "graph_storage").cap_band
+    hard_stop = 102 * band.refuse_at
+    with pytest.raises(QuotaExceededError) as caught:
+        enforce_allowances(
+            _limits(max_graph_storage_mb=102),
+            resource="points",
+            meters={"graph_storage": _meter(329.0)},
+        )
+    message = str(caught.value)
+    lowered = message.lower()
+    for retired in ("upgrade your plan", "hard stop", "allowance reached"):
+        assert retired not in lowered, (
+            f"derived-cache refusal still carries retired copy {retired!r}: "
+            f"{message!r}")
+    assert "working-set window exceeded" in message
+    assert f"eviction threshold {hard_stop:g}" in message
+    assert "durable in the Postgres record" in message
+    assert caught.value.resource == "graph_storage"
+    assert caught.value.used == 329.0
+    assert caught.value.limit == pytest.approx(hard_stop)
+    assert caught.value.estimated is True
+
+    # A non-derived dimension keeps the existing billing copy untouched.
+    with pytest.raises(QuotaExceededError) as non_derived:
+        enforce_allowances(
+            _limits(max_extraction_tokens=100),
+            resource="sessions",
+            meters={"capture_extraction": lambda _org: MeterReading(
+                used=1000.0, measured_at=None, estimated=False)},
+        )
+    other = str(non_derived.value)
+    assert "Team capture_extraction allowance reached" in other
+    assert "Upgrade your plan" in other
+    assert non_derived.value.resource == "capture_extraction"
+    assert non_derived.value.used == 1000.0
+    assert non_derived.value.limit == 100.0

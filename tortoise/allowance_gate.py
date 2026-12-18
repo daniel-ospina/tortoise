@@ -2240,6 +2240,12 @@ def _finite_used(reading: MeterReading, dim: AllowanceDimension,
 #: into a claimed success (measured — the `#13989` review's P1).
 MakeRoom = Callable[[AllowanceDimension, str, float, float], bool]
 
+#: The non-blocking background eviction trigger (#15576). Handed the dimension,
+#: org, configured allowance, the stop and the current reading; it must return
+#: immediately (scheduling work out of band) and never raise into the gate.
+ScheduleBackgroundEviction = Callable[
+    [AllowanceDimension, str, float, float, float], bool]
+
 
 def _make_room(*, dim: AllowanceDimension, org_id: str, allowance: float,
                refuse_at: float, used: float,
@@ -2542,6 +2548,7 @@ def enforce_allowances(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None = None,
         truth_carried: bool = False,
         make_room: MakeRoom | None = None,
+        schedule_bg_eviction: ScheduleBackgroundEviction | None = None,
         silence_served: frozenset[str] = frozenset(),
 ) -> CacheFoldDenial | None:
     """Apply every CONFIGURED dimension allowance. Unconfigured ones are inert.
@@ -2592,6 +2599,12 @@ def enforce_allowances(
             unchanged — this changes WHERE the cap binds, not whether it is
             reported.
 
+        schedule_bg_eviction: optional non-blocking trigger (#15576) invoked in
+            the ``warn_at <= used < refuse_at`` band on an ``evictable_by_policy``
+            dimension. It schedules an out-of-band drain below the cap so bursts
+            do not reach the refusal stop; it never blocks the write and any
+            fault is contained here. ``None`` (the default) is today's behaviour.
+
     Raises:
         QuotaExceededError: at/over a configured allowance (names the dimension).
         QuotaCheckError: configured but unmeasurable, stale, blocked or with an
@@ -2630,7 +2643,9 @@ def enforce_allowances(
         return _enforce_each_dimension(
             limits, org_id=org_id, resource=resource, meters=meters,
             truth_carried=truth_carried, published=_published,
-            make_room=make_room, silence_served=silence_served)
+            make_room=make_room,
+            schedule_bg_eviction=schedule_bg_eviction,
+            silence_served=silence_served)
     except BaseException:
         if _published:
             _CACHE_FOLD_DENIED.set(None)
@@ -2724,6 +2739,7 @@ def _enforce_each_dimension(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
         truth_carried: bool, published: list[bool],
         make_room: MakeRoom | None = None,
+        schedule_bg_eviction: ScheduleBackgroundEviction | None = None,
         silence_served: frozenset[str] = frozenset(),
 ) -> CacheFoldDenial | None:
     """The dimension loop of :func:`enforce_allowances`.
@@ -2833,6 +2849,18 @@ def _enforce_each_dimension(
             # AN ESTIMATE WARNS BEFORE IT REFUSES (see ``CapBand``). The write
             # still proceeds and reads are untouched.
             _warn_at_cap(dim, org_id, used, allowance, refuse_at)
+            if dim.evictable_by_policy and schedule_bg_eviction is not None:
+                # #15576: above the cap but below the stop, schedule an
+                # out-of-band drain. The write never blocks on it and a fault
+                # in the scheduler cannot become a refusal.
+                try:
+                    schedule_bg_eviction(
+                        dim, org_id, allowance, refuse_at, used)
+                except Exception:
+                    _logger.warning(
+                        "background eviction scheduling failed "
+                        "(dimension=%s team=%s used=%s) — write proceeds",
+                        dim.dimension, org_id, used, exc_info=True)
         if used >= refuse_at:
             note = f" ({reading.note})" if reading.note else ""
             if band.refuse_at == 1.0:
@@ -2870,11 +2898,24 @@ def _enforce_each_dimension(
                              f"samples was over the cap (the lowest was "
                              f"{reading.low:g} {dim.unit})")
                     margin = "from the observed samples"
-                head = (f"Team {dim.dimension} allowance reached "
-                        f"({allowance:g} {dim.unit}{plan}, used {used:g}). "
-                        f"Upgrade your plan to increase it, or reduce what you "
-                        f"hold resident. The hard stop is {refuse_at:g} "
-                        f"{dim.unit} measured ({margin}) because {basis}.")
+                if dim.derived_layer:
+                    # #15576 / #13990 C6: a derived hot cache is a working-set
+                    # window, not a hard billing stop. No upgrade nudge and no
+                    # "allowance reached" / "hard stop" language here — the
+                    # excess is drained automatically and the record is durable.
+                    head = (f"Team {dim.dimension} working-set window exceeded "
+                            f"({allowance:g} {dim.unit}{plan}, used {used:g}). "
+                            f"Cold nodes are automatically evicted to keep the "
+                            f"hot cache bounded (eviction threshold "
+                            f"{refuse_at:g} {dim.unit} measured ({margin}) "
+                            f"because {basis}); all data stays durable in the "
+                            f"Postgres record.")
+                else:
+                    head = (f"Team {dim.dimension} allowance reached "
+                            f"({allowance:g} {dim.unit}{plan}, used {used:g}). "
+                            f"Upgrade your plan to increase it, or reduce what "
+                            f"you hold resident. The hard stop is {refuse_at:g} "
+                            f"{dim.unit} measured ({margin}) because {basis}.")
             _logger.warning(
                 "allowance exceeded: team=%s dimension=%s used=%s limit=%s "
                 "hard_stop=%s", org_id, dim.dimension, used, allowance,

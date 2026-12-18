@@ -4502,6 +4502,11 @@ surfaces:
   # hook and `projection._eviction_write_scope`) is a `core`-selecting path, so a
   # diff that can make one of its behaviours untrue selects `core`.
   - test_13989_live_eviction_wiring.py
+  # #15576: background/batched eviction cadence + derived-cache copy. `core`
+  # because its subjects (`projection_eviction`'s cadence scheduler and sweep
+  # helper, `allowance_gate`'s warn-band trigger and derived refusal copy,
+  # `quota`'s scheduler seam) all select `core` — a diff there must run this.
+  - test_15576_eviction_cadence.py
   - test_14700_capture_409_conflict_label.py
   - test_14700_capture_409_code.py
   - test_14853_search_door.py
@@ -18232,6 +18237,7 @@ durations:
   test_13134_capture_cache_fold.py: 1.5
   test_13207_point_baseline_projection.py: 10.9
   test_13989_live_eviction_wiring.py: 0.4
+  test_15576_eviction_cadence.py: 2.0  # new in #15576 (flat DEFAULT_FAST_WEIGHT; hermetic, no DB/network)
   test_14198_hybrid_seam.py: 24.1
   test_14700_capture_409_code.py: 1.2
   test_14700_capture_409_conflict_label.py: 2.3

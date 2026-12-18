@@ -61,8 +61,10 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from .cache_evictor import Candidate, evict_selected
@@ -745,6 +747,24 @@ DEFAULT_TIME_BUDGET_S = 4.0
 EVICTION_COOLDOWN_ENV = "TORTOISE_EVICTION_COOLDOWN_S"
 DEFAULT_COOLDOWN_S = 30.0
 
+#: Background eviction cadence (#15576). The write path only triggers a
+#: synchronous make-room pass once the reading has crossed the refusal stop
+#: (1.5x the cap); between the cap (warn at 1.0x) and that stop nothing drains
+#: the excess, so a tenant sits on the warning line until the burst finally
+#: refuses. Hysteresis fixes that: a HIGH-water trigger strictly below the stop
+#: schedules an out-of-band drain down to a LOW-water target, leaving room for
+#: the next write burst without thrashing on every request.
+EVICTION_HIGH_WATER_RATIO = 1.15
+EVICTION_HIGH_WATER_RATIO_ENV = "TORTOISE_EVICTION_HIGH_WATER_RATIO"
+EVICTION_LOW_WATER_RATIO = 0.85
+EVICTION_LOW_WATER_RATIO_ENV = "TORTOISE_EVICTION_LOW_WATER_RATIO"
+
+#: Per-org cooldown for background eviction scheduling, so a burst of writes
+#: over the high-water mark submits ONE bounded background pass, not one per
+#: request. The in-flight set additionally deduplicates before the cooldown.
+BG_EVICTION_COOLDOWN_ENV = "TORTOISE_BG_EVICTION_COOLDOWN_S"
+DEFAULT_BG_COOLDOWN_S = 300.0
+
 #: ⛔ The narrow escape from the fail-closed ranking: a deployment that has never
 #: observed a serve may still order candidates by the class booster alone (every
 #: key `heat=0.0`). Without it, an unobserved counter yields NO candidates — the
@@ -822,6 +842,41 @@ def _env_seconds(name: str, default: float) -> float:
             name, raw, default)
         return default
     return value
+
+
+def _env_ratio(name: str, default: float) -> float:
+    """A positive finite multiplier from the environment.
+
+    A malformed, non-finite or non-positive value falls back to *default*: a
+    zero/negative high-water ratio would evict on every write and a NaN would
+    never trigger at all.
+    """
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        _logger.warning(
+            "projection eviction: %s=%r is not a number — using %s",
+            name, raw, default)
+        return default
+    if not math.isfinite(value) or value <= 0:
+        _logger.warning(
+            "projection eviction: %s=%r is not a usable ratio — using %s",
+            name, raw, default)
+        return default
+    return value
+
+
+def _eviction_low_water_mb(allowance_mb: float, stop_mb: float) -> float | None:
+    """The drain target for a background pass, strictly below the stop."""
+    ratio = _env_ratio(EVICTION_LOW_WATER_RATIO_ENV, EVICTION_LOW_WATER_RATIO)
+    low = min(float(allowance_mb) * ratio,
+              float(stop_mb) * PRODUCTION_TARGET_HEADROOM)
+    if not math.isfinite(low) or low <= 0 or low >= stop_mb:
+        return None
+    return low
 
 
 def _eviction_write_scope(reason: str):
@@ -1684,6 +1739,269 @@ def _note_attempt(key: tuple[str, str], moment: float, cooldown: float) -> None:
         _EVICTION_LAST_ATTEMPT[key] = moment
 
 
+#: Background eviction scheduler state (#15576). ONE bounded executor for the
+#: whole process: every background drain is a daemon task on this pool, never a
+#: caller write thread. `_BG_IN_FLIGHT` deduplicates a job per org; the
+#: per-org cooldown batches write bursts cleanly.
+_BG_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="proj-evict-bg")
+_BG_IN_FLIGHT: set[str] = set()
+_BG_LAST_SCHEDULED: dict[str, float] = {}
+_BG_COOLDOWN_LOCK = threading.Lock()
+
+
+def reset_background_state_for_tests() -> None:
+    """Clear background scheduler dedupe/cooldown state (tests only)."""
+    with _BG_COOLDOWN_LOCK:
+        _BG_IN_FLIGHT.clear()
+        _BG_LAST_SCHEDULED.clear()
+
+
+def _run_org_bounded_pass(sdk: Any, *, org_id: str, allowance_mb: float,
+                          stop_mb: float, graph_id: str | None = None,
+                          dimension: Any = None) -> bool:
+    """Run ONE bounded multi-graph production pass through the existing hook.
+
+    This is the single seam both the background scheduler and the hourly sweep
+    use: it constructs `build_production_make_room` and invokes its hook with a
+    low-water target as the allowance and the stop as `refuse_at`.
+    """
+    try:
+        hook = build_production_make_room(
+            sdk, org_id=str(org_id), graph_id=graph_id)
+        return bool(hook(dimension, str(org_id), float(allowance_mb),
+                         float(stop_mb)))
+    except Exception:
+        _logger.warning(
+            "projection eviction: bounded production pass failed for %s",
+            org_id, exc_info=True)
+        return False
+
+
+def _background_eviction_task(sdk: Any, org_id: str, allowance_mb: float,
+                              stop_mb: float) -> None:
+    try:
+        low_water = _eviction_low_water_mb(allowance_mb, stop_mb)
+        if low_water is None:
+            return
+        _run_org_bounded_pass(
+            sdk, org_id=org_id, allowance_mb=low_water, stop_mb=stop_mb)
+    except Exception:
+        _logger.warning(
+            "projection eviction: background pass failed for %s",
+            org_id, exc_info=True)
+    finally:
+        with _BG_COOLDOWN_LOCK:
+            _BG_IN_FLIGHT.discard(org_id)
+
+
+def schedule_background_eviction(
+        sdk: Any, *, org_id: str, allowance_mb: float, stop_mb: float,
+        used_mb: float, dimension: Any = None) -> bool:
+    """Schedule ONE bounded background eviction pass, without blocking the write.
+
+    Triggered only when eviction is armed, the live meter is in force, and the
+    reading has reached `allowance_mb * EVICTION_HIGH_WATER_RATIO`. The drain
+    target is `_eviction_low_water_mb(allowance_mb, stop_mb)` — hysteresis
+    between high and low water that keeps headroom and batches bursts.
+    Returns True when a job was submitted, False where suppressed (unarmed,
+    below high water, in-flight, inside cooldown, or invalid input). Never
+    raises into the caller.
+    """
+    try:
+        if dimension is not None:
+            name = getattr(dimension, "dimension", None)
+            if name not in (None, "graph_storage"):
+                return False
+        if not isinstance(org_id, str) or not org_id.strip():
+            return False
+        try:
+            allowance = float(allowance_mb)
+            stop = float(stop_mb)
+            used = float(used_mb)
+        except (TypeError, ValueError):
+            return False
+        if (not math.isfinite(allowance) or allowance <= 0
+                or not math.isfinite(stop) or stop <= 0
+                or not math.isfinite(used) or used < 0):
+            return False
+        if not eviction_armed():
+            return False
+        try:
+            from .allowance_gate import meter_is_live
+
+            if not meter_is_live():
+                return False
+        except Exception:
+            return False
+        high_ratio = _env_ratio(
+            EVICTION_HIGH_WATER_RATIO_ENV, EVICTION_HIGH_WATER_RATIO)
+        high_water = allowance * high_ratio
+        if used < high_water:
+            return False
+        if _eviction_low_water_mb(allowance, stop) is None:
+            return False
+        cooldown = _env_seconds(BG_EVICTION_COOLDOWN_ENV, DEFAULT_BG_COOLDOWN_S)
+        now = time.monotonic()
+        with _BG_COOLDOWN_LOCK:
+            if len(_BG_LAST_SCHEDULED) > 4096:
+                horizon = max(60.0, cooldown)
+                stale = [k for k, stamp in _BG_LAST_SCHEDULED.items()
+                         if now - stamp > horizon]
+                for stale_key in stale:
+                    _BG_LAST_SCHEDULED.pop(stale_key, None)
+            if org_id in _BG_IN_FLIGHT:
+                return False
+            last = _BG_LAST_SCHEDULED.get(org_id)
+            if (last is not None and cooldown > 0
+                    and (now - last) < cooldown):
+                return False
+            _BG_IN_FLIGHT.add(org_id)
+            _BG_LAST_SCHEDULED[org_id] = now
+        try:
+            _BG_EXECUTOR.submit(
+                _background_eviction_task, sdk, org_id, allowance, stop)
+        except Exception:
+            with _BG_COOLDOWN_LOCK:
+                _BG_IN_FLIGHT.discard(org_id)
+                if last is None:
+                    _BG_LAST_SCHEDULED.pop(org_id, None)
+                else:
+                    _BG_LAST_SCHEDULED[org_id] = last
+            _logger.warning(
+                "projection eviction: could not schedule background pass for %s",
+                org_id, exc_info=True)
+            return False
+        return True
+    except Exception:
+        _logger.warning(
+            "projection eviction: background scheduling failed for %s",
+            org_id, exc_info=True)
+        return False
+
+
+def run_sweep_eviction_if_needed(
+        db: Any, registry: Any, *, org_id: str, total_mb: float,
+        per_graph_mb: Mapping[str, float]) -> dict | None:
+    """Maintain eviction headroom during the hourly backup sweep (#15576).
+
+    Returns None when eviction is unarmed or inputs are invalid/unreadable.
+    Below the high-water mark returns a `triggered: False` summary; at/above it
+    runs ONE bounded multi-graph pass targeting the low-water line, reusing the
+    production eviction hooks. Never raises into the backup sweep.
+    """
+    try:
+        if not eviction_armed():
+            return None
+        if not isinstance(org_id, str) or not org_id.strip():
+            return None
+        try:
+            total = float(total_mb)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(total) or total < 0:
+            return None
+        if not isinstance(per_graph_mb, Mapping):
+            return None
+        cleaned: dict[str, float] = {}
+        for name, value in per_graph_mb.items():
+            try:
+                mb = float(value)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(mb) or mb < 0:
+                return None
+            cleaned[str(name)] = mb
+        if not cleaned or db is None or registry is None:
+            return None
+        from . import quota
+
+        try:
+            limits = quota.resolve_org_limits(org_id)
+        except Exception:
+            return None
+        if not isinstance(limits, Mapping):
+            return None
+        try:
+            cap_mb = float(limits.get("max_graph_storage_mb"))
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(cap_mb) or cap_mb <= 0:
+            return None
+        high_ratio = _env_ratio(
+            EVICTION_HIGH_WATER_RATIO_ENV, EVICTION_HIGH_WATER_RATIO)
+        high_water = cap_mb * high_ratio
+        if total < high_water:
+            return {"triggered": False, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water}
+        try:
+            from .allowance_gate import DIMENSIONS, HARD_STOP_MULTIPLE
+
+            dim = next((d for d in DIMENSIONS
+                        if d.dimension == "graph_storage"), None)
+            stop_multiple = (dim.cap_band.refuse_at if dim is not None
+                             else HARD_STOP_MULTIPLE)
+        except Exception:
+            stop_multiple = 1.5
+        stop_mb = cap_mb * float(stop_multiple)
+        low_water = _eviction_low_water_mb(cap_mb, stop_mb)
+        if low_water is None:
+            return None
+        from .backup_sweep import _sweep_graph_list
+
+        try:
+            graphs = _sweep_graph_list(registry, org_id)
+        except Exception:
+            graphs = []
+        default = next(
+            (g for g in graphs
+             if not g.get("_invalid")
+             and (g.get("graph_name") or g.get("namespace"))),
+            None,
+        )
+        if default is None:
+            _logger.warning(
+                "projection eviction: sweep has no usable graph for %s — "
+                "skipping pass", org_id)
+            return {"triggered": True, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water, "low_water_mb": low_water,
+                    "swept": False}
+        graph_name = str(default.get("graph_name")
+                         or default.get("namespace") or "")
+        graph_id = default.get("graph_id")
+        try:
+            raw_graph = db.select_graph(graph_name)
+        except Exception:
+            raw_graph = None
+        if raw_graph is None or not graph_name:
+            return {"triggered": True, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water, "low_water_mb": low_water,
+                    "swept": False}
+        def _refuse_bulk_wipe(message, graph_name=None):
+            raise ProjectionPolicyError(message)
+
+        proj = SimpleNamespace(
+            g=raw_graph, db=db, graph_name=graph_name, _journal_backed=False,
+            _assert_test_graph=_refuse_bulk_wipe,
+        )
+        sdk = SimpleNamespace(
+            _proj=proj,
+            _record_tenant=None,
+            _get_proj=lambda: proj,
+            _get_registry=lambda create=True: registry,
+        )
+        moved = _run_org_bounded_pass(
+            sdk, org_id=org_id, allowance_mb=low_water, stop_mb=stop_mb,
+            graph_id=graph_id)
+        return {"triggered": True, "org_id": org_id, "used_mb": total,
+                "high_water_mb": high_water, "low_water_mb": low_water,
+                "swept": bool(moved)}
+    except Exception:
+        _logger.warning(
+            "projection eviction: sweep eviction check failed for %s",
+            org_id, exc_info=True)
+        return None
+
+
 def reset_production_state_for_tests() -> None:
     """Clear the cooldown/lock registry (tests only — never called in production)."""
     with _EVICTION_LOCKS_GUARD:
@@ -1691,6 +2009,7 @@ def reset_production_state_for_tests() -> None:
         _EVICTION_LAST_ATTEMPT.clear()
         _NEXT_GRAPH.clear()
         _NEXT_CANDIDATE.clear()
+    reset_background_state_for_tests()
 
 
 @dataclass(frozen=True)

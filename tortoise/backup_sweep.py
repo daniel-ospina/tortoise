@@ -1950,7 +1950,9 @@ def _sweep_graph_list(source, org_id: str, *,
     return graphs
 
 
-def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
+def _record_org_storage(
+        db, org_id: str,
+        graphs: list[dict[str, Any]]) -> tuple[Any, dict[str, float]]:
     """Measure every graph of *org_id* and record ONE reading (#5331).
 
     The metering ledger keys on ``(org_id, period_start)`` — a GAUGE with no
@@ -2042,7 +2044,7 @@ def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
         combined = combine_graph_storage_readings(readings, graph_name=org_id)
         if combined is None:
             logger.debug("storage metering: no measurable graph for %s", org_id)
-            return
+            return None, {}
         if not combined.ok:
             logger.warning(
                 "storage metering FAILED for %s: %s — no reading recorded for "
@@ -2056,13 +2058,19 @@ def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
             # gap (`graph_storage_measured_at is None`, `samples == 0`) would be
             # absent. A consumer of this ledger for a CAP must therefore treat
             # an absent/zero reading as UNMEASURED, not as "no storage".
-            return
+            return None, {}
+        per_graph_mb = {
+            str(reading.graph_name): float(reading.total_mb)
+            for reading in readings if getattr(reading, "ok", False)
+        }
         record_graph_storage(org_id, combined)
+        return combined, per_graph_mb
     except Exception:
         # The backup must survive any metering fault (#5331 fail-soft).
         logger.exception(
             "storage metering failed for %s — continuing (never aborts a backup)",
             org_id)
+        return None, {}
 
 
 def _graph_read_error(org_id: str, graph_id: str, exc: BaseException) -> dict[str, Any]:
@@ -3013,7 +3021,21 @@ def _sweep_org(
     #    the ledger is a per-(org, period) gauge, so per-graph writes would let
     #    the last graph visited overwrite the org's true figure. Independent of
     #    the per-graph size guard, so oversized graphs are still measured.
-    _record_org_storage(db, org_id, graphs)
+    storage_reading, per_graph_mb = _record_org_storage(db, org_id, graphs)
+    if storage_reading is not None and getattr(storage_reading, "ok", False):
+        # #15576: maintain eviction headroom on the hourly cadence too. Best-
+        # effort — a drain fault must never fail a backup sweep.
+        try:
+            from . import projection_eviction
+
+            projection_eviction.run_sweep_eviction_if_needed(
+                db, registry, org_id=org_id,
+                total_mb=float(storage_reading.total_mb),
+                per_graph_mb=per_graph_mb)
+        except Exception:
+            logger.warning(
+                "sweep eviction check failed for %s — continuing", org_id,
+                exc_info=True)
 
     # Legacy flat-pool drain: pre-#2313 org-level artifacts (and any
     # straggler from pre-T5 on-demand endpoints) are pruned org-wide under

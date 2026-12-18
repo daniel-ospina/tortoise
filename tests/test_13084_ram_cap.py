@@ -186,8 +186,9 @@ def test_the_hard_stop_is_1_5x_the_cap_and_refuses_with_a_usable_message():
     assert "LOWER BOUND" in message
     assert "UNMEASURED" in message and "single sample" in message
     assert "cannot be refused" not in message
-    assert "Upgrade your plan" in message
-    assert "reduce what you hold resident" in message
+    assert "working-set window exceeded" in message
+    assert "automatically evicted" in message
+    assert "Upgrade your plan" not in message
     # the structured payload carries the figures the gate COMPARED — including
     # the FRACTIONAL ones: `int(115.5)` used to reach the payload as 115, AND
     # `limit` reported the 1.0x cap (77) while the gate refused at the 1.5x hard
