@@ -3177,8 +3177,10 @@ class _EntityHandlers:
         # removed destructively by a full restore's whole-graph wipe — which
         # clears it where the L2 name rule admits the target
         # (`test_`/`tortoise_test`-prefixed, or an embedded `path=` DB), and is
-        # refused pre-wipe on a production name (`org_<org_id>`, its child, a
-        # legacy `team_…`) — ⚠️ and it cannot be row-scoped
+        # refused pre-wipe on an unconfirmed production name (`org_<org_id>`, its
+        # child, a legacy `team_…`) unless the operator confirms the exact
+        # resolved name (`--confirm-production-graph <EXACT_GRAPH_NAME>` /
+        # `allow_production_graph`, #16802) — ⚠️ and it cannot be row-scoped
         # (`MATCH (n) DETACH DELETE n`), so a graph holding ANY row whose PROSE
         # the record does not carry must NOT be restored at all: copy that prose
         # out first, because the wipe destroys the only copy (§17.2, `#11325`);

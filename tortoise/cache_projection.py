@@ -535,14 +535,15 @@ def _unserved_vector_reason(label: str) -> str:
 #:     property on an edge IN PLACE — a targeted removal of that one property. Measured on FalkorDB, `SET r += {embedding: null}` DOES
 #:     clear the property, so either shape could be built; neither is built today.
 #: (2) A FULL `record-restore` DOES clear it — its wipe takes the edges with it — but it
-#:     is NOT an operator remedy on a production cache: L2's `_assert_test_graph` refuses
-#:     a server graph whose name does not start `test_`/`tortoise_test`. It is a remedy
-#:     for a disposable TEST graph, and for embedded mode (which needs the per-call
-#:     token).
-#: (3) So the honest statement is: on a production cache NO shipped route clears this
-#:     residue — the ONE route that would, (2)'s full `record-restore`, is exactly the
-#:     route (2) has just shown is refused on a production graph, so it is not offered
-#:     here as a remedy. An operator who needs it clears the property explicitly
+#:     is NOT an operator remedy on an UNCONFIRMED production cache: L2's
+#:     `_assert_test_graph` refuses a server graph whose name does not start
+#:     `test_`/`tortoise_test` unless the operator passes the exact resolved graph
+#:     name with `--confirm-production-graph <EXACT_GRAPH_NAME>` /
+#:     `allow_production_graph` (#16802, audit WARNING). It is a remedy for a
+#:     disposable TEST graph, and for embedded mode (which needs the per-call token).
+#: (3) So the honest statement is: on an UNCONFIRMED production cache NO shipped route
+#:     clears this residue — the ONE route that would, (2)'s full `record-restore`, is
+#:     refused there unless the operator confirms the exact graph name. An operator who needs it clears the property explicitly
 #:     (`MATCH ()-[r:TYPE]->() REMOVE r.embedding`); this note reports the residue rather
 #:     than promising it away — an earlier draft of it offered the root cause of the
 #:     problem as the cure, and one draft offered (2)'s refused route as a remedy.
@@ -2097,8 +2098,10 @@ def _refused(table: str) -> frozenset[str]:
 #: lane this undoes (#11325): its single destructive statement deletes legacy
 #: episodic turn `:Point`s, never `:Source`/`:Event`, and names no `story_arc` —
 #: so this class's targeted repair is a graph-side `REMOVE` that no instrument
-#: ships, or the full restore's whole-graph wipe (itself refused pre-wipe on a
-#: production server graph name, `#2944`'s L2 guard). ⚠️ BOTH are destructive, and
+#: ships, or the full restore's whole-graph wipe (itself refused pre-wipe on an
+#: unconfirmed production server graph name, `#2944`'s L2 guard — an exact-name
+#: `--confirm-production-graph` / `allow_production_graph` confirmation admits it,
+#: #16802). ⚠️ BOTH are destructive, and
 #: the WIPE cannot be row-scoped — `_wipe_all_nodes` is `MATCH (n) DETACH DELETE n`,
 #: so it cannot be restricted to the rows whose prose the record still carries: a
 #: graph holding ANY row whose PROSE neither `public.{source,event}.story_arc` nor
