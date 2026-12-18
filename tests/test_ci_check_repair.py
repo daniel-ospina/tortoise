@@ -15,6 +15,7 @@ without touching GitHub. The three things these tests exist to keep true:
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -4857,3 +4858,46 @@ def test_the_CLI_reports_the_verdict_in_json_too(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["rc"] == 2 and payload["findings"] == ["unverified thing"], (
         f"`--json` must publish the rc and the findings, got {payload!r}")
+
+
+# ── #10647: NO-VERDICT-WILL-ARRIVE is the pending-leg mirror of PR-NEVER-DISPATCHED ──
+def test_the_no_verdict_vocabulary_matches_the_queue_tool():
+    """The second token is duplicated (optional lazy import) and PINNED for the same
+    reason as the never-dispatched one: a drift would make
+    `queue_congestion_apart_from_measured` answer None for every NO-VERDICT-WILL-ARRIVE
+    reading and the per-PR zero-job repair would deadlock again."""
+    from tools import ci_queue_health as Q
+
+    assert R._QUEUE_NO_VERDICT_TOKEN == Q.NO_VERDICT_WILL_ARRIVE
+
+
+def test_no_verdict_reading_is_measured_for_the_per_run_exemption_only():
+    """`congests_pr` stays None (no repo-wide clearance from an exclusion), while the
+    per-run measured-ness is True only on an untruncated reading."""
+    from tools import ci_queue_health as Q
+
+    unborn = Q.QueuedRun(id=77, name="Python CI", event="pull_request",
+                         created_at="2026-10-05T00:00:00Z", run_attempt=1,
+                         run_started_at="", updated_at="2026-10-05T00:00:00Z",
+                         status="pending", head_branch="b", attempt_reported=True,
+                         unborn=True)
+    reading = Q.classify_queue([], [], None, pending=[unborn])
+    assert reading.verdict == Q.NO_VERDICT_WILL_ARRIVE, reading.reasons
+    assert reading.congests_pr is None
+    assert R.queue_congestion_apart_from_measured(reading) is True
+    assert reading.congests_pr_apart_from(77) is False
+
+    cut = Q.classify_queue([], [], None, pending=[unborn], pending_truncated=True)
+    assert R.queue_congestion_apart_from_measured(cut) is None, "a cut feed refuses"
+    assert cut.congests_pr_apart_from(77) is None, "a cut reading gets no clearance"
+    # The truncation conjuncts of the new NO-VERDICT clearance are only reachable on a
+    # hand-built reading (classify refuses a cut feed into PR-UNWITNESSED first): pin
+    # that a truncated NO-VERDICT reading answers None, not False.
+    assert dataclasses.replace(reading, truncated=True).congests_pr_apart_from(77) is None
+    for flag in ("truncated", "pending_truncated"):
+        built = dataclasses.replace(reading, **{flag: True})
+        assert built.verdict == Q.NO_VERDICT_WILL_ARRIVE, f"{flag} keeps the verdict"
+        assert R.queue_congestion_apart_from_measured(built) is None, (
+            f"{flag} must refuse the per-run exemption")
+        assert built.congests_pr_apart_from(77) is None, (
+            f"{flag} must refuse the per-run exemption in the reading's own answer")

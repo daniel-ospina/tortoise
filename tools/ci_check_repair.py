@@ -1861,6 +1861,13 @@ def queue_congestion_reading(queue) -> bool | None:
 #: `test_the_never_dispatched_vocabulary_matches_the_queue_tool`, so the two cannot drift.
 _QUEUE_NEVER_DISPATCHED_TOKEN = "PR-NEVER-DISPATCHED"
 
+#: The queue-health tool's verdict token for "one or more pending/requested-leg PR-event
+#: runs were proved UNBORN and excluded from the wait population" (#10647). `OK` is
+#: unavailable when that count is > 0; the verdict may COEXIST with live waiters (whose
+#: counts stay on the state line). Duplicated and pinned by the same vocabulary test as
+#: the token above: `ci_queue_health` is an optional lazy import.
+_QUEUE_NO_VERDICT_TOKEN = "NO-VERDICT-WILL-ARRIVE"
+
 
 def queue_congestion_apart_from_measured(queue) -> bool | None:
     """May the PER-RUN deadlock exemption be evaluated on THIS reading? (#13825)
@@ -1877,11 +1884,19 @@ def queue_congestion_apart_from_measured(queue) -> bool | None:
     `docs/ci/ci-check-repair-red-surface.md` §Fact 2 declares unsound.
 
     So the per-run question gets its OWN measured-ness, and it is deliberately NARROWER
-    than the repo-wide one: `True` only when the reading's sole degradation is that
-    every waiter was PROVED never dispatched. `congests_pr` stays `None` for the same
-    reading, so no REPO-WIDE destructive act is authorised on the strength of an
-    exclusion — only the per-run exemption, which exists precisely to break this
-    deadlock.
+    than the repo-wide one: `True` only when the reading's sole degradation is an
+    EXCLUSION — every waiter was PROVED never dispatched, or (the #10647 mirror on the
+    pending/requested leg) one or more runs were PROVED unborn, which makes `OK`
+    unavailable and excludes each proved run from the wait population. In the unborn
+    shape live waiters MAY remain (the mixed shape): there the reading was `OK` before
+    the conversion, so by construction it carries no witness of its own (the witness
+    threshold tracks the clause that gates `OK` — `min_age_seconds` when `pr_running
+    == 0`, `max_pr_wait_seconds` otherwise — so no live waiter reaches the witness
+    set when the verdict was `OK`); in the all-unborn shape `wait_runs` is empty. In
+    neither shape does an independent witness exist. `congests_pr` stays
+    `None` for the same readings, so no REPO-WIDE destructive act is authorised on the
+    strength of an exclusion — only the per-run exemption, which exists precisely to
+    break this deadlock.
 
     ``None`` when the object cannot answer (a `--no-queue-health` pass, a failed read, a
     hand-built double), which leaves every run on the refusing side exactly as before.
@@ -1890,9 +1905,14 @@ def queue_congestion_apart_from_measured(queue) -> bool | None:
         return None
     verdict = getattr(queue, "verdict", None)
     pr_never_dispatched = getattr(queue, "pr_never_dispatched", 0) or 0
-    if not pr_never_dispatched:
+    pr_no_verdict = getattr(queue, "pr_no_verdict", 0) or 0
+    if not pr_never_dispatched and not pr_no_verdict:
         return None
-    if verdict != _QUEUE_NEVER_DISPATCHED_TOKEN:
+    if verdict not in (_QUEUE_NEVER_DISPATCHED_TOKEN, _QUEUE_NO_VERDICT_TOKEN):
+        return None
+    if verdict == _QUEUE_NO_VERDICT_TOKEN and not pr_no_verdict:
+        return None
+    if verdict == _QUEUE_NEVER_DISPATCHED_TOKEN and not pr_never_dispatched:
         return None
     # ⛔ `wait_witness_ids` IS NOT TESTED (#13825 review round 4): `PR-NEVER-DISPATCHED`
     # requires `not wait_runs`, and the witness tuple is built exclusively from `wait_runs`,

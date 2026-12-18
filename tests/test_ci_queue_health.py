@@ -977,6 +977,7 @@ def test_the_workflow_annotations_carry_the_state_line_in_the_message():
     # every state the tool can report has an annotation branch
     assert 'verdict" = "PR-STARVED"' in wf
     assert 'verdict" = "PR-UNWITNESSED"' in wf
+    assert 'verdict" = "NO-VERDICT-WILL-ARRIVE"' in wf
     # ... including the arm `#10253` added. THIS PR did not add the state, so the
     # assertion passes against the pre-PR workflow too: it is a FUTURE-regression
     # guard, not evidence that this diff is covered (#10264 review P3 — the earlier
@@ -5414,3 +5415,204 @@ def test_round3_the_store_write_is_atomic_PER_PROCESS(tmp_path, monkeypatch):
     assert seen, "the write must publish via os.replace"
     assert str(Q.os.getpid()) in seen[0], (
         "the temp file must be per-process, not a shared `{path}.tmp`")
+
+
+# ── #10647: a pending-leg run with ZERO jobs, proved UNBORN ────────────────────
+def _unborn_pending_row(rid, *, name="Python CI", event="pull_request",
+                        branch="feat/x", age_seconds=14 * 86400, attempt=1,
+                        reported=True, status="pending"):
+    stamp = (NOW - timedelta(seconds=age_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    row = {"id": rid, "name": name, "event": event, "head_branch": branch,
+           "status": status, "created_at": stamp, "updated_at": stamp,
+           "run_started_at": stamp}
+    if reported:
+        row["run_attempt"] = attempt
+    return row
+
+
+def _feeds(pending_rows=(), queued_rows=(), running_rows=(), *,
+           requested_rows=(), queued_truncated=False, pending_truncated=False,
+           running_truncated=False, requested_truncated=False):
+    def fake(repo, status, max_pages=5):
+        if status == "pending":
+            return list(pending_rows), pending_truncated
+        if status == "requested":
+            return list(requested_rows), requested_truncated
+        if status == "queued":
+            return list(queued_rows), queued_truncated
+        if status == "in_progress":
+            return list(running_rows), running_truncated
+        return [], False
+    return fake
+
+
+def test_unborn_pending_run_is_proved_named_and_excluded(monkeypatch):
+    """#10647: a 14-day pending/0-job run with no concurrency holder is PROVED unborn,
+    excluded from the wait population, and named verbatim on the state line.
+
+    Mutation: delete `unborn=True` from the exclude join -> PR-STARVED oldest=14d;
+    delete the `NO-VERDICT-WILL-ARRIVE` branch -> no verbatim token; keep OK -> red.
+    """
+    row = _unborn_pending_row(42062387969)
+    monkeypatch.setattr(Q, "read_runs", _feeds([row]))
+    seen: list[int] = []
+    monkeypatch.setattr(Q, "read_run_job_count",
+                        lambda repo, rid, timeout=None: (seen.append(rid), 0)[1])
+    health = Q.read_health("o/r", NOW)
+
+    assert seen == [42062387969]
+    assert health.pr_no_verdict == 1
+    assert health.no_verdict_ids == (42062387969,)
+    assert health.verdict == Q.NO_VERDICT_WILL_ARRIVE
+    assert health.oldest_pr_queued_age_seconds is None, "the unborn run is not a waiter"
+    assert "NO-VERDICT-WILL-ARRIVE(run 42062387969, pending, 0 jobs, 1209600s)" in health.state_line
+    assert "NO-VERDICT-WILL-ARRIVE" in health.state_line
+    assert health.congests_pr is None, "an exclusion never authorises a repo-wide cancel"
+    assert health.congests_pr_apart_from(42062387969) is False
+    assert Q.EXIT_FOR[health.verdict] == Q.EXIT_OK
+    joined = " ".join(health.reasons)
+    assert "PROVED unborn" in joined and "EXCLUDED from the wait population" in joined
+
+
+def test_unborn_requested_leg_run_is_proved_named_and_excluded(monkeypatch):
+    """#10647: the proof covers the `requested` leg too, and the state line names its status."""
+    row = _unborn_pending_row(42062387971, name="Python CI", branch="feat/req",
+                              status="requested")
+    monkeypatch.setattr(Q, "read_runs", _feeds(requested_rows=[row]))
+    monkeypatch.setattr(Q, "read_run_job_count", lambda repo, rid, timeout=None: 0)
+    health = Q.read_health("o/r", NOW)
+
+    assert health.pr_no_verdict == 1
+    assert health.no_verdict_ids == (42062387971,)
+    assert health.verdict == Q.NO_VERDICT_WILL_ARRIVE
+    assert health.oldest_pr_queued_age_seconds is None, "the unborn run is not a waiter"
+    assert "NO-VERDICT-WILL-ARRIVE(run 42062387971, requested, 0 jobs, 1209600s)" in health.state_line
+
+
+def test_unborn_makes_OK_unavailable_even_with_a_young_live_waiter():
+    """`unborn > 0` must make OK unavailable (issue body item 1), while the live wait
+    is still measured over the LIVE runs only."""
+    unborn = Q.QueuedRun(id=1, name="Python CI", event="pull_request",
+                         created_at=(NOW - timedelta(seconds=20000)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         updated_at="", status="pending", head_branch="b",
+                         attempt_reported=True, unborn=True)
+    live = run(2, "Python CI", event="pull_request", age_seconds=60)
+    live_pending = dataclasses.replace(live, status="pending", head_branch="a",
+                                       attempt_reported=True)
+    health = Q.classify_queue([], [], NOW, pending=[unborn, live_pending], min_age_seconds=180)
+    assert health.pr_no_verdict == 1
+    assert health.oldest_pr_queued_age_seconds == 60.0, "oldest is over LIVE waiters"
+    assert health.verdict == Q.NO_VERDICT_WILL_ARRIVE
+    assert "NO-VERDICT-WILL-ARRIVE(run 1, pending, 0 jobs, 20000s)" in health.state_line
+
+    # A LIVE aged waiter still produces the measured starvation verdict, and the unborn
+    # run is disclosed on the same line instead of being hidden.
+    aged = Q.QueuedRun(id=3, name="Python CI", event="pull_request",
+                       created_at=(NOW - timedelta(seconds=900)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                       updated_at="", status="pending", head_branch="c",
+                       attempt_reported=True)
+    starved = Q.classify_queue([], [], NOW, pending=[unborn, aged], min_age_seconds=180)
+    assert starved.verdict == Q.PR_STARVED
+    assert starved.oldest_pr_queued_age_seconds == 900.0
+    assert "no_verdict=1" in starved.state_line
+    assert "NO-VERDICT-WILL-ARRIVE(run 1, pending, 0 jobs, 20000s)" in starved.state_line
+
+
+def test_unborn_proof_guards_each_abstention_leaves_the_run_a_waiter(monkeypatch):
+    """Every eligibility guard is load-bearing: removing any one of them would exclude a
+    run whose concurrency hold was NOT ruled out (a false PASS on the alarm)."""
+    base = _unborn_pending_row(42062387969)
+
+    # 1. a concurrency-group OCCUPANT on the same workflow+branch -> not a hold-free run.
+    holder = _unborn_pending_row(9, name="Python CI", branch="feat/x", age_seconds=600,
+                                 status="queued")
+    called: list[int] = []
+    monkeypatch.setattr(Q, "read_runs", _feeds([base], queued_rows=[holder]))
+    monkeypatch.setattr(Q, "read_run_job_count",
+                        lambda repo, rid, timeout=None: (called.append(rid), 0)[1])
+    health = Q.read_health("o/r", NOW)
+    assert called == [], "a held run must not even be probed"
+    assert health.pr_no_verdict == 0
+    assert health.oldest_pr_queued_age_seconds == 14 * 86400.0
+
+    # 2. every other abstention: cut leg (all four read legs), no branch, unreported
+    # attempt, young.
+    for label, patch in [
+        ("pending_truncated", lambda kw: kw.update(pending_truncated=True)),
+        ("queued_truncated", lambda kw: kw.update(queued_truncated=True)),
+        ("running_truncated", lambda kw: kw.update(running_truncated=True)),
+        ("requested_truncated", lambda kw: kw.update(requested_truncated=True)),
+        ("no_branch", lambda kw: kw["row"].update(head_branch="")),
+        ("no_attempt", lambda kw: kw["row"].pop("run_attempt", None)),
+        ("young", lambda kw: kw.update(row=_unborn_pending_row(42062387969, age_seconds=100))),
+    ]:
+        kw = {"row": dict(base), "pending_truncated": False, "queued_truncated": False,
+              "running_truncated": False, "requested_truncated": False}
+        patch(kw)
+        called = []
+        monkeypatch.setattr(Q, "read_runs", _feeds(
+            [kw["row"]], queued_truncated=kw["queued_truncated"],
+            pending_truncated=kw["pending_truncated"],
+            running_truncated=kw["running_truncated"],
+            requested_truncated=kw["requested_truncated"]))
+
+        def counting_probe(repo, rid, timeout=None, _called=called):
+            _called.append(rid)
+            return 0
+
+        monkeypatch.setattr(Q, "read_run_job_count", counting_probe)
+        h = Q.read_health("o/r", NOW)
+        assert h.pr_no_verdict == 0, f"{label} must not prove an unborn run"
+        assert h.oldest_pr_queued_age_seconds is not None, f"{label} stays a waiter"
+        if label in ("no_branch", "no_attempt", "young"):
+            assert called == [], f"{label} is ineligible before any probe"
+
+    # 3. a job read that measures >0 is a MEASURED waiter, not an abstention.
+    monkeypatch.setattr(Q, "read_runs", _feeds([base]))
+    monkeypatch.setattr(Q, "read_run_job_count", lambda repo, rid, timeout=None: 1)
+    h = Q.read_health("o/r", NOW)
+    assert h.pr_no_verdict == 0 and h.pr_no_verdict_unread == 0
+
+    # 4. an unreadable count abstains and is named `no_verdict_unproven=1`.
+    monkeypatch.setattr(Q, "read_run_job_count", lambda repo, rid, timeout=None: None)
+    h = Q.read_health("o/r", NOW)
+    assert h.pr_no_verdict == 0 and h.pr_no_verdict_unread == 1
+    assert "no_verdict_unproven=1" in h.state_line
+    assert h.verdict != Q.OK
+
+    # 5. the budget is bounded: the second eligible candidate is reported unprobed.
+    second = _unborn_pending_row(42062387970, branch="feat/y")
+    monkeypatch.setattr(Q, "read_runs", _feeds([base, second]))
+    monkeypatch.setattr(Q, "read_run_job_count", lambda repo, rid, timeout=None: 0)
+    h = Q.read_health("o/r", NOW, max_unborn_probes=1)
+    assert h.pr_no_verdict == 1 and h.pr_no_verdict_unprobed == 1
+    assert "no_verdict=1, no_verdict_unproven=1" in h.state_line
+
+
+def test_unborn_exhausted_deadline_probes_nothing(monkeypatch):
+    """#10647: an exhausted unborn-probe deadline probes NOTHING and leaves the run a
+    waiter (`unprobed`), mirroring `test_R8_an_exhausted_deadline_probes_nothing`."""
+    row = _unborn_pending_row(42062387969)
+    monkeypatch.setattr(Q, "read_runs", _feeds([row]))
+    probed: list[int] = []
+    monkeypatch.setattr(Q, "read_run_job_count",
+                        lambda repo, rid, timeout=None: (probed.append(rid), 0)[1])
+    health = Q.read_health("o/r", NOW, unborn_probe_deadline=1e-9)
+    assert probed == [], "an exhausted deadline spends no job read"
+    assert health.pr_no_verdict == 0, "nothing proved => still a waiter"
+    assert health.pr_no_verdict_unprobed == 1
+    assert health.oldest_pr_queued_age_seconds == 14 * 86400.0
+
+
+def test_unborn_budget_is_validated_before_any_read(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(Q, "read_runs",
+                        lambda repo, status, max_pages=5: (calls.append(status), ([], False))[1])
+    for bad in (None, "five", 2.5, True, 0, -1):
+        with pytest.raises(Q.MeasureError) as exc:
+            Q.read_health("o/r", NOW, max_unborn_probes=bad)
+        assert "max_unborn_probes" in str(exc.value)
+    with pytest.raises(Q.MeasureError) as exc:
+        Q.read_health("o/r", NOW, unborn_probe_deadline=0)
+    assert "unborn_probe_deadline" in str(exc.value)
+    assert calls == [], "a refused budget must spend no API reads"

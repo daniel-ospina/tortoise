@@ -20,8 +20,8 @@ said ``queued``, pr-doctor said ``no idle lane``, the heartbeat said
 the reason lives one level UP from every per-commit reading: in the repo's
 QUEUE. This tool measures that level.
 
-SEVEN STATES, DELIBERATELY NOT INTERCHANGEABLE
----------------------------------------------
+EIGHT STATES, DELIBERATELY NOT INTERCHANGEABLE
+----------------------------------------------
   ABSENT      per SHA — no check-run / no run exists at this head. Waiting
               cannot clear it (``tools/ci_verdict.py`` ``no-verdict``;
               ``tools/ci_check_repair.py`` ``UNTRIGGERED``).
@@ -158,6 +158,22 @@ SEVEN STATES, DELIBERATELY NOT INTERCHANGEABLE
               ``congests_pr=True``) — and a CUT feed refuses the state outright (an
               absence cannot be read off a leg whose OLDEST rows were dropped).
               Exit 0, warned.
+  NO-VERDICT-WILL-ARRIVE
+              per REPO — one or more `pending`/`requested`-leg PR-event runs were
+              PROVED to have no verdict coming: aged past `UNBORN_MIN_AGE_SECONDS` WITH a
+              MEASURED `total_count == 0`, a reported attempt, a non-empty `head_branch`,
+              NO other non-terminal run of the same workflow+branch (its concurrency
+              group is provably unoccupied) and every read leg UNTRUNCATED (#10647).
+              Each is EXCLUDED from `wait_runs` (so it cannot pin `oldest` forever) and
+              named verbatim on the state line as
+              `NO-VERDICT-WILL-ARRIVE(run <id>, <status>, 0 jobs, <age>s)`. This verdict
+              is reached in TWO shapes: the all-unborn one (no live wait remains,
+              mirroring `PR-NEVER-DISPATCHED`), AND the mixed one where live waiters
+              remain — `unborn > 0` makes `OK` unavailable, converting an otherwise-`OK`
+              reading to this state while the live counts stay on the line. Exit 0,
+              warned, `congests_pr` is `None` (no repo-wide clearance from an exclusion).
+              Any abstention — unprobed, unread, cut feed, missing branch/attempt —
+              leaves the run a WAITER (fail-closed).
 
 The truncation note, MEASURED rather than assumed (it is what makes
 PR-UNWITNESSED necessary):
@@ -357,6 +373,14 @@ PR_UNWITNESSED = "PR-UNWITNESSED"
 #: `delays_pr` are False and `congests_pr` is ``None``: no destructive act is
 #: authorised on the strength of an exclusion.
 PR_NEVER_DISPATCHED = "PR-NEVER-DISPATCHED"
+#: One or more PR-event waiters on the `pending`/`requested` leg were PROVED unborn —
+#: a MEASURED zero job count, no concurrency-group occupant, an age past the
+#: calibrated floor, and an untruncated read (#10647). Mirrors `PR_NEVER_DISPATCHED`
+#: for the other wait leg: no live wait can be certified and `OK` (the string the
+#: fleet samples) is unavailable; it covers BOTH the all-unborn shape and the mixed
+#: shape where live waiters remain (the live counts stay on the line). Exit 0, warned,
+#: `congests_pr` is `None`.
+NO_VERDICT_WILL_ARRIVE = "NO-VERDICT-WILL-ARRIVE"
 UNKNOWN = "UNKNOWN"
 
 EXIT_OK = 0
@@ -382,6 +406,7 @@ EXIT_FOR = {
     PR_BACKLOGGED: EXIT_OK,
     PR_UNWITNESSED: EXIT_OK,
     PR_NEVER_DISPATCHED: EXIT_OK,
+    NO_VERDICT_WILL_ARRIVE: EXIT_OK,
     UNKNOWN: EXIT_UNMEASURABLE,
 }
 
@@ -611,6 +636,37 @@ DEFAULT_MAX_QUEUE_PROBES = 24
 #: phase cannot overrun by one full probe.
 QUEUE_PROBE_DEADLINE_SECONDS = 90.0
 
+#: How long a PENDING/REQUESTED-leg PR-event run must have waited with a MEASURED
+#: zero job count before it is called UNBORN (#10647).
+#:
+#: ⛔ THE SAME CALIBRATION AS `NEVER_DISPATCHED_MIN_AGE_SECONDS` AND
+#: `ci_check_repair.ZERO_JOB_MIN_AGE_S` (5 400 s), and pinned to the former so the
+#: three cannot drift: `docs/ops/ci-wall-clock.md` §1 measures the first-job wait over
+#: 54 `python-ci` runs at p50 29.9 min / p95 77.0 / max 81.9 min, so a lower floor
+#: would name the measured-NORMAL lag as unborn and a higher one would leave a proven
+#: admission stall in the wait population longer than needed.
+#:
+#: ⛔ ZERO JOB RECORDS ALONE IS NOT A PROOF ON THIS LEG, AND THIS FLOOR DOES NOT MAKE
+#: IT ONE. A run held by its concurrency group also has no jobs (measured 2026-11-19:
+#: 4 of 4 pending runs read `total_count: 0`), which is why eligibility additionally
+#: requires the concurrency HOLDER probe (`_unborn_eligible` + `read_health`) — no
+#: other non-terminal run of the same workflow+branch in any read leg — and abstains
+#: on any truncated feed, missing `head_branch`, or unreported attempt.
+UNBORN_MIN_AGE_SECONDS = NEVER_DISPATCHED_MIN_AGE_SECONDS
+
+#: How many pending/requested-leg PR-event runs one reading may probe at job level to
+#: prove them unborn (#10647; the `--max-job-reads` budget the issue body asked for,
+#: named `--max-unborn-probes` to match `--max-job-probes`/`--max-queue-probes`). A
+#: BUDGET, not a correctness knob: a run the budget never reaches stays a WAITER and
+#: is reported as `pr_no_verdict_unprobed`.
+DEFAULT_MAX_UNBORN_PROBES = 5
+
+#: Wall-clock cap, in seconds, on the unborn probe phase of one reading. The job's
+#: measured budget comment (`DEFAULT_MAX_QUEUE_PROBES`) fixes 2 x 210 = 420 s of 600 s
+#: for the existing phases; this adds at most 2 x 30 = 60 s -> 480 s of 600 s, leaving
+#: ~120 s for the four feed legs and checkout/setup.
+UNBORN_PROBE_DEADLINE_SECONDS = 30.0
+
 
 class MeasureError(RuntimeError):
     """Could not measure. Fail closed: change nothing, exit 2."""
@@ -750,6 +806,28 @@ class QueuedRun:
     #: ``False`` is the safe default for a hand-built object (unprovable), and `_project`
     #: always sets it explicitly.
     attempt_reported: bool = False
+    #: WAS THIS `pending`/`requested`-LEG PR-EVENT RUN PROVED UNBORN? (#10647) — True
+    #: ONLY on the positive proof taken in `read_health`: leg is pending/requested, PR
+    #: event, reported attempt, non-empty `head_branch`, age past
+    #: `UNBORN_MIN_AGE_SECONDS`, NO other non-terminal run of the same workflow+branch
+    #: (the concurrency group is provably unoccupied), the read legs are UNTRUNCATED,
+    #: and its jobs read returned an INT `total_count == 0`.
+    #:
+    #: ⛔ THE ASYMMETRY POINTS AT ALARMING, like `never_dispatched`: `True` excludes the
+    #: run from `wait_runs` (it cannot pin `oldest` forever); `None` — the default, and
+    #: every abstention — counts it as a WAITER. A pending-leg run with zero jobs is the
+    #: NORMAL state of a concurrency hold, so a proof that does not rule the hold out
+    #: would silence a real alarm. A run from the `queued` leg is never eligible (that
+    #: leg's proof is `never_dispatched`), and a hand-built fixture without `head_branch`
+    #: abstains by construction.
+    unborn: bool | None = None
+    #: The run's `head_branch` — the concurrency-group discriminator needs it (same
+    #: workflow + branch, another non-terminal run = the group is occupied). Empty is an
+    #: abstention, never a proof.
+    head_branch: str = ""
+    #: The run's `status` string (`pending`/`requested`), carried for the verbatim
+    #: `NO-VERDICT-WILL-ARRIVE(run <id>, <status>, 0 jobs, <age>s)` naming line.
+    status: str = ""
 
     @property
     def is_pr(self) -> bool:
@@ -952,6 +1030,24 @@ class QueueHealth:
     #: diagnosis.
     pr_never_dispatched_unprobed: int | None = None
     pr_never_dispatched_unread: int | None = None
+    #: HOW MANY pending/requested-leg PR-event runs were PROVED UNBORN (#10647): zero
+    #: job records, no concurrency-group occupant on the same workflow+branch, a
+    #: calibrated age floor, and untruncated reads. They are EXCLUDED from `wait_runs`
+    #: (and so from `oldest_pr_queued_age_seconds`, `wait_witness_ids` and every age
+    #: clause) and named verbatim on the state line. A LOWER BOUND: only a PROVEN run is
+    #: counted, so a spent budget makes it smaller — the safe direction.
+    pr_no_verdict: int = 0
+    #: The ids behind `pr_no_verdict`, auditable.
+    no_verdict_ids: tuple[int, ...] = ()
+    #: `(run_id, status, age_seconds)` for each proved-unborn run — the fields the
+    #: verbatim `NO-VERDICT-WILL-ARRIVE(run <id>, <status>, 0 jobs, <age>s)` token renders.
+    no_verdict_runs: tuple[tuple[int, str, float], ...] = ()
+    #: Of the ELIGIBLE pending population, how many the probe BUDGET/DEADLINE never
+    #: reached versus how many were reached and not proved. Both remain WAITERS. `None`
+    #: when no probe pass ran (legacy callers / cut reads), matching the never-dispatched
+    #: split.
+    pr_no_verdict_unprobed: int | None = None
+    pr_no_verdict_unread: int | None = None
     #: Cancel candidates, OLDEST FIRST. Empty unless the verdict is FLOOD and
     #: the offender is trim-safe; a non-empty tuple is the governor's whole
     #: action surface.
@@ -1050,8 +1146,58 @@ class QueueHealth:
         return token
 
     @property
+    def _no_verdict_token(self) -> str:
+        """Name the pending-leg unborn exclusion/abstention on the sampled string (#10647).
+
+        Same shape as `_never_dispatched_token`: the count is emitted when positive,
+        the alone-standing `no_verdict_unproven=` when a probe pass ran and proved
+        nothing, and nothing at all for a legacy caller (`None` complements) so every
+        pre-#10647 reading stays byte-identical.
+        """
+        if not self.pr_no_verdict:
+            if (self.pr_no_verdict_unprobed is not None
+                    or self.pr_no_verdict_unread is not None):
+                unproven = ((self.pr_no_verdict_unprobed or 0)
+                            + (self.pr_no_verdict_unread or 0))
+                if unproven:
+                    return f", no_verdict_unproven={unproven}"
+            return ""
+        token = f", no_verdict={self.pr_no_verdict}"
+        if self.pr_no_verdict_unprobed is not None or \
+                self.pr_no_verdict_unread is not None:
+            unproven = (self.pr_no_verdict_unprobed or 0) + \
+                (self.pr_no_verdict_unread or 0)
+            if unproven:
+                token += f", no_verdict_unproven={unproven}"
+        return token
+
+    @property
+    def _no_verdict_named(self) -> str:
+        """The verbatim per-run `NO-VERDICT-WILL-ARRIVE(...)` naming (#10647).
+
+        Appended to the state line for EVERY verdict when an unborn proof exists, in
+        the exact spelling the issue body asks for:
+        `NO-VERDICT-WILL-ARRIVE(run <id>, <status>, 0 jobs, <age>s)`.
+        Empty for every reading without an unborn proof, so existing lines stay
+        byte-identical.
+        """
+        if not self.no_verdict_runs:
+            return ""
+        tokens = [
+            f"NO-VERDICT-WILL-ARRIVE(run {run_id}, {status or 'pending'}, 0 jobs, "
+            f"{age:.0f}s)"
+            for run_id, status, age in self.no_verdict_runs
+        ]
+        return " · " + " · ".join(tokens)
+
+    @property
     def state_line(self) -> str:
-        """The one-line state the fleet reads (#9115 acceptance 3).
+        """The one-line state the fleet reads (#9115 acceptance 3) + unborn naming."""
+        return self._state_line_base + self._no_verdict_named
+
+    @property
+    def _state_line_base(self) -> str:
+        """The verdict/counts line, before the per-run unborn tokens.
 
         FLOOD carries the offender and the exact `queued=N, pr_running=0`
         spelling the issue names; the other two states carry the same counts so
@@ -1087,7 +1233,8 @@ class QueueHealth:
             return (
                 f"CI: FLOOD({self.dominant_workflow or 'unknown'}, "
                 f"queued={self.queued_total}, pr_running={self.pr_running}"
-                f"{self._unmeasured_token}{self._never_dispatched_token})"
+                f"{self._unmeasured_token}{self._never_dispatched_token}"
+                f"{self._no_verdict_token})"
             )
         if self.verdict == PR_NEVER_DISPATCHED:
             # The residue IS the state here, so it is always named (the token below emits
@@ -1096,6 +1243,16 @@ class QueueHealth:
                 f"CI: PR-NEVER-DISPATCHED(queued={self.queued_total}, "
                 f"pr_running={self.pr_running}, pr_queued={self.pr_queued}, "
                 f"pr_pending={self.pr_pending}"
+                f"{self._never_dispatched_token}{self._no_verdict_token}"
+                f"{self._unmeasured_token})"
+            )
+        if self.verdict == NO_VERDICT_WILL_ARRIVE:
+            oldest = self.oldest_pr_queued_age_seconds
+            waited = f", oldest={oldest:.0f}s" if oldest is not None else ""
+            return (
+                f"CI: NO-VERDICT-WILL-ARRIVE(queued={self.queued_total}, "
+                f"pr_running={self.pr_running}, pr_queued={self.pr_queued}, "
+                f"pr_pending={self.pr_pending}{waited}{self._no_verdict_token}"
                 f"{self._never_dispatched_token}{self._unmeasured_token})"
             )
         if self.verdict == PR_UNWITNESSED:
@@ -1147,7 +1304,7 @@ class QueueHealth:
                 f"pr_running={self.pr_running}, pr_queued={self.pr_queued}, "
                 f"pr_pending={self.pr_pending}, "
                 f"oldest={waited}, feed={feed}{census}{self._unmeasured_token}"
-                f"{self._never_dispatched_token})"
+                f"{self._never_dispatched_token}{self._no_verdict_token})"
             )
         if self.verdict == PR_STARVED:
             oldest = self.oldest_pr_queued_age_seconds
@@ -1156,7 +1313,7 @@ class QueueHealth:
                 f"CI: PR-STARVED(queued={self.queued_total}, "
                 f"pr_running={self.pr_running}, pr_queued={self.pr_queued}, "
                 f"pr_pending={self.pr_pending}{waited}{self._unmeasured_token}"
-                f"{self._never_dispatched_token})"
+                f"{self._never_dispatched_token}{self._no_verdict_token})"
             )
         if self.verdict == PR_BACKLOGGED:
             # `oldest` is the WHOLE claim here — it is the measurement that says the
@@ -1168,7 +1325,7 @@ class QueueHealth:
                 f"CI: PR-BACKLOGGED(queued={self.queued_total}, "
                 f"pr_running={self.pr_running}, pr_queued={self.pr_queued}, "
                 f"pr_pending={self.pr_pending}{waited}{self._unmeasured_token}"
-                f"{self._never_dispatched_token})"
+                f"{self._never_dispatched_token}{self._no_verdict_token})"
             )
         # `pr_queued` and `pr_pending` are on the non-FLOOD line too: an `OK` that hid
         # a long PR backlog would be the same "slow CI" reading this tool exists to
@@ -1177,7 +1334,7 @@ class QueueHealth:
             f"CI: {self.verdict}(queued={self.queued_total}, "
             f"pr_running={self.pr_running}, pr_queued={self.pr_queued}, "
             f"pr_pending={self.pr_pending}{self._unmeasured_token}"
-            f"{self._never_dispatched_token})"
+            f"{self._never_dispatched_token}{self._no_verdict_token})"
         )
 
     @property
@@ -1397,6 +1554,15 @@ class QueueHealth:
             if (self.verdict == PR_NEVER_DISPATCHED and self.pr_never_dispatched
                     and not self.truncated and not self.pending_truncated):
                 return False
+            # The unborn analogue (#10647): a NO-VERDICT-WILL-ARRIVE reading's waiters
+            # are either PROVED unborn (the all-unborn shape) or live waiters that
+            # cannot be witnesses (the mixed shape came from an `OK` reading, so every
+            # live waiter sits below the witness threshold — `min_age_seconds` when
+            # `pr_running == 0`, `max_pr_wait_seconds` otherwise); nothing independent
+            # of the target witnesses congestion.
+            if (self.verdict == NO_VERDICT_WILL_ARRIVE and self.pr_no_verdict
+                    and not self.truncated and not self.pending_truncated):
+                return False
             return None
         if not self.delays_pr:
             # No congestion at all: certainly none caused by this run.
@@ -1432,6 +1598,16 @@ class QueueHealth:
             "never_dispatched_ids": list(self.never_dispatched_ids),
             "pr_never_dispatched_unprobed": self.pr_never_dispatched_unprobed,
             "pr_never_dispatched_unread": self.pr_never_dispatched_unread,
+            # The pending-leg unborn proof (#10647): count, ids, verbatim naming data,
+            # and the two abstention counts (null when no probe pass ran).
+            "pr_no_verdict": self.pr_no_verdict,
+            "no_verdict_ids": list(self.no_verdict_ids),
+            "no_verdict_runs": [
+                {"run": rid, "status": status, "jobs": 0, "age_seconds": age}
+                for rid, status, age in self.no_verdict_runs
+            ],
+            "pr_no_verdict_unprobed": self.pr_no_verdict_unprobed,
+            "pr_no_verdict_unread": self.pr_no_verdict_unread,
             "pr_running": self.pr_running,
             # ⛔ THE TWO FACTS BEHIND `pr_running` (#12037), emitted so a consumer can
             # tell a census of EXECUTING runs from one that trusted the `status` string:
@@ -1579,6 +1755,8 @@ def _project(raw: Iterable[Mapping[str, Any]]) -> list[QueuedRun]:
                 run_started_at=str(run.get("run_started_at") or ""),
                 updated_at=str(run.get("updated_at") or ""),
                 attempt_reported=reported,
+                head_branch=str(run.get("head_branch") or ""),
+                status=str(run.get("status") or ""),
             )
         )
     return out
@@ -1661,6 +1839,9 @@ def classify_queue(
     never_dispatched_unprobed: int | None = None,
     never_dispatched_unread: int | None = None,
     proof_warning: str | None = None,
+    no_verdict_probe_attempted: bool = False,
+    no_verdict_unprobed: int | None = None,
+    no_verdict_unread: int | None = None,
 ) -> QueueHealth:
     """The whole decision, PURE — no API calls — so it is unit-testable.
 
@@ -1724,7 +1905,21 @@ def classify_queue(
     # deliberately NOT read here: `ci_check_repair._APPROVAL_PARKED_STATUSES` treats
     # it as human-parked, so it is neither a queue wait nor a cancel target.
     pr_pending_runs = [run for run in pending if run.is_pr]
-    wait_runs = live_pr_queued_runs + pr_pending_runs
+    # ⛔ A PROVED-UNBORN PENDING-LEG RUN IS NOT A WAITER (#10647), THE MIRROR OF
+    # `never_dispatched` ON THE OTHER LEG. `unborn is True` only: every abstention is
+    # `None` and stays a waiter (the fail-closed direction — a pending run held by its
+    # concurrency group also has 0 jobs, so a proof that did not rule the hold out
+    # would silence the alarm). They are excluded from `wait_runs` here, the ONE join
+    # point every age clause derives from, and named verbatim on the state line.
+    pr_no_verdict_runs = [run for run in pr_pending_runs if run.unborn is True]
+    live_pr_pending_runs = [run for run in pr_pending_runs if run.unborn is not True]
+    pr_no_verdict = len(pr_no_verdict_runs)
+    no_verdict_ids = tuple(run.id for run in pr_no_verdict_runs)
+    no_verdict_runs = tuple(
+        (run.id, run.status or "pending", run.wait_age_seconds(now) or 0.0)
+        for run in pr_no_verdict_runs
+    )
+    wait_runs = live_pr_queued_runs + live_pr_pending_runs
 
     # The OFFENDER is decided over NON-PR queued runs only. A PR workflow with
     # many runs queued is the victim here, not the offender — naming it would aim
@@ -1920,6 +2115,37 @@ def classify_queue(
         if proof_warning:
             nd_notes.append(proof_warning)
         reasons.append("; ".join(nd_notes))
+    # The pending-leg mirror of the exclusion note above (#10647): an exclusion that
+    # silences the age alarm must be nameable, with its count and ids, and the
+    # abstentions that stopped it being larger must be visible too.
+    if pr_no_verdict or (
+            no_verdict_probe_attempted
+            and (no_verdict_unprobed or no_verdict_unread)):
+        nv_notes: list[str] = []
+        if pr_no_verdict:
+            nv_notes.append(
+                f"{pr_no_verdict} pending/requested-leg PR-event run(s) PROVED unborn "
+                f"(zero job records, no concurrency-group occupant on the same "
+                f"workflow+branch, aged >= {UNBORN_MIN_AGE_SECONDS:.0f}s) are EXCLUDED "
+                f"from the wait population {list(no_verdict_ids)} — waiting cannot "
+                f"produce a verdict for them"
+            )
+        if no_verdict_probe_attempted and (no_verdict_unprobed or no_verdict_unread):
+            unproven_parts: list[str] = []
+            if no_verdict_unprobed:
+                unproven_parts.append(
+                    f"{no_verdict_unprobed} the probe budget/deadline never REACHED"
+                )
+            if no_verdict_unread:
+                unproven_parts.append(
+                    f"{no_verdict_unread} whose jobs read FAILED or returned nothing "
+                    "usable (empty, malformed, or self-contradictory)"
+                )
+            nv_notes.append(
+                "the rest of the aged zero-job pending population is UNPROVEN and "
+                "therefore still counted as WAITING: " + ", ".join(unproven_parts)
+            )
+        reasons.append("; ".join(nv_notes))
     # ⛔ A COUNT THAT EXCLUDED OR ABSTAINED ON A RUN MUST SAY SO (#12037). Silence here
     # would leave the two facts that change every clause above invisible: which runs were
     # read out of `pr_running` and PROVED not to be executing, and how many were never
@@ -2052,6 +2278,20 @@ def classify_queue(
                 "health is neither witnessed nor "
                 "disproved — not reported as OK, and no destructive caller may read it as clear"
             )
+        # ⛔ THE UNBORN PROOF (#10647) MAKES `OK` UNAVAILABLE EVEN WHEN A LIVE WAITER
+        # EXISTS: `OK` is the string the fleet samples as health, and a population
+        # containing a run that will never produce a verdict is not healthy. Placed
+        # after the other degradations so a truncated feed / unwitnessed census keeps
+        # its own more actionable verdict (both are already not-OK).
+        if verdict == OK and pr_no_verdict:
+            verdict = NO_VERDICT_WILL_ARRIVE
+            reasons.append(
+                f"NO-VERDICT-WILL-ARRIVE: {pr_no_verdict} pending/requested-leg "
+                f"PR-event run(s) were PROVED unborn (zero job records, no "
+                f"concurrency-group occupant on the same workflow+branch, aged >= "
+                f"{UNBORN_MIN_AGE_SECONDS:.0f}s), and waiting cannot produce a verdict "
+                "for them — not reported as OK"
+            )
         base: dict[str, Any] = {
             "verdict": verdict,
             "queued_total": len(queued),
@@ -2077,6 +2317,16 @@ def classify_queue(
             ),
             "pr_never_dispatched_unread": (
                 never_dispatched_unread if queue_probe_attempted else None
+            ),
+            # The pending-leg unborn proof (#10647), emitted so it is never invisible.
+            "pr_no_verdict": pr_no_verdict,
+            "no_verdict_ids": no_verdict_ids,
+            "no_verdict_runs": no_verdict_runs,
+            "pr_no_verdict_unprobed": (
+                no_verdict_unprobed if no_verdict_probe_attempted else None
+            ),
+            "pr_no_verdict_unread": (
+                no_verdict_unread if no_verdict_probe_attempted else None
             ),
             "pr_running": pr_running,
             # ⛔ THE TWO FACTS BEHIND `pr_running` (#12037), emitted so a consumer can
@@ -2325,7 +2575,7 @@ def classify_queue(
     # seam the wrong place to decide it. This clause is unconditional on the flood
     # shape: no live wait plus a proved residue is the residue's state, whether or not a
     # reporting workflow happens to be dominating at the same time.
-    if not wait_runs and pr_never_dispatched:
+    if not wait_runs and (pr_never_dispatched or pr_no_verdict):
         # ⛔ A CUT FEED VOIDS A NEGATIVE CLAIM (review P1). "Every waiter was proved
         # dead" is an ABSENCE, and an absence read off a leg that was CUT AT ITS PAGE
         # CAP is exactly the claim `health()` refuses for `OK` two clauses below. That
@@ -2340,7 +2590,10 @@ def classify_queue(
         if truncated or pending_truncated:
             reasons.append(
                 f"PR-UNWITNESSED: both wait legs are empty and {pr_never_dispatched} "
-                f"run(s) were PROVED never dispatched, but a feed was CUT at its page "
+                f"run(s) were PROVED never dispatched"
+                + (f" while {pr_no_verdict} pending-leg run(s) were PROVED unborn"
+                   if pr_no_verdict else "")
+                + ", but a feed was CUT at its page "
                 # ⛔ THE FLAG IS NAMED FOR WHAT IT IS (#13825 review round 4).
                 # `truncated` is `queued_truncated or running_truncated` (see
                 # `read_health`), so calling it `queued_truncated=` here stated something
@@ -2355,6 +2608,19 @@ def classify_queue(
                 f"run an absence claim would be about. The PR work was not witnessed"
             )
             return health(PR_UNWITNESSED, pr_queued=len(pr_queued_runs),
+                          oldest_pr_queued_age_seconds=None, pr_wait_measured=False)
+        if pr_no_verdict:
+            reasons.append(
+                f"NO-VERDICT-WILL-ARRIVE: every live PR-event run in the wait legs was "
+                f"PROVED to have no verdict coming — {pr_no_verdict} pending/requested-leg "
+                f"run(s) unborn (zero job records, no concurrency-group occupant on the "
+                f"same workflow+branch, aged >= {UNBORN_MIN_AGE_SECONDS:.0f}s)"
+                + (f", {pr_never_dispatched} queued-leg run(s) never dispatched"
+                   if pr_never_dispatched else "")
+                + ", so there is no live wait AND waiting cannot produce a verdict for "
+                  "them; starvation is neither witnessed nor disproved — not reported as OK"
+            )
+            return health(NO_VERDICT_WILL_ARRIVE, pr_queued=len(pr_queued_runs),
                           oldest_pr_queued_age_seconds=None, pr_wait_measured=False)
         reasons.append(
             f"PR-NEVER-DISPATCHED: every PR-event run in the wait legs was PROVED never "
@@ -3034,6 +3300,8 @@ def read_health(
     max_job_probes: int = DEFAULT_MAX_JOB_PROBES,
     max_queue_probes: int = DEFAULT_MAX_QUEUE_PROBES,
     queue_probe_deadline: float = QUEUE_PROBE_DEADLINE_SECONDS,
+    max_unborn_probes: int = DEFAULT_MAX_UNBORN_PROBES,
+    unborn_probe_deadline: float = UNBORN_PROBE_DEADLINE_SECONDS,
     state_file: str | None = None,
 ) -> QueueHealth:
     """Measure the repo's queue. Raises ``MeasureError`` — never returns OK unread.
@@ -3089,6 +3357,18 @@ def read_health(
         raise MeasureError(
             f"queue_probe_deadline must be a positive number of seconds, "
             f"got {queue_probe_deadline!r}"
+        )
+    # Same refusal discipline for the pending-leg unborn budget (#10647): a budget of 0
+    # is the pre-#10647 mode (nothing is ever proved) and must be a LOUD argument error,
+    # and a non-positive deadline would spend nothing while looking like a measurement.
+    if type(max_unborn_probes) is not int or max_unborn_probes < 1:
+        raise MeasureError(
+            f"max_unborn_probes must be an integer >= 1, got {max_unborn_probes!r}"
+        )
+    if not isinstance(unborn_probe_deadline, (int, float)) or unborn_probe_deadline <= 0:
+        raise MeasureError(
+            f"unborn_probe_deadline must be a positive number of seconds, "
+            f"got {unborn_probe_deadline!r}"
         )
     queued, queued_truncated = read_runs(repo, "queued", max_pages)
     running, running_truncated = read_runs(repo, "in_progress", max_pages)
@@ -3256,6 +3536,71 @@ def read_health(
         replace(run, never_dispatched=True) if run.id in proven_ids else run
         for run in queued_runs
     ]
+    # --- unborn: prove which aged zero-job PENDING-leg runs will never get a verdict ----
+    # (#10647) The mirror of the never-dispatched proof on the `pending`/`requested` leg.
+    # ⛔ ZERO JOB RECORDS IS NOT A PROOF ON THIS LEG BY ITSELF: a run held by its
+    # concurrency group has no jobs either (the #13825 measurement, 4 of 4 sampled). The
+    # decidable signal is the GROUP OCCUPANT — another non-terminal run of the same
+    # workflow+branch in any read leg — so eligibility requires its ABSENCE, and any
+    # truncated feed voids that absence claim (fail-closed: the run stays a waiter).
+    pending_runs = _project(pending) + _project(requested)
+    proven_unborn_ids: set[int] = set()
+    unborn_probe_attempted = False
+    unborn_unprobed: int | None = None
+    unborn_unread: int | None = None
+    if not (queued_truncated or running_truncated
+            or pending_truncated or requested_truncated):
+        non_terminal = [*queued_runs, *pending_runs, *running]
+        holder_tally: dict[tuple[str, str], int] = {}
+        for run in non_terminal:
+            if run.name and run.head_branch:
+                key = (run.name, run.head_branch)
+                holder_tally[key] = holder_tally.get(key, 0) + 1
+
+        def _unborn_eligible(run: QueuedRun) -> bool:
+            if not run.is_pr or not run.attempt_reported:
+                return False
+            if not run.name or not run.head_branch:
+                return False
+            age = run.wait_age_seconds(settle_now)
+            if age is None or age < UNBORN_MIN_AGE_SECONDS:
+                return False
+            key = (run.name, run.head_branch)
+            # Another non-terminal run of the same workflow+branch = the concurrency
+            # group is occupied; that is the #9955/#14905 hold, not an unborn run.
+            return holder_tally.get(key, 0) <= 1
+
+        unborn_candidates = [run for run in pending_runs if _unborn_eligible(run)]
+        unborn_probe_attempted = bool(unborn_candidates)
+        unborn_candidates.sort(
+            key=lambda r: r.wait_age_seconds(settle_now) or -1.0, reverse=True
+        )
+        unborn_probe_started = time.monotonic()
+        unborn_probed_ids: set[int] = set()
+        unborn_unread_ids: set[int] = set()
+        for run in unborn_candidates[:max_unborn_probes]:
+            remaining = unborn_probe_deadline - (time.monotonic() - unborn_probe_started)
+            if remaining <= 0:
+                break
+            count = read_run_job_count(
+                repo, run.id, timeout=min(JOB_PROBE_TIMEOUT_SECONDS, remaining)
+            )
+            unborn_probed_ids.add(run.id)
+            if count is None:
+                unborn_unread_ids.add(run.id)
+            elif count == 0:
+                proven_unborn_ids.add(run.id)
+        unborn_unprobed = sum(
+            1 for run in unborn_candidates if run.id not in unborn_probed_ids
+        )
+        unborn_unread = sum(
+            1 for run in unborn_candidates if run.id in unborn_unread_ids
+        )
+    pending_runs = [
+        replace(run, unborn=True) if run.id in proven_unborn_ids else run
+        for run in pending_runs
+    ]
+    pending_probe_attempted = unborn_probe_attempted
     return classify_queue(
         queued_runs,
         running,
@@ -3266,7 +3611,7 @@ def read_health(
         max_cancel=max_cancel,
         truncated=queued_truncated or running_truncated,
         max_pr_wait_seconds=max_pr_wait_seconds,
-        pending=_project(pending) + _project(requested),
+        pending=pending_runs,
         pending_truncated=pending_truncated or requested_truncated,
         # The FACT, not an inference from the answers (see the clause in `classify_queue`).
         # Non-empty `probed` means the budget was spent on at least one run.
@@ -3287,6 +3632,9 @@ def read_health(
         never_dispatched_unprobed=nd_unprobed,
         never_dispatched_unread=nd_unread,
         proof_warning=proof_warning,
+        no_verdict_probe_attempted=pending_probe_attempted,
+        no_verdict_unprobed=unborn_unprobed,
+        no_verdict_unread=unborn_unread,
     )
 
 
@@ -3388,6 +3736,26 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--max-unborn-probes",
+        type=int,
+        default=DEFAULT_MAX_UNBORN_PROBES,
+        help=(
+            "how many aged zero-job PR-event PENDING/REQUESTED-leg runs one reading may "
+            "probe at job level to prove them unborn (#10647; default see "
+            "DEFAULT_MAX_UNBORN_PROBES). An unprobed run counts as WAITING and is "
+            "reported in pr_no_verdict_unprobed"
+        ),
+    )
+    parser.add_argument(
+        "--unborn-probe-deadline",
+        type=float,
+        default=UNBORN_PROBE_DEADLINE_SECONDS,
+        help=(
+            "wall-clock cap in seconds on the unborn probe phase of one reading "
+            "(default see UNBORN_PROBE_DEADLINE_SECONDS)"
+        ),
+    )
+    parser.add_argument(
         "--state-file",
         default=os.environ.get("CI_QUEUE_HEALTH_STATE") or "",
         help=(
@@ -3412,6 +3780,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "max_job_probes": args.max_job_probes,
         "max_queue_probes": args.max_queue_probes,
         "queue_probe_deadline": args.queue_probe_deadline,
+        "max_unborn_probes": args.max_unborn_probes,
+        "unborn_probe_deadline": args.unborn_probe_deadline,
         "state_file": args.state_file or None,
     }
     try:
