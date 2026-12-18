@@ -2831,11 +2831,14 @@ async def post_approve_supersession(
         )
 
         proj = sdk._get_proj()
-        old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
+        try:
+            old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
+        except ValueError:
+            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}") from None
         canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
         target_new = (req.new_id if req else None) or cand_id
         if target_new and not _admit_node(visibility, target_new):
-            raise SenseMakingNotFoundError(f"Entity not found: {target_new!r}")
+            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
         res = approve_and_lock_in_supersession(
             sdk,
@@ -2887,10 +2890,13 @@ async def post_reject_supersession(
         )
 
         proj = sdk._get_proj()
-        old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
+        try:
+            old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
+        except ValueError:
+            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}") from None
         canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
         if cand_id and not _admit_node(visibility, cand_id):
-            raise SenseMakingNotFoundError(f"Entity not found: {cand_id!r}")
+            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
         res = reject_supersession_challenge(
             sdk,
@@ -2941,8 +2947,13 @@ async def post_restore_supersession(
         )
 
         proj = sdk._get_proj()
-        old_id, _cand_id, _label = resolve_transition_endpoints(proj, entity_id)
+        try:
+            old_id, cand_id, _label = resolve_transition_endpoints(proj, entity_id)
+        except ValueError:
+            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}") from None
         canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
+        if cand_id and not _admit_node(visibility, cand_id):
+            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
         res = restore_superseded_node(
             sdk,

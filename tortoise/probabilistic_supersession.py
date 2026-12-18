@@ -23,13 +23,21 @@ Governance & safety invariants:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from .ep_visibility import current_ep_visibility_scope, is_id_visible, resolve_visible_ids
+from .ep_visibility import (
+    INTERNAL_SUPERSESSION_VISIBILITY_PROPS as SUPERSESSION_STATE_PROPS,
+)
+from .ep_visibility import (
+    current_ep_visibility_scope,
+    is_id_visible,
+    resolve_visible_ids,
+)
 from .ranking import compute_structural_grounding
 
 # ── 3-Band Vocabulary ────────────────────────────────────────────────────────
@@ -68,24 +76,9 @@ _LOCK_IN_RESISTANCE_BONUS = 0.80
 _LOWER_BOUND_MULTIPLIER = 0.80
 _UPPER_BOUND_MULTIPLIER = 1.35
 
-# Node properties written for probabilistic supersession state (zero ACL edges)
-SUPERSESSION_STATE_PROPS: frozenset[str] = frozenset({
-    "supersessionBand",
-    "supersessionCandidateId",
-    "supersessionChallengeId",
-    "supersessionLLR",
-    "supersessionConfidence",
-    "supersessionRatio",
-    "supersessionSources",
-    "supersessionVerifications",
-    "supersessionUpdatedAt",
-    "supersessionLockedIn",
-    "supersessionLockedInBy",
-    "supersessionPriorStatus",
-    "supersessionRestoredAt",
-    "supersessionRestoredBy",
-    "supersessionTargetId",
-})
+# Node properties written for probabilistic supersession state (zero ACL edges).
+# Canonical frozenset lives in ``tortoise/ep_visibility.py`` so raw read/export
+# surfaces strip them automatically whenever a caller-visibility scope is active.
 
 
 def _now_iso() -> str:
@@ -179,6 +172,7 @@ def evaluate_supersession_band(
     challenge_verifications: int = 0,
     explicit_lock_in: bool = False,
     challenge_is_decision: bool = False,
+    force_guarded: bool = False,
 ) -> dict[str, Any]:
     """Pure, deterministic Wald SPRT-style 3-band supersession evaluation.
 
@@ -227,7 +221,9 @@ def evaluate_supersession_band(
             "locked_in": True,
         }
 
-    if not is_guarded_target(target_grounding, target_locked_in=target_locked_in):
+    if not force_guarded and not is_guarded_target(
+        target_grounding, target_locked_in=target_locked_in
+    ):
         return {
             "band": BAND_SETTLED,
             "band_label": BAND_LABELS[BAND_SETTLED],
@@ -304,8 +300,15 @@ def evaluate_supersession_band(
 
 # ── Graph Signal Fetchers (reusing ranking.compute_structural_grounding) ─────
 
-def fetch_node_sources(proj: Any, node_id: str) -> list[dict[str, Any]]:
+def fetch_node_sources(
+    proj: Any,
+    node_id: str,
+    *,
+    visibility: Any = None,
+    vis_set: frozenset[str] | None = None,
+) -> list[dict[str, Any]]:
     """Fetch distinct ``:Source`` provenance records linked to ``node_id``."""
+    has_scope = visibility is not None or vis_set is not None
     rows = proj.g.ro_query(
         "MATCH (n)-[:references|extractedFrom]->(s:Source) "
         "WHERE n.id = $nid "
@@ -321,6 +324,10 @@ def fetch_node_sources(proj: Any, node_id: str) -> list[dict[str, Any]]:
     for sid, sp in rows:
         if not sid or sid in seen:
             continue
+        if has_scope and not _is_visible_to_caller(
+            str(sid), visibility=visibility, vis_set=vis_set
+        ):
+            continue
         seen.add(sid)
         props = dict(sp or {})
         props.setdefault("id", str(sid))
@@ -328,9 +335,16 @@ def fetch_node_sources(proj: Any, node_id: str) -> list[dict[str, Any]]:
     return out
 
 
-def fetch_node_grounding(proj: Any, node_id: str) -> tuple[dict[str, Any], bool]:
+def fetch_node_grounding(
+    proj: Any,
+    node_id: str,
+    *,
+    visibility: Any = None,
+    vis_set: frozenset[str] | None = None,
+) -> tuple[dict[str, Any], bool]:
     """Compute derived Structural Groundedness for ``node_id`` using
     ``tortoise/ranking.py::compute_structural_grounding`` plus its lock-in flag."""
+    has_scope = visibility is not None or vis_set is not None
     meta_rows = proj.g.ro_query(
         "MATCH (n) WHERE n.id = $nid "
         "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false) "
@@ -344,18 +358,25 @@ def fetch_node_grounding(proj: Any, node_id: str) -> tuple[dict[str, Any], bool]
         last_active = str(updated or created) if (updated or created) else None
         locked_in = bool(is_locked)
 
-    sources = fetch_node_sources(proj, node_id)
+    sources = fetch_node_sources(
+        proj, node_id, visibility=visibility, vis_set=vis_set
+    )
 
     # Also collect sources from inbound claims about this Object/Subject
     claim_src_rows = proj.g.ro_query(
         "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
         "WHERE n.id = $nid "
         "MATCH (p)-[:references|extractedFrom]->(s:Source) "
-        "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp",
+        "RETURN DISTINCT p.id AS pid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
         params={"nid": node_id},
     ).result_set
     seen_sids = {str(s.get("id") or "") for s in sources}
-    for sid, sp in claim_src_rows:
+    for pid, sid, sp in claim_src_rows:
+        if has_scope and (
+            not _is_visible_to_caller(str(pid or ""), visibility=visibility, vis_set=vis_set)
+            or not _is_visible_to_caller(str(sid or ""), visibility=visibility, vis_set=vis_set)
+        ):
+            continue
         if sid and str(sid) not in seen_sids:
             seen_sids.add(str(sid))
             props = dict(sp or {})
@@ -366,13 +387,17 @@ def fetch_node_grounding(proj: Any, node_id: str) -> tuple[dict[str, Any], bool]
     nbr_rows = proj.g.ro_query(
         "MATCH (n)-[r]-(m) WHERE n.id = $nid AND m.id <> $nid "
         "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
-        "RETURN DISTINCT labels(m), m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
+        "RETURN DISTINCT m.id, labels(m), m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
         params={"nid": node_id},
     ).result_set
     decision_links = 0
     goal_links = 0
     neighbor_kinds: set[str] = set()
-    for lbls, okind, skind, pkind, ekind in nbr_rows:
+    for mid, lbls, okind, skind, pkind, ekind in nbr_rows:
+        if has_scope and not _is_visible_to_caller(
+            str(mid or ""), visibility=visibility, vis_set=vis_set
+        ):
+            continue
         lbl_set = set(lbls or ())
         kind_raw = str(okind or skind or pkind or ekind or "").strip().lower()
         if "Event" in lbl_set and (
@@ -807,7 +832,8 @@ def reject_supersession_challenge(
     if cand_id:
         proj.g.query(
             "MATCH (nw) WHERE nw.id = $new_id AND (nw:Point OR nw:Object OR nw:Subject) "
-            "REMOVE nw.supersessionTargetId, nw.supersessionBand, nw.supersessionChallengeId "
+            "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
+            "       nw.supersessionChallengeId, nw.supersessionSources "
             "SET nw.supersessionUpdatedAt = $now, "
             "    nw.reviewDecision = CASE WHEN nw:Point THEN 'decided' ELSE nw.reviewDecision END, "
             "    nw.reviewVerdict = CASE WHEN nw:Point THEN 'reject' ELSE nw.reviewVerdict END, "
@@ -895,9 +921,23 @@ def restore_superseded_node(
         proj.g.query(
             "MATCH (nw) WHERE nw.id = $new_id AND (nw:Point OR nw:Object OR nw:Subject) "
             "SET nw.supersessionLockedIn = false, nw.supersessionUpdatedAt = $now "
-            "REMOVE nw.supersessionBand, nw.supersessionChallengeId",
+            "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
+            "       nw.supersessionChallengeId, nw.supersessionSources",
             params={"new_id": cand_id, "now": now},
         )
+
+    if label == "Point":
+        affected = [old_id] + ([cand_id] if cand_id else [])
+        get_ep = getattr(sdk, "_get_ep", None)
+        if callable(get_ep):
+            with contextlib.suppress(Exception):
+                ep = get_ep()
+                if ep is not None and hasattr(ep, "invalidate_factor_messages"):
+                    ep.invalidate_factor_messages(affected)
+        mark_dirty = getattr(sdk, "_mark_dirty", None)
+        if callable(mark_dirty):
+            with contextlib.suppress(Exception):
+                mark_dirty(affected)
 
     return {
         "action": "restored",
@@ -984,13 +1024,18 @@ def read_visible_supersession_state(
             # Re-evaluate strictly on caller-visible sources (or suppress if none visible).
             if not visible_sources and not locked_in:
                 return None
-            grounding, target_locked = fetch_node_grounding(proj, old_id) if (proj and old_id) else ({}, False)
+            grounding, target_locked = (
+                fetch_node_grounding(proj, old_id, visibility=visibility, vis_set=vis_set)
+                if (proj and old_id)
+                else ({}, False)
+            )
             re_eval = evaluate_supersession_band(
                 target_grounding=grounding,
                 target_locked_in=target_locked,
                 challenge_sources=visible_sources,
                 challenge_verifications=verifications,
                 explicit_lock_in=locked_in,
+                force_guarded=(band_str != BAND_SETTLED),
             )
             band_str = re_eval["band"]
             conf = re_eval["confidence"]
@@ -1035,9 +1080,9 @@ def strip_hidden_supersession_props(
     visible_ids: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Strip internal ``supersession*`` properties from raw property dicts when
-    a visibility scope hides the challenging candidate (#16596 / perm-d7)."""
-    cand_id = props.get("supersessionCandidateId")
-    if not cand_id:
+    a visibility scope hides the challenging candidate, target, or any
+    corroborating source (#16596 / perm-d7)."""
+    if not any(k in props for k in SUPERSESSION_STATE_PROPS):
         return props
     vis_set = resolve_visible_ids(
         frozenset(visible_ids) if visible_ids is not None else None
@@ -1046,6 +1091,19 @@ def strip_hidden_supersession_props(
         vis_set = current_ep_visibility_scope()
     if visibility is None and vis_set is None:
         return props
-    if _is_visible_to_caller(str(cand_id), visibility=visibility, vis_set=vis_set):
-        return props
-    return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+
+    cand_id = props.get("supersessionCandidateId")
+    if cand_id and not _is_visible_to_caller(str(cand_id), visibility=visibility, vis_set=vis_set):
+        return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+
+    target_id = props.get("supersessionTargetId")
+    if target_id and not _is_visible_to_caller(str(target_id), visibility=visibility, vis_set=vis_set):
+        return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+
+    stored_sources = _parse_stored_sources(props.get("supersessionSources"))
+    for src in stored_sources:
+        sid = str(src.get("id") or "")
+        if sid and not _is_visible_to_caller(sid, visibility=visibility, vis_set=vis_set):
+            return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+
+    return props

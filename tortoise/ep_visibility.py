@@ -73,6 +73,29 @@ INTERNAL_EP_VISIBILITY_PROPS: frozenset[str] = frozenset({
     "ep_beta",
 })
 
+# Probabilistic supersession state properties persisted on graph nodes (#16672).
+# Stripped from raw-property read/export payloads whenever a caller visibility
+# scope is active so hidden challengers, hidden targets, and restricted sources
+# cannot leak via raw properties (#16596 / perm-d7). Filtered supersession
+# state is served via ``probabilistic_supersession.read_visible_supersession_state``.
+INTERNAL_SUPERSESSION_VISIBILITY_PROPS: frozenset[str] = frozenset({
+    "supersessionBand",
+    "supersessionCandidateId",
+    "supersessionChallengeId",
+    "supersessionLLR",
+    "supersessionConfidence",
+    "supersessionRatio",
+    "supersessionSources",
+    "supersessionVerifications",
+    "supersessionUpdatedAt",
+    "supersessionLockedIn",
+    "supersessionLockedInBy",
+    "supersessionPriorStatus",
+    "supersessionRestoredAt",
+    "supersessionRestoredBy",
+    "supersessionTargetId",
+})
+
 _CURRENT_VISIBLE_IDS: ContextVar[frozenset[str] | None] = ContextVar(
     "tortoise_ep_visible_ids",
     default=None,
@@ -454,7 +477,11 @@ def internal_ep_props_to_strip(
     also stripped whenever a caller-visibility scope is active.
     """
     if resolve_visible_ids(visible_ids) is not None:
-        return INTERNAL_EP_PRESSURE_PROPS | INTERNAL_EP_VISIBILITY_PROPS
+        return (
+            INTERNAL_EP_PRESSURE_PROPS
+            | INTERNAL_EP_VISIBILITY_PROPS
+            | INTERNAL_SUPERSESSION_VISIBILITY_PROPS
+        )
     return INTERNAL_EP_PRESSURE_PROPS
 
 

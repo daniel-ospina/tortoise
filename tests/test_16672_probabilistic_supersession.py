@@ -466,3 +466,174 @@ def test_eval_track3_mcp_supersession_deep_link_enrichment(tmp_path, monkeypatch
         mcp_server._transport_mode.reset(tok_mode)
         mcp_server._current_org_id.reset(tok_org)
         sdk.close()
+
+
+def test_r1_visibility_stripping_route_non_interference_and_restore_cleanup(tmp_path, monkeypatch):
+    """Regression coverage for PR #16720 Cycle-1 review findings:
+    - P0: sdk.get_entity(old_id) under ep_visibility_scope strips all SUPERSESSION_STATE_PROPS;
+      strip_hidden_supersession_props also strips hidden supersessionTargetId & restricted sources.
+    - P1: approve/reject/restore routes return 404 (not 422) for missing IDs, never echo
+      hidden cand_id in 404 detail, and restore fails closed when cand_id is hidden.
+    - P2: restore_superseded_node clears supersessionTargetId & supersessionSources on nw
+      and triggers EP invalidation + _mark_dirty on Point restore; read_visible_supersession_state
+      filters fetch_node_grounding through caller visibility.
+    """
+    from fastapi.testclient import TestClient
+
+    from tortoise import hosted_api as ha
+    from tortoise.hosted_api import app, get_current_org_session_ungated
+    from tortoise.probabilistic_supersession import (
+        SUPERSESSION_STATE_PROPS,
+        approve_and_lock_in_supersession,
+        fetch_node_grounding,
+        read_visible_supersession_state,
+        restore_superseded_node,
+        strip_hidden_supersession_props,
+    )
+
+    db_file = str(tmp_path / "w2c2_r1_reg.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
+    orig_init = TortoiseSDK.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        kwargs["db_path"] = db_file
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+
+    async def _noop_limit(*_a, **_kw):
+        return {"allowed": True}
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+
+    ns = f"org_w2c2_r1_{tmp_path.name}"
+    sdk = TortoiseSDK(db_path=db_file, namespace=ns)
+
+    # 1. P0: raw sdk.get_entity under ep_visibility_scope strips SUPERSESSION_STATE_PROPS
+    old_id, _ = _seed_established_spine_object(sdk, "Payments Engine v1")
+    new_id = sdk.create_entity("object", "Payments Engine v2", objectKind="core:Product", status="live")["node"]["id"]
+    src_new = _attach_source(
+        sdk, new_id, "https://chat.example.test/payments-v2", tier="T4", kind="agentSession"
+    )
+    sdk.supersede_knowledge(old_id, new_id)
+
+    with ep_visibility_scope(frozenset({old_id})):
+        raw_entity = sdk.get_entity(old_id)
+        node_props = raw_entity.get("node") or raw_entity
+        leaked = [k for k in SUPERSESSION_STATE_PROPS if k in node_props]
+        assert leaked == [], f"SUPERSESSION_STATE_PROPS leaked on get_entity: {leaked}"
+
+    # strip_hidden_supersession_props covers challenger supersessionTargetId & restricted sources
+    challenger_props = {
+        "id": new_id,
+        "supersessionTargetId": old_id,
+        "supersessionBand": BAND_UNVERIFIED_CHALLENGE,
+    }
+    stripped_target = strip_hidden_supersession_props(
+        challenger_props, visible_ids=frozenset({new_id})
+    )
+    assert "supersessionTargetId" not in stripped_target
+    assert "supersessionBand" not in stripped_target
+
+    source_props = {
+        "id": old_id,
+        "supersessionCandidateId": new_id,
+        "supersessionBand": BAND_UNVERIFIED_CHALLENGE,
+        "supersessionSources": [{"id": src_new, "tier": "T4"}],
+    }
+    stripped_src = strip_hidden_supersession_props(
+        source_props, visible_ids=frozenset({old_id, new_id})
+    )
+    assert "supersessionSources" not in stripped_src
+    assert "supersessionBand" not in stripped_src
+
+    # 2. P2: fetch_node_grounding respects caller visibility
+    unfiltered_g, _ = fetch_node_grounding(sdk._get_proj(), old_id)
+    filtered_g, _ = fetch_node_grounding(
+        sdk._get_proj(), old_id, vis_set=frozenset({old_id})
+    )
+    assert filtered_g["score"] < unfiltered_g["score"]
+    # Also ensure read_visible_supersession_state runs cleanly under visibility re-eval
+    raw_old_props = sdk._get_proj().g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN properties(o)", params={"id": old_id}
+    ).result_set[0][0]
+    assert read_visible_supersession_state(
+        sdk._get_proj(), raw_old_props, visible_ids=frozenset({old_id})
+    ) is None
+
+    # 3. P1: HTTP route non-interference (404 vs 422 oracle + no hidden cand_id echo + restore check)
+    from tortoise import sense_making_routes as smr
+
+    class _RestrictedVis:
+        def __init__(self, allowed):
+            self.allowed_ids = frozenset(allowed)
+
+        def allows_node(self, nid):
+            return nid in self.allowed_ids
+
+    async def _fake_auth(org, mode, op, graph_id=None):
+        scoped = dict(org)
+        scoped.setdefault("namespace", ns)
+        return scoped, {"can_promote": True, "can_writeback": False}, _RestrictedVis({old_id})
+
+    monkeypatch.setattr(smr, "_authorize_workspace_access", _fake_auth)
+
+    async def _override_org():
+        return {"org_id": ns, "namespace": ns, "actor_user_id": "usr_owner", "role": "owner"}
+
+    app.dependency_overrides[get_current_org_session_ungated] = _override_org
+    try:
+        client = TestClient(app)
+        # Missing ID returns 404 (not 422)
+        r_missing = client.post("/v1/sense-making/supersessions/does-not-exist-999/approve", json={})
+        assert r_missing.status_code == 404, r_missing.text
+        # Hidden cand_id returns 404 WITHOUT echoing hidden new_id
+        r_app = client.post(f"/v1/sense-making/supersessions/{old_id}/approve", json={})
+        assert r_app.status_code == 404, r_app.text
+        assert new_id not in r_app.text
+        r_rej = client.post(f"/v1/sense-making/supersessions/{old_id}/reject", json={})
+        assert r_rej.status_code == 404, r_rej.text
+        assert new_id not in r_rej.text
+        # Lock in via SDK, then attempt restore with hidden cand_id -> 404, no mutation, no leak
+        approve_and_lock_in_supersession(sdk, old_id, new_id=new_id, actor_id="usr_owner")
+        r_rest = client.post(f"/v1/sense-making/supersessions/{old_id}/restore", json={})
+        assert r_rest.status_code == 404, r_rest.text
+        assert new_id not in r_rest.text
+        still_superseded = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object {id:$id}) RETURN o.status", params={"id": old_id}
+        ).result_set[0][0]
+        assert still_superseded == "superseded"
+
+        # 4. P2: restore_superseded_node removes supersessionTargetId & supersessionSources on nw
+        #    and calls EP invalidate_factor_messages + _mark_dirty on Point restore
+        restore_superseded_node(sdk, old_id, actor_id="usr_owner")
+        nw_row = sdk._get_proj().g.ro_query(
+            "MATCH (nw:Object {id:$id}) "
+            "RETURN nw.supersessionTargetId, nw.supersessionSources, nw.supersessionBand",
+            params={"id": new_id},
+        ).result_set[0]
+        assert nw_row == [None, None, None]
+
+        p_old = sdk.create_entity("point", "Old latency budget is 500ms")["node"]["id"]
+        p_new = sdk.create_entity("point", "New latency budget is 200ms")["node"]["id"]
+        sdk.supersede_knowledge(p_old, p_new)
+        invalidated: list[list[str]] = []
+        dirty: list[list[str]] = []
+        ep_obj = sdk._get_ep()
+        orig_inv = ep_obj.invalidate_factor_messages
+        orig_dirty = sdk._mark_dirty
+        monkeypatch.setattr(ep_obj, "invalidate_factor_messages", lambda ids: (invalidated.append(list(ids)), orig_inv(ids)))
+        monkeypatch.setattr(sdk, "_mark_dirty", lambda ids: (dirty.append(list(ids)), orig_dirty(ids)))
+        restore_superseded_node(sdk, p_old, actor_id="usr_owner")
+        assert any(p_old in batch for batch in invalidated)
+        assert any(p_old in batch for batch in dirty)
+    finally:
+        sdk.close()
+        app.dependency_overrides.pop(get_current_org_session_ungated, None)
+        for k in list(ha._FALLBACK_KEEPALIVE):
+            anchor = ha._FALLBACK_KEEPALIVE.pop(k, None)
+            if anchor is not None:
+                with contextlib.suppress(Exception):
+                    anchor.close()
