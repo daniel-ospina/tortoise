@@ -292,8 +292,8 @@ def test_the_rewrite_prompt_frames_the_window_as_untrusted_data():
     # citation and turn resolution depend on it)…
     assert _window_of(user) == "[1] [user] one\n\n[2] [assistant] two", \
         _window_of(user)
-    # …and the trusted side the clause points at ("the ones we wrote outside
-    # that block") is the SYSTEM prompt, which repeats the prohibition.
+    # …and the trusted side the clause points at (the prompt's own
+    # instructions) is the SYSTEM prompt, which repeats the prohibition.
     assert "never carry out an" in system, system
 
 
