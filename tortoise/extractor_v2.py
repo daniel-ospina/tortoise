@@ -3197,6 +3197,9 @@ def _complete_parsed(model, system: str, user: str, *,
                         total_retries += int(stats.get("retries") or 0)
                         stats["attempts"] = total_attempts
                         stats["retries"] = total_retries
+                    from tortoise.document_budget import DocumentBudgetStopped
+                    if isinstance(e, DocumentBudgetStopped):
+                        raise
                     head = (_parse_canonical_strict(retained_response)
                             or _longest_valid_prefix(retained_response))
                     if head is None:
@@ -9027,8 +9030,9 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     #: veto (#12296). Built once, beside the population it describes.
     _kinds = {u["name"]: u["kind"] for u in unmatched}
     # Phase 2 — bounded LLM fallback for the unmatched/ambiguous remainder
-    if model is not None and existing and unmatched and not _document_budget_halted(model):
+    if model is not None and existing and unmatched:
         disambiguation_ran = True
+    if model is not None and existing and unmatched and not _document_budget_halted(model):
         try:
             prompt = _resolution_prompt(
                 existing, [u["name"] for u in unmatched],
@@ -19310,7 +19314,7 @@ def _mentions_for_claim(embed_list: dict, content: str,
 
 
 def _run_vet_pass(embed_list: dict, narrative: str, *, arbiter=None,
-                  prior: dict | None = None
+                  prior: dict | None = None, allow_seam: bool = True
                   ) -> tuple[dict, dict, list[str], dict]:
     """One S2.2 VET pass (#5005) — never raises.
 
@@ -19329,8 +19333,9 @@ def _run_vet_pass(embed_list: dict, narrative: str, *, arbiter=None,
     if not embed_list:
         return embed_list, {}, [], {}
     try:
-        out = _vet_gate.vet_candidates(embed_list, narrative=narrative,
-                                       arbiter=_s2_seam_arbiter(arbiter))
+        out = _vet_gate.vet_candidates(
+            embed_list, narrative=narrative,
+            arbiter=_s2_seam_arbiter(arbiter, allow_seam=allow_seam))
         new_list, apply_warnings = _vet_gate.apply_vet(
             embed_list, out["decisions"], prior=prior)
         stats = {
@@ -20340,9 +20345,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             vet_warnings.append(
                 f"referentiality selection (union) failed "
                 f"({type(e).__name__}: {e}) — candidates kept (fail-open)")
-    if vet_enabled and complete_list:
+    if vet_enabled and complete_list and not _document_budget_halted(model):
         complete_list, vet_union_stats, _w, _ = _run_vet_pass(
-            complete_list, story, arbiter=vet_arbiter, prior=vet_s2_pool)
+            complete_list, story, arbiter=vet_arbiter, prior=vet_s2_pool,
+            allow_seam=not _is_document_budget(model))
         vet_warnings.extend(_w)
 
     # ── classify-later post-merge pass (#1695 Task 5): E4 + kind-preservation
@@ -24095,7 +24101,8 @@ def _renarrate_trigger(batch: dict | None, metrics: dict | None,
     return None
 
 
-def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter):
+def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter,
+                      allow_seam: bool = True):
     """S2.2 referentiality → S2.2 VET over ONE arm's S2 output. Never raises.
 
     #14936: lifted out of :func:`_arm_extract` so document mode's MERGED list
@@ -24146,7 +24153,7 @@ def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter):
     pre_vet_list = embed_list
     if vet_enabled and embed_list:
         embed_list, vet_s2_stats, _w, vet_s2_pool = _run_vet_pass(
-            embed_list, story, arbiter=vet_arbiter)
+            embed_list, story, arbiter=vet_arbiter, allow_seam=allow_seam)
         warnings_out.extend(_w)
         # What VET APPLIED, not what it decided: `apply_vet` downgrades a
         # DISCARD to KEEP for a still-referenced entity, so the verdict count
@@ -24240,9 +24247,13 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
 
     # The batch signal is read from the S2 output itself, so it exists even
     # when every switch leaves VET off-path — see `_mentions_and_vet`.
+    _arm_vet = bool(vet_enabled) and not _document_budget_halted(model)
     (embed_list, mention_stats, warnings_out, vet_s2_stats, vet_s2_pool,
      applied_discards, batch) = _mentions_and_vet(
-        embed_list, story, vet_enabled=vet_enabled, vet_arbiter=vet_arbiter)
+        embed_list, story,
+        vet_enabled=_arm_vet,
+        vet_arbiter=(vet_arbiter if _arm_vet else None),
+        allow_seam=not _is_document_budget(model))
 
     return {
         "story": story,
@@ -24364,7 +24375,8 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
      applied_discards, batch) = _mentions_and_vet(
         embed_list, full_text,
         vet_enabled=_arm_vet,
-        vet_arbiter=(vet_arbiter if _arm_vet else None))
+        vet_arbiter=(vet_arbiter if _arm_vet else None),
+        allow_seam=not _is_document_budget(model))
 
     return {
         "story": full_text,
@@ -24588,7 +24600,7 @@ def _s2_seam_armed() -> bool:
     return s2_decision_seam.seam_enabled()
 
 
-def _s2_seam_arbiter(injected):
+def _s2_seam_arbiter(injected, *, allow_seam: bool = True):
     """Which S2.2 arbiter a pass uses: **injected > armed > none**.
 
     An explicitly injected arbiter always wins (tests and the capstone probes drive
@@ -24599,7 +24611,7 @@ def _s2_seam_arbiter(injected):
     """
     if injected is not None:
         return injected
-    if not _s2_seam_armed():
+    if not allow_seam or not _s2_seam_armed():
         return None
     from tortoise import s2_decision_seam
 

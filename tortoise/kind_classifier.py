@@ -607,6 +607,9 @@ class KindClassifier:
                     escalate=False,
                 )
             except Exception as e:  # fail-open
+                from tortoise.document_budget import DocumentBudgetStopped
+                if isinstance(e, DocumentBudgetStopped):
+                    raise
                 warnings.append(
                     f"adjudication batch failed ({type(e).__name__}: {e}) — kNN top-1 fallback"
                 )

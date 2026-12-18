@@ -1937,24 +1937,29 @@ def test_document_budget_governs_connection_dispatch_classify_and_event_provenan
     synthetic sessionId / is_episodic=True."""
     import tortoise.extractor_v2 as ev2
     import tortoise.llm_choice as llm_choice
+    import tortoise.s2_decision_seam as s2_seam
     import tortoise.sdk as sdk_mod
     from tortoise.sdk import _V2SessionMock as _OrigV2Mock
 
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
-    monkeypatch.setenv("TORTOISE_VET", "0")
-    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setenv("TORTOISE_VET", "1")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "1")
+    monkeypatch.setenv("TORTOISE_S2_DECISION_SEAM", "1")
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
     monkeypatch.setenv("TORTOISE_CLASSIFY_LATER", "1")
     monkeypatch.delenv("TORTOISE_DOCUMENT_FINGERPRINT", raising=False)
     monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
     monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+    monkeypatch.setattr(ev2, "_s2_seam_armed", lambda: True)
 
     def _forbid_unbudgeted(*args, **kwargs):
         raise AssertionError("unbudgeted model constructed outside DocumentBudget")
 
     monkeypatch.setattr(llm_choice, "_build", _forbid_unbudgeted)
     monkeypatch.setattr(ev2, "_arm_s3_decider", _forbid_unbudgeted)
+    monkeypatch.setattr(s2_seam, "vet_arbiter", _forbid_unbudgeted)
+    monkeypatch.setattr(s2_seam, "classify_decider", _forbid_unbudgeted)
 
     class _MeasuredEntityEventMock(_OrigV2Mock):
         def __init__(self):
@@ -2117,3 +2122,46 @@ def test_docs_job_metering_fault_halts_subsequent_repos(
         assert row and row[0][0] is True, row
     finally:
         sdk_chk.close()
+
+
+def test_document_budget_escalation_abort_and_prehalted_entity_resolution(monkeypatch):
+    """#16034 review P2: length-truncation escalation hitting DocumentBudget
+    propagates DocumentBudgetExhausted instead of converting it to _ParseError,
+    and pre-halted resolve_entities holds unmatched entities cleanly."""
+    import pytest
+
+    import tortoise.extractor_v2 as ev2
+    from tortoise.document_budget import DocumentBudget, DocumentBudgetExhausted
+
+    monkeypatch.setattr(ev2, "_BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(ev2, "_BACKOFF_CAP_S", 0.0)
+
+    class _TruncatingOnceModel:
+        def __init__(self):
+            self.last_prompt_tokens = 200
+            self.last_completion_tokens = 100
+            self.last_finish_reason = "stop"
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.last_finish_reason = "length"
+            return "{"  # unparseable truncated JSON; triggers escalation
+
+    sys_p = "sys"
+    usr_p = "usr"
+    # Allow base attempt (output = 400 - 3 - 3 - 64 = 330 >= 1), then leave
+    # 400 - 300 = 100 so escalation (output = 100 - 3 - 3 - 64 = 30 -> wait need <1: 350 - 300 = 50 -> 50 - 70 = -20 < 1).
+    budget = DocumentBudget(_TruncatingOnceModel(), token_budget=350)
+    with pytest.raises(DocumentBudgetExhausted):
+        ev2._complete_parsed(
+            budget, sys_p, usr_p, max_tokens=200, escalate=True, stats={}
+        )
+
+    assert budget.exhausted is True
+    res = ev2.resolve_entities(
+        [{"name": "Acme", "kind": "core:organization"}],
+        {"entities": [{"id": "obj-1", "name": "Acme Corp", "kind": "core:organization"}]},
+        model=budget,
+    )
+    assert res["new"] == [], res
+    assert [h["name"] for h in res["held"]] == ["Acme"], res
+    assert res["held"][0]["reason"] == ev2.HOLD_DISAMBIGUATION_UNDECIDED, res
