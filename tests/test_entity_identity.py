@@ -1033,6 +1033,13 @@ _ALLOWED_OPERATOR = {
         # the near_dup_merge/hosted_api entries. Exactness only; the lookup beside
         # it is the writer's folded union.
         '_space = f"({_space}) AND o.name = $exact"': 1,
+        # #9890/#16585: the Event `about_entities` resolver's F5/F6 exactness
+        # arms (`_resolve_event_about_entities` B1/B2). Same disposition: each
+        # is an exact-spelling NARROWING inside `name_key_space_same_entity`'s
+        # writer key space, never an identity pick — the carrier is still the
+        # writer's folded union narrowed to its exact `name`.
+        '_s_exact = f"({_s_exact}) AND s.name = $exact"': 1,
+        '_o_exact = f"({_o_exact}) AND o.name = $exact"': 1,
     },
     # #12120 review round 3: ONE new operator-form read, in each of the three
     # `aboutObject` attachment sites — an exactness NARROWING, never an identity
