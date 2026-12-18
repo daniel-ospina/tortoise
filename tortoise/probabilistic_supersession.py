@@ -1,0 +1,1051 @@
+"""Wave 2C.2 (#16672): 3-Band Probabilistic Supersession & Reversible Lock-In.
+
+Implements the Owner-ratified D2b Option A probabilistic supersession engine:
+  - Band 1 (``unverified_challenge`` / "Update suggested"): low-authority or
+    single uncorroborated mention challenging an established / high-grounding
+    node. Predecessor stays primary and live; challenge is recorded
+    non-destructively for verification.
+  - Band 2 (``likely_superseded`` / "Likely outdated"): corroborated challenge
+    (multiple independent sources or verification). Replacement leads in reads
+    with clear contested metadata while predecessor stays preserved & inspectable.
+  - Band 3 (``settled`` / "Settled"): crosses the Wald SPRT automatic stopping
+    bound OR receives explicit authorized Lock-In. Predecessor is cleanly
+    superseded with full lineage preserved and agents stop re-verifying.
+
+Governance & safety invariants:
+  - Zero new MCP tools and zero new public SDK methods (surface frozen).
+  - Zero ACL edges inside the graph (#2082); caller-visibility filtering
+    closes side-channel leaks (#16596 / perm-d7).
+  - Low-grounding / staging targets settle directly to preserve backward
+    compatibility with direct-supersession flows.
+  - All settled / locked-in supersessions remain cleanly reversible via
+    :func:`restore_superseded_node`.
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
+from typing import Any
+
+from .ep_visibility import current_ep_visibility_scope, is_id_visible, resolve_visible_ids
+from .ranking import compute_structural_grounding
+
+# ── 3-Band Vocabulary ────────────────────────────────────────────────────────
+BAND_UNVERIFIED_CHALLENGE = "unverified_challenge"
+BAND_LIKELY_SUPERSEDED = "likely_superseded"
+BAND_SETTLED = "settled"
+
+SUPERSESSION_BANDS: tuple[str, ...] = (
+    BAND_UNVERIFIED_CHALLENGE,
+    BAND_LIKELY_SUPERSEDED,
+    BAND_SETTLED,
+)
+
+BAND_LABELS: dict[str, str] = {
+    BAND_UNVERIFIED_CHALLENGE: "Update suggested",
+    BAND_LIKELY_SUPERSEDED: "Likely outdated",
+    BAND_SETTLED: "Settled",
+}
+
+# SPRT evidence weights per source credibility tier / kind
+_TIER_LLR: dict[str, float] = {
+    "T0": 1.15,
+    "T1": 1.15,
+    "T2": 1.00,
+    "T3": 0.90,
+    "T4": 0.50,
+}
+_DEFAULT_UNTIERED_LLR = 0.90
+_SESSION_LLR = 0.50
+_VERIFICATION_LLR = 0.95
+_DECISION_LLR = 2.50
+
+# Grounding thresholds separating direct-supersession targets from guarded ones
+_GUARDED_SCORE_FLOOR = 0.35
+_LOCK_IN_RESISTANCE_BONUS = 0.80
+_LOWER_BOUND_MULTIPLIER = 0.80
+_UPPER_BOUND_MULTIPLIER = 1.35
+
+# Node properties written for probabilistic supersession state (zero ACL edges)
+SUPERSESSION_STATE_PROPS: frozenset[str] = frozenset({
+    "supersessionBand",
+    "supersessionCandidateId",
+    "supersessionChallengeId",
+    "supersessionLLR",
+    "supersessionConfidence",
+    "supersessionRatio",
+    "supersessionSources",
+    "supersessionVerifications",
+    "supersessionUpdatedAt",
+    "supersessionLockedIn",
+    "supersessionLockedInBy",
+    "supersessionPriorStatus",
+    "supersessionRestoredAt",
+    "supersessionRestoredBy",
+    "supersessionTargetId",
+})
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()  # noqa: UP017
+
+
+def make_transition_id(old_id: str, new_id: str) -> str:
+    """Deterministic URL-safe transition identifier for ``(old_id, new_id)``."""
+    return f"sup__{old_id}__{new_id}"
+
+
+def parse_transition_id(transition_id: str) -> tuple[str, str] | None:
+    """Parse ``sup__<old_id>__<new_id>`` into ``(old_id, new_id)`` or ``None``."""
+    if not isinstance(transition_id, str) or not transition_id.startswith("sup__"):
+        return None
+    rest = transition_id[len("sup__"):]
+    parts = rest.split("__", 1)
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None
+    return parts[0], parts[1]
+
+
+def _source_key(src: Any, idx: int) -> str:
+    if isinstance(src, str) and src.strip():
+        return src.strip()
+    if isinstance(src, Mapping):
+        for k in ("canonical_url", "canonicalUrl", "url", "id"):
+            val = src.get(k)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return f"__anon_challenge_src_{idx}"
+
+
+def _source_llr(src: Any) -> float:
+    if isinstance(src, str):
+        return _DEFAULT_UNTIERED_LLR
+    if not isinstance(src, Mapping):
+        return _DEFAULT_UNTIERED_LLR
+    src_kind = str(src.get("source_kind") or src.get("sourceKind") or "").strip()
+    if src_kind == "agentSession":
+        return _SESSION_LLR
+    tier = str(src.get("credibility_tier") or src.get("credibilityTier") or "").strip().upper()
+    if tier in _TIER_LLR:
+        return _TIER_LLR[tier]
+    return _DEFAULT_UNTIERED_LLR
+
+
+def _dedup_sources(sources: Iterable[Any]) -> list[dict[str, Any]]:
+    seen: dict[str, dict[str, Any]] = {}
+    for idx, raw in enumerate(sources or ()):
+        key = _source_key(raw, idx)
+        if key in seen:
+            continue
+        if isinstance(raw, Mapping):
+            entry = dict(raw)
+            entry.setdefault("id", key)
+            seen[key] = entry
+        elif isinstance(raw, str) and raw.strip():
+            seen[key] = {"id": raw.strip()}
+    return list(seen.values())
+
+
+def is_guarded_target(
+    target_grounding: Mapping[str, Any] | None,
+    *,
+    target_locked_in: bool = False,
+) -> bool:
+    """Return True when the target node has sufficient grounding or lock-in to
+    require probabilistic 3-band supersession rather than immediate settling."""
+    if target_locked_in:
+        return True
+    if not isinstance(target_grounding, Mapping):
+        return False
+    stage = str(target_grounding.get("stage") or "staging").strip().lower()
+    score = float(target_grounding.get("score") or 0.0)
+    distinct_sources = int(target_grounding.get("distinct_sources") or 0)
+    decision_links = int(target_grounding.get("decision_links") or 0)
+    goal_links = int(target_grounding.get("goal_links") or 0)
+    if stage == "established":
+        return True
+    if score >= _GUARDED_SCORE_FLOOR:
+        return True
+    return stage == "emerging" and (decision_links > 0 or goal_links > 0 or distinct_sources >= 2)
+
+
+def evaluate_supersession_band(
+    *,
+    target_grounding: Mapping[str, Any] | None = None,
+    target_locked_in: bool = False,
+    challenge_sources: Iterable[Any] = (),
+    challenge_verifications: int = 0,
+    explicit_lock_in: bool = False,
+    challenge_is_decision: bool = False,
+) -> dict[str, Any]:
+    """Pure, deterministic Wald SPRT-style 3-band supersession evaluation.
+
+    Compares incoming challenge corroboration/authority against the target's
+    derived Structural Groundedness (``compute_structural_grounding``).
+    """
+    deduped = _dedup_sources(challenge_sources)
+    corroboration_count = len(deduped)
+    verifications = max(0, int(challenge_verifications or 0))
+    target_score = float((target_grounding or {}).get("score") or 0.0)
+    target_stage = str((target_grounding or {}).get("stage") or "staging")
+
+    resistance = round(
+        1.0 + target_score + (_LOCK_IN_RESISTANCE_BONUS if target_locked_in else 0.0),
+        4,
+    )
+    lower_bound = round(_LOWER_BOUND_MULTIPLIER * resistance, 4)
+    upper_bound = round(_UPPER_BOUND_MULTIPLIER * resistance, 4)
+
+    source_llr = sum(_source_llr(s) for s in deduped)
+    llr = round(
+        source_llr
+        + (_VERIFICATION_LLR * verifications)
+        + (_DECISION_LLR if challenge_is_decision else 0.0),
+        4,
+    )
+
+    if explicit_lock_in:
+        return {
+            "band": BAND_SETTLED,
+            "band_label": BAND_LABELS[BAND_SETTLED],
+            "confidence": 0.99,
+            "llr": max(llr, upper_bound),
+            "resistance": resistance,
+            "ratio": round(max(llr, upper_bound) / resistance, 4),
+            "lower_bound": lower_bound,
+            "upper_bound": upper_bound,
+            "corroboration_count": corroboration_count,
+            "verifications": verifications,
+            "target_stage": target_stage,
+            "target_score": round(target_score, 4),
+            "guarded": True,
+            "should_stop_verifying": True,
+            "needs_verification": False,
+            "stopping_reason": "authorized_lock_in",
+            "locked_in": True,
+        }
+
+    if not is_guarded_target(target_grounding, target_locked_in=target_locked_in):
+        return {
+            "band": BAND_SETTLED,
+            "band_label": BAND_LABELS[BAND_SETTLED],
+            "confidence": 0.95,
+            "llr": llr,
+            "resistance": resistance,
+            "ratio": round(llr / resistance, 4) if resistance > 0 else 1.0,
+            "lower_bound": lower_bound,
+            "upper_bound": upper_bound,
+            "corroboration_count": corroboration_count,
+            "verifications": verifications,
+            "target_stage": target_stage,
+            "target_score": round(target_score, 4),
+            "guarded": False,
+            "should_stop_verifying": True,
+            "needs_verification": False,
+            "stopping_reason": "low_grounding_target",
+            "locked_in": False,
+        }
+
+    # Logistic posterior probability from SPRT log-likelihood margin
+    margin = llr - resistance
+    confidence = round(max(0.01, min(0.99, 1.0 / (1.0 + math.exp(-margin)))), 4)
+    ratio = round(llr / resistance, 4) if resistance > 0 else 0.0
+
+    has_multi_corroboration = (
+        corroboration_count >= 2
+        or verifications >= 1
+        or (challenge_is_decision and not target_locked_in)
+    )
+    has_stopping_corroboration = (
+        corroboration_count >= 3
+        or (corroboration_count >= 2 and verifications >= 1)
+        or verifications >= 2
+        or (challenge_is_decision and not target_locked_in)
+    )
+
+    if llr >= upper_bound and has_stopping_corroboration:
+        band = BAND_SETTLED
+        should_stop = True
+        needs_verif = False
+        stopping_reason = "sprt_threshold"
+    elif llr >= lower_bound and has_multi_corroboration:
+        band = BAND_LIKELY_SUPERSEDED
+        should_stop = False
+        needs_verif = True
+        stopping_reason = None
+    else:
+        band = BAND_UNVERIFIED_CHALLENGE
+        should_stop = False
+        needs_verif = True
+        stopping_reason = None
+
+    return {
+        "band": band,
+        "band_label": BAND_LABELS[band],
+        "confidence": confidence,
+        "llr": llr,
+        "resistance": resistance,
+        "ratio": ratio,
+        "lower_bound": lower_bound,
+        "upper_bound": upper_bound,
+        "corroboration_count": corroboration_count,
+        "verifications": verifications,
+        "target_stage": target_stage,
+        "target_score": round(target_score, 4),
+        "guarded": True,
+        "should_stop_verifying": should_stop,
+        "needs_verification": needs_verif,
+        "stopping_reason": stopping_reason,
+        "locked_in": False,
+    }
+
+
+# ── Graph Signal Fetchers (reusing ranking.compute_structural_grounding) ─────
+
+def fetch_node_sources(proj: Any, node_id: str) -> list[dict[str, Any]]:
+    """Fetch distinct ``:Source`` provenance records linked to ``node_id``."""
+    rows = proj.g.ro_query(
+        "MATCH (n)-[:references|extractedFrom]->(s:Source) "
+        "WHERE n.id = $nid "
+        "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp "
+        "UNION "
+        "MATCH (s:Source)-[:references]->(n) "
+        "WHERE n.id = $nid "
+        "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp",
+        params={"nid": node_id},
+    ).result_set
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for sid, sp in rows:
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        props = dict(sp or {})
+        props.setdefault("id", str(sid))
+        out.append(props)
+    return out
+
+
+def fetch_node_grounding(proj: Any, node_id: str) -> tuple[dict[str, Any], bool]:
+    """Compute derived Structural Groundedness for ``node_id`` using
+    ``tortoise/ranking.py::compute_structural_grounding`` plus its lock-in flag."""
+    meta_rows = proj.g.ro_query(
+        "MATCH (n) WHERE n.id = $nid "
+        "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false) "
+        "LIMIT 1",
+        params={"nid": node_id},
+    ).result_set
+    last_active: str | None = None
+    locked_in = False
+    if meta_rows:
+        created, updated, is_locked = meta_rows[0]
+        last_active = str(updated or created) if (updated or created) else None
+        locked_in = bool(is_locked)
+
+    sources = fetch_node_sources(proj, node_id)
+
+    # Also collect sources from inbound claims about this Object/Subject
+    claim_src_rows = proj.g.ro_query(
+        "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
+        "WHERE n.id = $nid "
+        "MATCH (p)-[:references|extractedFrom]->(s:Source) "
+        "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sp",
+        params={"nid": node_id},
+    ).result_set
+    seen_sids = {str(s.get("id") or "") for s in sources}
+    for sid, sp in claim_src_rows:
+        if sid and str(sid) not in seen_sids:
+            seen_sids.add(str(sid))
+            props = dict(sp or {})
+            props.setdefault("id", str(sid))
+            sources.append(props)
+
+    # Cross-spine neighbor diversity: Decision Events, Goal objects/points, distinct kinds
+    nbr_rows = proj.g.ro_query(
+        "MATCH (n)-[r]-(m) WHERE n.id = $nid AND m.id <> $nid "
+        "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
+        "RETURN DISTINCT labels(m), m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
+        params={"nid": node_id},
+    ).result_set
+    decision_links = 0
+    goal_links = 0
+    neighbor_kinds: set[str] = set()
+    for lbls, okind, skind, pkind, ekind in nbr_rows:
+        lbl_set = set(lbls or ())
+        kind_raw = str(okind or skind or pkind or ekind or "").strip().lower()
+        if "Event" in lbl_set and (
+            kind_raw in ("decision", "core:decision", "decision_event")
+            or "decision" in kind_raw
+        ):
+            decision_links += 1
+        if kind_raw in ("goal", "core:goal") or kind_raw.endswith(":goal"):
+            goal_links += 1
+        if kind_raw:
+            neighbor_kinds.add(kind_raw)
+        elif lbl_set:
+            neighbor_kinds.add(sorted(lbl_set)[0])
+
+    grounding = compute_structural_grounding(
+        sources=sources,
+        decision_links=decision_links,
+        goal_links=goal_links,
+        distinct_neighbor_kinds=len(neighbor_kinds),
+        last_active_at=last_active,
+    )
+    return grounding, locked_in
+
+
+def _parse_stored_sources(raw: Any) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return _dedup_sources(raw)
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return _dedup_sources(parsed)
+        except Exception:
+            pass
+    return []
+
+
+def _serialize_sources(sources: list[dict[str, Any]]) -> str:
+    compact = []
+    for s in sources:
+        entry: dict[str, Any] = {"id": str(s.get("id") or s.get("url") or "")}
+        if not entry["id"]:
+            continue
+        for k in ("credibilityTier", "credibility_tier", "sourceKind", "source_kind"):
+            if s.get(k):
+                entry[k] = s[k]
+        compact.append(entry)
+    return json.dumps(compact, sort_keys=True)
+
+
+def _node_props_by_id(proj: Any, node_id: str) -> tuple[list[str], dict[str, Any]] | None:
+    rows = proj.g.ro_query(
+        "MATCH (n) WHERE n.id = $nid AND (n:Point OR n:Object OR n:Subject) "
+        "RETURN labels(n), properties(n) LIMIT 1",
+        params={"nid": node_id},
+    ).result_set
+    if not rows:
+        return None
+    return list(rows[0][0] or ()), dict(rows[0][1] or {})
+
+
+def evaluate_and_record_supersession(
+    sdk: Any,
+    old_id: str,
+    new_id: str,
+    *,
+    label: str,
+    extra_sources: Iterable[Any] = (),
+    extra_verifications: int = 0,
+    challenge_is_decision: bool = False,
+    explicit_lock_in: bool = False,
+    actor_id: str | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Evaluate 3-band probabilistic supersession for ``old_id -> new_id``.
+
+    Returns ``(should_settle_now, result_payload)``:
+      - If ``should_settle_now`` is ``True`` (Band 3 ``settled``), the caller
+        proceeds with the full supersession write and stamps ``settled`` state.
+      - If ``should_settle_now`` is ``False`` (Band 1 ``unverified_challenge``
+        or Band 2 ``likely_superseded``), this function records the contested
+        supersession state non-destructively on ``old_id`` and ``new_id``
+        (preserving ``old_id`` as live) and returns the structured payload.
+    """
+    proj = sdk._get_proj()
+    grounding, target_locked_in = fetch_node_grounding(proj, old_id)
+
+    old_info = _node_props_by_id(proj, old_id)
+    old_props = old_info[1] if old_info else {}
+    existing_cand = old_props.get("supersessionCandidateId")
+    prior_sources: list[dict[str, Any]] = []
+    prior_verifications = 0
+    if existing_cand == new_id:
+        prior_sources = _parse_stored_sources(old_props.get("supersessionSources"))
+        prior_verifications = int(old_props.get("supersessionVerifications") or 0)
+
+    new_sources = fetch_node_sources(proj, new_id)
+    merged_sources = _dedup_sources([*prior_sources, *new_sources, *list(extra_sources or ())])
+    total_verifications = prior_verifications + max(0, int(extra_verifications or 0))
+
+    evaluation = evaluate_supersession_band(
+        target_grounding=grounding,
+        target_locked_in=target_locked_in,
+        challenge_sources=merged_sources,
+        challenge_verifications=total_verifications,
+        explicit_lock_in=explicit_lock_in,
+        challenge_is_decision=challenge_is_decision,
+    )
+
+    transition_id = make_transition_id(old_id, new_id)
+    now = _now_iso()
+    sources_json = _serialize_sources(merged_sources)
+
+    if evaluation["band"] == BAND_SETTLED:
+        return True, {
+            **evaluation,
+            "transition_id": transition_id,
+            "old_id": old_id,
+            "new_id": new_id,
+            "sources_json": sources_json,
+            "updated_at": now,
+            "actor_id": actor_id,
+        }
+
+    # Band 1 or Band 2: record contested supersession non-destructively!
+    # Predecessor stays status='live' (never erased or terminalized).
+    prior_status = str(old_props.get("status") or "live")
+    proj.g.query(
+        "MATCH (old) WHERE old.id = $old_id AND (old:Point OR old:Object OR old:Subject) "
+        "SET old.supersessionBand = $band, "
+        "    old.supersessionCandidateId = $new_id, "
+        "    old.supersessionChallengeId = $tid, "
+        "    old.supersessionLLR = $llr, "
+        "    old.supersessionConfidence = $conf, "
+        "    old.supersessionRatio = $ratio, "
+        "    old.supersessionSources = $sources, "
+        "    old.supersessionVerifications = $verifs, "
+        "    old.supersessionUpdatedAt = $now, "
+        "    old.supersessionPriorStatus = coalesce(old.supersessionPriorStatus, $prior_status)",
+        params={
+            "old_id": old_id,
+            "band": evaluation["band"],
+            "new_id": new_id,
+            "tid": transition_id,
+            "llr": evaluation["llr"],
+            "conf": evaluation["confidence"],
+            "ratio": evaluation["ratio"],
+            "sources": sources_json,
+            "verifs": total_verifications,
+            "now": now,
+            "prior_status": prior_status,
+        },
+    )
+    proj.g.query(
+        "MATCH (nw) WHERE nw.id = $new_id AND (nw:Point OR nw:Object OR nw:Subject) "
+        "SET nw.supersessionTargetId = $old_id, "
+        "    nw.supersessionBand = $band, "
+        "    nw.supersessionChallengeId = $tid, "
+        "    nw.supersessionSources = $sources, "
+        "    nw.supersessionUpdatedAt = $now",
+        params={
+            "new_id": new_id,
+            "old_id": old_id,
+            "band": evaluation["band"],
+            "tid": transition_id,
+            "sources": sources_json,
+            "now": now,
+        },
+    )
+
+    # Wire review_verdicts metadata on Point challenges so VerdictLayer sees them
+    if label == "Point":
+        proj.g.query(
+            "MATCH (nw:Point {id:$new_id}) "
+            "SET nw.temporal_candidate = true, "
+            "    nw.temporal_target_id = $old_id, "
+            "    nw.reviewDecision = coalesce(nw.reviewDecision, 'queued'), "
+            "    nw.reviewConfidence = $conf, "
+            "    nw.reviewDecisionAt = coalesce(nw.reviewDecisionAt, $now)",
+            params={
+                "new_id": new_id,
+                "old_id": old_id,
+                "conf": evaluation["confidence"],
+                "now": now,
+            },
+        )
+        proj.g.query(
+            "MATCH (old:Point {id:$old_id}) "
+            "SET old.reviewVerdictCandidate = $new_id",
+            params={"old_id": old_id, "new_id": new_id},
+        )
+
+    return False, {
+        "superseded": False,
+        "contested": True,
+        "predecessor_preserved": True,
+        "id": old_id,
+        "old_id": old_id,
+        "new_id": new_id,
+        "label": label,
+        "transition_id": transition_id,
+        "band": evaluation["band"],
+        "band_label": evaluation["band_label"],
+        "confidence": evaluation["confidence"],
+        "llr": evaluation["llr"],
+        "ratio": evaluation["ratio"],
+        "resistance": evaluation["resistance"],
+        "corroboration_count": evaluation["corroboration_count"],
+        "verifications": evaluation["verifications"],
+        "should_stop_verifying": evaluation["should_stop_verifying"],
+        "needs_verification": evaluation["needs_verification"],
+        "stopping_reason": evaluation["stopping_reason"],
+        "updated_at": now,
+    }
+
+
+def stamp_settled_supersession(
+    proj: Any,
+    old_id: str,
+    new_id: str,
+    meta: Mapping[str, Any],
+    *,
+    locked_in: bool = False,
+    actor_id: str | None = None,
+) -> None:
+    """Stamp Band 3 (``settled``) metadata on ``old_id`` and ``new_id``."""
+    tid = str(meta.get("transition_id") or make_transition_id(old_id, new_id))
+    now = str(meta.get("updated_at") or _now_iso())
+    proj.g.query(
+        "MATCH (old) WHERE old.id = $old_id AND (old:Point OR old:Object OR old:Subject) "
+        "SET old.supersessionBand = $band, "
+        "    old.supersessionCandidateId = $new_id, "
+        "    old.supersessionChallengeId = $tid, "
+        "    old.supersessionLLR = $llr, "
+        "    old.supersessionConfidence = $conf, "
+        "    old.supersessionRatio = $ratio, "
+        "    old.supersessionSources = $sources, "
+        "    old.supersessionVerifications = $verifs, "
+        "    old.supersessionUpdatedAt = $now, "
+        "    old.supersessionLockedIn = $locked_in, "
+        "    old.supersessionLockedInBy = $actor_id, "
+        "    old.supersessionPriorStatus = coalesce(old.supersessionPriorStatus, 'live')",
+        params={
+            "old_id": old_id,
+            "band": BAND_SETTLED,
+            "new_id": new_id,
+            "tid": tid,
+            "llr": float(meta.get("llr") or 0.0),
+            "conf": float(meta.get("confidence") or 0.95),
+            "ratio": float(meta.get("ratio") or 1.0),
+            "sources": str(meta.get("sources_json") or "[]"),
+            "verifs": int(meta.get("verifications") or 0),
+            "now": now,
+            "locked_in": bool(locked_in),
+            "actor_id": actor_id,
+        },
+    )
+    proj.g.query(
+        "MATCH (nw) WHERE nw.id = $new_id AND (nw:Point OR nw:Object OR nw:Subject) "
+        "SET nw.supersessionTargetId = $old_id, "
+        "    nw.supersessionBand = $band, "
+        "    nw.supersessionChallengeId = $tid, "
+        "    nw.supersessionLockedIn = $locked_in, "
+        "    nw.supersessionUpdatedAt = $now",
+        params={
+            "new_id": new_id,
+            "old_id": old_id,
+            "band": BAND_SETTLED,
+            "tid": tid,
+            "locked_in": bool(locked_in),
+            "now": now,
+        },
+    )
+
+
+def corroborate_supersession(
+    sdk: Any,
+    old_id: str,
+    new_id: str,
+    *,
+    sources: Iterable[Any] = (),
+    verifications: int = 0,
+    challenge_is_decision: bool = False,
+) -> dict[str, Any]:
+    """Add independent corroboration or verification to a supersession challenge.
+
+    Re-evaluates the 3-band SPRT model; if the challenge crosses the Band 3
+    stopping threshold, settles it cleanly through the canonical SDK write path.
+    """
+    proj = sdk._get_proj()
+    info = _node_props_by_id(proj, old_id)
+    if info is None:
+        raise ValueError(f"Supersession target not found: {old_id!r}")
+    labels, _props = info
+    label = "Point" if "Point" in labels else ("Object" if "Object" in labels else "Subject")
+
+    should_settle, payload = evaluate_and_record_supersession(
+        sdk,
+        old_id,
+        new_id,
+        label=label,
+        extra_sources=sources,
+        extra_verifications=verifications,
+        challenge_is_decision=challenge_is_decision,
+    )
+    if not should_settle:
+        return payload
+
+    # Crossed SPRT Band 3 stopping bound -> settle cleanly!
+    res = _execute_settled_supersession(sdk, label, old_id, new_id)
+    stamp_settled_supersession(proj, old_id, new_id, payload, locked_in=False)
+    return {
+        **res,
+        "transition_id": payload["transition_id"],
+        "band": BAND_SETTLED,
+        "band_label": BAND_LABELS[BAND_SETTLED],
+        "confidence": payload["confidence"],
+        "llr": payload["llr"],
+        "ratio": payload["ratio"],
+        "should_stop_verifying": True,
+        "needs_verification": False,
+        "stopping_reason": payload.get("stopping_reason") or "sprt_threshold",
+        "locked_in": False,
+    }
+
+
+def _execute_settled_supersession(sdk: Any, label: str, old_id: str, new_id: str) -> dict[str, Any]:
+    if label == "Point":
+        return sdk._supersede_point(old_id, new_id, _bypass_probabilistic_gate=True)
+    return sdk._supersede_entity(label, old_id, new_id, _bypass_probabilistic_gate=True)
+
+
+def resolve_transition_endpoints(proj: Any, transition_or_old_id: str) -> tuple[str, str | None, str]:
+    """Resolve ``(old_id, new_id, label)`` from a ``transition_id`` or ``old_id``."""
+    parsed = parse_transition_id(transition_or_old_id)
+    if parsed is not None:
+        old_id, new_id = parsed
+        info = _node_props_by_id(proj, old_id)
+        if info is None:
+            raise ValueError(f"Supersession target not found: {old_id!r}")
+        labels, _props = info
+        label = "Point" if "Point" in labels else ("Object" if "Object" in labels else "Subject")
+        return old_id, new_id, label
+
+    info = _node_props_by_id(proj, transition_or_old_id)
+    if info is None:
+        raise ValueError(f"Supersession target not found: {transition_or_old_id!r}")
+    labels, props = info
+    label = "Point" if "Point" in labels else ("Object" if "Object" in labels else "Subject")
+    cand_id = props.get("supersessionCandidateId")
+    return transition_or_old_id, (str(cand_id) if cand_id else None), label
+
+
+def approve_and_lock_in_supersession(
+    sdk: Any,
+    transition_or_old_id: str,
+    *,
+    new_id: str | None = None,
+    actor_id: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Authorized Approve & Lock In: immediately settles to Band 3 (``settled``)
+    and stamps ``supersessionLockedIn=True`` so low-authority chatter cannot
+    silently undo it. Remains cleanly reversible via :func:`restore_superseded_node`."""
+    proj = sdk._get_proj()
+    old_id, resolved_new_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
+    target_new_id = new_id or resolved_new_id
+    if not target_new_id:
+        raise ValueError(f"No supersession candidate found for {old_id!r}")
+
+    old_info = _node_props_by_id(proj, old_id)
+    old_props = old_info[1] if old_info else {}
+    already_superseded = (
+        str(old_props.get("status") or "").lower() == "superseded"
+        or bool(old_props.get("outdated"))
+    )
+
+    _, meta = evaluate_and_record_supersession(
+        sdk,
+        old_id,
+        target_new_id,
+        label=label,
+        explicit_lock_in=True,
+        actor_id=actor_id,
+    )
+
+    if not already_superseded:
+        res = _execute_settled_supersession(sdk, label, old_id, target_new_id)
+    else:
+        res = {"superseded": True, "id": old_id, "label": label}
+
+    stamp_settled_supersession(proj, old_id, target_new_id, meta, locked_in=True, actor_id=actor_id)
+    return {
+        **res,
+        "action": "approved_and_locked_in",
+        "transition_id": meta["transition_id"],
+        "old_id": old_id,
+        "new_id": target_new_id,
+        "band": BAND_SETTLED,
+        "band_label": BAND_LABELS[BAND_SETTLED],
+        "locked_in": True,
+        "locked_in_by": actor_id,
+        "reason": reason,
+        "should_stop_verifying": True,
+        "needs_verification": False,
+        "stopping_reason": "authorized_lock_in",
+        "reversible": True,
+    }
+
+
+def reject_supersession_challenge(
+    sdk: Any,
+    transition_or_old_id: str,
+    *,
+    actor_id: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Keep Previous / Reject: dismiss a contested supersession challenge and
+    keep the predecessor active."""
+    proj = sdk._get_proj()
+    old_id, cand_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
+    now = _now_iso()
+    proj.g.query(
+        "MATCH (old) WHERE old.id = $old_id AND (old:Point OR old:Object OR old:Subject) "
+        "REMOVE old.supersessionBand, old.supersessionCandidateId, old.supersessionChallengeId, "
+        "       old.supersessionLLR, old.supersessionConfidence, old.supersessionRatio, "
+        "       old.supersessionSources, old.supersessionVerifications "
+        "SET old.supersessionUpdatedAt = $now",
+        params={"old_id": old_id, "now": now},
+    )
+    if cand_id:
+        proj.g.query(
+            "MATCH (nw) WHERE nw.id = $new_id AND (nw:Point OR nw:Object OR nw:Subject) "
+            "REMOVE nw.supersessionTargetId, nw.supersessionBand, nw.supersessionChallengeId "
+            "SET nw.supersessionUpdatedAt = $now, "
+            "    nw.reviewDecision = CASE WHEN nw:Point THEN 'decided' ELSE nw.reviewDecision END, "
+            "    nw.reviewVerdict = CASE WHEN nw:Point THEN 'reject' ELSE nw.reviewVerdict END, "
+            "    nw.reviewVerdictAt = CASE WHEN nw:Point THEN $now ELSE nw.reviewVerdictAt END, "
+            "    nw.reviewVerdictBy = CASE WHEN nw:Point THEN $actor ELSE nw.reviewVerdictBy END",
+            params={"new_id": cand_id, "now": now, "actor": actor_id},
+        )
+    return {
+        "action": "rejected_keep_previous",
+        "old_id": old_id,
+        "new_id": cand_id,
+        "label": label,
+        "status": "live",
+        "rejected_by": actor_id,
+        "reason": reason,
+        "updated_at": now,
+    }
+
+
+def restore_superseded_node(
+    sdk: Any,
+    entity_or_transition_id: str,
+    *,
+    actor_id: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Reversible Restore: restore a superseded / locked-in predecessor back to
+    ``status='live'`` while preserving audit history timestamps."""
+    proj = sdk._get_proj()
+    old_id, cand_id, label = resolve_transition_endpoints(proj, entity_or_transition_id)
+    info = _node_props_by_id(proj, old_id)
+    if info is None:
+        raise ValueError(f"Entity not found: {old_id!r}")
+    _labels, props = info
+    prior_status = str(props.get("supersessionPriorStatus") or "live")
+    if prior_status in ("superseded", "outdated", "retracted", "archived", "deprecated"):
+        prior_status = "live"
+    now = _now_iso()
+
+    if label == "Point":
+        proj.g.query(
+            "MATCH (old:Point {id:$old_id}) "
+            "SET old.status = $status, "
+            "    old.outdated = false, "
+            "    old.supersessionLockedIn = false, "
+            "    old.supersessionRestoredAt = $now, "
+            "    old.supersessionRestoredBy = $actor, "
+            "    old.supersessionUpdatedAt = $now "
+            "REMOVE old.expiredAt, old.validTo, old.validToPrecision, "
+            "       old.supersessionBand, old.supersessionCandidateId, "
+            "       old.supersessionChallengeId, old.supersessionLLR, "
+            "       old.supersessionConfidence, old.supersessionRatio, "
+            "       old.supersessionSources, old.supersessionVerifications",
+            params={"old_id": old_id, "status": prior_status, "now": now, "actor": actor_id},
+        )
+        # Detach active CORRECTS edge pointing at old_id so it is no longer treated as superseded
+        proj.g.query(
+            "MATCH (nw:Point)-[r:CORRECTS]->(old:Point {id:$old_id}) DELETE r",
+            params={"old_id": old_id},
+        )
+    else:
+        # Restore Object / Subject cleanly
+        goal_reset = (
+            ", old.goalState = 'active' "
+            if props.get("goalState") == "superseded"
+            else " "
+        )
+        proj.g.query(
+            f"MATCH (old:{label} {{id:$old_id}}) "
+            "SET old.status = $status, "
+            "    old.supersessionLockedIn = false, "
+            "    old.supersessionRestoredAt = $now, "
+            "    old.supersessionRestoredBy = $actor, "
+            "    old.supersessionUpdatedAt = $now"
+            f"{goal_reset}"
+            "REMOVE old.supersededBy, old.supersededAt, "
+            "       old.supersessionBand, old.supersessionCandidateId, "
+            "       old.supersessionChallengeId, old.supersessionLLR, "
+            "       old.supersessionConfidence, old.supersessionRatio, "
+            "       old.supersessionSources, old.supersessionVerifications",
+            params={"old_id": old_id, "status": prior_status, "now": now, "actor": actor_id},
+        )
+
+    if cand_id:
+        proj.g.query(
+            "MATCH (nw) WHERE nw.id = $new_id AND (nw:Point OR nw:Object OR nw:Subject) "
+            "SET nw.supersessionLockedIn = false, nw.supersessionUpdatedAt = $now "
+            "REMOVE nw.supersessionBand, nw.supersessionChallengeId",
+            params={"new_id": cand_id, "now": now},
+        )
+
+    return {
+        "action": "restored",
+        "id": old_id,
+        "old_id": old_id,
+        "previous_successor_id": cand_id,
+        "label": label,
+        "status": prior_status,
+        "locked_in": False,
+        "restored_at": now,
+        "restored_by": actor_id,
+        "reason": reason,
+    }
+
+
+# ── Caller-Visible Gating (#16596 / perm-d7 Non-Interference) ────────────────
+
+def _is_visible_to_caller(
+    node_id: str | None,
+    *,
+    visibility: Any = None,
+    vis_set: frozenset[str] | None = None,
+) -> bool:
+    if not node_id:
+        return False
+    if visibility is not None:
+        allowed_ids = getattr(visibility, "allowed_ids", None)
+        if allowed_ids is not None and node_id not in allowed_ids:
+            return False
+        allows = getattr(visibility, "allows_node", None)
+        if callable(allows) and not bool(allows(node_id)):
+            return False
+    return not (vis_set is not None and not is_id_visible(node_id, vis_set))
+
+
+def read_visible_supersession_state(
+    proj: Any,
+    node_props: Mapping[str, Any],
+    *,
+    visibility: Any = None,
+    visible_ids: Iterable[str] | None = None,
+) -> dict[str, Any] | None:
+    """Return caller-visible probabilistic supersession state, or ``None``.
+
+    Enforces ``#16596`` / ``perm-d7`` non-interference:
+      1. If the challenging successor node (``supersessionCandidateId``) is NOT
+         in the caller's visibility scope, return ``None`` (zero contested pill,
+         zero band shift, zero confidence leak).
+      2. If a visibility scope is active and corroborating sources exist, filter
+         sources to caller-visible sources only; if restricted sources were what
+         pushed the band up, re-evaluate strictly on visible sources (or hide if
+         zero visible evidence remains and the challenge came solely from
+         restricted sources).
+    """
+    band = node_props.get("supersessionBand")
+    cand_id = node_props.get("supersessionCandidateId")
+    if not band or not cand_id:
+        return None
+    band_str = str(band)
+    cand_str = str(cand_id)
+    old_id = str(node_props.get("id") or "")
+
+    vis_set = resolve_visible_ids(
+        frozenset(visible_ids) if visible_ids is not None else None
+    )
+    if vis_set is None:
+        vis_set = current_ep_visibility_scope()
+
+    has_scope = visibility is not None or vis_set is not None
+    if has_scope and not _is_visible_to_caller(cand_str, visibility=visibility, vis_set=vis_set):
+        return None
+
+    stored_sources = _parse_stored_sources(node_props.get("supersessionSources"))
+    locked_in = bool(node_props.get("supersessionLockedIn"))
+    verifications = int(node_props.get("supersessionVerifications") or 0)
+
+    if has_scope and stored_sources:
+        visible_sources = [
+            s for s in stored_sources
+            if _is_visible_to_caller(str(s.get("id") or ""), visibility=visibility, vis_set=vis_set)
+        ]
+        if len(visible_sources) < len(stored_sources):
+            # Restricted sources contributed to this transition!
+            # Re-evaluate strictly on caller-visible sources (or suppress if none visible).
+            if not visible_sources and not locked_in:
+                return None
+            grounding, target_locked = fetch_node_grounding(proj, old_id) if (proj and old_id) else ({}, False)
+            re_eval = evaluate_supersession_band(
+                target_grounding=grounding,
+                target_locked_in=target_locked,
+                challenge_sources=visible_sources,
+                challenge_verifications=verifications,
+                explicit_lock_in=locked_in,
+            )
+            band_str = re_eval["band"]
+            conf = re_eval["confidence"]
+            llr = re_eval["llr"]
+            ratio = re_eval["ratio"]
+            corr_count = len(visible_sources)
+        else:
+            conf = float(node_props.get("supersessionConfidence") or 0.5)
+            llr = float(node_props.get("supersessionLLR") or 0.0)
+            ratio = float(node_props.get("supersessionRatio") or 0.0)
+            corr_count = len(stored_sources)
+    else:
+        conf = float(node_props.get("supersessionConfidence") or 0.5)
+        llr = float(node_props.get("supersessionLLR") or 0.0)
+        ratio = float(node_props.get("supersessionRatio") or 0.0)
+        corr_count = len(stored_sources)
+
+    return {
+        "transition_id": str(
+            node_props.get("supersessionChallengeId") or make_transition_id(old_id, cand_str)
+        ),
+        "old_id": old_id,
+        "new_id": cand_str,
+        "band": band_str,
+        "band_label": BAND_LABELS.get(band_str, band_str),
+        "confidence": conf,
+        "llr": llr,
+        "ratio": ratio,
+        "corroboration_count": corr_count,
+        "verifications": verifications,
+        "locked_in": locked_in,
+        "should_stop_verifying": band_str == BAND_SETTLED,
+        "needs_verification": band_str != BAND_SETTLED,
+        "updated_at": node_props.get("supersessionUpdatedAt"),
+    }
+
+
+def strip_hidden_supersession_props(
+    props: dict[str, Any],
+    *,
+    visibility: Any = None,
+    visible_ids: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Strip internal ``supersession*`` properties from raw property dicts when
+    a visibility scope hides the challenging candidate (#16596 / perm-d7)."""
+    cand_id = props.get("supersessionCandidateId")
+    if not cand_id:
+        return props
+    vis_set = resolve_visible_ids(
+        frozenset(visible_ids) if visible_ids is not None else None
+    )
+    if vis_set is None:
+        vis_set = current_ep_visibility_scope()
+    if visibility is None and vis_set is None:
+        return props
+    if _is_visible_to_caller(str(cand_id), visibility=visibility, vis_set=vis_set):
+        return props
+    return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}

@@ -1125,6 +1125,15 @@ def _superseded_below_successor(ann: list[dict], *,
             key = (row.get("entity_type"), succ.strip())
             if name_hits.get(key) == 1 and key in by_name:
                 succ_id = ids[by_name[key]]
+        # #16672 (Wave 2C.2): Band 2 (likely_superseded) leads with the
+        # corroborated challenger while Band 1 (unverified_challenge) leaves the
+        # established predecessor primary.
+        if succ_id is None:
+            prob_sup = row.get("supersession")
+            if isinstance(prob_sup, dict) and prob_sup.get("band") == "likely_superseded":
+                cand = prob_sup.get("new_id")
+                if isinstance(cand, str) and cand:
+                    succ_id = cand
         # Nothing this pass can hold the row below: no successor, a successor
         # that is not in this result set, an unaddressable row, or a row that
         # names ITSELF. The self-naming guard is load-bearing AGAINST THE BODY IT

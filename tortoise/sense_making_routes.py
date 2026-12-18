@@ -31,8 +31,10 @@ from .relation_candidates import legal_relation_candidates, suggest_relation
 from .relation_guards import canonical_predicate, declared_write_plan
 from .relation_write import _declared_direction_for, _direction_for
 from .sense_making import (
+    PromotionAuthorityPolicy,
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
+    WriteAuthorityPolicy,
     _admit_node,
     _entity_id_of,
     _ro_resolve_entity,
@@ -47,6 +49,7 @@ from .sense_making import (
     list_sense_making_decisions,
     list_sense_making_goals,
     model_kind_instances,
+    resolve_item_capabilities,
     search_entities,
     work_cascade_projection,
 )
@@ -81,6 +84,21 @@ def _membership_role_for(memberships: list[dict] | None, org_id: str) -> str | N
 
 def _resolve_read_visibility(_org: Mapping[str, Any]) -> ReadVisibilityPolicy | None:
     """Single #15824 plug-in point returning ``None`` when read restrictions are absent."""
+    return None
+
+
+def _resolve_promotion_authority(_org: Mapping[str, Any]) -> PromotionAuthorityPolicy | None:
+    """Single #16672 plug-in point returning ``None`` in self-hosted mode.
+
+    Private hosted deployments inject scoped ``security_bindings`` here so
+    ``can_promote(entity_id)`` is enforced per logical scope without any ACL
+    edges inside the knowledge graph (#2082).
+    """
+    return None
+
+
+def _resolve_write_authority(_org: Mapping[str, Any]) -> WriteAuthorityPolicy | None:
+    """Single #16672 plug-in point returning ``None`` until Wave 3C.1."""
     return None
 
 
@@ -161,7 +179,15 @@ async def _authorize_workspace_access(
             scoped_org = {**org, "graph_id": req_gid, "graph_namespace": resolved_ns}
 
     visibility = _resolve_read_visibility(scoped_org)
-    return scoped_org, {"can_write": can_write}, visibility
+    return (
+        scoped_org,
+        {
+            "can_write": can_write,
+            "can_promote": can_write,
+            "can_writeback": False,
+        },
+        visibility,
+    )
 
 
 def _http_error(exc: Exception) -> HTTPException:
@@ -1162,9 +1188,23 @@ async def get_entity_history(
         lambda sdk: entity_history_and_sources(sdk, entity_id, limit=limit, visibility=visibility),
         op="sense_making.history",
     )
-    res["capabilities"] = capabilities
+    resolved_eid = str((res.get("entity") or {}).get("id") or entity_id)
+    item_caps = resolve_item_capabilities(
+        resolved_eid,
+        can_write=capabilities["can_write"],
+        promotion_policy=_resolve_promotion_authority(scoped_org),
+        write_authority_policy=_resolve_write_authority(scoped_org),
+    )
+    res["capabilities"] = item_caps
+    if isinstance(res.get("entity"), dict):
+        res["entity"]["capabilities"] = item_caps
+    ws_drawer = "supersession" if res.get("supersession") else None
     res["workspace_url"] = build_workspace_url(
-        "entity", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
+        "entity",
+        entity_id,
+        graph_id=scoped_org.get("graph_id"),
+        drawer=ws_drawer,
+        hosted=True,
     )
     return res
 
@@ -1258,7 +1298,16 @@ async def get_entity_neighborhood(
         ),
         op="sense_making.entity_neighborhood",
     )
-    res["capabilities"] = capabilities
+    resolved_eid = str((res.get("entity") or {}).get("id") or entity_id)
+    item_caps = resolve_item_capabilities(
+        resolved_eid,
+        can_write=capabilities["can_write"],
+        promotion_policy=_resolve_promotion_authority(scoped_org),
+        write_authority_policy=_resolve_write_authority(scoped_org),
+    )
+    res["capabilities"] = item_caps
+    if isinstance(res.get("entity"), dict):
+        res["entity"]["capabilities"] = item_caps
     res["workspace_url"] = build_workspace_url(
         "entity", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
     )
@@ -2730,4 +2779,201 @@ async def post_promote_decision_option(
     )
 
 
-__all__ = ["_membership_role_for", "_resolve_read_visibility", "router"]
+class SupersessionActionRequest(BaseModel):
+    new_id: str | None = Field(default=None, max_length=256)
+    reason: str | None = Field(default=None, max_length=1000)
+    graph_id: str | None = None
+
+
+def _require_promote_capability(
+    scoped_org: Mapping[str, Any],
+    base_capabilities: Mapping[str, bool],
+    entity_id: str,
+) -> dict[str, bool]:
+    item_caps = resolve_item_capabilities(
+        entity_id,
+        can_write=bool(base_capabilities.get("can_write")),
+        promotion_policy=_resolve_promotion_authority(scoped_org),
+        write_authority_policy=_resolve_write_authority(scoped_org),
+    )
+    if not item_caps["can_promote"]:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "INSUFFICIENT_PROMOTION_AUTHORITY",
+                "message": "Caller lacks promotion authority to lock in, reject, or restore supersessions for this entity.",
+                "entity_id": entity_id,
+            },
+        )
+    return item_caps
+
+
+@router.post("/sense-making/supersessions/{transition_id}/approve")
+async def post_approve_supersession(
+    transition_id: str,
+    request: Request,
+    req: SupersessionActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Authorized Approve & Lock In for a contested supersession (#16672)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.supersession_approve",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .probabilistic_supersession import (
+            approve_and_lock_in_supersession,
+            resolve_transition_endpoints,
+        )
+
+        proj = sdk._get_proj()
+        old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
+        canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
+        target_new = (req.new_id if req else None) or cand_id
+        if target_new and not _admit_node(visibility, target_new):
+            raise SenseMakingNotFoundError(f"Entity not found: {target_new!r}")
+        item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
+        res = approve_and_lock_in_supersession(
+            sdk,
+            transition_id,
+            new_id=target_new,
+            actor_id=scoped_org.get("actor_user_id"),
+            reason=req.reason if req else None,
+        )
+        ws_url = build_workspace_url(
+            "entity",
+            canonical_old,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="supersession",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": item_caps, "workspace_url": ws_url},
+            0,
+            "supersession",
+            canonical_old,
+            {"new_id": target_new},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.supersession_approve", check_limit=True
+    )
+
+
+@router.post("/sense-making/supersessions/{transition_id}/reject")
+async def post_reject_supersession(
+    transition_id: str,
+    request: Request,
+    req: SupersessionActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Authorized Keep Previous / Reject for a contested supersession (#16672)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.supersession_reject",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .probabilistic_supersession import (
+            reject_supersession_challenge,
+            resolve_transition_endpoints,
+        )
+
+        proj = sdk._get_proj()
+        old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
+        canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
+        if cand_id and not _admit_node(visibility, cand_id):
+            raise SenseMakingNotFoundError(f"Entity not found: {cand_id!r}")
+        item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
+        res = reject_supersession_challenge(
+            sdk,
+            transition_id,
+            actor_id=scoped_org.get("actor_user_id"),
+            reason=req.reason if req else None,
+        )
+        ws_url = build_workspace_url(
+            "entity",
+            canonical_old,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="supersession",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": item_caps, "workspace_url": ws_url},
+            0,
+            "supersession",
+            canonical_old,
+            {"new_id": cand_id},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.supersession_reject", check_limit=True
+    )
+
+
+@router.post("/sense-making/supersessions/{entity_id}/restore")
+async def post_restore_supersession(
+    entity_id: str,
+    request: Request,
+    req: SupersessionActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Authorized Restore as active for a superseded/locked-in node (#16672)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.supersession_restore",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .probabilistic_supersession import (
+            resolve_transition_endpoints,
+            restore_superseded_node,
+        )
+
+        proj = sdk._get_proj()
+        old_id, _cand_id, _label = resolve_transition_endpoints(proj, entity_id)
+        canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
+        item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
+        res = restore_superseded_node(
+            sdk,
+            canonical_old,
+            actor_id=scoped_org.get("actor_user_id"),
+            reason=req.reason if req else None,
+        )
+        ws_url = build_workspace_url(
+            "entity",
+            canonical_old,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="supersession",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": item_caps, "workspace_url": ws_url},
+            0,
+            "supersession",
+            canonical_old,
+            None,
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.supersession_restore", check_limit=True
+    )
+
+
+__all__ = [
+    "_membership_role_for",
+    "_resolve_promotion_authority",
+    "_resolve_read_visibility",
+    "_resolve_write_authority",
+    "router",
+]

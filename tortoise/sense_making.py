@@ -244,6 +244,67 @@ class ReadVisibilityPolicy(Protocol):
         """Return True iff the caller may observe ``entity_id``."""
 
 
+@runtime_checkable
+class PromotionAuthorityPolicy(Protocol):
+    """Auth-free OSS protocol hook for scoped promotion / supersession Lock-In (#16672).
+
+    Self-hosted mode defaults ``can_promote`` to mirror ``can_write``; the private
+    hosted layer injects scoped ``security_bindings`` without storing any ACL
+    edges inside the knowledge graph (#2082).
+    """
+
+    def can_promote(self, entity_id: str) -> bool:
+        """Return True iff the caller may approve/lock-in or restore ``entity_id``."""
+
+
+@runtime_checkable
+class WriteAuthorityPolicy(Protocol):
+    """Auth-free OSS protocol hook for external writeback authority (#16672).
+
+    Defaults to ``can_writeback: False`` until Wave 3C.1 wires external connector
+    writeback; hosted layers inject scoped ``security_bindings``.
+    """
+
+    def can_writeback(self, entity_id: str) -> bool:
+        """Return True iff the caller may perform external writeback for ``entity_id``."""
+
+
+def resolve_item_capabilities(
+    entity_id: str,
+    *,
+    can_write: bool,
+    promotion_policy: PromotionAuthorityPolicy | None = None,
+    write_authority_policy: WriteAuthorityPolicy | None = None,
+) -> dict[str, bool]:
+    """Resolve per-item ``{can_write, can_promote, can_writeback}`` capabilities.
+
+    - ``can_promote`` delegates to ``promotion_policy`` when supplied, else
+      mirrors ``can_write`` (self-hosted default).
+    - ``can_writeback`` delegates to ``write_authority_policy`` when supplied,
+      else defaults to ``False`` until Wave 3C.1.
+    """
+    can_write_flag = bool(can_write)
+    if promotion_policy is not None:
+        try:
+            can_promote_flag = bool(promotion_policy.can_promote(entity_id))
+        except Exception:
+            can_promote_flag = False
+    else:
+        can_promote_flag = can_write_flag
+    if write_authority_policy is not None:
+        try:
+            can_writeback_flag = bool(write_authority_policy.can_writeback(entity_id))
+        except Exception:
+            can_writeback_flag = False
+    else:
+        can_writeback_flag = False
+    return {
+        "can_write": can_write_flag,
+        "can_promote": can_promote_flag,
+        "can_writeback": can_writeback_flag,
+    }
+
+
 def _admit_node(visibility: ReadVisibilityPolicy | None, entity_id: object) -> bool:
     if not isinstance(entity_id, str) or not entity_id:
         return False
@@ -3161,6 +3222,44 @@ def entity_history_and_sources(
                 params={"id": cur},
             ).result_set
             cur = older_rows[0][0] if older_rows else None
+    elif "Object" in labels_list or "Subject" in labels_list:
+        # #16672 (Wave 2C.2): surface Object/Subject supersededBy revision lineage
+        fam = "Object" if "Object" in labels_list else "Subject"
+        cur_ent: str | None = eid
+        seen_ent: set[str] = set()
+        for _ in range(min(cap, 32)):
+            if not cur_ent or cur_ent in seen_ent or not _admit_node(visibility, cur_ent):
+                break
+            seen_ent.add(cur_ent)
+            erows = g.ro_query(
+                f"MATCH (n:{fam} {{id:$id}}) RETURN labels(n), properties(n) LIMIT 1",
+                params={"id": cur_ent},
+            ).result_set
+            if not erows:
+                break
+            elbls, eprops_raw = erows[0]
+            eprops = dict(eprops_raw or {})
+            proj_ent = _project_node(eprops, list(elbls or [fam]), registry=registry)
+            revisions.append({
+                "id": cur_ent,
+                "title": proj_ent["title"],
+                "status": proj_ent["status"],
+                "terminal": proj_ent["is_terminal"],
+                "superseded_by": eprops.get("supersededBy"),
+                "superseded_at": eprops.get("supersededAt"),
+                "created_at": proj_ent["created_at"],
+                "updated_at": proj_ent["updated_at"],
+            })
+            # Follow predecessor whose supersededBy names this node
+            my_name = eprops.get("name")
+            if not my_name:
+                break
+            prev_rows = g.ro_query(
+                f"MATCH (prev:{fam}) WHERE prev.supersededBy = $name "
+                "RETURN prev.id ORDER BY prev.supersededAt DESC LIMIT 1",
+                params={"name": my_name},
+            ).result_set
+            cur_ent = prev_rows[0][0] if prev_rows else None
 
     # 3. Indicator readings when entity is an indicator (or has linked indicators)
     readings: list[dict[str, Any]] = []
@@ -3272,6 +3371,12 @@ def entity_history_and_sources(
             "showing current belief state and revision windows."
         )
 
+    from .probabilistic_supersession import read_visible_supersession_state
+
+    supersession_state = read_visible_supersession_state(
+        proj, raw_props, visibility=visibility
+    )
+
     return {
         "entity": entity,
         "sources": sources,
@@ -3282,6 +3387,7 @@ def entity_history_and_sources(
         "confidence_history": confidence_history,
         "confidence_history_unavailable": confidence_history_unavailable,
         "confidence_history_note": confidence_history_note,
+        "supersession": supersession_state,
     }
 
 
