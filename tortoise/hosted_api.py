@@ -3387,6 +3387,50 @@ async def _capture_intake_sweep(interval: float) -> None:
                 _logger.exception("capture intake sweep: kick failed for %s", key)
 
 
+def _capture_intake_legacy_graph_ids(
+        org_id: str, graph: str | None) -> dict[str, str]:
+    """Resolve a legacy envelope's record tenant from the control plane.
+
+    A pre-graph-id staged body carries `org_id` and the graph NAME but neither
+    `graph_id` nor `default_graph_id`. Without an id the armed record store
+    cannot name a tenant, so such a body was skipped on every pass forever — a
+    silent loss of accepted work. Read the id from `public.graphs` by
+    `(org_id, namespace=graph)` (never derive it from the name); when the
+    envelope carries no graph name, use the org's active default row.
+
+    Fail-soft `{}`: an unreadable control plane leaves the tenant unnamed and
+    the next sweep retries; the record write path still fails closed.
+    """
+    from tortoise.supabase_control import (
+        default_graph_row_for,
+        get_control_plane,
+        is_supabase_enabled,
+    )
+
+    if not org_id or not is_supabase_enabled():
+        return {}
+    try:
+        cp = get_control_plane()
+        if graph:
+            rows = cp.query(
+                "graphs", select=["id"],
+                filters=[("org_id", "eq", org_id),
+                         ("namespace", "eq", graph)])
+            if rows:
+                graph_id = rows[0].get("id")
+                if graph_id:
+                    return {"graph_id": str(graph_id)}
+            return {}
+        row = default_graph_row_for(cp, org_id)
+        if row and row.get("id"):
+            return {"default_graph_id": str(row["id"])}
+    except Exception as exc:  # fail-closed, retried next pass
+        _logger.warning(
+            "capture intake legacy tenant lookup failed for %s (graph %r): "
+            "%s", org_id, graph, type(exc).__name__)
+    return {}
+
+
 def _capture_intake_recovered_org(org_id: str, graph: str | None,
                                   tenancy: dict) -> dict:
     """The tenant dict a background drain runs with when NO request is resident.
@@ -3540,6 +3584,10 @@ def _capture_intake_enrol_sync() -> int:
         if not str(meta.get("item_id") or "") or not str(meta.get("org_id") or ""):
             continue
         _seen(meta)
+    for (org_id, graph), box in tenancy.items():
+        if box.get("graph_id") or box.get("default_graph_id"):
+            continue
+        box.update(_capture_intake_legacy_graph_ids(org_id, graph))
 
     # One share of the pass's budget per tenant would need a tenant list we do
     # not have; the limit is global and the ordering is oldest-first, so a

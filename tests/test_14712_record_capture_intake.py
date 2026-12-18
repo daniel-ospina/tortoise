@@ -515,6 +515,39 @@ def test_enrolment_enrolls_legacy_body_once_a_later_body_names_tenant(
     }, "the oldest legacy body was dropped instead of enrolled once the tenant was named"
 
 
+def test_legacy_body_without_ids_resolves_graph_from_control_plane(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A lone legacy (graph_id-less) body is resolved, not stranded forever."""
+    import tortoise.supabase_control as supabase_control
+
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+
+    class _CP:
+        def query(self, table, select=None, filters=None):
+            assert table == "graphs"
+            assert ("org_id", "eq", ORG_ID) in filters
+            assert ("namespace", "eq", GRAPH_NAME) in filters
+            return [{"id": GRAPH_ID}]
+
+    monkeypatch.setattr(supabase_control, "get_control_plane", lambda: _CP())
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _FakeSDK(**kw))
+    db = _FakeDB()
+    monkeypatch.setattr(record_serve, "open_record",
+                        lambda record_dsn=None, *a, **kw: db.connect())
+    staging = tmp_path / "staging"
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_STAGE_DIR", str(staging))
+    clock = _Clock()
+    ci.stage_body(
+        str(staging), item_id="item_legacy", org_id=ORG_ID, graph=GRAPH_NAME,
+        session_id="s_legacy", enqueued_at=clock(),
+        payload={"conversation": [{"role": "user", "content": "turn"}]})
+
+    assert ha._capture_intake_enrol_sync() == 1
+    assert set(db.rows) == {(ORG_ID, GRAPH_ID, "item_legacy")}
+
+
 # ── (c) recovered drain binds _record_tenant only when record is armed ──────
 
 def test_recovered_drain_binds_record_tenant_only_when_record_is_armed(
