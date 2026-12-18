@@ -2066,7 +2066,8 @@ FIND_EXT="$(mktemp)"
 extract_driver_funcs "$FIND_EXT" \
   gh_find_open gh_open_dr_snapshot gh_list_open_dr_issues \
   gh_error_snippet gh_open_failure_note gh_search_failure_detail \
-  gh_snapshot_add_issue gh_snapshot_remove_issue
+  gh_snapshot_add_issue gh_snapshot_remove_issue \
+  redact redact_truncate
 run_find() { # kind id open-issues-json — the real gh_find_open + list snapshot, HTTP stubbed
   # NB: the fixture variable must NOT be named `items` — bash scopes dynamically,
   # so a `$items` read inside the stub would resolve to gh_find_open's OWN local
@@ -2134,7 +2135,8 @@ extract_driver_funcs "$SNAP_EXT" \
   gh_find_open gh_open_dr_snapshot gh_list_open_dr_issues \
   gh_error_snippet gh_open_failure_note gh_search_failure_detail \
   gh_snapshot_add_issue gh_snapshot_remove_issue \
-  gh_create_issue gh_request gh_close
+  gh_create_issue gh_request gh_close \
+  redact redact_truncate
 SNAP_DIR="$(mktemp -d)"
 SNAP_CACHE="$SNAP_DIR/snapshot.json"
 SNAP_DETAIL="$SNAP_DIR/detail"
@@ -2262,8 +2264,14 @@ assert_contains "$(snap_fail 500 '{"message":"Server Error"}')" "HTTP 500" \
   "15132b. a 500 failure detail names HTTP 500"
 assert_contains "$(snap_fail 200 'not json at all')" "$SNAP_SENTINEL" \
   "15132b. a malformed 200 body still returns the sentinel"
-assert_contains "$(snap_fail 200 'not json at all')" "HTTP 200 — malformed" \
-  "15132b. a malformed body detail names the HTTP status and malformed response"
+assert_contains "$(snap_fail 200 'not json at all')" "HTTP 200" \
+  "15132b. a malformed body detail names the HTTP status"
+assert_contains "$(snap_fail 200 'not json at all')" "malformed" \
+  "15132b. ... and that the response was malformed"
+assert_not_contains "$(snap_fail 403 '{"message":"connect postgres://u:hunter2@db.internal failed, api_key=abc123xyz"}')" "hunter2" \
+  "15132b. a credential in an error body is redacted from the failure detail"
+assert_not_contains "$(snap_fail 403 '{"message":"connect postgres://u:hunter2@db.internal failed, api_key=abc123xyz"}')" "abc123xyz" \
+  "15132b. ... and the key value is redacted too"
 assert_contains "$(snap_fail 200 '{"message":"API rate limit exceeded"}')" "$SNAP_SENTINEL" \
   "15132b. a non-array JSON error body (no items array) returns the sentinel"
 assert_contains "$(snap_fail 000 '')" "$SNAP_SENTINEL" \
@@ -2299,14 +2307,16 @@ SNAP_LIST_BODY="$(python3 -c 'import json;print(json.dumps([{"number":2000+i,"ti
 SNAP_LIST_CODE=200
 assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
   "15132c. a full page at the page cap fails closed (no truncated snapshot)"
-assert_contains "$(snap_run 'gh_search_failure_detail')" "exceeded 1 pages" \
+assert_match "$(snap_run 'gh_search_failure_detail')" 'exceeded 1 pages?' \
   "15132c. ... and the detail names the page cap"
 : > "$SNAP_CACHE"; : > "$SNAP_COUNT"; SNAP_LIST_BODY=""
 SNAP_PAGE_CAP=abc
 assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
   "15132c. a non-numeric GH_OPEN_LIST_PAGE_CAP fails closed (never a silent empty snapshot)"
-assert_contains "$(snap_run 'gh_search_failure_detail')" "not a positive page count" \
+assert_contains "$(snap_run 'gh_search_failure_detail')" "GH_OPEN_LIST_PAGE_CAP" \
   "15132c. ... and names the bad knob"
+assert_contains "$(snap_run 'gh_search_failure_detail')" "abc" \
+  "15132c. ... quoting the offending value"
 assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "0" \
   "15132c. ... with zero list requests (no partial walk)"
 SNAP_PAGE_CAP=0

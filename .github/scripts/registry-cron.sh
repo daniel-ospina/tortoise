@@ -728,18 +728,22 @@ gh_request() { # <method> <path> [curl args…] -> body on stdout; 0 ONLY on 2xx
 
 # Brief, non-secret diagnostic from a GitHub error body: the `.message` field
 # when the body is JSON, else a short raw snippet. Never echoes a credential —
-# token-like runs are scrubbed before the text can reach an Actions log line.
+# the diagnostic runs through the driver's ONE redactor (`redact_truncate`,
+# which REDACT-BEFORE-TRUNCATES so a secret cannot be cut into a sub-threshold
+# fragment that escapes the run rules; a local regex after `cut` leaked URL
+# userinfo, `key=value` and `Bearer` shapes).
 gh_error_snippet() { # <file> -> one-line snippet on stdout
-  local f="$1" msg=""
+  local f="$1" msg="" max=160
   if jq -e . "$f" >/dev/null 2>&1; then
     # a JSON body: only GitHub's `.message` is the diagnostic (a JSON array or
     # an object with no message is not an error document — render no snippet)
-    msg="$(jq -r '.message // empty' "$f" 2>/dev/null | tr '\n\r\t' '   ' | cut -c1-160 || true)"
+    msg="$(jq -r '.message // empty' "$f" 2>/dev/null || true)"
   else
-    msg="$(tr '\n\r\t' '   ' < "$f" 2>/dev/null | cut -c1-120 || true)"
+    msg="$(cat "$f" 2>/dev/null || true)"
+    max=120
   fi
   [ -n "$msg" ] || return 0
-  printf '%s' "$msg" | sed -E 's/[A-Za-z0-9+/_.=-]{20,}/<redacted>/g' 2>/dev/null || true
+  redact_truncate "$msg" "$max"
 }
 gh_open_failure_note() { # <detail> -> write the per-run failure detail (no stdout: safe inside $(…))
   local f="${GH_OPEN_SNAPSHOT_DETAIL:-${TMPDIR:-/tmp}/registry-cron-open-$$.detail}"
