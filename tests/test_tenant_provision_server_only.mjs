@@ -399,6 +399,47 @@ try {
     "      (success body: org_id=" + okBody.org_id + " api_key=" + okBody.api_key.slice(0, 10) + "…)"
   );
 
+  // ── #16812: shared free-text organization display-name parity ──────────
+  // The same corpus is checked by the dashboard JS and Python suites.
+  const orgCorpus = JSON.parse(
+    readFileSync(join(REPO_ROOT, "tests/fixtures/org_display_name_corpus.json"), "utf8")
+  );
+  const FORBIDDEN_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+  __setRpcResult({ error: null });
+  const namedRes = await check(
+    "POST org_name Ben O'Hara → 201 preserved verbatim",
+    call("POST", jwtHeaders, JSON.stringify({ user_id: USER_ID, email: EMAIL, org_name: "Ben O'Hara" })),
+    201
+  );
+  assert.equal((await namedRes.json()).org_name, "Ben O'Hara", "valid free-text org_name must be preserved verbatim");
+  for (const valid of orgCorpus.valid) {
+    const res = await call("POST", jwtHeaders, JSON.stringify({ user_id: USER_ID, email: EMAIL, org_name: valid }));
+    assert.equal(res.status, 201, `valid org_name ${JSON.stringify(valid)} → 201`);
+    const body = await res.json();
+    assert.equal(body.org_name, valid.normalize("NFC").trim(),
+      `valid org_name ${JSON.stringify(valid)} must be preserved (NFC/trimmed), got ${JSON.stringify(body.org_name)}`);
+  }
+  for (const invalid of orgCorpus.invalid) {
+    // invalid/absent override falls back safely (201, sanitized) and never
+    // leaks a control character into the stored display name
+    const res = await call("POST", jwtHeaders, JSON.stringify({ user_id: USER_ID, email: EMAIL, org_name: invalid }));
+    assert.equal(res.status, 201, `invalid org_name ${JSON.stringify(invalid)} must fall back (201), not 500`);
+    const body = await res.json();
+    assert.ok(body.org_name, "fallback must produce a non-empty org name");
+    assert.equal(FORBIDDEN_CONTROL.test(body.org_name), false,
+      `fallback org name leaked a control char: ${JSON.stringify(body.org_name)}`);
+    assert.notEqual(body.org_name, invalid.normalize("NFC").trim(),
+      `invalid org_name ${JSON.stringify(invalid)} must be rejected (fallback), not accepted`);
+  }
+  // display_name fallback preserves valid punctuation/Unicode instead of
+  // slugifying apostrophes/Unicode to `-` (lowercasing kept for back-compat)
+  __setJwtUser({ id: USER_ID, email: EMAIL, user_metadata: { display_name: "Ben O'Hara" } });
+  const dnAposRes = await call("POST", jwtHeaders, BODY);
+  assert.equal(dnAposRes.status, 201, "display_name with apostrophe → 201");
+  assert.equal((await dnAposRes.json()).org_name, "ben o'hara",
+    "display_name fallback must preserve the apostrophe (no slugify)");
+  __setJwtUser({ id: USER_ID, email: EMAIL, user_metadata: { display_name: "Test" } });
+
   // ── Phase 4: identity match (#802) + payload type guards (#1111) ──────
   await check(
     "POST authenticated, target mismatch (user A mints for user B) → 403",

@@ -39,7 +39,10 @@ class TestTeamCRUD:
         result = sdk._org_create("acme-corp")
         assert result["name"] == "acme-corp"
         assert result["api_key"].startswith("tt_")
-        assert result["graph_name"] == "org_acme-corp"
+        # #16812: the physical graph namespace derives from the opaque minted
+        # id, never from the user-typed display name
+        assert result["graph_name"] == f"org_{result['id']}"
+        assert result["graph_name"] != "org_acme-corp"
         assert result["id"]
 
         # Verify in registry graph

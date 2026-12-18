@@ -103,6 +103,13 @@ from tortoise.capture_receipts import (
 # lane's callers and `tests/test_hosted_aboutobject_journal_4240.py` use —
 # keeps working, and there is still exactly ONE derivation.
 from tortoise.config import _resolve_event_log_path
+from tortoise.display_names import (
+    FORBIDDEN_DISPLAY_CONTROL_RE,
+    DisplayNameError,
+    clean_graph_display_name,
+    normalize_org_display_name,
+    org_display_name_error,
+)
 from tortoise.embed_metering import (  # #4488: pure-ASGI encode-work flusher
     EmbedMeteringMiddleware as _EmbedMeteringMiddleware,
 )
@@ -10510,11 +10517,13 @@ async def provision_tenant(request: Request):
     # pass provision but fail every downstream _make_sdk(namespace=...) call).
     # org_name is display-only — spaces allowed.
     _id_pattern = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')
-    _name_pattern = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,63}$')
     if not _id_pattern.match(org_id):
         raise HTTPException(status_code=400, detail="Invalid org_id format")
-    if not _name_pattern.match(org_name):
+    # #16812: org_name is free-text display metadata (shared org display-name
+    # rule); org_id above stays strict because it feeds graph namespaces.
+    if org_display_name_error(org_name) is not None:
         raise HTTPException(status_code=400, detail="Invalid org_name format")
+    org_name = normalize_org_display_name(org_name)
 
     sdk = _make_sdk(namespace="registry")
     now = datetime.now(UTC).isoformat()
@@ -10680,7 +10689,12 @@ def _clean_key_label(value: object) -> str | None:
     failing the mint/rename."""
     if value is None:
         return None
-    s = str(value).strip()
+    # #16812: labels are free-text display metadata — replace invisible/framing
+    # control chars (C0/DEL/C1/line-sep/BiDi) with a space, then NFC-normalize,
+    # trim, and clamp by code points (Python len/str slice are code points).
+    s = unicodedata.normalize(
+        "NFC", FORBIDDEN_DISPLAY_CONTROL_RE.sub(" ", str(value)))
+    s = s.strip()
     return s[:KEY_NAME_MAX] if s else None
 
 
@@ -16637,7 +16651,10 @@ class NewOrgCheckoutRequest(BaseModel):
     """#2789: POST /v1/billing/checkout/new-org body — the intended org name
     plus the plan's server-side price id. The org does not exist yet; the name
     is validated exactly like POST /v1/organizations (the same 64-char/pattern rule)."""
-    name: str = Field(..., min_length=1, max_length=64)
+    # #16812: no max_length here — the shared display-name rule trims first and
+    # bounds by 64 code points, so this endpoint cannot disagree with
+    # POST /v1/organizations on padded/Unicode names.
+    name: str = Field(..., min_length=1)
     price_id: str = Field(..., min_length=1, max_length=128)
 
 
@@ -37580,15 +37597,12 @@ async def create_org(body: dict, user: dict = Depends(get_current_user)):  # noq
     owns the org — membership user_id=JWT sub, role owner/active, exactly
     like the registry membership_create). The registry path (sdk.org_create
     + membership_create) stays for selfhost."""
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="Organization name required")
-    if len(name) > 64:
-        raise HTTPException(status_code=422, detail="Organization name must be ≤ 64 characters")
-    import re as _re
-    # spaces are now allowed in org names (onboarding wizard needs them)
-    if not _re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$", name):
-        raise HTTPException(status_code=422, detail="Invalid organization name")
+    # #16812: free-text display name (shared org display-name rule on
+    # tortoise.display_names; mirrors dashboard orgNameError and tenant-provision).
+    try:
+        name = normalize_org_display_name(body.get("name"))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
 
     # #1954: the 429/409/402 gates + provision are read-then-write — the
     # whole check+provision runs under the per-user lock so a concurrent
@@ -38143,7 +38157,9 @@ async def _create_org_registry_lane(sdk, name: str, user: dict) -> dict:
                 if _is_owner:
                     _replay = {
                         "org_id": _dup_id,
-                        "graph_name": _dup_graph or f"org_{name}".replace(" ", "_"),
+                        # #16812: never derive a fallback namespace from user
+                        # display text; the opaque id is the namespace source.
+                        "graph_name": _dup_graph or f"org_{_dup_id}",
                         "tier": _dup_tier or "free",
                     }
         if _replay is None:
@@ -38854,9 +38870,11 @@ async def create_org_graph(org_id: str, body: dict,
     arm states one-level-deep as the PROPERTY it is (a minted key is not
     defective; it is a per-graph capability by design), because a builder who
     reads it as "my key is broken" retries the same call."""
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="name required")
+    try:
+        name = clean_graph_display_name(body.get("name"))
+    except DisplayNameError as e:
+        _detail = "name required" if e.code == "required" else str(e)
+        raise HTTPException(status_code=422, detail=_detail) from None
     if key_ctx.get("org_id") != org_id:
         # Cross-org key → 404 (no existence oracle, P1 #6).
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -38945,9 +38963,14 @@ async def create_graph(body: dict, request: Request,
     unauthorised namespace fails the CREATION (rolled back, 422) rather than
     a follow-up call."""
     org_id = body.get("org_id")
-    name = (body.get("name") or "").strip()
-    if not org_id or not name:
+    if not org_id:
         raise HTTPException(status_code=422, detail="org_id and name required")
+    try:
+        name = clean_graph_display_name(body.get("name"))
+    except DisplayNameError as e:
+        _detail = ("org_id and name required" if e.code == "required"
+                   else str(e))
+        raise HTTPException(status_code=422, detail=_detail) from None
     # Parse BEFORE any write, so a malformed pack set leaves nothing behind.
     # Catalog membership is deliberately NOT checked here — the write core is
     # the single authority (see :func:`_pack_entries_from_body`).
@@ -39071,10 +39094,7 @@ class GraphPatch(BaseModel):
             return v
         if not isinstance(v, str):
             raise ValueError("name must be a string")
-        v = v.strip()
-        if not v:
-            raise ValueError("name must not be empty")
-        return v
+        return clean_graph_display_name(v)
 
     @model_validator(mode="after")
     def _at_least_one(self):
@@ -44069,11 +44089,11 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
 
     Stored ``graph_name`` wins VERBATIM over the ``org_{org_id}`` fallback —
     the stored name is canonical for export (code-review P1, PR #873). Since
-    #1903 all provision paths (provision_tenant — selfhost-only, 503 in
-    Supabase mode — register_user, agent_signup, and the Supabase-lane
-    create_org + onboarding sub-org) mint ``org_{org_id}``; only the
-    registry lane (sdk.org_create) still stores ``org_{name}`` (#2023).
-    Exporting the wrong graph would silently return an empty dump.
+    All provision paths (provision_tenant, register_user, agent_signup, the
+    Supabase-lane create_org + onboarding sub-org, and the registry lane's
+    sdk._org_create since #16812) mint ``org_{org_id}``/``org_{tid}``; legacy
+    stored rows may still carry ``org_{name}``/``team_{name}``. Exporting the
+    wrong graph would silently return an empty dump.
 
     Returns a FULL graph name — ``org_{x}``, a custom ``org_{tid}_{gid}``, or
     the pre-rename ``team_{x}`` — NOT an SDK namespace: the caller must
@@ -47018,8 +47038,8 @@ def _org_graph_names(org_id: str, graph_name: str | None = None) -> list[str]:
     """EVERY data-plane graph name this org owns — the deprovision list (#13205).
 
     Why this exists. An org's data plane is not one graph. The default graph is
-    ``organizations.graph_name`` (``org_{org_id}``, or the pre-#3543
-    ``team_{org_id}``, or the registry lane's ``org_{name}``), and every custom
+    ``organizations.graph_name`` (``org_{org_id}``, a legacy pre-#3543
+    ``team_{org_id}`` or legacy registry ``org_{name}``), and every custom
     graph ``_provision_graph`` / ``insert_graph`` mints is a SEPARATE physical
     graph named ``org_{org_id}_{gid}``. The purge used to drop exactly ONE name
     (the stored default), so a hard-deleted org left its custom graphs — and
@@ -54075,12 +54095,12 @@ async def create_onboarding_org(body: dict,
     resolves memberships by the session user's user_id, which the
     NULL-user identity row never matched — no key, no claim, no list, no
     delete. The registry path stays for selfhost."""
-    name = (body.get("name") or "").strip()
-    if not name or len(name) > 64:
-        raise HTTPException(status_code=400, detail="name is required (max 64 chars)")
-    import re
-    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$", name):
-        raise HTTPException(status_code=400, detail="Invalid organization name")
+    try:
+        name = normalize_org_display_name(body.get("name"))
+    except DisplayNameError as e:
+        _detail = ("name is required (max 64 chars)" if e.code == "required"
+                   else str(e))
+        raise HTTPException(status_code=400, detail=_detail) from None
     # #1748: the session user owns the sub-org. Session JWT →
     # session_user_id (get_current_org_session); key-auth → created_by
     # (the key creator's user UUID — session-minted bootstrap/recovery
@@ -62823,14 +62843,13 @@ def _new_org_collision_name(org_name: str, org_id: str) -> str:
     checkout — the pre-check cannot see the future (someone else took the name
     between payment intent and webhook).
 
-    Must stay legal in BOTH lanes, so NO parentheses (the registry SDK's
-    validator is ``^[a-zA-Z0-9][a-zA-Z0-9_ -]*$`` and it rejects them — a
-    paren suffix would make the retry raise forever and strand a paying
-    customer), first char still alphanumeric, and <= 64 chars. 8 id chars (32
-    bits) of entropy keeps a *second* collision vanishingly unlikely; if one
-    did happen the raise surfaces as a 500 + ops log rather than silently
-    stranding money.
-    """
+    #16812: ``org_name`` is validated by the shared free-text display-name
+    rule in BOTH lanes (<= 64 Unicode code points, no control chars). The
+    suffix is a space plus 8 id chars, and Python str slicing is by code point
+    so a non-BMP name never splits a surrogate. 8 id chars (32 bits) of
+    entropy keeps a *second* collision vanishingly unlikely; if one did happen
+    the raise surfaces as a 500 + ops log rather than silently stranding
+    money."""
     suffix = str(org_id or "")[:8]
     return f"{org_name[: 63 - len(suffix)].rstrip()} {suffix}"
 
@@ -62921,13 +62940,14 @@ async def billing_checkout_new_org(body: NewOrgCheckoutRequest, user: dict = Dep
 
     SESSION auth (get_current_user), not org auth — the whole point of the
     endpoint is that there is no org yet."""
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="Team name required")
-    import re as _re
-    # Name rule shared with POST /v1/organizations (spaces allowed; the same charset).
-    if not _re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$", name):
-        raise HTTPException(status_code=422, detail="Invalid team name")
+    # #16812: shared free-text org display-name rule (POST /v1/organizations).
+    try:
+        name = normalize_org_display_name(body.name)
+    except DisplayNameError as e:
+        _detail = ("Team name required" if e.code == "required"
+                   else str(e).replace("organization name", "team name")
+                   .replace("Organization name", "Team name"))
+        raise HTTPException(status_code=422, detail=_detail) from None
     return await asyncio.to_thread(_billing_checkout_new_org_sync, user, name, body.price_id)
 
 

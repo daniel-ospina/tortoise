@@ -273,21 +273,60 @@ Deno.serve(async (req: Request) => {
     // (never 500s) so a stale caller cannot regress. An override that passes
     // the regex needs NO further sanitization and keeps its case ("Acme" stays
     // "Acme" — code-review P3: the display-name fallback keeps lowercasing).
-    const bodyOrgName =
-      typeof body.org_name === "string" ? body.org_name.trim() : "";
-    const ORG_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$/;
+    // #16812: shared free-text organization display-name rule (mirrored in
+    // tortoise/display_names.py and website/apps/dashboard/src/wizardFlow.js;
+    // parity corpus tests/fixtures/org_display_name_corpus.json): NFC+
+    // trim, non-empty, <=64 Unicode code points, reject C0/DEL/C1/line/BiDi
+    // controls; allow apostrophes/punctuation/all printable Unicode.
+    const ORG_NAME_MAX = 64;
+    const ORG_NAME_CONTROL_RE =
+      /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/;
+    const hasLoneSurrogate = (s: string): boolean => {
+      for (let i = 0; i < s.length; i += 1) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff) {
+          const next = s.charCodeAt(i + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+          i += 1;
+        } else if (c >= 0xdc00 && c <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const nfcOrgName = (value: unknown): string =>
+      String(value ?? "").normalize("NFC");
+    // Returns the trimmed valid name, else null — parity with
+    // tortoise/display_names.py::org_display_name_error_code (control chars
+    // are checked BEFORE trimming, so an edge line-separator is rejected too).
+    const orgNameOrNull = (raw: string): string | null => {
+      if (ORG_NAME_CONTROL_RE.test(raw) || hasLoneSurrogate(raw)) return null;
+      const trimmed = raw.trim();
+      if (!trimmed || [...trimmed].length > ORG_NAME_MAX) return null;
+      return trimmed;
+    };
+    const bodyOrgNameRaw =
+      typeof body.org_name === "string" ? body.org_name : "";
+    const bodyOrgName = orgNameOrNull(nfcOrgName(bodyOrgNameRaw));
     let safeName = "";
-    if (bodyOrgName && ORG_NAME_RE.test(bodyOrgName)) {
+    if (bodyOrgName !== null) {
       safeName = bodyOrgName;
     } else {
       const rawName = display_name || email.split("@")[0];
-      const orgName = rawName
-        .toLowerCase()
-        .replace(/[^a-zA-Z0-9_-]/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .substring(0, 64) || "user";
-      // Ensure starts with alphanumeric per Organization.name regex
-      safeName = /^[a-zA-Z0-9]/.test(orgName) ? orgName : `u-${orgName}`;
+      // Preserve a valid free-text display_name (punctuation/Unicode intact);
+      // only genuinely invalid values are slugified to a safe fallback.
+      const candidate = orgNameOrNull(nfcOrgName(rawName));
+      if (candidate !== null) {
+        safeName = candidate.toLowerCase();
+      } else {
+        const slugged = nfcOrgName(rawName)
+          .toLowerCase()
+          .replace(ORG_NAME_CONTROL_RE, " ")
+          .replace(/[^a-zA-Z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .substring(0, ORG_NAME_MAX) || "user";
+        safeName = slugged;
+      }
     }
 
     // Generate a DETERMINISTIC org_id per user — SHA-256(user_id) truncated

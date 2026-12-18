@@ -14394,10 +14394,11 @@ def bare_tenant_id(value: str) -> str:
     spelling, still not one any lookup derives. Stripping stops at a value that
     would become empty (``"org_"`` is a name, not a prefix of anything).
 
-    Not applied to a DISPLAY name: ``org_create`` composes from the org's
-    human-chosen name (``org_{name}``), and a name that happens to begin
-    ``org_`` there is a name, not a double prefix. This helper is for the
-    id / namespace seam, where the input is meant to be the bare 26-hex id.
+    Not applied to a DISPLAY name: since #16812 every lane (including the
+    registry SDK's ``_org_create``) mints the namespace from the opaque org
+    id (``org_{tid}``), and a legacy stored row whose ``graph_name`` happens
+    to begin ``org_`` is returned verbatim, not stripped. This helper is for
+    the id / namespace seam, where the input is meant to be the bare id.
     """
     while True:
         for prefix in _TENANT_GRAPH_PREFIXES:
@@ -66857,8 +66858,9 @@ class TortoiseSDK:
                     mint_key: bool = True, owner_user_id: str | None = None) -> dict:
         """Create an org with its own graph namespace.
 
-        Writes to the control_plane registry graph. Creates a tenant
-        graph (org_{name}) for Point/Operator storage.
+        Writes to the control_plane registry graph. Creates an opaque tenant
+        graph (``org_{tid}``) for Point/Operator storage — user-typed display
+        names never enter a graph namespace (#2779/#16812).
 
         Returns {name, graph_name, api_key, id} on first creation; on an
         idempotent re-call (same idempotency_key) returns
@@ -66888,39 +66890,52 @@ class TortoiseSDK:
         this method. Selfhost + embedded (where this SDK runs) have no
         Supabase control plane — the registry IS the control plane there.
         """
-        import re, uuid  # noqa: E401, I001
+        import uuid  # noqa: I001
         from datetime import datetime, timezone
         from tortoise.auth import hash_api_key
+        from tortoise.display_names import (
+            DisplayNameError,
+            normalize_org_display_name,
+        )
         from .exceptions import ControlPlaneError
 
-        # Input validation
-        if not name or not name.strip():
-            raise ControlPlaneError("Team name must not be empty")
-        if len(name) > 64:
-            raise ControlPlaneError("Team name must be 64 characters or fewer")
-        if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9_ -]*$', name):
+        # #16812: free-text display name (shared org display-name rule); the
+        # physical namespace below derives from the opaque minted id, never
+        # from user-typed text (#2779).
+        try:
+            name = normalize_org_display_name(name)
+        except DisplayNameError as e:
+            if e.code == "required":
+                raise ControlPlaneError("Team name must not be empty") from None
+            if e.code == "too_long":
+                raise ControlPlaneError(
+                    "Team name must be 64 characters or fewer") from None
             raise ControlPlaneError(
-                f"Invalid team name: {name!r}. Use alphanumeric, hyphens, underscores, spaces."
-            )
+                f"Invalid team name: {name!r}. Must be text without "
+                "control characters.") from None
 
-        graph_name = f"org_{name}".replace(' ', '_')
         proj = self._get_proj()
         reg = self._get_registry()
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
-        # Idempotency — check registry graph for existing org
+        # Idempotency — check registry graph for existing org. Return the
+        # STORED graph_name so a legacy row (created before #16812) keeps its
+        # existing namespace; never mutate an existing org's graph_name.
         if idempotency_key:
             existing = reg.query(
-                "MATCH (t:Team {idempotency_key:$ik}) RETURN t.id, t.name",
+                "MATCH (t:Team {idempotency_key:$ik}) "
+                "RETURN t.id, t.name, t.graph_name",
                 params={"ik": idempotency_key},
             ).result_set
             if existing:
                 row = existing[0]
+                stored_graph = row[2] if len(row) > 2 else None
                 # #1710: return NO api_key here — a key minted at the top of
                 # the function is never hashed/persisted on this branch, so
                 # returning it handed callers a dead key that fails auth on
                 # first use. The plaintext belongs to the original creation.
-                return {"name": name, "graph_name": graph_name,
+                return {"name": name,
+                        "graph_name": stored_graph or f"org_{row[0]}",
                         "id": row[0], "existing": True}
 
         # Mint the key only on the CREATE path (after the idempotency check)
@@ -66943,6 +66958,10 @@ class TortoiseSDK:
             raise ControlPlaneError(f"Team {name!r} already exists")
 
         tid = ulid()
+        # #16812: mint the opaque id FIRST, then derive the physical graph
+        # namespace from it (matching the Supabase lane's org_{org_id}). No
+        # display-name character ever reaches a graph identifier / journal key.
+        graph_name = f"org_{tid}"
         # Tier-driven limits from product/pricing.json (decision 1d) — no max_orgs
         # field: multi-org is a user-level capability, NOT a tier limit.
         from tortoise.pricing import tier_limits
@@ -66975,7 +66994,7 @@ class TortoiseSDK:
             )
         try:
             # #9157: the eager-init CREATE is issued on a §17.1 GUARDED handle
-            # bound to org_{name} (the projection itself is bound to another
+            # bound to the minted org_{tid} namespace (the projection itself is bound to another
             # graph), through `_os.run_eager_init` — the declared route. Before
             # this, `proj.db.select_graph(graph_name).query(...)` was §17.1's
             # escape (3): one hop below every door, so the write was
@@ -67005,7 +67024,7 @@ class TortoiseSDK:
                 prior_fork = None
                 if prior_ids:
                     try:
-                        # registry graphs are org_{name} — resolve the
+                        # registry graphs are org_{tid} (legacy: org_{name}) — resolve the
                         # earliest prior org's graph before reading its fork.
                         _prior = reg.query(
                             "MATCH (t:Team {id:$id}) RETURN t.graph_name",
@@ -67023,7 +67042,7 @@ class TortoiseSDK:
                 "CREATE (:TeamMeta {name:$name, created:$now})",
                 {"name": name, "now": now},
                 org_id=tid, fork=init_fork, compact=init_compact)
-            # #3390 WRITE-AHEAD: journal the intended org_{name} graph
+            # #3390 WRITE-AHEAD: journal the intended org_{tid} graph
             # BEFORE the TeamMeta CREATE that materializes it. The old order
             # (CREATE then journal) left an UNOWNED graph whenever the
             # process died in the gap — no live peer could attribute it, so a
@@ -67085,7 +67104,10 @@ class TortoiseSDK:
         import uuid as _uuid  # noqa: I001
         import hashlib as _hashlib
         from datetime import datetime, timezone as _tz
+        from tortoise.display_names import clean_graph_display_name
         from tortoise.supabase_control import is_supabase_enabled
+        # #16812: shared graph display-name rule on the SDK write door too.
+        name = clean_graph_display_name(name)
         if is_supabase_enabled():
             # Deterministic per-(org, name) id — stable across calls so a
             # re-created graph maps to the same display key; namespace shape
@@ -67427,6 +67449,9 @@ class TortoiseSDK:
                 "update_memory_graph needs at least one field to change — "
                 "pass name=... and/or recording=... (recording=None CLEARS "
                 "the override; omitting it leaves the field untouched)")
+        if name is not None:
+            from tortoise.display_names import clean_graph_display_name
+            name = clean_graph_display_name(name)  # #16812 shared rule
         # The `_Unset` annotation narrows the TYPE; this is the runtime half, and the
         # half that matters: `sdk.py` defers annotations (`from __future__ import
         # annotations`), so the annotation is a STRING to the interpreter and mypy's

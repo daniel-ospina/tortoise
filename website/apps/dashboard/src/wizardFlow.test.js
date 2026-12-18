@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
   WIZARD_STEPS, WIZARD_FORK_OPTIONS, BUILD_CATALOG_PLACEHOLDER,
-  resolveBuildCatalog, orgNameError, LEGACY_LABELS, forkStepState,
+  resolveBuildCatalog, orgNameError, orgNameCollisionPrefix, LEGACY_LABELS, forkStepState,
   durableKeyName,
   forkAnswerChangeable,
   wizardStageLabel, wizardStepSub, wizardStepAnnouncement,
@@ -110,13 +110,33 @@ test('resolveBuildCatalog prefers the registry payload and falls back offline (W
   }
 })
 
-test('DE2E-3: org-name validation — required + charset mirror of the server', () => {
+test('DE2E-3: org-name validation — required + free-text display-name mirror of the server', () => {
   assert.match(orgNameError(''), /required/i)
   assert.match(orgNameError('   '), /required/i)
   assert.match(orgNameError('a'.repeat(65)), /invalid/i)
-  assert.equal(orgNameError('has space'), null)
-  assert.equal(orgNameError('acme'), null)
-  assert.equal(orgNameError('acme-prod_2'), null)
+  assert.match(orgNameError('Ben\x00O\'Hara'), /invalid/i)
+  assert.match(orgNameError('line\nbreak'), /invalid/i)
+  assert.match(orgNameError('bidi\u202e'), /invalid/i)
+  for (const name of [
+    'has space', 'acme', 'acme-prod_2', "Ben O'Hara", 'Ben O\u2019Hara',
+    '\u00d3 h\u00c1ra & Co.', 'Acme, Inc.', '(Acme) + / !', '\u7ec4\u7ec7 \u540d\u79f0',
+    "'Quoted'", '.NET Shop',
+  ]) {
+    assert.equal(orgNameError(name), null, `should accept ${JSON.stringify(name)}`)
+  }
+  assert.equal(orgNameError('\ud83d\ude80'.repeat(64)), null, '64 non-BMP code points allowed')
+  assert.match(orgNameError('\ud83d\ude80'.repeat(65)), /invalid/i)
+})
+
+test('#16812: collision prefix slices 55 Unicode code points (surrogate-safe)', () => {
+  const name = 'a' + '\ud83d\ude80'.repeat(60)
+  const prefix = orgNameCollisionPrefix(name)
+  const lone = /[\uD800-\uDFFF]/
+  const stripped = prefix.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')
+  assert.equal(lone.test(stripped), false, 'prefix must not contain a lone surrogate')
+  assert.equal(Array.from(prefix.trimEnd()).length, 55, 'prefix holds 55 code points')
+  assert.equal(orgNameCollisionPrefix(''), '')
+  assert.equal(orgNameCollisionPrefix('Acme'), 'Acme ')
 })
 
 test('LEGACY_LABELS archived-not-deleted (A0 rollback path, DE2E-1)', () => {
@@ -222,6 +242,19 @@ test('#2325 (review P2): labels never exceed the server\'s 64-char clamp, and th
   const m2 = durableKeyName('a'.repeat(38), date, [m1])
   assert.notEqual(m1, m2, 'long-org same-minute mints must stay distinct')
   assert.ok(m2.length <= 64)
+  // #16812: truncation is by Unicode code points — a surrogate pair is never
+  // split into a lone UTF-16 surrogate. The leading 'a' shifts the 30-code-unit
+  // budget so the pre-fix `slice(0, orgMax)` lands INSIDE a surrogate pair
+  // (discriminating: reverting Array.from leaves a lone surrogate).
+  const lone = /[\uD800-\uDFFF]/
+  const stripPairs = (s) => s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')
+  const emoji = durableKeyName('a' + '\ud83d\ude80'.repeat(40), date)
+  assert.ok(Array.from(emoji).length <= 64, `label ${Array.from(emoji).length} code points > 64: ${emoji}`)
+  assert.ok(emoji.includes('2026-09-06 14:32 UTC'), `date must survive truncation: ${emoji}`)
+  assert.equal(lone.test(stripPairs(emoji)), false, 'no lone surrogate in label')
+  const emoji2 = durableKeyName('a' + '\ud83d\ude80'.repeat(40), date, [emoji])
+  assert.ok(Array.from(emoji2).length <= 64, `collision label ${Array.from(emoji2).length} > 64`)
+  assert.equal(lone.test(stripPairs(emoji2)), false, 'no lone surrogate in collision label')
 })
 
 // #2912 (PR-gate UX P1): the wizard header and the sr-only step announcement

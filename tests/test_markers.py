@@ -578,7 +578,6 @@ ROUTED_SELECT_GRAPH_SITES: dict[str, dict[str, str]] = {
         # only) — a deliberate "considered, nothing to route" entry.
     },
     "test_onboarding_state_split_init.py": {
-        'f"org_{name}"': "endpoint-constrained",  # #2001 W5 eager-init seed probes
         'f"org_{org_id}"': "endpoint-constrained",  # #2001 W5 node read/delete probes
     },
     "test_onboarding_state_split_patch.py": {

@@ -643,6 +643,13 @@ class TestOnboardingTeam:
     def test_org_name_validation(self, client):
         r = client.post("/v1/onboarding/team", json={"name": ""})
         assert r.status_code < 500
+        # #16812: shared free-text org display-name rule
+        r = client.post("/v1/onboarding/team", json={"name": "Ben O'Hara"})
+        assert r.status_code == 200, r.text
+        assert r.json().get("name") == "Ben O'Hara"
+        for bad in ("Bad\x00Name", "line\nbreak", "A" * 65):
+            r = client.post("/v1/onboarding/team", json={"name": bad})
+            assert r.status_code == 400, (bad, r.text)
 
     def test_create_team_then_session_key_mint_registry(self, client):
         """#1748 registry-lane journey (the real #1716 escape hatch):

@@ -1,0 +1,41 @@
+{
+  "_comment": "#16812 shared free-text display-name corpus (JS/TS/Python parity): trimmed non-empty, <=64 Unicode code points, no C0/DEL/C1/line-separator/BiDi controls; ordinary printable Unicode and apostrophes accepted.",
+  "valid": [
+    "Ben O'Hara",
+    "Ben O’Hara",
+    "Ó hÁra & Co.",
+    "Acme, Inc.",
+    "(Acme) + / !",
+    "组织 名称",
+    "Acme 🚀",
+    "'Quoted'",
+    "Jean-Luc Picard",
+    "D'Angelo",
+    "a'",
+    "-leading",
+    ".NET Shop",
+    "E\u0301quipe"
+  ],
+  "invalid": [
+    "",
+    "   ",
+    "\u0000abc",
+    "Ben\u0007O'Hara",
+    "line\nbreak",
+    "tab\there",
+    "del\u007f",
+    "c1\u0085",
+    "sep\u2028",
+    "psep\u2029",
+    "bidi\u202e",
+    "lri\u2066",
+    "pdi\u2069",
+    "\u200bFoo",
+    "Foo\u200e",
+    "\u200fFoo",
+    "\u061cFoo",
+    "\ufeffFoo",
+    "soft\u00adhyphen",
+    "surrogate\ud800"
+  ]
+}

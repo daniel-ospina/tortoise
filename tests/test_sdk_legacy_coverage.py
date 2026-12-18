@@ -172,7 +172,8 @@ class TestTeamCreate:
         result = sdk._org_create("team-alpha")
 
         assert result["name"] == "team-alpha"
-        assert result["graph_name"] == "org_team-alpha"
+        # #16812: namespace derives from the opaque minted id, not the name
+        assert result["graph_name"] == f"org_{result['id']}"
         assert result["api_key"].startswith("tt_")
 
     def test_team_create_namespaces_graph(self, sdk):
@@ -202,7 +203,7 @@ class TestTeamCreate:
         finally:
             org_sdk.close()
 
-    @pytest.mark.parametrize("bad", ["bad name!", "", "x" * 65])
+    @pytest.mark.parametrize("bad", ["Bad\x00Name", "", "x" * 65])
     def test_team_create_rejects_bad_names(self, sdk, bad):
         with pytest.raises(ControlPlaneError):
             sdk._org_create(bad)

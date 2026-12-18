@@ -193,6 +193,12 @@ _SPELLING_SEP = re.compile(r"(?<=\w)[\s_\-\u2013\u2014]+(?=\w)")
 #: Abbreviation periods (``Inc.``, ``Dr.``) and clause commas (``Acme, Inc.``)
 #: following a letter before whitespace or end-of-string (#16607).
 _SPELLING_SOFT_PUNCT = re.compile(r"(?<=[^\W\d_])[.,](?=\s|$)")
+#: #16812: typographic apostrophes (macOS/iOS smart punctuation, U+2018 /
+#: U+2019 / U+02BC) are the same apostrophe as ASCII U+0027 for spelling
+#: equivalence — NFKC does NOT fold them.
+_SPELLING_APOSTROPHES = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u02bc": "'",
+})
 _WHITESPACE = re.compile(r"\s+")
 
 
@@ -265,10 +271,11 @@ def _spelling_equivalence_key(name: object) -> str:
     article, whitespace, inter-word ``_``/``-``/dash separators, and trailing
     abbreviation periods / clause commas like ``Acme, Inc.`` vs ``Acme Inc``)
     while preserving identity-bearing punctuation (``C++`` vs ``C#`` vs ``C``,
-    ``.NET`` vs ``NET``, ``A+`` vs ``A-``, ``50%`` vs ``50``).
+    ``.NET`` vs ``NET``, ``A+`` vs ``A-``, ``50%`` vs ``50``). Typographic
+    apostrophes fold to ASCII ``'`` (#16812).
     """
     raw = "" if name is None else str(name)
-    s = unicodedata.normalize("NFKC", raw).casefold().strip()
+    s = unicodedata.normalize("NFKC", raw.translate(_SPELLING_APOSTROPHES)).casefold().strip()
     stripped = _LEADING_ARTICLE.sub("", s, count=1)
     if stripped != s:
         s = stripped.lstrip(" \t\n\r_")
