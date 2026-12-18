@@ -336,7 +336,7 @@ def test_no_unallowlisted_raw_get_slice_in_the_module():
 #: A synthetic module carrying exactly the two reviewed graph-side slices, so
 #: every branch of `_raw_get_slice_problems` has a positive control below.
 _GRAPH_SIDE_BASELINE = (
-    "def _render_search_results(search):\n"
+    "def _search_results_parts(search):\n"
     "    for p in search['points']:\n"
     "        yield p, p.get('content', '')[:120]\n"
     "    for e in search['events']:\n"
@@ -365,7 +365,7 @@ def test_the_guard_flags_an_ambiguous_allowlisted_function_name():
     """The allowlist key is a BARE function name, so two same-named scopes
     must red rather than silently share the allowance."""
     tree = ast.parse(_GRAPH_SIDE_BASELINE +
-                     "def _render_search_results(other):\n"
+                     "def _search_results_parts(other):\n"
                      "    return other.get('content', '')[:120]\n")
     assert any("is defined 2x" in p
                for p in _raw_get_slice_problems(tree))
@@ -382,7 +382,7 @@ def test_the_guard_flags_a_duplicated_graph_side_slice():
 
 def test_the_guard_flags_a_missing_graph_side_slice():
     tree = ast.parse(
-        "def _render_search_results(search):\n"
+        "def _search_results_parts(search):\n"
         "    for p in search['points']:\n"
         "        yield p, p.get('content', '')[:120]\n")
     assert any("e.get('content', '')[:120] expects 1" in p
