@@ -23559,7 +23559,7 @@ async def create_batch(body: BatchRequest,
                 "the expected spend on this work, not a measured amount.")
         elif est.overage_tokens > 0:
             # ⛔ The MONEY arm's own low end (#14415 recut review, P2). The overage is
-            # priced at $1.00/1M, so any overage below ~5,000 tokens rounds to
+            # priced at $1.50/1M, so any overage below ~3,333 tokens rounds to
             # `$0.00`: printing an exact zero beside a REAL token overage is the same
             # unactionable figure the sibling arms remove, one branch over, and
             # `about 1 tokens` is how a generated sentence tells a customer it was

@@ -30,7 +30,7 @@ renders (#14038 review, P1).
 ⚠️ THE REPORTED GAP, STATED RATHER THAN GLOSSED: there is **no storage add-on
 purchase surface in the product today** — `product/pricing.json` carries the
 rates (`billing.storage.dimensions.graph_storage.overage_price_usd_per_gb_month`
-= $85.00/GB-mo and `postgres_storage` = $0.30/GB-mo) and
+= $100.00/GB-mo and `postgres_storage` = $0.50/GB-mo) and
 `metering.storage_overage_cost_usd` prices a bill, but nothing sells a top-up.
 So the CTA asks a human for capacity, which is what the product can actually
 fulfil; the missing purchase flow is filed separately rather than papered over

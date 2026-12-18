@@ -20,17 +20,17 @@
         "label": "stored data",
         "allowance_key": "max_postgres_storage_bytes",
         "unit": "bytes",
-        "overage_price_usd_per_gb_month": 0.3,
+        "overage_price_usd_per_gb_month": 0.5,
         "scope": "account",
-        "decided_by": "#11758 comment 6807826749 (owner 'ok', 2026-11-08)"
+        "decided_by": "#11758 comment 7854858829 (owner, 2026-12-18; overrides comment 6807826749)"
       },
       "graph_storage": {
         "label": "hot capacity",
         "allowance_key": "max_graph_storage_mb",
         "unit": "MB",
-        "overage_price_usd_per_gb_month": 85.0,
+        "overage_price_usd_per_gb_month": 100.0,
         "scope": "account",
-        "decided_by": "#11758 comment 6807826749 (owner 'ok', 2026-11-08)"
+        "decided_by": "#11758 comment 7854858829 (owner, 2026-12-18; overrides comment 6807826749)"
       }
     },
     "bytes_per_gb": 1000000000,
