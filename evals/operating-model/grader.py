@@ -616,8 +616,10 @@ def grade_positive(
         and (not workspace_url_measured or workspace_url_score >= 0.80)
         and projection["score"] >= 0.80
         and projection.get("goal_cascade", {}).get("score", 0.0) >= 0.80
+        and projection.get("goal_cascade", {}).get("delivery_chain_score", 0.0) >= 1.0
         and projection.get("decisions", {}).get("score", 0.0) >= 0.80
         and projection.get("business_model_blueprint", {}).get("score", 0.0) >= 0.80
+        and projection.get("business_spine", {}).get("score", 0.0) >= 1.0
         and not kind_errors
     )
     return {
@@ -710,13 +712,36 @@ def _grade_projections(
                 len(found_children) / len(expected_children)
                 if expected_children else (1.0 if child_ids else 0.0)
             )
-            score = 0.5 * (1.0 if root_ok else 0.0) + 0.5 * child_score
+            # Wave 3D: multi-hop delivery-chain cascade — the chain must be walked
+            # through the declared `realises`/`serves` relations, not stop at 1 hop.
+            deep_expected = proj_spec.get("delivery_chain") or []
+            deep_found: list[str] = []
+            if deep_expected:
+                deep_cascade = sense_making.goal_cascade_projection(
+                    sdk, goal_node["id"], depth=3
+                )
+                deep_ids = {n.get("id") for n in deep_cascade.get("nodes") or []}
+                deep_found = [
+                    key for key in deep_expected
+                    if (node := matched.get(key)) is not None and node["id"] in deep_ids
+                ]
+            deep_score = (
+                len(deep_found) / len(deep_expected) if deep_expected else 1.0
+            )
+            score = (
+                0.4 * (1.0 if root_ok else 0.0)
+                + 0.3 * child_score
+                + 0.3 * deep_score
+            )
             out["goal_cascade"] = {
                 "score": round(score, 4),
                 "root_ok": root_ok,
                 "nodes": len(cascade.get("nodes") or []),
                 "found_children": found_children,
                 "expected_children": expected_children,
+                "delivery_chain_score": round(deep_score, 4),
+                "delivery_chain_found": deep_found,
+                "delivery_chain_expected": deep_expected,
             }
         except Exception as exc:
             out["goal_cascade"] = {"score": 0.0, "reason": f"{type(exc).__name__}: {exc}"}
@@ -789,10 +814,84 @@ def _grade_projections(
     except Exception as exc:
         out["business_model_blueprint"] = {"score": 0.0, "reason": f"{type(exc).__name__}: {exc}"}
 
+    # Business Spine strict bucket purity (Wave 3D) — a misbucketed goal / rule /
+    # budget / software must redden the eval, never slip past CI.
+    spine_rules = proj_spec.get("spine_buckets") or {}
+    try:
+        spine = sense_making.business_spine_projection(sdk, limit=500)
+        col_by_id: dict[str, str] = {}
+        strip_by_id: dict[str, str] = {}
+        for col in spine.get("columns") or []:
+            for item in col.get("items") or []:
+                col_by_id[item["id"]] = col["id"]
+        for st in spine.get("strips") or []:
+            for item in st.get("items") or []:
+                strip_by_id[item["id"]] = st["id"]
+
+        bucket_errors: list[dict[str, Any]] = []
+        checked = 0
+        # Kind-level invariant: these kinds must NEVER land in `products_features`.
+        forbidden_in_products = {"goal", "strategy", "rule", "budget", "software"}
+        for key, node in matched.items():
+            if node is None:
+                continue
+            bare = _bare_kind(node["kind"])
+            if bare in forbidden_in_products and col_by_id.get(node["id"]) == "products_features":
+                bucket_errors.append({
+                    "key": key,
+                    "kind": node["kind"],
+                    "reason": "forbidden_in_products_features",
+                    "column": "products_features",
+                })
+        for key, rule in spine_rules.items():
+            node = matched.get(key)
+            if node is None:
+                bucket_errors.append({"key": key, "reason": "missing"})
+                continue
+            checked += 1
+            col_id = col_by_id.get(node["id"])
+            strip_id = strip_by_id.get(node["id"])
+            not_column = rule.get("not_column")
+            if not_column and col_id == not_column:
+                bucket_errors.append({
+                    "key": key, "reason": "forbidden_column",
+                    "column": col_id, "forbidden": not_column,
+                })
+            if "column" in rule and col_id != rule["column"]:
+                bucket_errors.append({
+                    "key": key, "reason": "wrong_column",
+                    "expected": rule["column"], "actual": col_id,
+                })
+            if "strip" in rule and strip_id != rule["strip"]:
+                bucket_errors.append({
+                    "key": key, "reason": "wrong_strip",
+                    "expected": rule["strip"], "actual": strip_id,
+                })
+        spine_score = (
+            1.0 if not bucket_errors
+            else max(0.0, 1.0 - len(bucket_errors) / max(1, checked))
+        )
+        out["business_spine"] = {
+            "score": round(spine_score, 4),
+            "checked": checked,
+            "errors": bucket_errors,
+            "columns": {
+                col["id"]: len(col.get("items") or [])
+                for col in spine.get("columns") or []
+            },
+            "strips": {
+                st["id"]: len(st.get("items") or [])
+                for st in spine.get("strips") or []
+            },
+        }
+    except Exception as exc:
+        out["business_spine"] = {"score": 0.0, "reason": f"{type(exc).__name__}: {exc}"}
+
     parts = [
         out["goal_cascade"]["score"],
         out["decisions"]["score"],
         out["business_model_blueprint"]["score"],
+        out["business_spine"]["score"],
     ]
     return {"score": round(sum(parts) / len(parts), 4), **out}
 

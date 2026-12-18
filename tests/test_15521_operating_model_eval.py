@@ -46,6 +46,13 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert positive["scores"]["query_walkability"] == 1.0
     assert positive["scores"]["workspace_url"] == 1.0
     assert positive["scores"]["projections"] == 1.0
+    projections = positive["details"]["projections"]
+    assert projections["business_spine"]["score"] == 1.0
+    assert projections["business_spine"]["errors"] == []
+    assert projections["goal_cascade"]["delivery_chain_score"] == 1.0
+    assert set(projections["goal_cascade"]["delivery_chain_expected"]) <= set(
+        projections["goal_cascade"]["delivery_chain_found"]
+    )
     answer = positive["details"]["query"]["answer"]
     assert "goal_revenue" in answer["found"]
     assert "pain_setup" in answer["found"]
@@ -376,3 +383,67 @@ def test_tier2_mcp_agent_records_an_unlaunchable_agent_as_a_failed_run(monkeypat
         run["positive"].get("passed") is False
         for run in report["summary"]["runs"]
     )
+
+
+def test_spine_misbucketing_and_truncated_delivery_cascade_redden_the_eval(
+    monkeypatch, sdk_factory
+):
+    """Wave 3D: strict Business Spine bucket purity + multi-hop delivery-chain
+    cascade guards must each be able to fail the pass gate on their own."""
+    from tortoise import sense_making
+
+    spec = grader.load_spec()
+    script = json.loads((EVAL_DIR / "fixtures" / "scripted_positive.json").read_text())
+
+    # (a) Bucket-purity guard: if everything is dumped into `products_features`,
+    #     core:goal / core:strategy / core:rule / core:budget / dev:software all
+    #     land there and the eval MUST fail.
+    sdk = sdk_factory()
+    try:
+        run_eval.seed_scripted(sdk, script)
+        monkeypatch.setattr(
+            sense_making,
+            "_classify_spine_bucket",
+            lambda raw_kind, kind_label, layer, meta=None: ("products_features", None),
+        )
+        misbucketed = run_eval._evaluate_positive(sdk, spec)
+    finally:
+        sdk.close()
+    monkeypatch.undo()
+    assert misbucketed["passed"] is False
+    spine = misbucketed["details"]["projections"]["business_spine"]
+    assert spine["score"] < 1.0
+    err_keys = {e["key"] for e in spine["errors"]}
+    assert {
+        "goal_revenue",
+        "strategy_selfserve",
+        "rule_onboarding",
+        "budget_launch",
+        "software_importer",
+    } <= err_keys
+    assert any(
+        e.get("reason") == "forbidden_in_products_features" for e in spine["errors"]
+    )
+
+    # (b) Truncated-cascade guard: with the old one-hop predicate set (no
+    #     realises/serves/produces) the Goal→Feature→Capability→Component chain
+    #     is never walked and the eval MUST fail.
+    sdk = sdk_factory()
+    try:
+        run_eval.seed_scripted(sdk, script)
+        monkeypatch.setattr(
+            sense_making,
+            "_allowed_cascade_predicates",
+            lambda registry: (
+                set(sense_making._DEFAULT_STRUCTURAL_OUT_PREDS),
+                set(sense_making._DEFAULT_STRUCTURAL_IN_PREDS),
+            ),
+        )
+        truncated = run_eval._evaluate_positive(sdk, spec)
+    finally:
+        sdk.close()
+    monkeypatch.undo()
+    assert truncated["passed"] is False
+    goal_cascade = truncated["details"]["projections"]["goal_cascade"]
+    assert goal_cascade["delivery_chain_score"] < 1.0
+    assert "capability_activation" not in goal_cascade["delivery_chain_found"]

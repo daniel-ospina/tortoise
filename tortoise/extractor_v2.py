@@ -279,6 +279,7 @@ EVENTS = {
     "core:meeting": "A meeting event — a gathering that changed or confirmed state",
     "core:experiment": "An experiment event — a test or calibration run with measured results",
     "core:friction": "A friction event — a discovered obstacle, pain point, or workflow failure",
+    "core:milestone": "A milestone event — a dated achievement or checkpoint reached",
 }
 
 # Chain paths use the CANONICAL kind names from the master list (no minting):

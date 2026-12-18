@@ -111,6 +111,7 @@ are patent pending (patent application filed).
 """
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -128,6 +129,8 @@ from .live import (
 from .live import (
     is_terminal_status,
 )
+
+_logger = logging.getLogger(__name__)
 
 __all__ = [
     "BOUNDARY_UNREADABLE",
@@ -155,6 +158,7 @@ __all__ = [
     "normalize_unit",
     "prior_for",
     "record_judgement",
+    "refresh_goal_judgements_for_reading",
     "units_compatible",
 ]
 
@@ -2871,3 +2875,127 @@ def judge_and_record(
         "readingId": judgement.reading.reading_id if judgement.reading else None,
     }
     return result
+
+
+def refresh_goal_judgements_for_reading(
+    sdk: Any,
+    event_id: str,
+) -> list[dict]:
+    """Auto-refresh Goal judgements after an Indicator reading lands (Wave 3D).
+
+    Owner-approved 2026-12-18: when a reading ``:Event`` (``eventKind ==
+    'measurement'``) is recorded or linked ``aboutObject`` against an Indicator
+    that a Goal measures (``measuredBy``) and that carries a Target
+    (``hasTarget``), re-derive the Goal's judgement through
+    :func:`judge_and_record` so live metric changes refresh the derived status
+    for Goal-backed Decisions.
+
+    Fail-soft and non-blocking: every failure is logged and swallowed — the
+    caller's write stands regardless — and only the reading's own indicator
+    chain is examined. Returns the list of judge results (empty when nothing
+    applied).
+    """
+    results: list[dict] = []
+    try:
+        g = sdk._get_proj().g
+        ev_rows = g.ro_query(
+            "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+            "RETURN properties(e) LIMIT 1",
+            params={"eid": event_id},
+        ).result_set
+        if not ev_rows:
+            return results
+        ev_props = dict(ev_rows[0][0] or {})
+        if str(ev_props.get("eventKind") or "").strip().lower() != "measurement":
+            return results
+        eid = ev_props.get("id") or ev_props.get("eventId") or event_id
+
+        ind_rows = g.ro_query(
+            "MATCH (e:Event)-[:aboutObject]->(ind) "
+            "WHERE (e.id = $eid OR e.eventId = $eid) "
+            "AND coalesce(ind.is_operator, false) = false "
+            "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
+            "RETURN DISTINCT coalesce(ind.id, ind.eventId, ind.url) AS iid",
+            params={"eid": eid},
+        ).result_set
+        indicator_ids = [
+            str(row[0]) for row in (ind_rows or ()) if row and row[0]
+        ]
+        if not indicator_ids:
+            return results
+
+        for ind_id in indicator_ids:
+            goal_rows = g.ro_query(
+                "MATCH (g)-[r]->(ind) "
+                "WHERE (ind.id = $iid OR ind.eventId = $iid OR ind.url = $iid) "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "AND (type(r) = 'measuredBy' "
+                "     OR (type(r) = 'IMPL' AND r.label = 'measuredBy')) "
+                "AND coalesce(g.is_operator, false) = false "
+                "AND NOT g:Concept AND NOT g:ConceptScheme AND NOT g:Tag "
+                "RETURN DISTINCT coalesce(g.id, g.eventId) AS gid "
+                "UNION ALL "
+                "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(ind) "
+                "WHERE (ind.id = $iid OR ind.eventId = $iid OR ind.url = $iid) "
+                "AND coalesce(op.label, r.label, '') = 'measuredBy' "
+                "AND coalesce(op.status, 'live') = 'live' "
+                "AND coalesce(op.outdated, false) = false "
+                "AND coalesce(op.direction, r.direction, '->') <> '-' "
+                "AND r.idx >= 1 AND g <> ind "
+                "AND NOT g:Concept AND NOT g:ConceptScheme AND NOT g:Tag "
+                "RETURN DISTINCT coalesce(g.id, g.eventId) AS gid",
+                params={"iid": ind_id},
+            ).result_set
+            goal_ids = [
+                str(row[0]) for row in (goal_rows or ()) if row and row[0]
+            ]
+            if not goal_ids:
+                continue
+
+            def _targets_for(src_id: str) -> list[tuple[str, dict]]:
+                tgt_rows = g.ro_query(
+                    "MATCH (src)-[r]->(t) "
+                    "WHERE (src.id = $sid OR src.eventId = $sid) "
+                    "AND coalesce(r.direction, '->') <> '-' "
+                    "AND (type(r) = 'hasTarget' "
+                    "     OR (type(r) = 'IMPL' AND r.label = 'hasTarget')) "
+                    "AND coalesce(t.is_operator, false) = false "
+                    "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
+                    "RETURN DISTINCT coalesce(t.id, t.eventId) AS tid, "
+                    "       properties(t)",
+                    params={"sid": src_id},
+                ).result_set
+                out: list[tuple[str, dict]] = []
+                for tid, tprops in tgt_rows or ():
+                    if tid:
+                        out.append((str(tid), dict(tprops or {})))
+                return out
+
+            ind_targets = _targets_for(ind_id)
+            for goal_id in goal_ids:
+                targets = ind_targets or _targets_for(goal_id)
+                for _tid, tprops in targets:
+                    try:
+                        target = Target.from_node(tprops)
+                    except Exception:
+                        continue
+                    try:
+                        results.append(
+                            judge_and_record(
+                                sdk,
+                                goal_id=goal_id,
+                                indicator_id=ind_id,
+                                target=target,
+                            )
+                        )
+                    except Exception as exc:
+                        _logger.warning(
+                            "goal judgement auto-refresh failed for goal %s "
+                            "indicator %s: %s", goal_id, ind_id, exc,
+                        )
+    except Exception as exc:
+        _logger.warning(
+            "goal judgement auto-refresh skipped for event %s: %s",
+            event_id, exc,
+        )
+    return results

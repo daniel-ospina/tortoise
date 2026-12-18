@@ -955,6 +955,26 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
       capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
       neighbors: [],
     }
+    const gova = {
+      id: 'gova-1',
+      name: 'Onboarding SLA rule',
+      kind_label: 'Rule',
+      column: null,
+      strip: 'governance_constraints',
+      grounding: {
+        stage: 'established',
+        stage_label: 'Established',
+        score: 0.66,
+        distinct_sources: 2,
+        decision_links: 0,
+        goal_links: 0,
+        freshness_label: 'Steady',
+        how_established_summary: 'Backed by 2 independent sources',
+      },
+      supersession: null,
+      capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
+      neighbors: [],
+    }
     return {
       columns: [
         { id: 'markets_segments', label: 'Markets & Segments', items: [seg], total: 1 },
@@ -965,11 +985,12 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
       strips: [
         { id: 'marketing_positioning', label: 'Marketing & Positioning', items: [chan], total: 1 },
         { id: 'system_architecture', label: 'System Architecture', items: [], total: 0 },
+        { id: 'governance_constraints', label: 'Governance & Constraints', items: [gova], total: 1 },
       ],
-      items: [seg, prod, chan],
-      total_count: 3,
+      items: [seg, prod, chan, gova],
+      total_count: 4,
       contested_count: 1,
-      established_count: 2,
+      established_count: 3,
       emerging_count: 1,
     }
   }
@@ -990,13 +1011,14 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
       />,
     )
 
-    // 4 primary columns + 2 collapsible strips
+    // 4 primary columns + 3 collapsible strips
     expect(screen.getByRole('region', { name: 'Markets & Segments' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Pain Points & Jobs' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Products & Features' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Journeys & Workflows' })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Marketing & Positioning/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /System Architecture/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Governance & Constraints/i })).toBeTruthy()
 
     // Emerging dashed visual cue + Established solid card
     const segBtn = container.querySelector('[data-spine-id="seg-1"]')

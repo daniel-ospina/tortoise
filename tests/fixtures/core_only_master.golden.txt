@@ -39,6 +39,7 @@ EVENTS
 - core:meeting — A meeting event — a gathering that changed or confirmed state
 - core:experiment — An experiment event — a test or calibration run with measured results
 - core:friction — A friction event — a discovered obstacle, pain point, or workflow failure
+- core:milestone — A milestone event — a dated achievement or checkpoint reached
 
 USER-PERSONAL-STATE VOCABULARY (Tier-A classification hint — the VALUE is the fact, retain verbatim; these are NOT kinds: do NOT emit them as entity/event/point kinds)
 - personal_best: A personal record/achievement VALUE — times, distances, scores, quantities ('my personal best 5K time is 27:12'). The VALUE is the fact; retain it verbatim.

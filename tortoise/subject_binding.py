@@ -174,8 +174,11 @@ def subject_kind_names() -> frozenset[str]:
 def is_subject_kind(kind: Any) -> bool:
     """True iff ``kind`` names a DECLARED §5 Subject kind (D2).
 
-    Accepted EXACTLY: either a declared key (``core:team``) or — only when the
-    declared key lives in the ``core:`` namespace — its bare form (``team``).
+    Accepted EXACTLY: either a declared key (``core:team``), its bare form —
+    only when the declared key lives in the ``core:`` namespace (``team``) — or
+    a pack-declared ``:Subject`` subtype (``product-strategy:customer``,
+    ``product-strategy:competitor`` — Wave 3D, owner-approved C2-A4, resolved
+    through the classifier catalog's ``subjects`` section).
     A foreign namespace (``acme:team``, ``pack:role``, ``evil.org:naturalPerson``),
     a leading-colon form (``:team``), a case/whitespace variant of a declared
     key, ``other``, and ``None``/``""`` are all False (T2). Never invent a

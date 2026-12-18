@@ -37,6 +37,11 @@
     {"key": "component_onboarding", "layer": "Object", "kind": "product-strategy:component", "name": "Onboarding service", "aliases": ["onboarding service"], "spine": true},
     {"key": "interface_import", "layer": "Object", "kind": "product-strategy:interface", "name": "Onboarding Import API", "aliases": ["onboarding import api", "import api interface"], "spine": true},
     {"key": "requirement_sso", "layer": "Object", "kind": "product-strategy:requirement", "name": "SSO requirement", "aliases": ["sso requirement", "sso requirements"], "spine": true},
+    {"key": "strategy_selfserve", "layer": "Object", "kind": "core:strategy", "name": "Self-serve growth strategy", "aliases": ["self-serve growth strategy", "self serve growth strategy"], "spine": true},
+    {"key": "rule_onboarding", "layer": "Object", "kind": "core:rule", "name": "Onboarding SLA rule", "aliases": ["onboarding sla rule", "onboarding service level rule"], "spine": true},
+    {"key": "budget_launch", "layer": "Object", "kind": "core:budget", "name": "Q1 launch budget", "aliases": ["q1 launch budget", "first quarter launch budget"], "spine": true},
+    {"key": "software_importer", "layer": "Object", "kind": "dev:software", "name": "Guided importer service", "aliases": ["guided importer service", "guided importer software"], "spine": true},
+    {"key": "infra_importer", "layer": "Object", "kind": "dev:infrastructure", "name": "Import job infrastructure", "aliases": ["import job infrastructure", "importer infrastructure"], "spine": true},
     {"key": "theme_activation", "layer": "Object", "kind": "dev:theme", "name": "Activation and retention", "aliases": ["activation and retention"], "spine": true},
     {"key": "epic_onboarding", "layer": "Object", "kind": "dev:epic", "name": "Self-serve onboarding epic", "aliases": ["self-serve onboarding epic", "self serve onboarding epic"], "spine": true},
     {"key": "issue_importer", "layer": "Object", "kind": "dev:issue", "name": "Implement guided CSV importer", "aliases": ["implement guided csv importer", "guided csv importer issue"], "spine": true},
@@ -59,7 +64,10 @@
         {"from": "feature_onboarding", "predicate": "addresses", "to": "pain_setup"},
         {"from": "feature_onboarding", "predicate": "addresses", "to": "segment_ops"},
         {"from": "usecase_csv", "predicate": "addresses", "to": "feature_onboarding"},
-        {"from": "feature_onboarding", "predicate": "realises", "to": "capability_activation"}
+        {"from": "feature_onboarding", "predicate": "addresses", "to": "goal_revenue"},
+        {"from": "feature_onboarding", "predicate": "realises", "to": "capability_activation"},
+        {"from": "feature_onboarding", "predicate": "serves", "to": "journey_signup"},
+        {"from": "component_onboarding", "predicate": "serves", "to": "feature_onboarding"}
       ]
     },
     {
@@ -86,6 +94,16 @@
         {"from": "epic_onboarding", "predicate": "decomposesInto", "to": "issue_importer"},
         {"from": "issue_importer", "predicate": "implements", "to": "feature_onboarding"}
       ]
+    },
+    {
+      "name": "Governance & Strategy",
+      "edges": [
+        {"from": "strategy_selfserve", "predicate": "addresses", "to": "goal_revenue"},
+        {"from": "rule_onboarding", "predicate": "addresses", "to": "segment_ops"},
+        {"from": "goal_revenue", "predicate": "dependsOn", "to": "budget_launch"},
+        {"from": "component_onboarding", "predicate": "dependsOn", "to": "infra_importer"},
+        {"from": "software_importer", "predicate": "dependsOn", "to": "infra_importer"}
+      ]
     }
   ],
   "query": {
@@ -97,7 +115,21 @@
   "projections": {
     "goal_key": "goal_revenue",
     "cascade_children": ["epic_onboarding", "issue_importer"],
-    "decisions": ["Choose self-serve growth motion"]
+    "delivery_chain": ["feature_onboarding", "capability_activation", "component_onboarding"],
+    "decisions": ["Choose self-serve growth motion"],
+    "spine_buckets": {
+      "goal_revenue": {"not_column": "products_features", "column": null, "strip": null},
+      "strategy_selfserve": {"not_column": "products_features", "column": null, "strip": null},
+      "rule_onboarding": {"not_column": "products_features", "strip": "governance_constraints"},
+      "budget_launch": {"not_column": "products_features", "strip": "governance_constraints"},
+      "software_importer": {"not_column": "products_features", "strip": "system_architecture"},
+      "product_signals": {"column": "products_features"},
+      "segment_ops": {"column": "markets_segments"},
+      "pain_setup": {"column": "pain_points_jobs"},
+      "journey_signup": {"column": "journeys_workflows"},
+      "requirement_sso": {"column": "pain_points_jobs"},
+      "component_onboarding": {"strip": "system_architecture"}
+    }
   },
   "mcp_calls": [
     {"tool": "tortoise_get_entity", "entity": "goal_revenue", "route": "goals"},

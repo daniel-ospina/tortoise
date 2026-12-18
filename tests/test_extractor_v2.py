@@ -4326,6 +4326,8 @@ def _hand_built_master() -> dict:
                                "run with measured results",
             "core:friction": "A friction event — a discovered obstacle, pain "
                              "point, or workflow failure",
+            "core:milestone": "A milestone event — a dated achievement or "
+                              "checkpoint reached",
         },
         "pack_kinds": {
             # Representative only — the core-only render drops the whole

@@ -20,6 +20,7 @@ const DEFAULT_COLUMNS = [
 const DEFAULT_STRIPS = [
   { id: 'marketing_positioning', label: 'Marketing & Positioning', items: [], total: 0 },
   { id: 'system_architecture', label: 'System Architecture', items: [], total: 0 },
+  { id: 'governance_constraints', label: 'Governance & Constraints', items: [], total: 0 },
 ]
 
 function SpineCard({
@@ -139,6 +140,7 @@ export function BusinessSpineView({
   const [expandedStrips, setExpandedStrips] = useState({
     marketing_positioning: false,
     system_architecture: false,
+    governance_constraints: false,
   })
 
   const columns = useMemo(
