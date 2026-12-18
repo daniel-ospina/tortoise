@@ -264,8 +264,13 @@ def test_live_production_restore_requires_exact_confirmation(
         ids = sorted(r[0] for r in graph.query(
             "MATCH (p:Point) RETURN p.id").result_set)
         assert ids == ["p-16802-0", "p-16802-1"], ids
-        assert any(graph_name in r.getMessage()
-                   for r in caplog.records if r.levelno == logging.WARNING)
+        assert any(
+            r.levelno == logging.WARNING
+            and "CONFIRMED" in r.getMessage()
+            and graph_name in r.getMessage()
+            for r in caplog.records), (
+            "the live confirmed restore must emit the operator-CONFIRMED "
+            "audit WARNING naming the target graph")
     finally:
         with contextlib.suppress(Exception):
             graph.delete()
