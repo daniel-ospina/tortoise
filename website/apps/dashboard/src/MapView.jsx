@@ -953,6 +953,11 @@ export function MapView({
     setDriftDrawerEntityId(null)
     setDriftNotice('')
     setDriftError('')
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoToast(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
@@ -1001,6 +1006,11 @@ export function MapView({
     setDriftDrawerEntityId(null)
     setDriftNotice('')
     setDriftError('')
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoToast(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
@@ -1615,6 +1625,11 @@ export function MapView({
     setDriftDrawerEntityId(null)
     setDriftNotice('')
     setDriftError('')
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoToast(null)
     dismissUndoToast()
     clearDrawerQuery()
   }, [dismissUndoToast, clearDrawerQuery])
@@ -2398,6 +2413,9 @@ export function MapView({
           onOpenHistory={handleOpenHistory}
           onOpenConnect={(fromEntity, opts = {}) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            if (routeQuery.drawer === 'drift') clearDrawerQuery()
             setConnectState({
               fromEntity,
               toEntity: opts.toEntity || null,
@@ -2407,6 +2425,9 @@ export function MapView({
           }}
           onMitigateEdge={(edge) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            if (routeQuery.drawer === 'drift') clearDrawerQuery()
             setConnectState({ targetEdge: edge })
           }}
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
