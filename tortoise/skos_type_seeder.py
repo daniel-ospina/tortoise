@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import json
 import logging
 import sys
 import threading
@@ -1521,36 +1522,127 @@ class _SeedConnectionUnsupported(RuntimeError):
 
 
 @lru_cache(maxsize=1)
-def _default_seed_vocabulary_ids() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The shipped scheme IDs (6) and concept IDs (170) the DB probe checks."""
-    events = _default_type_scheme_seed_events()
-    schemes = tuple(
-        ev["id"] for ev in events
-        if ev.get("type") == "ConceptSchemeUpserted")
-    concepts = tuple(
-        ev["id"] for ev in events
-        if ev.get("type") == "ConceptCreated")
-    return schemes, concepts
+def _default_seed_probe_rows() -> tuple[str, str, str]:
+    """The shipped seed rows the DB probe compares against (#13722 Fix 2).
+
+    Built with the SAME row validators the single and batched write paths use
+    (:func:`record_projection._skos_scheme_row` / ``_skos_concept_row`` /
+    ``_skos_link_row``), so the probe cannot drift from what seeding writes.
+    Returned as three JSON arrays for ``jsonb_to_recordset``.
+    """
+    from tortoise.record_projection import (
+        _skos_concept_row,
+        _skos_link_row,
+        _skos_scheme_row,
+    )
+
+    schemes: list[dict[str, Any]] = []
+    concepts: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+    for ev in _default_type_scheme_seed_events():
+        ev_type = ev.get("type")
+        if ev_type == "ConceptSchemeUpserted":
+            row = _skos_scheme_row("", "", ev)
+            schemes.append({
+                "id": row[2], "slug": row[3], "role": row[4],
+                "governance_mode": row[5], "title": row[6],
+                "description": row[7],
+            })
+        elif ev_type == "ConceptCreated":
+            _node_params, p = _skos_concept_row("", "", ev)
+            concepts.append({
+                "node_key": p[2], "scheme_id": p[4], "slug": p[5],
+                "pref_label": p[6], "alt_labels": p[7],
+                "definition": p[8], "status": p[9], "origin": p[10],
+                "pack_id": p[11], "behavior": p[12],
+                "embedding": p[13], "superseded_by": p[14],
+                "superseded_at": (str(p[15]) if p[15] is not None else None),
+                "props": p[16],
+            })
+        elif ev_type == "ConceptLinked":
+            row = _skos_link_row("", "", ev)
+            links.append({
+                "rel_type": row[0], "props": row[1],
+                "src_id": row[2], "tgt_id": row[3],
+            })
+    return json.dumps(schemes), json.dumps(concepts), json.dumps(links)
 
 
-#: ONE tenant-scoped index probe on the two PKs (#13722 Fix 2):
-#: ``public.concept_scheme (org_id, graph_id, id)`` and
-#: ``public.concept (org_id, graph_id, node_key)``. Returns a single boolean.
+#: ONE tenant-scoped probe (#13722 Fix 2): verifies every shipped scheme,
+#: concept AND link row against the stored vocabulary using the SAME overwrite
+#: semantics the seed upserts use. Checking existence alone would let a release
+#: that changes shipped labels/definitions/behaviors/edges leave every existing
+#: tenant stale forever, so each expected row is compared field by field
+#: (COALESCE-guarded columns only fail on a non-null expectation; ``behavior``
+#: only when the shipped payload is non-empty; ``props`` by containment because
+#: the upsert merges). Returns a single boolean.
 _SKOS_DB_PROBE_SQL = (
-    "SELECT ("
-    "(SELECT count(*) FROM public.concept_scheme "
-    " WHERE org_id = %s AND graph_id = %s AND id = ANY(%s::text[])) = %s "
-    "AND "
-    "(SELECT count(*) FROM public.concept "
-    " WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s::text[])) = %s"
-    ") AS seeded"
+    "WITH exp_scheme AS ("
+    " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
+    "  id text, slug text, role text, governance_mode text,"
+    "  title text, description text)),"
+    " exp_concept AS ("
+    " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
+    "  node_key text, scheme_id text, slug text, pref_label text,"
+    "  alt_labels text, definition text, status text, origin text,"
+    "  pack_id text, behavior text, embedding text, superseded_by text,"
+    "  superseded_at text, props text)),"
+    " exp_link AS ("
+    " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
+    "  rel_type text, props text, src_id text, tgt_id text))"
+    " SELECT ("
+    "  NOT EXISTS ("
+    "   SELECT 1 FROM exp_scheme e"
+    "   LEFT JOIN public.concept_scheme c"
+    "    ON c.org_id = %s AND c.graph_id = %s AND c.id = e.id"
+    "   WHERE c.id IS NULL"
+    "    OR c.slug IS DISTINCT FROM e.slug"
+    "    OR c.role IS DISTINCT FROM e.role"
+    "    OR c.governance_mode IS DISTINCT FROM e.governance_mode"
+    "    OR c.title IS DISTINCT FROM e.title"
+    "    OR (e.description IS NOT NULL"
+    "        AND c.description IS DISTINCT FROM e.description))"
+    "  AND NOT EXISTS ("
+    "   SELECT 1 FROM exp_concept e"
+    "   LEFT JOIN public.concept c"
+    "    ON c.org_id = %s AND c.graph_id = %s AND c.node_key = e.node_key"
+    "   WHERE c.node_key IS NULL"
+    "    OR c.scheme_id IS DISTINCT FROM e.scheme_id"
+    "    OR c.slug IS DISTINCT FROM e.slug"
+    "    OR c.pref_label IS DISTINCT FROM e.pref_label"
+    "    OR c.alt_labels IS DISTINCT FROM e.alt_labels::jsonb"
+    "    OR c.status IS DISTINCT FROM e.status"
+    "    OR c.origin IS DISTINCT FROM e.origin"
+    "    OR (e.definition IS NOT NULL"
+    "        AND c.definition IS DISTINCT FROM e.definition)"
+    "    OR (e.pack_id IS NOT NULL"
+    "        AND c.pack_id IS DISTINCT FROM e.pack_id)"
+    "    OR (e.behavior::jsonb <> '{}'::jsonb"
+    "        AND c.behavior IS DISTINCT FROM e.behavior::jsonb)"
+    "    OR (e.embedding IS NOT NULL"
+    "        AND c.embedding IS DISTINCT FROM e.embedding::jsonb)"
+    "    OR (e.superseded_by IS NOT NULL"
+    "        AND c.superseded_by IS DISTINCT FROM e.superseded_by)"
+    "    OR (e.superseded_at IS NOT NULL"
+    "        AND c.superseded_at IS DISTINCT FROM e.superseded_at::timestamptz)"
+    "    OR NOT (c.props @> e.props::jsonb))"
+    "  AND NOT EXISTS ("
+    "   SELECT 1 FROM exp_link e"
+    "   LEFT JOIN public.relation r"
+    "    ON r.org_id = %s AND r.graph_id = %s"
+    "   AND r.rel_type = e.rel_type AND r.src_label = 'Concept'"
+    "   AND r.src_key = e.src_id AND r.tgt_label = 'Concept'"
+    "   AND r.tgt_key = e.tgt_id AND r.idx = 0"
+    "   WHERE r.rel_type IS NULL"
+    "    OR r.props IS DISTINCT FROM e.props::jsonb)"
+    " ) AS seeded"
 )
 
 
 def _record_vocabulary_present(
     record_conn: Any, *, org_id: str = "", graph_id: str = "",
 ) -> bool | None:
-    """Is the shipped vocabulary already in the DB for this tenant?
+    """Is the shipped vocabulary already seeded (and current) for this tenant?
 
     Returns ``True``/``False`` on a real boolean answer, ``None`` when the
     connection could not answer with one (a unit-test double's cursor).
@@ -1560,13 +1652,13 @@ def _record_vocabulary_present(
     """
     from tortoise.record_projection import scope_connection
 
-    scheme_ids, concept_ids = _default_seed_vocabulary_ids()
+    scheme_json, concept_json, link_json = _default_seed_probe_rows()
     try:
         cursor = scope_connection(record_conn, org_id)
         try:
             cursor.execute(_SKOS_DB_PROBE_SQL, (
-                org_id, graph_id, list(scheme_ids), len(scheme_ids),
-                org_id, graph_id, list(concept_ids), len(concept_ids),
+                scheme_json, concept_json, link_json,
+                org_id, graph_id, org_id, graph_id, org_id, graph_id,
             ))
             row = cursor.fetchone()
         finally:
@@ -2068,10 +2160,11 @@ def ensure_record_type_schemes_seeded(
 
     Coordination is PER-KEY (``(cache_key, org_id, graph_id)``) and held across
     DB I/O only for that one key plus a short registry lock for the cache set
-    (#13722 Fix 1). On an in-memory cache miss, ONE tenant-scoped index probe
-    checks whether the 6 shipped schemes and 170 shipped concepts already exist
-    (#13722 Fix 2) — a restart (or another process's seed) therefore marks the
-    tenant seeded after one probe instead of re-running the whole seed.
+    (#13722 Fix 1). On an in-memory cache miss, ONE tenant-scoped probe checks
+    whether every shipped scheme, concept and link row is present AND matches
+    the current shipped vocabulary — content, not just IDs (#13722 Fix 2) — so
+    a restart (or another process's seed) marks the tenant seeded after one
+    probe, while a release that changes shipped SKOS content still re-seeds.
     """
     if record_conn is None:
         return None

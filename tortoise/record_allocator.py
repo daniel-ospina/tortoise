@@ -366,7 +366,7 @@ ALLOCATION_STATEMENT_PREFIX = _rp.ALLOCATION_STATEMENT_PREFIX
 
 # ── the isolation guard ─────────────────────────────────────────────────────
 
-def require_read_committed(conn: Any, *, observed: str | None = None) -> str:
+def require_read_committed(conn: Any) -> str:
     """Refuse a transaction whose isolation does not make the lock ordering
     mean what the allocator says it means.
 
@@ -377,24 +377,17 @@ def require_read_committed(conn: Any, *, observed: str | None = None) -> str:
     why the guard is called at the top of every entry point in this module
     (they all run on the caller's already-open transaction).
 
-    ``observed`` lets a caller that already read `transaction_isolation` in the
-    same transaction (the tenant scope SELECT, #13722 Fix 5.2) pass the value
-    in and skip this function's own round trip; every other caller is unchanged.
-
     Returns the observed value (normalised: Postgres renders it
     `read committed`). Refusing is the point: at REPEATABLE READ a contended
     UPDATE raises `40001`, and there is no retry on this path.
     """
-    if observed is not None:
-        observed = str(observed)
-    else:
-        cursor = conn.cursor()
-        try:
-            cursor.execute(ISOLATION_SQL)
-            row = cursor.fetchone()
-        finally:
-            cursor.close()
-        observed = str(row[0]) if row else ""
+    cursor = conn.cursor()
+    try:
+        cursor.execute(ISOLATION_SQL)
+        row = cursor.fetchone()
+    finally:
+        cursor.close()
+    observed = str(row[0]) if row else ""
     if observed.strip().lower() != READ_COMMITTED:
         _COUNTERS["isolation_refused"] += 1
         raise IsolationRefused(

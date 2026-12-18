@@ -259,6 +259,50 @@ def test_restart_probes_db_and_does_not_reseed(monkeypatch) -> None:
         admin.close()
 
 
+def test_probe_reseeds_when_stored_shipped_vocabulary_is_stale() -> None:
+    """The restart probe compares CONTENT, not just IDs (#13722 Fix 2).
+
+    A release that changes a shipped label/edge must reach existing tenants:
+    the probe therefore refuses a tenant whose stored shipped vocabulary no
+    longer matches what seeding would write, and falls through to re-seed.
+    """
+    dsn, psycopg2 = _db_or_skip()
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    app = None
+    try:
+        org, graph, app = _fresh_tenant(admin, psycopg2, dsn)
+        seeder.ensure_record_type_schemes_seeded(app, org_id=org, graph_id=graph)
+        app.commit()
+        with admin.cursor() as cur:
+            cur.execute(
+                "UPDATE public.concept SET pref_label='stale-label' "
+                "WHERE org_id=%s AND graph_id=%s AND slug='core:Object'",
+                (org, graph))
+            cur.execute(
+                "SELECT pref_label FROM public.concept "
+                "WHERE org_id=%s AND graph_id=%s AND slug='core:Object'",
+                (org, graph))
+            assert cur.fetchone()[0] == 'stale-label'
+        seeder._SEEDED_RECORD_TENANTS.clear()
+        app.rollback()
+        summary = seeder.ensure_record_type_schemes_seeded(
+            app, org_id=org, graph_id=graph)
+        app.commit()
+        assert summary is not None and summary["concepts"] == 170
+        with admin.cursor() as cur:
+            cur.execute(
+                "SELECT pref_label FROM public.concept "
+                "WHERE org_id=%s AND graph_id=%s AND slug='core:Object'",
+                (org, graph))
+            assert cur.fetchone()[0] != 'stale-label'
+    finally:
+        with contextlib.suppress(Exception):
+            if app is not None:
+                app.close()
+        admin.close()
+
+
 def test_blocking_one_tenant_seed_does_not_stall_another() -> None:
     dsn, psycopg2 = _db_or_skip()
     _app_role_dsn, _ensure_record_schema, _seed_tenant = _helpers()

@@ -588,21 +588,19 @@ ROLE_POSTURE_SQL = (
 TENANT_SCOPE_SQL = (
     f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
     + _ROLE_POSTURE_SELECT
-    + ", current_setting('transaction_isolation') AS isolation "
-    "  FROM pg_roles r "
+    + "  FROM pg_roles r "
     " WHERE r.rolname = current_user"
 )
 
-#: The GUC read-back + transaction isolation ALONE — the warm-connection verify
-#: (#13722 Fix 5.1). The role posture is a property of the CONNECTION'S ROLE and
-#: does not change between transactions on the same pooled handle, so once a
-#: real driver connection has been verified non-bypassing the posture query is
-#: skipped. The GUC set + read-back STILL run on EVERY transaction so an
-#: autocommit connection or a pooler that dropped the transaction-local setting
-#: is refused exactly as before. Returns ``(tenant, isolation)``.
+#: The GUC read-back ALONE — the warm-connection verify (#13722 Fix 5.1). The
+#: role posture is a property of the CONNECTION'S ROLE and does not change
+#: between transactions on the same pooled handle, so once a real driver
+#: connection has been verified non-bypassing the posture query is skipped.
+#: The GUC set + read-back STILL run on EVERY transaction so an autocommit
+#: connection or a pooler that dropped the transaction-local setting is
+#: refused exactly as before. Returns ``(tenant,)``.
 TENANT_SCOPE_VERIFY_SQL = (
-    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
-    "current_setting('transaction_isolation') AS isolation"
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant"
 )
 
 #: Per-CONNECTION role posture cache (#13722 Fix 5.1): raw driver connection →
@@ -11013,12 +11011,11 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[s
       review cycle 2): a bypassing DSN satisfies every other check and
       evaluated no tenancy predicate at all.
 
-    Returns ``{tenant, bypassing, isolation}`` so the caller can reuse the
-    transaction isolation already read here (#13722 Fix 5.2). On a REAL driver
-    connection whose non-bypassing role posture was verified before, the role
-    posture query is skipped (Fix 5.1) — but the GUC is STILL set and read back
-    on every transaction, so an autocommit/pooler-dropped setting is refused
-    exactly as before.
+    Returns ``{tenant, bypassing}``. On a REAL driver connection whose
+    non-bypassing role posture was verified before, the role posture query is
+    skipped (Fix 5.1) — but the GUC is STILL set and read back on every
+    transaction, so an autocommit/pooler-dropped setting is refused exactly as
+    before.
 
     Raises :class:`RecordProjectionError` on either, BEFORE a single plan
     statement — or, on the read path, a single row — is touched. A failure here
@@ -11032,7 +11029,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[s
         with _ROLE_POSTURE_CACHE_LOCK:
             cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
     if cached is not _ROLE_POSTURE_MISSING:
-        # Warm real connection: verify the GUC + read isolation, reuse posture.
+        # Warm real connection: verify the GUC, reuse posture.
         cursor.execute(TENANT_SCOPE_VERIFY_SQL)
         row = cursor.fetchone()
         if not row:
@@ -11043,14 +11040,12 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[s
                 "tenancy boundary, R6 / epic #7879, #9600 review cycle 1)")
         if isinstance(row, Mapping):
             applied = row.get("tenant")
-            isolation = row.get("isolation")
         else:
             applied = row[0] if len(row) > 0 else None
-            isolation = row[1] if len(row) > 1 else None
         bypassing = cached
     else:
-        # Cold/unknown connection: one round trip for GUC read-back, role
-        # posture and isolation together.
+        # Cold/unknown connection: one round trip for GUC read-back and role
+        # posture together.
         cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
         row = cursor.fetchone()
         if not row:
@@ -11068,11 +11063,9 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[s
         # aliased (`tenant`, `bypassing`) so the mapping form is readable.
         if isinstance(row, Mapping):
             applied, bypassing = row["tenant"], row["bypassing"]
-            isolation = row.get("isolation")
         else:
             applied = row[0]
             bypassing = row[1] if len(row) > 1 else None
-            isolation = row[2] if len(row) > 2 else None
         if bypassing is False and cacheable:
             with _ROLE_POSTURE_CACHE_LOCK:
                 _ROLE_POSTURE_CACHE[raw] = False
@@ -11101,14 +11094,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[s
             '(docs/infra-runbook.md -> "The record\'s connecting role"); '
             "refusing rather than applying a replay that cannot be scoped "
             "(#9600 review cycle 2)")
-    return {"tenant": applied, "bypassing": bypassing, "isolation": isolation}
-
-
-def _scope_connection_with_info(conn: Any, org_id: str) -> tuple[Any, dict[str, Any]]:
-    """Scope ``conn`` and return ``(cursor, scope_info)`` (#13722 Fix 5.2)."""
-    cursor = conn.cursor()
-    info = _apply_tenant_scope(cursor, org_id, conn=conn)
-    return cursor, info
+    return {"tenant": applied, "bypassing": bypassing}
 
 
 def scope_connection(conn: Any, org_id: str) -> Any:
@@ -12160,22 +12146,20 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                                 JournalPositionCollision)):
             setattr(exc, PLAN_BUILD_PHASE_ATTR, True)
         raise
+    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, BEFORE the
+    # tenant scope (the order is pinned: an isolation refusal must not first
+    # execute set_config/pg_roles), and before any PLAN statement: the
+    # allocator's "allocation order = commit order" is a READ COMMITTED
+    # property, and under REPEATABLE READ/SERIALIZABLE the counter's blocked
+    # UPDATE raises 40001 with no retry on this path.
+    if allocate:
+        ra.require_read_committed(conn)
     # The tenant, before anything it scopes. NOT part of `plan`: the plan stays
     # the pure journal→record declaration, and this statement is the session
     # context the plan is applied in — plus the role gate that decides whether
-    # the context can mean anything at all. The scope SELECT ALSO returns
-    # `transaction_isolation` (#13722 Fix 5.2), so the isolation guard below
-    # costs zero extra round trips on a real connection.
-    cursor, scope_info = _scope_connection_with_info(conn, org_id)
-    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, before any
-    # PLAN statement: the allocator's "allocation order = commit order" is a
-    # READ COMMITTED property, and under REPEATABLE READ/SERIALIZABLE the
-    # counter's blocked UPDATE raises 40001 with no retry on this path.
-    # `observed=` reuses the isolation the scope SELECT just read; a fake/older
-    # cursor that did not return the third column falls back to the standalone
-    # `require_read_committed(conn)` query unchanged.
-    if allocate:
-        ra.require_read_committed(conn, observed=scope_info.get("isolation"))
+    # the context can mean anything at all. Installed through the one public
+    # `scope_connection` seam so both record doors share it (#9600).
+    cursor = scope_connection(conn, org_id)
     # ⛔ AN ENUMERATED REPLAY ASKS FIRST WHETHER THE COUNTER HAS ALREADY ISSUED
     # THIS GRAPH'S POSITIONS (#9190). `position=False` writes no position row and
     # `allocate=True` IS the allocator's arm, so neither is asked; a graph with no
@@ -12360,7 +12344,7 @@ def apply_skos_seed_events(
     if statements is None:
         replay(event_list, conn, org_id=org_id, graph_id=graph_id, position=False)
         return len(event_list)
-    cursor, _scope_info = _scope_connection_with_info(conn, org_id)
+    cursor = scope_connection(conn, org_id)
     try:
         total = len(statements)
         for index, statement in enumerate(statements, start=1):
