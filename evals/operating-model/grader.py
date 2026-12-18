@@ -663,7 +663,18 @@ def _validate_workspace_url(
     url_route, encoded_id = segments[1], segments[2]
     if route and url_route != route:
         return False, f"route_mismatch:{url_route}"
-    if url_route not in ("goals", "decisions", "spine", "work", "entity", "goal", "decision"):
+    if url_route not in (
+        "goals",
+        "decisions",
+        "spine",
+        "work",
+        "data-model",
+        "entity",
+        "goal",
+        "decision",
+        "model",
+        "business-spine",
+    ):
         return False, f"unknown_route:{url_route}"
     if entity_id and unquote(encoded_id) != entity_id:
         return False, "entity_id_mismatch"

@@ -165,7 +165,7 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
             mcp_observations=[{
                 "tool": "tortoise_get_entity",
                 "expected_entity": "goal_revenue",
-                "expected_route": "goal",
+                "expected_route": "goals",
                 "expected_entity_id": grader.match_entities(
                     grader.read_graph(bad_url)["nodes"], spec
                 )["goal_revenue"]["id"],
