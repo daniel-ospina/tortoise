@@ -287,10 +287,10 @@ def _resolve_altitude_candidate(
                 if matches:
                     rec = matches[0]
                     return True, _clean_altitude(cache.effective_altitude(rec.id))
-                # A pack kind (`pack:slug`) lives in its own scheme; a bare
-                # slug missing from ITS scheme stays a miss.
-                if ":" not in cleaned:
-                    return False, None
+                # A miss in ITS scheme is a miss — pack kinds are seeded into
+                # `cs_core:objectTypes`, so no unscoped fallback is needed (and
+                # one would let `Point`+`core:milestone` become an Event).
+                return False, None
             alt = cache.resolve_altitude(cleaned)
             return alt is not None, _clean_altitude(alt)
         except Exception:

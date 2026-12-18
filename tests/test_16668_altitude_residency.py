@@ -258,16 +258,20 @@ def test_kind_resolution_uses_label_scheme_and_canonical_ids(registry):
         # Point must not borrow the Event's altitude.
         ("Point", "legacy-decision", {"pointKind": "decision"}),
         ("Point", "point-milestone", {"pointKind": "milestone"}),
+        ("Point", "point-qualified", {"pointKind": "core:milestone"}),
         ("Event", "event-decision", {"eventKind": "decision"}),
         ("Event", "event-milestone", {"eventKind": "milestone"}),
+        ("Object", "pack-kind", {"objectKind": "dev:code"}),
     ])
     usage = _usage(
         *((ORG, "Source", k, 2.0)
           for k in ("research-doc", "brief-doc", "diary")),
         (ORG, "Point", "legacy-decision", 2.0),
         (ORG, "Point", "point-milestone", 2.0),
+        (ORG, "Point", "point-qualified", 2.0),
         (ORG, "Event", "event-decision", 2.0),
         (ORG, "Event", "event-milestone", 2.0),
+        (ORG, "Object", "pack-kind", 2.0),
     )
     ranked = rank_from_usage_signal(
         graph, usage, tenant=ORG, now=NOW, registry=registry)
@@ -277,8 +281,10 @@ def test_kind_resolution_uses_label_scheme_and_canonical_ids(registry):
     assert by_key["diary"].altitude == "ops"
     assert by_key["legacy-decision"].altitude is None
     assert by_key["point-milestone"].altitude is None
+    assert by_key["point-qualified"].altitude is None
     assert by_key["event-decision"].altitude == "spine"
     assert by_key["event-milestone"].altitude == "execution"
+    assert by_key["pack-kind"].altitude == "ops"
     assert (by_key["research-doc"].score > by_key["brief-doc"].score
             > by_key["diary"].score)
 
