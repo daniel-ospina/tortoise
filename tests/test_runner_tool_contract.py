@@ -129,7 +129,7 @@ GH_JOBS = {
     # rather than absent (#12363 review round 6). `report` is the job that actually runs
     # them: the alert moved to a downstream job so a canary killed at its own
     # `timeout-minutes` still files (#12363 round 8).
-    # #9942 closes the LAST declared gap in `KNOWN_UNCOVERED`: `ai-review-gate` is a
+    # #9942 closes the last OWNED gap in `KNOWN_UNCOVERED`: `ai-review-gate` is a
     # REQUIRED context on a poolable label (`runs-on: ubuntu-latest`) that calls `gh`
     # for its PR body/diff/comment reads, and it had no checkout, so the contract
     # script was not in its workspace and `ensure gh` could not run there. The job now
