@@ -473,6 +473,70 @@ class TestResolveApiKey:
                     "max_points", "max_api_keys", "max_sessions"):
             assert key in team, f"missing {key}"
 
+    def test_resolve_api_key_refuses_corrupt_limit_by_field(self, fake, caplog):
+        """#10136: a present-but-unreadable stored limit is refused by field
+        name at the resolver, not a bare int() ValueError swallowed into an
+        unnamed 500 by the auth wrapper."""
+        import logging
+
+        from tortoise.quota import QuotaCheckError
+        fake.seed("api_keys", [_key_row()])
+        for field_name in ("max_users", "max_graphs", "max_points"):
+            fake.tables["organizations"][0][field_name] = "unreadable"
+            with pytest.raises(QuotaCheckError, match=field_name) as ei:
+                resolve_api_key(fake, TOKEN)
+            assert ei.value.field == field_name
+            assert ei.value.code == "quota_limit_unreadable"
+            fake.tables["organizations"][0][field_name] = FREE_TEAM.get(field_name)
+        errors = [r.getMessage() for r in caplog.records
+                  if r.levelno >= logging.ERROR]
+        assert any("field=max_points" in m for m in errors), errors
+
+    def test_auth_wrapper_returns_structured_refusal(self, fake, monkeypatch):
+        """#10136: the auth wrapper maps the resolver's named fault to
+        {code, field, message} — never the opaque {"detail": "Auth error"}."""
+        import asyncio
+
+        from starlette.datastructures import Headers
+        from starlette.requests import Request
+
+        import tortoise.supabase_control as sc
+        from tortoise.hosted_api import _get_current_org_supabase
+        monkeypatch.setenv("SUPABASE_URL", "https://10136.supabase.co")
+        monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc-10136")
+        monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
+        monkeypatch.setenv("TORTOISE_ABUSE_DISABLED", "1")
+        monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+        fake.seed("api_keys", [_key_row()])
+        fake.tables["organizations"][0]["max_points"] = "unreadable"
+        request = Request({
+            "type": "http", "method": "GET", "path": "/v1/sessions",
+            "query_string": b"", "headers": Headers({}).raw,
+        })
+        with pytest.raises(Exception) as ei:
+            asyncio.run(_get_current_org_supabase(request, TOKEN))
+        assert ei.type.__name__ == "HTTPException"
+        assert ei.value.status_code == 500
+        detail = ei.value.detail
+        assert isinstance(detail, dict), detail
+        assert detail["code"] == "quota_limit_unreadable"
+        assert detail["field"] == "max_points"
+        assert "max_points" in detail["message"]
+
+    def test_invitation_accept_refuses_corrupt_stored_max_users(self, fake):
+        """#10136: the invitation seat writer coerces stored max_users through
+        the shared helper instead of int() crashing unnamed."""
+        from tortoise.quota import QuotaCheckError
+        org = next(o for o in fake.tables["organizations"]
+                   if o["id"] == "team-1")
+        inv = invitation_mint(fake, "team-1", "bob@example.com", "member",
+                              "owner-1")
+        org["max_users"] = "unreadable"
+        with pytest.raises(QuotaCheckError, match="max_users") as ei:
+            invitation_accept(fake, inv["token"], _U2)
+        assert ei.value.field == "max_users"
+
+
 
 # ── #1096 fail-soft additive teams columns (post-#1001 auth resilience) ───
 

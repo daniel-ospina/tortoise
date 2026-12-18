@@ -2570,9 +2570,10 @@ class TestCommitPointsGate:
         `resolve_org_limits` coerces `int(mp)` before any gate). It pins the
         gate's refusal contract — name the field, write nothing — and NOT an
         end-to-end corrupt-column path on this lane: the commit lane's own
-        dependency (`get_current_org_gated`) coerces `max_points` with `int(mp)`
-        first, so a corrupt STORED value here fails earlier, in auth, as an
-        unnamed 500. That resolver gap is tracked as #10136.
+        dependency (`get_current_org_gated`) coerces `max_points` through
+        `quota.coerce_limit` first, so a corrupt STORED value fails earlier in
+        auth as a NAMED structured refusal (#10136), while this test drives the
+        gate's own validation directly.
 
         Before the gate validated its input the same dict escaped as a bare
         `TypeError` — refused by accident, naming nothing, and outside the

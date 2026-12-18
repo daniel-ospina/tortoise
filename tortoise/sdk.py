@@ -67077,10 +67077,13 @@ class TortoiseSDK:
         # past_due grace resolves to free and overrides the stored seat cap).
         from tortoise.billing import effective_tier
         from tortoise.pricing import tier_limits
+        from tortoise.quota import coerce_limit
         _base_tier = org.get("tier") or "free"
         _eff_tier = effective_tier(org)
-        max_users = (tier_limits(_eff_tier).get("max_users_per_team")
-                     if _eff_tier != _base_tier else org.get("max_users"))
+        max_users = coerce_limit(
+            tier_limits(_eff_tier).get("max_users_per_team")
+            if _eff_tier != _base_tier else org.get("max_users"),
+            "max_users", default=None, org_id=org_id)
         if max_users is not None:
             reg = self._get_registry()
             count = reg.query(
@@ -67939,10 +67942,12 @@ class TortoiseSDK:
             # revoke-oldest only when genuinely over cap ([SECOND-MODEL-GATE]
             # P2: mirrors the SQL's self-healing ordering — an unlocked race
             # still converges to <= cap, unlike count-then-revoke-then-insert).
-            max_keys = int((tier_limits(_eff_tier).get("max_api_keys")
-                            if _eff_tier != _base_tier
-                            else org.get("max_api_keys"))
-                           or self._default_max_api_keys())
+            from tortoise.quota import coerce_limit
+            max_keys = coerce_limit(
+                tier_limits(_eff_tier).get("max_api_keys")
+                if _eff_tier != _base_tier else org.get("max_api_keys"),
+                "max_api_keys", default=self._default_max_api_keys(),
+                org_id=org_id)
             kid = ulid()
             # C1 (#2110) decision record: the recovery-mint is NOT extended
             # with tenancy kwargs — recovery keys are the owner-level keyless

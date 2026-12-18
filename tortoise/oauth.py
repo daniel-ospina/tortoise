@@ -1603,7 +1603,8 @@ def _quota_fields(cp, org_row: dict) -> dict:
     over graph_size_cap, then pricing — mirrors resolve_api_key."""
     from tortoise.billing import effective_tier
     from tortoise.pricing import tier_limits
-    from tortoise.quota import derived_tier
+    from tortoise.quota import coerce_limit, derived_tier
+    _org_id = org_row.get("id")
     base_tier = derived_tier({**org_row, "id": org_row.get("id")})
     # #8893: lazy grace resolution — past_due past grace_until degrades the
     # effective tier to free and ignores the paid-tier stored caps, matching
@@ -1620,16 +1621,17 @@ def _quota_fields(cp, org_row: dict) -> dict:
     return {
         "org_id": org_row.get("id"),
         "tier": tier,
-        "max_users": (lim["max_users_per_team"] if grace_degraded else
-                      (org_row.get("max_users")
-                       if org_row.get("max_users") is not None
-                       else lim["max_users_per_team"])),
-        "max_graphs": (lim["max_graphs_per_team"] if grace_degraded else
-                       (org_row.get("max_graphs")
-                        if org_row.get("max_graphs") is not None
-                        else lim["max_graphs_per_team"])),
-        "max_points": (int(lim["max_graph_nodes"]) if grace_degraded else
-                       (int(mp) if mp is not None else int(lim["max_graph_nodes"]))),
+        # #10136: stored limits coerce through the one helper — an unreadable
+        # value is a named QuotaCheckError, never a bare int() crash in OAuth.
+        "max_users": coerce_limit(
+            lim["max_users_per_team"] if grace_degraded else org_row.get("max_users"),
+            "max_users", default=lim["max_users_per_team"], org_id=_org_id),
+        "max_graphs": coerce_limit(
+            lim["max_graphs_per_team"] if grace_degraded else org_row.get("max_graphs"),
+            "max_graphs", default=lim["max_graphs_per_team"], org_id=_org_id),
+        "max_points": coerce_limit(
+            lim["max_graph_nodes"] if grace_degraded else mp,
+            "max_points", default=lim["max_graph_nodes"], org_id=_org_id),
         "max_api_keys": lim["max_api_keys"],
         # #4010: sessions are unlimited for every tier — no cap of any kind
         # (the pre-#4010 DEFAULT_MAX_SESSIONS fallback is deleted).

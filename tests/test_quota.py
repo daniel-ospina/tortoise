@@ -12,6 +12,7 @@ from tortoise.quota import (
     QUOTA_REFUSAL_CODE,
     QuotaCheckError,
     QuotaExceededError,
+    coerce_limit,
     count_org_usage,
     enforce_org_limit,
     quota_refusal_payload,
@@ -424,6 +425,91 @@ class TestNonePreservation:
         assert limits["max_points"] == 10000
         assert limits["max_api_keys"] == 2
         assert limits["max_sessions"] is None  # unlimited (#4010)
+
+
+class TestUnreadableStoredLimits:
+    """#10136: a stored limit that is PRESENT but unreadable is a named data
+    fault at every reader (resolver and writer) — never a bare int() crash and
+    never a silent pricing fallback. Missing (None) keeps its pricing default;
+    a readable value is unchanged."""
+
+    def test_coerce_limit_contract(self, caplog):
+        import logging
+        assert coerce_limit(None, "max_points", default=10) == 10
+        assert coerce_limit("7", "max_points", default=10) == 7
+        assert coerce_limit(True, "max_users") == 1
+        assert coerce_limit(0, "max_points", default=10) == 0
+        for bad in ("unreadable", "1000.0", float("inf")):
+            with pytest.raises(QuotaCheckError) as ei:
+                coerce_limit(bad, "max_points", default=10, org_id="team-1")
+            assert "max_points" in str(ei.value)
+            assert "unreadable" in str(ei.value)
+            assert ei.value.field == "max_points"
+            assert ei.value.code == "quota_limit_unreadable"
+        errors = [r.getMessage() for r in caplog.records
+                  if r.levelno >= logging.ERROR]
+        assert any("field=max_points" in m for m in errors), errors
+
+    def test_resolve_org_limits_registry_refuses_corrupt_field(self, reg_sdk):
+        tid = _find_org_id(reg_sdk)
+        base = {"max_users": 5, "max_graphs": 5, "max_points": 100,
+                "max_api_keys": 5}
+        for field_name in base:
+            vals = dict(base, id=tid)
+            vals[field_name] = "unreadable"
+            reg_sdk._get_registry().query(
+                "MATCH (t:Team {id:$id}) SET t.max_users=$max_users, "
+                "t.max_graphs=$max_graphs, t.max_points=$max_points, "
+                "t.max_api_keys=$max_api_keys",
+                params=vals,
+            )
+            with pytest.raises(QuotaCheckError, match=field_name) as ei:
+                resolve_org_limits(tid)
+            assert ei.value.field == field_name
+        # missing -> pricing fallback, readable -> unchanged (contract halves)
+        vals = {"id": tid, "max_users": None, "max_graphs": None,
+                "max_points": None, "max_api_keys": None}
+        reg_sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_users=$max_users, "
+            "t.max_graphs=$max_graphs, t.max_points=$max_points, "
+            "t.max_api_keys=$max_api_keys",
+            params=vals,
+        )
+        limits = resolve_org_limits(tid)
+        assert limits["max_points"] == 10000
+        assert limits["max_api_keys"] == 2
+
+    def test_org_limits_from_node_names_corrupt_field(self):
+        from tortoise.hosted_api import _org_limits_from_node
+        base = {"id": "t", "tier": "free", "max_users": 5,
+                "max_graphs": 5, "max_points": 100, "max_api_keys": 5}
+        for field_name in ("max_users", "max_graphs", "max_points",
+                           "max_api_keys"):
+            node = dict(base, **{field_name: "unreadable"})
+            with pytest.raises(QuotaCheckError, match=field_name) as ei:
+                _org_limits_from_node(node)
+            assert ei.value.field == field_name
+        # missing keeps pricing defaults
+        limits = _org_limits_from_node({"id": "t", "tier": "free"})
+        assert limits["max_points"] == 10000
+
+    def test_graph_quota_gate_refuses_corrupt_max_graphs(self):
+        import asyncio
+
+        from tortoise.hosted_api import _graph_quota_gate
+        with pytest.raises(QuotaCheckError, match="max_graphs") as ei:
+            asyncio.run(_graph_quota_gate(
+                {"id": "t", "tier": "free", "max_graphs": "unreadable"}))
+        assert ei.value.field == "max_graphs"
+
+    def test_mint_key_refuses_corrupt_max_api_keys(self, monkeypatch):
+        import tortoise.hosted_api as ha
+        monkeypatch.setattr(
+            ha, "_org_node_sync_limits",
+            lambda _oid: {"max_api_keys": "unreadable"})
+        with pytest.raises(QuotaCheckError, match="max_api_keys") as ei:
+            ha._mint_key("team-1")
+        assert ei.value.field == "max_api_keys"
 
 
 # ── #947 (epic #909 slice 2): sessions branch + is_episodic + constants ──
