@@ -27404,6 +27404,9 @@ class TortoiseSDK:
         # per-decision reliability row has one place to read.
         resp["admission"] = meta.get("admission") or {}
         resp["connection_dispatch"] = meta.get("connection_dispatch") or {}
+        # #14910 Comment 25: the pre-stage-1 containment grounding receipt
+        # (proposals kept/refused with reasons). Additive and always present.
+        resp["relation_grounding"] = meta.get("relation_grounding") or {}
         # W5 Phase C (#2104, indicator 3): EP-on-ingest — at the END of the
         # capture write path (after provenance stamp + operators wired) the
         # extracted claims are promoted draft→live and the BOUNDED ingest EP
@@ -28270,6 +28273,7 @@ class TortoiseSDK:
                 "stats": {},
                 "sources_attached": len(_folded.get("sources_attached") or ()),
                 "admission": {}, "connection_dispatch": {},
+                "relation_grounding": {},
                 "source_change_notices": [],
             }
 
@@ -28365,6 +28369,7 @@ class TortoiseSDK:
                 "budget_unmeasured": bool(budget.unmeasured),
                 "admission": out.get("admission") or {},
                 "connection_dispatch": out.get("connection_dispatch") or {},
+                "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
         # #5516: the write-time source-change notices produced by THIS capture's
@@ -29615,6 +29620,7 @@ class TortoiseSDK:
             # row reads the band/rung out of `connection_dispatch`.
             "admission": out.get("admission") or {},
             "connection_dispatch": out.get("connection_dispatch") or {},
+            "relation_grounding": out.get("relation_grounding") or {},
             # #16034: additive document-mode extraction surface.
             "entities_written": len(entity_index),
             "budget_exhausted": bool(budget and budget.exhausted),

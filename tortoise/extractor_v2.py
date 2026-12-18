@@ -20831,6 +20831,140 @@ def _veto_declared_nand_rows(
         return 0
 
 
+def _ground_model_containment_proposals(
+    complete_list: Mapping,
+    edus: Sequence[Mapping] | None = None,
+    story: str | None = None,
+    warnings: list[str] | None = None,
+    *,
+    declarations: Sequence[Any] | None = None,
+) -> tuple[dict, dict]:
+    """Refuse model-proposed containment relations with no text evidence.
+
+    ``#14910`` Comment 25: model ``relations[]`` carry no evidence field, so a
+    compatible pair of kinds alone oriented a mention-only proposal into a
+    written ``Harbor --hasPart--> Quickstart``. This runs BEFORE stage-1 batch
+    normalisation (``batch_normalise.typed_mentions`` scopes mentions from
+    containment relations) and before admission; stage-3 dispatch relations are
+    appended later and are never filtered here.
+
+    The grounding surface is the raw source (``edus``); a caller without edus
+    falls back to ``complete_list``'s points/events. Copy-on-write: the input
+    mapping is never mutated, so ``result["s2_embed"]`` keeps the pre-gate
+    batch. Returns ``(complete_list, receipt)``.
+    """
+    from tortoise.connection_dispatch import (
+        containment_declarations,
+        containment_proposal_grounding,
+    )
+
+    receipt: dict = {
+        "applied": True,
+        "containment_proposals": 0,
+        "containment_kept": 0,
+        "containment_refused": 0,
+        "refused": [],
+        "warnings": [],
+    }
+    relations_raw = complete_list.get("relations")
+    # Judge the SAME candidate expansion `_assemble_relations` uses: a
+    # single mapping, a mapping-of-relations, a tuple or a nested mapping item
+    # is recovered downstream, so skipping the non-list shapes here would let
+    # an ungrounded containment proposal bypass the gate.
+    candidates = (_relation_candidates(relations_raw)
+                  if relations_raw is not None else [])
+    if not candidates:
+        return complete_list, receipt
+    rows = (list(declarations) if declarations is not None
+            else containment_declarations())
+    edu_list = [e for e in (edus or ()) if isinstance(e, Mapping)]
+    surface_points = [
+        {"content": str(e.get("text") or ""), "about_entities": []}
+        for e in edu_list if str(e.get("text") or "").strip()
+    ]
+    surface: Mapping = (
+        {"points": surface_points, "events": []}
+        if surface_points else complete_list)
+
+    entity_names: set[str] = set()
+    kinds_by_name: dict[str, set[str]] = {}
+    for ent in complete_list.get("entities") or ():
+        if not isinstance(ent, Mapping):
+            continue
+        nm = str(ent.get("name") or "").strip()
+        if not nm:
+            continue
+        entity_names.add(nm)
+        k = str(ent.get("kind") or "").strip()
+        if k:
+            kinds_by_name.setdefault(nm, set()).add(k)
+    folded_names = _endpoint_fold_index(entity_names)
+
+    def _endpoint_kind(name: object) -> str:
+        ref = str(name or "").strip()
+        if not ref:
+            return ""
+        hits = _endpoint_fold_hits(ref, folded_names)
+        if len(hits) != 1:
+            return ""
+        kinds = kinds_by_name.get(hits[0]) or set()
+        return next(iter(kinds)) if len(kinds) == 1 else ""
+
+    kept: list[Any] = []
+    refused_any = False
+    for rel in candidates:
+        if not isinstance(rel, Mapping):
+            kept.append(rel)
+            continue
+        src = str(rel.get("src") or "")
+        dst = str(rel.get("dst") or "")
+        predicate = str(rel.get("predicate") or "")
+        raw_semantics = rel.get("semantics")
+        semantics = raw_semantics if isinstance(raw_semantics, str) else None
+        outcome = containment_proposal_grounding(
+            surface,
+            src=src, dst=dst, predicate=predicate,
+            src_kind=_endpoint_kind(src),
+            dst_kind=_endpoint_kind(dst),
+            semantics=semantics,
+            declarations=rows,
+        )
+        if not outcome.get("applicable"):
+            kept.append(rel)
+            continue
+        receipt["containment_proposals"] += 1
+        if outcome.get("grounded"):
+            receipt["containment_kept"] += 1
+            kept.append(rel)
+            continue
+        refused_any = True
+        receipt["containment_refused"] += 1
+        refusal = {
+            "src": src,
+            "dst": dst,
+            "predicate": predicate,
+            "semantics": semantics,
+            "container": outcome.get("container", ""),
+            "part": outcome.get("part", ""),
+            "container_kind": outcome.get("container_kind", ""),
+            "part_kind": outcome.get("part_kind", ""),
+            "reason": outcome.get("reason", ""),
+        }
+        receipt["refused"].append(refusal)
+        receipt["warnings"].append(
+            f"relation grounding: refused containment proposal "
+            f"{src!r} -[{predicate}]-> {dst!r} "
+            f"({refusal['container']} ⊃ {refusal['part']}): "
+            f"{refusal['reason']}")
+    if warnings is not None:
+        warnings.extend(receipt["warnings"])
+    if refused_any:
+        out = dict(complete_list)
+        out["relations"] = kept
+        return out, receipt
+    return complete_list, receipt
+
+
 def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        session_id: str | None = None, chunk_size: int = 50,
                        master: dict | None = None,
@@ -20998,6 +21132,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # function, so a consumer never has to distinguish "no
                 # relations" from "the key is missing".
                 "relations": [],
+                "relation_grounding": {
+                    "applied": False, "containment_proposals": 0,
+                    "containment_kept": 0, "containment_refused": 0,
+                    "refused": [], "warnings": []},
                 "warnings": ["empty conversation — nothing extracted"],
                 "minted_kinds": [],
                 # #11002 review (F2): `renarrate` is an EVIDENCE SURFACE about
@@ -21655,6 +21793,44 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             if not isinstance(e, DocumentBudgetStopped):
                 errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
                 _bump_census_class(error_census, "classify_error")
+
+    # ── containment-proposal grounding (pre-stage-1, #14910 Comment 25) ───
+    # A model-proposed containment relation is oriented by compatible KINDS
+    # only (`_assemble_relations` / `plan_relation_edges`); this gate requires
+    # the supporting TEXT to state the containment before the proposal reaches
+    # stage-1 batch normalisation (whose `typed_mentions` scopes mentions from
+    # containment relations) and admission. Dispatch relations do not exist yet
+    # (stage 3 appends them later) and are never filtered here.
+    relation_grounding: dict = {
+        "applied": False,
+        "containment_proposals": 0,
+        "containment_kept": 0,
+        "containment_refused": 0,
+        "refused": [],
+        "warnings": [],
+    }
+    if complete_list:
+        try:
+            complete_list, relation_grounding = (
+                _ground_model_containment_proposals(complete_list, edus))
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            from tortoise.document_budget import DocumentBudgetStopped
+            if not isinstance(e, DocumentBudgetStopped):
+                errors.append(
+                    f"relation grounding failed: {type(e).__name__}: {e} — "
+                    "kept every relation (fail-open)")
+                _bump_census_class(error_census, "relation_grounding_failed")
+                relation_grounding = {
+                    "applied": False,
+                    "containment_proposals": 0,
+                    "containment_kept": 0,
+                    "containment_refused": 0,
+                    "refused": [],
+                    "warnings": [
+                        f"relation grounding failed: {type(e).__name__}: {e} "
+                        "— kept every relation (fail-open)"],
+                    "error": f"{type(e).__name__}: {e}",
+                }
 
     # ── batch normalisation (#14910 stage 1) — the "both new" fix ────────
     # The batch is ONE DOCUMENT (`batch_normalise.BATCH_BOUNDARY`). Before the
@@ -22659,6 +22835,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                   "batch_normalisation": batch_norm,
                   "admission": admission,
                   "connection_dispatch": connection_dispatch,
+                  "relation_grounding": relation_grounding,
                   "minted_kinds": [], "stats": {},
                   "held": [], "held_drained": [],
                   "hold": {"store_supplied": False, "store": None}}
@@ -22788,6 +22965,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # "the mechanism acted" is a record rather than a claim.
     result["admission"] = admission
     result["connection_dispatch"] = connection_dispatch
+    result["relation_grounding"] = relation_grounding
+    if relation_grounding.get("warnings"):
+        result.setdefault("warnings", []).extend(
+            list(relation_grounding.get("warnings") or ()))
     if admission.get("warnings") or connection_dispatch.get("warnings"):
         result.setdefault("warnings", []).extend(
             list(admission.get("warnings") or ())
@@ -22806,6 +22987,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         result["stats"]["admission_entities_demoted"] = _adm_stats.get(
             "entities_demoted", 0)
         result["stats"]["admission_applied"] = bool(admission.get("applied"))
+        result["stats"]["relation_grounding_refused"] = int(
+            relation_grounding.get("containment_refused") or 0)
         # #15710 additive buckets: each grounding/telemetry failure gets its own
         # name so an operator cannot read a demotion spike as one cause.
         result["stats"]["admission_ungrounded_entities"] = _adm_stats.get(
