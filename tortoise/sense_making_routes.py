@@ -2729,105 +2729,28 @@ async def post_promote_decision_option(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        resolved_did, dec_res = _resolve_admitted_entity(g, visibility, decision_id, label="Decision")
-        d_lbls, d_props = dec_res
-        if "Event" not in d_lbls or not decision_lifecycle.names_a_decision(d_props.get("eventKind")):
-            raise ValueError(f"Entity {decision_id!r} is not a decision event")
-        if d_props.get("eventKind") != "decision":
-            raise ValueError(
-                f"Decision {decision_id!r} has eventKind {d_props.get('eventKind')!r}; "
-                "promotion requires the literal kind 'decision'"
-            )
-        if live.is_terminal_status(
-            d_props.get("status"),
-            bool(d_props.get("outdated")),
-            is_closed=d_props.get("isClosed"),
-            stage_slot=d_props.get("pipelineSlot"),
-        ):
-            raise ValueError(
-                f"Decision {decision_id!r} is ended (status={d_props.get('status')!r}) — "
-                "it was called off or replaced"
-            )
-
-        option_id, opt_res = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
-        opt_lbls, opt_props = opt_res
-
+        resolved_did, _ = _resolve_admitted_entity(g, visibility, decision_id, label="Decision")
+        _assert_decision_event_target(g, visibility, resolved_did)
+        option_id, _ = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
         goal_id = None
         if req.goal_id:
             goal_id, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
 
-        created_nodes = 0
-        created_initiative_id: str | None = None
-        original_status: str | None = None
-        original_name: str | None = opt_props.get("name")
-        touched_option = False
-        goal_edge_touched = False
-        goal_edge_prior_direction: str | None = None
         try:
-            if "Object" in opt_lbls:
-                initiative_id = option_id
-                original_status = opt_props.get("status")
-                touched_option = True
-                upd: dict[str, Any] = {"status": "live"}
-                if req.title:
-                    upd["name"] = req.title.strip()
-                sdk.update_knowledge(initiative_id, **upd)
-                if goal_id:
-                    goal_edge_prior_direction = _labelled_edge_direction(
-                        g, "addresses", initiative_id, goal_id
-                    )
-                    _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
-                    goal_edge_touched = True
-                link_res = _link_with_visibility(sdk, visibility, decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
-            else:
-                init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
-                initiative_id = _create_object_or_conflict(
-                    sdk,
-                    init_title,
-                    conflict_label="Initiative",
-                    visibility=visibility,
-                    objectKind=req.kind,
-                )
-                created_initiative_id = initiative_id
-                created_nodes += 1
-                _link_with_visibility(sdk, visibility, "related", initiative_id, option_id)
-                if goal_id:
-                    goal_edge_prior_direction = _labelled_edge_direction(
-                        g, "addresses", initiative_id, goal_id
-                    )
-                    _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
-                    goal_edge_touched = True
-                link_res = _link_with_visibility(sdk, visibility, decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
-        except Exception:
-            if goal_edge_touched and goal_id:
-                try:
-                    if goal_edge_prior_direction is None:
-                        _delete_labelled_edge(sdk, "addresses", initiative_id, goal_id)
-                    else:
-                        _link_with_visibility(
-                            sdk, visibility, "addresses", initiative_id, goal_id,
-                            direction=goal_edge_prior_direction,
-                        )
-                except Exception:
-                    logger.warning("failed to restore addresses edge %s->%s", initiative_id, goal_id)
-            if created_initiative_id:
-                try:
-                    sdk.delete_knowledge(created_initiative_id)
-                except Exception:
-                    logger.warning("failed to roll back initiative %s", created_initiative_id)
-            elif touched_option:
-                # An existing option is restored even when it carried no `status`
-                # property: `None` DELETES the property, so a normal Object goes
-                # back to having none rather than keeping the promote's `live`.
-                try:
-                    restore: dict[str, Any] = {"status": original_status}
-                    if req.title:
-                        restore["name"] = original_name
-                    sdk.update_knowledge(option_id, **restore)
-                except Exception:
-                    logger.warning("failed to restore option fields for %s", option_id)
-            raise
+            promoted = decide_wiring.promote_decision_option(
+                sdk,
+                resolved_did,
+                option_id,
+                goal_id=goal_id,
+                title=req.title,
+                kind=req.kind,
+                visibility=visibility,
+            )
+        except decide_wiring.DecisionPromotionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+        initiative_id = promoted["initiative_id"]
+        link_res = promoted.get("selection_result")
         close_written = _close_written_count(link_res.get("close_readings") if isinstance(link_res, Mapping) else None)
         target_route_kind: Literal["goals", "work"] = "goals" if goal_id else "work"
         target_route_id = goal_id or initiative_id
@@ -2840,7 +2763,7 @@ async def post_promote_decision_option(
                     target_route_kind, target_route_id, graph_id=scoped_org.get("graph_id"), hosted=True
                 ),
             },
-            created_nodes + close_written,
+            int(promoted.get("created_nodes") or 0) + close_written,
             "initiative",
             initiative_id,
             {"decision_id": resolved_did, "goal_id": goal_id},

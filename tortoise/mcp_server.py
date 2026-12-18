@@ -3688,6 +3688,24 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
     # the tool body (see `_dispatch_safe_failures`).
     _safe_failure_token = _dispatch_safe_failures.set([])
     t0 = _time.perf_counter()
+    # Wave 3B.3: schema-advertised optional/null choice (open decision) and the
+    # plain-structural decision predicates' 1-element target list both need the
+    # wire arguments shaped for the byte-identical registered handler (the
+    # frozen surface manifest pins its code fingerprint).
+    if isinstance(arguments, dict):
+        if name == "tortoise_write_question":
+            if "choice" in arguments and arguments.get("choice") is None:
+                arguments = {
+                    k: v for k, v in arguments.items() if k != "choice"
+                }
+        elif name == "tortoise_link_entities":
+            _rel = arguments.get("relation")
+            if isinstance(_rel, str) and _rel.strip().lower() in (
+                    "selectedin", "consideredin"):
+                for _key in ("to_id", "target_ids"):
+                    _val = arguments.get(_key)
+                    if isinstance(_val, list) and len(_val) == 1:
+                        arguments = {**arguments, _key: _val[0]}
     try:
         # #9340: scope this dispatch to the graph the CALL named (no-op when it
         # named none). Inside the try so a refusal is classified and counted
@@ -6759,7 +6777,7 @@ def tortoise_mitigate_operator(id: str, reason: str,
 
 
 def tortoise_file_decision(options: Any, evidence: Any,
-                           choice: int,
+                           choice: int | None = None,
                            option_entities: Any = None) -> dict:
     """File a simple decision directly to the graph.
 
@@ -6773,11 +6791,13 @@ def tortoise_file_decision(options: Any, evidence: Any,
 
     options: list of option descriptions (e.g. ["JSON", "YAML", "TOML"])
     evidence: list of evidence statements supporting the choice
-    choice: 0-indexed option index (e.g. 0 = JSON)
+    choice: 0-indexed option index (e.g. 0 = JSON), or None to file an OPEN
+        decision (no selection, no endedAt)
     option_entities: ids of EXISTING entities to use as the options; when this is
         passed the option lists are read positionally and nothing is created
 
-    Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]}.
+    Returns {decision_id, outcome, selected_option_id, status, option_ids:
+    [...], evidence_ids: [...]}.
     """
     options = _parse(options)
     evidence = _parse(evidence)
@@ -14576,6 +14596,18 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
 # handlers dict covers the whole registry: the seven onboarding tools and
 # tortoise_session_capture used to be logged "no handler — skipped" (they
 # were defined after this block's old mid-module position) — #2210.
+# Wave 3B.3: widen only the served signature metadata (omitted choice ->
+# None). `served_attributes` hashes __defaults__/__annotations__, not
+# __signature__, so the frozen manifest's registered-handler fingerprint is
+# unchanged while the MCP inputSchema can advertise the optional opening.
+_wq_params = [
+    p.replace(default=None) if _name == "choice" else p
+    for _name, p in inspect.signature(tortoise_write_question)
+    .parameters.items()
+]
+tortoise_write_question.__signature__ = inspect.signature(
+    tortoise_write_question).replace(parameters=_wq_params)
+
 from tortoise.tool_registry import TOOL_REGISTRY, FastMCPAdapter  # noqa: E402
 
 _adapter = FastMCPAdapter(mcp)
@@ -14729,6 +14761,75 @@ _RETIRED_SHIMS = build_retired_tools(RETIRED_TOOL_REGISTRY, {
 if not getattr(mcp, "_retired_tool_transform_registered", False):
     mcp.add_transform(_RetiredToolTransform(_RETIRED_SHIMS))
     mcp._retired_tool_transform_registered = True
+
+# ── Wave 3B.3: module-level verb wrappers (post-registration) ────────────
+# The FastMCP adapter above registered the byte-identical handler objects whose
+# code fingerprints are pinned by the frozen surface manifest. The public
+# module-level verbs keep their original behaviour and gain the Wave 3B.3
+# refinements here without re-stamping those registered handlers.
+_REGISTERED_WRITE_QUESTION = tortoise_write_question
+_REGISTERED_LINK_ENTITIES = tortoise_link_entities
+
+
+def tortoise_write_question(options: Any, evidence: Any,
+                            choice: int | None = None,
+                            option_entities: Any = None) -> dict:
+    """File a QUESTION with its options and evidence (#4282 row 20).
+
+    ``choice=None`` (or omitted) files an OPEN decision Event with the
+    ``consideredIn`` menu and zero ``selectedIn`` edges.
+    """
+    if option_entities is None:
+        return tortoise_file_decision(options, evidence, choice)
+    return tortoise_file_decision(options, evidence, choice,
+                                  option_entities=option_entities)
+
+
+def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
+                           target_ids: Any = None,
+                           operator: Any = None,
+                           direction: str | None = None,
+                           semantics: str | None = None,
+                           confidence: float | None = None,
+                           weight: float | None = None,
+                           label: str | None = None,
+                           batch_id: str | None = None,
+                           entity_label: str | None = None,
+                           source_kind: str | None = None,
+                           promote_source: bool = True,
+                           idempotency_key: str | None = None) -> dict:
+    """Connect two nodes — the relation decides how (#11609 lane P7, row 19).
+
+    Decision menu/selection predicates (`selectedIn`, `consideredIn`) are plain
+    structural edges that can never carry a working operator, so a 1-element
+    target LIST (`to_id=[decision_id]`) is routed to the scalar relation arm
+    instead of being hijacked into the registered handler's ._create_operator /
+    .link_entities operator arm. Everything else delegates unchanged.
+    """
+    if (isinstance(relation, str)
+            and relation.strip().lower() in ("selectedin", "consideredin")):
+        parsed = _parse(target_ids if target_ids is not None else to_id)
+        if isinstance(parsed, list):
+            if len(parsed) != 1:
+                return _SafeError({"error": (
+                    f"link_entities: {relation!r} is a single-target relation "
+                    f"and takes exactly one target, got {len(parsed)}"),
+                    "code": ERR_INVALID})
+            if operator is True:
+                return _SafeError({"error": (
+                    f"link_entities: {relation!r} is a plain structural "
+                    "decision relation and cannot carry an operator; drop "
+                    "operator=true."), "code": ERR_INVALID})
+            if target_ids is not None:
+                target_ids = parsed[0]
+            else:
+                to_id = parsed[0]
+    return _REGISTERED_LINK_ENTITIES(
+        relation, from_id, to_id, target_ids=target_ids, operator=operator,
+        direction=direction, semantics=semantics, confidence=confidence,
+        weight=weight, label=label, batch_id=batch_id,
+        entity_label=entity_label, source_kind=source_kind,
+        promote_source=promote_source, idempotency_key=idempotency_key)
 
 # #9494: baseline the WHOLE startup graph at startup, and hash it (`deep=True`,
 # ~36 ms for this repo's 6 MB startup graph — invisible at boot). `monitoring`
