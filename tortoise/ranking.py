@@ -28,9 +28,17 @@ from __future__ import annotations  # noqa: I001
 import logging
 import math
 import re
+from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
+
+from .decision_lifecycle import names_a_decision
+from .source_credibility import (
+    aggregate_prior,
+    decay_factor as _source_decay_factor,
+    resolve_tier as _resolve_source_tier,
+)
 
 from .search_engine import (  # noqa: E402, RUF100
     _beta_mean,
@@ -1475,9 +1483,410 @@ def _identity_match(result: dict, query: str | None) -> bool:
         return False
 
 
+#: #16668 Wave 2B.1 — Derived Structural Groundedness constants.
+#: Strictly orthogonal to EP truth confidence (docs/ONTOLOGY.md §2/§5, #7860 D12):
+#: zero persisted salience column on `:Object`, zero `ep_alpha`/`ep_beta` writes.
+#: Stages map derived groundedness onto the 3 graduated surfacing tiers ratified
+#: in #16668 (2026-12-17 Owner Decision — D2a Option A).
+GROUNDING_STAGE_STAGING = "staging"
+GROUNDING_STAGE_EMERGING = "emerging"
+GROUNDING_STAGE_ESTABLISHED = "established"
+GROUNDING_STAGES: tuple[str, ...] = (
+    GROUNDING_STAGE_STAGING,
+    GROUNDING_STAGE_EMERGING,
+    GROUNDING_STAGE_ESTABLISHED,
+)
+
+# Source pseudo-count weights for untiered operational sources (tiered T0-T4
+# sources flow through `source_credibility.aggregate_prior` directly).
+_GROUNDING_UNTIERED_SOURCE_PC = 1.0   # matches T3 baseline evidence
+_GROUNDING_SESSION_SOURCE_PC = 0.25   # ephemeral chat/agentSession transcript
+_GROUNDING_SOURCE_HALF_SAT = 2.0
+_GROUNDING_DIVERSITY_HALF_SAT = 2.5
+_GROUNDING_SOURCE_WEIGHT = 0.60
+_GROUNDING_DIVERSITY_WEIGHT = 0.40
+_GROUNDING_RECENCY_HALF_LIFE_DAYS = 180.0
+_GROUNDING_RECENCY_FLOOR = 0.50
+_GROUNDING_EMERGING_THRESHOLD = 0.25
+_GROUNDING_ESTABLISHED_THRESHOLD = 0.42
+
+# SKOS / taxonomy / provenance edge types excluded from cross-spine neighbor
+# diversity so ontology scaffolding never inflates structural groundedness.
+_GROUNDING_EXCLUDED_RELS: tuple[str, ...] = (
+    "HAS_KIND",
+    "HAS_GENRE",
+    "BROADER",
+    "RELATED",
+    "EXACT_MATCH",
+    "TAGGED",
+    "extractedFrom",
+    "references",
+)
+_GROUNDING_EXCLUDED_RELS_CYPHER = ", ".join(
+    f"'{rel}'" for rel in _GROUNDING_EXCLUDED_RELS
+)
+
+
+def _is_goal_kind(value: object) -> bool:
+    """True when an entity kind/type denotes a Goal node."""
+    if not isinstance(value, str):
+        return False
+    norm = value.strip().lower()
+    return norm in ("goal", "core:goal") or norm.endswith(":goal")
+
+
+def _source_canonical_key(src: dict, fallback_idx: int) -> str:
+    """Canonical deduplication key for a source row (S0a identity)."""
+    for key in ("canonical_url", "canonicalUrl", "url", "id"):
+        val = src.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return f"__anon_source_{fallback_idx}"
+
+
+def compute_structural_grounding(
+    *,
+    sources: Iterable[dict] = (),
+    decision_links: int = 0,
+    goal_links: int = 0,
+    distinct_neighbor_kinds: int = 0,
+    last_active_at: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, object]:
+    """Compute query/consolidation-time derived Structural Groundedness (#16668).
+
+    Pure function (zero graph I/O, zero persisted salience column, strictly
+    orthogonal to EP truth confidence per docs/ONTOLOGY.md §2/§5 `#7860` D12).
+
+    Combines three factors into a bounded ``score`` in ``[0.0, 1.0]`` and a
+    3-stage surfacing tier (``"staging"`` | ``"emerging"`` | ``"established"``):
+      1. **Corroborated source diversity**: distinct `:Source` nodes deduplicated
+         by canonical identity (S0a), weighted by ``source_credibility.py`` tiers
+         (T0–T4 via ``aggregate_prior``) with ``log2(N+1)`` anti-Sybil
+         diminishing returns — 10 mentions in 1 chat transcript count as 1
+         session source, never graduating to ``"established"``.
+      2. **Cross-spine relation diversity**: log-damped links to Decisions,
+         Goals, and distinct non-SKOS neighbor entity kinds (hub-damped so raw
+         edge degree alone cannot dominate).
+      3. **Gentle recency**: bounded ``[0.5, 1.0]`` recency multiplier (180-day
+         half-life) so active concepts stay fresh while perennial Spine entities
+         never collapse from age alone.
+
+    Returns a plain-language breakdown dict consumed by ranking, Wave 3A's
+    Inspector (*"How well-established"*), and Wave 2C.2's supersession
+    resistance.
+    """
+    ref_now = now or datetime.now(timezone.utc)  # noqa: UP017
+
+    # 1. Deduplicate sources by canonical identity (anti-Sybil: N mentions from
+    #    the same source collapse to 1 distinct source).
+    dedup_sources: dict[str, dict] = {}
+    for idx, raw in enumerate(sources or ()):
+        if not isinstance(raw, dict):
+            continue
+        key = _source_canonical_key(raw, idx)
+        if key not in dedup_sources:
+            dedup_sources[key] = raw
+
+    tiered_groups: list[tuple[str, str | None, str | None, float]] = []
+    untiered_dates: list[datetime] = []
+    untiered_count = 0
+    session_dates: list[datetime] = []
+    session_count = 0
+    activity_dates: list[datetime] = []
+
+    if last_active_at:
+        dt = _parse_iso(last_active_at)
+        if dt is not None:
+            activity_dates.append(dt)
+
+    for src in dedup_sources.values():
+        cred_tier = src.get("credibility_tier") or src.get("credibilityTier")
+        src_kind = src.get("source_kind") or src.get("sourceKind")
+        src_date = src.get("source_date") or src.get("sourceDate")
+        ingested = (
+            src.get("ingested_at")
+            or src.get("ingestedAt")
+            or src.get("created_at")
+            or src.get("createdAt")
+        )
+        for ts_raw in (src_date, ingested):
+            dt = _parse_iso(ts_raw)
+            if dt is not None:
+                activity_dates.append(dt)
+
+        if src_kind == "agentSession":
+            session_count += 1
+            dt = _parse_iso(src_date) or _parse_iso(ingested)
+            if dt is not None:
+                session_dates.append(dt)
+        else:
+            tier = _resolve_source_tier(cred_tier, src_kind)
+            if tier is not None:
+                tiered_groups.append((tier, src_date, ingested, 1.0))
+            else:
+                untiered_count += 1
+                dt = _parse_iso(src_date) or _parse_iso(ingested)
+                if dt is not None:
+                    untiered_dates.append(dt)
+
+    tiered_pc = 0.0
+    if tiered_groups:
+        alpha, _beta = aggregate_prior(tiered_groups, now=ref_now)
+        tiered_pc = max(0.0, alpha - 1.0)
+
+    untiered_pc = 0.0
+    if untiered_count > 0:
+        latest_u = max(untiered_dates).isoformat() if untiered_dates else None
+        decay_u = _source_decay_factor(latest_u, None, now=ref_now)
+        untiered_pc = (
+            math.log2(untiered_count + 1.0)
+            * decay_u
+            * _GROUNDING_UNTIERED_SOURCE_PC
+        )
+
+    session_pc = 0.0
+    if session_count > 0:
+        latest_s = max(session_dates).isoformat() if session_dates else None
+        decay_s = _source_decay_factor(latest_s, None, now=ref_now)
+        session_pc = (
+            math.log2(session_count + 1.0)
+            * decay_s
+            * _GROUNDING_SESSION_SOURCE_PC
+        )
+
+    source_pc = tiered_pc + untiered_pc + session_pc
+    source_score = (
+        source_pc / (source_pc + _GROUNDING_SOURCE_HALF_SAT)
+        if source_pc > 0.0
+        else 0.0
+    )
+
+    # 2. Cross-spine relation diversity (hub-damped via log2).
+    d_links = max(0, int(decision_links or 0))
+    g_links = max(0, int(goal_links or 0))
+    n_kinds = max(0, int(distinct_neighbor_kinds or 0))
+    spine_units = (
+        1.5 * math.log2(1.0 + d_links)
+        + 1.2 * math.log2(1.0 + g_links)
+        + 0.5 * math.log2(1.0 + n_kinds)
+    )
+    diversity_score = (
+        spine_units / (spine_units + _GROUNDING_DIVERSITY_HALF_SAT)
+        if spine_units > 0.0
+        else 0.0
+    )
+
+    # 3. Gentle recency multiplier in [0.5, 1.0] (missing timestamps → 1.0).
+    if activity_dates:
+        latest_activity = max(activity_dates)
+        age_days = max(0.0, (ref_now - latest_activity).total_seconds() / 86400.0)
+        raw_recency = recency_decay(age_days, _GROUNDING_RECENCY_HALF_LIFE_DAYS)
+        recency_factor = (
+            _GROUNDING_RECENCY_FLOOR
+            + (1.0 - _GROUNDING_RECENCY_FLOOR) * raw_recency
+        )
+    else:
+        recency_factor = 1.0
+
+    raw_score = (
+        _GROUNDING_SOURCE_WEIGHT * source_score
+        + _GROUNDING_DIVERSITY_WEIGHT * diversity_score
+    )
+    score = round(min(1.0, max(0.0, raw_score * recency_factor)), 4)
+
+    distinct_sources = len(dedup_sources)
+    corroborated = distinct_sources >= 2 or d_links >= 1 or g_links >= 1
+    if score >= _GROUNDING_ESTABLISHED_THRESHOLD and corroborated:
+        stage = GROUNDING_STAGE_ESTABLISHED
+    elif score >= _GROUNDING_EMERGING_THRESHOLD:
+        stage = GROUNDING_STAGE_EMERGING
+    else:
+        stage = GROUNDING_STAGE_STAGING
+
+    return {
+        "score": score,
+        "stage": stage,
+        "distinct_sources": distinct_sources,
+        "decision_links": d_links,
+        "goal_links": g_links,
+        "distinct_neighbor_kinds": n_kinds,
+        "source_score": round(source_score, 4),
+        "diversity_score": round(diversity_score, 4),
+        "recency_factor": round(recency_factor, 4),
+    }
+
+
+def _fetch_entity_grounding_inputs(
+    projection,
+    ids: list[str],
+    *,
+    label: str,
+    id_prop: str,
+    entity_pids: dict[str, list[str]],
+    entity_visible: dict[str, bool],
+    vis: frozenset[str] | None,
+) -> dict[str, dict]:
+    """Batch-fetch corroborated sources and cross-spine neighbors for entities.
+
+    Respects active visibility scope ``vis`` strictly: hidden sources, hidden
+    claims, and hidden neighbors are excluded before grounding is computed.
+    """
+    per_entity: dict[str, dict] = {
+        eid: {
+            "sources": [],
+            "decision_ids": set(),
+            "goal_ids": set(),
+            "neighbor_kinds": set(),
+            "last_active_at": None,
+        }
+        for eid in ids
+    }
+
+    def _source_visible(sid, surl) -> bool:
+        if vis is None:
+            return True
+        return (
+            (isinstance(surl, str) and bool(surl) and is_id_visible(surl, vis))
+            or (isinstance(sid, str) and bool(sid) and is_id_visible(sid, vis))
+        )
+
+    def _record_source(eid: str, row) -> None:
+        if eid not in per_entity or not entity_visible.get(eid, True):
+            return
+        sid, surl, canonical_url, cred_tier, src_kind, src_date, ingested_at, created_at = row
+        if not _source_visible(sid, surl):
+            return
+        per_entity[eid]["sources"].append({
+            "id": sid,
+            "url": surl,
+            "canonicalUrl": canonical_url,
+            "credibilityTier": cred_tier,
+            "sourceKind": src_kind,
+            "sourceDate": src_date,
+            "ingestedAt": ingested_at,
+            "createdAt": created_at,
+        })
+
+    def _bump_latest(eid: str, ts_val) -> None:
+        if not ts_val or eid not in per_entity:
+            return
+        dt = _parse_iso(ts_val)
+        if dt is None:
+            return
+        cur = per_entity[eid]["last_active_at"]
+        cur_dt = _parse_iso(cur) if cur else None
+        if cur_dt is None or dt > cur_dt:
+            per_entity[eid]["last_active_at"] = dt.isoformat()
+
+    # 1. Claim-mediated sources: (visible claim p)-[:extractedFrom]->(s:Source)
+    all_pids = sorted({
+        pid
+        for eid, pids in entity_pids.items()
+        if entity_visible.get(eid, True)
+        for pid in pids
+        if pid
+    })
+    if all_pids:
+        pid_to_eids: dict[str, list[str]] = {}
+        for eid, pids in entity_pids.items():
+            if not entity_visible.get(eid, True):
+                continue
+            for pid in pids:
+                if pid:
+                    pid_to_eids.setdefault(pid, []).append(eid)
+        src_claim_rows = epistemic_sweep(
+            projection.g,
+            "MATCH (p:{label}) WHERE p.id IN $pids "
+            "WITH p "
+            "MATCH (p)-[:extractedFrom]->(s:Source) "
+            "RETURN p.id, s.id, s.url, s.canonicalUrl, s.credibilityTier, "
+            "s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
+            {"pids": all_pids},
+        )
+        for row in src_claim_rows:
+            pid = row[0]
+            for eid in pid_to_eids.get(pid, ()):
+                _record_source(eid, row[1:9])
+
+    # 2. Direct entity sources: (n)-[:extractedFrom]->(s:Source) and
+    #    (s:Source)-[:references]->(n).
+    if label != "Source":
+        for direct_cypher in (
+            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "WITH n "
+            "MATCH (n)-[:extractedFrom]->(s:Source) "
+            "RETURN n." + id_prop + ", s.id, s.url, s.canonicalUrl, "
+            "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
+            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "WITH n "
+            "MATCH (s:Source)-[:references]->(n) "
+            "RETURN n." + id_prop + ", s.id, s.url, s.canonicalUrl, "
+            "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
+        ):
+            for row in projection.g.query(direct_cypher, params={"ids": ids}).result_set:
+                _record_source(row[0], row[1:9])
+
+    # 3. Cross-spine non-SKOS neighbors (Decisions, Goals, distinct entity kinds).
+    nb_cypher = (
+        "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+        "WITH n "
+        "MATCH (n)-[r]-(nb) "
+        f"WHERE NOT type(r) IN [{_GROUNDING_EXCLUDED_RELS_CYPHER}] "
+        "  AND NOT nb:Concept AND NOT nb:ConceptScheme AND NOT nb:Tag "
+        "  AND NOT nb:GraphEvent AND NOT nb:Source "
+        "  AND (NOT nb:Point OR nb.pointType IN ['goal', 'core:goal'] "
+        "       OR nb.kind IN ['goal', 'core:goal']) "
+        "RETURN n." + id_prop + ", coalesce(nb.id, nb.eventId), labels(nb), "
+        "nb.eventKind, nb.objectKind, nb.objectType, nb.kind, nb.subjectType, "
+        "nb.pointType, coalesce(nb.updatedAt, nb.startedAt, nb.createdAt)"
+    )
+    for row in projection.g.query(nb_cypher, params={"ids": ids}).result_set:
+        eid = row[0]
+        if eid not in per_entity or not entity_visible.get(eid, True):
+            continue
+        nb_id = row[1]
+        if vis is not None and not (isinstance(nb_id, str) and nb_id and is_id_visible(nb_id, vis)):
+            continue
+        nb_labels = set(row[2] or ())
+        nb_event_kind = row[3]
+        nb_obj_kind = row[4] or row[5] or row[6]
+        nb_subj_kind = row[7] or row[6]
+        nb_pt_kind = row[8] or row[6]
+        _bump_latest(eid, row[9])
+
+        entry = per_entity[eid]
+        if "Event" in nb_labels:
+            if names_a_decision(nb_event_kind):
+                if nb_id:
+                    entry["decision_ids"].add(nb_id)
+                entry["neighbor_kinds"].add("event:decision")
+            else:
+                ev_tag = str(nb_event_kind).strip().lower() if nb_event_kind else "event"
+                entry["neighbor_kinds"].add(f"event:{ev_tag}")
+        elif "Object" in nb_labels:
+            if _is_goal_kind(nb_obj_kind):
+                if nb_id:
+                    entry["goal_ids"].add(nb_id)
+                entry["neighbor_kinds"].add("object:goal")
+            else:
+                obj_tag = str(nb_obj_kind).strip().lower() if nb_obj_kind else "object"
+                entry["neighbor_kinds"].add(f"object:{obj_tag}")
+        elif "Subject" in nb_labels:
+            subj_tag = str(nb_subj_kind).strip().lower() if nb_subj_kind else "subject"
+            entry["neighbor_kinds"].add(f"subject:{subj_tag}")
+        elif "Point" in nb_labels and _is_goal_kind(nb_pt_kind):
+            if nb_id:
+                entry["goal_ids"].add(nb_id)
+            entry["neighbor_kinds"].add("point:goal")
+
+    return per_entity
+
+
 def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
                          point_signals,
                          visible_ids: set[str] | frozenset[str] | None = None,
+                         now: datetime | None = None,
                          ) -> dict[str, dict]:
     """Batch-fetch the ENTITY signal set for ``ids`` (#12184).
 
@@ -1524,8 +1933,11 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             "RETURN n." + id_prop + ", edge_pids, n.createdAt" + _src_id_col
         )
     raw_rows = projection.g.query(cypher, params={"ids": ids}).result_set
+    entity_visible_map: dict[str, bool] = {}
     if vis is None:
         rows = raw_rows
+        for row in rows:
+            entity_visible_map[row[0]] = True
     else:
         rows = []
         for raw_row in raw_rows:
@@ -1536,6 +1948,7 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             entity_visible = is_id_visible(eid, vis) or (
                 alt_id is not None and is_id_visible(alt_id, vis)
             )
+            entity_visible_map[eid] = entity_visible
             if not entity_visible:
                 vis_edge_pids: list[str] = []
             else:
@@ -1550,6 +1963,21 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             ])
     all_pids = sorted({pid for row in rows for pid in (row[2] or ()) if pid})
     point_sigs = point_signals(all_pids) if all_pids else {}
+    entity_pids_map = {row[0]: list(row[2] or ()) for row in rows}
+    fetched_ids = [row[0] for row in rows]
+    grounding_inputs = (
+        _fetch_entity_grounding_inputs(
+            projection,
+            fetched_ids,
+            label=label,
+            id_prop=id_prop,
+            entity_pids=entity_pids_map,
+            entity_visible=entity_visible_map,
+            vis=vis,
+        )
+        if fetched_ids
+        else {}
+    )
     out: dict[str, dict] = {}
     for row in rows:
         eid, claim_degree, pids = row[0], int(row[1]), row[2] or ()
@@ -1557,6 +1985,17 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
                  if p in point_sigs and point_sigs[p].get("confidence") is not None]
         measured = [p for p in pids
                     if p in point_sigs and point_sigs[p].get("confidence") is not None]
+        created = row[3] if len(row) > 3 else None
+        g_in = grounding_inputs.get(eid) or {}
+        last_active = g_in.get("last_active_at") or created
+        structural_grounding = compute_structural_grounding(
+            sources=g_in.get("sources") or (),
+            decision_links=len(g_in.get("decision_ids") or ()),
+            goal_links=len(g_in.get("goal_ids") or ()),
+            distinct_neighbor_kinds=len(g_in.get("neighbor_kinds") or ()),
+            last_active_at=last_active,
+            now=now,
+        )
         out[eid] = {
             "confidence": (round(sum(confs) / len(confs), 6)
                            if confs else None),
@@ -1571,7 +2010,7 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             "has_prior": any(point_sigs[p].get("has_prior") for p in pids
                              if p in point_sigs),
             "degree": claim_degree,
-            "created": row[3] if len(row) > 3 else None,
+            "created": created,
             "variance": 0.0,
             "contested": False,
             "status": "",
@@ -1580,6 +2019,9 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
             #: the breakdown; ``graph_boost`` reads it to pick the entity
             #: formula instead of silently reusing the point one.
             "is_entity": True,
+            #: #16668 Wave 2B.1 — query-time derived Structural Groundedness
+            #: (strictly orthogonal to EP truth confidence; zero persisted col).
+            "structural_grounding": structural_grounding,
         }
     return out
 
@@ -1765,7 +2207,9 @@ class GraphRanker:
             # field, and it is the distinction Elasticsearch/OpenSearch draw
             # between an empty `hits` array and `timed_out: true`.
             self.signals_informative = bool(signals) and any(
-                (sig.get("degree") or 0) > 0 or sig.get("confidence") is not None
+                (sig.get("degree") or 0) > 0
+                or sig.get("confidence") is not None
+                or ((sig.get("structural_grounding") or {}).get("score", 0.0) > 0.0)
                 for sig in signals.values())
             if not self.signals_informative and not signals:
                 logger.info(
@@ -1902,6 +2346,9 @@ class GraphRanker:
                 copy["graph_ranking"]["ep_state"] = sig.get("ep_state")
                 copy["graph_ranking"]["belief_informed_order"] = (
                     sig.get("confidence") is not None)
+                if sig.get("structural_grounding") is not None:
+                    copy["graph_ranking"]["structural_grounding"] = (
+                        sig["structural_grounding"])
             if cb:
                 copy["graph_ranking"]["w4_contested_boost"] = round(cb, 4)
             sig = signals.get(r.get("id"), {})
@@ -1992,13 +2439,25 @@ class GraphRanker:
                 # (same weight, same 0.0-on-absent fallback) — an entity's
                 # degree is its INBOUND CLAIM count, which is still a degree.
                 connectivity = 1.0 - 1.0 / (1.0 + (degree or 0))
+                grounding = signals.get("structural_grounding")
+                if isinstance(grounding, dict):
+                    grounding_score = float(grounding.get("score", 0.0))
+                    # #16668 Wave 2B.1: cap bare-claim fallback at 0.01 and take
+                    # max(grounding_score, bare) so adding provenance of any tier
+                    # (T0..T4) or age is provably monotonically non-decreasing,
+                    # unsourced Sybil claims cannot beat an established entity,
+                    # and hiding restricted evidence (#16596) never inflates score.
+                    bare = min(0.01, 0.01 * connectivity)
+                    structural_term = max(grounding_score, bare)
+                else:
+                    structural_term = connectivity
                 if not self.use_degree:
                     if confidence is None:
                         return 0.0
                     return round(confidence, 4)
                 if confidence is None:
-                    return round(0.5 * connectivity, 4)
-                return round(0.5 * confidence + 0.5 * connectivity, 4)
+                    return round(0.5 * structural_term, 4)
+                return round(0.5 * confidence + 0.5 * structural_term, 4)
             if about_objects > 0 or signals.get("is_event"):
                 # Events/Sessions: 0.6·aboutObject count (Objects referenced).
                 inst_norm = 1.0 - 1.0 / (1.0 + about_objects)
@@ -2071,7 +2530,8 @@ class GraphRanker:
         """Entity-shaped signals (Object/Subject/Source) — see the module note."""
         return fetch_entity_signals(
             self.projection, ids, entity_type=entity_type,
-            point_signals=self._fetch_point_signals)
+            point_signals=self._fetch_point_signals,
+            now=self._now())
 
     def _fetch_point_signals(self, ids: list[str]) -> dict[str, dict]:
         binding = _point_signal_context.get()
@@ -2758,6 +3218,8 @@ class StateRanker:
                 # Additive, emitted only when true (the #1353 D8 / #2294 rule):
                 # every live hit stays byte-identical.
                 ranking["draft"] = True
+            if sig.get("structural_grounding") is not None:
+                ranking["structural_grounding"] = sig["structural_grounding"]
             copy["recall_ranking"] = ranking
             if "variance" in sig:
                 copy["recall_ranking"]["variance"] = round(sig["variance"], 6)
@@ -2774,7 +3236,14 @@ class StateRanker:
         else:
             norm_deg = [0.0] * len(degrees)
         for a, nd in zip(ann, norm_deg):  # noqa: B905
-            a["recall_ranking"]["centrality_norm"] = round(nd, 6)
+            grounding = a["recall_ranking"].get("structural_grounding")
+            if isinstance(grounding, dict):
+                grounding_score = float(grounding.get("score", 0.0))
+                bare = min(0.01, 0.01 * nd)
+                eff_centrality = max(grounding_score, bare)
+            else:
+                eff_centrality = nd
+            a["recall_ranking"]["centrality_norm"] = round(eff_centrality, 6)
             base = a["recall_ranking"]["base_score"]
             cb = contested_boosts.get(a.get("id"), 0.0)
             if cb:
@@ -2783,7 +3252,7 @@ class StateRanker:
                 # pre-W4-b final score is untouched).
                 a["recall_ranking"]["w4_contested_boost"] = round(cb, 4)
             a["recall_ranking"]["final_score"] = round(
-                base * (1.0 + self.centrality_weight * nd) * (1.0 + cb), 6)
+                base * (1.0 + self.centrality_weight * eff_centrality) * (1.0 + cb), 6)
 
         ann.sort(key=lambda r: (
             1 if r["recall_ranking"].get("draft") else 0,
