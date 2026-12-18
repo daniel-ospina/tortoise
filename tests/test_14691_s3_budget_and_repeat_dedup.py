@@ -90,10 +90,12 @@ def test_wide_s3_budget_rollover_intermediate_starvation_gate_and_render_cap(mon
 
     # Exact 37 vs 38 budget threshold: 37 stays on narrow reservations (19 queries), 38 unlocks wide + rollover
     b37 = v2.search_graph(sdk, mid_embed, "", max_queries=37)
-    assert b37["query_coverage"]["ran"] == {"point": 10, "event": 3, "object": 6}
+    assert b37["query_coverage"]["ran"] == {
+        "point": 10, "event": 3, "object": 6, "subject": 0}
     assert b37["queries_run"] == 19
     b38 = v2.search_graph(sdk, mid_embed, "", max_queries=38)
-    assert b38["query_coverage"]["ran"] == {"point": 16, "event": 6, "object": 16}
+    assert b38["query_coverage"]["ran"] == {
+        "point": 16, "event": 6, "object": 16, "subject": 0}
     assert b38["queries_run"] == 38
 
     # Mid-Pass-2 failure under wide rollover records LOOKUP_PARTIAL without degrading Pass-1 hits
@@ -143,6 +145,118 @@ def test_wide_s3_budget_rollover_intermediate_starvation_gate_and_render_cap(mon
     assert "- o44 | Goal 44 | core:goal" in rendered_130
     assert "- o119 | Goal 119 | core:goal" in rendered_130
     assert "- o120 | Goal 120 | core:goal" not in rendered_130
+
+
+def test_subject_leg_split_prior_windows_and_subject_attachment_names(monkeypatch):
+    """Subject-kind entities are queried on their own leg (budget 16/6/9/9,
+    entity prior window 10), a whitespace-padded kind routes the same way, and
+    point enrichment carries Subject attachment names into the fold guard."""
+    calls: list[tuple[str, str, int]] = []
+    orig_enrich = v2._enrich_point_priors
+    monkeypatch.setattr(v2, "_is_searchable_backend", lambda mode, sdk=None: True)
+    monkeypatch.setattr(v2, "resolve_backend_mode", lambda: "real")
+    monkeypatch.setattr(v2, "_enrich_point_priors", lambda sdk, rows: None)
+
+    def _fts(_sdk, entity_type, query, limit=3, *, session_id=None):
+        calls.append((entity_type, query, limit))
+        return []
+
+    monkeypatch.setattr(v2, "_fts_rows", _fts)
+    embed = {
+        "entities": (
+            [{"name": "Padded Lead", "kind": " core:role "}]
+            + [{"name": f"subj-{i}", "kind": "core:role"} for i in range(20)]
+            + [{"name": f"obj-{i}", "kind": "core:workflow"} for i in range(20)]
+        ),
+        "events": [{"content": f"ev-{i}"} for i in range(10)],
+        "points": [{"content": f"pt-{i}"} for i in range(20)],
+    }
+    out = v2.search_graph(object(), embed, "", max_queries=40)
+    assert out["query_coverage"]["ran"] == {
+        "point": 16, "event": 6, "object": 9, "subject": 9}
+    queried = {(entity_type, query) for entity_type, query, _ in calls}
+    assert ("subject", "Padded Lead") in queried
+    assert ("subject", "subj-0") in queried
+    assert ("object", "obj-0") in queried
+    first_limit = {}
+    for entity_type, _query, limit in calls:
+        first_limit.setdefault(entity_type, limit)
+    assert first_limit["point"] == v2._POINT_PRIOR_WINDOW
+    assert first_limit["object"] == first_limit["subject"] == 10
+    assert first_limit["event"] == 3
+
+    class _Result:
+        def __init__(self):
+            self.result_set = [["p1", ["Acme"], "2026-01-01", "2026-01-01",
+                                ["o1"], ["s1"], ["Sales Lead"]]]
+
+    class _Graph:
+        def ro_query(self, cypher, params=None):
+            return _Result()
+
+    class _Proj:
+        g = _Graph()
+
+    class _SDK:
+        def _get_proj(self):
+            return _Proj()
+
+    rows = [{"id": "p1"}]
+    assert orig_enrich(_SDK(), rows) is None
+    assert rows[0]["about_entities"] == ["Acme"]
+    assert rows[0]["about_subject_entities"] == ["Sales Lead"]
+    assert v2._attachments_preserved(
+        rows[0], {"about_entities": ["Acme", "Sales Lead"]}) is True
+    assert v2._attachments_preserved(
+        rows[0], {"about_entities": ["Acme", "Missing Subject"]}) is False
+    # An unreadable attachment channel is UNKNOWN (fail-open), not empty.
+    assert v2._attachments_preserved(
+        rows[0], {"about_entities": ["Acme"],
+                  "about_subject_entities": "corrupt"}) is True
+
+
+def test_resolution_prompt_cap_identity_fold_and_value_multiset_allowance():
+    """The resolution table caps at 120 with a truncation note that forbids
+    asserting truncated names new; neutral frame possessives no longer break
+    scope; equal value multisets fold unless a shared anchor conflicts."""
+    existing = [{"id": f"o{i}", "name": f"Entity {i}", "kind": "core:organization"}
+                for i in range(130)]
+    prompt = v2._resolution_prompt(existing, ["New One"])
+    shown = [line for line in prompt.splitlines() if line.startswith("- o")]
+    assert len(shown) == 120
+    assert "o119" in prompt and "o120" not in prompt
+    assert "TRUNCATED" in prompt and "130" in prompt
+    assert "never in `new`" in prompt
+    small = v2._resolution_prompt(existing[:2], ["New One"])
+    assert "TRUNCATED" not in small
+
+    neutral_a = "NordicFreight's 6pm order cutoff cannot make the morning restaurant slots"
+    neutral_b = "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots"
+    assert v2.hard_never_across_difference(neutral_a, neutral_b) is None
+    assert v2.fold_allowed(neutral_a, neutral_b) is False
+
+    reordered_a = (
+        "Eighteen restaurant accounts are held today, leaving twenty-two "
+        "outstanding against the target of forty.")
+    reordered_b = (
+        "The target is forty restaurant accounts; eighteen are held today "
+        "and twenty-two are outstanding.")
+    assert v2.hard_never_across_difference(reordered_a, reordered_b) is None
+    # A shared anchor bound to different values is still refused.
+    assert v2.hard_never_across_difference(
+        "we have 2 cats and 3 dogs", "we have 3 cats and 2 dogs") == "number"
+    # A following-noun value swap is refused even when the preceding verb is reused.
+    assert v2.hard_never_across_difference(
+        "Alice owns 2 cats; Bob owns 3 dogs",
+        "Alice owns 3 cats; Bob owns 2 dogs") == "number"
+    # Pure clause reordering with differing preceding anchors is a paraphrase.
+    assert v2.hard_never_across_difference(
+        "Alice has 2 cats; Bob owns 3 dogs",
+        "Bob owns 3 dogs; Alice has 2 cats") is None
+    # A shared anchor bound to the same values in the OPPOSITE order is a
+    # different claim, not a reordering paraphrase.
+    assert v2.hard_never_across_difference(
+        "cost fell from 40 to 30", "cost fell from 30 to 40") == "number"
 
 
 def test_goal_value_rung_matches_restatements_and_refuses_differences():

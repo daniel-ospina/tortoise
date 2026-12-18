@@ -124,10 +124,11 @@ LOOKUP_UNRESOLVED = "unresolved"
 
 LOOKUP_STATES: tuple[str, ...] = (LOOKUP_RESOLVED, LOOKUP_PARTIAL, LOOKUP_UNRESOLVED)
 
-#: The query legs ``search_graph`` derives, in ITS iteration order. The order is
-#: load-bearing rather than cosmetic: the budget break is global, so the LAST leg
-#: is the one a truncation starves, and that is the ``point`` leg.
-LEGS: tuple[str, ...] = ("object", "event", "point")
+#: The four query legs ``search_graph`` derives (``object`` / ``subject`` /
+#: ``event`` / ``point``). ``object`` and ``subject`` are separate legs routed by
+#: ``kind_layers.declares_subject``; ``_short_legs`` reports shortfalls in this
+#: order.
+LEGS: tuple[str, ...] = ("object", "subject", "event", "point")
 
 #: The two values `link_before_create.found` may carry for a candidate the run
 #: creates. Deliberately NOT a boolean pair: "looked and found nothing" and
@@ -135,14 +136,17 @@ LEGS: tuple[str, ...] = ("object", "event", "point")
 FOUND_ABSENT = False
 FOUND_UNRESOLVED = None
 
-#: The candidate classes the run reports on, mapped to the query leg that
-#: establishes their identity. ``operators`` and ``retractions`` are counted but
-#: deliberately NOT attributed: both name OTHER items, so their identity is the
-#: identity of what they reference, not of a query of their own.
-LEG_BY_SECTION: dict[str, str] = {
-    "entities": "object",
-    "events": "event",
-    "points": "point",
+#: The candidate classes the run reports on, mapped to the query leg(s) that
+#: can establish their identity. ``entities`` spans the two entity layers
+#: (``object`` and ``subject``, routed per candidate kind via
+#: ``kind_layers.declares_subject``); ``events`` and ``points`` each use one
+#: leg. ``operators`` and ``retractions`` are counted but deliberately NOT
+#: attributed: both name OTHER items, so their identity is the identity of what
+#: they reference, not of a query of their own.
+LEG_BY_SECTION: dict[str, tuple[str, ...]] = {
+    "entities": ("object", "subject"),
+    "events": ("event",),
+    "points": ("point",),
 }
 
 _UNRESOLVED_NOTE = (
@@ -201,6 +205,8 @@ def lookup_state(search: object) -> str:
     for part in (derived, ran, failed):
         if isinstance(part, Mapping):
             legs |= set(part)
+    # A short/failed leg is PARTIAL regardless of whether LEGS lists it: the
+    # coverage report is authoritative, so a new leg cannot be silently ignored.
     if not legs:
         # A coverage report with no legs: either nothing was derived (an empty
         # candidate set — nothing to establish) or the report is malformed.
@@ -217,7 +223,12 @@ def lookup_state(search: object) -> str:
 
 
 def _short_legs(search: object) -> list[str]:
-    """The legs whose queries did not all run, for the prompt clause."""
+    """The legs whose queries did not all run, for the prompt clause.
+
+    Iterates the declared four-leg vocabulary ``LEGS`` (object, subject, event,
+    point), so a subject-leg shortfall is named beside the object/event/point
+    ones rather than hidden.
+    """
     coverage = (search or {}).get("query_coverage") if isinstance(search, Mapping) else None
     if not isinstance(coverage, Mapping):
         return []
@@ -318,7 +329,10 @@ def plan_identity(search: object, *, candidates: Mapping[str, int],
     """The run-level identity report — always present on an extraction result.
 
     ``candidates``  counts per class (``entities`` / ``events`` / ``points`` /
-                    ``operators`` / ``retractions``).
+                    ``operators`` / ``retractions``). The ``entities`` class
+                    spans both entity legs (``object`` and ``subject``); the
+                    coverage report carries both legs and ``lookup_state``
+                    grades every leg it reports.
     ``unresolved``  the subset whose OWN identity query did not run, per class.
 
     ⭐ **The state is the RUN's, not the lookup's**, and that is a measured

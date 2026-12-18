@@ -1536,21 +1536,24 @@ class TestS3:
         ⛔ #14691 made the point leg's DECLARED window its own constant
         (``_POINT_PRIOR_WINDOW``), because "is this CLAIM already here" is a
         near-duplicate SENTENCE search and a 3-row window returned the true
-        prior in 3 of 30 measured cases (40 rows: 19 of 30). That is a declared
-        leg window, not the deleted over-fetch: the entity/event legs still ask
-        for the caller's ``limit``, and the point leg asks for exactly the
+        prior in 3 of 30 measured cases (40 rows: 19 of 30), and gave the
+        entity legs their own ``_ENTITY_PRIOR_WINDOW`` so an existing
+        Subject/Object is recalled rather than re-created. That is a declared
+        leg window, not the deleted over-fetch: the event leg still asks for
+        the caller's ``limit``, and each claim/entity leg asks for exactly its
         constant. The NAME says "declared window" for that reason — asking for
-        40 is no longer "exactly limit".
+        40 or 10 is no longer "exactly limit".
 
         SCOPE — what this pins and what it does NOT: the RELATION is pinned (the
-        point leg's window IS ``_POINT_PRIOR_WINDOW``, the other legs' is the
-        caller's ``limit``); the VALUE is pinned separately by the tripwire
-        below, so a silent change of the shipped number is a deliberate act that
-        must edit both.
+        point leg's window IS ``_POINT_PRIOR_WINDOW``, the entity legs' is
+        ``_ENTITY_PRIOR_WINDOW``, the event leg's is the caller's ``limit``);
+        the VALUE is pinned separately by the tripwires below, so a silent
+        change of the shipped numbers is a deliberate edit.
         """
-        # Tripwire: the shipped number is a product decision, so moving it must
-        # be a visible edit to this line, not a side effect of a refactor.
+        # Tripwire: the shipped numbers are product decisions, so moving them
+        # must be a visible edit to these lines, not a side effect of a refactor.
         assert v2._POINT_PRIOR_WINDOW == 40
+        assert v2._ENTITY_PRIOR_WINDOW == 10
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
@@ -1570,8 +1573,9 @@ class TestS3:
         for leg, win, _s in sdk.asked:
             by_leg.setdefault(leg, set()).add(win)
         assert by_leg.get("point") == {v2._POINT_PRIOR_WINDOW}, sdk.asked
-        for leg in ("object", "event"):
-            assert by_leg.get(leg) in (None, {3}), sdk.asked
+        for leg in ("object", "subject"):
+            assert by_leg.get(leg) in (None, {v2._ENTITY_PRIOR_WINDOW}), sdk.asked
+        assert by_leg.get("event") in (None, {3}), sdk.asked
         assert sdk.asked and all(
             (s == "s1") if t == "point" else (s is None)
             for t, _win, s in sdk.asked), sdk.asked

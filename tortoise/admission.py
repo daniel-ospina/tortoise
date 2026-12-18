@@ -365,20 +365,33 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,:]\d+)*")
 _WORD_BOUNDED = r"(?<!\w){}(?!\w)"
 
 #: A short, fixed stoplist. Distinctive content words are what a grounding check
-#: should score: `the`/`of` matching proves nothing about a quote.
-_STOPWORDS: frozenset[str] = frozenset([
-    "a", "an", "the", "and", "or", "but", "if", "then", "than", "that",
-    "this", "these", "those", "of", "for", "to", "in", "on", "at", "by",
-    "with", "from", "as", "is", "are", "was", "were", "be", "been",
-    "being", "it", "its", "we", "our", "us", "you", "your", "they",
-    "their", "them", "he", "she", "his", "her", "him", "i", "me", "my",
-    "not", "no", "nor", "so", "such", "very", "can", "could", "would",
-    "should", "will", "may", "might", "must", "do", "does", "did", "done",
-    "have", "has", "had", "there", "here", "about", "into", "over",
-    "under", "up", "down", "out", "off", "all", "any", "each", "other",
-    "some", "more", "most", "also", "just", "only", "own", "same", "too",
-    "s", "t", "d", "ll", "re", "ve", "m",
-])
+#: should score: `the`/`of` matching proves nothing about a quote. Aligned with
+#: the #14691 noise scorer's STOPWORDS (score_t1_t5.py) so the extractor's
+#: Tier-4 phrase ratio and the eval rubric count the SAME content tokens.
+_STOPWORDS: frozenset[str] = frozenset((
+    "a", "an", "the", "and", "or", "but",
+    "if", "then", "than", "so", "of", "to",
+    "in", "on", "at", "for", "with", "by",
+    "from", "as", "is", "are", "was", "were",
+    "be", "been", "being", "has", "have", "had",
+    "do", "does", "did", "not", "no", "nor",
+    "up", "out", "into", "onto", "about", "over",
+    "under", "above", "below", "more", "most", "less",
+    "least", "also", "just", "only", "all", "any",
+    "some", "each", "every", "per", "after", "before",
+    "between", "while", "when", "where", "which", "who",
+    "whom", "what", "how", "why", "its", "it",
+    "this", "that", "these", "those", "we", "our",
+    "you", "your", "they", "their", "he", "she",
+    "his", "her", "them", "us", "there", "here",
+    "can", "cannot", "could", "may", "might", "must",
+    "shall", "should", "will", "would",
+))
+
+#: Tier-4 surface grounding requires this share of a multi-token phrase's
+#: content tokens to appear in the source (#14691: raised from 0.75 to 0.80 to
+#: align with the noise scorer's naming/restatement band).
+_PHRASE_GROUNDING_MIN_RATIO = 0.80
 
 _IRREGULAR_STEMS: Mapping[str, str] = {
     "frozen": "freeze", "ran": "run", "built": "build", "wrote": "write",
@@ -775,7 +788,8 @@ def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
         if len(content_tokens) == 2:
             if matched == 2:
                 return True, "entity_phrase"
-        elif (matched >= 1 and matched / len(content_tokens) >= 0.75
+        elif (matched >= 1
+              and matched / len(content_tokens) >= _PHRASE_GROUNDING_MIN_RATIO
               and _light_stem(content_tokens[0]) in index["stem_set"]):
             return True, "entity_phrase"
     # Tier 5 — a single lowercase non-proper token of some length.

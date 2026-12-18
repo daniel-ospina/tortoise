@@ -3609,6 +3609,7 @@ def _story_topics(story: str, cap: int = 6) -> list[str]:
 #: the query is a search string, not the claim.
 _QUERY_TEXT_WIDTH: dict[str, int | None] = {
     "object": None,
+    "subject": None,
     "event": 80,
     "point": 80,
 }
@@ -3688,11 +3689,33 @@ def _query_key(entity_type: str, raw: str) -> str | None:
     return f"{entity_type}:{_norm_sent(q)}"
 
 
+def _leg_for_entity_kind(kind: object) -> str:
+    """The retrieval leg a candidate entity belongs to.
+
+    Subject-kind entities get their own ``subject`` leg (#14691): before this
+    split every entity was queried against the ``object`` leg, so an existing
+    Subject was never retrieved and re-created on re-ingest, while subject
+    candidates also competed with Object candidates for one reservation. The
+    routing delegates to the canonical Subject vocabulary
+    (``kind_layers.declares_subject``) rather than a second hardcoded kind list.
+    """
+    from tortoise.kind_layers import declares_subject
+
+    # Callers split the model's raw kind differently (``_derive_queries`` reads
+    # it verbatim, ``execute_embed`` strips it), so normalise HERE — the one
+    # routing home — or derivation and created-record coverage disagree on a
+    # whitespace-padded kind and the subject leg never runs for it.
+    if isinstance(kind, str):
+        kind = kind.strip()
+    return "subject" if declares_subject(kind) else "object"
+
+
 def _derive_queries(embed_list: dict, story: str) -> dict:
     """Deterministic query derivation: entity names → object/subject,
     event contents → event, point contents → point, story topics → point.
     Non-dict array entries are skipped (model output can be malformed)."""
-    queries: dict[str, list[str]] = {"object": [], "event": [], "point": []}
+    queries: dict[str, list[str]] = {
+        "object": [], "subject": [], "event": [], "point": []}
     seen: set[str] = set()
 
     def _add(entity_type: str, q: str) -> None:
@@ -3704,10 +3727,11 @@ def _derive_queries(embed_list: dict, story: str) -> dict:
 
     for e in embed_list.get("entities", []) or []:
         if isinstance(e, dict) and e.get("name"):
+            leg = _leg_for_entity_kind(e.get("kind"))
             # through the ONE home, like the text legs: the object width is None
             # today, so this is behaviour-identical — and the day one is set, the
             # derivation and the record cannot silently disagree (#5095 review).
-            _add("object", _candidate_query_text("object", e.get("name")))
+            _add(leg, _candidate_query_text(leg, e.get("name")))
     for ev in embed_list.get("events", []) or []:
         if isinstance(ev, dict) and ev.get("content"):
             _add("event", _candidate_query_text("event", ev.get("content")))
@@ -3795,7 +3819,9 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
                                   # The only thing that selection could still do
                                   # here is move which ids survive the ``limit``
                                   # cut (per-leg: ``_POINT_PRIOR_WINDOW`` on the
-                                  # point leg, the caller's ``limit`` elsewhere),
+                                  # point leg, ``_ENTITY_PRIOR_WINDOW`` on the
+                                  # object/subject legs, the caller's ``limit``
+                                  # on the event leg),
                                   # and this is the CAPTURE path — the
                                   # one place a wrong prior is persisted, not
                                   # merely displayed. No-op for the non-Point legs
@@ -4068,7 +4094,8 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             "OPTIONAL MATCH (p)-[:aboutObject]->(o:Object) "
             "OPTIONAL MATCH (p)-[:aboutSubject]->(s:Subject) "
             "RETURN p.id, collect(DISTINCT o.name), p.when, p.createdAt, "
-            "collect(DISTINCT o.id), collect(DISTINCT s.id)",
+            "collect(DISTINCT o.id), collect(DISTINCT s.id), "
+            "collect(DISTINCT s.name)",
             params={"ids": ids}).result_set
     except Exception as e:  # noqa: BLE001, RUF100 — enrichment is best-effort
         return f"{type(e).__name__}: {e}"
@@ -4095,6 +4122,13 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         # #15456: the traversal seeds, not classifier inputs — kept OFF
         # ``about_entities`` so the entity gate's documented meaning (the
         # ``aboutObject`` names) does not widen silently with this change.
+        # #14691: Subject attachments are collected BESIDE the Object names so
+        # the entity gate and `_attachments_preserved` can see both halves of
+        # a point's evidence. SET ON EVERY COVERED ROW (empty included) for the
+        # same reason `about_entities` is: absent reads as UNKNOWN to a fold
+        # guard, which fails open and drops the attachment.
+        subject_names = [n for n in (row[6] if len(row) > 6 and row[6] else ()) if n]
+        p["about_subject_entities"] = subject_names
         object_ids = [str(i) for i in (row[4] or []) if i]
         subject_ids = [str(i) for i in (row[5] or []) if i]
         if object_ids:
@@ -4783,23 +4817,24 @@ _ENTITY_LEG_RESERVED = 6
 # remaining un-run queries in service order.
 # The LEGACY table is untouched: any caller with ``max_queries < 38`` (e.g.,
 # ``<= 15``) still gets the exact `#15700` Rung 2 behaviour the policy tests pin.
-_LEG_RESERVED_WIDE = {"point": 16, "event": 6, "object": 16}
-_ENTITY_LEG_RESERVED_WIDE = 14
+_LEG_RESERVED_WIDE = {"point": 16, "event": 6, "object": 9, "subject": 9}
+_ENTITY_LEG_RESERVED_WIDE = 9
 
 
 def _leg_order(queries: dict) -> list[tuple[str, list]]:
     """The retrieval legs in SERVICE order — claim first (#15700 Rung 2).
 
-    Deterministic, and the remaining legs keep ``_derive_queries``' own
-    insertion order so two runs over the same embed list retrieve the same
-    priors in the same order (the classifier's fold decisions read this list).
+    Deterministic, and the remaining legs keep a fixed object then subject
+    order so two runs over the same embed list retrieve the same priors in the
+    same order (the classifier's fold decisions read this list).
     """
+    preferred_legs = ("point", "event", "object", "subject")
     ordered: list[tuple[str, list]] = []
-    for preferred in ("point", "event"):
+    for preferred in preferred_legs:
         if preferred in queries:
             ordered.append((preferred, queries[preferred]))
     ordered.extend((leg, qs) for leg, qs in queries.items()
-                   if leg not in ("point", "event"))
+                   if leg not in preferred_legs)
     return ordered
 
 
@@ -4825,12 +4860,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     ``retrieval.is_turn_echo_row``). Callers that cannot name their session
     pass nothing and get the unfiltered priors.
 
-    ⛔ ``limit`` is the ENTITY and EVENT legs' window only. The point leg does
-    not read it: it asks for ``_POINT_PRIOR_WINDOW`` (40) whatever the caller
-    passes, because its question is "is this CLAIM already here" over whole
-    sentences, where a 3-row window returned the true prior in 3 of 30 measured
-    cases (#14691). A caller passing ``limit=1`` therefore gets 40 point rows.
-    The RETURNED list is the uncut, query-major UNION (it is what
+    ⛔ ``limit`` is the EVENT leg's window only. The point leg asks for
+    ``_POINT_PRIOR_WINDOW`` (40) whatever the caller passes, because its
+    question is "is this CLAIM already here" over whole sentences, where a
+    3-row window returned the true prior in 3 of 30 measured cases (#14691),
+    and both entity legs (``object``/``subject``) ask for
+    ``_ENTITY_PRIOR_WINDOW`` (10) so an existing entity is recalled rather than
+    re-created. A caller passing ``limit=1`` therefore gets 40 point rows and
+    10 entity rows. The RETURNED list is the uncut, query-major UNION (it is what
     ``classify_consolidation`` adjudicates against); only the RENDER of it is
     capped, by ``_render_search_results`` → ``_round_robin_points``.
 
@@ -4989,9 +5026,16 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         # #14691: the POINT leg reads its own window — "is this claim
         # already here" is a near-duplicate SEARCH over sentences, and a
         # 3-row window returned the true prior in 3 of 30 measured
-        # cases (40 rows: 19 of 30).  See ``_POINT_PRIOR_WINDOW``.
-        leg_limit = (_POINT_PRIOR_WINDOW if entity_type == "point"
-                     else limit)
+        # cases (40 rows: 19 of 30).  See ``_POINT_PRIOR_WINDOW``. The entity
+        # legs (object/subject) use their own 10-row prior window so an
+        # existing Subject/Object is recalled rather than re-created; the
+        # event leg keeps the caller's window.
+        if entity_type == "point":
+            leg_limit = _POINT_PRIOR_WINDOW
+        elif entity_type in _ENTITY_LABEL:
+            leg_limit = _ENTITY_PRIOR_WINDOW
+        else:
+            leg_limit = limit
         leg_point_ids: list[str] = []
         if entity_type == "point":
             # Registered BEFORE the query runs, so the group survives a
@@ -5355,7 +5399,8 @@ def _identity_report(search: dict, candidates: dict) -> dict:
         candidates = {}
     counts: dict[str, int] = {}
     unresolved: dict[str, int] = {}
-    for section, leg in _failure_policy.LEG_BY_SECTION.items():
+    for section, section_legs in _failure_policy.LEG_BY_SECTION.items():
+        default_leg = section_legs[0]
         items = [item for item in (candidates.get(section) or [])
                  if isinstance(item, dict)]
         text_key = {"entities": "name", "events": "content", "points": "content"}[section]
@@ -5370,6 +5415,8 @@ def _identity_report(search: dict, candidates: dict) -> dict:
             # hid a committed candidate whose identity was never established
             # (#5095 review round 2). Both directions are the same mistake about
             # the same asymmetry, and it lives in ONE place now.
+            leg = (_leg_for_entity_kind(item.get("kind"))
+                   if section == "entities" else default_leg)
             raw = _candidate_query_text(leg, item.get(text_key, ""))
             if not raw:
                 continue
@@ -8825,6 +8872,13 @@ _RESOLUTION_NARRATIVE_MAX_CHARS = 4000
 #: and the marker is a separator, never the evidence that truncation occurred.
 _RESOLUTION_NARRATIVE_ELISION = "\n[… story truncated …]\n"
 
+#: The maximum number of existing-entity candidate rows `_resolution_prompt`
+#: renders (#14691). A large S3 neighbourhood used to be rendered in full, so
+#: the phase-2 resolution prompt grew without bound and its JSON answer became
+#: unparseable. The cap keeps the table bounded and the prompt parseable; when
+#: it bites, the prompt SAYS so rather than silently dropping candidates.
+_RESOLUTION_TABLE_MAX_ROWS = 120
+
 
 def _bounded_narrative(story: str) -> tuple[str, bool]:
     """``story`` trimmed to the constant, keeping both ends.
@@ -8864,9 +8918,18 @@ def _resolution_prompt(existing: list[dict], new_names: list[str],
     rewrites entity names onto the payload, so a forged instruction in the
     story must never arrive as a trusted turn.
     """
+    candidates = [e for e in existing if e.get("name")]
+    total = len(candidates)
+    shown = candidates[:_RESOLUTION_TABLE_MAX_ROWS]
     lines = [f"- {e.get('id', '')} | {e.get('name', '')} | {e.get('kind', '')}"
-             for e in existing if e.get("name")]
+             for e in shown]
     table = "\n".join(lines) if lines else "(none)"
+    trunc_note = ""
+    if total > len(shown):
+        trunc_note = (
+            f"(TRUNCATED: showing the first {len(shown)} of {total} existing "
+            "entities. Resolve only to ids/names present in the table above; "
+            "an entity not shown cannot be resolved here.)\n\n")
     names = "\n".join(f"- {n}" for n in new_names) if new_names else "(none)"
     story = str(narrative or "").strip()
     # #10311: the narrative is verbatim session text, so it rides inside the
@@ -8908,16 +8971,27 @@ def _resolution_prompt(existing: list[dict], new_names: list[str],
     else:
         context = ""
         rule = ""
+    contract = (
+        "Return {\"resolutions\":[{\"name\": ..., \"resolves_to\": "
+        "existing-id-or-name}], \"new\": [names that are NOT any "
+        "existing entity]} — every resolution must match an id or exact "
+        "name in the EXISTING ENTITIES table, and EVERY new name must "
+        "appear in exactly one of the two lists. An ambiguous name goes "
+        "in NEITHER list: it is held, never asserted new.")
+    if trunc_note:
+        # A name whose existing entity was truncated off the table cannot be
+        # PROVEN new: listing it in `new` is a create licence (a duplicate),
+        # so the truncated contract holds it instead.
+        contract += (
+            " ⚠️ THE TABLE IS TRUNCATED: an existing entity may lie beyond the "
+            "shown rows, so a name that matches no shown row cannot be proven "
+            "new — it MUST go in NEITHER list (held), never in `new`.")
     return (f"EXISTING ENTITIES (id | name | kind):\n{table}\n\n"
+            f"{trunc_note}"
             f"{context}"
             f"NEW ENTITY NAMES:\n{names}\n\n"
             f"{rule + ' ' if rule else ''}"
-            "Return {\"resolutions\":[{\"name\": ..., \"resolves_to\": "
-            "existing-id-or-name}], \"new\": [names that are NOT any "
-            "existing entity]} — every resolution must match an id or exact "
-            "name in the EXISTING ENTITIES table, and EVERY new name must "
-            "appear in exactly one of the two lists. An ambiguous name goes "
-            "in NEITHER list: it is held, never asserted new.")
+            f"{contract}")
 
 
 def resolve_entities(entity_refs: list[dict], search: dict,
@@ -9873,6 +9947,13 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: PROMPT only; the fold decision still reads the full union above.
 _POINT_PRIOR_WINDOW = 40
 
+#: The WINDOW each ENTITY prior leg (object/subject) reads, in rows per derived
+#: query (#14691). The entity legs' question is "does this NAME already exist",
+#: and the 3-row caller window missed existing Subjects/Objects in the #14691
+#: corpus — a miss licenses a duplicate, which is the noise T3/T1 measure. 10
+#: rows per query stays bounded while recalling the existing entity rows.
+_ENTITY_PRIOR_WINDOW = 10
+
 
 # ── #15456: the STRUCTURAL prior leg ────────────────────────────────────────
 #
@@ -10129,6 +10210,9 @@ def _entity_gate(prior: dict, entity_mentions: list[str]) -> bool:
     prior_ents = [str(a).strip().lower()
                   for a in (prior.get("about_entities") or [])
                   if isinstance(a, str) and a.strip()]
+    prior_ents += [str(a).strip().lower()
+                   for a in (prior.get("about_subject_entities") or [])
+                   if isinstance(a, str) and a.strip()]
     return any(m == a for m in mentions for a in prior_ents)
 
 
@@ -11734,7 +11818,7 @@ def _possessives(content: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def _marker_scope(content: str) -> tuple[str, ...]:
+def _marker_scope(content: str, *, fold_pronouns: bool = False) -> tuple[str, ...]:
     """The ordered marker-and-content sequence of a marker-bearing claim.
 
     Negation and condition are SCOPE-bearing, and a bag of tokens cannot
@@ -11762,6 +11846,13 @@ def _marker_scope(content: str) -> tuple[str, ...]:
             # would otherwise vanish ("we ship today, not tomorrow" vs its
             # mirror) — the difference a date-word set cannot see.
             out.append(t)
+            continue
+        if fold_pronouns and t in _FOLD_NEUTRAL_PRONOUNS:
+            # #14691: the authorial first person / bare demonstratives are
+            # frame possessives, not a marker's operand. A one-sided "our"
+            # beside a negation ("cannot make the morning slots" vs "cannot
+            # make our morning slots") otherwise split the scope sequence and
+            # refused a fold the fold guard itself admits.
             continue
         if t in _CONTENT_STOPWORDS:
             continue
@@ -11907,7 +11998,8 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # the ingest queue" and "the ingest queue is missing backpressure
     # control" are one claim, and #4652 pins that they fold.
     if (neg_a or neg_b or con_a or con_b) \
-            and _marker_scope(a) != _marker_scope(b):
+            and _marker_scope(a, fold_pronouns=fold_pronouns) \
+            != _marker_scope(b, fold_pronouns=fold_pronouns):
         out.add("scope")
     return frozenset(out)
 
@@ -12270,24 +12362,74 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
             a, b, generic_substitution=False, fold_pronouns=True)
         if identity:
             return sorted(identity)[0]
-        if _fold_values(a) != _fold_values(b):
+        vals_a, vals_b = _fold_values(a), _fold_values(b)
+        if Counter(vals_a) != Counter(vals_b):
             return "number"
-        # ⛔ AND THE BINDING ORDER, when the anchors are the SAME tokens. The
-        # sequence above drops the anchor noun on purpose (a paraphrase re-words
-        # the word beside a value), which leaves one hole open: a PERMUTATION of
-        # which value belongs to which noun. "we have 2 cats and 3 dogs" and
-        # "we have 2 dogs and 3 cats" carry one value sequence and one anchor
-        # multiset, and two different claims — so an anchor multiset that agrees
-        # while its ORDER does not is a re-binding, not a re-wording.
-        anchors_a = tuple(anchor for anchor, _ in _value_bindings(a))
-        anchors_b = tuple(anchor for anchor, _ in _value_bindings(b))
-        if anchors_a != anchors_b and sorted(anchors_a) == sorted(anchors_b):
+        full_a = _value_bindings(a, with_following=True)
+        full_b = _value_bindings(b, with_following=True)
+        # Unconditional following-noun swap guard: the same following-token
+        # multiset carrying a different (following_noun, value) multiset is a
+        # re-binding, whether the value sequence differs or agrees
+        # ("Alice owns 2 cats; Bob owns 3 dogs" vs "Alice owns 3 cats; Bob
+        # owns 2 dogs").
+        if (
+            full_a
+            and all(f for _, _, f in full_a)
+            and all(f for _, _, f in full_b)
+            and sorted(f for _, _, f in full_a) == sorted(f for _, _, f in full_b)
+            and Counter((f, v) for _, v, f in full_a)
+            != Counter((f, v) for _, v, f in full_b)
+        ):
             return "number"
+        anchors_a = tuple(anchor for anchor, _, _ in full_a)
+        anchors_b = tuple(anchor for anchor, _, _ in full_b)
+        clause_permutation = False
+        if vals_a != vals_b:
+            # #14691: equal value MULTISETS in different order are a paraphrase
+            # reordering its clauses, not a different claim — unless a SHARED
+            # anchor token is bound to a different value SEQUENCE on the two
+            # sides ("we have 2 cats and 3 dogs" vs "we have 3 cats and 2
+            # dogs" binds `have` to 2 on one side and 3 on the other; "cost
+            # fell from 40 to 30" vs "from 30 to 40" binds `fell` to the
+            # opposite order, a different claim).
+            bindings_a, bindings_b = _value_bindings(a), _value_bindings(b)
+            by_anchor_a: dict[str, list[str]] = {}
+            for anchor, value in bindings_a:
+                by_anchor_a.setdefault(anchor, []).append(value)
+            by_anchor_b: dict[str, list[str]] = {}
+            for anchor, value in bindings_b:
+                by_anchor_b.setdefault(anchor, []).append(value)
+            for anchor in set(by_anchor_a) & set(by_anchor_b):
+                if by_anchor_a[anchor] != by_anchor_b[anchor]:
+                    return "number"
+            # When the anchor multiset agrees, an order change of (anchor,
+            # value) pairs is a re-binding, not a clause reordering.
+            if sorted(anchors_a) == sorted(anchors_b):
+                if (
+                    Counter((anc, v) for anc, v, _ in full_a)
+                    != Counter((anc, v) for anc, v, _ in full_b)
+                ):
+                    return "number"
+                clause_permutation = (
+                    Counter((f, v) for _, v, f in full_a)
+                    == Counter((f, v) for _, v, f in full_b)
+                )
+        else:
+            # ⛔ AND THE BINDING ORDER, when the anchors are the SAME tokens. The
+            # sequence above drops the anchor noun on purpose (a paraphrase re-words
+            # the word beside a value), which leaves one hole open: a PERMUTATION of
+            # which value belongs to which noun. "we have 2 cats and 3 dogs" and
+            # "we have 2 dogs and 3 cats" carry one value sequence and one anchor
+            # multiset, and two different claims — so an anchor multiset that agrees
+            # while its ORDER does not is a re-binding, not a re-wording.
+            if anchors_a != anchors_b and sorted(anchors_a) == sorted(anchors_b):
+                return "number"
         date_a = tuple(t for t in _date_tokens(a) if t not in _FOLD_DATE_FRAME)
         date_b = tuple(t for t in _date_tokens(b) if t not in _FOLD_DATE_FRAME)
         if date_a != date_b:
             return "date"
-        if _reordered_content(a, b) or _reversed_shared_content(a, b):
+        if (not clause_permutation and _reordered_content(a, b)) \
+                or _reversed_shared_content(a, b):
             return "substituted_content"
         if _pure_block_substitution(a, b):
             # A MULTI-token minimal pair — a name/predicate noun phrase standing
@@ -12393,17 +12535,43 @@ def _attachment_ids(value: object) -> frozenset[str] | None:
     return frozenset(ids)
 
 
+def _row_attachment_ids(row: dict) -> frozenset[str] | None:
+    """A row's attachment ids across BOTH attachment channels.
+
+    ``about_entities`` carries the Object names and ``about_subject_entities``
+    the Subject names (#14691); a candidate's own ``about_entities`` is the
+    union of every entity it names. Unioning the two known sets on the prior
+    side is what keeps a Subject attachment from reading as one the prior
+    lacks. A row carrying NEITHER key is UNKNOWN (``None``) and stays fail-open,
+    matching the pre-existing ``_attachments_preserved`` posture.
+    """
+    ids: set[str] = set()
+    named = False
+    for key in ("about_entities", "about_subject_entities"):
+        if key not in row:
+            continue
+        named = True
+        channel = _attachment_ids(row[key])
+        if channel is None:
+            # PRESENT but unreadable is UNKNOWN, not empty — otherwise one bad
+            # channel silently reads as "names nothing" and fails closed.
+            return None
+        ids |= channel
+    return frozenset(ids) if named else None
+
+
 def _attachments_preserved(prior: dict, candidate: dict) -> bool:
     """True when folding ``candidate`` into ``prior`` would drop no entity.
 
     FAIL-OPEN on an absent or unreadable attachment set on EITHER side — the
     never-block-on-absent-data posture this module already takes. S3 prior
-    rows carry ``about_entities`` only when the Task-4 enrichment ran, and a
-    minted operator ref carries none at all, so refusing on an unknown set
-    would silently become "never fold" wherever the enrichment is off.
+    rows carry ``about_entities`` / ``about_subject_entities`` only when the
+    Task-4 enrichment ran, and a minted operator ref carries none at all, so
+    refusing on an unknown set would silently become "never fold" wherever the
+    enrichment is off.
     """
-    prior_ids = _attachment_ids(prior.get("about_entities"))
-    cand_ids = _attachment_ids(candidate.get("about_entities"))
+    prior_ids = _row_attachment_ids(prior)
+    cand_ids = _row_attachment_ids(candidate)
     if prior_ids is None or cand_ids is None:
         return True
     return cand_ids <= prior_ids
@@ -15014,10 +15182,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                                 "matched its normalised name or kind namespace) — "
                                 "created with the explicit kind (link-before-"
                                 "create cannot disambiguate)")
+            _entity_leg = _leg_for_entity_kind(kind)
             link_before_create.append(_failure_policy.created_record(
                 f"entity '{name}'",
                 query_ran=_candidate_covered(
-                    search, "object", _candidate_query_text("object", name))))
+                    search, _entity_leg,
+                    _candidate_query_text(_entity_leg, name))))
         lifecycle = str(e.get("lifecycle", "") or "").strip()
         # #2164 (final-review P2): the warning must not lie. The Layer-1
         # payload (entities merge by (name, kind) — there is no Object
