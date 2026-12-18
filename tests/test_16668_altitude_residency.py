@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tortoise.concept_cache import VALID_ALTITUDES  # noqa: F401 — contract import
+from tortoise.concept_cache import VALID_ALTITUDES
 from tortoise.pack_registry import PackRegistry
 from tortoise.projection_eviction import (
     ALTITUDE_BOOSTER,
@@ -153,7 +153,7 @@ class _Graph:
 
 def test_equal_recency_spine_outranks_execution_and_ops(registry):
     """Spine > execution > ops at equal read recency; multiplier is bounded."""
-    assert (VALID_ALTITUDES == frozenset({"spine", "execution", "ops"}))
+    assert (frozenset({"spine", "execution", "ops"}) == VALID_ALTITUDES)
     assert ALTITUDE_BOOSTER["spine"] > ALTITUDE_BOOSTER["execution"] > ALTITUDE_BOOSTER["ops"]
     assert ALTITUDE_BOOSTER["spine"] <= 2.0, "altitude is soft, not permanent"
 
