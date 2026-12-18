@@ -395,7 +395,7 @@ def test_entity_ranking_favors_established_and_preserves_invariants(sdk):
     assert vis_sigs[o_spine]["structural_grounding"]["stage"] == GROUNDING_STAGE_STAGING
 
 
-def test_review_regressions_monotonicity_agent_session_and_event_started_at():
+def test_review_regressions_monotonicity_agent_session_and_event_started_at(monkeypatch):
     """PR #16715 review regressions:
     1. Unsourced 10-claim Sybil cannot outrank an established Spine entity in
        GraphRanker or StateRanker, adding provenance is monotonic, and hiding
@@ -464,4 +464,120 @@ def test_review_regressions_monotonicity_agent_session_and_event_started_at():
         "structural_grounding": compute_structural_grounding(sources=[], now=now),
     }
     assert gr.graph_boost("h1", hidden_same_claims) < gr.graph_boost("e1", established_2_t2_dec)
+
+    # T4 and stale agentSession sources also remain strictly >= bare-claim fallback
+    t4_single = {
+        "is_entity": True,
+        "confidence": None,
+        "degree": 10,
+        "structural_grounding": compute_structural_grounding(
+            sources=[{"id": "s-t4", "credibility_tier": "T4", "source_date": "2024-01-01T00:00:00Z"}],
+            now=now,
+        ),
+    }
+    assert gr.graph_boost("u10", unsourced_10) <= gr.graph_boost("t4", t4_single)
+
+    # 3. StateRanker.rerank: unsourced 10-claim Sybil cannot outrank established Spine,
+    #    and hiding the pool's ONLY grounded entity's evidence (#16596) never inflates score.
+    class _FakeProj:
+        g = object()
+
+    sr = StateRanker(_FakeProj())
+    base_hits = [
+        {"id": "sybil", "entity_type": "object", "similarity": 0.8, "content": "sybil"},
+        {"id": "spine", "entity_type": "object", "similarity": 0.8, "content": "spine"},
+    ]
+    full_sigs = {
+        "sybil": {
+            "is_entity": True,
+            "confidence": None,
+            "degree": 10,
+            "structural_grounding": compute_structural_grounding(sources=[], now=now),
+        },
+        "spine": {
+            "is_entity": True,
+            "confidence": None,
+            "degree": 2,
+            "structural_grounding": established_2_t2_dec["structural_grounding"],
+        },
+    }
+    monkeypatch.setattr(
+        "tortoise.ranking.fetch_entity_signals",
+        lambda _proj, ids, **_kw: {k: full_sigs[k] for k in ids},
+    )
+    ranked_full = sr.rerank(base_hits)
+    assert ranked_full[0]["id"] == "spine"
+    spine_full_score = ranked_full[0]["recall_ranking"]["final_score"]
+
+    # Now hide the ONLY grounded entity's evidence: pool has 0 grounded rows,
+    # yet spine's score must drop (never jump to nd=1.0).
+    restricted_hits = [
+        {"id": "noise", "entity_type": "object", "similarity": 0.8, "content": "noise"},
+        {"id": "spine", "entity_type": "object", "similarity": 0.8, "content": "spine"},
+    ]
+    restricted_sigs = {
+        "noise": {
+            "is_entity": True,
+            "confidence": None,
+            "degree": 0,
+            "structural_grounding": compute_structural_grounding(sources=[], now=now),
+        },
+        "spine": {
+            "is_entity": True,
+            "confidence": None,
+            "degree": 2,
+            "structural_grounding": compute_structural_grounding(sources=[], now=now),
+        },
+    }
+    monkeypatch.setattr(
+        "tortoise.ranking.fetch_entity_signals",
+        lambda _proj, ids, **_kw: {k: restricted_sigs[k] for k in ids},
+    )
+    ranked_restricted = sr.rerank(restricted_hits)
+    spine_restricted_score = next(
+        r["recall_ranking"]["final_score"] for r in ranked_restricted if r["id"] == "spine"
+    )
+    assert spine_restricted_score < spine_full_score
+
+
+def test_event_started_at_refreshes_grounding_recency(sdk):
+    """Decision :Event carrying only startedAt refreshes entity grounding recency."""
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+    old_iso = (now - timedelta(days=540)).isoformat()
+    fresh_iso = now.isoformat()
+
+    proj = sdk._get_proj()
+    o_old = "obj-started-at-test"
+    proj.g.query(
+        "CREATE (:Object {id: $id, name: 'Old Spine', objectKind: 'core:feature', "
+        "createdAt: $old, updatedAt: $old})",
+        params={"id": o_old, "old": old_iso},
+    )
+    proj.g.query(
+        "CREATE (s:Source {id: 'src-old', url: 'https://example.com/old', "
+        "credibilityTier: 'T2', sourceDate: $old, ingestedAt: $old, createdAt: $old}) "
+        "WITH s MATCH (o:Object {id: $oid}) CREATE (o)-[:extractedFrom]->(s)",
+        params={"oid": o_old, "old": old_iso},
+    )
+
+    sr = StateRanker(proj)
+    before = fetch_entity_signals(
+        proj, [o_old], entity_type="object", point_signals=sr._fetch_point_signals, now=now
+    )[o_old]["structural_grounding"]
+
+    proj.g.query(
+        "CREATE (e:Event {id: 'ev-fresh-dec', eventId: 'ev-fresh-dec', "
+        "eventKind: 'decision', name: 'Fresh Decision', startedAt: $fresh}) "
+        "WITH e MATCH (o:Object {id: $oid}) CREATE (o)-[:consideredIn]->(e)",
+        params={"oid": o_old, "fresh": fresh_iso},
+    )
+    after = fetch_entity_signals(
+        proj, [o_old], entity_type="object", point_signals=sr._fetch_point_signals, now=now
+    )[o_old]["structural_grounding"]
+
+    assert before["recency_factor"] < 0.70
+    assert after["recency_factor"] >= 0.99
+    assert after["decision_links"] == 1
+    assert after["score"] > before["score"]
+
 

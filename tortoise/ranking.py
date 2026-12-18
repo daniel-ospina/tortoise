@@ -2442,16 +2442,13 @@ class GraphRanker:
                 grounding = signals.get("structural_grounding")
                 if isinstance(grounding, dict):
                     grounding_score = float(grounding.get("score", 0.0))
-                    # #16668 Wave 2B.1: keep bare-claim fallback strictly below
-                    # single-session grounding (~0.067) so adding provenance is
-                    # always monotonic, unsourced Sybil claims cannot beat an
-                    # established entity, and hiding restricted evidence (#16596)
-                    # never inflates score.
-                    structural_term = (
-                        grounding_score
-                        if grounding_score > 0.0
-                        else min(0.04, 0.04 * connectivity)
-                    )
+                    # #16668 Wave 2B.1: cap bare-claim fallback at 0.01 and take
+                    # max(grounding_score, bare) so adding provenance of any tier
+                    # (T0..T4) or age is provably monotonically non-decreasing,
+                    # unsourced Sybil claims cannot beat an established entity,
+                    # and hiding restricted evidence (#16596) never inflates score.
+                    bare = min(0.01, 0.01 * connectivity)
+                    structural_term = max(grounding_score, bare)
                 else:
                     structural_term = connectivity
                 if not self.use_degree:
@@ -3238,20 +3235,12 @@ class StateRanker:
             norm_deg = _min_max_normalize(degrees)
         else:
             norm_deg = [0.0] * len(degrees)
-        any_grounded = any(
-            isinstance(a["recall_ranking"].get("structural_grounding"), dict)
-            and float(a["recall_ranking"]["structural_grounding"].get("score", 0.0)) > 0.0
-            for a in ann
-        )
         for a, nd in zip(ann, norm_deg):  # noqa: B905
             grounding = a["recall_ranking"].get("structural_grounding")
-            if isinstance(grounding, dict) and any_grounded:
+            if isinstance(grounding, dict):
                 grounding_score = float(grounding.get("score", 0.0))
-                eff_centrality = (
-                    grounding_score
-                    if grounding_score > 0.0
-                    else min(0.04, 0.04 * nd)
-                )
+                bare = min(0.01, 0.01 * nd)
+                eff_centrality = max(grounding_score, bare)
             else:
                 eff_centrality = nd
             a["recall_ranking"]["centrality_norm"] = round(eff_centrality, 6)
