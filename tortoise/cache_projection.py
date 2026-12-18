@@ -105,8 +105,9 @@ THE FOUR PROPERTIES, AND WHERE EACH LIVES
    from the row (`url`, the record-only `stub_completion` column) instead of a
    constant — is :data:`_ON_CREATE_ROW_RULES` (#9710): the `:Source` create
    family (`title`, `canonicalUrl`, `urlAliases`, `contentHash`, `sourceKind`,
-   `is_episodic`, and the creator-only `version`/`externalId` the fold suppresses
-   for a stub completion). A **second**
+   `is_episodic`, and the creator-only `externalId` the fold suppresses for a
+   stub completion; `version` is NOT derived — its post-bump ordinal is not
+   decidable from the row, a declared residual). A **second**
    declared exception is :data:`DERIVED_FROM_RECORD` (§2.6's DERIVED half,
    #9974): a property the record is FORBIDDEN to store and the cache must COMPUTE
    from the columns it does carry — `status` from a supersession carrier
@@ -736,16 +737,18 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #: * `createdAt` (`coalesce($ca, $now)`) — not a constant: the default is the
 #:   REBUILD INSTANT, so there is nothing for a table to pin.
 #: * The `:Source` create-time values (`sourceKind`, `is_episodic`, `title`,
-#:   `canonicalUrl`, `urlAliases`, `contentHash`, `version`, `externalId`) are
+#:   `canonicalUrl`, `urlAliases`, `contentHash`, `externalId`) are
 #:   NOT constants this table can hold: they are a prefix rule, a copy of
 #:   `url`, a normalised URL, or a CREATOR-ONLY default the fold suppresses
 #:   when `$stub_completion` is true. They are supplied by the per-label
 #:   ROW-DERIVED rule :data:`_ON_CREATE_ROW_RULES` (`_apply_source_on_create_defaults`,
 #:   #9710) — applied by `node_from_row` after this table — which reads
 #:   `public.source.stub_completion` (the record-only column that carries the
-#:   discriminator) so a stub completion keeps `version`/`externalId` absent
-#:   exactly as the live fold leaves it. `id` needs no rule: it is the contract
-#:   key since #15702.
+#:   discriminator) so a stub completion keeps `externalId` absent exactly as
+#:   the live fold leaves it. ⛔ `version` is deliberately NOT derived: its
+#:   ordinal after a hash-diff ON MATCH bump (`s.version + 1`) is not decidable
+#:   from the row, so a derived `1` would be WRONG on any re-polled source —
+#:   #9710 residual. `id` needs no rule: it is the contract key since #15702.
 #:
 #: ✅ `:Event` IS DECLARED HERE — ONE NAME OF SEVEN (#9721). `_upsert_event`
 #: (`projection/entities.py`) builds a `props` dict of DEFAULTS — `eventKind`
@@ -856,7 +859,6 @@ def _apply_source_on_create_defaults(
         s.urlAliases    = [$raw_url]
         s.contentHash   = coalesce($hash, '')
         s.sourceKind    = coalesce($sk, _prev_pins.sourceKind)
-        s.version       = CASE WHEN $stub_completion THEN NULL ELSE 1 END
         s.externalId    = CASE WHEN $stub_completion THEN NULL ELSE $ext END
         s.is_episodic   = $ep   (session: refs only, edges.py::_mint_source_stub)
 
@@ -868,18 +870,22 @@ def _apply_source_on_create_defaults(
     same fallback the fold supplies where the row is SILENT (`None`/absent),
     and never overwrites an explicit value.
 
-    `version`/`externalId`: `public.source.version` is never written by the
-    record (the record deliberately carries no recomputed ordinal — `sdk.py`),
-    so a creator row states `None` and the fold's own create default (`1` /
-    `''`) is supplied. A STUB COMPLETION (`_stub_completion` record flag, stored
-    on the record-only `stub_completion` column) suppresses both, exactly as
-    the fold's `CASE WHEN $stub_completion THEN NULL …` does — a stub mint never
-    writes either. The flag is read from the row column, then the legacy/sparse
+    `version` is NOT derived: the record never writes the ordinal, and after
+    a hash-diff ON MATCH bump the live node holds `2, 3, …` — a value the row
+    cannot decide, so a derived `1` on a re-polled Source would be WORSE than
+    the honest absence it would replace (declared #9710 residual).
+
+    `externalId`: the creator-only default (`''`) is supplied only on the
+    STATED creator arm. A STUB COMPLETION (`_stub_completion=True`, stored on
+    the record-only `stub_completion` column) suppresses it, exactly as the
+    fold's `CASE WHEN $stub_completion THEN NULL …` does — a stub mint never
+    writes it. The flag is read from the row column, then the legacy/sparse
     key spellings, and only a real bool counts (a placeholder string is not a
     discriminator). A row whose marker is NULL/absent is a DIFFERENT writer
     (`DocumentCreated` — `_upsert_document` writes neither `externalId` nor a
-    hash-less `contentHash` — or a pre-migration legacy row): nothing is
-    derived, so no `_upsert_source` create default is fabricated on it.
+    hash-less `contentHash` — an ON-MATCH `SourceCreated`, or a pre-migration
+    legacy row): nothing is derived, so no `_upsert_source` create default is
+    fabricated on it.
 
     `id` needs no rule here: after #15702 it is the MERGE key, so
     `node_from_row` has already projected it from the contract key.
@@ -951,11 +957,9 @@ def _apply_source_on_create_defaults(
     if (url.startswith("session:") and props.get("is_episodic") is None
             and _silent("is_episodic")):
         props["is_episodic"] = True
-    if not stub_completion:
-        if props.get("version") is None and _silent("version"):
-            props["version"] = 1
-        if props.get("externalId") is None and _silent("external_id"):
-            props["externalId"] = ""
+    if (not stub_completion and props.get("externalId") is None
+            and _silent("external_id")):
+        props["externalId"] = ""
 
 
 #: The per-label `ON CREATE` rules the record ROW decides — the fourth class

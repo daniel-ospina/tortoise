@@ -3038,8 +3038,8 @@ def parity_difference(cache_props: Mapping[str, Any],
         # The fold's ROW-DERIVED ON CREATE values (#9710) are explained the
         # same way: a value `node_from_row` derives from the row itself
         # (`title=url`, the normalised `canonicalUrl`, the URL alias, the
-        # creator-only `version`/`externalId`, the `session:` prefix kind/
-        # flag) is the cache reproducing the fold, not an invention.
+        # creator-only `externalId`, the `session:` prefix kind/flag) is the
+        # cache reproducing the fold, not an invention.
         return fold_on_create_derived_default(
             label, field_name, value, derived_context)
 

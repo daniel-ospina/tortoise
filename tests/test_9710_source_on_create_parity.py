@@ -37,7 +37,9 @@ def test_sparse_source_row_matches_the_folds_on_create_props():
     assert props["urlAliases"] == [url]
     assert props["contentHash"] == ""
     assert props["sourceKind"] == "document"
-    assert props["version"] == 1
+    # `version` is deliberately NOT derived: the ordinal after a hash-diff
+    # bump is not decidable from the row (#9710 residual).
+    assert "version" not in props
     assert props["externalId"] == ""
     # Non-session rows never gain the session-only flag.
     assert "is_episodic" not in props
@@ -216,3 +218,35 @@ def test_the_sdk_states_the_creator_arm_on_create_and_not_on_match(tmp_path):
                if json.loads(line).get("type") == "SourceCreated"]
     assert created and created[0].get("_stub_completion") is False
     assert len(created) >= 2 and "_stub_completion" not in created[1]
+
+
+def test_a_versioned_source_row_never_gains_a_derived_version_one():
+    """A re-polled Source row has NULL version + a new hash; the live fold
+    holds version 2+. Deriving 1 would be a wrong value, not parity."""
+    from tortoise.record_serve import parity_difference
+
+    row = {"id": "src_versioned_9710", "url": "https://example.test/doc",
+           "content_hash": "h2", "stub_completion": False, "props": {}}
+    props = cp.node_from_row("Source", row).props
+    assert "version" not in props
+    assert not cp.fold_on_create_derived_default(
+        "Source", "version", 1, {**row, **props})
+    diff = parity_difference({**props, "version": 2}, dict(row), label="Source")
+    assert "version" in diff.unexplained_missing, diff.as_dict()
+
+
+def test_an_entity_mutated_state_cannot_write_the_record_only_marker():
+    """#9710 review: the EntityMutated state map has no record-only strip of
+    its own unless the patch path adds it."""
+    record = {"type": "EntityMutated", "ts": "T", "id": "src_mut_9710",
+              "label": "Source", "op": "revise",
+              "state": {"stub_completion": True, "stubCompletion": True,
+                        "title": "t", "url": "https://example.test/doc"}}
+    statements = rp.mutations_for(record, org_id="o", graph_id="g")
+    for stmt in statements:
+        assert "stub_completion" not in stmt.param_columns, stmt.sql
+        if stmt.param_columns and len(stmt.param_columns) == len(stmt.params):
+            bound = dict(zip(stmt.param_columns, stmt.params, strict=True))
+            props_tail = bound.get("props")
+            assert not (isinstance(props_tail, dict)
+                        and "stub_completion" in str(props_tail)), stmt.sql

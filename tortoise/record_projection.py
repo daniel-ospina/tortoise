@@ -7138,7 +7138,13 @@ def _op_dispatch_statements(
             # record-sourced rebuild sets it on the node while the journal
             # replay strips it (`_META_KEYS`) — the two rebuild routes diverging
             # on a property, which is the class this change exists to close.
-            drop=dispatch.never_store.get(table, frozenset()) | {"cache_tier"},
+            # #9710 review: record-only names (e.g. `stub_completion`, now a
+            # real `public.source` column) are stripped here too — this arm
+            # passes the record's `state` map straight through, and without
+            # the strip a forged `state.stub_completion` would bind the
+            # marker column and bypass the graph fold that drops it.
+            drop=(dispatch.never_store.get(table, frozenset())
+                  | _RECORD_ONLY_KEYS | {"cache_tier"}),
             # This arm ends in `_patch_statement`, and the graph's
             # `EntityMutated` fold writes `state` through the same
             # `SET n += $props` an update does — so a Mapping-valued flatten
