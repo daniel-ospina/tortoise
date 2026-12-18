@@ -840,12 +840,18 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     # (`No Capital Spend Approved`) still reads as a clause. Only DECLARED
     # participles count — a blanket suffix test demoted ordinary names
     # (`No Country for Old Men`, `No 10 Garden`).
-    last_lower = raw_words[-1].lower() if raw_words else ""
-    return bool(
-        len(raw_words) >= 3
-        and raw_words[0].lower() in _CLAIM_LEADING_BLOCK
-        and (last_lower in _CLAIM_IRREGULAR_PARTICIPLES
-             or last_lower in _CLAIM_REGULAR_PARTICIPLES))
+    if len(raw_words) >= 3 and raw_words[0].lower() in _CLAIM_LEADING_BLOCK:
+        # Any declared participle after the leading word (not only the last
+        # token), so a trailing qualifier (`No Capital Spend Approved This
+        # Quarter`) does not hide the clause.
+        if any(w.lower() in _CLAIM_IRREGULAR_PARTICIPLES
+               or w.lower() in _CLAIM_REGULAR_PARTICIPLES
+               for w in raw_words[1:]):
+            return True
+        # Auxiliary/negator + `not` is a clause (`Do Not Ship This Widget`).
+        if raw_words[1].lower() in {"not", "no", "never"}:
+            return True
+    return False
 
 
 def _strip_legal_suffix(norm: str) -> str:
@@ -915,31 +921,37 @@ def _ordered_phrase_grounded(content_tokens: Sequence[str],
         or [t for t in content_tokens
             if t not in _PHRASE_QUANTITY_WORDS]
         or list(content_tokens))
-    matched = 0
-    cursor = 0
-    first = last = None
-    for token in order_tokens:
-        stem = _light_stem(token)
-        if stem not in stem_set:
+    eligible = [t for t in order_tokens if _light_stem(t) in stem_set]
+    if not eligible:
+        return False
+    if len(eligible) / len(order_tokens) < _PHRASE_GROUNDING_MIN_RATIO:
+        return False
+    limit = max(12, 3 * len(order_tokens))
+    first_stem = _light_stem(eligible[0])
+    # Try EVERY occurrence of the first token: a greedy earliest match can
+    # anchor on an earlier unrelated mention elsewhere in the document and
+    # fail the span bound even though a valid local ordered phrase exists.
+    for start in range(len(doc_tokens)):
+        if _light_stem(doc_tokens[start]) != first_stem:
             continue
-        found = None
-        for i in range(cursor, len(doc_tokens)):
-            if _light_stem(doc_tokens[i]) == stem:
-                found = i
+        cursor = start + 1
+        last = start
+        matched = True
+        for token in eligible[1:]:
+            stem = _light_stem(token)
+            found = None
+            for i in range(cursor, len(doc_tokens)):
+                if _light_stem(doc_tokens[i]) == stem:
+                    found = i
+                    break
+            if found is None:
+                matched = False
                 break
-        if found is None:
-            return False
-        matched += 1
-        if first is None:
-            first = found
-        last = found
-        cursor = found + 1
-    if not matched:
-        return False
-    if matched / len(order_tokens) < _PHRASE_GROUNDING_MIN_RATIO:
-        return False
-    span = (last - first + 1) if first is not None and last is not None else 0
-    return span <= max(12, 3 * len(order_tokens))
+            cursor = found + 1
+            last = found
+        if matched and (last - start + 1) <= limit:
+            return True
+    return False
 
 
 def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:

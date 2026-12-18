@@ -11283,9 +11283,21 @@ _AS_ROLE_VERBS = (
 )
 _AS_FRAME_RE = re.compile(
     r"\bas\s+(?=(?:" + "|".join(_AS_FRAME_PREPOSITIONS) + r")\b)")
+#: Role-complement nouns: only an `as <possessive> <role noun>` phrase is a
+#: predicative role (`chose X as its delivery partner`); a clause head
+#: (`as our audit found damage`) stays the #5139 connective.
+_AS_ROLE_NOUNS = (
+    "partner", "supplier", "vendor", "provider", "client", "customer",
+    "contractor", "consultant", "agency", "firm", "company", "carrier",
+    "distributor", "retailer", "manufacturer", "operator", "employer",
+    "advisor", "representative", "landlord", "tenant", "baseline",
+    "reference", "standard", "example", "model", "template", "source",
+    "proxy", "intermediary", "agent", "broker", "reseller", "sponsor",
+)
 _AS_ROLE_PREDICATIVE_RE = re.compile(
     r"(\b(?:" + "|".join(_AS_ROLE_VERBS) + r")\b[^.;!?]{0,60}?)"
-    r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\b)")
+    r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\s+"
+    r"(?:[a-z-]+\s+){0,2}(?:" + "|".join(_AS_ROLE_NOUNS) + r")\b)")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
     r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b)")
 
@@ -12622,7 +12634,10 @@ def _pure_block_substitution(a: str, b: str) -> bool:
             inserted += j2 - j1
         elif tag == "delete":
             deleted += i2 - i1
-    return (replace_blocks == 1 and replaced_a == replaced_b
+    # Also refuse MULTIPLE minimal replace blocks with no insert/delete
+    # ("succeeded … on" / "failed … off"): a substitution spread across two
+    # slots is still a substitution, not a re-wording.
+    return (replace_blocks >= 1 and replaced_a == replaced_b
             and replaced_a >= 2 and not inserted and not deleted)
 
 

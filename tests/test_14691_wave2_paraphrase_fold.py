@@ -95,6 +95,14 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship if the build passes and the tests pass"),
         ("we ship the blue widget if, for example, the build pipeline passes",
          "we ship the blue widget if the tests pass"),
+        ("The deploy succeeded in staging and the cache is on",
+         "The deploy failed in staging and the cache is off"),
+        ("we ship widgets to Europe and store crates",
+         "we ship gadgets to Europe and store boxes"),
+        ("we returned the shipment as our audit found damage",
+         "we returned the shipment and our audit found damage"),
+        ("we kept the old vendor as our costs rose",
+         "we kept the old vendor and our costs rose"),
         ("the build passed and the tests failed",
          "the tests failed or the build passed"),
         ("the flag is on and the cache is empty",
@@ -225,7 +233,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "last will and testament", "no-show fee", "can opener",
                    "will smith"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
-    for claim_name in ("The Flag Is Off", "No Capital Spend Approved"):
+    for claim_name in ("The Flag Is Off", "No Capital Spend Approved",
+                       "No Capital Spend Approved This Quarter",
+                       "Do Not Ship This Widget"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
 
     # A pack-authored kind is never claim-shape-gated, even when its local name
