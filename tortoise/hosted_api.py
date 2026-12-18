@@ -427,6 +427,18 @@ _CAPTURE_EXECUTOR = ThreadPoolExecutor(
 _CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-capture-write")
 
+# #16768: interactive onboarding / org-settings / GitHub-credential writes get
+# their OWN bounded pool, never the capture-write lane. PR #16755 had put both
+# interactive mutations and `POST /v1/sessions` record writes on the same four
+# workers; a background capture burst (record_write p95 14.5s) then queued a
+# user's `POST /v1/onboarding/state/checkpoint` behind it until the 10s
+# WaitBoundMiddleware fired 504 -> dashboard "graph temporarily unavailable".
+# Bulkhead isolation (#3060 discipline extended to the interactive lane):
+# capture writes can only starve capture writes; interactive writes keep
+# their own bounded workers.
+_ONBOARDING_WRITE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="tortoise-onboarding-write")
+
 
 # ── #3087 item 1: dispose the capture pool during THREADING SHUTDOWN, before
 # the executor's own teardown hook joins every worker.
@@ -450,11 +462,13 @@ _CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
 # being below fly.toml's `kill_timeout` — this handler removes the queued-work
 # term, not the running-worker term.
 def _dispose_capture_executor() -> None:
-    """Cancel queued captures and release both capture pools at shutdown."""
+    """Cancel queued captures and release the capture/onboarding pools at shutdown."""
     with contextlib.suppress(Exception):
         _CAPTURE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _ONBOARDING_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -42696,7 +42710,7 @@ async def _arm_invitee_member_progress_off_loop(org_id: str,
     """
     await _run_off_loop_fail_open(
         _arm_invitee_member_progress, org_id, user_id,
-        executor=_CAPTURE_WRITE_EXECUTOR)
+        executor=_ONBOARDING_WRITE_EXECUTOR)
 
 
 async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
@@ -50902,9 +50916,10 @@ async def _mutate_jsonb_state_cas_off_loop[
 
     The substrate decides the lane: Supabase mode is the control-plane seam
     (`_cp_offload`, the auth lane's bounded pool); registry/self-host is graph
-    work, so it rides the dedicated capture-WRITE lane via `_run_off_loop`
-    (never `_CAPTURE_EXECUTOR`, whose extraction workers can be parked for
-    minutes). The callable and its result are unchanged — the CAS retry budget,
+    work, so it rides the dedicated interactive onboarding-WRITE lane via
+    `_run_off_loop` (never `_CAPTURE_EXECUTOR`, whose extraction workers can be
+    parked for minutes, and never `_CAPTURE_WRITE_EXECUTOR`, #16768). The
+    callable and its result are unchanged — the CAS retry budget,
     conflict error and identity-absent fallback all stay inside
     `_mutate_jsonb_state_cas`.
     """
@@ -50916,7 +50931,7 @@ async def _mutate_jsonb_state_cas_off_loop[
                 _mutate_jsonb_state_cas, org_id, mutate, describe=describe)),
             op="mutate_jsonb_state_cas")
     return await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, _mutate_jsonb_state_cas,
+        _ONBOARDING_WRITE_EXECUTOR, _mutate_jsonb_state_cas,
         org_id, mutate, describe=describe)
 
 
@@ -52313,14 +52328,16 @@ async def _update_onboarding_state_off_loop(
     """#13722: run ONE onboarding-state write unit off the event loop.
 
     The whole router (jsonb CAS + graph FLOW writes + optional echo) is one
-    pooled sync unit on the dedicated capture-WRITE lane with NO wait bound:
+    pooled sync unit on the dedicated interactive onboarding-WRITE lane with NO
+    wait bound (#16768: never `_CAPTURE_WRITE_EXECUTOR`, so background capture
+    bursts cannot starve an interactive settings write):
     a bound cancels only the await, never the running worker (CPython #87185),
     so it would abandon a worker MID-WRITE (#2863/#3834). Keyword arguments
     are forwarded verbatim (no implicit `_echo` is injected, so a caller's
     recorded kwargs match the sync router's).
     """
     return await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, _update_onboarding_state, org_id,
+        _ONBOARDING_WRITE_EXECUTOR, _update_onboarding_state, org_id,
         **fields)
 
 
@@ -52349,7 +52366,7 @@ async def _org_email_off_loop(org_id: str) -> str | None:
 async def _write_org_email_off_loop(org_id: str, email: str) -> None:
     """#13722: org email write off the loop (unbounded mutation unit)."""
     await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, _write_org_email, org_id, email)
+        _ONBOARDING_WRITE_EXECUTOR, _write_org_email, org_id, email)
 
 
 async def _resolve_org_limits_off_loop(org_id: str) -> dict:
@@ -52791,7 +52808,7 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
                     _node_sdk.close()
 
             _node = await _run_off_loop(
-                _CAPTURE_WRITE_EXECUTOR, _read_node)
+                _ONBOARDING_WRITE_EXECUTOR, _read_node)
         except Exception:
             _node = None
         if _node is not None:
@@ -52892,7 +52909,7 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
             _maybe_apply_completion(org["org_id"])
         try:
             await _run_off_loop(
-                _CAPTURE_WRITE_EXECUTOR, _apply_catalog_patch_sync)
+                _ONBOARDING_WRITE_EXECUTOR, _apply_catalog_patch_sync)
         except Exception:
             raise HTTPException(
                 status_code=500,
@@ -53159,7 +53176,7 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
         if body.step is not None or body.fork is not None or body.compact is not None:
             _maybe_apply_completion(org_id)
     try:
-        await _run_off_loop(_CAPTURE_WRITE_EXECUTOR, _checkpoint_write_sync)
+        await _run_off_loop(_ONBOARDING_WRITE_EXECUTOR, _checkpoint_write_sync)
     except HTTPException:
         raise
     except Exception:
@@ -53487,7 +53504,7 @@ async def onboarding_seed(body: OnboardingSeedRequest,
         person_user_id = None
     try:
         return await _run_off_loop(
-            _CAPTURE_WRITE_EXECUTOR, _run_onboarding_seed, org_id,
+            _ONBOARDING_WRITE_EXECUTOR, _run_onboarding_seed, org_id,
             org_name=body.org_name, person_name=body.person_name,
             person_user_id=person_user_id,
             person_email=org.get("email"))
@@ -53655,7 +53672,7 @@ async def starter_seed(request: Request):
         raise HTTPException(status_code=400, detail="Missing org_id")
     try:
         return await _run_off_loop(
-            _CAPTURE_WRITE_EXECUTOR, _run_starter_seed, org_id,
+            _ONBOARDING_WRITE_EXECUTOR, _run_starter_seed, org_id,
             org_name=(body.get("org_name") or None),
             person_name=(body.get("person_name") or None),
             person_user_id=(body.get("person_user_id") or None),
@@ -53880,7 +53897,7 @@ async def _create_onboarding_org_lane(org: dict, name: str,
         # sub-org is an unmintable orphan). #13722: the registry graph write
         # (construction + query) runs in ONE off-loop worker unit.
         result = await _run_off_loop(
-            _CAPTURE_WRITE_EXECUTOR, _create_registry_sub_org)
+            _ONBOARDING_WRITE_EXECUTOR, _create_registry_sub_org)
     except Exception as e:
         # The SAME duplicate-name contract as the Supabase lane above (409 is
         # the closer status — the sibling registry route keeps a dedicated arm
@@ -56321,7 +56338,7 @@ async def github_callback(code: str | None = None, state: str | None = None,
                 params={"id": org_id, "tok": encrypted, "org": org},
             )
         await _run_off_loop(
-            _CAPTURE_WRITE_EXECUTOR, _store_github_callback_registry)
+            _ONBOARDING_WRITE_EXECUTOR, _store_github_callback_registry)
     await _update_onboarding_state_off_loop(
         org_id, github_connected=True)
     # Auto-index after connect (Task 5, amend 11): background first-run
@@ -56510,13 +56527,13 @@ async def _store_github_org_off_loop(org_id: str, encrypted: str,
                                      org: str) -> None:
     """#13722: heal-write the stored GitHub org off the loop (write unit)."""
     await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, _store_github_org, org_id, encrypted, org)
+        _ONBOARDING_WRITE_EXECUTOR, _store_github_org, org_id, encrypted, org)
 
 
 async def _clear_github_credentials_off_loop(org_id: str) -> None:
     """#13722: clear stored GitHub credentials off the loop (write unit)."""
     await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, _clear_github_credentials, org_id)
+        _ONBOARDING_WRITE_EXECUTOR, _clear_github_credentials, org_id)
 
 
 # ── Connector CRUD (#2636, epic #2632) ────────────────────────────────────
