@@ -81,6 +81,15 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "the cache is empty and the flag is off"),
         ("the cache is not the problem", "the lock is not the real issue"),
         ("we ship if the build pipeline passes", "we ship if the tests pass"),
+        ("we ship if at 6:30pm the build pipeline passes",
+         "we ship if at 6:30pm the tests pass"),
+        ("we ship if the temp is 3.5 degrees and the build pipeline passes",
+         "we ship if the temp is 3.5 degrees and the tests pass"),
+        ("we ship if the U.S. build pipeline passes",
+         "we ship if the U.S. tests pass"),
+        ("we ship as long as the build pipeline passes",
+         "we ship as long as the tests pass"),
+        ("our rollout plan is approved", "my approved rollout plan"),
         ("delivery capacity and the binding limit are set by the wholesale "
          "licence network partners and regional teams in the northern area",
          "delivery capacity binding limit"),
@@ -185,7 +194,8 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
     for proper in ("Will Smith", "May Parker", "Good Will Industries",
                    "No Frills", "IF Insurance", "That Place",
                    "Will of the People", "May the Force", "U.S.",
-                   "Washington, D.C.",
+                   "Washington, D.C.", "Yahoo!", "Ph.D.",
+                   "No Country for Old Men", "No 10 Garden",
                    "first delivery with a validated cold-chain certificate"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved"):

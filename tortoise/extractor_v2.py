@@ -12077,22 +12077,49 @@ def _marker_scope(content: str, *, fold_pronouns: bool = False,
 #: Clause separators for the marker-operand comparison: a marker's own
 #: operand is read inside its clause, so the trailing paraphrase of a
 #: different clause (`Delivery capacity, not demand, is the binding limit…`)
-#: is not read as the `not`'s operand.
-_MARKER_CLAUSE_BREAK_RE = re.compile(r"[,;:.!?—–]|\s-\s")
+#: is not read as the `not`'s operand. Dots/colons inside numbers, clock times
+#: and dotted abbreviations (`3.5`, `6:30`, `U.S.`, `Ph.D.`) are protected first
+#: so an operand is never truncated before the words that differ.
+_MARKER_CLAUSE_BREAK_RE = re.compile(r"[,;:!?—–]|\s-\s|\.")
+_MARKER_DOTTED_ABBREV_RE = re.compile(r"(?:[A-Za-z]{1,4}\.){2,}")
+_MARKER_NUMERIC_SEP_RE = re.compile(r"(?<=\d)[.:](?=\d)")
+_MARKER_PHRASE_TOKENS: tuple[tuple[str, ...], ...] = tuple(
+    tuple(_guard_token_seq(p)) for p in _CONDITION_PHRASES)
+
+
+def _split_marker_clauses(text: str) -> list[str]:
+    masked = _MARKER_DOTTED_ABBREV_RE.sub(
+        lambda m: m.group(0).replace(".", "\x00"), text)
+    masked = _MARKER_NUMERIC_SEP_RE.sub("\x00", masked)
+    return [p.replace("\x00", ".")
+            for p in _MARKER_CLAUSE_BREAK_RE.split(masked)]
 
 
 def _marker_operands(content: str) -> list[list[str]]:
     """The content tokens governed by each marker, per clause (#14691)."""
     out: list[list[str]] = []
-    for clause in _MARKER_CLAUSE_BREAK_RE.split(_norm(content)):
+    for clause in _split_marker_clauses(_norm(content)):
         seq = _guard_token_seq(clause)
-        for i, t in enumerate(seq):
-            if (t in _NEGATION_MARKERS or t in _CONDITION_MARKERS
-                    or _CLITIC_RE.search(t)):
-                out.append([
-                    _apostrophe_free(_deaccent(w))
-                    for w in seq[i + 1:]
-                    if w not in _CONTENT_STOPWORDS])
+        i = 0
+        while i < len(seq):
+            span = 0
+            for phrase in _MARKER_PHRASE_TOKENS:
+                if phrase and tuple(seq[i:i + len(phrase)]) == phrase:
+                    span = len(phrase)
+                    break
+            if not span and (seq[i] in _NEGATION_MARKERS
+                             or seq[i] in _CONDITION_MARKERS
+                             or _CLITIC_RE.search(seq[i])):
+                span = 1
+            if not span:
+                i += 1
+                continue
+            start = i + span
+            out.append([
+                _apostrophe_free(_deaccent(w))
+                for w in seq[start:]
+                if w not in _CONTENT_STOPWORDS])
+            i = start
     return out
 
 
@@ -12186,6 +12213,15 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     named = _proper_nouns(a) | _proper_nouns(b)
     _pronoun_arm = (_ENTITY_PRONOUNS - _FOLD_NEUTRAL_PRONOUNS
                     if fold_pronouns else _ENTITY_PRONOUNS)
+    # #14691 review: `fold_pronouns` neutralises a ONE-SIDED neutral pronoun
+    # (`our goal` / `the goal`), but a swap between DIFFERENT referent classes
+    # (`our rollout plan` / `my approved rollout plan`) changes the
+    # subject/possessor and must stay refused. Same-class paraphrase (`our
+    # goal` / `we are chasing`) still folds.
+    _class_a = _neutral_pronoun_classes(content_a)
+    _class_b = _neutral_pronoun_classes(content_b)
+    if fold_pronouns and _class_a and _class_b and _class_a != _class_b:
+        out.add("substituted_content")
     # #14691 review: the FOLD guard drops the generic two-way substitution arm
     # for genuine re-wordings, but a bilateral pair with NOTHING shared has no
     # anchor at all — "the cache is not the problem" / "the lock is not the
@@ -12280,6 +12316,25 @@ _FOLD_NEUTRAL_PRONOUNS = frozenset({
     "we", "us", "our", "ours", "ourselves",
     "this", "that", "these", "those",
 })
+
+#: Referent CLASS of each fold-neutral pronoun (#14691 review): a paraphrase
+#: may swap inside one class (`our goal` / `we are chasing`), never across
+#: classes (`our rollout plan` / `my approved rollout plan`).
+_FOLD_NEUTRAL_PRONOUN_CLASS: Mapping[str, str] = {
+    "i": "1sg", "me": "1sg", "my": "1sg", "mine": "1sg",
+    "myself": "1sg",
+    "we": "1pl", "us": "1pl", "our": "1pl", "ours": "1pl",
+    "ourselves": "1pl",
+    "this": "dem-prox", "these": "dem-prox",
+    "that": "dem-dist", "those": "dem-dist",
+}
+
+
+def _neutral_pronoun_classes(tokens: frozenset[str] | set[str]) -> frozenset[str]:
+    return frozenset(
+        _FOLD_NEUTRAL_PRONOUN_CLASS[t]
+        for t in tokens & _FOLD_NEUTRAL_PRONOUNS
+        if t in _FOLD_NEUTRAL_PRONOUN_CLASS)
 
 #: Relative-day words that frame the PRESENT rather than naming a date.  "We
 #: hold eighteen today" and "we currently hold 18" assert the same value at the
@@ -13022,10 +13077,12 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
             or _condition_markers(a) or _condition_markers(b)):
         return False
     content_a, content_b = _content_tokens(a), _content_tokens(b)
-    if (content_a & _FOLD_NEUTRAL_PRONOUNS
-            and content_b & _FOLD_NEUTRAL_PRONOUNS):
-        return False
-    return bool((content_a ^ content_b) & _FOLD_NEUTRAL_PRONOUNS)
+    # One-sided elision (`our plan` / `the plan`) AND a swap between DIFFERENT
+    # neutral-referent classes (`our rollout plan` / `my approved rollout
+    # plan`) are both re-subjections (#5080; #14691 review). Same-class
+    # paraphrase (`our goal` / `we are chasing`) is not.
+    return bool(_neutral_pronoun_classes(content_a)
+                ^ _neutral_pronoun_classes(content_b))
 
 
 def _noop_fold_difference(old_content: str, content: str) -> str | None:

@@ -719,7 +719,12 @@ _CLAIM_LEADING_BLOCK: frozenset[str] = frozenset({
 _CLAIM_CLAUSE_CONNECTIVE_RE = re.compile(
     r"\b(?:unless|because|although|though|whereas|whilst|while|"
     r"so\s+that|such\s+that|which|who|whom|whose|when|where|if|then|that)\b")
-_CLAIM_PARTICIPLE_RE = re.compile(r"(?:ed|ing|en)$")
+_CLAIM_REGULAR_PARTICIPLES: frozenset[str] = frozenset({
+    "approved", "required", "pending", "scheduled", "validated",
+    "completed", "rejected", "confirmed", "cancelled", "canceled",
+    "proposed", "agreed", "signed", "submitted", "delivered",
+    "resolved", "created", "deleted", "updated", "failed", "passed",
+})
 _CLAIM_IRREGULAR_PARTICIPLES: frozenset[str] = frozenset({
     "held", "kept", "made", "built", "sent", "paid", "sold", "taken",
     "given", "shown", "known", "written", "frozen", "done", "seen", "run",
@@ -758,9 +763,12 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     if not norm:
         return False
     last_word = raw.split()[-1].lower()
-    _initialism = re.search(r"(?:\b[A-Za-z]\.){2,}\s*$", raw)
-    if (re.search(r"[.!?;]\s*$", raw)
-            and last_word not in _CLAIM_LEGAL_ABBREV and not _initialism):
+    _dotted_abbrev = re.search(r"(?:[A-Za-z]{1,4}\.){2,}\s*$", raw)
+    # Only a period/semicolon reads as terminal sentence punctuation; `!`/`?`
+    # are stylised names (`Yahoo!`) and dotted abbreviations (`Ph.D.`, `U.S.`)
+    # are not sentence ends.
+    if (re.search(r"[.;]\s*$", raw)
+            and last_word not in _CLAIM_LEGAL_ABBREV and not _dotted_abbrev):
         return True
     tokens = _TOKEN_RE.findall(norm)
     if not tokens:
@@ -799,11 +807,15 @@ def is_claim_shaped_entity_name(name: object) -> bool:
                 t in _CLAIM_IRREGULAR_PARTICIPLES for t in tail):
             return True
     # A Title-Case claim with a leading negator and a participial predicate
-    # (`No Capital Spend Approved`) still reads as a clause.
+    # (`No Capital Spend Approved`) still reads as a clause. Only DECLARED
+    # participles count — a blanket suffix test demoted ordinary names
+    # (`No Country for Old Men`, `No 10 Garden`).
+    last_lower = raw_words[-1].lower() if raw_words else ""
     return bool(
         len(raw_words) >= 3
         and raw_words[0].lower() in _CLAIM_LEADING_BLOCK
-        and _CLAIM_PARTICIPLE_RE.search(raw_words[-1].lower()))
+        and (last_lower in _CLAIM_IRREGULAR_PARTICIPLES
+             or last_lower in _CLAIM_REGULAR_PARTICIPLES))
 
 
 def _strip_legal_suffix(norm: str) -> str:
