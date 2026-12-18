@@ -231,7 +231,8 @@ def test_cli_accepts_exact_confirm_and_rejects_missing_or_mismatched_pre_wipe(
 # ── live end-to-end threading through rebuild_from_record ──────────────────
 
 
-def test_production_confirmation_is_scoped_to_the_wipe_and_always_reset():
+def test_production_confirmation_is_scoped_to_the_wipe_and_always_reset(
+        caplog):
     """`_wipe_all_nodes` binds the confirmation only around its own wipe and
     resets it on both success and a raising wipe."""
     proj = object.__new__(FalkorProjection)
@@ -284,6 +285,30 @@ def test_production_confirmation_is_scoped_to_the_wipe_and_always_reset():
         proj._wipe_all_nodes(confirm_destructive=True, operation="test",
                              allow_production_graph=_LyingStr(PRODUCTION_GRAPH))
     assert seen == []
+
+    # A rebound handle is judged by the graph it actually wipes: the audit
+    # WARNING names that graph even when `self._graph_name` says otherwise.
+    class _ReboundG(_G):
+        def __init__(self, name: str) -> None:
+            super().__init__()
+            self._name = name
+
+        def _statement_graph_name(self):
+            return self._name
+
+    proj._graph_name = "test_other"
+    proj.g = _ReboundG(PRODUCTION_GRAPH)
+    seen.clear()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        proj._wipe_all_nodes(confirm_destructive=True, operation="test",
+                             allow_production_graph=PRODUCTION_GRAPH)
+    assert seen == [PRODUCTION_GRAPH]
+    assert any(
+        r.levelno == logging.WARNING
+        and "CONFIRMED" in r.getMessage()
+        and PRODUCTION_GRAPH in r.getMessage()
+        for r in caplog.records)
 
 
 def test_live_production_restore_requires_exact_confirmation(

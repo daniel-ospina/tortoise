@@ -23643,9 +23643,18 @@ class FalkorProjection(
         # no longer does: since #9209 it is refused on a journal-backed
         # projection outside a declared scope, and L2 is applied inside one —
         # see the KNOWN GAPS note in the module comment.
+        # Judge the graph the HANDLE actually wipes (``_statement_graph_name``)
+        # when it exposes one, so the confirmation decision (and therefore the
+        # audit WARNING) always names the graph this wipe touches — not a
+        # possibly different ``self._graph_name`` on a whitebox-rebound handle.
+        statement_graph_name = None
+        _statement_name = getattr(self.g, "_statement_graph_name", None)
+        if callable(_statement_name):
+            statement_graph_name = _statement_name()
         confirmed_production = self._assert_test_graph(
             f"REFUSING to run bulk DETACH DELETE on non-test graph "
             f"({operation})",
+            graph_name=statement_graph_name,
             allow_production_graph=allow_production_graph,
         )
         if confirmed_production:
