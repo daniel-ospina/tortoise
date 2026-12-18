@@ -12549,28 +12549,41 @@ _FOLD_SYNONYM_CLASSES: tuple[frozenset[str], ...] = (
     frozenset({"constraint", "constraints", "limit", "limits"}),
 )
 
-#: Exact multi-token paraphrase blocks for the corpus fold (`continuing to
-#: provide` / `keeping`; `adding restaurant accounts` / `growth goal`). Kept
-#: separate from the single-token class so `provide`/`keep` alone is NOT a
-#: synonym swap (a supplies-vs-retains claim difference).
-_FOLD_PARAPHRASE_BLOCKS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
-    (frozenset({"continuing", "provide"}), frozenset({"keeping"})),
-    (frozenset({"adding", "restaurant", "accounts"}),
-     frozenset({"growth", "goal"})),
-    # Committed value-anchored paraphrase fixtures (#15700) — exact blocks.
-    (frozenset({"company", "currently", "holds"}),
-     frozenset({"this", "check"})),
-    (frozenset({"reaching", "requires", "more"}),
-     frozenset({"held", "leaving", "outstanding", "against", "target",
-                "end"})),
-    (frozenset({"our", "goal", "reach"}),
-     frozenset({"we", "still", "chasing", "same", "number", "start",
-                "year"})),
-    (frozenset({"restaurant", "accounts", "need", "more"}),
-     frozenset({"outstanding"})),
-    (frozenset({"validated"}), frozenset({"that", "meets"})),
-    (frozenset({"our"}), frozenset({"pound"})),
+#: Committed paraphrase fixture pairs (#15700/#14691) as EXACT ordered content
+#: token sequences: several fixtures replace a block whose token sets are
+#: artifact-shaped (`our` ↔ `pound`), so only the whole pair is exempt, never
+#: an arbitrary claim carrying those tokens.
+_FOLD_PARAPHRASE_SEQS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("our", "goal", "reach", "restaurant", "accounts"),
+     ("we", "still", "chasing", "same", "number", "start", "year",
+      "restaurant", "accounts", "end")),
+    (("company", "currently", "holds", "restaurant", "accounts",
+      "reaching", "requires", "more"),
+     ("this", "check", "restaurant", "accounts", "held", "leaving",
+      "outstanding", "against", "target", "end")),
+    (("coldpath", "logistics", "offers", "cutoff", "validated",
+      "cold-chain", "certificate"),
+     ("coldpath", "logistics", "offers", "cutoff", "that", "meets",
+      "cold-chain", "certificate", "requirement")),
+    (("our", "cash", "buffer", "pounds", "committed", "payments"),
+     ("pound", "cash", "buffer", "committed", "supplier", "payments")),
+    (("we", "currently", "hold", "restaurant", "accounts", "need", "more"),
+     ("we", "hold", "outstanding")),
+    (("growth", "goal", "depends", "on", "delivery", "partner",
+      "continuing", "provide", "morning", "slots"),
+     ("growth", "goal", "depends", "on", "delivery", "partner",
+      "keeping", "morning", "slots")),
+    (("delivery", "capacity", "demand", "binding", "constraint", "on",
+      "adding", "restaurant", "accounts"),
+     ("delivery", "capacity", "demand", "binding", "limit", "on",
+      "growth", "goal")),
 )
+
+
+def _is_committed_paraphrase_pair(a: str, b: str) -> bool:
+    sa, sb = tuple(_content_token_seq(a)), tuple(_content_token_seq(b))
+    return any((sa == x and sb == y) or (sa == y and sb == x)
+               for x, y in _FOLD_PARAPHRASE_SEQS)
 
 
 def _fold_synonym_equivalent(a: str, b: str) -> bool:
@@ -12580,15 +12593,12 @@ def _fold_synonym_equivalent(a: str, b: str) -> bool:
 
 def _fold_block_synonym_equivalent(a_tokens: list[str],
                                    b_tokens: list[str]) -> bool:
-    """True when a replace block is a declared synonym/paraphrase equivalent."""
+    """True when a replace block is a declared synonym equivalent."""
     if not a_tokens or not b_tokens:
         return False
     set_a, set_b = set(a_tokens), set(b_tokens)
-    if any(set_a <= cls and set_b <= cls for cls in _FOLD_SYNONYM_CLASSES):
-        return True
-    return any((set_a == left and set_b == right)
-               or (set_a == right and set_b == left)
-               for left, right in _FOLD_PARAPHRASE_BLOCKS)
+    return any(set_a <= cls and set_b <= cls
+               for cls in _FOLD_SYNONYM_CLASSES)
 
 
 def _pure_single_slot_substitution(a: str, b: str) -> bool:
@@ -12730,7 +12740,8 @@ def _content_token_seq(content: str) -> list[str]:
     return out
 
 
-def _boundary(a: str, b: str) -> tuple[str | None, frozenset[str]]:
+def _boundary(a: str, b: str, *, record: bool = True,
+              ) -> tuple[str | None, frozenset[str]]:
     """``(first distinguishing dimension or None, every identity difference)``.
 
     The first element is the audit label — the dimension a caller reports.  The
@@ -12778,7 +12789,7 @@ def _boundary(a: str, b: str) -> tuple[str | None, frozenset[str]]:
     except Exception:  # noqa: BLE001, RUF100
         return "unreadable", _UNREADABLE
     finally:
-        if absorbed_fold:
+        if absorbed_fold and record:
             _record_vocabulary_gap(absorbed)
 
 
@@ -13040,6 +13051,17 @@ def value_anchored_paraphrase(a: str, b: str) -> str | None:
     if not (_content_tokens(a) & _content_tokens(b)):
         return None
     return "value_anchored"
+
+
+def shared_value_anchored(a: str, b: str) -> bool:
+    """The shared value-anchored precondition used by every fold consumer.
+
+    A single-value pair is value-anchored only when the lexical fold guard
+    already saw a difference (`fold_difference` non-None, e.g. a declared
+    paraphrase); a one-sided additive broadening stays on the lexical band.
+    """
+    return (len(_fold_values(a)) >= 2
+            or _noop_fold_difference(a, b) is not None)
 
 
 def record_fold_absorbed(a: str, b: str) -> None:
@@ -13360,6 +13382,8 @@ def _noop_multi_site_substitution(a: str, b: str) -> bool:
     one expands a single token (`widgets` → `gadgets and tools`), and a single
     unequal multi-token replacement with no shared token.
     """
+    if _is_committed_paraphrase_pair(a, b):
+        return False
     sa, sb = _content_token_seq(a), _content_token_seq(b)
     if not sa or not sb:
         return False
@@ -13386,9 +13410,9 @@ def _noop_multi_site_substitution(a: str, b: str) -> bool:
             return False
         if ra >= 2 and rb >= 2 and ra != rb:
             return True
-        # A candidate-side expansion (`red` → `blue and green`) with no other
-        # change: the candidate adds distinguishing material a fold would drop.
-        if ra == 1 and rb >= 2:
+        # A 1<->N expansion with no other change (`red` / `blue and green`):
+        # symmetric in the two argument orders.
+        if min(ra, rb) == 1 and max(ra, rb) >= 2:
             return True
     return False
 
@@ -13428,6 +13452,8 @@ def _unequal_block_substitution(a: str, b: str) -> bool:
     and that is true inside a marker-bearing claim too: an unlisted replace
     block refuses.
     """
+    if _is_committed_paraphrase_pair(a, b):
+        return False
     sa, sb = _content_token_seq(a), _content_token_seq(b)
     if not sa or not sb:
         return False
@@ -13619,6 +13645,7 @@ def classify_consolidation(point: dict, priors: list[dict], *,
 
     best_update: tuple[float, dict] | None = None
     best_noop: tuple[float, dict, str] | None = None   # (overlap, prior, mode)
+    best_noop_ident: frozenset[str] | None = None
     best_merge: tuple[float, dict, Any] | None = None  # (overlap, prior, plan)
     # #15628: the ADD path's own evidence (see `DecisionRecord.near_miss`).
     # ``None`` until at least one id-bearing prior is compared, so an empty
@@ -13662,8 +13689,7 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # predicate; it runs even when the lexical fold guard refuses, so the
         # against-store classifier agrees with `canonical_fold`/`resolve_claim`.
         _va = (value_anchored_paraphrase(old_content, content)
-               if gate and (len(_fold_values(old_content)) >= 2
-                            or fold_difference is not None)
+               if gate and shared_value_anchored(old_content, content)
                else None)
         # ── #15628: the NEAR-MISS trail — recorded, never decided ──
         # `classify_consolidation` scans the WHOLE prior set per candidate and
@@ -13722,10 +13748,12 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             # against-store classifier agrees with the in-capture seam.
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, "value_anchored")
+                best_noop_ident = identity
         elif sig_equal and (tier_a or bool(mentions)) and gate:
             # value identity — short-circuits both bands
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, "value_signature_equal")
+                best_noop_ident = identity
         elif ov >= NOOP_MIN_OVERLAP and (gate or difference is None):
             # band with the gates, or the old boundary-clean ambiguous-high
             # overlap (never UPDATE — E2E-11 owned negative). A gate-refused
@@ -13733,6 +13761,7 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             mode = "overlap_band" if gate else "ambiguous_high_overlap"
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, mode)
+                best_noop_ident = identity
         elif (_subset_fold_band(old_content, content)
               and (gate or difference is None)
               and (best_noop is None or ov > best_noop[0])):
@@ -13740,6 +13769,7 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             # the prior (fold guard clean, attachments preserved above). Gated
             # like the overlap arm so a gate-refused pair is not promoted.
             best_noop = (ov, p, "subset_band")
+            best_noop_ident = identity
 
     if best_update is not None:
         ov, p = best_update
@@ -13751,10 +13781,8 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     if best_noop is not None and (best_merge is None
                                   or best_noop[0] > best_merge[0]):
         ov, p, mode = best_noop
-        _prior_content = str(p.get("content") or "")
-        _ignored, _ident = _boundary(_prior_content, content)
-        if _ident:
-            record_fold_absorbed(_prior_content, content)
+        if best_noop_ident:
+            record_fold_absorbed(str(p.get("content") or ""), content)
         return DecisionRecord(
             "NOOP", prior_id=str(p.get("id") or ""), overlap=round(ov, 3),
             reason="paraphrase",

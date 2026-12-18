@@ -472,10 +472,10 @@ def canonical_fold(canonical: str, candidate: str) -> tuple[bool, str, float]:
     input: no caller branches on the string.
     """
     ov = _token_overlap(canonical, candidate)
-    from tortoise.extractor_v2 import record_fold_absorbed
+    from tortoise.extractor_v2 import record_fold_absorbed, shared_value_anchored
 
     basis = value_anchored_paraphrase(canonical, candidate)
-    if basis is not None:
+    if basis is not None and shared_value_anchored(canonical, candidate):
         record_fold_absorbed(canonical, candidate)
         return True, basis, ov
     from tortoise.extractor_v2 import noop_fold_allowed
@@ -692,12 +692,17 @@ def resolve_claim(
             basis = value_anchored_paraphrase(row_content, content)
             if basis is None:
                 continue
+            from tortoise.extractor_v2 import shared_value_anchored
+            if not shared_value_anchored(row_content, content):
+                continue
             ov = _token_overlap(row_content, content)
             if best is None or ov > best[0]:
                 best = (ov, row, basis)
     if best is not None:
         ov, row, basis = best
         pid = str(row.get("id") or "")
+        from tortoise.extractor_v2 import record_fold_absorbed
+        record_fold_absorbed(str(row.get("content") or ""), content)
         union = _union_needed(row, point)
         outcome, state = _source_outcome(
             pid, prior_sources=prior_sources, source=source, mode=mode,
@@ -755,6 +760,9 @@ def resolve_claim(
                 # The GUARD-CLEAN row, never `next(...)` over `priors` with a
                 # `{}` fallback: the union is computed from the row the guard
                 # actually cleared.
+                from tortoise.extractor_v2 import record_fold_absorbed
+                record_fold_absorbed(
+                    str(gray_by_id[pid].get("content") or ""), content)
                 union = _union_needed(gray_by_id[pid], point)
                 outcome, state = _source_outcome(
                     pid, prior_sources=prior_sources, source=source,

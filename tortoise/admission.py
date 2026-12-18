@@ -783,6 +783,13 @@ def _claim_base_verb_like(word: str) -> bool:
         or (word.endswith("s") and not word.endswith("ss")))
 
 
+_CLAIM_LEAD_SUBJECTS: frozenset[str] = frozenset({
+    "i", "we", "you", "they", "he", "she", "it",
+    "our", "your", "their", "my", "his", "her", "its",
+    "the", "a", "an", "this", "that", "these", "those",
+})
+
+
 def _claim_body_after_leading(tokens: list[str]) -> bool:
     """True when a lowercase leading negator/auxiliary opens clause material.
 
@@ -793,6 +800,14 @@ def _claim_body_after_leading(tokens: list[str]) -> bool:
         if i == 0 or t not in _CLAIM_FINITE_PREDICATE:
             continue
         if t not in _CLAIM_MODALS or _modal_in_aux_position(tokens, i):
+            return True
+    # Ordinary subject + finite-verb shape (`if the build passes`,
+    # `when the build fails`): a determiner/pronoun-led subject followed by a
+    # third-person `-s` or past `-ed` verb.
+    for i in range(2, len(tokens)):
+        word = tokens[i]
+        if ((word.endswith("s") or word.endswith("ed"))
+                and tokens[i - 2] in _CLAIM_LEAD_SUBJECTS):
             return True
     if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(tokens[1:])):
         return True
@@ -833,13 +848,14 @@ def is_claim_shaped_entity_name(name: object) -> bool:
         return False
     last_word = raw.split()[-1].lower()
     _dotted_abbrev = re.search(r"(?:[A-Za-z]{1,4}\.){2,}\s*$", raw)
+    _single_initial = re.search(r"(?:^|[\s,])[A-Za-z]\.\s*$", raw)
     # Only a period/semicolon reads as terminal sentence punctuation; `!`/`?`
     # are stylised names (`Yahoo!`) and dotted abbreviations (`Ph.D.`, `U.S.`)
     # are not sentence ends.
     if (re.search(r"[.;]\s*$", raw)
             and last_word not in _CLAIM_LEGAL_ABBREV
             and last_word not in _CLAIM_NAME_ABBREV
-            and not _dotted_abbrev):
+            and not _dotted_abbrev and not _single_initial):
         return True
     tokens = _TOKEN_RE.findall(norm)
     if not tokens:
@@ -882,8 +898,16 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             if t in _CLAIM_MODALS and not _modal_in_aux_position(tokens, idx):
                 continue
             return True
-        if (idx > 0 or len(tokens) >= 3) and t in _CLAIM_TITLE_CASE_FINITE:
-            return True
+        if t in _CLAIM_TITLE_CASE_FINITE:
+            if idx > 0:
+                return True
+            if (len(tokens) >= 3
+                    and t in {"is", "are", "was", "were", "am", "be",
+                              "been", "being", "does", "did"}
+                    and tokens[1] in {"the", "a", "an", "this", "that",
+                                      "these", "those", "i", "we", "you",
+                                      "they", "he", "she", "it"}):
+                return True
         if (t in _CLAIM_MODALS and idx > 0 and len(tokens) >= 3):
             # Title-Case modal in clause position: determiner-led subject (`The
             # Build Will Pass`), or a plural subject followed by a base verb

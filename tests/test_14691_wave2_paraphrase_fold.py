@@ -66,6 +66,10 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship the widget to Europe in 3 days"),
         ("we do not ship at 3.5 degrees",
          "we do not ship at 3.5 degrees today"),
+        ("The growth goal depends on the delivery partner keeping the "
+         "morning slots.",
+         "The growth goal depends on the delivery partner continuing to "
+         "provide morning slots."),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -172,6 +176,9 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship 5 gadgets and tools to Europe"),
         ("we ship 5 widgets and crates to the northern depot in 3 days",
          "we ship 5 crates to the northern depot daily in 3 days"),
+        ("we ship 5 widgets",
+         "we ship 5 widgets across all regional depots and every partner"),
+        ("our limit is 5 widgets", "pound limit is 5 widgets and crates"),
         ("our rollout plan is approved", "my approved rollout plan"),
         ("we did not ship 1,000 units",
          "we did not ship 1,000 crates and boxes"),
@@ -371,7 +378,8 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "the will call fee policy", "no can opener policy",
                    "the can recycling program", "Can Opener Set",
                    "Will Call Set", "No Left Turn", "No Frills Clothing Set",
-                   "No Frills Made"):
+                   "No Frills Made", "Smith, J.", "John F.",
+                   "Be Well Clinic", "Have a Nice Day Cafe"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved",
                        "No Capital Spend Approved This Quarter",
