@@ -1,17 +1,18 @@
-"""Wave 2A (#10061 + #16667): SKOS Concept.behavior.altitude & 5 Business Spine Bridges.
+"""Wave 2A (#10061 + #16667): SKOS Concept.behavior.altitude & 6 Business Spine Bridges.
 
 Coarse behavioural tests proving:
 1. `Concept.behavior.altitude` (`spine` | `execution` | `ops`) inherits down
    SKOS `BROADER` (including custom runtime leaf kinds) and fails closed with
    `BehaviorConflictError` on conflicting multi-parent altitudes.
-2. All 5 Cross-Pack Business Spine Bridges (Goals, Product, Marketing,
-   Architecture, Work nesting) + core-to-core relations (without `dev` pack)
+2. All 6 Cross-Pack Business Spine Bridges (Goals, Product, Marketing,
+   Architecture, Work nesting, Governance & Strategy) + core-to-core relations
+   (without `dev` pack)
    pass pack validation and `relation_guards` with 0 `undeclared_relation_pair`
    warnings and 0 dangling spine island kinds.
 3. Enforcing consumers (`extractor_v2.py::build_master_list` / S2 & S4 prompts
    and `sense_making.py` altitude helpers) cleanly distinguish Spine, Execution,
    and Ops.
-4. `evals/operating-model` Tier-0 grader scores all 5 bridges cleanly (`1.0`
+4. `evals/operating-model` Tier-0 grader scores all 6 bridges cleanly (`1.0`
    declared_relations, coverage, noise_purity, walkability, 0 undeclared edges).
 """
 
@@ -315,7 +316,7 @@ def test_extractor_master_list_and_sense_making_altitude_consumers():
         filter_entities_by_altitude(sample, "bogus")
 
 
-def test_operating_model_eval_tier0_reflects_five_bridges_cleanly(sdk_factory):
+def test_operating_model_eval_tier0_reflects_six_bridges_cleanly(sdk_factory):
     eval_dir = REPO / "evals" / "operating-model"
     g_spec = importlib.util.spec_from_file_location("om_grader_16667", eval_dir / "grader.py")
     r_spec = importlib.util.spec_from_file_location("om_run_16667", eval_dir / "run_eval.py")
@@ -341,5 +342,12 @@ def test_operating_model_eval_tier0_reflects_five_bridges_cleanly(sdk_factory):
     assert result["scores"]["query_walkability"] == 1.0
     assert result["details"]["undeclared_edges"] == []
     bridge_names = {b["bridge"] for b in result["details"]["bridges"]}
-    assert bridge_names == {"Goals", "Product", "Marketing", "Architecture", "Work nesting"}
+    assert bridge_names == {
+        "Goals",
+        "Product",
+        "Marketing",
+        "Architecture",
+        "Work nesting",
+        "Governance & Strategy",
+    }
     assert all(b["passed"] for b in result["details"]["bridges"])

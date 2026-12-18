@@ -30605,7 +30605,8 @@ class TortoiseSDK:
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
         # Wave 3D (owner-approved 2026-12-18): linking a measurement reading
         # Event aboutObject an Indicator that a Goal measures refreshes the
-        # Goal's derived judgement. Fail-soft and non-blocking.
+        # Goal's derived judgement. Fail-soft, synchronous (never aborts the
+        # caller's write).
         if rel == "aboutObject" and isinstance(_res, dict):
             try:
                 from .goal_judgement import refresh_goal_judgements_for_reading
@@ -75234,8 +75235,8 @@ class TortoiseSDK:
                 )
             # Wave 3D (owner-approved 2026-12-18): a measurement reading recorded
             # aboutObject an Indicator that a Goal measures refreshes that Goal's
-            # derived judgement. Fail-soft and non-blocking — the Event write
-            # stands regardless.
+            # derived judgement. Fail-soft, synchronous (never aborts the
+            # caller's write) — the Event write stands regardless.
             if eventKind == "measurement" and (
                 about_object
                 or any(

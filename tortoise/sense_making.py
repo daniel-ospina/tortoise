@@ -6367,6 +6367,24 @@ def _classify_spine_bucket(
     if slugs & _SPINE_PRODUCT_SLUGS:
         return "products_features", None
 
+    # 5b. Resolved SKOS kind-family fallback (metadata-first, before the raw
+    #     token heuristics). Commitment-lens kinds stay unplaced, and
+    #     `products_features` is NEVER a family sink.
+    family = str(meta.get("family") or "").strip().lower()
+    if family == "actor":
+        return "markets_segments", None
+    if family == "problem":
+        return "pain_points_jobs", None
+    if family == "governance":
+        commitment = _SPINE_GOAL_LENS_SLUGS | _SPINE_DECISION_LENS_SLUGS
+        if not (
+            slugs & commitment
+            or canonical in commitment
+            or raw_lower in commitment
+            or label_lower in commitment
+        ):
+            return None, "governance_constraints"
+
     # 6. Token heuristics — fallback ONLY for custom/runtime kinds not named
     #    above (a catalog kind the slug sets miss still gets a chance here).
     for tok in tokens:
@@ -6623,7 +6641,7 @@ def business_spine_projection(
     promotion_policy: PromotionAuthorityPolicy | None = None,
     write_authority_policy: WriteAuthorityPolicy | None = None,
 ) -> dict[str, Any]:
-    """Wave 3A Business Spine 4-column swimlane matrix + 2 collapsible strips.
+    """Wave 3A Business Spine 4-column swimlane matrix + 3 collapsible strips.
 
     Strictly filters to ``altitude == 'spine'`` (0 Daily Ops items), computes
     derived Structural Groundedness, caller-visible probabilistic supersession

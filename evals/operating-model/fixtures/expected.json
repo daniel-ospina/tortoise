@@ -10,7 +10,7 @@
     "kind": "declared pack/core kind for that layer (post-#15643 component/interface)",
     "aliases": "natural-language spellings that identify the same fixture entity in an agent-written graph",
     "spine": "true when the entity belongs to the Business Spine counted for connectedness and noise purity",
-    "bridges": "the 5 required declared pack-relation chains (Goals, Product, Marketing, Architecture, Work nesting)"
+    "bridges": "the 6 required declared pack-relation chains (Goals, Product, Marketing, Architecture, Work nesting, Governance & Strategy)"
   },
   "source_of_truth": "docs/ONTOLOGY.md, packs/*/manifest.yaml relations/kinds, #15643 (component/interface replace architecture), #15521 (operating-model eval), and the shipped sense_making.py projections (goal_cascade_projection, list_sense_making_decisions, business_model_blueprint).",
   "bands": {

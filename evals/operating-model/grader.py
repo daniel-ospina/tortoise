@@ -8,7 +8,7 @@ graph or a projected answer, never about wording.
 The six graded surfaces:
   1. Business Spine largest-connected-component coverage
   2. Altitude / noise purity (Daily Ops chatter not promoted into the Spine)
-  3. Declared pack-relation compliance across the 5 bridges
+  3. Declared pack-relation compliance across the 6 bridges
   4. Query walkability ("Which goals and customer pain points does Epic X serve?")
   5. Valid ``workspace_url`` deep-links emitted by MCP enrichment
   6. Negative-control abstention score (0 Business Spine entities from chatter)
@@ -429,7 +429,7 @@ def grade_positive(
     bad_entity_keys = {error["key"] for error in kind_errors}
     kind_compliance = max(0.0, 1.0 - len(bad_entity_keys) / max(1, len(spec["entities"])))
 
-    # 3 — Declared pack-relation compliance across the 5 bridges
+    # 3 — Declared pack-relation compliance across the 6 bridges
     relation_rows, allowed_predicates = _relation_declarations()
     decl_by_pred: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in relation_rows:

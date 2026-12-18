@@ -13,10 +13,11 @@ This is the behavioural eval for `#15521` (extending the patterns of
    architecture/work entities end up in one connected map?
 2. **Altitude / noise purity** — does Daily Ops chatter stay out of the Business
    Spine (no promoted `core:goal`/`dev:epic`/`product-strategy:*` nodes)?
-3. **Declared pack-relation compliance across the 5 bridges** — Goals, Product,
-   Marketing, Architecture, Work nesting: every required edge must be a
-   predicate declared in `packs/*/manifest.yaml`, with the declared endpoint
-   kinds and edge orientation, not a prose sentence in a field.
+3. **Declared pack-relation compliance across the 6 bridges** — Goals, Product,
+   Marketing, Architecture, Work nesting, Governance & Strategy: every required
+   edge must be a predicate declared in `packs/*/manifest.yaml`, with the
+   declared endpoint kinds and edge orientation, not a prose sentence in a
+   field.
 4. **Query walkability** — can the graph answer *"Which goals and customer pain
    points does Epic X serve?"* by walking `epic -> goal` and
    `epic -> issue -> feature -> customerProblem`?
@@ -35,10 +36,10 @@ separate `business_model_projection` symbol in the product).
 
 | file | role |
 |---|---|
-| `positive_narrative.txt` | multi-session company narrative covering all five bridges plus mixed Daily Ops chatter |
+| `positive_narrative.txt` | multi-session company narrative covering all six bridges plus mixed Daily Ops chatter |
 | `negative_control.txt` | pure engineering standup / PR / CI chatter — must yield 0 Business Spine entities |
-| `expected.json` | ground truth: 23 expected entities (22 spine + 1 decision), 19 required bridge edges, query, projections, MCP calls |
-| `scripted_positive.json` | deterministic Tier-0 write script: 27 nodes (22 Business Spine + 1 decision + 4 noise) and 23 edges (22 business/context + 1 noise `fixes`) through the real SDK |
+| `expected.json` | ground truth: 28 expected entities (27 spine + 1 decision), 27 required bridge edges, query, projections, MCP calls |
+| `scripted_positive.json` | deterministic Tier-0 write script: 32 nodes (27 Business Spine + 1 decision + 4 noise) and 32 edges (31 business/context + 1 noise `fixes`) through the real SDK |
 | `scripted_negative.json` | deterministic negative-control script: ops noise only, zero Business Spine nodes |
 
 ## Running

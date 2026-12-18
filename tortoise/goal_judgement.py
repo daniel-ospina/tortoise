@@ -2890,10 +2890,10 @@ def refresh_goal_judgements_for_reading(
     :func:`judge_and_record` so live metric changes refresh the derived status
     for Goal-backed Decisions.
 
-    Fail-soft and non-blocking: every failure is logged and swallowed — the
-    caller's write stands regardless — and only the reading's own indicator
-    chain is examined. Returns the list of judge results (empty when nothing
-    applied).
+    Fail-soft, synchronous (never aborts the caller's write): every failure is
+    logged and swallowed — the caller's write stands regardless — and only the
+    reading's own indicator chain is examined. Returns the list of judge
+    results (empty when nothing applied).
     """
     results: list[dict] = []
     try:
