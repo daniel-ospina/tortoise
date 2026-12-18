@@ -2279,6 +2279,22 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 _key_id = org.get("key_id")
                 if _key_id and last_used_due(_key_id):
                     from datetime import UTC, datetime
+
+                    # #13722/#16147: the pre-`call_next` `last_used_at` bump is
+                    # synchronous PostgREST (Supabase) or FalkorDB (registry)
+                    # I/O, so it runs on the bounded seam — never on the event
+                    # loop (the sibling auth resolutions above already do).
+                    # `confine_context` is wrapped per submission: the pool
+                    # thread is process-lifetime and must not carry a previous
+                    # request's context vars. The release-before-return
+                    # contract (#10893) is unchanged: any failure, refusal,
+                    # bound miss or False return releases the window so the
+                    # next request retries immediately; telemetry never gates
+                    # auth.
+                    from tortoise.monitoring import (
+                        confine_context,
+                        run_control_plane_call,
+                    )
                     if is_supabase_enabled():
                         from tortoise.supabase_control import (  # noqa: I001
                             get_control_plane, update_last_used,
@@ -2288,16 +2304,28 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                         # control plane never raises, so the release below
                         # never fires and the window stays armed for a full
                         # window with nothing written (#10893 review cycle 3).
-                        if update_last_used(get_control_plane(),
-                                            _key_id) is False:
+                        if await run_control_plane_call(
+                            confine_context(functools.partial(
+                                update_last_used, get_control_plane(),
+                                _key_id)),
+                            op="update_last_used", pool="auth",
+                        ) is False:
                             release_last_used(_key_id)
                     else:
                         _sdk = await self._get_registry_sdk()
-                        _sdk._get_registry().query(
-                            "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
-                            params={"id": _key_id,
-                                    "now": datetime.now(UTC).isoformat()},
-                        )
+
+                        def _bump_registry_last_used() -> None:
+                            _sdk._get_registry().query(
+                                "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
+                                params={"id": _key_id,
+                                        "now": datetime.now(UTC).isoformat()},
+                            )
+
+                        # Registry reads belong on the graph lane (#3718) —
+                        # `_get_registry()` uses the existing graph connection.
+                        await run_control_plane_call(
+                            confine_context(_bump_registry_last_used),
+                            op="update_last_used", pool="graph")
             except Exception:
                 # telemetry — auth already succeeded. #10893: release the
                 # coalescing window so the next resolution retries immediately

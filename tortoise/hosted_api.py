@@ -416,6 +416,17 @@ _CAPTURE_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, min(_int_env("TORTOISE_CAPTURE_WORKERS", 4), 8)),
     thread_name_prefix="capture-extract")
 
+# #13722: the capture RECORD-WRITE lane. The record phase (`:Session` MERGE +
+# turn write, the sessionCaptured Event mint, the `:Source` materialization)
+# is what the ACK's persistence promise depends on, and it must never queue
+# behind a long LLM extraction parked on `_CAPTURE_EXECUTOR` (a saturated
+# extraction pool is exactly why `POST /v1/sessions` answered 504 in stage
+# `capture_write` and persisted minutes later). Same dedicated-pool discipline
+# as #3060, one lane narrower: extractions can only starve extractions; record
+# writes and the per-capture onboarding writes have their own bounded workers.
+_CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="tortoise-capture-write")
+
 
 # ── #3087 item 1: dispose the capture pool during THREADING SHUTDOWN, before
 # the executor's own teardown hook joins every worker.
@@ -439,9 +450,11 @@ _CAPTURE_EXECUTOR = ThreadPoolExecutor(
 # being below fly.toml's `kill_timeout` — this handler removes the queued-work
 # term, not the running-worker term.
 def _dispose_capture_executor() -> None:
-    """Cancel queued captures and release the pool during thread shutdown."""
+    """Cancel queued captures and release both capture pools at shutdown."""
     with contextlib.suppress(Exception):
         _CAPTURE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -1037,11 +1050,11 @@ async def _mark_capture_extraction_phase(proj, session_id: str, phase: str,
             return
         if attempt is not None:
             cfut = attempt.submit_status(
-                _CAPTURE_EXECUTOR, _write_capture_phase,
+                _CAPTURE_WRITE_EXECUTOR, _write_capture_phase,
                 proj, session_id, phase, now)
             await asyncio.wrap_future(cfut)
         else:
-            await _run_off_loop(_CAPTURE_EXECUTOR, _write_capture_phase,
+            await _run_off_loop(_CAPTURE_WRITE_EXECUTOR, _write_capture_phase,
                                 proj, session_id, phase, now)
     except Exception:  # bookkeeping on a committed record
         _logger.debug("capture phase write failed (session %s)", session_id,
@@ -27888,7 +27901,7 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                          and e.detail.get("code")
                          == "capture_intake_unavailable")):
             try:
-                _record_capture_last_error(
+                await _record_capture_last_error_off_loop(
                     org["org_id"],
                     _observed_capture_harness(
                         org, body.harness,
@@ -27913,7 +27926,7 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
             org_id=org.get("org_id"), session_id=_resolved_session_id,
             exc_info=True)
         try:
-            _record_capture_last_error(
+            await _record_capture_last_error_off_loop(
                 org["org_id"],
                 _observed_capture_harness(
                     org, body.harness,
@@ -29140,8 +29153,11 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # itself. It covers everything the client's "accepted" depends on: the
     # Session MERGE + turn Points, the Event mint and the `:Source`.
     _mark_capture_stage(STAGE_CAPTURE_WRITE)
+    # #13722: the ACK-critical record write rides the dedicated capture-WRITE
+    # lane, not `_CAPTURE_EXECUTOR` — long extractions parked on the extraction
+    # pool can no longer starve `capture_write`.
     _capture_write = await _run_off_loop(
-        _CAPTURE_EXECUTOR, _write_session_and_turns, proj, sdk, session_id,
+        _CAPTURE_WRITE_EXECUTOR, _write_session_and_turns, proj, sdk, session_id,
         windowed, now=now, harness=capture_harness,
         capture_lane=body.capture_lane,
         client_captured_at=body.client_captured_at,
@@ -29233,7 +29249,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # it runs, so the #4014/#1727 byte-parity with `sdk.capture_session`
             # is untouched.
             event = await _run_off_loop(
-                _CAPTURE_EXECUTOR, sdk._create_event,
+                _CAPTURE_WRITE_EXECUTOR, sdk._create_event,
                 f"session_{session_id}",
                 "sessionCaptured",
                 _server_id=_session_capture_event_id(session_id),
@@ -29266,7 +29282,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # 500x5,000 session and the scrub pushed that to ~7 s of CPU that
             # would otherwise block every other request on this loop.
             await _run_off_loop(
-                _CAPTURE_EXECUTOR, sdk._materialize_session_source,
+                _CAPTURE_WRITE_EXECUTOR, sdk._materialize_session_source,
                 session_id, event_id, now, body.conversation)
         except Exception:
             import logging
@@ -30882,7 +30898,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     _diagnostics_collected)
                 if attempt is not None:
                     cfut = attempt.submit_status(
-                        _CAPTURE_EXECUTOR, _run_capture_terminal_write,
+                        _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
                         _capture_extractor_record, _diag_text, sdk,
                         _diag_text, attempt)
@@ -30892,7 +30908,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # inline path unchanged, sharing the one terminal-write
                     # statement (and its Cypher census site).
                     await _run_off_loop(
-                        _CAPTURE_EXECUTOR, _run_capture_terminal_write,
+                        _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
                         _capture_extractor_record, _diag_text, sdk,
                         _diag_text, None)
@@ -31007,7 +31023,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # ONE write per request, with a detail only for a genuine attempt that did
         # not fully succeed.
         try:
-            _record_capture_last_error(
+            await _record_capture_last_error_off_loop(
                 org["org_id"], capture_harness,
                 hosted_capture_last_error(
                     safe_errors, skipped, error_ref=capture_error_ref)
@@ -31476,6 +31492,21 @@ def _record_capture_last_error(org_id: str, harness: str | None,
     _update_onboarding_state(org_id, _echo=False, **{key: detail})
 
 
+async def _record_capture_last_error_off_loop(
+        org_id: str, harness: str | None, detail: str | None) -> None:
+    """Run the per-capture last-error onboarding write off the event loop.
+
+    #13722: `_record_capture_last_error` is a synchronous PostgREST/graph CAS
+    # (via `_update_onboarding_state`) and rides the dedicated capture-WRITE
+    # lane — never `_CAPTURE_EXECUTOR`, whose workers long extractions can
+    # occupy for minutes. The synchronous helper stays intact for direct
+    # callers (the MCP tool and unit tests); this wrapper owns the offload.
+    """
+    await _run_off_loop(
+        _CAPTURE_WRITE_EXECUTOR, _record_capture_last_error,
+        org_id, harness, detail)
+
+
 # ── #1727 Slice 2 (Task 14, T2-P1): POST /v1/sessions/install-probe ────────
 # The SERVER-VISIBLE install signal: the browser dashboard cannot stat the
 # user's filesystem, so "is the hook installed?" is answered by a probe the
@@ -31589,7 +31620,7 @@ async def session_install_probe(body: InstallProbeRequest,
         # against the SAME state the probe writes. The echo fields are
         # computed from the final applied state, not from a separate read.
         installed_scopes, workspace_count, record_off_stamped = (
-            _mutate_jsonb_state_cas(
+            await _mutate_jsonb_state_cas_off_loop(
                 org["org_id"],
                 lambda state: _apply_install_probe_state(
                     state,
@@ -50688,6 +50719,30 @@ def _cas_write_onboarding_state(org_id: str, state: dict,
                 "state": _json.dumps(state)},
     ).result_set
     return bool(rows)
+
+
+async def _mutate_jsonb_state_cas_off_loop[
+        T](org_id: str, mutate: Callable[[dict], T], *, describe: str) -> T:
+    """Run the onboarding-state CAS loop off the event loop (#13722).
+
+    The substrate decides the lane: Supabase mode is the control-plane seam
+    (`_cp_offload`, the auth lane's bounded pool); registry/self-host is graph
+    work, so it rides the dedicated capture-WRITE lane via `_run_off_loop`
+    (never `_CAPTURE_EXECUTOR`, whose extraction workers can be parked for
+    minutes). The callable and its result are unchanged — the CAS retry budget,
+    conflict error and identity-absent fallback all stay inside
+    `_mutate_jsonb_state_cas`.
+    """
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return await _cp_offload(
+            confine_context(functools.partial(
+                _mutate_jsonb_state_cas, org_id, mutate, describe=describe)),
+            op="mutate_jsonb_state_cas")
+    return await _run_off_loop(
+        _CAPTURE_WRITE_EXECUTOR, _mutate_jsonb_state_cas,
+        org_id, mutate, describe=describe)
 
 
 def _mutate_jsonb_state_cas[T](

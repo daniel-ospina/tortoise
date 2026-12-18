@@ -518,3 +518,89 @@ def test_the_call_site_writes_ONCE_per_window_not_once_per_request(monkeypatch):
         f"two authenticated requests produced {len(writes)} last_used write(s), "
         "expected exactly 1 — the coalescing window is not gating the call site "
         "(or a landed write is releasing it), which is #10893 itself")
+
+
+def test_mcp_auth_last_used_runs_off_the_loop_and_releases_the_window(
+        monkeypatch):
+    """#13722/#16147: `/mcp` pre-call_next last_used bumps off MainThread.
+
+    An authenticated `/mcp` request used to perform its `update_last_used`
+    PostgREST PATCH (and the registry SET) synchronously on the event loop.
+    The bump now rides the bounded offload seam; a False return and a bound
+    miss both release the #10893 coalescing window so the next request retries
+    immediately, and telemetry never fails authentication.
+    """
+    from starlette.requests import Request
+
+    import tortoise.monitoring as mon
+    import tortoise.supabase_control as sc
+    from tortoise import abuse as ab
+    from tortoise.mcp_auth import OrgResolutionMiddleware
+
+    org = {
+        "org_id": "org-mcp-last-used", "key_id": "key-mcp-13722",
+        "tier": "free", "graph_namespace": None, "graph_id": None,
+        "scopes": [], "legacy_full_access": True,
+        "delegation_depth": None, "suspended_at": None,
+    }
+    threads: list[str] = []
+    calls = {"n": 0}
+    gate = threading.Event()
+
+    def _fake_update(_cp, _key_id):
+        calls["n"] += 1
+        threads.append(threading.current_thread().name)
+        if calls["n"] == 1:
+            return False      # helper swallowed a transport failure
+        gate.wait(5.0)        # second arm: outlives the (shortened) bound
+        return True
+
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "resolve_api_key", lambda cp, tok: dict(org))
+    monkeypatch.setattr(sc, "update_last_used", _fake_update)
+    monkeypatch.setattr(ab, "abuse_disabled", lambda: True)
+
+    real_rcc = mon.run_control_plane_call
+
+    async def _short_update_bound(fn, **kwargs):
+        if kwargs.get("op") == "update_last_used":
+            kwargs["timeout"] = 0.05
+        return await real_rcc(fn, **kwargs)
+
+    monkeypatch.setattr(mon, "run_control_plane_call", _short_update_bound)
+
+    def _request(token):
+        return Request({
+            "type": "http", "http_version": "1.1", "method": "POST",
+            "scheme": "https", "path": "/mcp", "raw_path": b"/mcp",
+            "query_string": b"", "root_path": "",
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
+            "client": ("127.0.0.1", 54321),
+            "server": ("testserver", 443), "state": {},
+        })
+
+    async def _call_next(_request):
+        return "REACHED-HANDLER"
+
+    async def _drive():
+        mw = OrgResolutionMiddleware(lambda s, r, snd: None)
+        return await mw.dispatch(_request("tt_mcp_key"), _call_next)
+
+    key = "key-mcp-13722"
+    assert asyncio.run(_drive()) == "REACHED-HANDLER"
+    assert threads and all(name != "MainThread" for name in threads), threads
+    assert auth_mod.last_used_due(key) is True, (
+        "a False-returning MCP last_used write left the window armed — the "
+        "next request cannot retry immediately (#10893)")
+    auth_mod.release_last_used(key)  # reopen the window for the second arm
+
+    # Second arm: the offload misses its wait bound while the worker is still
+    # blocked. Authentication must still succeed and the window must release.
+    try:
+        assert asyncio.run(_drive()) == "REACHED-HANDLER"
+    finally:
+        gate.set()
+    assert calls["n"] == 2
+    assert auth_mod.last_used_due(key) is True, (
+        "a bound-missed MCP last_used write left the window armed (#10893)")

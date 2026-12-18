@@ -7762,6 +7762,11 @@ LOOP_BLOCK_POLL_INTERVAL_S = 0.5
 #: Frames kept per capture (innermost first after reversal): enough to name the
 #: handler and the blocking call, short enough to read in one log line.
 LOOP_BLOCK_FRAME_LIMIT = 12
+#: Slots reserved for Tortoise/app caller frames when the innermost window is
+#: all third-party/stdlib (httpx -> httpcore -> ssl). #13722: a deep sync-client
+#: stack hid the handler that initiated the block; the payload stays bounded at
+#: LOOP_BLOCK_FRAME_LIMIT entries.
+LOOP_BLOCK_CALLER_FRAME_SLOTS = 4
 #: Persistence bounds. Both are enforced, because an unbounded diagnostic is a
 #: new way to fill the volume the journal lives on.
 LOOP_BLOCK_RECORD_MAX_LINES = 200
@@ -7820,14 +7825,48 @@ def loop_block_record_path() -> str | None:
     return os.path.join(parent, "loop-blocks.jsonl")
 
 
+def _is_tortoise_caller_frame(filename: str | None) -> bool:
+    """True when a frame path is an application (Tortoise/test) frame."""
+    if not filename:
+        return False
+    return "tortoise" in os.path.normpath(filename).split(os.sep)
+
+
 def _format_frames(frames, limit: int = LOOP_BLOCK_FRAME_LIMIT) -> list[str]:
-    """Render a frame chain as ``file:line in function``, innermost LAST."""
+    """Render a frame chain as ``file:line in function``, innermost LAST.
+
+    Keeps the bounded payload (`limit` frames, same entry schema) while
+    reserving a few slots for Tortoise/app caller frames when the innermost
+    `limit` frames are all stdlib/httpx/ssl: otherwise a deep client stack
+    drops the handler that initiated the block (#13722). When the stack fits,
+    or has no app frame, the previous innermost-`limit` shape is unchanged.
+    """
     rendered: list[str] = []
     try:
         stack = traceback.extract_stack(frames)
     except Exception:
         return rendered
-    for entry in stack[-limit:]:
+    if limit <= 0:
+        return rendered
+    if len(stack) <= limit:
+        selected = list(stack)
+    else:
+        caller_budget = min(LOOP_BLOCK_CALLER_FRAME_SLOTS, limit - 1)
+        inner_count = limit - caller_budget
+        tail_start = len(stack) - inner_count
+        caller_indices = [
+            i for i, entry in enumerate(stack[:tail_start])
+            if _is_tortoise_caller_frame(entry.filename)
+        ][-caller_budget:] if caller_budget else []
+        chosen = set(caller_indices) | set(range(tail_start, len(stack)))
+        # Fill any unused caller slots with more innermost frames so a longer
+        # stack still yields `limit` entries.
+        cursor = tail_start - 1
+        while len(chosen) < limit and cursor >= 0:
+            chosen.add(cursor)
+            cursor -= 1
+        selected = [stack[i] for i in sorted(chosen)]
+    for entry in selected:
         rendered.append(f"{os.path.basename(entry.filename)}:{entry.lineno} "
                         f"in {entry.name}")
     return rendered
