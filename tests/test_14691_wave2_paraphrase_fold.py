@@ -13,7 +13,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from tortoise import admission
+from tortoise import admission, dedup_classify
 from tortoise import dedup_service as svc
 from tortoise import extractor_v2 as v2
 
@@ -65,6 +65,9 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         decision, record = _fold_pair(prior, candidate)
         assert decision.outcome in svc.FOLD_OUTCOMES, (prior, decision)
         assert record.decision == "NOOP", (prior, record.decision)
+        # The in-capture seam uses the same fold gate as the classifier.
+        assert dedup_classify.rephrase_hit(
+            [("pt_prior", prior)], candidate) is not None, (prior, candidate)
 
     refusals = [
         ("the plan is approved", "our plan is approved"),
@@ -136,6 +139,8 @@ def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
         mode=svc.CallerMode.EXTRACTION)
     assert decision.outcome in svc.FOLD_OUTCOMES, decision
     assert decision.prior_id == "pt_70db"
+    assert dedup_classify.rephrase_hit([("pt_70db", prior)], candidate) \
+        is not None
 
     query = v2._candidate_query_text("point", candidate)
     assert len(query) <= v2._QUERY_TEXT_WIDTH["point"]
@@ -188,8 +193,7 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
     ]
     batch = {
         "entities": ([{"name": n, "kind": k} for n, k in valid]
-                     + [{"name": bad_phrase, "kind": "core:rule"},
-                        {"name": bad_shape, "kind": "core:rule"}]),
+                     + [{"name": bad_shape, "kind": "core:rule"}]),
         "points": [],
         "events": [{
             "content": "No capital spend is approved unless Dev Patel approves it.",
@@ -202,8 +206,26 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
     result = admission.admit_entities(batch, source="session:test", edus=edus)
     admitted_names = {e["name"] for e in result["entities"]}
     assert {n for n, _ in valid} <= admitted_names
-    assert bad_phrase not in admitted_names
     assert bad_shape not in admitted_names
+
+    # Phrase ORDER is graded against the capture's own source (one document's
+    # turns in the real ingest path). The scrambled phrase from doc-04 is
+    # refused there; the four nominalised corpus entities still ground
+    # (#14691 review: the strict span bound over-blocked them).
+    doc04_index = admission.build_raw_source_index([
+        {"role": "user", "text": t["content"]}
+        for t in corpus["documents"][3]["turns"]])
+    assert admission.verify_entity_in_source(bad_phrase, doc04_index)[0] \
+        is False
+    for di, name in ((0, "the delivery partner decision"),
+                     (0, "the own refrigerated van option"),
+                     (1, "the cold-chain rules as operational preferences"),
+                     (1, "the 4 degrees Celsius cold-chain constraint")):
+        doc_index = admission.build_raw_source_index([
+            {"role": "user", "text": t["content"]}
+            for t in corpus["documents"][di]["turns"]])
+        assert admission.verify_entity_in_source(name, doc_index)[0] is True, \
+            name
     verdicts = {d["name"]: d["verdict"] for d in result["demoted"]}
     assert verdicts[bad_shape] == admission.CLAIM_SHAPED_ENTITY
     assert result["stats"]["claim_shaped_entity"] == 1

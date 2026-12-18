@@ -464,8 +464,9 @@ def canonical_fold(canonical: str, candidate: str) -> tuple[bool, str, float]:
 
     1. the value-anchored arm (``value_anchored_paraphrase``) — the guard-clean,
        value-equal, anchor-sharing high-confidence class; then
-    2. the committed lexical band — ``fold_allowed`` (the strict #5080
-       boundary, unchanged) plus ``NOOP_MIN_OVERLAP``.
+    2. the shared lexical NOOP gate (``noop_fold_allowed``), the SAME fold
+       guard the against-store classifier's NOOP rung uses (#14691 review), so
+       the in-capture seam cannot refuse a re-wording the write path folds.
 
     Returns ``(may_fold, basis, overlap)``. The basis is diagnostic, never an
     input: no caller branches on the string.
@@ -474,9 +475,9 @@ def canonical_fold(canonical: str, candidate: str) -> tuple[bool, str, float]:
     basis = value_anchored_paraphrase(canonical, candidate)
     if basis is not None:
         return True, basis, ov
-    from tortoise.extractor_v2 import NOOP_MIN_OVERLAP, fold_allowed
+    from tortoise.extractor_v2 import noop_fold_allowed
 
-    if fold_allowed(canonical, candidate) and ov >= NOOP_MIN_OVERLAP:
+    if noop_fold_allowed(canonical, candidate, overlap=ov):
         return True, "overlap_band", ov
     return False, "", ov
 

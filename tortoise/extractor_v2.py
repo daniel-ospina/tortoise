@@ -11281,7 +11281,8 @@ _AS_ROLE_VERBS = (
 _AS_FRAME_RE = re.compile(
     r"\bas\s+(?=(?:" + "|".join(_AS_FRAME_PREPOSITIONS) + r")\b)")
 _AS_ROLE_PREDICATIVE_RE = re.compile(
-    r"(\b(?:" + "|".join(_AS_ROLE_VERBS) + r")\b[^.;!?]{0,60}?)"
+    r"(\b(?:" + "|".join(_AS_ROLE_VERBS) + r")\b"
+    r"(?:(?![,;:!?]|\b(?:and|or|but|yet|so|then)\b)[^.;!?]){0,40}?)"
     r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\b)")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
     r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b)")
@@ -13181,6 +13182,22 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
     # paraphrase (`our goal` / `we are chasing`) is not.
     return bool(_neutral_pronoun_classes(content_a)
                 ^ _neutral_pronoun_classes(content_b))
+
+
+def noop_fold_allowed(old_content: str, content: str, *,
+                      overlap: float | None = None) -> bool:
+    """The lexical NOOP fold gate shared by the classifier and
+    ``dedup_service.canonical_fold`` (#14691 review).
+
+    One gate, so the in-capture seam (``rephrase_hit``), the batch normaliser
+    and the against-store classifier cannot disagree about the same pair.
+    """
+    if _noop_fold_difference(old_content, content) is not None:
+        return False
+    if overlap is None:
+        overlap = _token_overlap(old_content, content)
+    return bool(overlap >= NOOP_MIN_OVERLAP
+                or _subset_fold_band(old_content, content))
 
 
 def _noop_fold_difference(old_content: str, content: str) -> str | None:

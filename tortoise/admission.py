@@ -892,12 +892,17 @@ def _ordered_phrase_grounded(content_tokens: Sequence[str],
     """Tier-4 phrase check requiring ORDER + a bounded span (#14691).
 
     The token-set ratio is not enough: `missing cold-chain log entry
-    accountability` matched 6/6 source stems in a scrambled order (source:
+    accountability` matched 5/6 source stems in a scrambled order (source:
     `cold-chain temperature log entry is missing … accountable`). Matched
     content tokens must appear as an ordered subsequence of the source tokens
-    (light-stem equality), with >=0.80 matched and a span bounded to the local
-    neighbourhood of the phrase. Quantity words are ignored here because a
-    nominalised quantity (`one-year schema freeze`) legitimately moves.
+    (light-stem equality). The caller already enforces the >=0.80 ratio over
+    the full content_tokens; a tight span bound is NOT used because a
+    legitimate nominalised phrase spans a whole document/turn (`the delivery
+    partner decision` names a decision taken many tokens after `delivery
+    partner`, `the cold-chain rules as operational preferences` draws tokens
+    from several turns). Quantity/wrapper words are ignored for order because
+    a nominalised quantity (`one-year schema freeze`) legitimately moves and
+    the wrapper head has its own presence check above.
     """
     doc_tokens = index["doc_tokens"]
     stem_set = index["stem_set"]
@@ -914,7 +919,6 @@ def _ordered_phrase_grounded(content_tokens: Sequence[str],
         and _light_stem(t) not in _WRAPPER_HEAD_STEMS] or list(content_tokens)
     matched = 0
     cursor = 0
-    first = last = None
     for token in order_tokens:
         stem = _light_stem(token)
         if stem not in stem_set:
@@ -925,18 +929,16 @@ def _ordered_phrase_grounded(content_tokens: Sequence[str],
                 found = i
                 break
         if found is None:
+            # A token that IS in the source but only BEFORE the previous match
+            # is scrambled (`missing cold-chain log entry …`).
             return False
         matched += 1
-        if first is None:
-            first = found
-        last = found
         cursor = found + 1
-    if not matched:
-        return False
-    if matched / len(order_tokens) < _PHRASE_GROUNDING_MIN_RATIO:
-        return False
-    span = (last - first + 1) if first is not None and last is not None else 0
-    return span <= max(12, 3 * len(order_tokens))
+    # The caller already enforced the >=0.80 token-set ratio over the full
+    # content_tokens (including a wrapper head); this check contributes the
+    # ORDER constraint only, without re-counting an unmatched word against a
+    # second denominator (`the cold-chain rules as operational preferences`).
+    return bool(matched)
 
 
 def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
