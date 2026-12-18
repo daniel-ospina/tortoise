@@ -66755,8 +66755,9 @@ class TortoiseSDK:
                     mint_key: bool = True, owner_user_id: str | None = None) -> dict:
         """Create an org with its own graph namespace.
 
-        Writes to the control_plane registry graph. Creates a tenant
-        graph (org_{name}) for Point/Operator storage.
+        Writes to the control_plane registry graph. Creates an opaque tenant
+        graph (``org_{tid}``) for Point/Operator storage — user-typed display
+        names never enter a graph namespace (#2779/#16812).
 
         Returns {name, graph_name, api_key, id} on first creation; on an
         idempotent re-call (same idempotency_key) returns
@@ -66786,39 +66787,51 @@ class TortoiseSDK:
         this method. Selfhost + embedded (where this SDK runs) have no
         Supabase control plane — the registry IS the control plane there.
         """
-        import re, uuid  # noqa: E401, I001
+        import uuid  # noqa: I001
         from datetime import datetime, timezone
         from tortoise.auth import hash_api_key
+        from tortoise.display_names import (
+            normalize_org_display_name,
+            org_display_name_error,
+        )
         from .exceptions import ControlPlaneError
 
-        # Input validation
-        if not name or not name.strip():
-            raise ControlPlaneError("Team name must not be empty")
-        if len(name) > 64:
-            raise ControlPlaneError("Team name must be 64 characters or fewer")
-        if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9_ -]*$', name):
+        # #16812: free-text display name (shared org display-name rule); the
+        # physical namespace below derives from the opaque minted id, never
+        # from user-typed text (#2779).
+        err = org_display_name_error(name if isinstance(name, str) else "")
+        if err:
+            if "required" in err.lower():
+                raise ControlPlaneError("Team name must not be empty")
+            if "64" in err:
+                raise ControlPlaneError("Team name must be 64 characters or fewer")
             raise ControlPlaneError(
-                f"Invalid team name: {name!r}. Use alphanumeric, hyphens, underscores, spaces."
+                f"Invalid team name: {name!r}. Control characters are not allowed."
             )
+        name = normalize_org_display_name(name)
 
-        graph_name = f"org_{name}".replace(' ', '_')
         proj = self._get_proj()
         reg = self._get_registry()
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
-        # Idempotency — check registry graph for existing org
+        # Idempotency — check registry graph for existing org. Return the
+        # STORED graph_name so a legacy row (created before #16812) keeps its
+        # existing namespace; never mutate an existing org's graph_name.
         if idempotency_key:
             existing = reg.query(
-                "MATCH (t:Team {idempotency_key:$ik}) RETURN t.id, t.name",
+                "MATCH (t:Team {idempotency_key:$ik}) "
+                "RETURN t.id, t.name, t.graph_name",
                 params={"ik": idempotency_key},
             ).result_set
             if existing:
                 row = existing[0]
+                stored_graph = row[2] if len(row) > 2 else None
                 # #1710: return NO api_key here — a key minted at the top of
                 # the function is never hashed/persisted on this branch, so
                 # returning it handed callers a dead key that fails auth on
                 # first use. The plaintext belongs to the original creation.
-                return {"name": name, "graph_name": graph_name,
+                return {"name": name,
+                        "graph_name": stored_graph or f"org_{row[0]}",
                         "id": row[0], "existing": True}
 
         # Mint the key only on the CREATE path (after the idempotency check)
@@ -66841,6 +66854,10 @@ class TortoiseSDK:
             raise ControlPlaneError(f"Team {name!r} already exists")
 
         tid = ulid()
+        # #16812: mint the opaque id FIRST, then derive the physical graph
+        # namespace from it (matching the Supabase lane's org_{org_id}). No
+        # display-name character ever reaches a graph identifier / journal key.
+        graph_name = f"org_{tid}"
         # Tier-driven limits from product/pricing.json (decision 1d) — no max_orgs
         # field: multi-org is a user-level capability, NOT a tier limit.
         from tortoise.pricing import tier_limits
@@ -66873,7 +66890,7 @@ class TortoiseSDK:
             )
         try:
             # #9157: the eager-init CREATE is issued on a §17.1 GUARDED handle
-            # bound to org_{name} (the projection itself is bound to another
+            # bound to the minted org_{tid} namespace (the projection itself is bound to another
             # graph), through `_os.run_eager_init` — the declared route. Before
             # this, `proj.db.select_graph(graph_name).query(...)` was §17.1's
             # escape (3): one hop below every door, so the write was

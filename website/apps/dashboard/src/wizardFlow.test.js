@@ -110,13 +110,22 @@ test('resolveBuildCatalog prefers the registry payload and falls back offline (W
   }
 })
 
-test('DE2E-3: org-name validation — required + charset mirror of the server', () => {
+test('DE2E-3: org-name validation — required + free-text display-name mirror of the server', () => {
   assert.match(orgNameError(''), /required/i)
   assert.match(orgNameError('   '), /required/i)
   assert.match(orgNameError('a'.repeat(65)), /invalid/i)
-  assert.equal(orgNameError('has space'), null)
-  assert.equal(orgNameError('acme'), null)
-  assert.equal(orgNameError('acme-prod_2'), null)
+  assert.match(orgNameError('Ben\x00O\'Hara'), /invalid/i)
+  assert.match(orgNameError('line\nbreak'), /invalid/i)
+  assert.match(orgNameError('bidi\u202e'), /invalid/i)
+  for (const name of [
+    'has space', 'acme', 'acme-prod_2', "Ben O'Hara", 'Ben O\u2019Hara',
+    '\u00d3 h\u00c1ra & Co.', 'Acme, Inc.', '(Acme) + / !', '\u7ec4\u7ec7 \u540d\u79f0',
+    "'Quoted'", '.NET Shop',
+  ]) {
+    assert.equal(orgNameError(name), null, `should accept ${JSON.stringify(name)}`)
+  }
+  assert.equal(orgNameError('\ud83d\ude80'.repeat(64)), null, '64 non-BMP code points allowed')
+  assert.match(orgNameError('\ud83d\ude80'.repeat(65)), /invalid/i)
 })
 
 test('LEGACY_LABELS archived-not-deleted (A0 rollback path, DE2E-1)', () => {
@@ -222,6 +231,15 @@ test('#2325 (review P2): labels never exceed the server\'s 64-char clamp, and th
   const m2 = durableKeyName('a'.repeat(38), date, [m1])
   assert.notEqual(m1, m2, 'long-org same-minute mints must stay distinct')
   assert.ok(m2.length <= 64)
+  // #16812: truncation is by Unicode code points — a surrogate pair is never
+  // split into a lone UTF-16 surrogate (no invalid UTF-8 / lone-surrogate label)
+  const emoji = durableKeyName('\ud83d\ude80'.repeat(40), date)
+  assert.ok(Array.from(emoji).length <= 64, `label ${Array.from(emoji).length} code points > 64: ${emoji}`)
+  assert.ok(emoji.includes('2026-09-06 14:32 UTC'), `date must survive truncation: ${emoji}`)
+  assert.ok(!/[\uD800-\uDFFF]/.test(emoji.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), 'no lone surrogate')
+  const emoji2 = durableKeyName('\ud83d\ude80'.repeat(40), date, [emoji])
+  assert.ok(Array.from(emoji2).length <= 64, `collision label ${Array.from(emoji2).length} > 64`)
+  assert.ok(!/[\uD800-\uDFFF]/.test(emoji2.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), 'no lone surrogate in collision label')
 })
 
 // #2912 (PR-gate UX P1): the wizard header and the sr-only step announcement

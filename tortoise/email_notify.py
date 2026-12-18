@@ -564,18 +564,37 @@ _ROLE_MAILBOX_RE = re.compile(
     r"no[-_]?reply|no|mailbox|postmaster|team)$",
     re.IGNORECASE,
 )
-_LETTER_RUN_RE = re.compile(r"[^\W\d_]+")  # first unicode letter-run
+#: #16812: a letter token may carry internal apostrophes (straight, curly,
+#: modifier letter apostrophe) and hyphens — D'Angelo, Jean-Luc, O'Hara — but
+#: no leading/trailing/doubled separators.
+_NAME_TOKEN_SCAN_RE = re.compile(
+    r"[^\W\d_]+(?:['\u2018\u2019\u02bc-][^\W\d_]+)*")
 
 
 def _name_shape_ok(token: str) -> bool:
-    """A plausible first-name token: 2–24 letters (slug handles / numeric
-    relay prefixes fall through)."""
-    return 2 <= len(token) <= 24 and token.isalpha()
+    """A plausible first-name token: 2–24 chars of Unicode letters with
+    optional internal apostrophes/hyphens (slug handles / numeric relay
+    prefixes fall through)."""
+    return 2 <= len(token) <= 24 and bool(_NAME_TOKEN_SCAN_RE.fullmatch(token))
 
 
 def _capitalize_first(token: str) -> str:
-    """First character upper-cased, inner case preserved."""
-    return token[0].upper() + token[1:] if token else token
+    """Capitalize the first letter and any letter after an internal apostrophe
+    or hyphen; inner case preserved (O'hara → O'Hara, jean-luc → Jean-Luc)."""
+    if not token:
+        return ""
+    out: list[str] = []
+    cap_next = True
+    for ch in token:
+        if ch in "'\u2018\u2019\u02bc-":
+            out.append(ch)
+            cap_next = True
+        elif cap_next:
+            out.append(ch.upper())
+            cap_next = False
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _onboarding_greeting_name(display_name: str | None,
@@ -588,12 +607,15 @@ def _onboarding_greeting_name(display_name: str | None,
                 return _capitalize_first(token)
     if isinstance(email, str) and email.strip():
         local = email.split("@", 1)[0] if "@" in email else email
-        first = re.split(r"[-_.+ ]+", local, maxsplit=1)[0] if local else ""
+        # #16812: keep internal hyphens in the first segment so jean-luc@
+        # yields Jean-luc; role mailboxes like no-reply are still filtered by
+        # _ROLE_MAILBOX_RE below.
+        first = re.split(r"[_.+\s]+", local, maxsplit=1)[0] if local else ""
         if (_name_shape_ok(first)
                 and not _ROLE_MAILBOX_RE.fullmatch(first)):
             return _capitalize_first(first)
     if isinstance(org_name, str) and org_name.strip():
-        m = _LETTER_RUN_RE.search(org_name)
+        m = _NAME_TOKEN_SCAN_RE.search(org_name)
         if m and _name_shape_ok(m.group(0)):
             return _capitalize_first(m.group(0))
     return "there"

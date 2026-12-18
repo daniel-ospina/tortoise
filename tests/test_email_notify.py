@@ -487,8 +487,14 @@ def test_onboarding_greeting_name_real_funnel_vocabulary():
     # GitHub numeric-relay: the relay prefix fails the letters test → org token
     assert g(None, "123456789+daniel-ospina@users.noreply.github.com",
              "acme") == "Acme"
-    # Hyphenated slug handle falls through to the email/org fallbacks
-    assert g("daniel-ospina", "x@example.com", "acme") == "Acme"
+    # #16812: internal apostrophes/hyphens inside a letter token are part of the name
+    assert g("D'Angelo Smith", "d@example.com", "org") == "D'Angelo"
+    assert g("Ben O\u2019Hara", None, None) == "Ben"
+    assert g("Jean-Luc Picard", None, None) == "Jean-Luc"
+    assert g(None, "o'hara@company.com", "org") == "O'Hara"
+    assert g(None, "jean-luc@example.com", "org") == "Jean-Luc"
+    assert g(None, None, "O'Hara Labs") == "O'Hara"
+    assert g(None, "info@o'hara.com", "O'Hara Labs") == "O'Hara"
     # Inner case preserved; first char upper-cased
     assert g("mcdonald", None, None) == "Mcdonald"
     # Unicode letters count as letters

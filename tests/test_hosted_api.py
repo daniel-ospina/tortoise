@@ -10300,6 +10300,26 @@ class TestProvisioningService:
         finally:
             gen.close()
 
+    def test_graph_display_names_free_text_and_control_hygiene(self, tmp_path, monkeypatch):
+        """#16812: graph display names accept apostrophes/punctuation/Unicode,
+        reject control characters, and cap at 200 code points."""
+        monkeypatch.setenv("TORTOISE_ACL_LAYER", "off")
+        gen = self._setup(tmp_path, "pro", None)
+        sdk, tid, tc = next(gen)
+        try:
+            key = _mint_caller_key(sdk, tid, scopes=["graphs:create"])
+            hdr = {"Authorization": f"Bearer {key['api_key']}"}
+            r = tc.post(f"/v1/organizations/{tid}/graphs",
+                        json={"name": "Ben O'Hara — Q4 (Europe)"}, headers=hdr)
+            assert r.status_code == 201, r.text
+            assert r.json()["graph"]["name"] == "Ben O'Hara — Q4 (Europe)"
+            for bad in ("bad\x00name", "bad\nname", "bad\u202ename", "g" * 201):
+                r = tc.post(f"/v1/organizations/{tid}/graphs",
+                            json={"name": bad}, headers=hdr)
+                assert r.status_code == 422, (bad, r.text)
+        finally:
+            gen.close()
+
     def test_free_tier_402_upgrade_cta(self, tmp_path):
         """E2E-3: free (max 1, default fills slot) → 402 upgrade-CTA FIRST."""
         gen = self._setup(tmp_path, "free", 1)

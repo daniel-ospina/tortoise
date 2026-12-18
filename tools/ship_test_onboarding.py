@@ -168,6 +168,10 @@ from pathlib import Path
 # two lists one — vendor shapes (``ghp_``/``AKIA``/``sk-ant-``/``glpat-``), the
 # ``Authorization: Bearer`` header, and every product prefix come from the
 # single registry rather than a second hand-kept list that drifts.
+from tortoise.display_names import (
+    normalize_org_display_name,
+    org_display_name_error,
+)
 from tortoise.security import redact_secrets as _redact_secrets_central
 
 # ── the connection vocabulary ───────────────────────────────────────────────
@@ -1860,14 +1864,10 @@ UNUSABLE_SESSION_STATES = (SESSION_NOT_SIGNED_IN, SESSION_STORE_UNAVAILABLE,
 
 SESSION_MECHANISM = "browser cookie jar → app-origin /api/session → /api/v1 BFF proxy"
 
-# The product's own org-name rule, kept in sync with the server
-# (`supabase/functions/tenant-provision`: ORG_NAME_RE) and the client
-# (`website/apps/dashboard/src/wizardFlow.js::orgNameError`). Both sides TRIM
-# first, so this is matched with `fullmatch` against a STRIPPED value — a
-# `$`-anchored `match` accepts `"Foo\n"`, and a raw `"Foo "` would be stored as
-# `"Foo"`, after which teardown would look for a name that cannot exist and
-# leave the created org unreapable. Teardown matches the name this run WROTE, so
-# a name the product would rewrite or refuse is rejected up front (exit 2)
+# #16812: the product's own org display-name rule is the shared free-text
+# contract in `tortoise.display_names` (mirrored in tenant-provision and the
+# dashboard `orgNameError`). Teardown matches the name this run WROTE, so a
+# name the product would rewrite or refuse is rejected up front (exit 2)
 # instead of surfacing later as a `name_mismatch`.
 #
 # DELIBERATELY STRICTER THAN THE PRODUCT AT EXACTLY ONE CODE POINT: Python's
@@ -1877,10 +1877,7 @@ SESSION_MECHANISM = "browser cookie jar → app-origin /api/session → /api/v1 
 # direction — no org is created, so there is no residue and nothing left
 # unreapable — and DROPPING the strictness would be the unsafe direction, so it
 # is recorded rather than papered over with a hand-rolled, drift-prone
-# WhiteSpace set. The other direction ("Foo\x85", "Foo\x1c": Python trims,
-# JS does not) is harmless, because the instrument types the STRIPPED value and
-# the product re-trims what it is given.
-ORG_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}")
+# WhiteSpace set.
 
 
 def bff_session(ctx, base_url: str) -> tuple[str, str]:
@@ -3846,18 +3843,22 @@ def main(argv: list[str] | None = None) -> int:
               "SHIP_TEST_ALLOW_PROD=1) to observe a live deployment", file=sys.stderr)
         return EXIT_USAGE
     if args.org_name is not None:
-        # Validate what the PRODUCT will actually store: both the wizard and
-        # tenant-provision trim first.
-        org_name = args.org_name.strip()
-        if org_name and not ORG_NAME_RE.fullmatch(org_name):
-            print("ship-test: invalid --org-name — the product accepts letters, "
-                  "numbers, space, dash and underscore, starting with a letter or "
-                  "number, at most 64 characters (the rule both the wizard and "
-                  "tenant-provision apply). A name outside that rule is rewritten "
-                  "or refused server-side, which would make the org this run "
-                  "created unreapable.", file=sys.stderr)
-            return EXIT_USAGE
-        args.org_name = org_name or None
+        # #16812: validate what the PRODUCT will actually store (shared
+        # free-text display-name rule — NFC/trim, <=64 code points, no controls).
+        if not args.org_name.strip():
+            args.org_name = None
+        else:
+            err = org_display_name_error(args.org_name)
+            if err:
+                print("ship-test: invalid --org-name — the product accepts "
+                      "free-text display names (letters, punctuation, "
+                      "apostrophes, Unicode; at most 64 code points; no "
+                      "control characters), the shared rule both the wizard "
+                      "and tenant-provision apply. A name outside that rule "
+                      "is refused server-side, which would make the org this "
+                      "run created unreapable.", file=sys.stderr)
+                return EXIT_USAGE
+            args.org_name = normalize_org_display_name(args.org_name)
     try:
         obs = run_walk(args)
     except Exception as exc:

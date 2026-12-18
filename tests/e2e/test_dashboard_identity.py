@@ -978,8 +978,9 @@ def test_create_team_success(page: Page):
     # reads 'Create a new organization'), so this name still resolves in name
     # mode; limit/purchase mode announce their own headings.
     expect(page.get_by_role("dialog", name="Create a new organization")).to_be_visible()
-    # special characters (not spaces) are rejected — inline error, no POST
-    page.get_by_label("Organization name").fill("bad@name!")
+    # #16812: display names are free text (apostrophes/punctuation accepted);
+    # the client still rejects over-length names inline — no POST
+    page.get_by_label("Organization name").fill("a" * 65)
     page.locator(".modal .btn-primary").click(force=True)
     # NOTE: the client copy is "Invalid organization name — …" (the team→
     # organization rename). The assertion said "Invalid team name" and had been

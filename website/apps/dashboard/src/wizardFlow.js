@@ -266,27 +266,47 @@ export function durableKeyName(orgName, date = new Date(), existingNames = []) {
   const head = 'key for '
   const tail = ` ${stamp}` // ~21 chars
   const orgMax = MAX - head.length - tail.length - 5 // reserve room for " (nn)"
-  const org = orgRaw.length > orgMax ? orgRaw.slice(0, orgMax).replace(/[_-]+$/, '') : orgRaw
+  // #16812: slice by Unicode code points so a non-BMP character (emoji) is
+  // never split into a lone UTF-16 surrogate in an API-key label.
+  const orgChars = Array.from(orgRaw)
+  const org = orgChars.length > orgMax
+    ? orgChars.slice(0, orgMax).join('').replace(/[_-]+$/, '')
+    : orgRaw
   const base = `${head}${org}${tail}`
+  const baseChars = Array.from(base)
   const seen = new Set(Array.isArray(existingNames) ? existingNames.filter(Boolean) : [])
   let name = base
   let n = 2
   while (seen.has(name)) {
     const suffix = ` (${n++})`
-    name = `${base.slice(0, MAX - suffix.length)}${suffix}`
+    const keep = MAX - Array.from(suffix).length
+    name = `${baseChars.slice(0, keep).join('')}${suffix}`
   }
   return name
 }
 
-// Org-create name validation — mirrors the server (POST /v1/onboarding/team:
-// non-empty, ≤64 chars, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/). REQUIRED with
-// editable prefill, never a silent username (DE2E-3). Returns an error
-// string or null.
+// Org display-name validation — shared free-text rule (#16812, #2779 owner
+// ruling): NFC-normalize, trim, non-empty, ≤64 Unicode code points, reject
+// control/line-separator/BiDi characters; allow apostrophes (straight/curly),
+// ordinary punctuation and all printable Unicode letters. Mirrored in
+// tortoise/display_names.py and supabase/functions/tenant-provision/index.ts
+// (parity corpus: tests/fixtures/org_display_name_corpus.json).
+const ORG_NAME_MAX = 64
+const ORG_NAME_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+
+export function normalizeOrgName(name) {
+  return String(name ?? '').normalize('NFC').trim()
+}
+
 export function orgNameError(name) {
-  const trimmed = String(name || '').trim()
+  const raw = String(name ?? '').normalize('NFC')
+  if (ORG_NAME_CONTROL_RE.test(raw)) {
+    return 'Invalid organization name — control characters are not allowed'
+  }
+  const trimmed = raw.trim()
   if (!trimmed) return 'Organization name is required'
-  if (trimmed.length > 64 || !/^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$/.test(trimmed)) {
-    return 'Invalid organization name — letters, numbers, spaces, dash, underscore only'
+  if (Array.from(trimmed).length > ORG_NAME_MAX) {
+    return 'Invalid organization name — must be 64 characters or fewer'
   }
   return null
 }

@@ -20494,10 +20494,13 @@ def _cmd_key_create(args) -> int:
 
     # Find an existing org with this name (idempotent re-runs), else create.
     org_id = None
-    rows = reg.query("MATCH (t:Team) RETURN t.id, t.name").result_set or []
-    for tid, tname in rows:
+    org_graph_name = None
+    rows = reg.query("MATCH (t:Team) RETURN t.id, t.name, t.graph_name").result_set or []
+    for row in rows:
+        tid, tname = row[0], row[1]
         if tname == args.name:
             org_id = tid
+            org_graph_name = row[2] if len(row) > 2 else None
             print(f"  ℹ️  Team {args.name!r} already exists — reusing.")
             break
     if org_id is None:
@@ -20510,25 +20513,29 @@ def _cmd_key_create(args) -> int:
             print(f"  ❌ {e}", file=sys.stderr)
             return 1
         org_id = result["id"]
+        org_graph_name = result.get("graph_name")
         print(f"  ✅ Team {args.name!r} created (id {org_id})")
 
     # Seed the org_{org_id} graph the tools actually resolve (hosted parity).
-    try:
-        now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
-        # #3390 WRITE-AHEAD: journal the seeded org_{org_id} graph BEFORE the
-        # CREATE materializes it. sdk.org_create above journaled org_{name} —
-        # a DIFFERENT graph — so this seed was otherwise an unjournaled org_*
-        # orphan, invisible to the journal-driven sweep. No-op outside a test
-        # session (the journal is a test-session artifact).
-        from tortoise.projection import journal_mint_write_ahead
-        journal_mint_write_ahead(f"org_{org_id}")
-        org_graph = sdk._get_proj().db.select_graph(f"org_{org_id}")
-        org_graph.query(
-            "CREATE (:TeamMeta {name: $name, created: $now})",
-            params={"name": args.name, "now": now},
-        )
-    except Exception as e:
-        print(f"  ⚠️  Could not seed team graph: {e}", file=sys.stderr)
+    # #16812: _org_create now mints graph_name = org_{tid} (== org_{org_id})
+    # and already initializes TeamMeta + OnboardingState there — seeding it
+    # again would double-create TeamMeta.
+    if org_graph_name != f"org_{org_id}":
+        try:
+            now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+            # #3390 WRITE-AHEAD: journal the seeded org_{org_id} graph BEFORE
+            # the CREATE materializes it. Legacy orgs may live under a different
+            # stored graph_name, so this seed creates the org_{org_id} graph the
+            # tools resolve. No-op outside a test session.
+            from tortoise.projection import journal_mint_write_ahead
+            journal_mint_write_ahead(f"org_{org_id}")
+            org_graph = sdk._get_proj().db.select_graph(f"org_{org_id}")
+            org_graph.query(
+                "CREATE (:TeamMeta {name: $name, created: $now})",
+                params={"name": args.name, "now": now},
+            )
+        except Exception as e:
+            print(f"  ⚠️  Could not seed team graph: {e}", file=sys.stderr)
 
     # Create the verifiable API key and print ONLY this one.
     # #5109 NOTE: DELIBERATE show-once — the plaintext is returned exactly here

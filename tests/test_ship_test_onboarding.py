@@ -4111,7 +4111,7 @@ def test_an_org_name_the_product_would_refuse_is_rejected_before_any_browser(
     cannot reach the network from the test suite."""
     started = []
     monkeypatch.setattr(_mod, "run_walk", lambda args: started.append(args))
-    assert _mod.main(["--allow-prod", "--org-name", "bad.name"]) == _mod.EXIT_USAGE
+    assert _mod.main(["--allow-prod", "--org-name", "Bad\x00Name"]) == _mod.EXIT_USAGE
     assert "invalid --org-name" in capsys.readouterr().err
     assert _mod.main(["--allow-prod", "--org-name", "Foo\nBar"]) == _mod.EXIT_USAGE
     assert "invalid --org-name" in capsys.readouterr().err
@@ -4135,9 +4135,10 @@ def test_a_padded_org_name_is_trimmed_to_what_the_product_stores(monkeypatch):
         return obs
 
     monkeypatch.setattr(_mod, "run_walk", _fake)
-    for raw in ("  Foo  ", "Foo\n", "Foo "):
+    for raw, expected in (("  Foo  ", "Foo"), ("  Ben O'Hara  ", "Ben O'Hara"),
+                          ("\u00d3 h\u00c1ra & Co.", "\u00d3 h\u00c1ra & Co.")):
         assert _mod.main(["--allow-prod", "--org-name", raw]) == _mod.EXIT_PASSED
-        assert seen["org_name"] == "Foo"
+        assert seen["org_name"] == expected
 
 
 def test_keep_org_is_cli_only_and_never_ambiently_injected():

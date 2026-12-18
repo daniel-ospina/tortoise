@@ -217,6 +217,26 @@ class TestNewOrgCheckout:
             "https://app.example.com/team?session_id={CHECKOUT_SESSION_ID}"
             f"&new_org={r.json()['org_id']}&new_org_name=Second%20Org")
 
+    def test_free_text_name_accepted_and_controls_rejected(self, monkeypatch, user_client):
+        """#16812: POST /v1/billing/checkout/new-org uses the shared
+        free-text org display-name rule."""
+        tc, _fake = user_client
+        import tortoise.billing as billing
+        monkeypatch.setattr(
+            billing.StripeClient, "create_checkout_session_for_new_org",
+            lambda self, **kw: ("cs_x", "https://checkout.stripe.com/x"))
+        r = tc.post("/v1/billing/checkout/new-org",
+                    json={"name": "Ben O'Hara", "price_id": _PRO_PRICE})
+        assert r.status_code == 200, r.text
+        for bad in ("Bad\x00Name", "line\nbreak"):
+            r = tc.post("/v1/billing/checkout/new-org",
+                        json={"name": bad, "price_id": _PRO_PRICE})
+            assert r.status_code == 422, (bad, r.text)
+        # Pydantic max_length rejects >64 chars at the model boundary
+        r = tc.post("/v1/billing/checkout/new-org",
+                    json={"name": "A" * 65, "price_id": _PRO_PRICE})
+        assert r.status_code == 422, r.text
+
     def test_duplicate_name_409_before_any_stripe_call(self, monkeypatch, user_client):
         """teams.name is globally unique (0011) — a collision must fail BEFORE
         money moves (a webhook-time collision would strand a paying customer)."""
@@ -246,10 +266,13 @@ class TestNewOrgCheckout:
         assert r.status_code == 400, r.text
 
     def test_invalid_name_422(self, user_client):
+        """#16812: display names are free text (bad@name! is now VALID); only
+        control chars / over-length are rejected."""
         tc, _fake = user_client
-        r = tc.post("/v1/billing/checkout/new-org",
-                    json={"name": "bad@name!", "price_id": _PRO_PRICE})
-        assert r.status_code == 422, r.text
+        for bad in ("bad\x00name", "line\nbreak", "A" * 65):
+            r = tc.post("/v1/billing/checkout/new-org",
+                        json={"name": bad, "price_id": _PRO_PRICE})
+            assert r.status_code == 422, (bad, r.text)
 
     def test_unconfigured_catalog_503(self, monkeypatch, user_client):
         tc, _fake = user_client
@@ -749,18 +772,18 @@ class TestNewOrgStripePayload:
 
 class TestCollisionNameRule:
     def test_legal_in_both_lanes_at_every_length(self):
-        """The name must satisfy the STRICTEST lane: sdk.team_create's
-        `^[a-zA-Z0-9][a-zA-Z0-9_ -]*$` and <= 64 chars (the registry SDK
-        rejects parentheses, which the first cut used — the retry could never
-        succeed and a paying customer was stranded on a 500 loop)."""
-        import re as _re
-
+        """#16812: the name must stay legal under the shared free-text display
+        name rule (<= 64 code points, no control chars, apostrophes/punctuation/
+        Unicode allowed) so the retry can never fail validation and strand a
+        paying customer on a 500 loop."""
+        from tortoise.display_names import org_display_name_error
         from tortoise.hosted_api import _new_org_collision_name
         for name in ["A", "Second Org", "Acme Inc", "x" * 57, "y" * 64,
-                     "N" * 63 + " Z"]:
+                     "N" * 63 + " Z", "Ben O'Hara", "Ó hÁra & Co.",
+                     "" + "🚀" * 64]:
             alt = _new_org_collision_name(name, "0123456789abcdef")
             assert len(alt) <= 64, (name, alt)
-            assert _re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]*$", alt), (name, alt)
+            assert org_display_name_error(alt) is None, (name, alt)
             assert "(" not in alt and ")" not in alt, alt
         # deterministic — a Stripe redelivery must not compute a different name
         assert (_new_org_collision_name("Second Org", "abcdef1234")
@@ -889,8 +912,6 @@ class TestRegistryLaneWebhookProvisioning:
         The retry MUST use a name the SAME lane accepts (no parentheses, <=64) —
         otherwise it raises inside the except, 500s forever, and the paying
         customer never gets an org."""
-        import re as _re
-
         import tortoise.billing as billing
         monkeypatch.setattr(billing.StripeClient, "get_subscription",
                             lambda self, sid: FIXTURE_SUB)
@@ -907,7 +928,8 @@ class TestRegistryLaneWebhookProvisioning:
         assert names.count("Second Org") == 1, names  # the squatter's
         alt = [n for n in names if n.startswith("Second Org") and n != "Second Org"]
         assert len(alt) == 1, names
-        assert _re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]*$", alt[0]), alt
+        from tortoise.display_names import org_display_name_error
+        assert org_display_name_error(alt[0]) is None, alt
         assert len(alt[0]) <= 64, alt
 
 
