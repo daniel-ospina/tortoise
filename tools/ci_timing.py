@@ -1059,6 +1059,14 @@ def collector_file_measurements(logs_dir: Path) -> dict[str, dict]:
             if seconds > out.get(path, {}).get("seconds", 0.0):
                 out[path] = {"seconds": seconds, "tests": int(entry["tests"]),
                              "ran": int(entry["ran"]), "source": "census"}
+    # #10035: WHETHER A CENSUS COVERED THE FILE AT ALL — the corroboration
+    # `render_refreshed_manifest` requires before a `--durations` WINDOW reading
+    # may become a weight. Distinct from `source`, which names the reading that
+    # WON: a file the census read at 5.43s whose window total was 7.02s is
+    # CENSUS-CORROBORATED (the census saw the file) while its winning `source`
+    # is `top-15`. Only `junit_covered` answers the corroboration question.
+    for path in out:
+        out[path]["census_covered"] = path in junit_covered
     if out and not junit_sources:
         # The census is the whole point of this sweep: without it the refresh
         # re-writes the map from the 15-row window and re-stamps
@@ -2528,10 +2536,14 @@ def _joined_note_tail(fragment: str, continuation_lines: list[str]) -> str:
 # rows on the real map, `test_10602_query_limit_bound.py` and
 # `test_5095_s3_identity_policy.py`). The whole point of the cut is the claim a
 # reader trusts; it cannot depend on one spelling.
-_STALE_FLAT_DEFAULT_CLAIM_RE = re.compile(
-    r"\b(?:takes|carries|holds|stays|remains|keeps)\b[^.;]{0,60}?flat\b"
-    r"|\bis\s+(?:the|only|just|still)\s+(?:\S+\s+){0,2}?flat\s+(?:2\.0s?\s+)?default",
-    re.IGNORECASE)
+#
+# ⛔ ONE PATTERN, NOT TWO (#10035): the claim `ci_selection.FLAT_DEFAULT_CLAIM_RE`
+# is the pattern the map's own guard (`--integrity`) and the writer's pre-write
+# gate grade, so this cutter reads THAT pattern rather than keeping a second copy
+# that could stop cutting a spelling the gate still flags — which would turn a
+# repairable row into a refused sweep. The `this is DEFAULT_FAST_WEIGHT`
+# spelling the test-side twin learned at #11602 was absent from the old copy
+# here, exactly that drift.
 
 # …and the second shape the guard suite forbids on a measured row: a note that
 # states the row has NO reading, or cites a LOCAL one as its basis.
@@ -2560,7 +2572,10 @@ _LEADING_NOTE_REF_RE = re.compile(r"^\d+(?:/#?\d+)*(?::|\s)\s*")
 
 def _is_stale_unmeasured_claim(text: str) -> bool:
     """Does this clause assert an UNMEASURED basis for the row's weight?"""
-    return bool(_STALE_FLAT_DEFAULT_CLAIM_RE.search(text)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ci_selection as cs
+
+    return bool(cs.FLAT_DEFAULT_CLAIM_RE.search(text)
                 or _STALE_UNMEASURED_PROVENANCE_RE.search(text))
 
 
@@ -2877,7 +2892,8 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
                               captured_at: str, *,
                               coverage: dict[str, tuple[int, int]] | None = None,
                               sample_label: str | None = None,
-                              collected: dict[str, int] | None = None
+                              collected: dict[str, int] | None = None,
+                              uncorroborated: set[str] | None = None
                               ) -> tuple[str, dict]:
     """Return (new manifest text, stats). Pure: callers own the write.
 
@@ -2941,6 +2957,17 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     note — its value did not move, so its cited reading is still the basis — and
     the rejected reading is appended to it instead of substituted for it. Absent
     → tails are left alone, so every existing caller and test keeps its output.
+
+    `uncorroborated` (#10035) names the measured paths whose only reading is the
+    `--durations` WINDOW — no JUnit census covered the file. When it is
+    SUPPLIED (the production path; absent keeps every fixture caller's
+    behaviour), such a reading may NOT become a weight: the prior value is kept
+    and the note states that outcome (`kept <prior>`, the window reading refused),
+    while a corroborated re-base states that the reading is census-corroborated.
+    The rule is the census check the map's own header asks for: a window total is
+    a sum over the 15 slowest rows of a leg, not the file's cost, so an outlier
+    there (the 2026-10-26 sweep adopted a 390.0s one for `test_calibration.py`)
+    must not land as a weight just because it is larger.
     """
     lines = manifest_text.split("\n")
     # Both reads below parse manifest text through PyYAML, and either can raise
@@ -2994,9 +3021,17 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     if coverage:
         _resolve_to_manifest_keys({path: 0.0 for path in coverage}, classified_keys)
         coverage_by_key = dict(coverage)
+    # #10035: the same resolution the coverage witness goes through — a
+    # corroboration set keyed differently from the rows would guard a file while
+    # the weight came from another.
+    uncorroborated_by_key: set[str] = set()
+    if uncorroborated:
+        uncorroborated_by_key = set(_resolve_to_manifest_keys(
+            {path: 0.0 for path in uncorroborated}, classified_keys))
     floors = _declared_floors(manifest_text)
     kept_as_lower_bound = 0
     kept_at_declared_cap = 0
+    kept_uncorroborated = 0
     drop: set[int] = set()
     for key in sorted(resolved):
         if key not in entries:
@@ -3102,10 +3137,28 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
         at_declared_cap = (
             floor is not None and floor.pinned and (below_floor or above_cap))
         kept = kept or below_floor or above_cap
+        # #10035: a `--durations` WINDOW reading with NO JUnit census behind it
+        # may not BECOME a weight. The census is the whole-file reading; the
+        # window is a leg's 15 slowest rows, so an outlier there (a loaded or
+        # retried single testcase) is not the file's cost — the 2026-10-26 sweep
+        # adopted a 390.0s window sum for a file the census never attributed and
+        # redded the watchdog-floor guard on `main`. Refused only when the
+        # reading would MOVE the row (a reading equal to the surviving value
+        # changes nothing), and only when the caller says which files the census
+        # did NOT cover — `uncorroborated=None` keeps every fixture caller's
+        # behaviour. A declared cap/floor or the coverage hold outranks it and
+        # keeps its own sentence.
+        kept_uncorroborated_row = (
+            uncorroborated is not None and key in uncorroborated_by_key
+            and measured != previous
+            and not (kept or below_floor or above_cap))
+        kept = kept or kept_uncorroborated_row
         new_value = previous if kept else measured
         if kept:
             if at_declared_cap:
                 kept_at_declared_cap += 1
+            elif kept_uncorroborated_row:
+                kept_uncorroborated += 1
             else:
                 kept_as_lower_bound += 1
         # An ADOPTED row's `# unmeasured` marker is FALSIFIED by the adoption, so
@@ -3149,6 +3202,10 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
                 # false confidence this mechanism removes.
                 reason = (f"this row's weight is a DECLARED FLOOR ({floor.value:.1f}), "
                           f"not a reading; a sweep may RAISE it but never lower it")
+            elif kept_uncorroborated_row:
+                reason = ("no JUnit census reading covered this file — its only "
+                          "reading is the --durations window (a leg's 15 slowest "
+                          "rows, a partial sum), which is not census-corroborated")
             elif declared <= 0:
                 reason = ("no declared testcase count for this file (UNKNOWN), so "
                           "the reading cannot prove it saw the whole file")
@@ -3188,6 +3245,10 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
                 basis = (f"{sample_label}: {reason}; the reading "
                          f"({measured:.1f}s) is carried as evidence and refused "
                          f"as a discount; kept {previous:.1f}")
+            elif kept_uncorroborated_row:
+                basis = (f"{sample_label}: {reason}; the reading "
+                         f"({measured:.1f}s) is carried as evidence and refused "
+                         f"as a weight; kept {previous:.1f}")
             elif reason is None:
                 basis = (f"{sample_label}: the reading saw {observed} of {declared} "
                          f"{'testcases pytest collects' if declared_by_collection else 'testcases'} "
@@ -3221,7 +3282,15 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
             # its `#2350` ref (caught by
             # tests/test_ci_timing.py::test_a_dated_refresh_claim_inside_a_rationale_loses_only_that_clause).
             tail = _repair_adopted_note(tail)
-            basis = f"{sample_label}; was {previous:.1f}"
+            # #10035: record WHICH of the two produced the value — a
+            # census-corroborated reading. Only when the caller supplied the
+            # corroboration set; a fixture caller with no such witness keeps the
+            # pre-#10035 basis shape byte-for-byte.
+            if uncorroborated is None:
+                basis = f"{sample_label}; was {previous:.1f}"
+            else:
+                basis = (f"{sample_label}: census-corroborated; "
+                         f"was {previous:.1f}")
             # A surviving DESIGN note is kept and the new basis is appended to it,
             # never substituted for it: notes like "Do NOT substitute a local
             # timing" or a #5275 recording are decisions, and a tool output does
@@ -3303,8 +3372,22 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
                      else last_index) + 1
         rendered: list[str] = []
         for key in new_keys:
-            line = (f"{indent}{key}: "
-                    f"{max(float(resolved[key]), DURATIONS_VALUE_FLOOR_S):.1f}")
+            if uncorroborated is not None and key in uncorroborated_by_key:
+                # #10035: a new file whose only reading is the `--durations`
+                # window gets the flat default, not that partial sum — and says
+                # why, since "a default is not a reading".
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import ci_selection as _cs
+                default_weight = max(_cs.DEFAULT_FAST_WEIGHT,
+                                     DURATIONS_VALUE_FLOOR_S)
+                line = (
+                    f"{indent}{key}: {default_weight:.1f}  # no junit census "
+                    "reading covers this file: the sweep's only reading came "
+                    "from the --durations window and is refused as a weight, so "
+                    "the row carries the flat default")
+            else:
+                line = (f"{indent}{key}: "
+                        f"{max(float(resolved[key]), DURATIONS_VALUE_FLOOR_S):.1f}")
             # A key with whitespace or a colon is a valid YAML key, so PyYAML
             # accepts the row — but `_DURATION_LINE_RE` cannot locate it, so the
             # NEXT refresh would refuse the block this one wrote. Refuse the
@@ -3361,6 +3444,10 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
         # review, P2). Counted apart from `kept_as_lower_bound`, which means the
         # opposite direction, so neither number can be read as the other.
         "kept_at_declared_cap": kept_at_declared_cap,
+        # Rows a WINDOW-ONLY reading (no JUnit census behind it) would have moved
+        # but may not become a weight (#10035), counted apart from the cap and
+        # the coverage hold so neither number can be read as the other.
+        "kept_uncorroborated": kept_uncorroborated,
         "captured_at": captured_at,
     }
     text = "\n".join(lines)
@@ -3483,7 +3570,15 @@ def validate_refreshed_manifest(manifest_text: str) -> list[str]:
     import ci_selection as cs
 
     manifest = _manifest_of(manifest_text)
-    return cs.duration_issues(manifest) + cs.duration_coverage_issues(manifest)
+    return (cs.duration_issues(manifest)
+            + cs.duration_coverage_issues(manifest)
+            # #10035: the NUMBERS were gated and the CLAIMS beside them were not,
+            # so a sweep could write a map the committed guards reject — the
+            # 2026-10-26 refresh did exactly that (a held-equal pair split, rows
+            # claiming the flat default at a measured value). Both validators
+            # name the row and the guard, and run on EVERY refresh render.
+            + cs.flat_default_claim_issues(manifest_text, manifest)
+            + cs.held_equal_pin_issues(manifest))
 
 
 def unmeasured_rows_measured_by_artifact(
@@ -3612,6 +3707,12 @@ def integrity_problems(manifest_text: str) -> list[str]:
         red = [*red, stamp_issue]
     problems = (cs.integrity(declared)
                 + cs.slow_file_issues(declared)
+                # #10035: the same two prose invariants `--integrity` grades,
+                # so the writer's full gate and the gate of record cannot
+                # disagree about a map's own claims (the parity pin in
+                # tests/test_ci_timing.py lists both).
+                + cs.flat_default_claim_issues(manifest_text, declared)
+                + cs.held_equal_pin_issues(declared)
                 + red
                 + cs.carve_shard_issues(manifest)
                 + cs.slow_shard_issues(manifest)
@@ -3667,7 +3768,8 @@ def refresh_durations(manifest_path: Path, weights: dict[str, float],
                       captured_at: str, *, dry_run: bool = False,
                       coverage: dict[str, tuple[int, int]] | None = None,
                       sample_label: str | None = None,
-                      collected: dict[str, int] | None = None) -> int:
+                      collected: dict[str, int] | None = None,
+                      uncorroborated: set[str] | None = None) -> int:
     """Render + validate + (unless dry-run) write the refreshed map.
 
     `coverage` / `sample_label` are passed straight through to
@@ -3675,9 +3777,11 @@ def refresh_durations(manifest_path: Path, weights: dict[str, float],
     reading may raise a weight but never lower one, and a re-based row records
     the basis it actually came from. `collected` (#11607) is the second
     denominator, consulted only where the AST one cannot decide, so a genuine
-    speedup on a `parametrize` file can reach the map. `main`'s
-    `--refresh-durations` supplies all three from the sampled logs; a caller that
-    supplies none gets the pre-#9134 adopt-always behaviour.
+    speedup on a `parametrize` file can reach the map. `uncorroborated`
+    (#10035) is passed through too: files whose only reading is the
+    `--durations` window (no JUnit census behind them), which may not become a
+    weight. `main`'s `--refresh-durations` supplies all four from the sampled
+    logs; a caller that supplies none gets the pre-#9134 adopt-always behaviour.
 
     Exit: 0 written/validated · 1 a manifest-side gate would fail · 2 UNKNOWN
     (no keys, key agreement, unreadable manifest) — never 0 on an unobserved
@@ -3698,7 +3802,8 @@ def refresh_durations(manifest_path: Path, weights: dict[str, float],
     try:
         new_text, stats = render_refreshed_manifest(
             manifest_text, weights, captured_at,
-            coverage=coverage, sample_label=sample_label, collected=collected)
+            coverage=coverage, sample_label=sample_label, collected=collected,
+            uncorroborated=uncorroborated)
         # The readback runs AFTER the renderer returns, so it needs the same
         # mapping as the render itself: `_manifest_of` raises
         # DurationsBridgeError for a document it cannot parse back. This once
@@ -4498,6 +4603,17 @@ def main() -> int:
         # reading a LOWER bound — the fail-closed direction the guard exists for.
         coverage = {path: (m["ran"], declared.get(path, 0))
                     for path, m in measurements.items()}
+        # #10035: files the JUnit census did NOT cover — the only reading for
+        # them is the `--durations` window (a leg's 15 slowest rows, a partial
+        # sum). The renderer refuses such a reading as a weight unless a census
+        # corroborates the file, keeping the prior value with an explicit
+        # `kept <prior>` note; the 2026-10-26 sweep adopted a 390.0s WINDOW
+        # outlier (a file the census never attributed) for `test_calibration.py`
+        # and redded the watchdog-floor guard on `main`. Derived from
+        # `census_covered`, never from `source`: a window value LARGER than a
+        # census one still has a censused file behind it.
+        uncorroborated = {path for path, m in measurements.items()
+                          if not m["census_covered"]}
         # #11607 — THE SECOND DENOMINATOR, probed only where it can change a
         # verdict. `declared_test_counts` cannot count a parametrised file, so a
         # reading on one was permanently a "LOWER bound" and its row permanently
@@ -4545,6 +4661,7 @@ def main() -> int:
             coverage=coverage,
             sample_label=sample_label,
             collected=collected,
+            uncorroborated=uncorroborated,
         )
 
     run_id = args.run_id.strip()

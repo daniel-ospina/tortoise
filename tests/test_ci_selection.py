@@ -16224,44 +16224,20 @@ def test_an_sdk_diff_is_the_full_matrix_and_the_second_row_has_its_subjects_else
 # recognised by its VERB (`takes`/`carries`/`holds`/`is` … default), not by the
 # phrase alone. #8254 review P3 found 3 rows stale this way; the 2026-10-17 refresh
 # (#2876) found 5 more, 2 of them of this shape.
-_DURATIONS_ROW_RE = re.compile(
-    r"^  (?P<key>[^\s:#]+\.py):\s+(?P<value>[0-9.]+)(?P<tail>.*)$")
-_FLAT_DEFAULT_CLAIM_RE = re.compile(
-    # A claim about THIS row's weight: "it takes/carries/holds the … flat 2.0s
-    # default", or "the weight is the … flat 2.0s default". The bare copula form is
-    # anchored to a determiner so a note that merely SAYS `is` somewhere and then
-    # describes the counterfactual ("the file is in the fast pool, so its absence
-    # packs it at the flat 2.0s default") is not read as a claim.
-    #
-    # The claim is spelled TWO ways — by the value (`2.0s`) and by the constant's
-    # NAME (`DEFAULT_FAST_WEIGHT`) — and BOTH arms must read both spellings, or a
-    # note asserting the flat basis is invisible to the guard whose whole purpose is
-    # that claim. This arrived from two directions and the arms are the union:
-    #   * by VALUE: the constant-name spelling kept `test_oauth_consent_page_step4.py:
-    #     3.1` and `test_5095_s3_identity_policy.py: 0.4` past this guard after the
-    #     2026-11-02 census refreshed them (#10790 review, P3).
-    #   * by VERB: `test_10602_query_limit_bound.py: 2.3` shipped "the weight STAYS
-    #     the flat `DEFAULT_FAST_WEIGHT`", and the verb list carried neither `stays`
-    #     nor `remains`/`keeps`, so the claim went unread (review P3 on #11057 at
-    #     `4727c013a`). That is the map's own #2818 shape — "the claim and the value
-    #     disagree in the same row, and the claim is the half a reader trusts".
-    # The VERB gate is what keeps the legitimate counterfactual forms silent ("its
-    # absence packs it at the flat `DEFAULT_FAST_WEIGHT`", "the flat default is what
-    # it REPLACED").
-    r"\b(?:takes|carries|holds|stays|remains|keeps)\b[^.;]{0,60}?flat\s+"
-    r"(?:2\.0s?\s+default|`?DEFAULT_FAST_WEIGHT`?)"
-    r"|\bis\s+(?:the|only|just|still)\s+(?:\S+\s+){0,2}?flat\s+"
-    r"(?:2\.0s?\s+default|`?DEFAULT_FAST_WEIGHT`?)"
-    # The DEMONSTRATIVE copula form, with no determiner and no `flat`:
-    # "This is `DEFAULT_FAST_WEIGHT`, stated as a placeholder, not a measurement."
-    # — `test_required_set.py: 0.4` shipped exactly that beside an adopted census
-    # reading, and BOTH arms above were blind to it: the first wants a claim verb,
-    # the second wants a determiner after `is`. Scoped to `this` on purpose, so a
-    # note that explains the convention without claiming it for this row ("what a
-    # new file gets is `DEFAULT_FAST_WEIGHT`", "its absence packs it at the flat
-    # `DEFAULT_FAST_WEIGHT`") stays silent (#11602 review P3).
-    r"|\bthis\s+is\s+`?DEFAULT_FAST_WEIGHT`?",
-    re.IGNORECASE)
+_DURATIONS_ROW_RE = cs.DURATIONS_ROW_RE
+_FLAT_DEFAULT_CLAIM_RE = cs.FLAT_DEFAULT_CLAIM_RE
+# ⛔ The two patterns above are the TOOL's exported constants (#10035), not
+# test-local copies: `--integrity` and the writer's pre-write gate grade these
+# same regexes, so the guard and the gate cannot drift apart on a spelling (the
+# writer's own copy had lost the `this is DEFAULT_FAST_WEIGHT` arm the guard
+# learned at #11602 — a row it could not repair became a refused sweep).
+#
+# The claim pattern reads a claim about THIS row's weight — by its VERB
+# (`takes`/`carries`/`holds`/`stays`/`remains`/`keeps`), by the copula
+# (`is the/only/just/still …`), and by the DEMONSTRATIVE form — so the
+# legitimate COUNTERFACTUAL forms stay silent while every spelling of the claim
+# bites: both the VALUE (`2.0s`) and the constant's NAME (`DEFAULT_FAST_WEIGHT`)
+# (#10790, #11057, #11602 reviews).
 
 
 # A row that carries a ci-timing BASIS was measured, so a note that still says it is
