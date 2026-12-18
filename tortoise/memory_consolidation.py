@@ -65,6 +65,9 @@ DEFAULT_COST_PER_1K_TOKENS_USD = 0.002
 DEFAULT_FATIGUE_CAP = 5
 DEFAULT_SNOOZE_DAYS = 14
 BATCH_ACCEPT_CONFIDENCE_FLOOR = 0.85
+# Near-duplicate similarity is heuristic; only a score at/above this ceiling is
+# treated as a certain duplicate and kept out of the Clarify queue.
+CERTAIN_DUPLICATE_CONFIDENCE = 0.99
 CONSOLIDATION_INTERVAL_ENV = "TORTOISE_MEMORY_CONSOLIDATION_INTERVAL_S"
 CONSOLIDATION_INTERVAL_DEFAULT_S = 86400
 
@@ -319,13 +322,24 @@ def _read_monthly_spend_usd(proj: Any, now_dt: datetime) -> float:
         return 0.0
 
 
-def _record_monthly_spend_usd(proj: Any, amount_usd: float, now_dt: datetime) -> float:
-    """Persist this month's cumulative spend; returns the new total."""
+def _record_monthly_spend_usd(
+    proj: Any,
+    amount_usd: float,
+    now_dt: datetime,
+    *,
+    prior_override: float | None = None,
+) -> float:
+    """Persist this month's cumulative spend; returns the new total.
+
+    Always writes the month state (including a deterministic-only 0-token
+    cycle) so the persisted guard and the pre-write cap check read the same
+    source of truth across cycles.
+    """
     month = _month_key(now_dt)
     prior = _read_monthly_spend_usd(proj, now_dt)
-    if amount_usd <= 0.0:
-        return prior
-    total = round(prior + float(amount_usd), 6)
+    if prior_override is not None:
+        prior = max(prior, max(0.0, float(prior_override)))
+    total = round(prior + max(0.0, float(amount_usd)), 6)
     _graph_query(
         proj.g,
         "MERGE (b:ConsolidationBudgetState {id: 'monthly'}) "
@@ -1293,7 +1307,7 @@ def run_consolidation_cycle(
             )
             shared_nbrs = len(neighbors.get(a["id"], set()) & neighbors.get(b["id"], set()))
             nbr_bonus = min(0.20, 0.10 * shared_nbrs)
-            sim = min(0.98, max(tok_sim, 0.72 if prefix_match else 0.0) + nbr_bonus)
+            sim = min(1.0, max(tok_sim, 0.72 if prefix_match else 0.0) + nbr_bonus)
             if sim < 0.55:
                 continue
 
@@ -1322,7 +1336,7 @@ def run_consolidation_cycle(
             if not (either_established or both_spine):
                 continue
             confidence = round(sim, 4)
-            if confidence >= 0.99:
+            if confidence >= CERTAIN_DUPLICATE_CONFIDENCE:
                 continue
             if not _can_queue_clarify():
                 budget_capped = True
@@ -1598,7 +1612,9 @@ def run_consolidation_cycle(
     if dry_run:
         monthly_spend_after = round(cfg.monthly_spend_usd + estimated_cost, 6)
     else:
-        monthly_spend_after = _record_monthly_spend_usd(proj, estimated_cost, ref_now)
+        monthly_spend_after = _record_monthly_spend_usd(
+            proj, estimated_cost, ref_now, prior_override=cfg.monthly_spend_usd
+        )
     if monthly_spend_after > cfg.monthly_cost_cap_usd:
         budget_capped = True
 
@@ -1621,6 +1637,7 @@ def run_consolidation_cycle(
 
 __all__ = [
     "BATCH_ACCEPT_CONFIDENCE_FLOOR",
+    "CERTAIN_DUPLICATE_CONFIDENCE",
     "CONSOLIDATION_AGENT_SOURCE_KIND",
     "CONSOLIDATION_AGENT_SOURCE_NAME",
     "CONSOLIDATION_AGENT_SOURCE_TIER",

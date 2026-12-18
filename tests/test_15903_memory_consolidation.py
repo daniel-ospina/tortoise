@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from datetime import UTC, datetime
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
@@ -282,6 +283,59 @@ def test_budget_cap_and_dry_run_guardrails(consolidation_env):
         assert capped["proposals_written"] == 1
         assert capped["budget_capped"] is True
         assert tight.can_spend_tokens(1000) is False  # deterministic_only=True
+    finally:
+        sdk.close()
+
+
+def test_clarify_targeting_and_monthly_spend_persistence(consolidation_env):
+    """Clarify targets uncertain high-value pairs; monthly spend persists and caps writes."""
+    _client, _org_state, seed_sdk = consolidation_env
+    sdk = seed_sdk()
+    try:
+        # Certain duplicate (identical name, high-value Spine) -> not queued.
+        p1 = sdk.create_entity("object", "Identical Widget", objectKind="product")["node"]["id"]
+        p2 = sdk.create_entity("object", "Identical Widget", objectKind="product")["node"]["id"]
+        # Low-value pair (non-Spine, not established) -> not queued.
+        sdk.create_entity("object", "Loose Note Alpha One", objectKind="note")
+        sdk.create_entity("object", "Loose Note Alpha One v2", objectKind="note")
+        # Uncertain + high-value near-duplicate -> queued.
+        a = sdk.create_entity("object", "Billing Console", objectKind="product")["node"]["id"]
+        b = sdk.create_entity("object", "Billing Console Pro", objectKind="product")["node"]["id"]
+
+        ref_now = datetime(2026, 12, 18, tzinfo=UTC)
+        res = run_consolidation_cycle(
+            sdk, budget=ConsolidationBudget(monthly_spend_usd=2.0), now=ref_now
+        )
+        merge_ids = [
+            set(it["entity_ids"])
+            for it in res["clarify_items"]
+            if it["kind"] == "merge_entities"
+        ]
+        assert {a, b} in merge_ids
+        assert {p1, p2} not in merge_ids
+        assert res["clarify_queued"] == 1
+        assert res["monthly_spend_usd"] == 2.0
+
+        # Monthly state is persisted and read back by the next cycle.
+        proj = sdk._get_proj()
+        rows = proj.g.ro_query(
+            "MATCH (b:ConsolidationBudgetState {id: 'monthly'}) "
+            "RETURN b.month, b.spendUsd"
+        ).result_set
+        assert rows and rows[0][0] == "2026-12"
+        assert float(rows[0][1]) == 2.0
+        next_res = run_consolidation_cycle(sdk, now=ref_now)
+        assert next_res["monthly_spend_usd"] == 2.0
+
+        # Monthly cap stops all writes before any mutation.
+        capped = run_consolidation_cycle(
+            sdk,
+            budget=ConsolidationBudget(monthly_spend_usd=DEFAULT_MONTHLY_COST_CAP_USD),
+            now=ref_now,
+        )
+        assert capped["budget_capped"] is True
+        assert capped["proposals_written"] == 0
+        assert capped["clarify_queued"] == 0
     finally:
         sdk.close()
 
