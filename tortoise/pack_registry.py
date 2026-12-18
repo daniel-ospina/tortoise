@@ -52,6 +52,25 @@ log = logging.getLogger(__name__)
 # the resolution hot path must fire once per key, not per call — keyed by
 # (category, value...). Cleared per test via tests/conftest.py so caplog
 # assertions are deterministic.
+#: The SAFE YAML loader the shipped pack catalog is parsed with.
+#:
+#: ``yaml.safe_load`` always uses the pure-Python ``SafeLoader``; libyaml's
+#: ``CSafeLoader`` is the SAME restricted constructor set (no arbitrary object
+#: construction) built on the C parser — ~10x faster on the same text
+#: (measured: the 8 shipped manifests 0.133 s vs 0.014 s). The cold catalog
+#: compile parses those manifests ~40 times per process, and that parse was
+#: the single largest term of a fresh process's FIRST point write (#10354:
+#: 2.18 s of a 3.64 s cold write, inside the 10 s transport wait bound).
+#: Fall back to ``yaml.SafeLoader`` where libyaml is absent, so behaviour never
+#: depends on how the wheel was built.
+_PACK_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def load_pack_yaml(text: str) -> Any:
+    """Parse a pack-manifest body with the fastest SAFE YAML loader available."""
+    return yaml.load(text, Loader=_PACK_YAML_LOADER)  # noqa: S506 — SafeLoader family
+
+
 _WARN_ONCE: set[tuple] = set()
 
 
@@ -2928,7 +2947,7 @@ class PackRegistry:
         return self._status_fold_index
 
     def _load_one(self, path: Path) -> PackManifest:
-        raw = yaml.safe_load(path.read_text()) or {}
+        raw = load_pack_yaml(path.read_text()) or {}
         errors = self._validate(raw)
         if errors:
             raise ValueError(f"Invalid manifest: {'; '.join(errors)}")
