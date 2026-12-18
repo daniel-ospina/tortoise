@@ -162,7 +162,7 @@ bytes below.
 | the indexes, all — of the MEASURED SHAPE (`idx_point_embedding_vec_hnsw` + its `id`-only `point_pkey`) | **70.8 MB** |
 | of which the HNSW index's own bytes (derived split, see above) | **69.0 MB** |
 | of which `point_pkey` (derived split, see above) | **1.9 MB** |
-| monthly, at the customer-facing `overage_price_usd_per_gb_month` (**$0.30/GB-month**) | **$0.070/month** |
+| monthly, at the customer-facing `overage_price_usd_per_gb_month` (**$0.50/GB-month**) | **$0.117/month** |
 
 > ⛔ **The COST-BASIS half of this pricing is not shown here** (`#15536`). What the storage costs
 > US per GB-month is internal business material: it moved out of `product/pricing.json` and into
@@ -183,12 +183,12 @@ bytes below.
 **The FLOW**, at the write volumes `pricing.json` itself publishes per tier
 (`included_write_ops_per_month`), priced at the **published** overage rate:
 
-| tier | writes/month | $/month (overage, $0.30/GB-mo) |
+| tier | writes/month | $/month (overage, $0.50/GB-mo) |
 |---|---|---|
-| anon | 1,000 | $0.0012 |
-| free / solo | 10,000 | $0.0122 |
-| pro | 50,000 | $0.0611 |
-| team | 200,000 | $0.2445 |
+| anon | 1,000 | $0.0020 |
+| free / solo | 10,000 | $0.0204 |
+| pro | 50,000 | $0.1019 |
+| team | 200,000 | $0.4076 |
 
 > The per-tier **cost-basis** column that used to sit beside that one is gone with `#15536`: it is
 > per-tier COGS, which `CONTRIBUTING.md` classifies as private. ⚠️ **It is not gone from this

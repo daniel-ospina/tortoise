@@ -146,10 +146,10 @@ TOKENS_PER_MEDIAN_DOCUMENT = 64_799
 #: threshold (c), not a cost argument.
 SECONDS_PER_DOCUMENT = 56.25
 
-#: The overage rate the owner confirmed (#14275 comment, 2026-11-23): $1.00 per
-#: 1M tokens, which sits 2.4× above measured cost at peak and 4.8× off-peak.
+#: The overage rate the owner confirmed (#14275 comment 7854859242, owner
+#: confirmed 2026-12-18): $1.50 per 1M extractor tokens.
 #: ⛔ Reported as a figure, never as a cost narrative in customer copy (d).
-OVERAGE_USD_PER_MILLION_TOKENS = 1.00
+OVERAGE_USD_PER_MILLION_TOKENS = 1.50
 
 #: The on-demand threshold (owner, 2026-11-23): "on-demand is for < ~5–10
 #: documents' equivalent; batch document processing is off-peak only". Published

@@ -139,7 +139,7 @@
  "pricing": {
   "_cost_basis_note": "⛔ DO NOT 'FIX' THIS KEY AWAY (#15605, owner decision recorded in CONTRIBUTING.md, 'May this be committed to a public repo?'). `cost_basis_usd_per_gb_month` is 0.125 because that is the POSTGRES VENDOR'S PUBLIC LIST RATE for general-purpose disk -- a number anyone can look up on the rate card, and the same rate `product/pricing.json` prices postgres_storage overage above. The split is: a vendor's published list rate STAYS public; a figure WE derive from it (the provisioned-RAM rate carried through pack density, the margin multiples, the comparables anchor) goes to the private company repo. Deleting this key because it is called a 'cost basis' reddens tests/test_11691_vector_leg_budget.py (it re-derives the artifact's money half from this value) and would remove the frozen snapshot `--recompute` is defined against -- it is a RECORDED INPUT, not a live basis.",
   "cost_basis_usd_per_gb_month": 0.125,
-  "overage_usd_per_gb_month": 0.3,
+  "overage_usd_per_gb_month": 0.5,
   "write_ops_usd_per_10k": 5.0,
   "included_write_ops_per_month": {
    "free": 10000,
@@ -199,20 +199,20 @@
   "production_index_bytes": 70833683,
   "usd_per_month": {
    "principal_cost_basis": 0.0292,
-   "principal_overage": 0.07,
+   "principal_overage": 0.1167,
    "principal_index_only_cost_basis": 0.0089
   },
   "flow_usd_per_month": {
    "anon_cost_basis": 0.0005,
-   "anon_overage": 0.0012,
+   "anon_overage": 0.002,
    "free_cost_basis": 0.0051,
-   "free_overage": 0.0122,
+   "free_overage": 0.0204,
    "pro_cost_basis": 0.0255,
-   "pro_overage": 0.0611,
+   "pro_overage": 0.1019,
    "solo_cost_basis": 0.0051,
-   "solo_overage": 0.0122,
+   "solo_overage": 0.0204,
    "team_cost_basis": 0.1019,
-   "team_overage": 0.2445
+   "team_overage": 0.4076
   },
   "added_write_time": {
    "rows": 20220,

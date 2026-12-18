@@ -17,7 +17,7 @@ yet decided it says so, and says who decides it.
 
 **In one sentence:** a customer pays for **how much data they put in** and **how much they keep**, and — if they
 choose to buy more of it — for **the resident size of their graph**. Speed is a plan size, not a per-use meter:
-included with the plan, and buyable as an add-on at `$85`/GB-month (§2.3, §5.1). Reads are free.
+included with the plan, and buyable as an add-on at `$100`/GB-month (§2.3, §5.1). Reads are free.
 
 ---
 
@@ -48,7 +48,7 @@ Three quantities. Only reads are free.
 |---|---|---|---|---|
 | **Processing** | *how much can I put in?* | **our extractor's tokens** — 2.5× the data for long items, ~12.4× for average documents, ~24× for typical sessions (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — at the allowance on an account with no way to bill it, or when the balance and its credit line are both spent (§5.2 E) |
 | **Storage** | *how much can I keep?* | bytes retained | **yes** — allowance, then a per-unit rate | the same three cases |
-| **Fast layer** | *how fast does it come back?* | MB of resident data | **as a purchase only** — a plan size, buyable as an add-on at `$85`/GB-month (§2.3) | **never** (design target) — capacity is capped; on `main` the cap is armed at 1.5×, §2.3 |
+| **Fast layer** | *how fast does it come back?* | MB of resident data | **as a purchase only** — a plan size, buyable as an add-on at `$100`/GB-month (§2.3) | **never** (design target) — capacity is capped; on `main` the cap is armed at 1.5×, §2.3 |
 | **Reads and serving** | *what does using it cost?* | — | **no** — free by decision | never |
 
 Everything the customer pays for is one of the first two rows, **plus the speed add-on when they buy one**.
@@ -107,16 +107,16 @@ balance — §5 charges the peak, because a period that spikes and then cleans u
 - It is cheap by design, and it is expected to bind rarely. Its purpose is to make the promise
   *"nothing is ever deleted for space"* payable, not to be a revenue line.
 - The period is the subscription's own billing window, not a calendar month.
-- **The rate is decided: `$0.30` per GB-month** (`product/pricing.json` →
-  `billing.storage.dimensions.postgres_storage.overage_price_usd_per_gb_month`). The *included* amount per tier is
+- **The rate is decided: `$0.50` per GB-month** (`product/pricing.json` →
+  `billing.storage.dimensions.postgres_storage.overage_price_usd_per_gb_month`; owner-confirmed 2026-12-18, `#11758` comment `7854858829`). The *included* amount per tier is
   not (§9 decision 2), so the meter and the rate are settled while the free allowance is not.
 
 ### 2.3 The fast layer — what we do **not** meter
 
 The fast layer is the resident, searchable slice that makes queries quick. It is a **performance tier**,
-not a storage product. Its rate is **`$85` per GB-month** (`product/pricing.json` →
-`billing.storage.dimensions.graph_storage.overage_price_usd_per_gb_month`), roughly 283× the durable store's
-`$0.30` — which is why it is a plan size first and a purchase second:
+not a storage product. Its rate is **`$100` per GB-month** (`product/pricing.json` →
+`billing.storage.dimensions.graph_storage.overage_price_usd_per_gb_month`; owner-confirmed 2026-12-18, `#11758` comment `7854858829`), 200× the durable store's
+`$0.50` — which is why it is a plan size first and a purchase second:
 
 - Its size comes with the plan — at the **published default**, which `product/pricing.json` records as
   `DERIVED, NOT OWNER-CONFIRMED`; it is the RAM notice's denominator (§5.3 rule 1), so it carries the same open
@@ -142,13 +142,13 @@ the residency work that makes room instead of refusing; until it ships, §5.3's 
 copy state the target, and this paragraph is where the divergence is disclosed rather than hidden.
 
 **The cadence, stated once.** The add-on is charged **per period, for each period the capacity is held**, at
-`$85`/GB-month, debited from the balance like any other consumption; **lowering the speed cap ends it**. That makes
+`$100`/GB-month, debited from the balance like any other consumption; **lowering the speed cap ends it**. That makes
 the speed cap the one control that creates a standing commitment, which is why it is drawn as a purchase, labelled
 as one on its own surface, and never inferred from a top-up (§5.1).
 
 > **OVERRIDES:** `#14245`'s consolidated capacity spec (2026-12-01, §1–§2) — *"cap … rolls over? **no** — a limit,
 > not a purchase"* and *"raising a cap costs nothing by itself"* — **the speed cap is the one exception.** Raising it
-> buys resident capacity at `$85`/GB-month, held per period and ended by lowering it, because a resident slice is
+> buys resident capacity at `$100`/GB-month, held per period and ended by lowering it, because a resident slice is
 > capacity we hold for the customer every period rather than a permission to spend. Reason the alternative loses:
 > metering megabytes served is the model §2.3 rejects, and it would bill a share of an allocator nobody can read.
 > The overlay is the owner's to correct; it is relayed on `#14245`.
@@ -253,12 +253,12 @@ another.
 |---|---|---|
 | **Tier allowance** | the capacity included in the plan, in each dimension | **no** — forfeited each period |
 | **Balance** | **money the customer has put in**, spendable only on capacity, in **USD** | **yes** — never expires, never refunded |
-| **Cap** | a **per-dimension, per-period ceiling on spend** — except **speed**, whose cap is a *capacity purchase* at `$85`/GB-month (§2.3) | **ingest / storage:** no — a permission, not a purchase; unused permission lapses. **speed:** yes — the capacity *is* the charge |
+| **Cap** | a **per-dimension, per-period ceiling on spend** — except **speed**, whose cap is a *capacity purchase* at `$100`/GB-month (§2.3) | **ingest / storage:** no — a permission, not a purchase; unused permission lapses. **speed:** yes — the capacity *is* the charge |
 | **Consumption** | what is used in a period, **debited from the balance** | n/a |
 
 **Two controls, and only two.** *Fund the balance* — a one-off top-up, a recurring monthly amount, or both; this is
 the only thing charged, and the only thing the customer approves. *Set three caps* — raising one costs nothing by
-itself; it lets the balance be spent there. **The exception is the speed cap**: it buys capacity at `$85`/GB-month
+itself; it lets the balance be spent there. **The exception is the speed cap**: it buys capacity at `$100`/GB-month
 (§2.3), so raising it *is* the purchase and it is funded from the balance like any other charge. **The funding
 surface defaults to a one-off top-up; a recurring monthly amount is a deliberate second selection**, because
 **a single confirmation must never create a recurring charge** (`#14245`, 2026-12-02). Auto top-up is opt-in only,
@@ -617,7 +617,7 @@ make the difference invisible to the customer.
 
 ### 6.6 The rate
 
-One rate serves every shape — **$1.50 per million extractor tokens** — for the reason that matters to a customer:
+One rate serves every shape — **$1.50 per million extractor tokens** (**owner-confirmed 2026-12-18, `#14275` comment `7854859242`**) — for the reason that matters to a customer:
 **one published unit, one published rate**, whatever shape their data is. What that rate earns us is a private
 calculation (`CONTRIBUTING.md`, `#15536`) and is not stated here. What it costs the customer is:
 
@@ -627,14 +627,7 @@ calculation (`CONTRIBUTING.md`, `#15536`) and is not stated here. What it costs 
 | 1,000 median documents | 64.8 M | $97.20 |
 | 300 M tokens of median sessions | 7.12 B | $10,680 |
 
-⚠️ **A shipped surface charges a different rate today, and this section must say so.** `tortoise/batch_ingest.py:152`
-is `OVERAGE_USD_PER_MILLION_TOKENS = 1.00`, documented as *"the overage rate the owner confirmed (`#14275` comment,
-2026-11-23)"*, and `estimate_batch()` returns `overage_usd` from it into a customer-facing batch estimate. The rate
-recorded here is **$1.50/M**. That figure is stated in `#14245`'s consolidated capacity spec (2026-12-01) and is
-recorded on `#14275` as **recommended, awaiting the owner's word** (its 2026-12-02 status comment), so it is this
-design's rate rather than a completed ruling. Until the two are reconciled, a batch estimate
-quotes **$1.00/M** while this document — the design of record — states **$1.50/M**. That constant is owed the re-cut
-alongside `product/pricing.json` and the two capacity emails (**#15033**).
+`tortoise/batch_ingest.py` carries `OVERAGE_USD_PER_MILLION_TOKENS = 1.50`, matching the owner-confirmed rate above (`#14275` comment `7854859242`, 2026-12-18), so `estimate_batch()` quotes **$1.50/M** in customer-facing batch estimates.
 
 ⚠️ **This rate is recorded here, not in `product/pricing.json`.** That artifact is still to be re-cut: it publishes
 the retired `write_ops` unit as its `overage_unit` at `$5` per 10 k and carries no extraction rate at all (§8), so
@@ -697,7 +690,7 @@ ingestion scope of their integration.
    told about (§5.2).
 10. **The customer's cap is never exceeded; our balance is where a bounded overdraft lives.** The 20 % credit line is
    a debt against the balance, never relief from the cap.
-11. **A cap is a permission, not a purchase — except the speed cap, which buys capacity.** Unused permission does not roll over — only money does. The `$85`/GB-month speed add-on is the one cap whose raising *is* the charge (§5.1, §2.3).
+11. **A cap is a permission, not a purchase — except the speed cap, which buys capacity.** Unused permission does not roll over — only money does. The `$100`/GB-month speed add-on is the one cap whose raising *is* the charge (§5.1, §2.3).
 
 ---
 
@@ -717,7 +710,7 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The extraction rate and the included extraction allowance** | the rate **this design carries is $1.50 per million extractor tokens** (§6.6; stated in `#14245`'s consolidated capacity spec, and still **awaiting the owner's word** on `#14275`); the *included allowance* per tier is undecided. ⛔ **Until both exist the extraction gauge ships READ-ONLY — consumption only, no cap slider and no dollar translation** (`#14275`, 2026-12-02 §5: *"the capacity panel ships with the extraction gauge showing consumption only … because the measurement exists but the two numbers do not"*). The rate-derived cap, the tokens-and-documents translation and the percentage of the **extraction cap** are the **target once decision 1 lands** — not the ship state, and not to be rendered meanwhile. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1): with the allowance undecided, the credit line and the **cap-set** hard stop are unevaluable, so the extraction cap slider, its C/threshold notices and the cap-set half of its hard stop ship gated — or on a `0.20 × cap` fallback if the owner prefers that. ⛔ **The no-ceiling branch is NOT gated:** §5.1 fixes it at `hard stop = max(0, balance)` with the credit line at zero, and the allowance never enters, so the state most paying accounts are in — and **state E**, which §5.2 defines *as* that stop — are computable today and must not be withheld. Inventing a tier allowance would be the one number we would have to walk back |
+| 1 | **The included extraction allowance** *(rate decided)* | the rate is **owner-confirmed at $1.50 per million extractor tokens** (§6.6; `#14275` comment `7854859242`, 2026-12-18); the *included allowance* per tier is still undecided. ⛔ **Until the included allowance is decided, the extraction gauge ships READ-ONLY — consumption only, no cap slider and no dollar translation** (`#14275`, 2026-12-02 §5: *"the capacity panel ships with the extraction gauge showing consumption only … because the measurement exists but the two numbers do not"*). The rate-derived cap, the tokens-and-documents translation and the percentage of the **extraction cap** are the **target once decision 1 lands** — not the ship state, and not to be rendered meanwhile. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1): with the allowance undecided, the credit line and the **cap-set** hard stop are unevaluable, so the extraction cap slider, its C/threshold notices and the cap-set half of its hard stop ship gated — or on a `0.20 × cap` fallback if the owner prefers that. ⛔ **The no-ceiling branch is NOT gated:** §5.1 fixes it at `hard stop = max(0, balance)` with the credit line at zero, and the allowance never enters, so the state most paying accounts are in — and **state E**, which §5.2 defines *as* that stop — are computable today and must not be withheld. Inventing a tier allowance would be the one number we would have to walk back |
 | 2 | **The per-tier included amounts — the storage allowance in money, and the resident graph size in MB** | the rates are decided; neither included amount is confirmed. `product/pricing.json` records both as `DERIVED, NOT OWNER-CONFIRMED`. The storage figure is needed because the credit line's base is `tier + cap` **in money**; the graph figure is the RAM notice's denominator (§5.3 rule 1) |
 | 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |

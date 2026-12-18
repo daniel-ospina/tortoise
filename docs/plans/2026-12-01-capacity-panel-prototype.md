@@ -21,10 +21,10 @@ per screen** — a reply is `S3-25 yes`, `S2-17 change to …`. The approval lis
 never "allowance reached", never "limit exceeded". Capacity before tier. Numbers in USD.
 
 ⚠️ **The two metered dimensions on these screens — ingest and store — assume the tier allowance is `$0`.** That is
-the only assumption under which their `used` values are derivable from the stated rates alone (the **recommended** `$1.50`/M extractor
-tokens, `$0.30`/GB-month). Those **included allowances are undecided** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2), and
-when they land the arithmetic moves: `used` is net of them, so storage at a 13.3 GB peak with a 1.3 GB included
-amount reads `$3.60`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not**
+the only assumption under which their `used` values are derivable from the stated rates alone (the owner-confirmed `$1.50`/M extractor
+tokens and `$0.50`/GB-month). Those **included allowances are undecided** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2), and
+when they land the arithmetic moves: `used` is net of them, so storage at an 8.0 GB peak with a 1.3 GB included
+amount reads `$3.35`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not**
 — those are what this document exists to settle.
 
 ⛔ **And the ingest gauge in S1 is drawn in its *target* state.** Until decisions 1–2 land, the extraction gauge ships
@@ -57,12 +57,12 @@ allowance, and it is not owner-confirmed either — which is why `[77]` keeps th
 │   ▓▓▓▓▓░░░░░     │   ▓▓▓▓▓▓▓▓░░     │   ▓▓▓▓▓▓▓▓▓▓                                  │
 │                  │                  │                                               │
 │  [7] cap  $10.00 │  [10] cap $5.00  │  [13] cap  $0.00                              │
-│      +6.67 M tok │      +16.7 GB    │      0 MB                                     │
+│      +6.67 M tok │      +10.0 GB    │      0 MB                                     │
 │      ≈103 docs   │                  │                                               │
 │  [8] used $4.60  │  [11] used $4.00 │  [14] used $0.00                              │
 │                  │  [12] holding    │  [15] graph capacity 102 MB                   │
-│                  │      13.1 GB     │       memory that could use it  321 MB        │
-│                  │      peak 13.3 GB│                                               │
+│                  │      7.8 GB      │       memory that could use it  321 MB        │
+│                  │      peak 8.0 GB │                                               │
 └──────────────────┴──────────────────┴───────────────────────────────────────────────┘
 ```
 
@@ -79,9 +79,9 @@ allowance, and it is not owner-confirmed either — which is why `[77]` keeps th
 | 7 | `cap $10.00` + `+6.67 M tokens` + `≈103 documents` |
 | 8 | `used $4.60` |
 | 9 | `included in your plan` — the floor label a gauge shows at zero (`USAGE-AND-OVERAGE.md` §5.1). In S1 that is the **Speed** gauge, whose `[13]` cap is `$0.00` — the sketch draws the value, not the floor label |
-| 10 | `cap $5.00` + `+16.7 GB` |
+| 10 | `cap $5.00` + `+10.0 GB` |
 | 11 | `used $4.00` |
-| 12 | `holding 13.1 GB · peak 13.3 GB` |
+| 12 | `holding 7.8 GB · peak 8.0 GB` |
 | 13 | `cap $0.00` + `0 MB` |
 | 14 | `used $0.00` |
 | 15 | `graph capacity 102 MB · memory that could use it 321 MB` |
@@ -188,7 +188,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 │                                                          │
 │  [30] cap $5.00                                          │
 │  [31] used $5.00                                         │
-│       +16.7 GB                                           │
+│       +10.0 GB                                           │
 │                                                          │
 │  [32] New data is not being accepted. Raise the cap.     │
 │                                                          │
@@ -338,7 +338,7 @@ actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is 
 > **Ingest** — `[70] turns your documents and agent sessions into memory.` `[71] Included: {X} tokens a month.`
 > `[72] Beyond that: $1.50 per million tokens.`
 >
-> **Store** — `[73] keeps everything you save.` `[74] Included: {X} GB.` `[75] Beyond that: $0.30 per GB-month,
+> **Store** — `[73] keeps everything you save.` `[74] Included: {X} GB.` `[75] Beyond that: $0.50 per GB-month,
 > billed on the highest amount you held during the period.`
 >
 > **Speed** — `[76] your most-used memory answers instantly.` `[77] Included: {X} MB.` `[78] Add capacity for more;
@@ -370,8 +370,8 @@ string to approve.
 | item | state |
 |---|---|
 | the three names (Ingest · Store · Speed) | **decided** (owner, 2026-11-25) |
-| rate — store $0.30/GB-month, speed $85/GB-month | **decided** |
-| rate — ingest $1.50/M extractor tokens | **recommended** — stated in `#14245`'s consolidated capacity spec; `#14275` is still **OPEN** and records it as awaiting the owner's word |
+| rate — store $0.50/GB-month, speed $100/GB-month | **decided** (owner, 2026-12-18, `#11758` comment `7854858829`) |
+| rate — ingest $1.50/M extractor tokens | **decided** (owner, 2026-12-18, `#14275` comment `7854859242`) |
 | storage billed on period peak · USD only · balance never expires · tier does not roll over | **decided** |
 | the `{X}` included amounts per tier | **open** — an owner decision, not an arithmetic one (`USAGE-AND-OVERAGE.md` §9 decisions 1 and 2; ingest also needs `#14275`) |
 | the ingest allowance shown in tokens vs documents | **open** — my recommendation is documents/sessions as the headline, tokens as the fine print |

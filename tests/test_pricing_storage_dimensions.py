@@ -1,11 +1,11 @@
 """#11758 — the two purchasable storage dimensions, per account, in the artifact.
 
-This file pins the DECISION RECORD on #11758 (comment 6807826749, the owner's
-"ok", 2026-11-08, to the packet in 6807281064) against the artifact, the loader
+This file pins the DECISION RECORD on #11758 (comment 7854858829, owner,
+2026-12-18; overrides comment 6807826749) against the artifact, the loader
 and the overage arithmetic:
 
     two purchasable dimensions per account, unlimited graphs —
-    stored data $0.30/GB-month, hot capacity $85/GB-month
+    stored data $0.50/GB-month, hot capacity $100/GB-month
 
 What it deliberately does NOT claim: that a free tenant is REFUSED at the
 included amount. The refusal is `tortoise/allowance_gate.py`, and since
@@ -71,9 +71,9 @@ class TestTheTwoDimensionsExist:
         assert pricing.STORAGE_DIMENSIONS == ("postgres_storage", "graph_storage")
 
     def test_rates_are_the_decision_record_rates(self):
-        """$0.30 stored, $85 hot — #11758 comment 6807826749, point 2."""
-        assert pricing.storage_overage_rate("postgres_storage") == pytest.approx(0.30)
-        assert pricing.storage_overage_rate("graph_storage") == pytest.approx(85.0)
+        """$0.50 stored, $100 hot — #11758 comment 7854858829 (owner, 2026-12-18)."""
+        assert pricing.storage_overage_rate("postgres_storage") == pytest.approx(0.50)
+        assert pricing.storage_overage_rate("graph_storage") == pytest.approx(100.0)
 
     def test_the_labels_are_the_customer_facing_words(self):
         dims = pricing.storage_dimensions()
@@ -254,7 +254,7 @@ class TestTheUnitTrap:
         """⛔ THE DIMENSION WHOSE UNIT FACTOR CARRIES REAL MONEY.
 
         `graph_storage` is denominated in DECIMAL MB, so its overage crosses a
-        factor of 1,000 before the $85/GB rate applies. Every other arithmetic
+        factor of 1,000 before the $100/GB rate applies. Every other arithmetic
         test in this file uses `postgres_storage`, whose factor is 1 — so
         without this case the MB→GB conversion could be wrong by 10^3–10^6 with
         the whole suite green (measured: changing `_bytes_per_unit('MB')` to
@@ -262,20 +262,20 @@ class TestTheUnitTrap:
         suite green).
 
         177 MB used against solo's 77 MB included = 100 MB over = 0.1 GB
-        at $85/GB-month = $8.50.
+        at $100/GB-month = $10.00.
         """
         from tortoise.metering import storage_overage_cost_usd
 
         over = storage_overage_cost_usd("solo", "graph_storage", 177)
         assert over["overage_quantity"] == pytest.approx(100.0)
         assert over["overage_gb"] == pytest.approx(0.1)
-        assert over["overage_cost_usd"] == pytest.approx(8.50)
+        assert over["overage_cost_usd"] == pytest.approx(10.00)
 
         # A full GB of hot capacity over the allowance is the rate itself — the
         # anchor that no factor error can survive.
         one_gb_over = storage_overage_cost_usd("solo", "graph_storage", 77 + 1000)
         assert one_gb_over["overage_gb"] == pytest.approx(1.0)
-        assert one_gb_over["overage_cost_usd"] == pytest.approx(85.0)
+        assert one_gb_over["overage_cost_usd"] == pytest.approx(100.0)
 
         # And under the allowance nothing is owed.
         under = storage_overage_cost_usd("solo", "graph_storage", 10)
@@ -427,9 +427,9 @@ class TestPerAccountNotPerGraph:
         from tortoise.metering import storage_overage_cost_usd
         result = storage_overage_cost_usd("solo", "postgres_storage",
                                           total_over_two_graphs)
-        # 6 GB against ONE 1 GB allowance = 5 GB over, at $0.30 — not 2 x 5 GB.
+        # 6 GB against ONE 1 GB allowance = 5 GB over, at $0.50 — not 2 x 5 GB.
         assert result["overage_gb"] == pytest.approx(5.0)
-        assert result["overage_cost_usd"] == pytest.approx(1.50)
+        assert result["overage_cost_usd"] == pytest.approx(2.50)
 
 
 # ── free refuses / paid bills — the BILLING semantics ──────────────────────

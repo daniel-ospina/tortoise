@@ -3058,7 +3058,7 @@ def get_graph_storage_reading(org_id: str) -> dict:
 
 # ── Postgres bytes lane: per-org STORED bytes from what we write (#12762) ────
 #
-# WHY. #11758 made stored data a purchasable dimension ($0.30/GB-month), but the
+# WHY. #11758 made stored data a purchasable dimension ($0.50/GB-month), but the
 # meter did not exist, so ``allowance_gate``'s ``postgres_storage`` dimension was
 # unarmable. #4492 had published the figure at DATABASE grain and recorded that a
 # per-org BYTE number "would be an ALLOCATION, not a measurement" — right about
