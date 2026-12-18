@@ -10363,9 +10363,19 @@ function claimIntentInFlight() {
                                 {wizardLocalLaneOn(leaf) && (
                                   harnessKey ? (
                                     <>
-                                      {keyModeToggleable && keyModePills}
-                                      {keyDisplayRow}
-                                      <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
+                                      {groupOwnsKeyAffordance(leaf, keyBlockLeaf, wizardLocalLaneKeyOwner) ? (
+                                        <>
+                                          {keyModeToggleable && keyModePills}
+                                          {keyDisplayRow}
+                                          <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
+                                        </>
+                                      ) : (
+                                        (keyBlockLeaf ?? wizardLocalLaneKeyOwner) !== null && (
+                                          <p className="dim small">
+                                            This uses the same organization API key as {harnessDisplayName(keyBlockLeaf ?? wizardLocalLaneKeyOwner)} in this setup. Create or paste it once to include it here too.
+                                          </p>
+                                        )
+                                      )}
                                       <p className="wizard-caption">{WIZARD_CAPTIONS.localSetup}</p>
                                       <WizardPromptCard
                                         text={localCaptureSetupText(leaf, harnessKey, wizardKeyMode)}

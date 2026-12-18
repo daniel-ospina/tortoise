@@ -172,6 +172,26 @@ test('#4880: the rendered wizard copy matches the committed snapshot', () => {
     'the Antigravity notes drifted from the snapshot')
   assert.deepEqual(snapshot.wizardLede, WIZARD_LEDE,
     'the connect-step lede copy drifted from the snapshot')
+  assert.equal(snapshot.frictionReportLine, FRICTION_REPORT_LINE,
+    'the friction-report cue drifted from the snapshot')
+  const oauthLocalSetup = {}
+  for (const leaf of HARNESS_OAUTH_FIRST) {
+    oauthLocalSetup[leaf] = {
+      included: localCaptureSetupText(leaf, KEY, 'included'),
+      separate: localCaptureSetupText(leaf, KEY, 'separate'),
+    }
+  }
+  assert.deepEqual(snapshot.oauthFirstLocalSetup, oauthLocalSetup,
+    'the OAuth-first optional local-capture prompts drifted from the snapshot')
+  assert.deepEqual(snapshot.oauthFirstNotes,
+    { oauth: OAUTH_FIRST_NOTES, local: LOCAL_CAPTURE_NOTES },
+    'the OAuth-first notes drifted from the snapshot')
+  const oauthOrgCheck = {}
+  for (const leaf of [...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt']) {
+    oauthOrgCheck[leaf] = wizardPromptText(leaf, 2, KEY, 'included', org)
+  }
+  assert.deepEqual(snapshot.oauthOrganizationCheck, oauthOrgCheck,
+    'the signed-in Organization check prompts drifted from the snapshot')
 })
 
 // ── 2. The surface set ─────────────────────────────────────────────────────

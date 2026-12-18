@@ -74,7 +74,7 @@ const ORIGIN = new URL(CANONICAL_MCP_URL).origin
 // enumerates the exact shipped skill set and satisfies `test_onboarding_variants.py`.
 function osNeutralSkillsBlock(targetDir, installerHarness) {
   return `Then install the Tortoise skills (${SKILLS_LIST}):\n`
-    + `Download each SKILL.md directly from https://app.premiselabs.co/skills/<name>/SKILL.md into ${targetDir}/<name>/SKILL.md (works on Windows, macOS, and Linux without bash; on macOS/Linux you may also run curl -fsSL ${SKILLS_INSTALL_URL} | bash -s -- --harness ${installerHarness}).`
+    + `Download each SKILL.md directly from https://app.premiselabs.co/skills/<name>/SKILL.md into ${targetDir}/<name>/SKILL.md (works on Windows, macOS, and Linux without bash; on macOS/Linux you may instead run curl -fsSL ${SKILLS_INSTALL_URL} | bash -s -- --harness ${installerHarness}, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).`
 }
 
 // Human-facing OAuth sign-in notes rendered under Block 1 for each OAuth-FIRST leaf.

@@ -44,7 +44,16 @@ follows after you run or paste it — nothing is installed into a skills dir.
 - You are a fresh agent pointed at a Tortoise organization and need to know
   how to reach its graph.
 
-### Hosted Antigravity with OAuth
+### Hosted OAuth-first harnesses (Antigravity, Codex, Claude Code, Cursor, Hermes)
+
+Antigravity, Codex CLI, Codex Desktop, Claude Code, Cursor, and Hermes connect
+over OAuth 2.1 and install the Tortoise skills keylessly in Tier 1 (owner
+Decisions 1A/2A, 2026-12-18). For any of them, follow the harness's
+OAuth-first section in §3b and skip the installer, local hooks and all
+API-key steps unless the human explicitly turns on the optional local capture
+lane. Never look up, use or request an API key for the hosted OAuth
+connection. A key already present on the machine may belong to another
+Organization.
 
 For the dashboard's MCP-only setup in Antigravity App, IDE or CLI, follow
 the Antigravity MCP-only instructions in §3b. Skip the installer, local
@@ -228,13 +237,18 @@ mode → teach-human fallback).
 
 ### One command first (preferred — #14607)
 
+> **OAuth-first harnesses (Antigravity, Codex CLI/Desktop, Claude Code, Cursor,
+> Hermes): start with the OAuth-first Tier-1 instructions in §3b instead.** The
+> installer below writes keyed/stdio configs; it is for Pi or an explicit
+> local-capture / keyed fallback.
+
 Before any of the hand-written steps below, try the installer. It does what the
 comparables do (installer + hooks + skill, with the MCP as the *deep* surface)
 and it **verifies with a live call** instead of leaving the agent to discover a
 broken config by failing to use it:
 
 ```bash
-tortoise onboard --harness pi        # claude | cursor | pi  (codex: see below)
+tortoise onboard --harness pi        # pi; claude | cursor only as keyed/local-capture fallback
 ```
 
 ⚠️ `--harness codex` is **refused by name**, not silently botched: Codex reads
@@ -447,7 +461,7 @@ Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`,
 each `SKILL.md` directly from
 `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS,
 and Linux without bash; on macOS/Linux you may also run
-`curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude`).
+`curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
 **Optional API-key fallback / local session capture (separate-key mode):**
 `tortoise onboard --harness claude` registers the credential-free stdio bridge
@@ -522,7 +536,7 @@ Validate the config was written (`claude mcp list` shows `tortoise`).
 { "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp" } } }
 ```
 
-Restart Cursor, open **Cursor Settings → Tools & MCP**, and click **Connect** / **Needs login** on Tortoise to sign in, pick your Organization, and click **Authorize**. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into `~/.cursor/skills/<name>/SKILL.md` by downloading each file directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS, and Linux without bash; on macOS/Linux you may also run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness cursor`).
+Restart Cursor, open **Cursor Settings → Tools & MCP**, and click **Connect** / **Needs login** on Tortoise to sign in, pick your Organization, and click **Authorize**. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into `~/.cursor/skills/<name>/SKILL.md` by downloading each file directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS, and Linux without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness cursor`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
 **Optional API-key fallback / local capture:** if using a static key instead of OAuth (committable project `.cursor/mcp.json` uses env indirection, never a literal key):
 
@@ -546,7 +560,7 @@ codex mcp login tortoise
 
 Sign in to Tortoise, pick your Organization, and click **Authorize**. On Windows, if credential-store/keyring errors appear, add `mcp_oauth_credentials_store = "file"` to `~/.codex/config.toml` and retry `codex mcp login tortoise`.
 
-**Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `/etc/codex/skills` (machine-wide admin location). Download the three `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may also run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`).
+**Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `/etc/codex/skills` (machine-wide admin location). Download the three `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
 **Optional API-key fallback / local capture (macOS/Linux):** if OAuth is unavailable on an older Codex build or when opting into local capture hooks, use `bearer_token_env_var = "TORTOISE_API_KEY"` (never paste literal keys into committed files):
 
