@@ -36,7 +36,7 @@ from collections.abc import Callable, Hashable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -15199,7 +15199,7 @@ def _gate_sdk_for(org: dict, resource: str):
     return _org_sdk_for_credential(org)
 
 
-def _raise_auth_quota_check_failed(error) -> None:
+def _raise_auth_quota_check_failed(error) -> NoReturn:
     """Map an unreadable stored-limit fault in AUTH to a structured 500 (#10136).
 
     The refusing resolver already logged at ERROR naming the field; this turns

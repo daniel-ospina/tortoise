@@ -552,8 +552,8 @@ def coerce_limit(value, field: str, *, default: int | None = None,
         return int(value)
     except (TypeError, ValueError, OverflowError):
         _logger.error(
-            "quota limit unreadable (fail-closed): team=%s field=%s value=%r",
-            org_id, field, value)
+            "quota limit unreadable (fail-closed): team=%s field=%s type=%s",
+            org_id, field, type(value).__name__)
         raise QuotaCheckError(
             f"team limit {field} unreadable ({value!r})",
             field=field, code=QUOTA_LIMIT_UNREADABLE_CODE) from None
