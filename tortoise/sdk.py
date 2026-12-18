@@ -6687,12 +6687,15 @@ def _drop_reserved_emit_props(props: dict) -> list[str]:
     ``self`` as their first parameter, so a ``self`` key raised ``TypeError`` at
     the relay — one frame BEFORE `_sanitize_props` could drop it (measured).
     """
-    _dropped = sorted(
-        _k for _k in props
-        if _k in _RESERVED_ENVELOPE_PROPS or _k in _RESERVED_EMIT_CALL_PROPS)
-    for _k in _dropped:
+    _reserved_names = frozenset(
+        (*_RESERVED_ENVELOPE_PROPS, *_RESERVED_EMIT_CALL_PROPS))
+    _dropped: set[str] = set()
+    for _k in _keys_matching_names(props, _reserved_names):
+        _name = _matching_name(_k, _reserved_names)
+        if _name is not None:
+            _dropped.add(_name)
         props.pop(_k)
-    return _dropped
+    return sorted(_dropped)
 
 
 def _with_folded_entity_name(name: str, props: dict) -> dict:
@@ -10090,6 +10093,81 @@ def _key_matches(key, name: str) -> bool:
         return True
 
 
+def _key_rendering_names(key) -> tuple[str, ...]:
+    """Both renderer names for one key (#12446), delegated to live.py's rule."""
+    from .live import _event_state_key_names
+
+    return _event_state_key_names(key)
+
+
+def _keys_matching_names(props, names) -> list:
+    """KEY OBJECTS in ``props`` that name any of ``names``, in any key shape.
+
+    The rendering half is :func:`keys_rendering_as` (live ``str(key)`` / journal
+    content / decoded bytes); the dict-lookup alias half is :func:`_key_matches`
+    (hash/``__eq__``). A literal ``name in props`` sees neither a `str` subclass
+    whose ``__hash__`` lies (#9649 review 13) nor one whose ``__str__`` or
+    ``__eq__`` differs (#12446).
+    """
+    wanted = frozenset(names)
+    if not wanted:
+        return []
+    matched = list(keys_rendering_as(props, wanted))
+    seen = {id(k) for k in matched}
+    for key, _ in _raw_items(props):
+        if id(key) in seen:
+            continue
+        if any(_key_matches(key, name) for name in wanted):
+            matched.append(key)
+            seen.add(id(key))
+    return matched
+
+
+def _matching_name(key, names) -> str | None:
+    """First name in ``names`` this key names (renderer union OR hash/eq)."""
+    rendered = _key_rendering_names(key)
+    for name in names:
+        if name in rendered:
+            return name
+    for name in names:
+        if _key_matches(key, name):
+            return name
+    return None
+
+
+def _rendered_names_present(props, names) -> set:
+    """The subset of ``names`` ``props`` carries, shape-independently (#12446)."""
+    wanted = frozenset(names)
+    present: set[str] = set()
+    if not wanted:
+        return present
+    for key in _keys_matching_names(props, wanted):
+        for name in wanted.intersection(_key_rendering_names(key)):
+            present.add(name)
+        for name in wanted - present:
+            if name not in present and _key_matches(key, name):
+                present.add(name)
+        if len(present) == len(wanted):
+            break
+    return present
+
+
+def _rendered_values_by_name(props, names) -> dict:
+    """First value per name present, over renderers and hash/eq aliases."""
+    wanted = frozenset(names)
+    out: dict = {}
+    for key, value in _raw_items(props):
+        rendered = _key_rendering_names(key)
+        for name in wanted:
+            if name in out:
+                continue
+            if name in rendered or _key_matches(key, name):
+                out[name] = value
+        if len(out) == len(wanted):
+            break
+    return out
+
+
 def _refuse_connector_coords_in_event_maps(props: dict) -> None:
     """#16527: reject connector replay coordinates nested in an `event` map.
 
@@ -10102,13 +10180,12 @@ def _refuse_connector_coords_in_event_maps(props: dict) -> None:
     if not isinstance(props, dict):
         return
     for _event_key, _nested in _raw_items(props):
-        if not _key_matches(_event_key, "event"):
+        if _matching_name(_event_key, ("event",)) is None:
             continue
         if not isinstance(_nested, dict):
             continue
         for _coord in ("targetObjectId", "sourceObjectId"):
-            if any(_key_matches(_k, _coord)
-                   for _k, _ in _raw_items(_nested)):
+            if _keys_matching_names(_nested, (_coord,)):
                 raise ValueError(
                     f"'{_coord}' is a server-managed connector replay "
                     "coordinate and cannot be set via props."
@@ -10251,11 +10328,11 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # loses a key). ``agent_id`` closes the reserved-key contract for any
     # future props surface (verified: no tenant tool declares it today —
     # it only appears as the server-side EventAPI construction arg).
-    for _reserved in _RESERVED_ACTOR_PROPS:
-        if _reserved in props:
-            _logger.warning(
-                "ignoring client-supplied %r on tenant props", _reserved)
-            props.pop(_reserved)
+    for _reserved_key in _keys_matching_names(props, _RESERVED_ACTOR_PROPS):
+        _reserved = _matching_name(_reserved_key, _RESERVED_ACTOR_PROPS)
+        _logger.warning(
+            "ignoring client-supplied %r on tenant props", _reserved)
+        props.pop(_reserved_key)
     # #2296 review: an `_emit_event`-owned name must never survive as a caller
     # prop. Python binds a `**props` key to a named parameter (or an explicit
     # keyword) AT THE CALL, so every door that splats caller props into
@@ -10291,7 +10368,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # the domain's default advice — "store it as a string" — would send the
     # caller straight into the belief guard's own refusal (#11702 cycle 22).
     for _key, _value in props.items():
-        if _key in _BELIEF_PROPS:
+        if _matching_name(_key, _BELIEF_PROPS) is not None:
             continue
         _reject_unrepresentable_number(_key, _value)
     # #2782: a MONEY value the reader would refuse must not be written either.
@@ -10373,7 +10450,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
         normalized_rendered_view(props, _VALUE_FIELDS, door="props"),
         stored=value_shapes, door="props")
     for key in ("sourcePath", "source_path"):
-        if key in props:
+        if _rendered_names_present(props, (key,)):
             raise ValueError(
                 f"{key!r} is a server-managed field and cannot be set via props."
             )
@@ -10400,7 +10477,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # the tier is written by the record's own producers (`TurnsRecorded` via
     # `record_projection._turn_row_statements`, the R1 delete demote via
     # `record_projection._tier_demote_statement`), never by a props bag.
-    if "cache_tier" in props:
+    if _rendered_names_present(props, ("cache_tier",)):
         raise ValueError(
             "'cache_tier' is the record's placement declaration, not a "
             "writable property: a caller prop cannot move a row between the "
@@ -10424,12 +10501,12 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # it as a LITERAL undeclared node property (measured). So the guard here stops
     # an undeclared server-ish key landing on a `:Source`, while the `__runId`
     # write is only reachable through `_upsert_source` (i.e. `create_source`).
-    if "__runId" in props or "_merge_run_id" in props:
+    if _rendered_names_present(props, ("__runId", "_merge_run_id")):
         raise ValueError(
             "'__runId'/'_merge_run_id' is a server-managed field and cannot be "
             "set via props."
         )
-    if "contains_session" in props:
+    if _rendered_names_present(props, ("contains_session",)):
         raise ValueError(
             "'contains_session' is a server-managed capture field and cannot "
             "be set via props."
@@ -10444,7 +10521,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # create_point/create_entity/create_event/update_point (bound before this
     # props passthrough runs), and the MCP tenant tools reject it at the
     # boundary — this reject is the fail-closed backstop for any other surface.
-    if "is_episodic" in props:
+    if _rendered_names_present(props, ("is_episodic",)):
         raise ValueError(
             "'is_episodic' is a server-managed field (quota discriminator) "
             "and cannot be set via props."
@@ -10471,7 +10548,8 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # (`_SERVER_MANAGED_EMBEDDING_MARKERS`); the notes it carries are the ones
     # this strip was introduced with (#8488 scope 1 for `embeddingText`, #5004
     # round-3/4 for the verbatim/preserved pair, #11821 P0 for the width).
-    _embed_identity_keys = set(props) & _SERVER_MANAGED_EMBEDDING_MARKERS
+    _embed_identity_keys = _rendered_names_present(
+        props, _SERVER_MANAGED_EMBEDDING_MARKERS)
     if _embed_identity_keys:
         raise ValueError(
             f"{sorted(_embed_identity_keys)} are server-managed embedding "
@@ -10487,7 +10565,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # HARD-REJECT, following the `embedding_preserved` precedent above: there is
     # no legitimate caller intent for this key, so a silent strip would let the
     # forgery pass unnoticed.
-    if "evidence_fold" in props:
+    if _rendered_names_present(props, ("evidence_fold",)):
         raise ValueError(
             "'evidence_fold' is a server-managed journal record flag and "
             "cannot be set via props."
@@ -10514,8 +10592,11 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # carries the name, so a future reorder of this function cannot reopen the
     # alias.
     from tortoise.record_projection import snake as _snake  # local: import weight
-    if any(isinstance(k, str) and _snake(k) == "baseline_system_default"
-           for k in props):
+    if (any(_snake(_rendered) == "baseline_system_default"
+            for _k, _ in _raw_items(props)
+            for _rendered in _key_rendering_names(_k))
+            or _rendered_names_present(
+                props, ("baseline_system_default", "baselineSystemDefault"))):
         raise ValueError(
             "'baseline_system_default' is a server-managed baseline-provision "
             "marker and cannot be set via props."
@@ -10539,7 +10620,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # adoption, replay `_stub=false` + `objectKind='other'`). The MCP boundary
     # (`_SERVER_MANAGED_PROPS`) refuses it BEFORE the write is attempted; this
     # is the fail-closed backstop for the direct SDK route.
-    if "_stub" in props:
+    if _rendered_names_present(props, ("_stub",)):
         raise ValueError(
             "'_stub' is a server-managed event-stub discriminator and cannot "
             "be set via props."
@@ -10555,7 +10636,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # intake); this is the fail-closed backstop for every other props surface
     # (`create_point`/`create_entity`/`update_*`). Hard-reject, never strip,
     # matching `_stub` above: there is no legitimate caller intent.
-    if "_stub_completion" in props:
+    if _rendered_names_present(props, ("_stub_completion",)):
         raise ValueError(
             "'_stub_completion' is a server-managed capture-completion "
             "discriminator and cannot be set via props."
@@ -10587,7 +10668,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # out of the recency/decay ordering, and the key rides the journal so every
     # rebuild would restore it. Same class and same hard-reject as
     # `_stub_completion` above; the ONE producer never re-enters this intake.
-    if "_ingestedAtStored" in props:
+    if _rendered_names_present(props, ("_ingestedAtStored",)):
         raise ValueError(
             "'_ingestedAtStored' is a server-managed journal discriminator and "
             "cannot be set via props."
@@ -10604,7 +10685,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # `k == "targetObjectId"`: a `str` subclass can override `__hash__` OR
     # `__eq__` so tests miss while JSON serializes the plain key the fold reads.
     for _connector_coord in ("targetObjectId", "sourceObjectId"):
-        if any(_key_matches(k, _connector_coord) for k in props):
+        if _keys_matching_names(props, (_connector_coord,)):
             raise ValueError(
                 f"'{_connector_coord}' is a server-managed connector replay "
                 "coordinate and cannot be set via props."
@@ -10649,7 +10730,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # writer re-enters. `credibility` stays gated: it is a DOCUMENTED input of
     # `create_point`/`mitigate_operator` (validated and accounted there), and
     # `create_point` pops its nested spelling below.
-    if reject_belief_props and "credibility" in props:
+    if reject_belief_props and _rendered_names_present(props, ("credibility",)):
         raise ValueError(
             "'credibility' is not a generic property — it is a documented "
             "input of create_point(credibility=…) and "
@@ -10676,8 +10757,8 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # readers stay total for data already stored
     # that way, and #11841 owns the wider audit of every belief writer.
     for _belief_key in _BELIEF_PROPS:
-        if _belief_key in props:
-            _belief_val = props[_belief_key]
+        for _belief_prop_key in _keys_matching_names(props, (_belief_key,)):
+            _belief_val = props[_belief_prop_key]
             if _belief_val is None:
                 continue
             # ⛔ Cycle 21: the CLASS refusal covers only values that are not
@@ -10734,8 +10815,18 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     _baseline_names = {"ep_alpha", "ep_beta", "baseline_set", "baseline_source",
                        "baseline_alpha", "baseline_beta",
                        "baseline_system_default"}
-    _baseline_props = [k for k in props
-                       if isinstance(k, str) and _snake(k) in _baseline_names]
+    _baseline_props = []
+    for _k, _ in _raw_items(props):
+        if not isinstance(_k, str):
+            continue
+        _rendered = _key_rendering_names(_k)
+        _hit = next(
+            (_r for _r in _rendered if _snake(_r) in _baseline_names), None)
+        if _hit is None:
+            _hit = next((_n for _n in sorted(_baseline_names)
+                         if _key_matches(_k, _n)), None)
+        if _hit is not None:
+            _baseline_props.append(_hit)
     if _baseline_props:
         raise ValueError(
             f"{_baseline_props} are baseline fields the dedicated writers "
@@ -10752,7 +10843,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # invalidate_factor_messages drop — resurrecting the #2422 ghost class
     # (the degenerate factor never re-runs to zero the stale sibling seed).
     # Route through invalidate_point()/supersede_point() instead.
-    if "outdated" in props:
+    if _rendered_names_present(props, ("outdated",)):
         raise ValueError(
             "'outdated' is a server-managed lifecycle flag — use "
             "invalidate_point() or supersede_point() to terminalize a claim."
@@ -10768,7 +10859,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # calls this boundary with no flags), and the MCP `tortoise_create_point`
     # route reaches the marker through exactly that `props` bag.
     for _class_key in (_claim_class.PROP, "claim_class"):
-        if reject_claim_class and _class_key in props:
+        if reject_claim_class and _rendered_names_present(props, (_class_key,)):
             raise ValueError(
                 f"{_class_key!r} is provenance, not a generic property — it is "
                 "written by create_point, not by an update door (#2351): no "
@@ -10797,7 +10888,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     _source_version_keys = [k for k in
                             ("sourceVersion", "sourceVersions",
                              "sourceVersionTransit", "extractedFromAll")
-                            if k in props]
+                            if _rendered_names_present(props, (k,))]
     if _source_version_keys:
         raise ValueError(
             f"{_source_version_keys} are server-managed provenance fields and "
@@ -10839,7 +10930,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # one home the REST and MCP doors share; duplicating either here is how
     # #13110's blanket `except Exception` turned the refusal into a message-less
     # 500 on `/v1/objects` and `/v1/points`.
-    _vocab_goal = lifecycle_props_by_rendering(props, ("goalState",)).get(
+    _vocab_goal = _rendered_values_by_name(props, ("goalState",)).get(
         "goalState")
     if _vocab_goal is not None:
         validate_goal_state(_vocab_goal)
@@ -10851,8 +10942,14 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     _refuse_inconsistent_goal_ending(props, surface="_sanitize_props",
                                      goal_ending=goal_ending,
                                      status_lands=status_lands)
-    if reject_id and "id" in props:
+    if reject_id and _rendered_names_present(props, ("id",)):
         raise ValueError("'id' is server-managed and cannot be set via props.")
+    if _rendered_names_present(props, ("span_start", "span_end")):
+        from tortoise.commit_schema import validate_span
+        _span_vals = _rendered_values_by_name(
+            props, ("span_start", "span_end"))
+        validate_span(_span_vals.get("span_start"),
+                      _span_vals.get("span_end"))
     return props
 
 
@@ -24083,9 +24180,12 @@ class TortoiseSDK:
         # could persist a half span, an inverted pair or a stringly-typed
         # offset — precisely the states `validate_span` declares impossible
         # (#5007 review P2: the invariant was commit-schema-only).
-        if "span_start" in props or "span_end" in props:
+        if _rendered_names_present(props, ("span_start", "span_end")):
             from tortoise.commit_schema import validate_span
-            validate_span(props.get("span_start"), props.get("span_end"))
+            _span_vals = _rendered_values_by_name(
+                props, ("span_start", "span_end"))
+            validate_span(_span_vals.get("span_start"),
+                          _span_vals.get("span_end"))
         # #5359: the validity window is a CLOSED interval. A caller-supplied
         # inverted pair (`validTo < validFrom`) used to persist verbatim, cover
         # NO instant, and make the point unreachable from every temporal query
@@ -31205,9 +31305,12 @@ class TortoiseSDK:
         # update may not leave a half span, an inverted pair or an
         # out-of-range offset on the node. The pair is all-or-nothing, so an
         # update that moves one edge of the span passes BOTH edges.
-        if "span_start" in props or "span_end" in props:
+        if _rendered_names_present(props, ("span_start", "span_end")):
             from tortoise.commit_schema import validate_span
-            validate_span(props.get("span_start"), props.get("span_end"))
+            _span_vals = _rendered_values_by_name(
+                props, ("span_start", "span_end"))
+            validate_span(_span_vals.get("span_start"),
+                          _span_vals.get("span_end"))
         # #5359: refuse an inverted validity window BEFORE the write. An update
         # may move only ONE edge, so the caller's bound is merged with the
         # STORED opposite bound first (the declaration's own scope note,
@@ -71490,9 +71593,12 @@ class TortoiseSDK:
         # exact states `validate_span` declares impossible. Checked ONCE,
         # before the per-label loop, because that loop visits every label
         # with the SAME props dict.
-        if "span_start" in props or "span_end" in props:
+        if _rendered_names_present(props, ("span_start", "span_end")):
             from tortoise.commit_schema import validate_span
-            validate_span(props.get("span_start"), props.get("span_end"))
+            _span_vals = _rendered_values_by_name(
+                props, ("span_start", "span_end"))
+            validate_span(_span_vals.get("span_start"),
+                          _span_vals.get("span_end"))
         proj = self._get_proj()
         # #5026/D10 (B6, third door — #5135): the retired document fields must
         # not re-enter through THIS generic surface either. `_sanitize_props`

@@ -153,6 +153,7 @@ _EITHER_REFUSAL = (
     r"|not a legal value on an :Event"
     r"|not an exact `str`"
     r"|CONFLICTING status write"
+    r"|server-managed lifecycle flag"
     r"|decision state refused)"
 )
 
@@ -1106,7 +1107,10 @@ class TestTheEventApiDoor:
                 return "outdated"
 
         eid = _event(sdk, name="AliasOutdated")
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        # #12446: the tail gate is now shape-independent, so the rendered alias
+        # is refused at intake with the SAME sentence as the plain spelling
+        # (before it reached the :Event arm).
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             sdk.update_knowledge(eid, **{_KeyOutdated("x"): True})
         assert "outdated" not in _props(sdk, eid)
 
