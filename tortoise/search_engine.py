@@ -2540,6 +2540,12 @@ UNREADABLE_EMBEDDINGS = "unreadable_embeddings"
 #: read as a healthy run — a keyword-only read is not a hybrid read (#2952).
 NO_QUERY_VECTOR = "no_query_vector"
 
+#: #16684 — leg-trace reason recorded when the interactive query embed did not
+#: finish within its bounded wait budget (``embed_seam.QUERY_EMBED_BUDGET_S``,
+#: capped by remaining read budget). The dense leg declined rather than blowing
+#: the transport wait bound; it is never a silent keyword-only fallback (#13108).
+QUERY_EMBED_BUDGET_EXCEEDED = "query_embed_budget_exceeded"
+
 
 # ── #4999: the vector leg's MECHANISM (index vs scan) ───────────────────────
 # Both the HNSW-index path and the brute-force full scan recorded an
