@@ -13181,6 +13181,7 @@ async def get_current_org(request: Request) -> dict:
     from tortoise.supabase_control import is_supabase_enabled
     if is_supabase_enabled():
         return await _get_current_org_supabase(request, token)
+    from tortoise.quota import QuotaCheckError, coerce_limit
     try:
         sdk = _make_sdk(namespace="registry")
         from datetime import datetime as _dt
@@ -13391,11 +13392,19 @@ async def get_current_org(request: Request) -> dict:
         # (per-org billing; tier limits come from pricing.json)
         org_dict = {"org_id": org_id, "key_id": key_id, "tier": tier,
                 # max_users: preserve None from pricing (Team tier = unlimited)
-                "max_users": mu if mu is not None else lim["max_users_per_team"],
-                "max_graphs": mg if mg is not None else lim["max_graphs_per_team"],
+                "max_users": coerce_limit(
+                    mu, "max_users", default=lim["max_users_per_team"],
+                    org_id=org_id),
+                "max_graphs": coerce_limit(
+                    mg, "max_graphs", default=lim["max_graphs_per_team"],
+                    org_id=org_id),
                 # points counter counts graph nodes → max_graph_nodes (#310 GAP-B)
-                "max_points": int(mp) if mp is not None else lim["max_graph_nodes"],
-                "max_api_keys": int(mak) if mak is not None else lim["max_api_keys"],
+                "max_points": coerce_limit(
+                    mp, "max_points", default=lim["max_graph_nodes"],
+                    org_id=org_id),
+                "max_api_keys": coerce_limit(
+                    mak, "max_api_keys", default=lim["max_api_keys"],
+                    org_id=org_id),
                 # #4010: sessions are UNLIMITED for every tier — the flat
                 # 1000 was an inherited code fallback, never a ratified cap
                 # (see the module comment in tortoise/quota.py). `_ms` (the
@@ -13449,6 +13458,8 @@ async def get_current_org(request: Request) -> dict:
         return aliased
     except HTTPException:
         raise
+    except QuotaCheckError as e:
+        _raise_auth_quota_check_failed(e)
     except Exception:
         raise HTTPException(status_code=500, detail="Auth error")  # noqa: B904
 
@@ -13464,6 +13475,7 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
     additive-orgs-read failure (0015 suspended_at/flagged_at) degrades to a
     200 with safe defaults (un-suspended/un-flagged), logged at WARNING.
     """
+    from tortoise.quota import QuotaCheckError
     from tortoise.supabase_control import (
         get_control_plane,
         resolve_api_key,
@@ -13561,6 +13573,8 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         return aliased
     except HTTPException:
         raise
+    except QuotaCheckError as e:
+        _raise_auth_quota_check_failed(e)
     except Exception:
         raise HTTPException(status_code=500, detail="Auth error")  # noqa: B904
 
@@ -13780,18 +13794,22 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     # fail OPEN.
     _gate_limits = await _cp_offload(
         lambda: _org_node_sync_limits(org_id), op="org_node_limits")
+    from tortoise.quota import coerce_limit
     org = {
         "org_id": org_id, "tier": _eff_tier, "membership_role": _membership_role_for(memberships, org_id),
-        "max_users": (lim["max_users_per_team"] if _grace_degraded
-                      else (row.get("max_users") or lim["max_users_per_team"])),
-        "max_graphs": (lim["max_graphs_per_team"] if _grace_degraded
-                       else (row.get("max_graphs") or lim["max_graphs_per_team"])),
-        "max_points": (int(lim["max_graph_nodes"]) if _grace_degraded
-                       else (int(_mp) if _mp is not None else lim["max_graph_nodes"])),
+        "max_users": coerce_limit(
+            lim["max_users_per_team"] if _grace_degraded else row.get("max_users"),
+            "max_users", default=lim["max_users_per_team"], org_id=org_id),
+        "max_graphs": coerce_limit(
+            lim["max_graphs_per_team"] if _grace_degraded else row.get("max_graphs"),
+            "max_graphs", default=lim["max_graphs_per_team"], org_id=org_id),
+        "max_points": coerce_limit(
+            lim["max_graph_nodes"] if _grace_degraded else _mp,
+            "max_points", default=lim["max_graph_nodes"], org_id=org_id),
         "max_api_keys": (lim["max_api_keys"] if _grace_degraded
-                         else (_gate_limits["max_api_keys"]
-                               if _gate_limits.get("max_api_keys") is not None
-                               else lim["max_api_keys"])),
+                         else coerce_limit(
+                             _gate_limits.get("max_api_keys"), "max_api_keys",
+                             default=lim["max_api_keys"], org_id=org_id)),
         # #4010: sessions are unlimited for every tier — no cap of any kind,
         # so the resolved value is always the explicit None (the pre-#4010
         # `DEFAULT_MAX_SESSIONS` fallback is deleted, not relocated).
@@ -15005,7 +15023,11 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
         return org
     # Session JWT (eyJ...) — verify + resolve the user's org.
     user = await get_current_user(request)
-    org = await _session_user_org(request, user)
+    from tortoise.quota import QuotaCheckError
+    try:
+        org = await _session_user_org(request, user)
+    except QuotaCheckError as e:
+        _raise_auth_quota_check_failed(e)
     # #1511: the session user is attached so key-minting endpoints can
     # record who minted (created_by = user UUID, enabling the session
     # exchange); the key-auth/override branches return before this, so
@@ -15175,6 +15197,23 @@ def _gate_sdk_for(org: dict, resource: str):
     # the historical `namespace=org_id` open. ONE owner for that decision —
     # re-deriving it here is how the gate counted the demoted graph.
     return _org_sdk_for_credential(org)
+
+
+def _raise_auth_quota_check_failed(error) -> None:
+    """Map an unreadable stored-limit fault in AUTH to a structured 500 (#10136).
+
+    The refusing resolver already logged at ERROR naming the field; this turns
+    the failure into ``{code, field, message}`` instead of the opaque
+    ``{"detail": "Auth error"}`` the generic auth wrapper used to return.
+    """
+    detail = {
+        "code": getattr(error, "code", None) or "quota_check_failed",
+        "message": str(error),
+    }
+    field = getattr(error, "field", None)
+    if field is not None:
+        detail["field"] = field
+    raise HTTPException(status_code=500, detail=detail)
 
 
 def _raise_quota_check_failed(org_id: str | None, resource: str,
@@ -25384,14 +25423,16 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
     # puts the RPC's count on public.api_key_slot_count (the ONE SQL
     # declaration of this predicate) and gives its revoke-target scan the
     # same expiry arm. No cap lane omits the expiry axis any more.
-    from tortoise.quota import _count_resource
+    from tortoise.quota import _count_resource, coerce_limit
     from tortoise.supabase_control import (
         KeyCapRefusal,
         get_control_plane,
         is_supabase_enabled,
         mint_provisioned_key,
     )
-    max_keys = _org_node_sync_limits(org_id).get("max_api_keys")
+    max_keys = coerce_limit(
+        _org_node_sync_limits(org_id).get("max_api_keys"), "max_api_keys",
+        default=None, org_id=org_id)
     if max_keys is not None:
         count = _count_resource(org_id, "api_keys")
         # #4355 ``cap_slot_credit``: the replacement-aware rotate primitive
@@ -25404,7 +25445,7 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
         # charged. Every other caller (plain mint, per-graph mint, rotate's
         # plain sibling) keeps the unmodified `count >= max_keys` gate, which
         # is what keeps a plain POST /v1/team/keys 402ing at N/N.
-        if count - cap_slot_credit >= int(max_keys):
+        if count - cap_slot_credit >= max_keys:
             raise _KeyCapExceeded()
 
     # C4 (#2113) ACL seam — fires for graph-bound mints BEFORE the key write
@@ -28745,13 +28786,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 detail=f"Quota check failed ({_ref}). Quote the reference if "
                        f"you report this.") from e
         max_points = org.get("max_points")
-        if max_points is None:
-            # #1859 P3-2 review (P4): the dict builders now guarantee
-            # max_points; a legacy dict must fall back to the plan's node
-            # cap, never an arbitrary 1000 (which would mask an explicit 0
-            # override at enforce_org_limit).
-            from tortoise.pricing import tier_limits as _tl
-            max_points = _tl(org.get("tier") or "free").get("max_graph_nodes")
+        from tortoise.pricing import tier_limits as _tl
+        from tortoise.quota import coerce_limit
+        max_points = coerce_limit(
+            max_points, "max_points",
+            default=_tl(org.get("tier") or "free").get("max_graph_nodes"),
+            org_id=org.get("org_id"))
         if count + est > max_points:
             # #2335 WI-1c: the quota-refusal is a structured record — est-at-
             # refusal / count / max / tier — the hosted-low proxy for the
@@ -33932,19 +33972,13 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         # never a pass. A limit whose absence cannot change any decision (an
         # unlimited one) is not worth a refusal.
         # ⚠️ What that means for THIS lane, stated so the two are not conflated:
-        # the gate validates the dict it is GIVEN, and this lane's dependency
-        # (`get_current_org_gated`) coerces `max_points` with `int(mp)` before
-        # the handler ever runs — so a corrupt STORED value fails earlier, in
-        # auth, as an unnamed 500 (`"Auth error"` on the Supabase lane). That is
-        # the resolver's gap, tracked as #10136; it is NOT closed by this gate.
-        # WHICH lanes hand the gate a raw value — and which do their own
-        # `int(...)` and so stay unnamed — is stated ONCE, in
-        # `quota.enforce_org_limit`'s SCOPE note. Do not restate the inventory
-        # here: copies of it drifted apart repeatedly inside this very change
-        # (this one claimed create_graph / invite reached the gate, which they
-        # never do — create_graph calls its own `int(max_graphs)` and
-        # invite_to_org reads no limit at all — while `quota`'s copy denied it
-        # for key-mint, the one lane that really does arrive raw).
+        # the gate validates the dict it is GIVEN. #10136 moved every
+        # stored-limit reader onto one coercion helper (`quota.coerce_limit`),
+        # so a corrupt stored value is refused by field name in the resolver and
+        # this auth wrapper maps it to a structured 500 — the gate's own check
+        # stays as defense-in-depth for a limits dict handed straight in. The
+        # inventory lives ONCE in `quota.enforce_org_limit`'s SCOPE note; do
+        # not restate it here.
         #
         # #4051 — the org points gate. It enforces the org's OWN `max_points`:
         # the value this handler's sole dependency (`get_current_org_gated`)
@@ -36754,14 +36788,18 @@ def _ensure_not_suspended(org_row: dict | None) -> None:
 def _effective_max_users(org: dict) -> int | None:
     """Stored ``max_users``, or the effective tier's cap once the lazy
     past_due grace degrade applies (#8893). ``None`` still means unlimited
-    (Team tier) in the registry contract when the org is not degraded."""
+    (Team tier) in the registry contract when the org is not degraded.
+    #10136: an unreadable stored cap is refused by field name, never int()-crashed."""
     from tortoise.billing import effective_tier
     from tortoise.pricing import tier_limits
+    from tortoise.quota import coerce_limit
     base_tier = org.get("tier") or "free"
     tier = effective_tier({**org, "tier": base_tier})
     if tier != base_tier:
-        return tier_limits(tier).get("max_users_per_team")
-    return org.get("max_users")
+        return coerce_limit(tier_limits(tier).get("max_users_per_team"),
+                             "max_users", org_id=org.get("org_id") or org.get("id"))
+    return coerce_limit(org.get("max_users"), "max_users", default=None,
+                        org_id=org.get("org_id") or org.get("id"))
 
 
 def _org_limits_from_node(org_node: dict) -> dict:
@@ -36785,16 +36823,25 @@ def _org_limits_from_node(org_node: dict) -> dict:
     mak = org_node.get("max_api_keys")
     if tier != base_tier:
         mu = mg = mp = mak = None
+    from tortoise.quota import coerce_limit
+    _org_id = org_node.get("org_id") or org_node.get("id")
     return {
         "org_id": org_node["id"],
         "tier": tier,
         # max_users/max_graphs: preserve None (unlimited, Team tier) and
         # fall back to tier_limits when missing (also None for Team tier).
-        "max_users": mu if mu is not None else lim["max_users_per_team"],
-        "max_graphs": mg if mg is not None else lim["max_graphs_per_team"],
+        # #10136: every stored value is coerced here — the ONE limits builder
+        # for the raw-node lane (`create_graph` / `_mint_key`) — so an
+        # unreadable value is a named QuotaCheckError, never a bare int() crash.
+        "max_users": coerce_limit(
+            mu, "max_users", default=lim["max_users_per_team"], org_id=_org_id),
+        "max_graphs": coerce_limit(
+            mg, "max_graphs", default=lim["max_graphs_per_team"], org_id=_org_id),
         # points counter counts graph nodes → max_graph_nodes (#310 GAP-B)
-        "max_points": mp if mp is not None else lim["max_graph_nodes"],
-        "max_api_keys": mak if mak is not None else lim["max_api_keys"],
+        "max_points": coerce_limit(
+            mp, "max_points", default=lim["max_graph_nodes"], org_id=_org_id),
+        "max_api_keys": coerce_limit(
+            mak, "max_api_keys", default=lim["max_api_keys"], org_id=_org_id),
         # #4010: sessions are unlimited for every tier — the stored value is
         # deliberately NOT honoured as a cap (see quota.resolve_org_limits).
         "max_sessions": None,
@@ -37914,7 +37961,7 @@ async def _graph_quota_gate(org: dict) -> None:
             status_code=500,
             detail=(f"Quota check failed ({ref}). Nothing was created; quote "
                     "the reference if you report this.")) from None
-    if count >= int(max_graphs):
+    if count >= max_graphs:
         raise HTTPException(
             status_code=409,
             headers={"X-Graph-Quota": f"{count}/{max_graphs}"},
@@ -38058,7 +38105,7 @@ def _provision_graph(org: dict, name: str,
                             "graph was attempted; if it still appears in your "
                             "graph list, quote the reference when you report "
                             "this.")) from None
-            if after > int(max_graphs):
+            if after > max_graphs:
                 _rollback_graph(org["id"], graph)
                 graph = None  # rolled back — the except must not re-delete
                 raise HTTPException(
@@ -42215,7 +42262,7 @@ async def accept_invite(body: dict, request: Request,
                 "MATCH (m:Membership {org_id:$tid, status:'active'}) RETURN count(m)",
                 params={"tid": invite["org_id"]},
             ).result_set[0][0]
-            if _cap_active >= int(_cap_max):
+            if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
                     detail=with_limit_contact("Member limit reached — upgrade to invite more"))
@@ -42703,7 +42750,7 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
                 "MATCH (m:Membership {org_id:$tid, status:'active'}) RETURN count(m)",
                 params={"tid": org_id},
             ).result_set[0][0]
-            if _cap_active >= int(_cap_max):
+            if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
                     detail=with_limit_contact("Member limit reached — upgrade to invite more"))
@@ -43262,7 +43309,7 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
                 "MATCH (m:Membership {org_id:$tid, status:'active'}) RETURN count(m)",
                 params={"tid": org_id},
             ).result_set[0][0]
-            if _cap_active >= int(_cap_max):
+            if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
                     detail=with_limit_contact("Member limit reached — upgrade to invite more"))
@@ -45755,8 +45802,16 @@ async def import_org(org_id: str, request: Request,
     max_points = org_node.get("max_points")
     if max_points is None:
         max_points = org_node.get("graph_size_cap")
-    if _eff_tier != _base_tier or max_points is None:
-        max_points = _tier_limits(_eff_tier).get("max_graph_nodes")
+    from tortoise.quota import coerce_limit
+    if _eff_tier != _base_tier:
+        max_points = coerce_limit(
+            _tier_limits(_eff_tier).get("max_graph_nodes"), "max_points",
+            org_id=org_id)
+    else:
+        max_points = coerce_limit(
+            max_points, "max_points",
+            default=_tier_limits(_eff_tier).get("max_graph_nodes"),
+            org_id=org_id)
     if max_points is not None and parsed["payload"].get("node_count", 0) > max_points:
         raise HTTPException(
             status_code=413,

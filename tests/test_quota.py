@@ -12,6 +12,7 @@ from tortoise.quota import (
     QUOTA_REFUSAL_CODE,
     QuotaCheckError,
     QuotaExceededError,
+    coerce_limit,
     count_org_usage,
     enforce_org_limit,
     quota_refusal_payload,
@@ -424,6 +425,172 @@ class TestNonePreservation:
         assert limits["max_points"] == 10000
         assert limits["max_api_keys"] == 2
         assert limits["max_sessions"] is None  # unlimited (#4010)
+
+
+class TestUnreadableStoredLimits:
+    """#10136: a stored limit that is PRESENT but unreadable is a named data
+    fault at every reader (resolver and writer) — never a bare int() crash and
+    never a silent pricing fallback. Missing (None) keeps its pricing default;
+    a readable value is unchanged."""
+
+    def test_coerce_limit_contract(self, caplog):
+        import logging
+        assert coerce_limit(None, "max_points", default=10) == 10
+        assert coerce_limit("7", "max_points", default=10) == 7
+        assert coerce_limit(True, "max_users") == 1
+        assert coerce_limit(0, "max_points", default=10) == 0
+        for bad in ("unreadable", "1000.0", float("inf")):
+            with pytest.raises(QuotaCheckError) as ei:
+                coerce_limit(bad, "max_points", default=10, org_id="team-1")
+            assert "max_points" in str(ei.value)
+            assert "unreadable" in str(ei.value)
+            assert ei.value.field == "max_points"
+            assert ei.value.code == "quota_limit_unreadable"
+        errors = [r.getMessage() for r in caplog.records
+                  if r.levelno >= logging.ERROR]
+        assert any("field=max_points" in m for m in errors), errors
+
+    def test_resolve_org_limits_registry_refuses_corrupt_field(self, reg_sdk):
+        tid = _find_org_id(reg_sdk)
+        base = {"max_users": 5, "max_graphs": 5, "max_points": 100,
+                "max_api_keys": 5}
+        for field_name in base:
+            vals = dict(base, id=tid)
+            vals[field_name] = "unreadable"
+            reg_sdk._get_registry().query(
+                "MATCH (t:Team {id:$id}) SET t.max_users=$max_users, "
+                "t.max_graphs=$max_graphs, t.max_points=$max_points, "
+                "t.max_api_keys=$max_api_keys",
+                params=vals,
+            )
+            with pytest.raises(QuotaCheckError, match=field_name) as ei:
+                resolve_org_limits(tid)
+            assert ei.value.field == field_name
+        # missing -> pricing fallback, readable -> unchanged (contract halves)
+        vals = {"id": tid, "max_users": None, "max_graphs": None,
+                "max_points": None, "max_api_keys": None}
+        reg_sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_users=$max_users, "
+            "t.max_graphs=$max_graphs, t.max_points=$max_points, "
+            "t.max_api_keys=$max_api_keys",
+            params=vals,
+        )
+        limits = resolve_org_limits(tid)
+        assert limits["max_points"] == 10000
+        assert limits["max_api_keys"] == 2
+
+    def test_org_limits_from_node_names_corrupt_field(self):
+        from tortoise.hosted_api import _org_limits_from_node
+        base = {"id": "t", "tier": "free", "max_users": 5,
+                "max_graphs": 5, "max_points": 100, "max_api_keys": 5}
+        for field_name in ("max_users", "max_graphs", "max_points",
+                           "max_api_keys"):
+            node = dict(base, **{field_name: "unreadable"})
+            with pytest.raises(QuotaCheckError, match=field_name) as ei:
+                _org_limits_from_node(node)
+            assert ei.value.field == field_name
+        # missing keeps pricing defaults
+        limits = _org_limits_from_node({"id": "t", "tier": "free"})
+        assert limits["max_points"] == 10000
+
+    def test_graph_quota_gate_refuses_corrupt_max_graphs(self):
+        import asyncio
+
+        from tortoise.hosted_api import _graph_quota_gate
+        with pytest.raises(QuotaCheckError, match="max_graphs") as ei:
+            asyncio.run(_graph_quota_gate(
+                {"id": "t", "tier": "free", "max_graphs": "unreadable"}))
+        assert ei.value.field == "max_graphs"
+
+    def test_mint_key_refuses_corrupt_max_api_keys(self, monkeypatch):
+        import tortoise.hosted_api as ha
+        monkeypatch.setattr(
+            ha, "_org_node_sync_limits",
+            lambda _oid: {"max_api_keys": "unreadable"})
+        with pytest.raises(QuotaCheckError, match="max_api_keys") as ei:
+            ha._mint_key("team-1")
+        assert ei.value.field == "max_api_keys"
+
+    def test_effective_max_users_refuses_corrupt_stored_seat_cap(self):
+        from tortoise.hosted_api import _effective_max_users
+        with pytest.raises(QuotaCheckError, match="max_users") as ei:
+            _effective_max_users({"id": "t", "tier": "pro",
+                                  "max_users": "unreadable"})
+        assert ei.value.field == "max_users"
+        assert _effective_max_users(
+            {"id": "t", "tier": "team", "max_users": None}) is None
+
+    def test_oauth_quota_fields_refuses_corrupt_limit_by_field(self):
+        from tortoise.oauth import _quota_fields
+        with pytest.raises(QuotaCheckError, match="max_points") as ei:
+            _quota_fields(None, {"id": "t", "tier": "free",
+                                 "max_users": 1, "max_graphs": 1,
+                                 "max_points": "unreadable"})
+        assert ei.value.field == "max_points"
+        # missing keeps the existing pricing fallback (not a corrupt path)
+        assert _quota_fields(None, {"id": "t", "tier": "free"})[
+            "max_points"] == 10000
+
+    def test_registry_auth_wrapper_maps_corrupt_limit_to_structured_refusal(
+            self, reg_sdk, monkeypatch):
+        import asyncio
+
+        from starlette.datastructures import Headers
+        from starlette.requests import Request
+
+        import tortoise.hosted_api as ha
+        import tortoise.supabase_control as sc
+        org = reg_sdk._org_create(name="quota-10136")
+        tid = org["id"]
+        api_key = reg_sdk._apikey_create(tid, "user-10136")["api_key"]
+        reg_sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_points = 'unreadable'",
+            params={"id": tid})
+        monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
+        monkeypatch.setattr(ha, "_make_sdk", lambda *a, **k: reg_sdk)
+        monkeypatch.setattr(ha, "first_api_call_pending", lambda _oid: False)
+        monkeypatch.setattr(ha, "last_used_due", lambda _kid: False)
+
+        async def _noop(*_a, **_k):
+            return None
+        monkeypatch.setattr(ha, "_abuse_post_auth", _noop)
+        request = Request({
+            "type": "http", "method": "GET", "path": "/v1/sessions",
+            "query_string": b"",
+            "headers": Headers({"Authorization": f"Bearer {api_key}"}).raw,
+        })
+        with pytest.raises(Exception) as ei:
+            asyncio.run(ha.get_current_org(request))
+        assert ei.type.__name__ == "HTTPException"
+        assert ei.value.status_code == 500
+        detail = ei.value.detail
+        assert isinstance(detail, dict), detail
+        assert detail["code"] == "quota_limit_unreadable"
+        assert detail["field"] == "max_points"
+
+    def test_sdk_membership_create_refuses_corrupt_max_users(self, reg_sdk):
+        org = reg_sdk._org_create(name="quota-10136-members")
+        tid = org["id"]
+        reg_sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_users = 'unreadable'",
+            params={"id": tid})
+        with pytest.raises(QuotaCheckError, match="max_users") as ei:
+            reg_sdk._membership_create(tid, "user-10136", "member")
+        assert ei.value.field == "max_users"
+
+    def test_sdk_signup_token_recover_refuses_corrupt_max_api_keys(
+            self, reg_sdk, monkeypatch):
+        monkeypatch.setattr(
+            reg_sdk, "_signup_token_lookup",
+            lambda _tok: {"org_id": "org-10136", "revoked_at": None})
+        monkeypatch.setattr(
+            reg_sdk, "_org_get",
+            lambda _oid: {"id": "org-10136", "tier": "free",
+                          "deleted_at": None,
+                          "max_api_keys": "unreadable"})
+        with pytest.raises(QuotaCheckError, match="max_api_keys") as ei:
+            reg_sdk._signup_token_recover("st_" + "9" * 64)
+        assert ei.value.field == "max_api_keys"
 
 
 # ── #947 (epic #909 slice 2): sessions branch + is_episodic + constants ──

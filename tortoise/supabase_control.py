@@ -1301,7 +1301,7 @@ def resolve_api_key(cp, token: str) -> dict | None:
     # #1082 PR2: anon-ceiling derivation at the auth boundary — an
     # unclaimed zero-email org resolves to the reduced ``anon`` tier until
     # claimed (owner user_id linked). Fail-open to stored tier on error.
-    from tortoise.quota import derived_tier
+    from tortoise.quota import coerce_limit, derived_tier
     base_tier = derived_tier({**org_row, "id": org_id})
     # #8893: lazy grace resolution at the auth boundary (plan 310 §2):
     # past_due past grace_until degrades the effective tier to free. The
@@ -1357,15 +1357,21 @@ def resolve_api_key(cp, token: str) -> dict | None:
         # max_users/max_graphs: preserve None (unlimited, Team tier) and fall
         # back to pricing when the column is missing (mirrors registry path).
         # anon tier overrides BOTH stored and pricing (reduced caps bind).
-        "max_users": (lim["max_users_per_team"] if cap_override
-                      else (max_users if max_users is not None else lim["max_users_per_team"])),
-        "max_graphs": (lim["max_graphs_per_team"] if cap_override
-                       else (max_graphs if max_graphs is not None else lim["max_graphs_per_team"])),
+        # #10136: every stored limit is coerced through the one helper — a
+        # present-but-unreadable value is a named QuotaCheckError, never a
+        # bare int() crash in auth.
+        "max_users": coerce_limit(
+            lim["max_users_per_team"] if cap_override else max_users,
+            "max_users", default=lim["max_users_per_team"], org_id=org_id),
+        "max_graphs": coerce_limit(
+            lim["max_graphs_per_team"] if cap_override else max_graphs,
+            "max_graphs", default=lim["max_graphs_per_team"], org_id=org_id),
         # points counter counts graph nodes → max_points override with
         # graph_size_cap fallback (#310 GAP-B; #1859 P3-2); anon tier and
         # an expired past_due grace both force the reduced node cap.
-        "max_points": (int(lim["max_graph_nodes"]) if cap_override
-                       else (int(max_points) if max_points is not None else lim["max_graph_nodes"])),
+        "max_points": coerce_limit(
+            lim["max_graph_nodes"] if cap_override else max_points,
+            "max_points", default=lim["max_graph_nodes"], org_id=org_id),
         # 0006 orgs has no max_api_keys column — pricing resolves it.
         # #4010: sessions are UNLIMITED for every tier; max_sessions has no
         # column either, and no constant supplies one.
@@ -2666,18 +2672,19 @@ def invitation_accept(cp, token: str, user_id: str,
                 "requires a paid plan to join"),
             status=402)
     lim = tier_limits(tier)
-    max_users = (lim.get("max_users_per_team") if grace_degraded
-                 else org.get("max_users"))
-    if max_users is None:
-        max_users = lim.get("max_users_per_team")
-    if max_users is not None:
+    from tortoise.quota import coerce_limit
+    _max_users = coerce_limit(
+        lim.get("max_users_per_team") if grace_degraded else org.get("max_users"),
+        "max_users", default=lim.get("max_users_per_team"),
+        org_id=inv["org_id"])
+    if _max_users is not None:
         member_count = cp.query(
             "org_memberships",
             select=["id"],
             filters=[("org_id", "eq", inv["org_id"]),
                      ("status", "eq", "active")],
         )
-        if len(member_count) >= int(max_users):
+        if len(member_count) >= _max_users:
             from tortoise.quota import with_limit_contact
             raise InvitationError(
                 with_limit_contact("Member limit reached"), status=402)
@@ -7301,18 +7308,19 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
     tier = effective_tier(org)
     grace_degraded = tier != (org.get("tier") or "free")
     lim = tier_limits(tier)
-    max_users = (lim.get("max_users_per_team") if grace_degraded
-                 else org.get("max_users"))
-    if max_users is None:
-        max_users = lim.get("max_users_per_team")
-    if max_users is not None:
+    from tortoise.quota import coerce_limit
+    _max_users = coerce_limit(
+        lim.get("max_users_per_team") if grace_degraded else org.get("max_users"),
+        "max_users", default=lim.get("max_users_per_team"),
+        org_id=inv["org_id"])
+    if _max_users is not None:
         member_count = cp.query(
             "org_memberships",
             select=["id"],
             filters=[("org_id", "eq", inv["org_id"]),
                      ("status", "eq", "active")],
         )
-        if len(member_count) >= int(max_users):
+        if len(member_count) >= _max_users:
             from tortoise.quota import with_limit_contact
             raise InvitationError(
                 with_limit_contact("Member limit reached"), status=402)

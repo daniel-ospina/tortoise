@@ -388,6 +388,10 @@ TENANT_GRAPH_RESOURCES = GATEABLE_RESOURCES - REGISTRY_SCOPED_RESOURCES
 # it (the clients ship independently of the server's wording).
 QUOTA_REFUSAL_CODE = "quota_exceeded"
 
+#: #10136: the machine-readable category for a stored limit that is present but
+#: cannot be read as a number. A data fault, never a silent pricing fallback.
+QUOTA_LIMIT_UNREADABLE_CODE = "quota_limit_unreadable"
+
 
 #: #5425 owner ruling (2026-10-08): "we should just have rate-limits and if they
 #: want more they need to speak with us". The route for a customer at a ceiling
@@ -495,7 +499,18 @@ class QuotaExceededError(Exception):
 
 
 class QuotaCheckError(Exception):
-    """Quota counting/config failed — fail closed (500/503), never pass."""
+    """Quota counting/config failed — fail closed (500/503), never pass.
+
+    #10136: an unreadable stored limit carries `field` and `code` so a caller
+    (the auth wrapper) can return a structured refusal that NAMES the field
+    rather than a bare "Auth error".
+    """
+
+    def __init__(self, message: str, *, field: str | None = None,
+                 code: str | None = None) -> None:
+        super().__init__(message)
+        self.field = field
+        self.code = code
 
 
 class OrgNotFoundError(QuotaCheckError):
@@ -518,6 +533,30 @@ class OrgNotFoundError(QuotaCheckError):
     guidance (AIP-193) draws the same line: NOT_FOUND is a state the caller can
     act on; UNAVAILABLE is the fault that must refuse.
     """
+
+
+def coerce_limit(value, field: str, *, default: int | None = None,
+                 org_id: str | None = None) -> int | None:
+    """Coerce a stored org limit to a pinned int, or refuse it by field name.
+
+    #10136: the ONE coercion helper for every stored-limit reader (resolvers
+    and writers). Missing (``None``) legitimately falls back to ``default``
+    (the pricing tier default, or ``None`` = unlimited); a PRESENT value that
+    cannot be read as an int is a DATA FAULT and is refused as a
+    :class:`QuotaCheckError` naming the field, logged at ERROR — never a bare
+    TypeError/ValueError and never a silent pricing fallback.
+    """
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        _logger.error(
+            "quota limit unreadable (fail-closed): team=%s field=%s value=%r",
+            org_id, field, value)
+        raise QuotaCheckError(
+            f"team limit {field} unreadable ({value!r})",
+            field=field, code=QUOTA_LIMIT_UNREADABLE_CODE) from None
 
 
 def quota_refusal_payload(exc: QuotaExceededError) -> dict:
@@ -862,12 +901,24 @@ def resolve_org_limits(org_id: str) -> dict:
             mp = row.get("graph_size_cap")
         out = {
             "org_id": org_id, "tier": tier,
-            "max_users": (lim["max_users_per_team"] if cap_override
-                           else (int(mu) if mu is not None else None)),
-            "max_graphs": (lim["max_graphs_per_team"] if cap_override
-                            else (int(mg) if mg is not None else None)),
-            "max_points": (int(lim["max_graph_nodes"]) if cap_override
-                            else (int(mp) if mp is not None else lim["max_graph_nodes"])),
+            "max_users": (
+                coerce_limit(lim["max_users_per_team"], "max_users",
+                             org_id=org_id)
+                if cap_override else
+                coerce_limit(mu, "max_users",
+                             default=None, org_id=org_id)),
+            "max_graphs": (
+                coerce_limit(lim["max_graphs_per_team"], "max_graphs",
+                             org_id=org_id)
+                if cap_override else
+                coerce_limit(mg, "max_graphs",
+                             default=None, org_id=org_id)),
+            "max_points": (
+                coerce_limit(lim["max_graph_nodes"], "max_points",
+                             org_id=org_id)
+                if cap_override else
+                coerce_limit(mp, "max_points",
+                             default=lim["max_graph_nodes"], org_id=org_id)),
             "max_api_keys": lim["max_api_keys"],
             "max_sessions": None,
         }
@@ -903,10 +954,14 @@ def resolve_org_limits(org_id: str) -> dict:
         "org_id": org_id,
         "tier": tier,
         # max_users/max_graphs: None means unlimited (Team tier); preserve it.
-        "max_users": int(mu) if mu is not None else None,
-        "max_graphs": int(mg) if mg is not None else None,
-        "max_points": int(mp) if mp is not None else lim["max_graph_nodes"],
-        "max_api_keys": int(mak) if mak is not None else lim["max_api_keys"],
+        "max_users": coerce_limit(mu, "max_users", default=None,
+                                   org_id=org_id),
+        "max_graphs": coerce_limit(mg, "max_graphs", default=None,
+                                    org_id=org_id),
+        "max_points": coerce_limit(mp, "max_points",
+                                    default=lim["max_graph_nodes"], org_id=org_id),
+        "max_api_keys": coerce_limit(mak, "max_api_keys",
+                                      default=lim["max_api_keys"], org_id=org_id),
         # #4010: sessions are unlimited for every tier — the flat 1000 was
         # an inherited code fallback, never a ratified cap (see the module
         # comment above). `_ms` (the stored t.max_sessions) is read so the
@@ -1788,26 +1843,19 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
     # reached the comparison below and raised a bare `TypeError` OUT of the
     # gate: refused only by accident, with no message naming the field, and
     # invisible to every caller that handles the documented `QuotaCheckError`.
-    # ⚠️ SCOPE — this validates the dict the GATE IS GIVEN. It cannot fix a
-    # corrupt value that dies EARLIER or is coerced ELSEWHERE (both tracked as
-    # #10136). THE LANE INVENTORY LIVES HERE, ONCE — do not restate it at a
-    # caller or in a test docstring; copies drifted apart inside #4051's
-    # own change.
-    #   • ARRIVES RAW (this refusal owns it): `get_current_org_session` →
-    #     `_session_user_org` takes the Org node's `max_api_keys` UNCOERCED
-    #     (`_org_limits_from_node` passes `mak` straight through) into
-    #     `_check_org_limit(org, "api_keys")` at the key-mint / rotate sites. So
-    #     the gate must not assume its input is an int.
-    #   • DOES NOT ARRIVE — `documents`: it is handled by the DERIVED branch
-    #     above, which returns before this code, and its only caller feeds it
-    #     `resolve_org_limits`, which already coerces with `int(mp)` — a corrupt
-    #     stored value therefore dies in that resolver, before any gate.
-    #   • DOES NOT ARRIVE — the commit/capture lanes' auth resolvers coerce
-    #     `max_points` with `int(mp)` first, so a corrupt stored value dies in
-    #     AUTH; `create_graph` alone does its own `int(max_graphs)` with no call
-    #     to this helper; and `invite_to_org` reads NO limit at all (its seat
-    #     gate hardcodes the tier's number and refuses with a NAMED message), so
-    #     it has no unreadable-limit class to fail in.
+    # ⚠️ SCOPE — this validates the dict the GATE IS GIVEN. Since #10136 every
+    # stored-limit READER (auth resolvers, `_org_limits_from_node`, the
+    # reservation writers and the invitation-seat writers) coerces through
+    # `quota.coerce_limit`, so an unreadable stored value is refused there, by
+    # field name and at ERROR, before any gate sees it — the auth wrappers map
+    # that `QuotaCheckError` to a structured refusal. This validation stays as
+    # the defense-in-depth contract for a limits dict handed straight to the
+    # gate (a test seam or an internal caller); THE LANE INVENTORY LIVES HERE,
+    # ONCE — do not restate it at a caller or in a test docstring.
+    #   • `invite_to_org` reads NO stored limit at all: its seat gate checks
+    #     active + pending invitations against the TIER's hardcoded number
+    #     (`pro` = 2) and refuses with a named 402, so it has no unreadable
+    #     stored-limit class.
     # OverflowError is the same class as TypeError/ValueError (`int(float('inf'))`).
     try:
         limit = int(limit)
