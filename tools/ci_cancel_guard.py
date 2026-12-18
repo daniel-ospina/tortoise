@@ -21,18 +21,24 @@ program that refuses:
        must name every member of `CANCELLABLE_STATUSES`: a rule that omits one
        leaves a value the code allows that the stated rule does not (`requested`
        was omitted once — round-7 review F2);
-    2. NO job of it has started — decided by WORK, never by a timestamp (a
-       `queued` run whose job has started is a run whose work would be
-       DESTROYED — 32 of the 42 cancels in that window had started jobs).
+    2. NO UNFINISHED job of it has STARTED — decided by WORK, never by a
+       timestamp (a `queued` run whose JOB is still in flight is a run whose work
+       would be DESTROYED — 32 of the 42 cancels in that window had started jobs).
+       A job that has `completed` is FINISHED, so it is not work at risk: the
+       measured wedge is a superseded run with 30 `completed` jobs and ONE
+       unclaimed queue-waiter (`python-ci-gate`) holding the PR's concurrency
+       group (#12437, measured 2026-11-13 on run 43460904804).
        ⛔ A STAMPED `started_at` IS NOT EVIDENCE OF WORK: GitHub stamps it when
        the job is QUEUED, so a job no runner has ever claimed carries it too.
-       The predicate is `job_has_started()` — a runner assigned, or the job
+       The predicates are `job_has_started()` — a runner assigned, or the job
        completed, or a conclusion present, or a status outside the unstarted set
        (four arms, ORED; the `conclusion` arm arrived with rev12421 review cycle 4
        F2 — `job_has_started`'s own strictness paragraph is what promised that arm
-       while the code never read the field). Reading `started_at`
-       here made this guard refuse EVERY run it was given, i.e. an inert
-       enforcer with a dead permit path (#11045);
+       while the code never read the field) — and `job_at_risk()`, which asks that
+       question of the job's UNFINISHED work: a job whose status is literally
+       `completed` is finished and cannot be destroyed by a cancel. Reading
+       `started_at` here made this guard refuse EVERY run it was given, i.e. an
+       inert enforcer with a dead permit path (#11045);
     3. the branch is not the default branch (a `main` push run is never
        superseded — main's history is what shipped);
     4. exactly one OPEN PR owns (head repository, branch) and its head repository
@@ -64,17 +70,36 @@ same head), and `tools/run_reaper.py` (a verified-in-progress wedge) — plus
 agent-infra's sweep, which is not in this index (four in total). Wiring them in is
 the follow-up.
 
-⛔ A COMPLETED JOB IS COUNTED AS "STARTED", AND THAT IS A DECLARED GAP (#12437).
-Clause 2 asks the wide question — "has any job of this run started?" — rather than
-"is any WORK still at risk?". The predicate is the one #11045's own body proposed,
-so this guard implements its contract; but a FINISHED job's work cannot be
-destroyed, and a superseded run whose matrix has completed apart from one unclaimed
-queue-waiter is still REFUSED. MEASURED 2026-11-13: run `43460904804` — 30 jobs
-`completed`, 1 `python-ci-gate` `queued` with `runner_name: ""` and `steps: 0` —
-refused with "job(s) already started (30 of 31)", while clauses 1/3/4/5 all held.
-Across 27 live dry runs of this guard that minute: 0 PERMIT. Narrowing clause 2 to
-"refuse on an `in_progress` job, or on any assigned `runner_name` while unfinished"
-ADDS a permitting path, so it is filed as **#12437** and not folded in here.
+⛔ CLAUSE 2 ASKS "IS ANY WORK STILL AT RISK?", NOT "HAS ANY JOB STARTED?" (#12437).
+The narrower question was a declared gap: it refused a FINISHED job, and so refused
+the dominant shape of a superseded concurrency-group holder. MEASURED 2026-11-13:
+run `43460904804` — 30 jobs `completed`, 1 `python-ci-gate` `queued` with
+`runner_name: ""` and `steps: 0` — refused with "job(s) already started (30 of
+31)", while clauses 1/3/4/5 all held, and across 27 live dry runs that minute the
+verdict was 0 PERMIT. A run in that state is what holds the concurrency group
+while the LIVE head's run sits `pending` with ZERO jobs, so the required
+`python-ci-gate` never starts (`python-ci.yml` keys its group on
+`${{ github.ref }}` = `refs/pull/N/merge`; `cancel-in-progress` only cancels
+`in_progress` runs, never a `queued` predecessor — tortoise#9955, #11446, #11126,
+#10905). `job_at_risk()` therefore refuses only on UNFINISHED work that has
+started: an `in_progress` job, a runner-assigned unfinished job, or a row whose
+status/evidence is contradictory or unreadable all still REFUSE. Pinned by
+`test_a_COMPLETED_matrix_with_one_unclaimed_waiter_is_PERMITTED` and its inverse.
+
+⛔ THE SWEEP (`--sweep`) AND WHY IT IS SCHEDULED. A per-run gate does not act by
+itself, and nothing in this repo cancelled a superseded `queued` predecessor, so
+tortoise#10905 reproduced for weeks with every instrument reporting it. The
+`sweep` mode reads the unfinished PR-event runs, pre-filters candidates from the
+LIST — a superseded run of this repo on a branch owned by exactly one open PR,
+ONLY while a run of the same workflow+branch at that PR's LIVE head sits `pending`
+(waiting for the group) — and calls the SAME gate. It is scheduled by
+`.github/workflows/ci-queue-health.yml --sweep --apply` every 20 minutes, bounded
+by `--max` per pass. ⛔ The list is an index only: every candidate is re-decided by
+`evaluate()` on fresh single-run reads inside the 60 s window before any POST; a
+candidate that has already settled is never selected; a run whose PR is MERGED or
+CLOSED, or whose branch is not owned by exactly one open PR, is REFUSED by clause 4
+exactly as before; and a superseded run with NO live pending waiter is not offered
+(that is queue hygiene, not this wedge — see `sweep_candidates`).
 
 ⛔ THE `started_at` MISREADING WAS CROSS-CHECKED AT ALL THREE (#11045 item 3,
 2026-11-13). Only `tools/run_reaper.py` carried it, and it is fixed in the same
@@ -86,9 +111,18 @@ misread. So the defect was in exactly two of the four sites, not one and not all
 
 Usage:
   uv run python tools/ci_cancel_guard.py <run-id> [--repo owner/name] [--apply] [--json]
+  uv run python tools/ci_cancel_guard.py --sweep [--max N] [--repo owner/name] [--apply] [--json]
   uv run python tools/ci_cancel_guard.py --self-test
 
   --apply        issue the cancel (default is a DRY RUN that only decides)
+  --sweep        judge every superseded predecessor that HOLDS a live head's pending
+                 run (an index of candidates, not a decision) and act on each
+                 PERMIT; each run is re-decided in full by the same gate. Bounded by
+                 --max (default SWEEP_DEFAULT_MAX, ceiling SWEEP_MAX_CEILING) per
+                 pass. `--fake-elapsed` is refused with `--sweep`.
+  --max N        the number of candidate runs one --sweep pass may evaluate
+                 (a terminal /cancel refusal does not consume this budget; a
+                 pass evaluates at most SWEEP_MAX_CEILING candidates total)
   --repo         owner/name (default: this repo)
   --max-age S    the comparison window in seconds (default 60; do not raise it
                  to make a slow read pass — re-measure instead). A value above
@@ -96,12 +130,24 @@ Usage:
                  verdict and the POST, so it is not caller-widenable.
   --self-test    run tests/test_ci_cancel_guard.py
 
-Exit: 0 = permitted (and, with --apply, the cancel landed)
+Exit (single run):
+      0 = permitted (and, with --apply, the cancel landed)
       3 = REFUSED (the run may not be cancelled; the reason names which clause)
       2 = FAIL-CLOSED (a surface could not be read; nothing was cancelled)
       1 = the cancel POST failed (nothing is claimed about the run's state)
      70 = `--self-test` ran and the guard's own suite is RED
      64 = usage error
+
+Exit (--sweep):
+      0 = the sweep completed, every cancel POST it issued was accepted and the
+          run was OBSERVED `completed` (nothing permitted is also 0 — the JSON
+          names every run it read)
+      1 = at least one cancel POST failed, or an accepted cancel was observed
+          still non-completed after the force-cancel fallback — the run may
+          still hold its concurrency group (the JSON names which)
+      2 = a surface could not be read (the feed, the open-PR map, a candidate's
+          decision read, or a post-cancel settle read) — no run is claimed to
+          have been released on that basis
 
 ⛔ Every code above is distinct ON PURPOSE. `1` means "a cancel was attempted and the
 POST failed"; pytest's own `1` ("a case failed") therefore may NOT be returned from
@@ -307,6 +353,40 @@ def job_has_started(job: dict[str, Any]) -> bool:
     return status not in UNSTARTED_JOB_STATUSES
 
 
+def job_at_risk(job: dict[str, Any]) -> bool:
+    """Is this job's WORK still in flight, i.e. would a cancel destroy it? (#12437)
+
+    THE QUESTION CLAUSE 2 IS FOR, and it is narrower than `job_has_started`.
+    `job_has_started` answers "did this job ever run?" — and a job that has
+    `completed` DID run, but its work is FINISHED: cancelling the run cannot
+    destroy a job that already concluded. Counting a `completed` job as work at
+    risk refused the dominant shape of a superseded concurrency-group holder
+    (MEASURED 2026-11-13 on run 43460904804: 30 `completed` jobs + 1 `queued`
+    `python-ci-gate` with `runner_name: ""` — refused "job(s) already started
+    (30 of 31)", 0 PERMIT across 27 live dry runs), which is the shape that holds
+    the PR's concurrency group so the live head's run never expands (#10905,
+    #9955, #11446, #11126).
+
+    PURE, and fail-closed in the same direction as `job_has_started`:
+      * a job whose status is literally the string `completed` is FINISHED → not
+        at risk, whatever its `runner_name` now reads (GitHub keeps the field on
+        a completed job) or whichever conclusion it carries;
+      * ANY other job for which `job_has_started` is True is UNFINISHED work that
+        started → at risk (an `in_progress` job, a runner-claimed still-`queued`
+        job, a row carrying `completed_at`/`conclusion` while its status still
+        says queued — contradictory evidence refuses);
+      * an unrecognised / non-string status is not the string `completed` → at
+        risk (never fall through a deny-list);
+      * a run whose jobs are ALL `completed` has NO job at risk → permitted, as
+        it must be: every job finished and the run object merely still reads
+        `queued`.
+    """
+    if not job_has_started(job):
+        return False
+    status = job.get("status")
+    return not (isinstance(status, str) and status == "completed")
+
+
 def read_pr_map(repo: str) -> dict[tuple[str, str], list[tuple[int, str]]]:
     """(head repository, branch) → [(PR number, headRefOid)].
 
@@ -414,12 +494,14 @@ def decide(repo: str, run_id: int) -> tuple[str, dict[str, Any]]:
         # The status is a set member, so a dict/list raises TypeError → exit 1, which the
         # exit table reserves for "the POST failed" (review round 3).
         raise Unreadable(f"run {run_id} job status is not a string")
-    started = [j for j in jobs if job_has_started(j)]
+    at_risk = [j for j in jobs if job_at_risk(j)]
     detail["jobs"] = len(jobs)
-    detail["jobs_started"] = len(started)
-    if started:
-        return "REFUSE", {**detail, "why": f"job(s) already started ({len(started)} of "
-                                            f"{len(jobs)}): cancelling would destroy the work"}
+    detail["jobs_started"] = sum(1 for j in jobs if job_has_started(j))
+    detail["jobs_at_risk"] = len(at_risk)
+    if at_risk:
+        return "REFUSE", {**detail, "why": f"job(s) started and UNFINISHED "
+                                            f"({len(at_risk)} of {len(jobs)}): cancelling "
+                                            "would destroy the work"}
 
     prs = read_pr_map(repo)
     key = (repo.lower(), branch)
@@ -572,6 +654,383 @@ def act(repo: str, run_id: int) -> tuple[int, str]:
     return 0, ""
 
 
+def act_force_cancel(repo: str, run_id: int) -> tuple[int, str]:
+    """`POST /actions/runs/<id>/force-cancel` — the endpoint that SETTLES a queued run.
+
+    Measured in tortoise#9955 / #11126 / #11446: `POST /cancel` on a run whose
+    remaining job is `queued` answers 202 and the run stays `queued` for minutes
+    (or for ever), while `/force-cancel` settles it in seconds. Used ONLY as the
+    fallback after `/cancel` was accepted and the run was OBSERVED still
+    non-completed — never as a first choice.
+    """
+    proc = _gh(["api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/force-cancel"])
+    if proc.returncode != 0:
+        return 1, (proc.stderr or proc.stdout or "").strip()[:300] or "force-cancel POST failed"
+    return 0, ""
+
+
+#: How long `release` waits for an accepted `/cancel` to be OBSERVED as completed
+#: before falling back to `/force-cancel`, and how long it then observes. The
+#: success signal is the OBSERVED run state, never the 202 (#10760).
+SWEEP_SETTLE_POLLS = 3
+SWEEP_SETTLE_SLEEP_S = 1.0
+
+#: The API's refusal for a run that cannot be cancelled at all — the frozen
+#: never-dispatched residue this repo measured (#12906): `/cancel` answers
+#: "Cannot cancel a workflow run that is completed" while the same id reads
+#: `status=queued`, or "has not been queued yet" (orgs/community#206436).
+#: That is a TERMINAL refusal, not a transient POST failure: it is recorded and
+#: reported, but it must not alarm as "a cancel POST failed" on every pass.
+_TERMINAL_CANCEL_REFUSAL_RE = re.compile(
+    r"cannot cancel a workflow run that is (?:completed|not in progress)"
+    r"|has not been queued yet", re.I)
+
+
+def _observed_run_status(repo: str, run_id: int) -> str | None:
+    """The run's status read back, or None when the read failed/unreadable."""
+    try:
+        data = gh_json(["api", f"repos/{repo}/actions/runs/{run_id}"])
+    except Unreadable:
+        return None
+    status = data.get("status") if isinstance(data, dict) else None
+    return status if isinstance(status, str) and status else None
+
+
+def _settle(repo: str, run_id: int) -> str | None:
+    """Poll the run up to SWEEP_SETTLE_POLLS times; return its last status read."""
+    status = None
+    for i in range(max(1, SWEEP_SETTLE_POLLS)):
+        status = _observed_run_status(repo, run_id)
+        if status == "completed" or status is None:
+            return status
+        if i + 1 < SWEEP_SETTLE_POLLS:
+            time.sleep(SWEEP_SETTLE_SLEEP_S)
+    return status
+
+
+def release(repo: str, run_id: int) -> dict[str, Any]:
+    """Cancel a PERMITTED run and OBSERVE it settle, with a force-cancel fallback.
+
+    Returns a record of what was DONE and what was SEEN: `post_rc` is the `/cancel`
+    POST's result (`0` accepted), `terminal_refusal` says the API answered that the
+    run cannot be cancelled at all (the frozen residue), `force_cancel_rc` the
+    fallback's (or None when not needed), `final_status` the run status read back,
+    `settled` whether the run was observed `completed`, and `unreadable` when a
+    status read after an accepted cancel could not be performed. ⛔ `settled` —
+    not the 202 — is the outcome, because `/cancel` on a queued run returns 202
+    without landing (#10760). ⛔ BOTH POSTs are transport-guarded: `_gh` raises
+    `Unreadable` on a timeout/OSError, and one stalled POST must not abort the
+    whole pass and discard its audit record (the single-run path guards `act` the
+    same way).
+    """
+    rec: dict[str, Any] = {
+        "post_rc": None, "post_detail": "", "terminal_refusal": False,
+        "force_cancel_rc": None, "force_cancel_detail": "",
+        "final_status": None, "settled": False, "unreadable": False,
+    }
+    try:
+        rc, detail = act(repo, run_id)
+    except Unreadable as exc:  # a transport failure on the POST itself
+        rc, detail = 1, str(exc)
+    rec["post_rc"] = rc
+    rec["post_detail"] = detail
+    if rc != 0:
+        rec["terminal_refusal"] = bool(_TERMINAL_CANCEL_REFUSAL_RE.search(detail or ""))
+        return rec
+    status = _settle(repo, run_id)
+    if status == "completed":
+        rec["final_status"] = status
+        rec["settled"] = True
+        return rec
+    if status is None:
+        # The read surface is unreadable: never escalate to /force-cancel on a run
+        # whose state cannot be observed. Reported as unreadable, never as done.
+        rec["unreadable"] = True
+        return rec
+    try:
+        frc, fdetail = act_force_cancel(repo, run_id)
+    except Unreadable as exc:
+        frc, fdetail = 1, str(exc)
+    rec["force_cancel_rc"] = frc
+    rec["force_cancel_detail"] = fdetail
+    if frc == 0:
+        status = _settle(repo, run_id)
+        if status is None:
+            rec["unreadable"] = True
+    else:
+        # The run may have COMPLETED between the last read and this POST: a non-2xx
+        # on a run that is already completed is not a cancel failure.
+        status = _observed_run_status(repo, run_id)
+        if status is None:
+            # The re-read after the failed fallback could not be performed: the
+            # run's state is UNKNOWN (exit 2), not "settled" and not claimed
+            # released.
+            rec["unreadable"] = True
+    rec["final_status"] = status
+    rec["settled"] = status == "completed"
+    return rec
+
+
+# ------------------------------------------------------------------- the sweep
+#: The PR-event kinds whose runs belong to a PR's concurrency group. A `schedule`,
+#: `push` or `workflow_dispatch` run is never selected here — `decide` would refuse
+#: `push` on the default branch anyway, but the sweep must not even offer one.
+SWEEP_EVENTS = frozenset({"pull_request", "pull_request_target"})
+#: The run statuses a sweep feed reads. `queued` is the holder that blocks a
+#: concurrency group; `pending` is a waiter on that group. Both may be superseded.
+SWEEP_FEED_STATUSES = ("queued", "pending")
+#: How many candidate runs ONE `--sweep` pass may evaluate (each costs a full
+#: `evaluate()` round of API reads inside the 60 s window plus at most one POST).
+SWEEP_DEFAULT_MAX = 5
+#: A ceiling on `--max`: the workflow's 10-minute job budget and a bounded blast
+#: radius per pass, not a quality knob.
+SWEEP_MAX_CEILING = 25
+
+
+def read_unfinished_pr_runs(repo: str) -> tuple[list[dict[str, Any]], bool]:
+    """The unfinished PR-EVENT runs, from the `queued` and `pending` feeds.
+
+    Returns `(rows, truncated)`. `truncated` is True when any feed reported more runs
+    than the page carried: a truncated feed loses candidates (never a wrong decision —
+    every candidate is re-decided independently), so it is REPORTED rather than read
+    as "nothing more to sweep".
+
+    ⛔ AN INDEX ONLY. Every row here is a CANDIDATE: `evaluate()` re-reads the run
+    individually, re-reads its jobs, re-reads the open-PR map and re-checks every
+    clause inside the 60 s window before any POST. A row is never acted on from
+    this list.
+    """
+    rows: list[dict[str, Any]] = []
+    truncated = False
+    for status in SWEEP_FEED_STATUSES:
+        data = gh_json(["api", f"repos/{repo}/actions/runs?status={status}&per_page=100"])
+        if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
+            raise Unreadable(f"runs?status={status} payload carries no workflow_runs list")
+        runs = data["workflow_runs"]
+        total = data.get("total_count")
+        if type(total) is int and total > len(runs):
+            truncated = True
+        for row in runs:
+            if not isinstance(row, dict):
+                raise Unreadable(f"runs?status={status} row is not an object")
+            rows.append(row)
+    return rows, truncated
+
+
+def _owning_pr(row: dict[str, Any],
+               prs: dict[tuple[str, str], list[tuple[int, str]]],
+               repo: str) -> tuple[str, int, str] | None:
+    """(branch, PR number, live PR head) for a feed row owned by ONE open PR.
+
+    FAIL-CLOSED, from the LIST row + the open-PR map (an INDEX only — never a
+    decision): the head repository must be THIS repo, the head an OID, the branch
+    must map to exactly one open PR with no unkeyable sentinel row, and that PR's
+    head must be a valid OID. Anything else is None.
+    """
+    branch = row.get("head_branch")
+    sha = row.get("head_sha")
+    if not isinstance(branch, str) or not branch or not isinstance(sha, str):
+        return None
+    if not _OID_RE.match(sha.strip()):
+        return None
+    hrepo = row.get("head_repository")
+    full = hrepo.get("full_name") if isinstance(hrepo, dict) else None
+    if not isinstance(full, str) or full.lower() != repo.lower():
+        return None
+    if prs.get(("", branch)):
+        return None
+    entries = prs.get((repo.lower(), branch), [])
+    if len(entries) != 1:
+        return None
+    pr_number, pr_sha = entries[0]
+    if not isinstance(pr_sha, str) or not _OID_RE.match(pr_sha.strip()):
+        return None
+    return branch, pr_number, pr_sha
+
+
+def _sweep_band(row: dict[str, Any]) -> int:
+    """Ordering band for the bounded `--max` slice: the most likely REAL holder
+    first — 0 = the run object has MOVED since creation, 1 = it never moved.
+
+    ⛔ ORDERING IS THE ONLY BOUND ON THE UNCANCELLABLE RESIDUE (#10905 review P2).
+    There is no state between passes, and a run whose `/cancel` is terminally
+    refused (the frozen never-dispatched population, #12906) stays in the feed and
+    is re-selected every pass. Sorted oldest-first it could occupy every `--max`
+    slot while a live head's real holder waits behind it. A run whose `updated_at`
+    moved since creation has been driven by GitHub (jobs created/completed); the
+    frozen residue's object never moved (`updated_at == created_at`, #13825's
+    corroborating condition). ⛔ THIS NEVER EXCLUDES A RUN: a never-moved candidate
+    is still selected when budget is left (and the tie-break is NEWEST first —
+    the holder of a live pending head is the most recent predecessor), so a
+    genuine queued holder that has not moved yet is never dropped — it only yields
+    its slot to a more likely holder.
+    """
+    created = str(row.get("created_at") or "")
+    updated = str(row.get("updated_at") or "")
+    return 1 if (created and updated and updated == created) else 0
+
+
+def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list[tuple[int, str]]],
+                     repo: str) -> list[dict[str, Any]]:
+    """The runs to judge: superseded predecessors HOLDING a live head's pending run.
+
+    ⛔ TARGETED AT #10905'S WEDGE, NOT GENERAL QUEUE HYGIENE. The failure this sweep
+    exists to clear is a live head's run stuck `pending` (waiting for its concurrency
+    group) behind an earlier head's run on the same workflow+branch. So a row is
+    offered only when BOTH hold, from the list rows + the open-PR map (an INDEX —
+    `evaluate()` re-decides every candidate from fresh single-run reads):
+      1. the row is a PR-event run, status in CANCELLABLE_STATUSES, of this repo, on
+         a branch owned by EXACTLY ONE open PR, and its head_sha DIFFERS from that
+         PR's live head (superseded); AND
+      2. there is a row in the `pending` leg of the SAME workflow name + branch whose
+         head_sha IS that PR's live head — the live head's run waiting for the group.
+    A merely superseded run with NO live pending waiter is NOT offered: it costs a
+    queue slot, not the required check (agent-infra's `ci-queue-hygiene.sh` owns the
+    whole-queue supersession sweep).
+
+    ⛔ ORDER: moved-run band first, then NEWEST first (`_sweep_band`). A frozen
+    residue run that `/cancel` terminally refuses stays in the feed and is
+    re-selected every pass, so ordering — not a persisted skip list — is what keeps
+    it from consuming the whole `--max` slice while a real holder waits. Nothing is
+    excluded by it: a never-moved candidate is still judged when budget remains.
+    """
+    live_pending: set[tuple[str, str]] = set()
+    for row in rows:
+        if row.get("status") != "pending" or row.get("event") not in SWEEP_EVENTS:
+            continue
+        owned = _owning_pr(row, prs, repo)
+        if owned is None:
+            continue
+        branch, _pr, pr_head = owned
+        if row["head_sha"].strip().lower() != pr_head.strip().lower():
+            continue
+        name = row.get("name")
+        if isinstance(name, str) and name:
+            live_pending.add((name, branch))
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for row in rows:
+        rid = row.get("id")
+        if type(rid) is not int or rid in seen:
+            continue
+        if row.get("event") not in SWEEP_EVENTS:
+            continue
+        status = row.get("status")
+        if not isinstance(status, str) or status not in CANCELLABLE_STATUSES:
+            continue
+        owned = _owning_pr(row, prs, repo)
+        if owned is None:
+            continue
+        branch, _pr, pr_head = owned
+        if row["head_sha"].strip().lower() == pr_head.strip().lower():
+            continue
+        name = row.get("name")
+        if not isinstance(name, str) or (name, branch) not in live_pending:
+            continue
+        seen.add(rid)
+        out.append(row)
+    out.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    out.sort(key=_sweep_band)
+    return out
+
+
+def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -> int:
+    """Run one bounded sweep pass. Returns the `--sweep` exit code."""
+    try:
+        rows, truncated = read_unfinished_pr_runs(repo)
+        prs = read_pr_map(repo)
+    except Unreadable as exc:
+        print(f"ci_cancel_guard: FAIL-CLOSED on the sweep: {exc} — cancelling NOTHING",
+              file=sys.stderr)
+        return 2
+    candidates = sweep_candidates(rows, prs, repo)
+    records: list[dict[str, Any]] = []
+    saw_unreadable = False
+    post_failed = False
+    charged = 0
+    # A candidate whose /cancel the API refuses as TERMINAL (the frozen zero-job
+    # residue, #12906) CANNOT be released and stays in the queued feed. Charging
+    # it against --max would let the oldest `max_runs` frozen rows occupy every
+    # pass forever and starve the cancellable holder the sweep exists for. A
+    # terminal refusal therefore does not consume the --max budget — the pass is
+    # bounded by the SWEEP_MAX_CEILING total evaluations instead.
+    for row in candidates:
+        if charged >= max_runs or len(records) >= SWEEP_MAX_CEILING:
+            break
+        run_id = row["id"]
+        try:
+            verdict, detail, elapsed, measured = evaluate(repo, run_id, max_age)
+        except Unreadable as exc:
+            saw_unreadable = True
+            charged += 1
+            records.append({"run": run_id, "verdict": "UNREADABLE", "why": str(exc)})
+            continue
+        if verdict == "PERMIT" and elapsed >= max_age:
+            verdict = "REFUSE"
+            detail["why"] = f"stale comparison ({elapsed:.1f}s ≥ {max_age}s)"
+        rec: dict[str, Any] = {
+            "run": run_id, "verdict": verdict, "elapsed_s": round(elapsed, 3) if measured else None,
+            **detail,
+        }
+        if verdict == "PERMIT" and apply:
+            rel = release(repo, run_id)
+            rec.update(rel)
+            # `applied` means the cancel LANDED — the run was OBSERVED completed,
+            # not merely that the POST answered 202 (#10760).
+            rec["applied"] = rel.get("post_rc") == 0 and rel.get("settled") is True
+            if rel.get("unreadable"):
+                saw_unreadable = True
+            if rel.get("post_rc") != 0:
+                if not rel.get("terminal_refusal"):
+                    post_failed = True
+            elif not rel.get("settled") and not rel.get("unreadable"):
+                # Accepted (and force-cancelled if needed), but the run was
+                # OBSERVED still non-completed (#10760): it may still hold its
+                # concurrency group, so this is NOT a successful release.
+                post_failed = True
+        records.append(rec)
+        if not rec.get("terminal_refusal"):
+            charged += 1
+    payload = {
+        "sweep": True,
+        "feed_truncated": truncated,
+        "candidates": len(candidates),
+        "evaluated": len(records),
+        "permitted": sum(1 for r in records if r.get("verdict") == "PERMIT"),
+        "cancelled": [r["run"] for r in records
+                      if r.get("verdict") == "PERMIT" and r.get("applied")],
+        "unsettled": [r["run"] for r in records
+                      if r.get("verdict") == "PERMIT" and r.get("post_rc") == 0
+                      and not r.get("settled") and not r.get("unreadable")],
+        "records": records,
+    }
+    lines = [f"ci_cancel_guard sweep: {len(candidates)} candidate(s), "
+             f"{payload['evaluated']} evaluated, {payload['permitted']} permitted, "
+             f"{len(payload['cancelled'])} cancelled-and-observed-completed, "
+             f"{len(payload['unsettled'])} accepted-but-unsettled"
+             + (" [feed TRUNCATED — more runs than one page]" if truncated else "")]
+    for r in records:
+        tail = ""
+        if r.get("verdict") == "PERMIT" and apply:
+            tail = (f" — POST rc={r.get('post_rc')}, settled={r.get('settled')}, "
+                    f"final={r.get('final_status')}, force_cancel_rc={r.get('force_cancel_rc')}"
+                    + (", terminal_refusal" if r.get("terminal_refusal") else "")
+                    + (", unreadable" if r.get("unreadable") else ""))
+        lines.append(f"  run {r['run']}: {r.get('verdict')} — {r.get('why', '')}{tail}")
+    text = "\n".join(lines)
+    if as_json:
+        print(text, file=sys.stderr)
+        print(json.dumps(payload))
+    else:
+        print(text)
+    if post_failed:
+        return 1
+    if saw_unreadable:
+        return 2
+    return 0
+
+
+
 #: `--self-test`'s own failure code (`EX_SOFTWARE`, sysexits). NEVER pytest's `1`: this
 #: tool's `1` means "the cancel POST failed", so a red suite returning it would make a
 #: caller switching on the exit code unable to tell the two apart.
@@ -637,7 +1096,8 @@ def render(run_id: int, verdict: str, detail: dict[str, Any], elapsed: float,
         lines.append(f"  run.head_sha  {detail.get('run_sha')}")
         lines.append(f"  PR #{detail.get('pr')} head   {detail.get('pr_head')}")
         lines.append(f"  verdict: SUPERSEDED — the head moved on "
-                     f"({detail.get('jobs_started', 0)} of {detail.get('jobs', 0)} job(s) started).")
+                     f"({detail.get('jobs_at_risk', 0)} of {detail.get('jobs', 0)} job(s) "
+                     f"unfinished-and-started; {detail.get('jobs_started', 0)} started).")
     else:
         lines.append(f"  verdict: REFUSED — {detail.get('why')}")
     if not measured:
@@ -667,6 +1127,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default=os.environ.get("CI_CANCEL_GUARD_REPO", DEFAULT_REPO))
     parser.add_argument("--apply", action="store_true", help="issue the cancel")
     parser.add_argument("--json", action="store_true")
+    #: Sweep mode (#10905): judge the pre-filtered unresolved PR-event runs.
+    parser.add_argument("--sweep", action="store_true",
+                        help="judge every pre-filtered unresolved PR-event run")
+    parser.add_argument("--max", dest="max_runs", default=str(SWEEP_DEFAULT_MAX),
+                        help=f"candidates one --sweep pass may evaluate "
+                             f"(default {SWEEP_DEFAULT_MAX}, ceiling {SWEEP_MAX_CEILING})")
     # ⛔ `--max-age` is a STRING argparse does not type-check, for the same reason as the
     # seam below: `type=int` makes argparse exit `2` on a typo, and `2` is the code the
     # exit table reserves for FAIL-CLOSED ("a surface could not be read") — so
@@ -687,13 +1153,39 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return _self_test()
 
+    if "*" in args.repo or "/" not in args.repo or args.repo.count("/") != 1:
+        print(f"--repo must be owner/name (got {args.repo!r})", file=sys.stderr)
+        return 64
+    if args.sweep:
+        if args.fake_elapsed is not None:
+            print(f"{_FAKE_ELAPSED_SEAM} is a test seam and cannot be combined with "
+                  "--sweep: a caller-supplied age would satisfy the staleness check "
+                  "this tool measures.", file=sys.stderr)
+            return 64
+        try:
+            max_runs = int(args.max_runs)
+        except ValueError:
+            print(f"--max must be a whole number (got {args.max_runs!r})", file=sys.stderr)
+            return 64
+        if max_runs <= 0 or max_runs > SWEEP_MAX_CEILING:
+            print(f"--max must be in 1..{SWEEP_MAX_CEILING} (got {max_runs})", file=sys.stderr)
+            return 64
+        try:
+            max_age = int(args.max_age)
+        except ValueError:
+            print(f"--max-age must be a whole number of seconds (got {args.max_age!r})",
+                  file=sys.stderr)
+            return 64
+        if not (0 < max_age <= MAX_COMPARISON_AGE_S):
+            print(f"--max-age must be in 1..{MAX_COMPARISON_AGE_S} (got {max_age})",
+                  file=sys.stderr)
+            return 64
+        return _sweep(args.repo, max_runs, max_age, args.apply, args.json)
+
     if not args.run_id or not args.run_id.isascii() or not args.run_id.isdigit():
         # `isdigit()` alone accepts Unicode digits ('²'), which then blow up in `int()`
         # as exit 1 instead of the documented usage error (review round 3).
         print("usage: ci_cancel_guard.py <run-id> [--repo owner/name] [--apply]", file=sys.stderr)
-        return 64
-    if "*" in args.repo or "/" not in args.repo or args.repo.count("/") != 1:
-        print(f"--repo must be owner/name (got {args.repo!r})", file=sys.stderr)
         return 64
     # ⛔ THE SEAM AND THE MUTATION ARE MUTUALLY EXCLUSIVE (review of #10929).
     # `--fake-elapsed` short-circuits `evaluate` BEFORE it measures, and the only

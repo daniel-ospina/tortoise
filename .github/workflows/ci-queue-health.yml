@@ -134,6 +134,12 @@ permissions:
   contents: read
   # Cancel a queued run (POST /actions/runs/{id}/cancel).
   actions: write
+  # `--sweep` reads the open-PR map (`gh pr list`) FIRST to decide supersession.
+  # An explicit `permissions:` block sets every unlisted scope to `none`, so
+  # absent this grant the read 403s, the sweep exits 2 and cancels nothing on
+  # every tick behind one ::warning:: (the shape recorded for the storage-retention
+  # sweep in tests/test_ci_storage_retention.py).
+  pull-requests: read
 
 concurrency:
   # Serialise, never cancel: two governors running at once would each compute the
@@ -252,6 +258,67 @@ jobs:
           key: ci-queue-health-${{ github.repository }}-${{ github.run_id }}
           restore-keys: |
             ci-queue-health-${{ github.repository }}-
+
+      # ── SUPERSEDED CONCURRENCY-GROUP HOLDERS (#10905) ──────────────────
+      # A PR head that moves leaves the previous head's `Python CI` run holding
+      # the PR's concurrency group (`python-ci-pull_request-refs/pull/<N>/merge`).
+      # `cancel-in-progress: true` cancels only `in_progress` runs, so a QUEUED
+      # predecessor is never cancelled: the live head's run sits `pending` with
+      # ZERO jobs, `python-ci-gate` never materialises, and the rail refuses the
+      # head forever. Nothing in this repo cancelled that predecessor before this
+      # step. `--sweep` runs the SAME gate (tools/ci_cancel_guard.py) over the
+      # superseded predecessors that HOLD a live head's pending run, bounded to 5
+      # candidates per pass: the feed is
+      # only an index and every candidate is re-decided from fresh single-run
+      # reads inside the 60 s window before any POST. A run whose job list carries
+      # unfinished started work is REFUSED; a superseded run whose completed
+      # matrix left one unclaimed queue-waiter is PERMITTED (#12437), and the
+      # release observes the run and falls back to `/force-cancel` when `/cancel`
+      # does not settle (#11126). ⛔ HARD-BOUNDED with `timeout 180`: the tool has
+      # no aggregate deadline (each `gh` call allows 60 s, `evaluate` may retry,
+      # `release` polls), so an unbounded stall could consume this 10-minute job
+      # and the measure step below would never run; the DRY_RUN input disables
+      # the POSTs, exactly as it does for the governor below.
+      - name: Release superseded concurrency-group holders (#10905)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          set +e
+          if [ "${DRY_RUN}" = "true" ]; then
+            timeout 180 python3 tools/ci_cancel_guard.py --sweep --json > /tmp/ci-cancel-guard.json 2>/tmp/ci-cancel-guard.err
+            sweep_rc=$?
+          else
+            timeout 180 python3 tools/ci_cancel_guard.py --sweep --apply --json > /tmp/ci-cancel-guard.json 2>/tmp/ci-cancel-guard.err
+            sweep_rc=$?
+          fi
+          set -e
+          {
+            echo "### ci-cancel-guard --sweep (#10905)"
+            echo '```json'
+            cat /tmp/ci-cancel-guard.json
+            echo '```'
+            echo '```'
+            cat /tmp/ci-cancel-guard.err
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "ci-cancel-guard sweep exit=$sweep_rc (0 = every accepted cancel observed completed; 1 = a cancel POST failed or an accepted cancel was observed still non-completed; 2 = a surface could not be read, nothing claimed for that candidate)"
+          if [ "$sweep_rc" -eq 1 ]; then
+            echo "::warning::ci-cancel-guard --sweep: a cancel POST failed — see the step summary; the superseded run may still hold its concurrency group."
+          elif [ "$sweep_rc" -eq 2 ]; then
+            echo "::warning::ci-cancel-guard --sweep: a surface could not be read — nothing was cancelled for that candidate; see the step summary."
+          elif [ "$sweep_rc" -eq 124 ]; then
+            echo "::warning::ci-cancel-guard --sweep: timed out after 180 s — the pass was cut short; see the step summary."
+          elif [ "$sweep_rc" -ne 0 ]; then
+            echo "::warning::ci-cancel-guard --sweep: unexpected exit $sweep_rc — see the step summary."
+          fi
+          truncated_n="$(python3 -c "import json; print(1 if json.load(open('/tmp/ci-cancel-guard.json')).get('feed_truncated') else 0)" 2>/dev/null || echo 0)"
+          if [ "${truncated_n:-0}" -eq 1 ]; then
+            echo "::warning::ci-cancel-guard --sweep: the queued/pending feed was TRUNCATED at one page — candidates beyond it were not seen this pass."
+          fi
+          # The sweep's exit never masks the queue measurement below: a cancel
+          # problem is warned above, and the measure step owns this job's verdict.
+          exit 0
 
       - name: Measure the queue, and unjam a trim-safe flood
         env:
