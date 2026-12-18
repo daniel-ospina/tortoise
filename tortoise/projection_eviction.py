@@ -1275,10 +1275,12 @@ def _scan_label(
     if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
         raise ProjectionPolicyError("missing resident scan page")
     page = rows[0][0]
-    # Legacy/fake two-column shape (separate key and kind lists).
+    # Legacy/fake two-column shape (separate key and kind lists). Guard against
+    # length mismatch so malformed replies fail safe to 1.0 instead of shifting.
     legacy_kinds = (
         rows[0][1]
-        if len(rows[0]) > 1 and isinstance(rows[0][1], list)
+        if (len(rows[0]) > 1 and isinstance(rows[0][1], list)
+            and len(rows[0][1]) == len(page))
         else None
     )
     entries: list[tuple[str, str | None]] = []

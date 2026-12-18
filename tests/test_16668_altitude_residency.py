@@ -142,10 +142,16 @@ class _Graph:
                 start = int(params.get("start", 0))
                 limit = int(params["limit"])
                 page = self.nodes[label][start:start + limit]
-                # One aligned projection, with null kinds PRESERVED inside the
-                # pair — Cypher `collect()` drops nulls, so a pair list is what
-                # keeps later nodes' altitudes from shifting.
-                _R.result_set = [[[[key, kind] for key, kind in page]]]
+                # Mimic OpenCypher `collect()`: a pair list `collect([k, kind])`
+                # is non-null even when `kind` is null, whereas a separate
+                # `collect(kind)` drops nulls unless coalesced to a non-null.
+                if "collect([" in statement:
+                    _R.result_set = [[[[key, kind] for key, kind in page]]]
+                else:
+                    _R.result_set = [[
+                        [key for key, _kind in page],
+                        [kind for _key, kind in page if kind is not None],
+                    ]]
                 return _R()
         _R.result_set = [[[]]]
         return _R()
