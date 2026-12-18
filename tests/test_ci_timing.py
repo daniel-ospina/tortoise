@@ -7309,7 +7309,9 @@ def test_the_cli_tells_the_renderer_which_files_the_census_did_not_cover(
     captured: dict = {}
 
     def fake_refresh(path, weights, captured_at, **kwargs):
-        captured.update(kwargs, path=path, weights=weights)
+        captured["path"] = path
+        captured["weights"] = weights
+        captured["kwargs"] = kwargs
         return 0
 
     monkeypatch.setattr(ci_timing, "refresh_durations", fake_refresh)
@@ -7324,7 +7326,7 @@ def test_the_cli_tells_the_renderer_which_files_the_census_did_not_cover(
             "--manifest", str(manifest), "--allow-non-push-run", *extra,
         ])
         assert ci_timing.main() == 0
-        return captured["uncorroborated"]
+        return captured["kwargs"]["uncorroborated"]
 
     # a window-only sweep: nothing corroborates the reading
     window_only = tmp_path / "window-only"
