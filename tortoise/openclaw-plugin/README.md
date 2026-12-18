@@ -82,8 +82,8 @@ the plugin config, so the plugin files nothing to the network itself.
 | Key | Default | Meaning |
 |---|---|---|
 | `command` | `$TORTOISE_COMMAND` | Local `tortoise` executable to run the reflex through (preferred — no key leaves the machine) |
-| `apiKey` | `$TORTOISE_API_KEY` | Key for the hosted reflex (`POST /v1/context`, the documented `{window, session_id, prior_context}` contract) |
-| `apiUrl` | `$TORTOISE_API_URL` or `https://api.premiselabs.co` | Hosted API base |
+| `apiKey` | vault-first (`~/.tortoise/credentials.json`), then plugin config `apiKey` | Key for the hosted reflex (`POST /v1/context`, the documented `{window, session_id, prior_context}` contract). Bare `$TORTOISE_API_KEY` is **not** read on this per-turn seam (`#2369 D1b`) |
+| `apiUrl` | vault or plugin config `apiUrl`, default `https://api.premiselabs.co` | Hosted API base. Bare `$TORTOISE_API_URL` is **not** read on this per-turn seam (`#2369 D1b`) |
 | `timeoutMs` | `800` | Per-turn reflex budget. It matches the HOSTED call (the `≤300 ms p95` delivery target); the local `command` path spawns a Python process that loads the graph engine + embedding model on every turn — measured ~10–13 s per invocation on a dev box with the `embeddings` extra (2026-10-13) — so raise it well above the default when `command` is set, or the plugin's fail-open timeout injects nothing (`#8959`) |
 | `capture` | `true` | Append turns to the capture spool |
 
