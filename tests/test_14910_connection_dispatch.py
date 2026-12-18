@@ -1283,6 +1283,17 @@ class TestCoMentionIsNotContainment:
             "Harbor contains search, while Quickstart is separate.",
             "Harbor contains features, but Quickstart is separate.",
             "Quickstart is part of it, and Harbor is a product.",
+            # Leading conditional / subordinate clauses and hedges assert nothing.
+            "When Harbor contains Quickstart, users benefit.",
+            "Whenever Harbor contains Quickstart, users benefit.",
+            "Provided Harbor contains Quickstart, the plan ships.",
+            "Assuming Harbor contains Quickstart, the plan ships.",
+            "As long as Harbor contains Quickstart, the plan ships.",
+            "While Harbor contains Quickstart, users benefit.",
+            "Harbor rarely contains Quickstart.",
+            "Harbor supposedly contains Quickstart.",
+            "Harbor is expected to contain Quickstart.",
+            "Harbor is believed to contain Quickstart.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1333,6 +1344,14 @@ class TestCoMentionIsNotContainment:
             "Harbor contains Quickstart, not Acme.",
             "Harbor contained Quickstart.",
             "Quickstart is contained in Harbor.",
+            "Quickstart is included in Harbor.",
+            "Quickstart is comprised in Harbor.",
+            "Harbor included Quickstart.",
+            # Appositives / coordinated objects are NOT clause boundaries.
+            "Harbor, the catalog product, contains Quickstart.",
+            "Quickstart, a feature, is part of Harbor.",
+            "Harbor contains search and Quickstart.",
+            "Quickstart, the newest capability, is inside Harbor.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (

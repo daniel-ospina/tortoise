@@ -1511,19 +1511,27 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 # Negation / conditional / hedge BEFORE the cue ("does not
                 # contain", "no longer contains", "if Harbor contains", "may
                 # or may not contain") makes the statement non-asserted.
-                if any(t in _CONTAINMENT_BLOCK_BEFORE
-                       for t in tokens[:index]):
+                before = tokens[:index]
+                subordinate_phrase = any(
+                    k + 2 < len(tokens)
+                    and tokens[k + 2] == "as"
+                    and ((tokens[k] == "as" and tokens[k + 1] in {"long", "soon"})
+                         or (tokens[k] == "so" and tokens[k + 1] == "long"))
+                    for k in range(len(before)))
+                if (subordinate_phrase
+                        or any(t in _CONTAINMENT_BLOCK_BEFORE for t in before)):
                     continue
                 # A trailing conditional/hedge governs the whole claim ("Harbor
                 # contains Quickstart if the plan ships" / "whenever …").
                 if _trailing_conditional(tokens, index + 1):
                     continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
-                # `contained` is passive only in `contained in/by/within …`;
-                # active past tense ("Harbor contained Quickstart") is a verb
-                # cue with the container BEFORE it, and "Quickstart contained
-                # Harbor" must not invert into Harbor ⊃ Quickstart.
-                if token == "contained":
+                # `contained` / `included` / `comprised` are passive only in
+                # `… in/by/within …`; active voice ("Harbor contained
+                # Quickstart") is a verb cue with the container BEFORE it, and
+                # "Quickstart contained Harbor" must not invert into Harbor ⊃
+                # Quickstart.
+                if token in {"contained", "included", "comprised"}:
                     passive = (index + 1 < len(tokens)
                                and tokens[index + 1] in {"in", "by", "within"})
                     is_verb = not passive
@@ -1887,7 +1895,13 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     # Modal / reportative hedges: a hedged clause asserts no containment fact.
     "can", "likely", "unlikely", "probably", "possibly", "perhaps", "should",
     "shall", "ought", "seem", "seems", "seemed", "appear", "appears",
-    "appeared", "reportedly", "allegedly", "said",
+    "appeared", "reportedly", "allegedly", "said", "rarely", "seldom",
+    "supposedly", "expected", "believed", "thought", "considered",
+    "apparently", "seemingly", "ostensibly",
+    # Leading conditional / subordinate clauses: "When Harbor contains …",
+    # "While Harbor contains …" — a conditional premise states no fact.
+    "when", "whenever", "until", "provided", "assuming", "wherever",
+    "while", "whereas", "although", "though",
 })
 
 #: Contrastive / negating markers between a cue and its named end — "Harbor
@@ -1899,6 +1913,9 @@ _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
     # "contains many features instead of / rather than Quickstart", "includes
     # nothing like Quickstart".
     "instead", "rather", "apart", "nothing",
+    # Subordinate-clause conjunctions between a cue and an anchor: "Harbor
+    # contains search while Quickstart is separate".
+    "while", "whereas", "although", "though",
 })
 
 #: Trailing conditional/hedge tokens that make the whole claim non-asserted
@@ -1919,12 +1936,14 @@ CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
 })
 
 
-#: Clause boundary inside a sentence: punctuation or a coordinating /
-#: subordinating conjunction. A cue's anchor must sit in the SAME clause —
-#: "Harbor contains features, and Quickstart is separate" states no
-#: containment of Quickstart.
+#: Clause boundary inside a sentence: a comma/semicolon introducing a
+#: coordinating or subordinating conjunction. A cue's anchor must sit in the
+#: SAME clause — "Harbor contains features, and Quickstart is separate" states
+#: no containment of Quickstart. Deliberately NOT a bare comma (appositives:
+#: "Harbor, the catalog product, contains Quickstart") nor a bare conjunction
+#: (coordinated objects: "Harbor contains search and Quickstart").
 _CLAUSE_BREAK_RE = re.compile(
-    r",|;|(?<![A-Za-z0-9_])"
+    r";|,\s*(?<![A-Za-z0-9_])"
     r"(?:and|but|while|whereas|although|though|yet|however|nor|or)"
     r"(?![A-Za-z0-9_])", re.IGNORECASE)
 
