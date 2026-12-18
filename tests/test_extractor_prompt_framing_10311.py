@@ -37,6 +37,10 @@ WHAT IS PINNED
 4. **The clause is load-bearing, not decoration** — every mutant below reds on
    exactly the property it drops (drops-the-clause-reddens, the shape
    ``tests/test_s2_decision_seam_5087.py`` uses for the seam).
+5. **S1's generation prompt frames its CONVERSATION turn** (`#10301`, §5) — the
+   S1 clause rides `S1_TMPL`'s system text (the trusted side) with the same three
+   properties, the user turn stays byte-identical, each clause property is
+   load-bearing under a mutant, and `run_s1` fills its template in one pass.
 
 Static: no DB, no network, no real model.
 """

@@ -799,16 +799,17 @@ def test_the_static_regions_of_a_prompt_are_its_own_bytes():
     statics = m._render_regions()
     master = X.build_master_list()
     date = "2026-11-21T00:00:00+00:00"
-    # S1 is the stage whose slots are counted BY HAND (S2/S4 come from the
+    # S1's slots are still measured EXPLICITLY in `_render_regions` (now
+    # rendered through `_fill_template` since #10301; S2/S4 come from the
     # renderer's own fill map), so a NEW `{slot}` in S1_TMPL is the live risk:
-    # it would render unsubstituted and be counted as prose.
+    # its tokens would be filed as template prose by the two-slot arithmetic.
     assert set(re.findall(r"\{(\w+)\}", X.S1_TMPL)) == {
         "memory_granularity", "date_anchor"}, (
         "S1_TMPL grew a placeholder; `_render_regions`' hand-counted S1 branch "
         "does not know it, so its tokens would be filed as template prose")
 
-    # S1 substitutes with `.replace`; its two slots are real, and the prose is
-    # the template with both slots blanked.
+    # S1's two slots are real, and the prose is the template with both slots
+    # blanked (equivalent to the `_fill_template` render `_render_regions` uses).
     granularity = X._granularity_text(master)
     anchor = X._date_anchor(date)
     prose_s1 = (X.S1_TMPL.replace("{memory_granularity}", "")

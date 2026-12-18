@@ -2058,13 +2058,14 @@ so a `{date_anchor}` token arriving from tenant-pack `memory_granularity` text i
 re-scanned and expanded by a later replace (the same hazard `#10311` closed in S2/S4).
 
 **Cost, measured at this head (no model call).** The clause is **260 characters / 262 UTF-8 bytes
-/ 56 `cl100k` tokens**. `S1_TMPL` moves **2,927 → 3,187 chars** (2,951 → 3,213 B; `cl100k`
-**690 → 746 tokens**), and the rendered S1 **system** prompt (default master, dated
-`2026-12-18`) moves **7,307 → 7,567 chars** (7,361 → 7,623 B; `cl100k` **1,671 → 1,727 tokens**,
-**+56 tokens, +3.4 %**) — the undated render is 7,026 → 7,286 chars (1,603 → 1,659 tokens). The
+/ 56 `cl100k` tokens**. `S1_TMPL` moves **2,925 → 3,187 chars** (2,949 → 3,213 B; `cl100k`
+**690 → 746 tokens**, **+262 chars / +264 B / +56 tokens** — the 260-char clause plus its two
+separator newlines), and the rendered S1 **system** prompt (default master, dated
+`2026-12-18`) moves **7,305 → 7,567 chars** (7,359 → 7,623 B; `cl100k` **1,671 → 1,727 tokens**,
+**+56 tokens, +3.4 %**) — the undated render is 7,024 → 7,286 chars (1,603 → 1,659 tokens). The
 `#14936` composed-prompt evidence (`docs/evidence/14936/s1-composed-prompt.md`) quotes the older
 wording's figures; its re-measure at this head is recorded alongside the old ones (the same
-file's totals were already +228 chars from main's prompt drift before this clause). ⚠️ **The
+file's totals were already +226 chars from main's prompt drift before this clause). ⚠️ **The
 `#14343` decomposition bundle's `statics.s1.template_prose` (629) is STALE at this head for a
 pre-existing reason** — main renders 680 before this clause and 736 with it; the bundle's
 regeneration failure is tracked in `#15812`, and a regeneration at this head now solves the S1
