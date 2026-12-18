@@ -1868,6 +1868,11 @@ def test_capture_intake_record_store_round_trips_on_the_armed_record(armed):
     assert [row.item_id for row in failed] == [second.item_id]
     assert store.rearm_failed(
         base + ci.CAPTURE_INTAKE_REARM_AFTER_S + 6, limit=10) == 1
+    # The re-arm actually REQUEUED the parked row (a rearm that wrote 'failed'
+    # back would still leave `first` claimable and pass the claim below).
+    rearmed = store.session_item(second.session_id)
+    assert rearmed is not None
+    assert rearmed.state == ci.IntakeState.QUEUED.value
 
     # Claim then reclaim a stalled lease.
     claimed_again = store.claim_next(base + ci.CAPTURE_INTAKE_REARM_AFTER_S + 7)

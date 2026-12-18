@@ -3530,10 +3530,16 @@ def _capture_intake_enrol_sync() -> int:
         if float(mtime) > cutoff:
             continue
         try:
-            _seen(_read_staged_meta(path))
+            meta = _read_staged_meta(path)
         except _StagedBodyUnavailable:
             # An unreadable header is skipped by the walk too; it stays on disk.
             continue
+        # The same non-empty id guard the walk applies before `seen(meta)`:
+        # a readable header with no item_id/org_id must not register a bogus
+        # `""`/`:graph` tenant for the sweep.
+        if not str(meta.get("item_id") or "") or not str(meta.get("org_id") or ""):
+            continue
+        _seen(meta)
 
     # One share of the pass's budget per tenant would need a tenant list we do
     # not have; the limit is global and the ordering is oldest-first, so a
