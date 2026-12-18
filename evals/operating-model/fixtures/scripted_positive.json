@@ -52,6 +52,7 @@
     {"from": "jtbd_dashboard", "predicate": "related", "to": "pain_setup"},
     {"from": "journey_signup", "predicate": "related", "to": "feature_onboarding"},
     {"from": "audience_ops", "predicate": "related", "to": "segment_ops"},
+    {"from": "decision_motion", "predicate": "addresses", "to": "goal_revenue", "direction": "->"},
     {"from": "noise_pr", "predicate": "fixes", "to": "noise_bug", "direction": "->"}
   ]
 }
