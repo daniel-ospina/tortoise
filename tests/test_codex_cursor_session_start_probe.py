@@ -104,14 +104,14 @@ def _bare_tool_path(bindir: Path) -> Path:
 def _run_hook(hook: Path, stdin_json: str, *, home: Path, path: str,
               extra_env: dict[str, str] | None = None):
     (home / "tmp").mkdir(parents=True, exist_ok=True)
-    env = {
+    env: dict[str, str] = {
         "HOME": str(home),
         "PATH": path,
         "TMPDIR": str(home / "tmp"),
         "TORTOISE_SRC_DIR": str(home / "no-checkout"),
         "TORTOISE_IMPORT_RECEIPT_DIR": str(home / "state" / "import-receipts"),
+        **(extra_env or {}),
     }
-    env.update(extra_env or {})
     return subprocess.run(
         ["/bin/bash", str(hook)], input=stdin_json, text=True,
         capture_output=True, env=env, timeout=30)
