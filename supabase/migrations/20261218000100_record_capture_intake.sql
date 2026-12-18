@@ -87,6 +87,10 @@ CREATE POLICY capture_intake_service_role_all ON public.capture_intake
     USING (true) WITH CHECK (true);
 
 REVOKE ALL ON public.capture_intake FROM PUBLIC, anon, authenticated;
+-- The `capture_intake_read_org` policy above is FOR SELECT TO authenticated, so
+-- the role needs the SELECT grant that every sibling record table carries; the
+-- REVOKE above strips it from the default USAGE/SELECT posture.
+GRANT SELECT ON public.capture_intake TO authenticated;
 GRANT ALL ON public.capture_intake TO service_role;
 
 DO $$

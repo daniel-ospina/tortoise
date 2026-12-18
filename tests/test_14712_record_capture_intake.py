@@ -19,6 +19,7 @@ RLS clauses and the claim index are asserted statically.
 from __future__ import annotations
 
 import inspect
+import os
 from pathlib import Path
 
 import pytest
@@ -291,12 +292,27 @@ class _FakeSDK:
 
     def __init__(self, **kw) -> None:
         self.opened = kw
+        self._proj = _Proj()
+        # A freshly opened SDK carries NO record tenant until bound.
+        self._proj._record_tenant = None
 
     def _bind_record_tenant(self, org_id: str, graph_id: str) -> None:
         self._record_tenant = (org_id, graph_id)
+        self._proj._record_tenant = (org_id, graph_id)
+
+    def _get_proj(self):
+        return self._proj
 
     def close(self) -> None:
         pass
+
+
+def _fake_recovered_sdk(org: dict) -> _FakeSDK:
+    """A fake SDK the way `_capture_intake_open_sdk` really builds one."""
+    sdk = _FakeSDK()
+    if org.get("graph_id"):
+        sdk._bind_record_tenant(str(org["org_id"]), str(org["graph_id"]))
+    return sdk
 
 
 def _record_store(db: _FakeDB) -> ci.RecordIntakeStore:
@@ -335,11 +351,26 @@ def test_eight_over_capacity_captures_survive_graph_wipe_and_drain(
     assert len(db.rows) == n
     assert store.depth() == n
 
-    # Simulate the derived FalkorDB cache being wiped/rebuilt: the graph copy
-    # of `:CaptureIntake` would have been here; the record rows are untouched.
-    graph_cache: dict = {}
-    graph_cache.clear()
-    assert len(db.rows) == n, "the graph wipe touched the record store"
+    # Simulate a graph rebuild: the record is the system of record, so a wipe of
+    # the derived FalkorDB cache leaves the rows untouched — and even a LOST
+    # record index is rebuilt from the staged bodies (`enrol_staged_bodies`, the
+    # recovery half #14712 owns). Drop the rows to prove the bodies alone rebuild
+    # the index, then drain from a fresh queue over the rebuilt index.
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_STAGE_DIR", str(staging))
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
+    monkeypatch.setattr(record_serve, "open_record",
+                        lambda record_dsn=None, *a, **kw: db.connect())
+    real_open_sdk = ha._capture_intake_open_sdk
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk",
+                        lambda org: _fake_recovered_sdk(org))
+    db.rows.clear()
+    assert ha._capture_intake_enrol_sync() == n, (
+        "the staged bodies did not rebuild the lost intake index")
+    assert len(db.rows) == n
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk", real_open_sdk)
+    fresh_store = _record_store(db)
+    queue = ci.CaptureIntake(
+        store=fresh_store, now=clock, stage_root=(lambda: str(staging)))
 
     # A recovered-tenant drain opens an SDK whose record tenant is bound from
     # the envelope's resolved graph id.
@@ -450,6 +481,46 @@ def test_record_store_and_accept_path_issue_zero_mutating_graph_queries(
     assert "FOR UPDATE SKIP LOCKED" in ci._RECORD_CLAIM_SQL
 
 
+# ── enrolment retries the index read once a body names the tenant ──────────
+
+def test_enrolment_does_not_memoize_a_tenant_binding_failure(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A legacy (graph_id-less) body must not block the tenant's enrolment.
+
+    On an armed record deployment the index read needs the record tenant, which
+    the oldest body may not name. The failure must not be memoized: a later body
+    that carries `graph_id` has to be able to resolve it and enrol.
+    """
+    import tortoise.supabase_control as supabase_control
+
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ENROL_GRACE_S", 0.0)
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _FakeSDK(**kw))
+    db = _FakeDB()
+    monkeypatch.setattr(record_serve, "open_record",
+                        lambda record_dsn=None, *a, **kw: db.connect())
+
+    staging = tmp_path / "staging"
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_STAGE_DIR", str(staging))
+    clock = _Clock()
+    payload = {"conversation": [{"role": "user", "content": "turn"}]}
+    legacy_path, _sha = ci.stage_body(
+        str(staging), item_id="item_legacy", org_id=ORG_ID, graph=GRAPH_NAME,
+        session_id="s_legacy", enqueued_at=clock(), payload=payload)
+    ci.stage_body(
+        str(staging), item_id="item_named", org_id=ORG_ID, graph=GRAPH_NAME,
+        session_id="s_named", enqueued_at=clock(), payload=payload,
+        graph_id=GRAPH_ID)
+    # The legacy body is the OLDER one, so the oldest-first walk reads it first.
+    os.utime(legacy_path, (os.path.getmtime(legacy_path) - 100,) * 2)
+
+    assert ha._capture_intake_enrol_sync() == 1, (
+        "the graph_id-bearing body was skipped after the legacy body's tenant "
+        "binding failure was memoized")
+    assert set(db.rows) == {(ORG_ID, GRAPH_ID, "item_named")}
+
+
 # ── (c) recovered drain binds _record_tenant only when record is armed ──────
 
 def test_recovered_drain_binds_record_tenant_only_when_record_is_armed(
@@ -506,6 +577,7 @@ def test_migration_declares_fail_closed_rls_and_claim_index() -> None:
         in text
     assert "REVOKE ALL ON public.capture_intake FROM PUBLIC, anon, authenticated" \
         in text
+    assert "GRANT SELECT ON public.capture_intake TO authenticated" in text
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON public.capture_intake " \
         "TO tortoise_record_app" in text
     assert "WHERE state = 'queued'" in text
