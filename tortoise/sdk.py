@@ -67002,7 +67002,10 @@ class TortoiseSDK:
         import uuid as _uuid  # noqa: I001
         import hashlib as _hashlib
         from datetime import datetime, timezone as _tz
+        from tortoise.display_names import clean_graph_display_name
         from tortoise.supabase_control import is_supabase_enabled
+        # #16812: shared graph display-name rule on the SDK write door too.
+        name = clean_graph_display_name(name)
         if is_supabase_enabled():
             # Deterministic per-(org, name) id — stable across calls so a
             # re-created graph maps to the same display key; namespace shape
@@ -67344,6 +67347,9 @@ class TortoiseSDK:
                 "update_memory_graph needs at least one field to change — "
                 "pass name=... and/or recording=... (recording=None CLEARS "
                 "the override; omitting it leaves the field untouched)")
+        if name is not None:
+            from tortoise.display_names import clean_graph_display_name
+            name = clean_graph_display_name(name)  # #16812 shared rule
         # The `_Unset` annotation narrows the TYPE; this is the runtime half, and the
         # half that matters: `sdk.py` defers annotations (`from __future__ import
         # annotations`), so the annotation is a STRING to the interpreter and mypy's

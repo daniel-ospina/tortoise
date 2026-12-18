@@ -256,21 +256,9 @@ def teardown_record(rec: dict) -> list[str]:
         # `_org_create` raised AFTER materialising the server graphs: no org id
         # to cascade through, but the namespace plus the minted default
         # graph name still name everything it minted. #16812: the default graph
-        # is opaque org_{tid}; if the caller could not recover it, derive it
-        # from :Graph rows that did not exist at the pre-call snapshot.
+        # is opaque org_{tid}; the fixture captures the minted id at its source
+        # (never a global control-plane diff, which could misattribute a peer).
         graph_name = rec.get("graph_name")
-        pre = rec.get("pre_graph_namespaces") or set()
-        if not graph_name and pre:
-            try:
-                rows = rec["sdk"]._get_registry().query(
-                    "MATCH (g:Graph) RETURN g.namespace").result_set or []
-                new = sorted(r[0] for r in rows
-                             if r and isinstance(r[0], str) and r[0]
-                             and r[0] not in set(pre))
-                if len(new) == 1:
-                    graph_name = new[0]
-            except Exception:
-                pass
         left = drop_namespace_graphs(
             rec["sdk"], rec["namespace"],
             also=tuple(n for n in (graph_name,) if n))

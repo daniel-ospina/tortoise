@@ -145,3 +145,18 @@ def test_graph_and_key_display_name_hygiene():
     assert _clean_key_label("  my\x00key\nlabel  ") == "my key label"
     assert _clean_key_label("🚀" * 70) == "🚀" * 64
     assert _clean_key_label("\x00\x07") is None
+
+
+def test_sdk_graph_display_names_follow_the_shared_rule(tmp_path):
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "graph-names.db"))
+    team = sdk._org_create("Acme")
+    created = sdk.create_memory_graph(team["id"], "Ben O'Hara — Q4")
+    assert created["name"] == "Ben O'Hara — Q4"
+    for bad in ("bad\x00name", "line\nbreak", "g" * 201, ""):
+        with pytest.raises(ValueError):
+            sdk.create_memory_graph(team["id"], bad)
+    with pytest.raises(ValueError):
+        sdk.update_memory_graph(team["id"], created["graph_id"],
+                                name="bad\x00name")
