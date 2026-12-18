@@ -38,14 +38,37 @@ export function planOptions() {
   return PLAN_TIERS.map((tier) => {
     const t = pricing.tiers[tier]
     if (!t) return null
-    const nodes = t.max_graph_nodes == null ? 'Unlimited nodes' : `${fmtInt(t.max_graph_nodes)}-node graph`
     const graphs = t.max_graphs_per_team == null ? 'Unlimited graphs' : `${fmtInt(t.max_graphs_per_team)} graph${t.max_graphs_per_team > 1 ? 's' : ''}`
     const users = t.max_users_per_team == null ? 'Unlimited collaborators' : `${fmtInt(t.max_users_per_team)} collaborator${t.max_users_per_team > 1 ? 's' : ''}`
+    const keys = t.max_api_keys == null ? 'Unlimited API keys' : `${fmtInt(t.max_api_keys)} API keys`
+    const ingest = t.included_ingest_tokens_per_month != null
+      ? `${fmtTokens(t.included_ingest_tokens_per_month)} ingest tokens / mo`
+      : t.included_ingest_tokens != null
+        ? `${fmtTokens(t.included_ingest_tokens)} starter ingest tokens`
+        : null
+    const storage = t.max_postgres_storage_bytes != null
+      ? `${fmtStorage(t.max_postgres_storage_bytes)} storage`
+      : null
+    const recall = t.max_graph_storage_mb > 0
+      ? `${fmtInt(t.max_graph_storage_mb)} MB accelerated recall`
+      : 'Shared accelerated recall'
+    const limits = [
+      graphs,
+      users,
+      keys,
+      'Unlimited integrations',
+      'Memory auto-save & auto-injection',
+      ...(ingest ? [ingest] : []),
+      ...(storage ? [storage] : []),
+      recall,
+      ...(t.features?.advanced_permission_management ? ['Advanced permission management'] : []),
+      ...(t.support === 'priority' ? ['Priority support'] : []),
+    ]
     return {
       tier,
       label: TIER_LABELS[tier],
       price: t.price_usd_monthly ?? 0,
-      limits: [graphs, users, `${fmtInt(t.included_write_ops_per_month ?? 0)} write ops/mo`, nodes, `${fmtInt(t.max_api_keys ?? 0)} API keys`],
+      limits,
       overage: Boolean(t.overage),
       // #4815: the disclosure a metered tier must show on the plan card the
       // user upgrades from. The STRING is pricing.json's own
@@ -59,6 +82,27 @@ export function planOptions() {
 
 function fmtInt(n) {
   return Number(n).toLocaleString('en-US')
+}
+
+function fmtTokens(n) {
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`
+  }
+  if (n >= 1_000) {
+    const k = n / 1_000
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}k`
+  }
+  return fmtInt(n)
+}
+
+function fmtStorage(bytes) {
+  if (bytes >= 1_000_000_000) {
+    const gb = bytes / 1_000_000_000
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(2).replace(/0$/, '')} GB`
+  }
+  const mb = Math.round(bytes / 1_000_000)
+  return `${fmtInt(mb)} MB`
 }
 
 // Limits for the current-plan card (fall back to free when the tier is

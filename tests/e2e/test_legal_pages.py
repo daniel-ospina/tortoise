@@ -811,8 +811,8 @@ def test_pricing_page_fragment_exists_on_tortoise_host(page: Page) -> None:
     product = page.request.get(TORTISE_HOST + "/", headers={"Host": t_spoof}, timeout=15_000).text()
     assert 'id="pricing-section"' in product, \
         "served product page is missing the id=\"pricing-section\" anchor — the Pricing Page href would break"
-    assert "write ops" in product, \
-        "served product page is missing the 'write ops' pricing tier data"
+    assert "Accelerated recall" in product and "Ingest" in product, \
+        "served product page is missing the Option B pricing tier/capacity data"
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -1920,7 +1920,8 @@ class FakeControlPlane:
                 if any(t.get("id") == tid and t.get("deleted_at")
                        for t in self.tables.get("organizations", [])):
                     raise RuntimeError("recover_team_key: team deleted")
-                cap = int(p.get("p_max_api_keys") or 2)
+                raw_cap = p.get("p_max_api_keys", 2)
+                cap = None if raw_cap is None else int(raw_cap)
                 key_rows = self.tables.setdefault("api_keys", [])
                 now_iso = datetime.now(timezone.utc).isoformat()  # noqa: UP017
                 if not any(k.get("lookup_hash") == lookup for k in key_rows):
@@ -1936,7 +1937,7 @@ class FakeControlPlane:
                     # share. Re-deriving the predicate inline here is what let
                     # the expiry arm go missing on this lane.
                     active = self._slot_rows(tid, now_iso)
-                    if len(active) >= cap:
+                    if cap is not None and len(active) >= cap:
                         # #1872: the victim is the LEAST-RECENTLY-USED key
                         # (never-used first), mirroring recover_team_key's
                         # `(last_used_at IS NOT NULL) ASC, last_used_at ASC

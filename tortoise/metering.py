@@ -30,9 +30,8 @@ Increment semantics
 ~~~~~~~~~~~~~~~~~~~
 Each successful **write API call** = 1 write op. We count calls, not nodes
 created — a ``create_point`` that internally creates 1 node and a
-``capture_session`` that creates thousands both count as 1 write op. This
-matches the pricing page's "$5 per additional 10k write ops" — a write op
-is one API call, not one graph element.
+``capture_session`` that creates thousands both count as 1 write op (one
+internal write-op unit per API call, not per graph element).
 
 ⚠️ KNOWN DISCREPANCY — ``write_ops`` is NOT a graph-operation count (#3359)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

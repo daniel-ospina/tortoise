@@ -43,7 +43,7 @@ _REQUIRED_LIMIT_KEYS = (
     # tier that publishes no storage allowance must fail LOUDLY here rather than
     # read as "unlimited storage, free", which is the false-PASS this tuple
     # exists to stop. `null` is an ALLOWED value (it is the recorded state for
-    # the free/anon record allowance); a MISSING key is not.
+    # the anon record allowance); a MISSING key is not.
     "max_postgres_storage_bytes",
     "max_graph_storage_mb",
 )
@@ -169,8 +169,8 @@ def storage_limits(tier: str) -> dict:
     accessor that arms it. ``quota._arm_graph_storage`` reads it and
     ``quota.resolve_org_limits`` emits ``max_graph_storage_mb`` on BOTH arms
     (Supabase and registry), so the gate compares the meter against the tier's
-    hot-window number on every gated write: **solo 77 / pro 102 / team 615**
-    decimal MB, with the exact 1.5x hard stop at 115.5 / 153 / 922.5. ``free``/``anon``
+    hot-window number on every gated write: **solo 75 / pro 100 / team 600**
+    decimal MB, with the exact 1.5x hard stop at 112.5 / 150 / 900. ``free``/``anon``
     carry ``0`` — a STATED amount, by decision
     (``_included_amounts_status``: *"hot capacity 0 is stated by the decision
     record"*; ``SEARCH-ARCHITECTURE.md`` §8's window target is 0) — and are
@@ -200,7 +200,7 @@ def storage_limits(tier: str) -> dict:
     UNLIMITED downstream (``metering.storage_overage_cost_usd`` then reports
     ``allowance_configured: False`` and a $0.00 overage), so a silently dropped
     key would bill $0 for unbounded hot capacity while every check stayed green.
-    An explicit ``null`` still passes — that is the RECORDED free/anon state —
+    An explicit ``null`` still passes — that is the RECORDED ``anon`` state —
     only an ABSENT key raises.
     """
     data = _load()

@@ -438,7 +438,8 @@ class TestResolveApiKey:
         assert team["max_graphs"] is None
         # points counter counts graph nodes → graph_size_cap (#310 GAP-B)
         assert team["max_points"] == 500000
-        assert team["max_api_keys"] > 0
+        # Team tier API keys are unlimited (None, Option B / #14245)
+        assert team["max_api_keys"] is None
         # #4010: sessions are unlimited for every tier — always None.
         assert team["max_sessions"] is None
 

@@ -329,11 +329,13 @@ disclosed rather than assumed: while the table is empty the gate reads
 turns "nothing measured anywhere" into "this org stores nothing, served". Schedule
 it — and verify a real org's row exists — before arming.
 
-**What still blocks arming.** Exactly one thing, and it is the owner's: the
-`free`/`anon` included storage amounts are recorded as `DERIVED, NOT
-OWNER-CONFIRMED` in `product/pricing.json`. The gate declares the live state in
-`allowance_gate.RELEASE_CONDITIONS`; `#12762`/`#9559` are measurement and
-instrument only — `product/pricing.json` and the tier boundaries are untouched.
+**What still blocks arming.** Exactly one operational precondition remains
+(`allowance_gate.RELEASE_CONDITIONS["postgres_residency_snapshot_scheduled"]`):
+scheduling `postgres_residency_snapshot()` and verifying a populated row for a
+real org before arming. The per-org byte attribution (`#12762`), per-org
+residency gauge (`#9559`), and included storage amounts (`product/pricing.json`,
+Option B `OWNER-CONFIRMED` 2026-12-18: Free 250 MB / Solo 1 GB / Builder 1.25 GB
+/ Team 7.5 GB) are all now satisfied.
 
 **Retention.** `#3843`/`#3853` (“no retention window of any length”) bind
 `analytics_events` (migration 0004's immutable trigger). They say nothing about

@@ -68742,11 +68742,15 @@ class TortoiseSDK:
             # revoke-oldest only when genuinely over cap ([SECOND-MODEL-GATE]
             # P2: mirrors the SQL's self-healing ordering — an unlocked race
             # still converges to <= cap, unlike count-then-revoke-then-insert).
-            from tortoise.quota import coerce_limit
-            max_keys = coerce_limit(
-                tier_limits(_eff_tier).get("max_api_keys")
+            from tortoise.quota import resolve_max_api_keys
+            _tier_max_keys = tier_limits(_eff_tier).get("max_api_keys")
+            _default_max_keys = (
+                self._default_max_api_keys() if _eff_tier == "free" else _tier_max_keys
+            )
+            max_keys = resolve_max_api_keys(
+                _tier_max_keys
                 if _eff_tier != _base_tier else org.get("max_api_keys"),
-                "max_api_keys", default=self._default_max_api_keys(),
+                tier=_eff_tier, default=_default_max_keys,
                 org_id=org_id)
             kid = ulid()
             # C1 (#2110) decision record: the recovery-mint is NOT extended
@@ -68792,7 +68796,7 @@ class TortoiseSDK:
                 "RETURN k.id, k.last_used_at, k.created_at",
                 params={"tid": org_id, "now": now_iso},
             ).result_set
-            if len(rows) > max_keys:
+            if max_keys is not None and len(rows) > max_keys:
                 victims = [r for r in rows if r[0] != kid]
                 victims.sort(key=lambda r: (r[1] is not None, r[1] or "",
                                             r[2] or ""))

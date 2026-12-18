@@ -89,29 +89,47 @@
     .pricing-toggle button.active { background: var(--accent); color: #04121a; border-color: var(--accent); }
     .pricing-toggle .badge { display: inline-block; font-size: 0.625rem; font-weight: 700; padding: 0.125rem 0.375rem; border-radius: 9999px; background: var(--green); color: #04121a; margin-left: 0.375rem; }
     .pricing-grid { display: flex; justify-content: center; gap: 1.5rem; flex-wrap: wrap; max-width: 1100px; margin: 0 auto; }
-    .pricing-card { background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.75rem; position: relative; max-width: 250px; flex: 1; min-width: 230px; transition: border-color 0.2s; }
-    .pricing-card.popular { border: 2px solid var(--accent); }
+    .pricing-card { display: flex; flex-direction: column; background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.75rem; position: relative; max-width: 260px; flex: 1; min-width: 230px; box-sizing: border-box; transition: border-color 0.2s; }
+    .pricing-card.popular { border: 2px solid var(--accent); padding-bottom: calc(1.75rem - 1px); }
     .popular-tag { position: absolute; top: -0.75rem; left: 50%; transform: translateX(-50%); background: var(--accent); color: #04121a; font-size: 0.75rem; font-weight: 600; padding: 0.25rem 1rem; border-radius: 9999px; white-space: nowrap; }
-    .pricing-card h3 { font-size: 1.1rem; margin-bottom: 0.4rem; color: var(--text); }
-    .price { font-size: 2rem; font-weight: 700; color: var(--text); }
+    .pricing-card h3 { font-size: 1.1rem; margin-bottom: 0.25rem; color: var(--text); }
+    .card-tagline { font-size: 0.78rem; color: var(--text-dim); margin: 0 0 0.75rem; min-height: 2.2em; }
+    .price { font-size: 2rem; font-weight: 700; color: var(--text); margin-bottom: 1.25rem; }
     .price span { font-size: 0.9rem; font-weight: 400; color: var(--text-dim); }
-    .billing { font-size: 0.8rem; color: var(--text-dim); margin-bottom: 1.25rem; }
+    .billing { font-size: 0.8rem; color: var(--text-dim); margin-top: -0.9rem; margin-bottom: 1.25rem; }
     .features { display: flex; flex-direction: column; gap: 0.55rem; margin-bottom: 1.25rem; }
-    .feature { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; color: var(--text); text-align: left; }
-    .feature svg { width: 0.9rem; height: 0.9rem; flex-shrink: 0; }
-    .feature .x { color: #f87171; margin-right: 0.25rem; }
+    .feature { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.8rem; color: var(--text); text-align: left; }
+    .feature svg { width: 0.9rem; height: 0.9rem; flex-shrink: 0; margin-top: 0.15rem; }
+    .feature .x { color: #f87171; flex: 0 0 0.9rem; width: 0.9rem; text-align: center; }
     /* The static cards use a text glyph where the JS render uses an inline SVG
        (checkSvg()). Reserve the SVG's box so the two states wrap identically —
        otherwise "Unlimited integrations" breaks onto two lines only after the
        script swaps the markup. */
     .feature .ck { color: #4ade80; flex: 0 0 0.9rem; width: 0.9rem; text-align: center; font-weight: 700; }
     .feature .muted { color: var(--text-dim); opacity: 0.7; }
-    .pricing-card .btn { display: block; text-align: center; background: var(--accent); color: #04121a; padding: 0.6rem 1rem; border-radius: 0.5rem; text-decoration: none; font-weight: 600; font-size: 0.85rem; transition: background 0.2s; }
+    .pricing-card .btn { margin-top: auto; display: block; text-align: center; background: var(--accent); color: #04121a; padding: 0.6rem 1rem; border-radius: 0.5rem; text-decoration: none; font-weight: 600; font-size: 0.85rem; transition: background 0.2s; }
     .pricing-card .btn:hover { background: var(--accent-hover, #0891b2); }
     .pricing-card .btn.secondary { background: #1e293b; color: var(--text); }
-    .pricing-usage { text-align: center; color: var(--text); font-size: 0.85rem; margin: 1.75rem auto 0; }
+    .extra-capacity { max-width: 900px; margin: 2.25rem auto 0; background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.5rem 1.75rem; text-align: left; box-sizing: border-box; }
+    .extra-capacity h4 { color: var(--accent); font-size: 0.95rem; margin: 0 0 0.5rem; text-align: center; }
+    .extra-capacity-intro { color: var(--text-dim); font-size: 0.82rem; margin: 0 auto 1.25rem; max-width: 720px; text-align: center; line-height: 1.5; }
+    .extra-capacity-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+    .extra-capacity-item { background: rgba(4, 18, 26, 0.55); border: 1px solid #1e293b; border-radius: 0.75rem; padding: 1rem; box-sizing: border-box; }
+    .extra-capacity-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; margin-bottom: 0.45rem; flex-wrap: wrap; }
+    .extra-capacity-head strong { color: var(--text); font-size: 0.88rem; }
+    .extra-capacity-rate { font-family: var(--mono); font-size: 0.78rem; color: var(--green); font-weight: 600; }
+    .extra-capacity-item p { color: var(--text-dim); font-size: 0.78rem; margin: 0; line-height: 1.45; }
+    .pricing-usage { text-align: center; color: var(--text-dim); font-size: 0.8rem; margin: 0.75rem auto 0; }
+    .pricing-usage a { color: var(--accent); text-decoration: none; margin-left: 0.5rem; }
+    .pricing-usage a:hover { text-decoration: underline; }
+    .enterprise-callout { max-width: 900px; margin: 1.5rem auto 0; background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.5rem; box-sizing: border-box; }
+    .enterprise-callout h4 { color: var(--accent); font-size: 0.95rem; margin-bottom: 0.5rem; }
+    .enterprise-callout p { color: var(--text); font-size: 0.85rem; margin-bottom: 1rem; }
+    .enterprise-callout .actions { display: flex; gap: 1rem; flex-wrap: wrap; justify-content: center; }
+    .enterprise-callout a { color: var(--accent); text-decoration: none; font-size: 0.85rem; border: 1px solid var(--accent); padding: 0.5rem 1rem; border-radius: 0.5rem; }
+    .enterprise-callout a:hover { background: var(--accent); color: #04121a; }
 
-    .selfhost { max-width: 900px; margin: 2rem auto 0; background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.5rem; }
+    .selfhost { max-width: 900px; margin: 1.5rem auto 0; background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.5rem; box-sizing: border-box; }
     .selfhost h4 { color: var(--green); font-size: 0.95rem; margin-bottom: 0.5rem; }
     .selfhost p { color: var(--text); font-size: 0.85rem; margin-bottom: 0.75rem; }
     .selfhost .license { color: var(--text-dim); font-size: 0.8rem; margin-bottom: 1rem; }
@@ -401,7 +419,7 @@
   <!-- Pricing — normal document-flow section (below the scroll narrative) -->
     <section id="pricing-section" class="content-section">
       <h2>Pricing</h2>
-      <p class="pricing-sub">Start free. Scale when your agents do — you pay for usage, not seats.</p>
+      <p class="pricing-sub">Start free. Reads and searches are always free — pay for features by plan, plus only the extra capacity you use.</p>
 
       <div class="pricing-toggle">
         <!-- The statically-ACTIVE pill follows `display.annual_default` (true), so a
@@ -423,70 +441,105 @@
       <div class="pricing-grid" id="pricing-grid" aria-live="polite">
         <div class="pricing-card">
           <h3>Free</h3>
+          <p class="card-tagline">Try Tortoise with your agents</p>
           <div class="price">$0<span>/mo</span></div>
-          <p class="billing">Free forever</p>
           <div class="features">
             <div class="feature"><span class="ck">✓</span> <span>1 graph</span></div>
             <div class="feature"><span class="ck">✓</span> <span>1 collaborator</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>10,000 write ops/mo</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>10,000-node graph</span></div>
             <div class="feature"><span class="ck">✓</span> <span>2 API keys</span></div>
             <div class="feature"><span class="ck">✓</span> <span>Unlimited integrations</span></div>
-            <div class="feature"><span class="x">✕</span> <span class="muted">Overage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Memory auto-save &amp; auto-injection</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>500k starter ingest tokens (one-off · ≈8 docs or ≈14 sessions)</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>250 MB storage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Shared accelerated recall</span></div>
+            <div class="feature"><span class="x">✕</span> <span class="muted">Extra capacity</span></div>
+            <div class="feature"><span class="x">✕</span> <span class="muted">Advanced permission management</span></div>
           </div>
           <a href="/auth" class="btn secondary">Start free</a>
         </div>
         <div class="pricing-card">
           <h3>Solo</h3>
+          <p class="card-tagline">Personal workflows &amp; memory</p>
           <div class="price">$15<span>/mo</span></div>
-          <p class="billing">$180 billed annually</p>
           <div class="features">
             <div class="feature"><span class="ck">✓</span> <span>2 graphs</span></div>
             <div class="feature"><span class="ck">✓</span> <span>1 collaborator</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>10,000 write ops/mo</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>25,000-node graph</span></div>
             <div class="feature"><span class="ck">✓</span> <span>5 API keys</span></div>
             <div class="feature"><span class="ck">✓</span> <span>Unlimited integrations</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>Usage-based overage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Memory auto-save &amp; auto-injection</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>2.5M ingest tokens / mo (≈39 docs or ≈69 sessions)</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>1 GB storage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>75 MB accelerated recall</span></div>
+            <div class="feature"><span class="x">✕</span> <span class="muted">Advanced permission management</span></div>
           </div>
           <a href="/auth" class="btn">Get started</a>
         </div>
         <div class="pricing-card popular">
           <span class="popular-tag">Most popular</span>
           <h3>Builder</h3>
+          <p class="card-tagline">Power users &amp; agentic apps</p>
           <div class="price">$20<span>/mo</span></div>
-          <p class="billing">$240 billed annually</p>
           <div class="features">
             <div class="feature"><span class="ck">✓</span> <span>Unlimited graphs</span></div>
             <div class="feature"><span class="ck">✓</span> <span>2 collaborators</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>50,000 write ops/mo</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>100,000-node graph</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>10 API keys</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Unlimited API keys (per-graph keys for your end customers)</span></div>
             <div class="feature"><span class="ck">✓</span> <span>Unlimited integrations</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>Usage-based overage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Memory auto-save &amp; auto-injection</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>3.5M ingest tokens / mo (≈54 docs or ≈96 sessions)</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>1.25 GB storage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>100 MB accelerated recall</span></div>
+            <div class="feature"><span class="x">✕</span> <span class="muted">Advanced permission management</span></div>
           </div>
           <a href="/auth" class="btn">Get started</a>
         </div>
         <div class="pricing-card">
           <h3>Team</h3>
+          <p class="card-tagline">Multi-person orgs &amp; shared memory</p>
           <div class="price">$119<span>/mo</span></div>
-          <p class="billing">$1428 billed annually</p>
           <div class="features">
             <div class="feature"><span class="ck">✓</span> <span>Unlimited graphs</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>Unlimited collaborators (invites + RBAC)</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>200,000 write ops/mo</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>600,000-node graph</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>20 API keys</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Unlimited collaborators</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Unlimited API keys</span></div>
             <div class="feature"><span class="ck">✓</span> <span>Unlimited integrations</span></div>
-            <div class="feature"><span class="ck">✓</span> <span>Usage-based overage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Memory auto-save &amp; auto-injection</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>20M ingest tokens / mo (≈309 docs or ≈549 sessions)</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>7.5 GB storage</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>600 MB accelerated recall</span></div>
+            <div class="feature"><span class="ck">✓</span> <span>Advanced permission management</span></div>
             <div class="feature"><span class="ck">✓</span> <span>Priority support</span></div>
           </div>
           <a href="/auth" class="btn">Get started</a>
         </div>
       </div>
 
-      <p class="pricing-usage" id="pricing-usage-line">$5 per additional 10k write ops — applies to Solo, Builder, Team</p>
+      <div class="extra-capacity" id="extra-capacity-section">
+        <h4>Extra capacity — Ingest · Store · Accelerated recall</h4>
+        <p class="extra-capacity-intro">Top up a prepaid balance anytime — one-off or monthly. Unused balance never expires, and optional spend caps keep costs predictable without forcing a plan upgrade.</p>
+        <div class="extra-capacity-grid">
+          <div class="extra-capacity-item">
+            <div class="extra-capacity-head"><strong>Ingest</strong> <span class="extra-capacity-rate">$1.50 / 1M tokens</span></div>
+            <p>Turns documents, chats, and agent sessions into structured memory.</p>
+          </div>
+          <div class="extra-capacity-item">
+            <div class="extra-capacity-head"><strong>Store</strong> <span class="extra-capacity-rate">$0.50 / GB-mo</span></div>
+            <p>Keeps everything you save permanently.</p>
+          </div>
+          <div class="extra-capacity-item">
+            <div class="extra-capacity-head"><strong>Accelerated recall</strong> <span class="extra-capacity-rate">$100 / GB-mo</span></div>
+            <p>Accelerates &amp; improves search over chains of connected facts &amp; your most-used memories.</p>
+          </div>
+        </div>
+        <p class="pricing-usage"><span id="pricing-usage-line">Available on Solo, Builder, and Team.</span> <a href="/tortoise/docs">How capacity &amp; billing work →</a></p>
+      </div>
       <p style="font-size:0.75rem;color:var(--text-dim);margin-top:0.75rem;">Use of the service is subject to our <a href="/tos" style="color:var(--accent);text-decoration:none;">Terms of Service</a></p>
+
+      <div class="enterprise-callout" id="enterprise-section">
+        <h4>Enterprise — Custom</h4>
+        <p>Dedicated infrastructure, SSO/SCIM, custom compliance &amp; retention, and volume capacity rates.</p>
+        <div class="actions">
+          <a href="/contact">Contact us →</a>
+        </div>
+      </div>
 
       <div class="selfhost" id="selfhost-section">
         <h4>Self-hosted</h4>
@@ -815,28 +868,28 @@
         const t = PRICING.tiers[name];
         const label = displayName(name);
         const popular = t.popular ? '<span class="popular-tag">Most popular</span>' : '';
+        const tagline = t.tagline ? `<p class="card-tagline">${t.tagline}</p>` : '';
+        const fmt = fmtPrice(t.price);
+        const billing = fmt.total ? `<p class="billing">${fmt.total}</p>` : '';
         const features = t.features.map((f) => `<div class="feature">${checkSvg()} <span>${f}</span></div>`).join('');
         const excluded = t.excluded.map((f) => `<div class="feature"><span class="x">✕</span> <span class="muted">${f}</span></div>`).join('');
         const cta = name === 'free' ? 'Start free' : 'Get started';
         return `<div class="pricing-card${t.popular ? ' popular' : ''}">
           ${popular}
           <h3>${label}</h3>
-          <div class="price">${fmtPrice(t.price).big}<span>/mo</span></div>
-          <p class="billing">${fmtPrice(t.price).total}</p>
+          ${tagline}
+          <div class="price">${fmt.big}<span>/mo</span></div>
+          ${billing}
           <div class="features">${features}${excluded}</div>
           <a href="/auth" class="btn${name === 'free' ? ' secondary' : ''}">${cta}</a>
         </div>`;
       }).join('');
-      // Names the tiers THIS page's mirror marks as metered. It agrees with
-      // that mirror by construction — it does not read product/pricing.json,
-      // so mirror drift propagates here faithfully. The guards against drift
-      // live in tests/test_website_static.py::test_overage_flag_mirrors
-      // (page mirror vs pricing.json) and
-      // tests/test_pricing_tiers.py::test_overage_tiers_list_agrees_with_tier_flags
-      // (overage_tiers vs per-tier flags) (#4815).
       const overageTiers = names.filter((n) => PRICING.tiers[n].overage).map(displayName);
+      const tierList = overageTiers.length > 1
+        ? `${overageTiers.slice(0, -1).join(', ')}, and ${overageTiers[overageTiers.length - 1]}`
+        : overageTiers.join('');
       document.getElementById('pricing-usage-line').textContent = overageTiers.length
-        ? `${PRICING.display.overage_line} — applies to ${overageTiers.join(', ')}`
+        ? `Available on ${tierList}.`
         : PRICING.display.overage_line;
     }
 

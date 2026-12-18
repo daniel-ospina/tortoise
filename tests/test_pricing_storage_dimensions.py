@@ -77,8 +77,8 @@ class TestTheTwoDimensionsExist:
 
     def test_the_labels_are_the_customer_facing_words(self):
         dims = pricing.storage_dimensions()
-        assert dims["postgres_storage"]["label"] == "stored data"
-        assert dims["graph_storage"]["label"] == "hot capacity"
+        assert dims["postgres_storage"]["label"] == "storage"
+        assert dims["graph_storage"]["label"] == "accelerated recall"
 
     def test_an_undeclared_dimension_is_a_loud_error(self):
         """A default rate would price a dimension nobody decided."""
@@ -130,7 +130,7 @@ class TestTheTwoDimensionsExist:
         monkeypatch.setattr(pricing, "_PRICING_PATH", str(mutated))
         pricing.reload()
         assert pricing.storage_overage_rate("graph_storage") == 0.0
-        result = storage_overage_cost_usd("solo", "graph_storage", 177)
+        result = storage_overage_cost_usd("solo", "graph_storage", 175)
         assert result["overage_quantity"] == pytest.approx(100.0)
         assert result["overage_cost_usd"] == 0.0
 
@@ -266,14 +266,14 @@ class TestTheUnitTrap:
         """
         from tortoise.metering import storage_overage_cost_usd
 
-        over = storage_overage_cost_usd("solo", "graph_storage", 177)
+        over = storage_overage_cost_usd("solo", "graph_storage", 175)
         assert over["overage_quantity"] == pytest.approx(100.0)
         assert over["overage_gb"] == pytest.approx(0.1)
         assert over["overage_cost_usd"] == pytest.approx(10.00)
 
-        # A full GB of hot capacity over the allowance is the rate itself — the
+        # A full GB of accelerated recall over the allowance is the rate itself — the
         # anchor that no factor error can survive.
-        one_gb_over = storage_overage_cost_usd("solo", "graph_storage", 77 + 1000)
+        one_gb_over = storage_overage_cost_usd("solo", "graph_storage", 75 + 1000)
         assert one_gb_over["overage_gb"] == pytest.approx(1.0)
         assert one_gb_over["overage_cost_usd"] == pytest.approx(100.0)
 
@@ -463,22 +463,23 @@ class TestFreeCannotPurchasePaidCan:
             assert result["overage_cost_usd"] > 0.0
 
     def test_the_free_record_allowance_is_unconfigured_not_a_measured_zero(self):
-        """`free`/`anon` publish `null` for the record allowance because the
-        owner gave "small" and no NUMBER (#11758 comment 6807281064). The
-        arithmetic must say UNCONFIGURED rather than report a fabricated 0 as
-        if it had measured an allowance.
-
-        ⛔ If this starts failing because someone set a number, that number has
-        to come from the owner — it is not derivable from the rates, and the
-        decision record says so.
+        """`anon` publishes `null` (= unconfigured) while `free` carries the
+        owner-confirmed 250 MB (250,000,000 B) storage allowance (Option B,
+        2026-12-18). Neither free nor anon is billable for overage.
         """
         from tortoise.metering import storage_overage_cost_usd
 
-        for tier in ("free", "anon"):
-            result = storage_overage_cost_usd(tier, "postgres_storage", 1)
-            assert result["included"] is None
-            assert result["allowance_configured"] is False
-            assert result["overage_quantity"] == 0.0
+        anon_res = storage_overage_cost_usd("anon", "postgres_storage", 1)
+        assert anon_res["included"] is None
+        assert anon_res["allowance_configured"] is False
+        assert anon_res["overage_quantity"] == 0.0
+
+        free_res = storage_overage_cost_usd("free", "postgres_storage", 1)
+        assert free_res["included"] == 250_000_000
+        assert free_res["allowance_configured"] is True
+        assert free_res["overage_purchasable"] is False
+        assert free_res["overage_cost_usd"] == 0.0
+
         for tier in ("solo", "pro", "team"):
             result = storage_overage_cost_usd(tier, "postgres_storage", 1)
             assert result["allowance_configured"] is True
@@ -494,18 +495,16 @@ class TestFreeCannotPurchasePaidCan:
 
 class TestIncludedAmounts:
     def test_included_amounts_match_the_section_8_derivation(self):
-        """`docs/architecture/SEARCH-ARCHITECTURE.md` §8: the 30%-of-price rule
-        yields a ~77 MB hot window and ~1 GB record at solo; pro ≈102 MB / 1.3
-        GB, team ≈615 MB / 7.8 GB.
-
-        ⚠️ Those are DERIVED defaults, not owner-confirmed prices — see
-        `_included_amounts_status`. This test pins the derivation, and the test
-        below pins that the artifact SAYS it is unconfirmed.
+        """Owner-confirmed Option B included allowances (2026-12-18,
+        #14245 / #14275 / #11758):
+        free 0 MB / 250 MB, solo 75 MB / 1 GB, pro 100 MB / 1.25 GB,
+        team 600 MB / 7.5 GB.
         """
         expected = {
-            "solo": (77, 1_000_000_000),
-            "pro": (102, 1_300_000_000),
-            "team": (615, 7_800_000_000),
+            "free": (0, 250_000_000),
+            "solo": (75, 1_000_000_000),
+            "pro": (100, 1_250_000_000),
+            "team": (600, 7_500_000_000),
         }
         for tier, (hot_mb, record_bytes) in expected.items():
             limits = pricing.storage_limits(tier)
@@ -513,15 +512,11 @@ class TestIncludedAmounts:
             assert limits["max_postgres_storage_bytes"] == record_bytes, tier
 
     def test_the_included_amounts_are_marked_unconfirmed_in_the_artifact(self):
-        """The decision record lists the included amounts as explicitly NOT
-        decided ("a product choice, not implied by the rates"). The artifact
-        must not present them as settled."""
+        """Included allowances were owner-confirmed on 2026-12-18 (Option B)."""
         status = json.loads(_CANONICAL.read_text(encoding="utf-8"))[
             "billing"]["storage"]["_included_amounts_status"]
-        assert "NOT OWNER-CONFIRMED" in status
-        assert "DERIVED" in status
-        # And it names the derivation, so a reader can re-check the figure.
-        assert "SEARCH-ARCHITECTURE" in status
+        assert "OWNER-CONFIRMED" in status
+        assert "Option B" in status
 
     def test_storage_allowances_scale_with_the_price(self):
         """The SHAPE of the included record allowances: strictly increasing with
@@ -613,10 +608,12 @@ class TestTheLoaderContract:
             storage_overage_cost_usd("solo", "graph_storage", 10_000_000)
 
     def test_an_explicit_null_still_passes_the_fail_closed_scan(self):
-        """`null` is the RECORDED free/anon state, not drift — only an ABSENT
+        """`null` is the RECORDED anon state, not drift — only an ABSENT
         key may raise. A check that refused `null` would refuse the decision."""
-        assert pricing.storage_limits("free") == {
+        assert pricing.storage_limits("anon") == {
             "max_postgres_storage_bytes": None, "max_graph_storage_mb": 0}
+        assert pricing.storage_limits("free") == {
+            "max_postgres_storage_bytes": 250_000_000, "max_graph_storage_mb": 0}
 
     def test_the_storage_keys_are_NOT_in_tier_limits(self):
         """⛔ THE ANTI-SECOND-SEAM INVARIANT. `allowance_gate.enforce_allowances`

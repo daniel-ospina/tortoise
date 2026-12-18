@@ -168,9 +168,11 @@ absent in the strict sense. Both statements are published rather than one of the
 
 ## 4. The shipped windows — what a tier actually buys
 
-Windows are **read from `product/pricing.json`** (`max_graph_storage_mb`: solo **77**, pro **102**,
-team **615**) and a test asserts the artifact carries exactly those values. ⛔ This measurement changes
-no window and no price; `#11758` is the owner's.
+Windows in this committed run were **read from `product/pricing.json` at measurement time**
+(`max_graph_storage_mb`: solo **77**, pro **102**, team **615** — the pre-Option-B derived defaults;
+Option B on 2026-12-18 later confirmed **75 / 100 / 600** MB in `product/pricing.json`, which
+`tools/miss_rate_m5.py` reads directly on any future run). ⛔ This measurement changes no window
+and no price; `#11758` is the owner's.
 
 Fault-in rate, per label, per tenant size (`S` is the tenant's graph in MB; `F = min(1, W/S)`):
 

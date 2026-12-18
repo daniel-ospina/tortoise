@@ -84,10 +84,10 @@ def test_solo_pro_team_are_armed_at_the_derived_tier_numbers():
     moves — which is the point: two numbers for one allowance is how a cap and a
     price drift.
     """
-    assert pricing.storage_limits("solo")["max_graph_storage_mb"] == 77
-    assert pricing.storage_limits("pro")["max_graph_storage_mb"] == 102
-    assert pricing.storage_limits("team")["max_graph_storage_mb"] == 615
-    for tier, expected in (("solo", 77), ("pro", 102), ("team", 615)):
+    assert pricing.storage_limits("solo")["max_graph_storage_mb"] == 75
+    assert pricing.storage_limits("pro")["max_graph_storage_mb"] == 100
+    assert pricing.storage_limits("team")["max_graph_storage_mb"] == 600
+    for tier, expected in (("solo", 75), ("pro", 100), ("team", 600)):
         limits = _arm_graph_storage({"org_id": ORG, "tier": tier}, tier)
         assert limits["max_graph_storage_mb"] == expected, tier
 
@@ -144,7 +144,7 @@ def test_the_armed_allowance_reaches_the_gate_through_the_carry():
     resolved = _arm_graph_storage({"org_id": ORG, "tier": "solo"}, "solo")
     limits = carry_resolved_allowances({"org_id": ORG, "tier": "solo"},
                                        resolver=lambda _o: resolved)
-    assert limits["max_graph_storage_mb"] == 77
+    assert limits["max_graph_storage_mb"] == 75
     with pytest.raises(QuotaExceededError):
         enforce_allowances(limits, meters={"graph_storage": _meter(200.0)})
 
@@ -934,7 +934,7 @@ def test_a_brand_new_PAID_orgs_first_write_succeeds_against_a_REAL_ledger(
                                             "read_error"}, reading
 
     limits = _arm_graph_storage({"org_id": org_id, "tier": tier}, tier)
-    assert limits["max_graph_storage_mb"] == 102  # the artifact's pro window
+    assert limits["max_graph_storage_mb"] == 100  # the artifact's pro window
     limits["org_id"] = org_id
 
     # THE ASSERTION THIS TEST EXISTS FOR: the first write is SERVED.

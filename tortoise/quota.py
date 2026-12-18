@@ -552,12 +552,41 @@ def coerce_limit(value, field: str, *, default: int | None = None,
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
+        # Omit org_id and raw value from the log line (CodeQL clear-text-logging
+        # surface; calling handlers already log request/org context on error).
         _logger.error(
-            "quota limit unreadable (fail-closed): team=%s field=%s value=%r",
-            org_id, field, value)
+            "quota limit unreadable (fail-closed): field=%s value_type=%s",
+            field, type(value).__name__)
         raise QuotaCheckError(
             f"team limit {field} unreadable ({value!r})",
             field=field, code=QUOTA_LIMIT_UNREADABLE_CODE) from None
+
+
+#: Pre-Option-B stored tier defaults for tiers whose ``max_api_keys`` is now
+#: ``None`` (unlimited, #14245 2026-12-18). Registry ``:Team`` rows written
+#: before Option B still carry these literal integers; upgrading them to
+#: ``None`` on read uncaps existing Builder (``pro``) and ``team`` orgs
+#: immediately while honoring explicit non-default per-org overrides (e.g. 0/1)
+#: and still failing closed via :func:`coerce_limit` on corrupt non-int values.
+_LEGACY_UNLIMITED_KEY_CAPS: dict[str, int] = {
+    "pro": 10,
+    "team": 20,
+}
+
+
+def resolve_max_api_keys(stored, *, tier: str, default: int | None,
+                         org_id: str | None = None) -> int | None:
+    """Resolve ``max_api_keys`` for a registry org row.
+
+    Validates ``stored`` via :func:`coerce_limit` (corrupt values still fail
+    closed as :class:`QuotaCheckError`), then upgrades retired pre-Option-B
+    tier defaults (``pro=10``, ``team=20``) to ``None`` whenever the tier's
+    current default is ``None`` (unlimited).
+    """
+    val = coerce_limit(stored, "max_api_keys", default=default, org_id=org_id)
+    if default is None and val == _LEGACY_UNLIMITED_KEY_CAPS.get(tier):
+        return None
+    return val
 
 
 def quota_refusal_payload(exc: QuotaExceededError) -> dict:
@@ -739,15 +768,10 @@ def _arm_graph_storage(limits: dict, tier: str) -> dict:
     one allowance is how an arming edit silently lands on a key the gate never
     reads.
 
-    ⚠️ WHAT THESE NUMBERS ARE, AND ARE NOT. The artifact records them as
-    **DERIVED, NOT OWNER-CONFIRMED**
-    (``billing.storage._included_amounts_status``): solo's hot window follows the
-    owner's 30 %-of-price rule, while pro and team are that rule carried to
-    another price — *"not a ruling on those tiers"* (#11758 comment 6807826749,
-    where the included amounts are listed as explicitly NOT decided: *"a product
-    choice, not implied by the rates"*). They are defaults of record, PENDING.
-    Arming a reversible write-refusal at them is this slice's decision (#13082);
-    the figures are the artifact's to revise without a code change here.
+    ⚠️ WHAT THESE NUMBERS ARE. The artifact records them as **OWNER-CONFIRMED**
+    (Option B, 2026-12-18; ``billing.storage._included_amounts_status``):
+    solo 75 MB, pro 100 MB, team 600 MB. Any future revision lands in the
+    artifact without a code change here.
 
     ⛔ ``free``/``anon`` ARE LEFT UNARMED, and that is a deliberate DEPARTURE
     from a recorded figure, not an omission and not an unpopulated one. The
@@ -961,8 +985,8 @@ def resolve_org_limits(org_id: str) -> dict:
                                     org_id=org_id),
         "max_points": coerce_limit(mp, "max_points",
                                     default=lim["max_graph_nodes"], org_id=org_id),
-        "max_api_keys": coerce_limit(mak, "max_api_keys",
-                                      default=lim["max_api_keys"], org_id=org_id),
+        "max_api_keys": resolve_max_api_keys(
+            mak, tier=tier, default=lim["max_api_keys"], org_id=org_id),
         # #4010: sessions are unlimited for every tier — the flat 1000 was
         # an inherited code fallback, never a ratified cap (see the module
         # comment above). `_ms` (the stored t.max_sessions) is read so the

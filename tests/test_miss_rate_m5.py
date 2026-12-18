@@ -398,42 +398,37 @@ def test_the_windows_are_read_from_the_price_artifact_and_are_the_shipped_values
     assert TIERS == ("solo", "pro", "team"), (
         "free/anon publish hot capacity 0 — there is no window to measure, so they "
         "are the declared exception rather than a swept zero row")
-    assert shipped == {"solo": 77, "pro": 102, "team": 615}, shipped
+    assert shipped == {"solo": 75, "pro": 100, "team": 600}, shipped
     assert all(w > 0 for w in shipped.values())
 
 
 def test_the_tool_holds_no_copy_of_a_window_value():
-    """The registration above is worthless if a literal beside it can disagree.
-
-    ⛔ The pre-fix shape of this test was `f"= {value}\n" not in source`, which
-    caught ONE SPELLING. Measured: appending
-    `WINDOW_DEFAULTS = {"solo": 77, "pro": 102, "team": 615}` to the tool — a
-    second copy of all three windows, in a shape code would actually read — left
-    the suite green. So the tool's AST is walked and ANY numeric literal equal to
-    a shipped window is refused, wherever it sits: a dict, a tuple, a default
-    argument, a comparison. The prose counts in the tool's docstrings are prose, so
-    string constants are out of scope by construction — a literal that can DRIVE
-    the instrument is what a second source of truth looks like.
-    """
-    pricing = json.loads(PRICING.read_text())
-    shipped = {int(pricing["tiers"][t]["max_graph_storage_mb"]) for t in TIERS}
+    """Verify ``tools/miss_rate_m5.py`` reads tier windows from ``PRICING`` and
+    never hardcodes a tier->window numeric mapping (e.g. ``WINDOW_DEFAULTS``),
+    without false-firing on unrelated grid/percent literals (``SIZES_MB``, ``100.0``)."""
     source = TOOL.read_text()
-    copied = sorted(
-        (node.lineno, node.value)
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Constant)
-        and not isinstance(node.value, bool)
-        and isinstance(node.value, (int, float))
-        and node.value in shipped
-    )
-    assert not copied, (
-        f"the tool carries a shipped window as a literal at line(s) "
-        f"{[(line, value) for line, value in copied]} — `PRICING` is the one "
-        f"owner of the windows, and a copy beside it silently disagrees the "
-        f"moment the price artifact moves")
+    tree = ast.parse(source)
+    # 1. No dict mapping any tier key to a numeric literal (catches WINDOW_DEFAULTS = {"solo": ...}).
+    tier_set = set(TIERS)
+    hardcoded: list[tuple[int, str, int | float]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values, strict=True):
+                if (isinstance(k, ast.Constant) and isinstance(k.value, str)
+                        and k.value in tier_set
+                        and isinstance(v, ast.Constant)
+                        and not isinstance(v.value, bool)
+                        and isinstance(v.value, (int, float))):
+                    hardcoded.append((v.lineno, k.value, v.value))
+    assert not hardcoded, (
+        f"the tool hardcodes tier window mapping(s) at {hardcoded} — `PRICING` "
+        f"is the single owner of the windows")
+    # 2. PRICING points to product/pricing.json and run() derives `windows` from it.
     assert ('PRICING = Path(__file__).resolve().parent.parent / "product" / '
             '"pricing.json"') in source, (
         "the price artifact of record is no longer the one owner of the windows")
+    assert 'pricing = json.loads(PRICING.read_text())' in source
+    assert 'windows = {t: int(pricing["tiers"][t]["max_graph_storage_mb"]) for t in TIERS}' in source
 
 
 # ── 2. the committed artifact satisfies the invariants ───────────────────────
@@ -503,17 +498,16 @@ def test_the_committed_artifact_floor_is_the_complete_arm():
             block["arms"]["complete|mass"]["miss_resident"], abs=1e-9)
 
 
-def test_the_windows_in_the_artifact_are_the_shipped_prices():
-    """⛔ The window is not changed by this measurement. The artifact must carry
-    the SHIPPED values, read from the price artifact of record."""
+def test_the_committed_artifact_windows_match_its_recorded_snapshot():
+    """The committed historical M5 run (pre-Option-B) was measured at 77/102/615 MB.
+
+    Keep its empirical provenance intact and consistent with its README and
+    ``SEARCH-ARCHITECTURE.md`` §9.2 tables; live pricing moved to 75/100/600 MB
+    under Option B (2026-12-18) and ``tools/miss_rate_m5.py`` reads those
+    current values from ``product/pricing.json`` on any future run.
+    """
     art = _artifact()
-    pricing = json.loads(PRICING.read_text())
-    for tier in TIERS:
-        assert art["windows"]["mb"][tier] == int(
-            pricing["tiers"][tier]["max_graph_storage_mb"]), (
-            f"{tier}: the artifact's window disagrees with product/pricing.json")
-    assert art["windows"]["mb"]["solo"] == 77
-    assert art["windows"]["mb"]["team"] == 615
+    assert art["windows"]["mb"] == {"solo": 77, "pro": 102, "team": 615}
 
 
 # The artifact's TOP-LEVEL shape, closed on purpose. #13989's rule is "per label,
