@@ -711,13 +711,16 @@ class TortoiseEP:
                     "MATCH (o:Point)-[r:IMPL|NAND]->(c) "
                     "RETURN o.id, c.id, type(r), "
                     "       coalesce(r.msg_alpha,0.0), coalesce(r.msg_beta,0.0), "
-                    "       o.label"
+                    "       o.label, r.label"
                 )
-                for oid, cid, rel, ma, mb, _op_label in self._hop_query(
+                for oid, cid, rel, ma, mb, _op_label, _edge_label in self._hop_query(
                     _q, {"ids": affected_list}, hop=None,
                     phase="cache_load", frontier_size=len(affected_list),
                 ):
-                    if _is_definitional_measurement_predicate(_op_label):
+                    # Operator label lives on the operator Point; direct-edge
+                    # label on r.label — filter both.
+                    if any(_is_definitional_measurement_predicate(_p)
+                           for _p in (_op_label, _edge_label)):
                         continue
                     self._msg_cache[(oid, cid, rel)] = (float(ma), float(mb))
 
@@ -759,15 +762,16 @@ class TortoiseEP:
                             f"WHERE {_cond_str} "
                             "RETURN a.id, b.id, type(r), "
                             "       coalesce(r.back_msg_alpha,0.0), "
-                            "       coalesce(r.back_msg_beta,0.0), r.label"
+                            "       coalesce(r.back_msg_beta,0.0), a.label, r.label"
                         )
                         back_rows.extend(self._hop_query(
                             _q, {"ids": affected_list}, hop=None,
                             phase="cache_load",
                             frontier_size=len(affected_list),
                         ))
-                for src, tgt, rel, ma, mb, _pred in back_rows:
-                    if _is_definitional_measurement_predicate(_pred):
+                for src, tgt, rel, ma, mb, _src_label, _pred in back_rows:
+                    if any(_is_definitional_measurement_predicate(_p)
+                           for _p in (_src_label, _pred)):
                         continue
                     self._back_cache[(src, tgt, rel)] = (float(ma), float(mb))
             overlay = getattr(self, "_scenario_overlay", None)
