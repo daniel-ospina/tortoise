@@ -10506,12 +10506,22 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # discriminator under its other name — neither it nor the camelCase form
     # may be written through a props bag (the record then projects it as a
     # graph prop, and the record layer reads it as the marker arm).
-    for _sc_name in ("stub_completion", "stubCompletion"):
-        if any(_key_matches(_k, _sc_name) for _k in props):
-            raise ValueError(
-                "'stub_completion' is a server-managed record-only "
-                "discriminator and cannot be set via props."
-            )
+    from .record_projection import snake as _rp_snake
+
+    def _forges_stub_marker(k) -> bool:
+        if any(_key_matches(k, _name) for _name in (
+                "stub_completion", "stubCompletion", "_StubCompletion")):
+            return True
+        if not isinstance(k, str):
+            return False
+        return _rp_snake(str.__str__(k)) in (
+            "stub_completion", "_stub_completion")
+
+    if any(_forges_stub_marker(_k) for _k in props):
+        raise ValueError(
+            "'stub_completion' is a server-managed record-only "
+            "discriminator and cannot be set via props."
+        )
     # #9451: the sibling key on the same `SourceCreated` record. It states that
     # the record's `ingestedAt` is the instant the write STORED (not the capture
     # clock), which is what licenses the fold's ON MATCH arm to apply it — so a
@@ -79558,12 +79568,22 @@ class TortoiseSDK:
                 "by the session-capture writer (#5097)."
             )
         # #9710: the record-only column spelling of the same discriminator.
-        for _sc_name in ("stub_completion", "stubCompletion"):
-            if any(_key_matches(_k, _sc_name) for _k in props):
-                raise ValueError(
-                    "'stub_completion' is a server-managed record-only "
-                    "discriminator and cannot be set via props (#9710)."
-                )
+        from .record_projection import snake as _rp_snake
+
+        def _forges_stub_marker(k) -> bool:
+            if any(_key_matches(k, _name) for _name in (
+                    "stub_completion", "stubCompletion", "_StubCompletion")):
+                return True
+            if not isinstance(k, str):
+                return False
+            return _rp_snake(str.__str__(k)) in (
+                "stub_completion", "_stub_completion")
+
+        if any(_forges_stub_marker(_k) for _k in props):
+            raise ValueError(
+                "'stub_completion' is a server-managed record-only "
+                "discriminator and cannot be set via props (#9710)."
+            )
         # #9451: its sibling on the same record — `True` declares the record's
         # `ingestedAt` to be the instant the write STORED, which the fold's ON
         # MATCH arm then applies. Same class: a forged key moves a `:Source`'s

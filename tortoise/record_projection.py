@@ -4497,9 +4497,16 @@ def _split_properties(
     for prop, value in props.items():
         if prop in _STORED_ONLY_IF_COLUMNED and prop not in table_columns_here:
             continue
-        if prop in drop:
-            continue
         column = snake(prop)
+        if prop in drop or column in drop:
+            continue
+        # #9710 review: the stub-completion marker column is record-only and
+        # has one writer (the stated payload key handled in `_declared_mutations`).
+        # No payload/state spelling — including a case variant such as
+        # `StubCompletion`, whose `snake()` collapses to the column name — may
+        # bind it through the generic property split.
+        if column in ("stub_completion", "_stub_completion"):
+            continue
         if column in GENERATED_COLUMNS:
             # Postgres computes it; binding it RAISES (#11642). See
             # `GENERATED_COLUMNS` for why it is dropped rather than tailed.
@@ -9473,6 +9480,7 @@ def _declared_mutations(
         # creator-only defaults without fabricating them on a node the live
         # fold leaves bare. Written only when the payload states it, so a later
         # record that does not re-state the flag cannot clear it.
+        col_values.pop("stub_completion", None)
         if (node.table == "source" and "_stub_completion" in record
                 and "stub_completion" in columns.get("source", frozenset())):
             # #9710: the marker arm rides the payload's own `_stub_completion`

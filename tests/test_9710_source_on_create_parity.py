@@ -192,6 +192,9 @@ def test_creator_record_states_the_creator_arm_and_the_marker_is_sticky():
         {"type": "SourceVersioned", "ts": "2026-12-18T00:00:00Z",
          "id": "src_forge_9710", "url": "https://example.test/doc",
          "stubCompletion": True},
+        {"type": "SourceCreated", "ts": "2026-12-18T00:00:00Z",
+         "id": "src_forge_case_9710", "url": "https://example.test/doc",
+         "StubCompletion": True},
     ):
         stmts = rp.mutations_for(forged, org_id="org-9710",
                                   graph_id="graph-9710")
@@ -241,6 +244,7 @@ def test_an_entity_mutated_state_cannot_write_the_record_only_marker():
     record = {"type": "EntityMutated", "ts": "T", "id": "src_mut_9710",
               "label": "Source", "op": "revise",
               "state": {"stub_completion": True, "stubCompletion": True,
+                        "StubCompletion": True,
                         "title": "t", "url": "https://example.test/doc"}}
     statements = rp.mutations_for(record, org_id="o", graph_id="g")
     for stmt in statements:
