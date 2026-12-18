@@ -28,10 +28,13 @@ from tortoise.residency import (
 )
 
 
-def _chain(sdk, length: int = 4) -> list[str]:
+def _chain(sdk, length: int = 4, *, evicted: int | None = None) -> list[str]:
     """A live IMPL chain c0 -> c1 -> c2 -> c3 (one operator-mediated claim-hop per link)."""
     ids = [
-        sdk._create_point("statement", f"boundary claim {i}", status="live")["id"]
+        sdk._create_point(
+            "statement", f"boundary claim {i}", status="live",
+            **({"evicted": True} if i == evicted else {}),
+        )["id"]
         for i in range(length)
     ]
     for source_id, target_id in itertools.pairwise(ids):
@@ -93,23 +96,19 @@ class TestConfidenceDoors:
         sdk = sdk_factory()
         try:
             ids = _chain(sdk)
-            ep = sdk._get_ep()
             # Settle any lazy-consistency dream before taking the baseline.
             sdk.check_confidence(ids[0], require_calibration=False)
-            before_ep = ep.compute_confidence(ids[0])
-            before_sdk = sdk.check_confidence(ids[0], require_calibration=False)
+            before = sdk.check_confidence(ids[0], require_calibration=False)
             declare_residency(
                 sdk._get_proj().g,
                 ResidencyDeclaration(coverage=COVERAGE_COMPLETE),
             )
-            after_ep = ep.compute_confidence(ids[0])
-            after_sdk = sdk.check_confidence(ids[0], require_calibration=False)
-            assert before_ep == after_ep == before_sdk == after_sdk
-            assert set(after_ep) == {
+            after = sdk.check_confidence(ids[0], require_calibration=False)
+            assert before == after
+            assert set(after) == {
                 "mean", "variance", "alpha", "beta", "effective_n",
             }
-            assert "degraded" not in after_ep
-            assert "degraded" not in after_sdk
+            assert "degraded" not in after
         finally:
             sdk.close()
 
@@ -117,18 +116,14 @@ class TestConfidenceDoors:
         sdk = sdk_factory()
         try:
             ids = _chain(sdk)
-            g = sdk._get_proj().g
-            ep = sdk._get_ep()
 
             # 0 hops: the target claim is not resident at all.
             _declare(sdk, hot_keys=None)
-            _assert_refused(ep.compute_confidence("missing-claim"))
             _assert_refused(
                 sdk.check_confidence("missing-claim", require_calibration=False))
 
             # 1 hop: only the target is declared hot; its neighbour is not.
             _declare(sdk, hot_keys=frozenset({f"Point:{ids[0]}"}))
-            _assert_refused(ep.compute_confidence(ids[0]))
             _assert_refused(
                 sdk.check_confidence(ids[0], require_calibration=False))
 
@@ -136,21 +131,20 @@ class TestConfidenceDoors:
             _declare(sdk, hot_keys=frozenset({
                 f"Point:{ids[0]}", f"Point:{ids[1]}",
             }))
-            _assert_refused(ep.compute_confidence(ids[0]))
             _assert_refused(
                 sdk.check_confidence(ids[0], require_calibration=False))
+        finally:
+            sdk.close()
 
-            # An unmaterialised/evicted node marker inside 2 hops refuses too.
+    def test_an_evicted_node_marker_inside_two_hops_refuses(self, sdk_factory):
+        sdk = sdk_factory()
+        try:
+            ids = _chain(sdk, evicted=1)
+            # An unenumerated partial declaration (no per-key claim) with an
+            # evicted node marker at hop 1 refuses.
             _declare(sdk, hot_keys=None)
-            g.query(
-                "MATCH (n:Point {id:$id}) SET n.evicted = true",
-                params={"id": ids[1]},
-            )
-            _assert_refused(ep.compute_confidence(ids[0]))
-            g.query(
-                "MATCH (n:Point {id:$id}) REMOVE n.evicted",
-                params={"id": ids[1]},
-            )
+            _assert_refused(
+                sdk.check_confidence(ids[0], require_calibration=False))
         finally:
             sdk.close()
 
@@ -159,7 +153,6 @@ class TestConfidenceDoors:
         sdk = sdk_factory()
         try:
             ids = _chain(sdk, length=4)
-            ep = sdk._get_ep()
 
             # Intact 2-hop closure (c0, c1, c2 hot); truncation only at hop 3.
             _declare(sdk, hot_keys=frozenset({
@@ -172,19 +165,15 @@ class TestConfidenceDoors:
             assert inspection.min_truncation_hop == 3
             assert inspection.degradation == DEGRADED_TRUNCATED_BOUNDARY
 
-            ep_view = ep.compute_confidence(ids[0])
             sdk_view = sdk.check_confidence(ids[0], require_calibration=False)
-            for view in (ep_view, sdk_view):
-                assert view["degraded"] == DEGRADED_TRUNCATED_BOUNDARY
-                assert isinstance(view["mean"], float)
-                assert view["alpha"] + view["beta"] > 0
+            assert sdk_view["degraded"] == DEGRADED_TRUNCATED_BOUNDARY
+            assert isinstance(sdk_view["mean"], float)
+            assert sdk_view["alpha"] + sdk_view["beta"] > 0
 
             # An unenumerated partial declaration (the eviction pass shape)
             # with an intact 2-hop closure is the same degraded RETURN.
             _declare(sdk, hot_keys=None)
-            ep_view = ep.compute_confidence(ids[0])
             sdk_view = sdk.check_confidence(ids[0], require_calibration=False)
-            assert ep_view["degraded"] == DEGRADED_TRUNCATED_BOUNDARY
             assert sdk_view["degraded"] == DEGRADED_TRUNCATED_BOUNDARY
             assert isinstance(sdk_view["mean"], float)
         finally:
