@@ -2190,7 +2190,6 @@ _SELF_GUARD_DEBT: dict[str, str] = {
     "tests/test_billing.py": "tortoise/billing.py",
     "tests/test_capture_consent.py": "tortoise/capture_consent.py",
     "tests/test_chain_enforcer.py": "tortoise/chain_enforcer.py",
-    "tests/test_commit_schema.py": "tortoise/commit_schema.py",
     "tests/test_github_indexer.py": "tortoise/indexer/github_indexer.py",
     "tests/test_github_issue.py": "tortoise/github_issue.py",
     "tests/test_github_map.py": "tortoise/github_map.py",
@@ -4749,6 +4748,15 @@ def test_commit_schema_change_selects_the_onboarding_surface_and_keeps_the_core_
     assert "core" in r["surfaces"], (
         "a commit_schema-only diff dropped the core pool (CORE_ALSO entry removed?)",
         r["surfaces"])
+    # #11707 / #5007: the commit-schema contract battery must RUN on this diff,
+    # not merely sit in the manifest under `api` (which commit_schema does not
+    # select). `test_verbatim_span.py` has no same-stem source module, so the
+    # self-guard debt test cannot catch its silent drop.
+    assert r["full"] is True or "test_commit_schema.py" in files, (
+        "a commit_schema-only diff no longer selects test_commit_schema.py", r)
+    assert r["full"] is True or "test_verbatim_span.py" in files, (
+        "a commit_schema-only diff no longer selects test_verbatim_span.py "
+        "(#11707)", r)
 
 
 def test_temporal_leg_change_runs_its_pins_and_keeps_the_core_pool():
