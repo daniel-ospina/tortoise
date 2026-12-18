@@ -8340,6 +8340,25 @@ def test_a_wrapped_mid_note_prior_basis_is_pruned_from_the_middle() -> None:
     assert "an end-anchored match finds nothing here" in pruned, pruned
 
 
+def test_a_census_corroborated_mid_note_basis_stops_at_its_own_terminator() -> None:
+    """#10035 review, P2: the `: census-corroborated; was N` arm is BOUNDED by
+    the first `; was N` / `; kept N` terminator, not by the first `; kept`
+    anywhere later in the note.
+
+    The colon arms match across semicolons; with the `kept` arm tried first, a
+    wrapped note whose continuation prose carried `; kept 5` was matched from
+    the corroborated basis through that later clause and the strip deleted the
+    record text between them.
+    """
+    tail = ("# design note — ci-timing junit-census+top-15 2026-12-01 (run 1): "
+            "census-corroborated; was 2.0")
+    note = ci_timing._joined_note_tail(tail, ["# history; kept 5 tests then."])
+    pruned = ci_timing._strip_prior_basis(note)
+    assert "ci-timing junit-census+top-15 2026-12-01" not in pruned, pruned
+    assert "design note" in pruned, pruned
+    assert "history; kept 5 tests then" in pruned, pruned
+
+
 def _indented_block_shape(text: str) -> tuple[int, int, int]:
     """`(wrapped, preamble, column0)` for a map's `durations` block.
 

@@ -2065,12 +2065,13 @@ _PRIOR_BASIS_RE = re.compile(
 _PRIOR_BASIS_SPAN_RE = re.compile(
     rf"[ \t]+—[ \t]+{_SAMPLE_LABEL_RE} \d{{4}}-\d{{2}}-\d{{2}} \(run [^)]*\)"
     r"(?:;[ \t]*was [0-9]+(?:\.[0-9]+)?"
-    r"|:[^—]*?;[ \t]*kept [0-9]+(?:\.[0-9]+)?"
-    # the #10035 census-corroborated re-base shape (`: census-corroborated; was
-    # N`) — end-anchored `_PRIOR_BASIS_RE` already sees it, but a mid-note basis
-    # (a wrapped note's basis before continuation text) needs this bounded arm
-    # or a re-base leaves two bases in one note.
-    r"|:[^—]*?;[ \t]*was [0-9]+(?:\.[0-9]+)?)")
+    # ⛔ Each colon arm is BOUNDED by the FIRST `; was N` / `; kept N`: a plain
+    # `:[^—]*?;` matches across semicolons, so with the `kept` arm first a note
+    # whose continuation prose carried `; kept 5` was matched from the census-
+    # corroborated basis through that later clause, and `_strip_prior_basis`
+    # deleted the record text between them (#10035 review, P2).
+    r"|:(?:(?!;[ \t]*(?:was|kept) [0-9])[^—])*?;[ \t]*was [0-9]+(?:\.[0-9]+)?"
+    r"|:(?:(?!;[ \t]*(?:was|kept) [0-9])[^—])*?;[ \t]*kept [0-9]+(?:\.[0-9]+)?)")
 
 # …and the shape of an ADOPTED basis inside that match (`; was 42.4`). It records
 # the reading that PRODUCED the row's surviving value, so it is not pruned by a
