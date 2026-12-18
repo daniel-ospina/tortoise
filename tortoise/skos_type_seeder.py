@@ -1090,7 +1090,41 @@ def _specs_from_pack_manifests(
     return specs
 
 
+@lru_cache(maxsize=1)
+def _default_type_scheme_seed_events() -> tuple[dict[str, Any], ...]:
+    """The default (Core + 7 shipped packs) seed events, built once (#13722).
+
+    Bypassed whenever the caller passes an explicit ``packs``/``packs_dir`` or
+    disables packs/shipped rulings — those still compile fresh on every call.
+    """
+    return tuple(_build_type_scheme_seed_events(
+        None, packs_dir=None, include_packs=True, apply_shipped_rulings=True))
+
+
 def build_type_scheme_seed_events(
+    packs: Mapping[str, Any] | None = None,
+    *,
+    packs_dir: Path | None = None,
+    include_packs: bool = True,
+    apply_shipped_rulings: bool = True,
+) -> list[dict[str, Any]]:
+    """Generate deterministic SKOS events for Core + Packs in topological order.
+
+    The default argument set is served from an ``lru_cache``-memoized builder
+    (#13722); a caller passing an explicit ``packs``/``packs_dir`` or a non-
+    default flag bypasses the memo and compiles fresh as before. Returns fresh
+    copies so a caller can mutate its own list safely.
+    """
+    if (packs is None and packs_dir is None and include_packs is True
+            and apply_shipped_rulings is True):
+        return [copy.deepcopy(ev) for ev in _default_type_scheme_seed_events()]
+    return _build_type_scheme_seed_events(
+        packs, packs_dir=packs_dir, include_packs=include_packs,
+        apply_shipped_rulings=apply_shipped_rulings,
+    )
+
+
+def _build_type_scheme_seed_events(
     packs: Mapping[str, Any] | None = None,
     *,
     packs_dir: Path | None = None,
@@ -1433,8 +1467,43 @@ def journal_needs_shipped_type_schemes(events: list[dict[str, Any]] | tuple[dict
     return False
 
 
+#: Guard for the seed-state set AND the per-tenant lock registry below.
+#: ⛔ NEVER held across DB I/O (#13722 Fix 1): the old process-global lock was
+#: held for the whole seed (~500 round trips) so every tenant waiting on ANY
+#: other tenant's seed serialized behind it. It is now acquired only to look
+#: up/create/refcount/release a PER-KEY lock.
 _RECORD_SEED_LOCK = threading.Lock()
+#: ``(cache_key, org_id, graph_id) → [threading.Lock, refcount]``. Entries are
+#: deleted when the last waiter/holder releases (refcount reaches 0), so the
+#: registry cannot grow without bound.
+_SEED_KEY_LOCKS: dict[tuple[str, str, str], list[Any]] = {}
 _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
+
+
+@contextlib.contextmanager
+def _seed_key_lock(key: tuple[str, str, str]):
+    """Serialize seeding for ONE ``(cache_key, org_id, graph_id)`` only (#13722)."""
+    with _RECORD_SEED_LOCK:
+        entry = _SEED_KEY_LOCKS.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _SEED_KEY_LOCKS[key] = entry
+        entry[1] += 1
+        lock = entry[0]
+    acquired = False
+    try:
+        lock.acquire()
+        acquired = True
+        yield
+    finally:
+        try:
+            if acquired:
+                lock.release()
+        finally:
+            with _RECORD_SEED_LOCK:
+                entry[1] -= 1
+                if entry[1] <= 0 and _SEED_KEY_LOCKS.get(key) is entry:
+                    del _SEED_KEY_LOCKS[key]
 
 #: Set while ``ensure_record_type_schemes_seeded`` is provisioning a caller's
 #: connection.  A generic unit-test double models the DB-API surface but is not
@@ -1449,6 +1518,72 @@ _ENSURE_DRIVER_REQUIRED: ContextVar[bool] = ContextVar(
 
 class _SeedConnectionUnsupported(RuntimeError):
     """A non-driver connection was handed to best-effort SKOS provisioning."""
+
+
+@lru_cache(maxsize=1)
+def _default_seed_vocabulary_ids() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The shipped scheme IDs (6) and concept IDs (170) the DB probe checks."""
+    events = _default_type_scheme_seed_events()
+    schemes = tuple(
+        ev["id"] for ev in events
+        if ev.get("type") == "ConceptSchemeUpserted")
+    concepts = tuple(
+        ev["id"] for ev in events
+        if ev.get("type") == "ConceptCreated")
+    return schemes, concepts
+
+
+#: ONE tenant-scoped index probe on the two PKs (#13722 Fix 2):
+#: ``public.concept_scheme (org_id, graph_id, id)`` and
+#: ``public.concept (org_id, graph_id, node_key)``. Returns a single boolean.
+_SKOS_DB_PROBE_SQL = (
+    "SELECT ("
+    "(SELECT count(*) FROM public.concept_scheme "
+    " WHERE org_id = %s AND graph_id = %s AND id = ANY(%s::text[])) = %s "
+    "AND "
+    "(SELECT count(*) FROM public.concept "
+    " WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s::text[])) = %s"
+    ") AS seeded"
+)
+
+
+def _record_vocabulary_present(
+    record_conn: Any, *, org_id: str = "", graph_id: str = "",
+) -> bool | None:
+    """Is the shipped vocabulary already in the DB for this tenant?
+
+    Returns ``True``/``False`` on a real boolean answer, ``None`` when the
+    connection could not answer with one (a unit-test double's cursor).
+    A real SQLSTATE propagates so #16800's SAVEPOINT rolls the aborted
+    transaction back cleanly; a non-SQLSTATE error on a double falls through
+    to seeding with ``None``.
+    """
+    from tortoise.record_projection import scope_connection
+
+    scheme_ids, concept_ids = _default_seed_vocabulary_ids()
+    try:
+        cursor = scope_connection(record_conn, org_id)
+        try:
+            cursor.execute(_SKOS_DB_PROBE_SQL, (
+                org_id, graph_id, list(scheme_ids), len(scheme_ids),
+                org_id, graph_id, list(concept_ids), len(concept_ids),
+            ))
+            row = cursor.fetchone()
+        finally:
+            close = getattr(cursor, "close", None)
+            if callable(close):
+                close()
+    except Exception as exc:
+        if getattr(exc, "pgcode", None) or getattr(exc, "sqlstate", None):
+            raise
+        return None
+    value = (row.get("seeded") if isinstance(row, Mapping)
+             else (row[0] if row else None))
+    if value is True:
+        return True
+    if value is False:
+        return False
+    return None
 
 
 def _has_driver_identity(conn: Any) -> bool:
@@ -1557,8 +1692,15 @@ def seed_type_schemes_to_store(
     include_packs: bool = True,
     apply_shipped_rulings: bool = True,
     backfill_relations: bool = True,
+    already_scoped: bool = False,
 ) -> dict[str, int]:
-    """Idempotently seed Type Schemes & Concepts into FalkorDB/Journal/Postgres."""
+    """Idempotently seed Type Schemes & Concepts into FalkorDB/Journal/Postgres.
+
+    ``already_scoped`` is set by ``ensure_record_type_schemes_seeded`` after its
+    DB existence probe has already run ``scope_connection(record_conn, org_id)``
+    on this same transaction — avoiding a duplicate tenant-scope round trip when
+    the probe misses and falls through to seeding (#13722 Fix 2).
+    """
     if (
         record_conn is not None
         and _ENSURE_DRIVER_REQUIRED.get()
@@ -1584,17 +1726,26 @@ def seed_type_schemes_to_store(
         from tortoise.live_write import replay_seed_events
 
         if backfill_relations:
-            from tortoise.record_projection import scope_connection
-
             # Take the same org lock as the legacy writer BEFORE touching
             # Concept rows, so neither can wait on a lock held by the other.
             # Under READ COMMITTED the scan sees earlier writers, and later
             # writers see the committed seed in their edge trigger (#16191).
-            with scope_connection(record_conn, org_id) as cur:
-                cur.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))",
-                    (org_id,),
-                )
+            lock_sql = (
+                "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))"
+            )
+            if already_scoped:
+                cur = record_conn.cursor()
+                try:
+                    cur.execute(lock_sql, (org_id,))
+                finally:
+                    close = getattr(cur, "close", None)
+                    if callable(close):
+                        close()
+            else:
+                from tortoise.record_projection import scope_connection
+
+                with scope_connection(record_conn, org_id) as cur:
+                    cur.execute(lock_sql, (org_id,))
         projected = replay_seed_events(
             events, record_conn, org_id=org_id, graph_id=graph_id,
         )
@@ -1902,25 +2053,50 @@ def ensure_record_type_schemes_seeded(
     cache_key: str = "",
     defer_mark: bool = False,
 ) -> dict[str, int] | None:
-    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant."""
+    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant.
+
+    Coordination is PER-KEY (``(cache_key, org_id, graph_id)``) and held across
+    DB I/O only for that one key plus a short registry lock for the cache set
+    (#13722 Fix 1). On an in-memory cache miss, ONE tenant-scoped index probe
+    checks whether the 6 shipped schemes and 170 shipped concepts already exist
+    (#13722 Fix 2) — a restart (or another process's seed) therefore marks the
+    tenant seeded after one probe instead of re-running the whole seed.
+    """
     if record_conn is None:
         return None
     key = (cache_key or str(id(record_conn)), org_id, graph_id)
-    with _RECORD_SEED_LOCK:
-        if key in _SEEDED_RECORD_TENANTS:
-            return None
+    with _seed_key_lock(key):
+        with _RECORD_SEED_LOCK:
+            if key in _SEEDED_RECORD_TENANTS:
+                return None
         token = _ENSURE_DRIVER_REQUIRED.set(True)
+        already_scoped = False
         try:
+            if _has_driver_identity(record_conn):
+                present = _record_vocabulary_present(
+                    record_conn, org_id=org_id, graph_id=graph_id,
+                )
+                if present is True:
+                    if not defer_mark:
+                        with _RECORD_SEED_LOCK:
+                            _SEEDED_RECORD_TENANTS.add(key)
+                    return None
+                if present is False:
+                    # The probe's scope_connection already scoped this
+                    # transaction; skip the duplicate in the seed below.
+                    already_scoped = True
             summary = seed_type_schemes_to_store(
                 record_conn=record_conn,
                 org_id=org_id,
                 graph_id=graph_id,
                 backfill_relations=True,
+                already_scoped=already_scoped,
             )
         finally:
             _ENSURE_DRIVER_REQUIRED.reset(token)
         if not defer_mark:
-            _SEEDED_RECORD_TENANTS.add(key)
+            with _RECORD_SEED_LOCK:
+                _SEEDED_RECORD_TENANTS.add(key)
         return summary
 
 
