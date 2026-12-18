@@ -126,6 +126,7 @@ __all__ = [
     "build_raw_source_index",
     "classify_kind",
     "declared_kind_universe",
+    "is_claim_shaped_entity_name",
     "is_minutiae_entity",
     "is_standalone_minutiae_point",
     "verify_entity_in_source",
@@ -156,6 +157,7 @@ ADMITTED = DECLARED
 UNGROUNDED_ENTITY = "ungrounded_entity"
 UNGROUNDED_QUOTE = "ungrounded_quote"
 STANDALONE_MINUTIAE = "standalone_minutiae"
+CLAIM_SHAPED_ENTITY = "claim_shaped_entity"
 
 #: Which TABLE a row lives in — never a kind. See the module docstring.
 LAYER_LABELS: frozenset[str] = frozenset({
@@ -693,6 +695,84 @@ _NUMBER_WORDS: Mapping[str, str] = {
     "twelve": "12",
 }
 
+#: Duration/quantity modifiers are not identity tokens for phrase grounding or
+#: order (#14691: `one-year schema freeze` is grounded by `schema frozen for a
+#: year`; `40 restaurant accounts by December` is grounded by its words, not
+#: the numeral).
+_PHRASE_QUANTITY_WORDS: frozenset[str] = frozenset({
+    "year", "years", "month", "months", "week", "weeks", "day", "days",
+    "quarter", "quarters", "hour", "hours", "minute", "minutes",
+    "percent", "pct",
+})
+
+#: Claim-shape gate vocabularies (#14691). Only entity NAMES are graded, never
+#: Event `content` and never a pack-authored entity kind.
+_CLAIM_FINITE_PREDICATE: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "has", "have", "had", "will", "would", "can", "cannot", "could",
+    "should", "must", "do", "does", "did", "may", "might", "shall",
+})
+_CLAIM_LEADING_BLOCK: frozenset[str] = frozenset({
+    "no", "not", "never", "neither", "nor", "without", "unless", "if",
+    "when", "where", "which", "who",
+}) | _CLAIM_FINITE_PREDICATE
+_CLAIM_CLAUSE_CONNECTIVE_RE = re.compile(
+    r"\b(?:unless|because|although|though|whereas|whilst|while|"
+    r"so\s+that|such\s+that|which|who|whom|whose|when|where|if|then|that)\b")
+_CLAIM_PARTICIPLE_RE = re.compile(r"(?:ed|ing|en)$")
+_CLAIM_IRREGULAR_PARTICIPLES: frozenset[str] = frozenset({
+    "held", "kept", "made", "built", "sent", "paid", "sold", "taken",
+    "given", "shown", "known", "written", "frozen", "done", "seen", "run",
+    "set", "put", "bound", "left", "found", "lost",
+})
+_CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
+    "ltd.", "inc.", "co.", "corp.", "plc.", "llc.", "jr.", "sr.", "st.",
+})
+
+
+def is_claim_shaped_entity_name(name: object) -> bool:
+    """True when an entity NAME is a clause / descriptive claim, not a name (#14691).
+
+    Gates entity rows only (never Event content — an Event is legitimately a
+    sentence — and never a pack-authored entity kind, which the caller owns).
+    Rejects terminal sentence punctuation, a leading negator/auxiliary, a finite
+    copula/auxiliary predicate, a clause connective, or a >=9-content-token
+    phrase carrying a participial clause head (`morning delivery slot with the
+    cold chain held below four degrees`). Legitimate qualified names
+    (`validated cold-chain certificate`, `40 restaurant accounts by December`,
+    `first delivery with a temperature log`, roles/persons/orgs) stay admitted.
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return False
+    norm = _norm_grounding_text(raw)
+    if not norm:
+        return False
+    last_word = raw.split()[-1].lower()
+    if re.search(r"[.!?;]\s*$", raw) and last_word not in _CLAIM_LEGAL_ABBREV:
+        return True
+    tokens = _TOKEN_RE.findall(norm)
+    if not tokens:
+        return False
+    if tokens[0] in _CLAIM_LEADING_BLOCK:
+        return True
+    if any(t in _CLAIM_FINITE_PREDICATE for t in tokens):
+        return True
+    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(norm):
+        return True
+    content_tokens = [t for t in tokens if t not in _STOPWORDS]
+    if len(content_tokens) >= 9 and any(
+            t in _CLAIM_IRREGULAR_PARTICIPLES or _CLAIM_PARTICIPLE_RE.search(t)
+            for t in content_tokens):
+        return True
+    if "with" in tokens:
+        tail = tokens[tokens.index("with") + 1:]
+        if len(content_tokens) >= 6 and any(
+                t in _CLAIM_IRREGULAR_PARTICIPLES
+                or _CLAIM_PARTICIPLE_RE.search(t) for t in tail):
+            return True
+    return False
+
 
 def _strip_legal_suffix(norm: str) -> str:
     """Drop a corporate/legal suffix (`Corp`, `Inc`, `Ltd`, …) so `Acme Corp`
@@ -731,6 +811,57 @@ def _acronym_matches(norm: str, index: RawSourceIndex) -> bool:
         if "".join(token[0] for token in window if token) == compact:
             return True
     return False
+
+
+def _ordered_phrase_grounded(content_tokens: Sequence[str],
+                             index: RawSourceIndex) -> bool:
+    """Tier-4 phrase check requiring ORDER + a bounded span (#14691).
+
+    The token-set ratio is not enough: `missing cold-chain log entry
+    accountability` matched 6/6 source stems in a scrambled order (source:
+    `cold-chain temperature log entry is missing … accountable`). Matched
+    content tokens must appear as an ordered subsequence of the source tokens
+    (light-stem equality), with >=0.80 matched and a span bounded to the local
+    neighbourhood of the phrase. Quantity words are ignored here because a
+    nominalised quantity (`one-year schema freeze`) legitimately moves.
+    """
+    doc_tokens = index["doc_tokens"]
+    stem_set = index["stem_set"]
+    if not content_tokens or not doc_tokens:
+        return False
+    # A wrapper head is a nominalisation the caller added around a real phrase
+    # (`capital spend approval rule` from `rules for capital spend approval`):
+    # the head's own presence is checked separately, so the ORDER check reads
+    # the substantive phrase only (`capital spend approval`).
+    order_tokens = [
+        t for t in content_tokens
+        if t not in _WRAPPER_HEADS
+        and _light_stem(t) not in _WRAPPER_HEAD_STEMS] or list(content_tokens)
+    matched = 0
+    cursor = 0
+    first = last = None
+    for token in order_tokens:
+        stem = _light_stem(token)
+        if stem not in stem_set:
+            continue
+        found = None
+        for i in range(cursor, len(doc_tokens)):
+            if _light_stem(doc_tokens[i]) == stem:
+                found = i
+                break
+        if found is None:
+            return False
+        matched += 1
+        if first is None:
+            first = found
+        last = found
+        cursor = found + 1
+    if not matched:
+        return False
+    if matched / len(order_tokens) < _PHRASE_GROUNDING_MIN_RATIO:
+        return False
+    span = (last - first + 1) if first is not None and last is not None else 0
+    return span <= max(12, 3 * len(order_tokens))
 
 
 def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
@@ -772,7 +903,8 @@ def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
     # the PHRASE test; a value that IS the entity ("210 ms") still falls back to
     # the full token list below, and the telemetry gate owns that case.
     content_tokens = [t for t in content_tokens
-                      if not t.isdigit() and t not in _NUMBER_WORDS]
+                      if not t.isdigit() and t not in _NUMBER_WORDS
+                      and t not in _PHRASE_QUANTITY_WORDS]
     if not content_tokens:
         content_tokens = [t for t in tokens if t not in _STOPWORDS] or tokens
     if len(content_tokens) >= 2:
@@ -786,11 +918,13 @@ def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
         matched = sum(1 for t in content_tokens
                       if _light_stem(t) in index["stem_set"])
         if len(content_tokens) == 2:
-            if matched == 2:
+            if matched == 2 and _ordered_phrase_grounded(
+                    content_tokens, index):
                 return True, "entity_phrase"
         elif (matched >= 1
               and matched / len(content_tokens) >= _PHRASE_GROUNDING_MIN_RATIO
-              and _light_stem(content_tokens[0]) in index["stem_set"]):
+              and _light_stem(content_tokens[0]) in index["stem_set"]
+              and _ordered_phrase_grounded(content_tokens, index)):
             return True, "entity_phrase"
     # Tier 5 — a single lowercase non-proper token of some length.
     if len(content_tokens) == 1:
@@ -1090,6 +1224,7 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         # #15710 additive buckets — each a distinct failure, never flattened
         # into `demoted`'s total without its own name.
         "ungrounded_entity": 0, "minutiae_entity": 0,
+        "claim_shaped_entity": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
         "standalone_minutiae_events": 0,
@@ -1368,8 +1503,8 @@ def admission_test(
             demoted_entities.append((entity, kind_verdict, kind_verdict))
             continue
         declared_count += 1
+        name = entity.get("name")
         if index is not None:
-            name = entity.get("name")
             grounded, reason = verify_entity_in_source(
                 name, index, alias_origins=alias_origins)
             if not grounded:
@@ -1381,6 +1516,15 @@ def admission_test(
                                          "bare operational telemetry"))
                 stats["minutiae_entity"] += 1
                 continue
+        _full_kind, _local_kind = _spellings(entity.get("kind"))
+        _core_kinds = _core_concept_kinds()
+        _is_pack_kind = (_full_kind not in _core_kinds
+                         and _local_kind not in _core_kinds)
+        if not _is_pack_kind and is_claim_shaped_entity_name(name):
+            demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
+                                     "claim-shaped entity name"))
+            stats["claim_shaped_entity"] += 1
+            continue
         admitted.append(entity)
 
     if declared_count == 0:

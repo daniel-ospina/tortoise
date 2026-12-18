@@ -3670,9 +3670,45 @@ def _candidate_text(value: object) -> str:
     return str(value).strip()
 
 
+def _head_tail_query(text: str, width: int) -> str:
+    """A bounded query window that keeps BOTH the lead and the tail (#14691).
+
+    The point query is a search string, not the claim, and a prefix-only cut
+    dropped the qualifying tail (``… target of forty by the end of December``
+    became ``… leaving twenty-two outs``), so the S3 point leg could not find
+    the prior that carried the same fact in another wording. For multi-word
+    text we keep words from both ends within the same ``width`` budget, trimming
+    partial edge words. A single whitespace-free token has no words to split on
+    and keeps the historical prefix cut, which is also what the #5095 all-``x``
+    identity pin expects.
+    """
+    if len(text) <= width:
+        return text
+    if not any(ch.isspace() for ch in text):
+        return text[:width]
+    head_budget = width // 2
+    tail_budget = width - head_budget - 1
+    head = text[:head_budget]
+    if head_budget < len(text) and not text[head_budget].isspace():
+        cut = head.rfind(" ")
+        if cut > 0:
+            head = head[:cut]
+    tail = text[-tail_budget:] if tail_budget > 0 else ""
+    if len(text) > tail_budget and not text[-tail_budget - 1].isspace():
+        cut = tail.find(" ")
+        if cut >= 0:
+            tail = tail[cut + 1:]
+    head = head.strip()
+    tail = tail.strip()
+    if head and tail:
+        combined = f"{head} {tail}"
+        return combined[:width]
+    return text[:width]
+
+
 def _candidate_query_text(entity_type: str, raw: str) -> str:
     """The text a candidate's OWN derived query is built from — ONE home, in this
-    order: **strip, then cut to the leg's width**.
+    order: **strip, then shape to the leg's width**.
 
     ⛔ The order is the whole point, and it was a live defect (#5095 review B2):
     `_derive_queries` cut the RAW text to 80 and stripped afterwards (inside
@@ -3684,10 +3720,17 @@ def _candidate_query_text(entity_type: str, raw: str) -> str:
     opposite lie from the one this change exists to remove. Every producer of a
     candidate query (the derivation, the coverage question, the record) goes
     through this function.
+
+    #14691: the point leg keeps lead AND tail words within the same 80-char
+    budget, because a prefix-only cut dropped the goal's qualifying tail.
     """
     text = _candidate_text(raw)
     width = _QUERY_TEXT_WIDTH.get(entity_type)
-    return text[:width] if width else text
+    if not width:
+        return text
+    if entity_type == "point" and len(text) > width:
+        return _head_tail_query(text, width)
+    return text[:width]
 
 
 def _sanitise_query_text(raw: str) -> str:
@@ -11200,27 +11243,71 @@ def _canonicalise_coordinations(text: str) -> str:
     return out
 
 
+#: Temporal/quantity nouns that make "for the <noun>" a frame, not a clause
+#: connective ("for the year" in #14691's goal restatement vs "so"). Narrow on
+#: purpose: "for the build failed" is still the causal `for` #5139 pins.
+_TEMPORAL_FRAME_NOUNS = (
+    "year", "years", "month", "months", "week", "weeks", "day", "days",
+    "quarter", "quarters", "period", "periods", "season", "seasons",
+    "time", "moment", "hour", "hours", "morning", "afternoon", "evening",
+    "night", "decade", "decades",
+)
+#: Frame/prepositional occurrences of `as` that are NOT clause connectives:
+#: temporal frames ("as of this check", "as at the start", "as per") and the
+#: predicative role marker ("as its/our delivery partner"). `as the client` /
+#: `as the build passes` stay clause connectives — the #5139 pins require it.
+_AS_FRAME_PREPOSITIONS = ("of", "at", "per")
+_AS_PREDICATIVE_DETERMINERS = ("its", "our", "their", "his", "her", "my",
+                             "your")
+_AS_FRAME_RE = re.compile(
+    r"\bas\s+(?=(?:" + "|".join(_AS_FRAME_PREPOSITIONS) + r")\b)")
+_AS_PREDICATIVE_RE = re.compile(
+    r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\b)")
+_FOR_TEMPORAL_FRAME_RE = re.compile(
+    r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b)")
+
+
+def _clause_connectives(content: str) -> str:
+    """The connective-reading text: coordinate phrases canonicalised and frame /
+    prepositional occurrences neutralised before slot intersection (#14691).
+
+    A frame `as` ("As of this check") is not the clause relation `so`, and a
+    temporal `for the year` is not the causal `for` — reading them as slot
+    members created a false connective SWAP that blocked a legitimate fold. The
+    neutral placeholder is not in any slot, and the pinned clause uses (`as the
+    build passed`, `for the build failed`, `as the client`, `as a hammer`) are
+    deliberately left untouched.
+    """
+    text = _canonicalise_coordinations(_norm(content))
+    text = _AS_FRAME_RE.sub("zzframe ", text)
+    text = _AS_PREDICATIVE_RE.sub("zzframe ", text)
+    text = _FOR_TEMPORAL_FRAME_RE.sub("zzframe ", text)
+    return text
+
+
 def _connective_slots(content: str) -> tuple[frozenset[str], ...]:
     """Membership in each ``_CONNECTIVE_SLOTS`` slot, one entry per slot.
 
     A multi-word coordination is canonicalised to its operator first
     (``_COORDINATION_PHRASES``, case-INSENSITIVELY, including the marks a
-    phrase word may carry — see ``_canonicalise_coordinations``).  The members
-    are then read from the RAW token stream through ``_wordlist_hits`` — and
-    therefore through the word-part split and ``_deaccent``, PER TOKEN.  That
-    matters: a member carrying a non-spacing combining mark ("a\u0338nd") is
-    still that member, while a mark standing where a separator would be still
-    SEPARATES ("and\u0338the" holds `and`).  Reading the FLATTENED form
-    instead LOSES the first — ``_flat_words`` turns the mark into a separator,
-    so the member is split in two before ``_deaccent`` can drop it, the slot
-    reads empty, and the guard fails OPEN.  De-accenting the WHOLE claim loses
-    the second instead: the mark glues the member to its neighbour before
-    ``_wordlist_hits`` can split it.  Canonicalising first, per the paragraph
-    above, means neither route has to be chosen.  The phrase pass lowercases
-    only because the member pass below it is case-insensitive too — a capital
-    must not make one pass and the other disagree about one phrase.
+    phrase word may carry — see ``_canonicalise_coordinations``), and frame /
+    prepositional occurrences (``_clause_connectives``) are neutralised before
+    the slots are read.  The members are then read from the RAW token stream
+    through ``_wordlist_hits`` — and therefore through the word-part split and
+    ``_deaccent``, PER TOKEN.  That matters: a member carrying a non-spacing
+    combining mark ("a\u0338nd") is still that member, while a mark standing
+    where a separator would be still SEPARATES ("and\u0338the" holds `and`).
+    Reading the FLATTENED form instead LOSES the first — ``_flat_words`` turns
+    the mark into a separator, so the member is split in two before
+    ``_deaccent`` can drop it, the slot reads empty, and the guard fails OPEN.
+    De-accenting the WHOLE claim loses the second instead: the mark glues the
+    member to its neighbour before ``_wordlist_hits`` can split it.
+    Canonicalising first, per the paragraph above, means neither route has to
+    be chosen.  The phrase pass lowercases only because the member pass below
+    it is case-insensitive too — a capital must not make one pass and the
+    other disagree about one phrase.
     """
-    text = _canonicalise_coordinations(_norm(content))
+    text = _clause_connectives(content)
     found = _wordlist_hits(text, _CONNECTIVE_MEMBERS)
     return tuple(found & slot for slot in _CONNECTIVE_SLOTS)
 
@@ -11911,7 +11998,9 @@ def _possessives(content: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def _marker_scope(content: str, *, fold_pronouns: bool = False) -> tuple[str, ...]:
+def _marker_scope(content: str, *, fold_pronouns: bool = False,
+                  shared_content: frozenset[str] | set[str] | None = None
+                  ) -> tuple[str, ...]:
     """The ordered marker-and-content sequence of a marker-bearing claim.
 
     Negation and condition are SCOPE-bearing, and a bag of tokens cannot
@@ -11926,6 +12015,13 @@ def _marker_scope(content: str, *, fold_pronouns: bool = False) -> tuple[str, ..
     Values and clock units are kept as placeholders and date words in
     position: their own dimensions compare them, but a marker attached to a
     different one of them is a different claim, and dropping them hid that.
+
+    #14691: the skeleton carries markers + SHARED content tokens + value/date
+    placeholders, not every one-sided content token. A one-sided descriptive
+    modifier (a missing `temperature`, a trailing clause, an added `now`) is
+    not a marker-attachment change and created a false `scope` refusal; true
+    marker-attachment inversions (all shared content tokens present in a
+    different order relative to the markers) still compare unequal.
     """
     out: list[str] = []
     for t in _guard_token_seq(_canonicalise_clocks(content)):
@@ -11960,6 +12056,10 @@ def _marker_scope(content: str, *, fold_pronouns: bool = False) -> tuple[str, ..
             # "1.2", "50%" and "$50" onto "12" and "50".
             out.append("#" + t)
             continue
+        if shared_content is not None:
+            ident = _apostrophe_free(_deaccent(t))
+            if ident not in shared_content:
+                continue
         out.append(t)
     return tuple(out)
 
@@ -12091,8 +12191,10 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # the ingest queue" and "the ingest queue is missing backpressure
     # control" are one claim, and #4652 pins that they fold.
     if (neg_a or neg_b or con_a or con_b) \
-            and _marker_scope(a, fold_pronouns=fold_pronouns) \
-            != _marker_scope(b, fold_pronouns=fold_pronouns):
+            and _marker_scope(a, fold_pronouns=fold_pronouns,
+                              shared_content=content_a & content_b) \
+            != _marker_scope(b, fold_pronouns=fold_pronouns,
+                             shared_content=content_a & content_b):
         out.add("scope")
     return frozenset(out)
 
@@ -12153,6 +12255,21 @@ def _reversed_shared_content(a: str, b: str) -> bool:
     return len(seq_b) == len(seq_a) and seq_b == list(reversed(seq_a))
 
 
+#: Declarative synonym-equivalence classes for the FOLD guard only (#14691).
+#: These are high-confidence predicate rewordings — not an entity synonym table
+#: and not used by `_boundary`/`fold_allowed`/`supersede_allowed` — so a real
+#: polarity or antonym swap (`succeeded`/`failed`, `on`/`off`) stays refused.
+_FOLD_SYNONYM_CLASSES: tuple[frozenset[str], ...] = (
+    frozenset({"need", "needs", "needed", "needing",
+               "require", "requires", "required", "requiring"}),
+)
+
+
+def _fold_synonym_equivalent(a: str, b: str) -> bool:
+    """True when two content tokens are a declared fold-only synonym pair."""
+    return any(a in cls and b in cls for cls in _FOLD_SYNONYM_CLASSES)
+
+
 def _pure_single_slot_substitution(a: str, b: str) -> bool:
     """True when the pair differs by EXACTLY ONE content word in ONE slot.
 
@@ -12180,14 +12297,22 @@ def _pure_single_slot_substitution(a: str, b: str) -> bool:
         return True
     matcher = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
     replaced_a = replaced_b = inserted = deleted = 0
+    pairs: list[tuple[str, str]] = []
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "replace":
             replaced_a += i2 - i1
             replaced_b += j2 - j1
+            pairs.extend(zip(sa[i1:i2], sb[j1:j2], strict=False))
         elif tag == "insert":
             inserted += j2 - j1
         elif tag == "delete":
             deleted += i2 - i1
+    if (replaced_a == 1 and replaced_b == 1 and not inserted
+            and not deleted and len(pairs) == 1
+            and _fold_synonym_equivalent(*pairs[0])):
+        # #14691: a declared predicate synonym is a re-wording, not a
+        # substitution; the #5080 polarity/antonym pins are not in the table.
+        return False
     return (replaced_a <= 1 and replaced_b <= 1
             and not inserted and not deleted)
 
@@ -12670,6 +12795,23 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
     return cand_ids <= prior_ids
 
 
+def _subset_fold_band(prior_content: str, candidate_content: str) -> bool:
+    """Directional fold band for a candidate that is a SUBSET of the prior (#14691).
+
+    Safe direction only: the candidate's content tokens must all be carried by
+    the prior (at least four content tokens, directional share >= 0.80) so the
+    prior carries a superset of the candidate's content and folding never drops
+    the candidate's distinguishing material. A candidate with ANY new content
+    token is not a subset and stays on the symmetric band / ADD path.
+    """
+    cand = _content_tokens(candidate_content)
+    prior = _content_tokens(prior_content)
+    if len(cand) < 4:
+        return False
+    share = len(cand & prior) / len(cand)
+    return cand <= prior and share >= 0.80
+
+
 #: The CLOSED set of codes `_near_miss_code` may return (#15628). It names the
 #: first rung of `classify_consolidation`'s ladder that refused the candidate's
 #: best-overlapping prior — i.e. WHY a claim that came close is `ADD` instead of
@@ -12775,12 +12917,62 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
     if not _attachments_preserved(prior, point):
         return "attachments"
     if not ((sig_equal and (tier_a or bool(mentions)) and gate)
-            or overlap >= NOOP_MIN_OVERLAP):
+            or (overlap >= NOOP_MIN_OVERLAP and (gate or difference is None))
+            or _subset_fold_band(str(prior.get("content") or ""), content)):
         return "below_noop_band"
     # Unreachable while the fold arms above mirror the classifier's: a pair that
     # clears both is a NOOP, and a NOOP publishes no near-miss. Kept as the total
     # fall-through rather than a tenth code, so the set stays producible.
     return "below_noop_band"
+
+
+def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
+    """True when a marker-free pair is re-subjected by a one-sided neutral
+    pronoun (#5080 `the plan is approved` / `our plan is approved`).
+
+    The hard FOLD guard neutralises those pronouns for the high-confidence arm;
+    the NOOP lexical rung keeps the conservative refusal so the classifier and
+    the hostile-adjudicator guard corpus do not fold it. A value/date-bearing
+    pair still reaches the value-anchored arm below.
+    """
+    if (_negation_markers(a) or _negation_markers(b)
+            or _condition_markers(a) or _condition_markers(b)):
+        return False
+    content_a, content_b = _content_tokens(a), _content_tokens(b)
+    if (content_a & _FOLD_NEUTRAL_PRONOUNS
+            and content_b & _FOLD_NEUTRAL_PRONOUNS):
+        return False
+    return bool((content_a ^ content_b) & _FOLD_NEUTRAL_PRONOUNS)
+
+
+def _noop_fold_difference(old_content: str, content: str) -> str | None:
+    """The FOLD guard's refusal for the NOOP rung (#14691).
+
+    `hard_never_across_difference` is the fold guard; two compatibility cases
+    this rung keeps from the pre-existing capture band:
+
+    * a marker-free one-sided neutral pronoun is still a #5080 re-subjection
+      (`the plan is approved` / `our plan is approved`), refused here (a
+      value/date-bearing pair still folds in the value-anchored arm); and
+    * a PURE same-content reorder (same content multiset, no role inversion
+      #5131, no reversed shared content, no minimal-pair block/single
+      substitution) keeps the #15700 authored-vs-capture pin (authored refuses,
+      capture folds).
+
+    Everything else the hard guard refuses stays refused.
+    """
+    if _marker_free_pronoun_resubjection(old_content, content):
+        return "substituted_content"
+    hard = hard_never_across_difference(old_content, content)
+    if hard != "substituted_content":
+        return hard
+    if (_reordered_content(old_content, content)
+            and not _role_inversion(old_content, content)
+            and not _reversed_shared_content(old_content, content)
+            and not _pure_block_substitution(old_content, content)
+            and not _pure_single_slot_substitution(old_content, content)):
+        return None
+    return hard
 
 
 def classify_consolidation(point: dict, priors: list[dict], *,
@@ -12928,6 +13120,10 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # of identity differences, so a value difference elsewhere in the
         # claim cannot mask one of them.
         difference, identity = _boundary(old_content, content)
+        # #14691: the NOOP/FOLD rung asks the FOLD guard (hard_never_across),
+        # not the conservative UPDATE boundary. `_boundary`/`identity` still
+        # decide UPDATE (supersede semantics, #5080 pins unchanged).
+        fold_difference = _noop_fold_difference(old_content, content)
         # ── #15628: the NEAR-MISS trail — recorded, never decided ──
         # `classify_consolidation` scans the WHOLE prior set per candidate and
         # keeps only the winner, so on ADD every comparison it made was thrown
@@ -12958,9 +13154,9 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                     and (best_update is None or ov > best_update[0]):
                 best_update = (ov, p)
         # 3) NOOP — paraphrase.  A fold may never cross a distinguishing
-        # difference (D12/O4, #5080).  The boundary is checked per prior, so a
-        # refused fold falls through to ADD — both claims survive.
-        if difference is not None:
+        # difference (D12/O4, #5080).  The FOLD guard is checked per prior, so
+        # a refused fold falls through to ADD — both claims survive.
+        if fold_difference is not None:
             continue
         # #5006: the attachments half of the same ruling.  A fold emits no
         # payload point, so it would drop any entity only the candidate names;
@@ -12981,12 +13177,18 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             # value identity — short-circuits both bands
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, "value_signature_equal")
-        elif ov >= NOOP_MIN_OVERLAP:
-            # band with the gates, or ambiguous-but-high overlap (never
-            # UPDATE — E2E-11 owned negative)
+        elif ov >= NOOP_MIN_OVERLAP and (gate or difference is None):
+            # band with the gates, or the old boundary-clean ambiguous-high
+            # overlap (never UPDATE — E2E-11 owned negative). A gate-refused
+            # pair the OLD boundary refused is not promoted by the fold guard.
             mode = "overlap_band" if gate else "ambiguous_high_overlap"
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, mode)
+        elif (_subset_fold_band(old_content, content)
+              and (best_noop is None or ov > best_noop[0])):
+            # #14691 directional/subset band: candidate content is carried by
+            # the prior (fold guard clean, attachments preserved above).
+            best_noop = (ov, p, "subset_band")
 
     if best_update is not None:
         ov, p = best_update
@@ -16124,6 +16326,16 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # MITIGATES against the COMPLETE edge set so order-independence holds
     # (a MITIGATES may legitimately precede its target IMPL in the model
     # output).
+    # #14691: prior Events are an operator-endpoint identity too. A ref naming
+    # an existing Event's content (normalized equality only — never fuzzy) must
+    # resolve to that Event id rather than minting a duplicate statement Point.
+    prior_event_ids: dict[str, str] = {}
+    for _ex in idx["events"]:
+        _eid = str(_ex.get("id") or "").strip()
+        _etext = str(_ex.get("content") or "")
+        if _eid and _etext:
+            prior_event_ids.setdefault(_norm(_etext), _eid)
+
     def _resolve(ref: str) -> str:
         # BOTH key forms of BOTH maps (#10997 review 7-8, P1): `point_ids` holds the
         # untruncated ref AND the `_write_span` clamp, `event_ids` only the HARD
@@ -16253,6 +16465,24 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         n = _norm(content)
         if n in point_ids:
             return point_ids[n]
+        _prior_ev = (prior_event_ids.get(n)
+                     or prior_event_ids.get(_norm(ref)))
+        if _prior_ev:
+            # #14691: the ref names an existing PRIOR Event verbatim. Resolve
+            # to it (link the edge to the Event, mint no statement Point).
+            event_ids[n] = _prior_ev
+            _full_ev = _norm(ref)
+            if _full_ev != n:
+                event_ids.setdefault(_full_ev, _prior_ev)
+            link_before_create.append({
+                "searched_for": f"operator endpoint '{content[:60]}'",
+                "found": True,
+                "note": f"existing event {_prior_ev} — connect, do not re-create"})
+            warnings.append(
+                f"operator endpoint resolved to prior Event (#14691): {where} "
+                f"named {content[:60]!r}, which is existing Event {_prior_ev} "
+                "— wired to it, no statement Point minted")
+            return _prior_ev
         if _endpoint_keys(ref) & (emitted_entity_names | graph_entity_names):
             # The hard rule is explicit — "NEVER use an entity name as an
             # operator endpoint — entities are wired through

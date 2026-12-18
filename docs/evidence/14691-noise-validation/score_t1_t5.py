@@ -321,6 +321,9 @@ def t1(receipt: dict) -> dict:
     # `new` rows that still re-state a prior are the population that was not folded.
     p1_points = points(receipt, 1)
     p1_texts = [str(pt.get("text") or "") for pt in p1_points]
+    p1_point_ids = {str(pt.get("point_id") or pt.get("id") or "")
+                    for pt in p1_points}
+    p1_point_ids.discard("")
     restated = []
     for pt in p2_points:
         text = str(pt.get("text") or "")
@@ -336,6 +339,16 @@ def t1(receipt: dict) -> dict:
                              "overlap": round(best, 2),
                              "text": text[:180],
                              "restates": best_ref[:180]})
+    # #14691 T1 accounting: a `content_hash_hit` (or `rephrase_linked`) row
+    # FOLDED onto an existing node — it minted nothing, so it is not "new
+    # knowledge". Only a row that was NOT a fold (and whose point_id is not a
+    # pass-1 id) can fail T1's "no Point re-states an existing Point" leg.
+    # The old `restating_a_pass_1_point` count stays for bundle compatibility.
+    folded_dedups = {"content_hash_hit", "rephrase_linked"}
+    newly_restated = [
+        row for row in restated
+        if str(row.get("dedup") or "") not in folded_dedups
+        and str(row.get("point_id") or "") not in p1_point_ids]
 
     # The endpoints pass 2 introduced that pass 1 never named: the new-entity
     # population, resolved to names through the readback's own door reads.
@@ -359,7 +372,7 @@ def t1(receipt: dict) -> dict:
     object_delta = d_pass_2.get("taxonomy.Object", 0)
     subject_delta = d_pass_2.get("taxonomy.Subject", 0)
     verdict = "PASS" if (object_delta <= 0 and subject_delta <= 0
-                         and not dup_names and not restated) else "FAIL"
+                         and not dup_names and not newly_restated) else "FAIL"
     return {
         "test": "T1",
         "rule": RULE_T1,
@@ -382,6 +395,11 @@ def t1(receipt: dict) -> dict:
             "pass_2_points": len(p2_points),
             "restating_a_pass_1_point": len(restated),
             "share": round(len(restated) / len(p2_points), 3) if p2_points else None,
+            "restating_new_points": len(newly_restated),
+            "newly_restated_share": (round(len(newly_restated) / len(p2_points), 3)
+                                     if p2_points else None),
+            "folded_restating_rows": len(restated) - len(newly_restated),
+            "new_rows": newly_restated[:40],
             "rows": restated[:40],
         },
         "relations": {

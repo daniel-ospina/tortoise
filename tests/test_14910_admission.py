@@ -738,9 +738,12 @@ def test_tier4_phrase_threshold_and_stopwords_align_with_noise_scorer() -> None:
     index = build_raw_source_index(_raw("alpha gamma beta delta"))
     # 3 of 4 content tokens = 0.75: below the 0.80 bar now.
     assert verify_entity_in_source("alpha beta gamma omega", index)[0] is False
-    # 4 of 5 = 0.80 with the head token present: admitted.
+    # 4 of 5 = 0.80 with the head token present and SOURCE ORDER: admitted.
+    # A scrambled order (`alpha beta gamma delta omega`) is refused by #14691.
     assert verify_entity_in_source(
-        "alpha beta gamma delta omega", index)[0] is True
+        "alpha gamma beta delta omega", index)[0] is True
+    assert verify_entity_in_source(
+        "alpha beta gamma delta omega", index)[0] is False
 
     source = build_raw_source_index(_raw("alpha gamma beta"))
     # "after" is a score stopword -> filtered, leaving the 2/2 phrase grounded.

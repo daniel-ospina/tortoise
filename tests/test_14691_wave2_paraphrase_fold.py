@@ -1,0 +1,230 @@
+"""#14691 Wave 2 PR-A — coarse behavioural coverage for T1/T2 fold & admission.
+
+One test per functionality at the largest sensible grain:
+  * corpus paraphrase folds + the #5080/#5139 adversarial refusals;
+  * the T2 goal pair fold + point-query tail retention;
+  * prior-Event resolution for operator endpoints (#2552/#14691);
+  * entity-name phrase order + claim-shape admission gates;
+  * T1 scorer accounting separating `content_hash_hit` folds from new rows.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+from tortoise import admission
+from tortoise import dedup_service as svc
+from tortoise import extractor_v2 as v2
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BUNDLE = REPO_ROOT / "docs" / "evidence" / "14691-noise-validation"
+
+
+def _fold_pair(a: str, b: str):
+    decision = svc.resolve_claim(
+        {"content": b}, [{"id": "pt_prior", "content": a}],
+        mode=svc.CallerMode.EXTRACTION)
+    record = v2.classify_consolidation(
+        {"content": b}, [{"id": "pt_prior", "content": a}])
+    return decision, record
+
+
+def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
+    folds = [
+        ("Chilled goods cannot be delivered without a temperature log entry "
+         "for that delivery.",
+         "Chilled goods cannot be delivered without a log entry for that "
+         "delivery."),
+        ("The growth goal depends on the delivery partner continuing to provide "
+         "morning slots.",
+         "The growth goal depends on the delivery partner keeping the morning "
+         "slots."),
+        ("The wholesale licence forbids subcontracting chilled goods to a "
+         "partner without a validated cold-chain certificate.",
+         "Our wholesale licence forbids subcontracting chilled goods to a "
+         "partner without a validated cold-chain certificate."),
+        ("NordicFreight's 6pm cutoff still cannot make our morning restaurant "
+         "slots, so delivery capacity is now the binding limit on the growth goal.",
+         "NordicFreight's 6pm cutoff still cannot make our morning restaurant "
+         "slots."),
+        ("Delivery capacity, not demand, is the binding constraint on adding "
+         "restaurant accounts.",
+         "Delivery capacity — not demand — is now the binding limit on the "
+         "growth goal."),
+        ("Each restaurant account requires a morning delivery slot with the cold "
+         "chain held below four degrees.",
+         "Each restaurant account needs a morning delivery slot with the cold "
+         "chain held below four degrees."),
+    ]
+    for prior, candidate in folds:
+        decision, record = _fold_pair(prior, candidate)
+        assert decision.outcome in svc.FOLD_OUTCOMES, (prior, decision)
+        assert record.decision == "NOOP", (prior, record.decision)
+
+    refusals = [
+        ("the plan is approved", "our plan is approved"),
+        ("the deploy succeeded at 3pm", "the deploy failed at 3pm"),
+        ("the cat chased the dog", "the dog chased the cat"),
+        ("we ship and test", "we ship or test"),
+        ("we ship as planned and test", "we ship as planned or test"),
+        ("the cache is not the problem, the lock is",
+         "the cache is the problem, the lock is not"),
+        ("we ship if the build passes and rollback if the tests fail",
+         "we ship if the tests fail and rollback if the build passes"),
+        ("we paused for the build failed", "we paused and the build failed"),
+        ("we shipped as the build passed", "we shipped and the build passed"),
+    ]
+    for prior, candidate in refusals:
+        decision, record = _fold_pair(prior, candidate)
+        assert decision.outcome not in svc.FOLD_OUTCOMES, (prior, candidate)
+        assert record.decision != "NOOP", (prior, record.decision)
+
+
+def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
+    prior = ("The company currently holds 18 restaurant accounts, so reaching "
+             "40 by December requires 22 more.")
+    candidate = ("As of this check, eighteen restaurant accounts are held, "
+                 "leaving twenty-two outstanding against the target of forty "
+                 "by the end of December.")
+    decision = svc.resolve_claim(
+        {"content": candidate}, [{"id": "pt_70db", "content": prior}],
+        mode=svc.CallerMode.EXTRACTION)
+    assert decision.outcome in svc.FOLD_OUTCOMES, decision
+    assert decision.prior_id == "pt_70db"
+    assert decision.match_method == "value_anchored"
+
+    query = v2._candidate_query_text("point", candidate)
+    assert len(query) <= v2._QUERY_TEXT_WIDTH["point"]
+    for token in ("target", "forty", "december"):
+        assert token in query.lower(), (token, query)
+
+
+def test_operator_endpoint_resolves_prior_event_without_minting_a_point() -> None:
+    prior_event = ("The company chose ColdPath Logistics as its delivery "
+                   "partner, replacing incumbent NordicFreight, because "
+                   "ColdPath meets the morning restaurant slots.")
+    embed = {
+        "entities": [], "events": [],
+        "points": [{"content": "the cutoff decision holds for the quarter",
+                    "pointKind": "statement", "about_entities": []}],
+        "operators": [{"src": "the cutoff decision holds for the quarter",
+                       "dst": prior_event, "op_type": "IMPL"}],
+        "chain_notes": [], "link_before_create": [],
+    }
+    search = {
+        "mode": "real", "degraded": False, "reason": None,
+        "entities": [], "points": [],
+        "events": [{"id": "ev_prior", "content": prior_event}],
+        "queries_run": 2,
+        "query_coverage": {"derived": {"point": 1, "event": 1},
+                           "ran": {"point": 1, "event": 1},
+                           "failed": {"point": 0, "event": 0}},
+    }
+    result = v2.execute_embed(embed, search, session_id="s1")
+    ops = result["payload"]["operators"]
+    assert len(ops) == 1
+    assert ops[0]["dst"] == "ev_prior"
+    assert all(p["content"] != prior_event for p in result["payload"]["points"])
+    assert result["stats"]["operator_endpoints_minted"] == 0
+    note = next(r for r in result["link_before_create"]
+                if str(r.get("searched_for", "")).startswith("operator endpoint"))
+    assert note["found"] is True and "ev_prior" in note["note"]
+
+
+def test_admission_phrase_order_and_claim_shape_gate() -> None:
+    corpus = json.loads((BUNDLE / "corpus" / "noise-corpus.json").read_text())
+    edus = [{"role": "user", "text": turn["content"]}
+            for doc in corpus["documents"] for turn in doc["turns"]]
+    bad_phrase = "missing cold-chain log entry accountability"
+    bad_shape = ("morning delivery slot with the cold chain held below "
+                 "four degrees")
+    valid = [
+        ("Dev Patel", "core:naturalPerson"),
+        ("validated cold-chain certificate", "core:standard"),
+        ("first delivery with a temperature log", "core:standard"),
+        ("40 restaurant accounts by December", "core:goal"),
+        ("cold-chain rule", "core:rule"),
+    ]
+    batch = {
+        "entities": ([{"name": n, "kind": k} for n, k in valid]
+                     + [{"name": bad_phrase, "kind": "core:rule"},
+                        {"name": bad_shape, "kind": "core:rule"}]),
+        "points": [],
+        "events": [{
+            "content": "No capital spend is approved unless Dev Patel approves it.",
+            "quote": "No capital spend is approved unless Dev Patel approves it.",
+            "eventKind": "core:decision",
+            "about_entities": ["Dev Patel"],
+        }],
+        "operators": [], "relations": [],
+    }
+    result = admission.admit_entities(batch, source="session:test", edus=edus)
+    admitted_names = {e["name"] for e in result["entities"]}
+    assert {n for n, _ in valid} <= admitted_names
+    assert bad_phrase not in admitted_names
+    assert bad_shape not in admitted_names
+    verdicts = {d["name"]: d["verdict"] for d in result["demoted"]}
+    assert verdicts[bad_shape] == admission.CLAIM_SHAPED_ENTITY
+    assert result["stats"]["claim_shaped_entity"] == 1
+    # Event CONTENTS are legitimately sentences and are never shape-gated.
+    assert len(result["admitted_events"]) == 1
+
+
+def _score_module():
+    path = BUNDLE / "score_t1_t5.py"
+    spec = importlib.util.spec_from_file_location("noise_score_14691", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_t1_scorer_separates_content_hash_folds_from_new_restatements() -> None:
+    module = _score_module()
+    module.load = lambda _name: {"entities": [], "neighbours": {}}
+    overview = {
+        "taxonomy": {"Point": 1, "Event": 0, "Subject": 0, "Object": 0,
+                     "Source": 1},
+        "structure": {"total": 1, "operators": 0},
+        "pointkinds": {"by_kind": {"statement": 1}},
+        "sources": {"total": 1, "with_points": 1},
+    }
+    empty = {
+        "taxonomy": {"Point": 0, "Event": 0, "Subject": 0, "Object": 0,
+                     "Source": 0},
+        "structure": {"total": 0, "operators": 0},
+        "pointkinds": {"by_kind": {}},
+        "sources": {"total": 0, "with_points": 0},
+    }
+
+    def receipt(p2_points):
+        return {
+            "passes": [
+                {"pass": 1, "overview_before": empty,
+                 "overview_after": overview,
+                 "documents": [{"doc_id": "doc-01", "result": {
+                     "points": [{"point_id": "pt_1",
+                                 "text": "the cache is the lock",
+                                 "dedup": "new"}],
+                     "relation_write": {"edges": []}, "stats": {}}}]},
+                {"pass": 2, "overview_before": overview,
+                 "overview_after": overview,
+                 "documents": [{"doc_id": "doc-01-replay", "result": {
+                     "points": p2_points,
+                     "relation_write": {"edges": []}, "stats": {}}}]},
+            ],
+        }
+
+    folded = module.t1(receipt([{
+        "point_id": "pt_1", "text": "the cache is the lock",
+        "dedup": "content_hash_hit"}]))
+    assert folded["restated_points_pass_2"]["restating_a_pass_1_point"] == 1
+    assert folded["restated_points_pass_2"]["restating_new_points"] == 0
+    assert folded["verdict"] == "PASS", folded["verdict"]
+
+    restated = module.t1(receipt([{
+        "point_id": "pt_2", "text": "the cache is the lock",
+        "dedup": "new"}]))
+    assert restated["restated_points_pass_2"]["restating_new_points"] == 1
+    assert restated["verdict"] == "FAIL", restated["verdict"]

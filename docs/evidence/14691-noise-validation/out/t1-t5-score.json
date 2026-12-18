@@ -110,6 +110,235 @@
         "pass_2_points": 61,
         "restating_a_pass_1_point": 40,
         "share": 0.656,
+        "restating_new_points": 28,
+        "newly_restated_share": 0.459,
+        "folded_restating_rows": 12,
+        "new_rows": [
+          {
+            "point_id": "pt_67e9fa97ecdff2a945959a1563f6dcc299e55eddeb03da4a80ba3318f50362",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots",
+            "restates": "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots, and we missed four slots in January because of it"
+          },
+          {
+            "point_id": "pt_d469fbd6cf2ab48a219b72994f9eaf6d1fb03f75086ab43dc6654dcb9343df",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "We missed four morning restaurant slots in January because of NordicFreight's 6pm order cutoff",
+            "restates": "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots, and we missed four slots in January because of it"
+          },
+          {
+            "point_id": "pt_e5893ddc5d1cbf3544bdfd6d8ab4b3585b17e4c7f3de4203b43c3aff05e036",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 0.9,
+            "text": "ColdPath Logistics offers a 9pm order cutoff and a validated cold-chain certificate",
+            "restates": "ColdPath Logistics offers a 9pm cutoff that meets the morning restaurant slots and holds a validated cold-chain certificate"
+          },
+          {
+            "point_id": "pt_c45f0aed1a75b1e4165fd7ca53520183a6e1502d0f0327935e363c19585991",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 0.88,
+            "text": "The own-van option requires 48,000 pounds of capital spending",
+            "restates": "The own refrigerated van option needs 48,000 pounds of capital spending, which is more than our current cash buffer allows"
+          },
+          {
+            "point_id": "pt_63b0698dc4d3df06d74ab5afb55fa393a6447f6fd4a21d87708277d9abf80b",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Our cash buffer is 31,000 pounds and is committed to the March supplier payments",
+            "restates": "The cash buffer is 31,000 pounds and it is committed to the March supplier payments, so the capital spend for our own refrigerated van is not approvable this quarter"
+          },
+          {
+            "point_id": "pt_24cae8d90153ebb4e86ba05ef09b7cb85382b922c08caa527d8beb3fd276f4",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The capital spend for our own refrigerated van is not approvable this quarter",
+            "restates": "The cash buffer is 31,000 pounds and it is committed to the March supplier payments, so the capital spend for our own refrigerated van is not approvable this quarter"
+          },
+          {
+            "point_id": "pt_59e6984a6e3a90d2a3ac361a40deb445ae77597c5195f20a4b3547bf8a0af6",
+            "doc_id": "doc-02",
+            "dedup": "new",
+            "overlap": 0.8,
+            "text": "The cold chain must stay below 4 degrees Celsius at all times from the loading bay to the customer's door.",
+            "restates": "Chilled goods must stay below 4 degrees Celsius at all times from our loading bay to the customer's door."
+          },
+          {
+            "point_id": "pt_3a182fceeeb1e8a99783584f0d604c81f70b4c5c40a82ba599361280b50910",
+            "doc_id": "doc-02",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The food safety auditor requires a temperature log for every single delivery, and the log must be retained for twelve months.",
+            "restates": "Our food safety auditor requires a temperature log for every single delivery, and the log must be retained for twelve months."
+          },
+          {
+            "point_id": "pt_2191e1c669904cbd008bb1b103c4b144eba383cdc67943f426e55e2ebc5fd4",
+            "doc_id": "doc-02",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The wholesale licence forbids subcontracting the delivery of chilled goods to a partner that does not hold a validated cold-chain certificate.",
+            "restates": "Our wholesale licence forbids subcontracting the delivery of chilled goods to a partner that does not hold a validated cold-chain certificate."
+          },
+          {
+            "point_id": "pt_201d78948fdff3589241e16f65f0bf4f97d85604dfbc2376d01dbd3b013eeb",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 0.83,
+            "text": "The growth goal is to reach 40 restaurant accounts by December",
+            "restates": "The goal is to reach 40 restaurant accounts by December."
+          },
+          {
+            "point_id": "pt_6f25611384ef4dde7ba428621b1743ec47a2859f901696e10d2aa5f12b2666",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 0.86,
+            "text": "Delivery capacity limits how fast restaurant accounts can be added",
+            "restates": "Delivery capacity is the binding constraint on how fast restaurant accounts can be added, not demand or sales throughput."
+          },
+          {
+            "point_id": "pt_2161da5d0683ec672c107e89ae046159ef18d1d77054a637e5442efc392cef",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Every new restaurant account needs a morning delivery slot",
+            "restates": "Every new restaurant account needs a morning delivery slot."
+          },
+          {
+            "point_id": "pt_58eddc71e9334671db3c71aed7c0b3ab37d99eb265d55d1eb449b013e68f05",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 0.8,
+            "text": "Cold-chain rules mean an account cannot be added unless the cold chain can be held below 4 degrees for that slot",
+            "restates": "An account cannot be added unless the cold chain can be held below 4 degrees for its morning delivery slot."
+          },
+          {
+            "point_id": "pt_9fdcc9ef8846340dffa4bb7dc3bb05f21510d20234672bd7f6e67407c4861f",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 0.83,
+            "text": "Each new restaurant account needs a signed supply agreement and a first delivery with a temperature log before it counts as an account",
+            "restates": "A new restaurant account does not count until it has a signed supply agreement and a first delivery with a temperature log."
+          },
+          {
+            "point_id": "pt_7edb80e1eea7f2823ef5bf22e5ce291a760c5855da86514a297d1d0a417655",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Priya Nair owns account onboarding",
+            "restates": "Priya Nair owns account onboarding."
+          },
+          {
+            "point_id": "pt_2d8de38ebfb4618449450a3d79d683abb430efa89e26f6cbdb92c67d84fda9",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Marta Reyes owns delivery scheduling",
+            "restates": "Marta Reyes, Operations Lead, owns delivery scheduling"
+          },
+          {
+            "point_id": "pt_0e8c65b884d27ac0252f316d50392b6d5cbf5ca42d330c2823be24ea8affa1",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Marta Reyes owns the cold-chain temperature log",
+            "restates": "Marta Reyes, Operations Lead, owns the cold-chain temperature log"
+          },
+          {
+            "point_id": "pt_a5db0ab06b7625b82e410f5a8a5434a4be605616386990833eecf86d8aa11c",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Marta Reyes is accountable for a missing cold-chain log entry",
+            "restates": "Marta Reyes is accountable for any missing cold-chain temperature log entry"
+          },
+          {
+            "point_id": "pt_6395c0be5e482b8e9cb757ee612148d818510062c35d2b3d381fd27b12ff60",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Dev Patel owns supplier payments",
+            "restates": "Dev Patel, Finance Director, owns supplier payments"
+          },
+          {
+            "point_id": "pt_104b52861b7c3213f353b56c5e09de57da9ce715ee1db7158522ced24ffaab",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Dev Patel owns capital spending approvals",
+            "restates": "Dev Patel, Finance Director, owns capital spending approvals"
+          },
+          {
+            "point_id": "pt_e78f71c2225ef696c8154141271852c46899066698866451e5eeeeefc99be0",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Priya Nair owns the restaurant account pipeline",
+            "restates": "Priya Nair, Sales Lead, owns the restaurant account pipeline"
+          },
+          {
+            "point_id": "pt_c4ecca383881ae5ba21163564b0b21cecc7b640b9d72bf9b8ce33cb8271e09",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 0.88,
+            "text": "We believed ColdPath Logistics was a viable delivery partner for chilled goods",
+            "restates": "ColdPath Logistics was believed to be a viable chilled-delivery partner for the wholesale push"
+          },
+          {
+            "point_id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 0.8,
+            "text": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not hold a validated cold-chain certificate for our routes",
+            "restates": "ColdPath Logistics failed its cold-chain audit: two of its vehicles could not show a validated cold-chain certificate"
+          },
+          {
+            "point_id": "pt_94b2d0840c239501d3d8ae75090bc92300499a7ca9abe94d585f2a6eb600ca",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Our wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-chain certificate",
+            "restates": "The wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-chain certificate"
+          },
+          {
+            "point_id": "pt_eb0db94793749903d4d4adf957dbc5544b3cae86319f57f524c47dd3fd1d58",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Marta Reyes is Operations Lead",
+            "restates": "Marta Reyes, Operations Lead, owns delivery scheduling"
+          },
+          {
+            "point_id": "pt_75f66919c3e2d9e9fe44eeb0660b57bff04e117b90df32fdab708c641a3bfd",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Priya Nair is Sales Lead",
+            "restates": "Priya Nair, Sales Lead, owns account onboarding"
+          },
+          {
+            "point_id": "pt_c9d643e1545786c2bd58f87b7526aac325d134f10d4aadc1f7760b71f985be",
+            "doc_id": "doc-06",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Every restaurant account requires a morning delivery slot with the cold chain held below four degrees.",
+            "restates": "Each restaurant account requires a morning delivery slot with the cold chain held below four degrees."
+          },
+          {
+            "point_id": "pt_a473da68549c03c458d73256af395ac4024d53cd1a6bb2e2ca937e330cb2bd",
+            "doc_id": "doc-06",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Priya Nair (Sales Lead) owns both the restaurant account onboarding work and the restaurant account pipeline.",
+            "restates": "Priya Nair (Sales Lead) owns both the onboarding work and the restaurant account pipeline."
+          }
+        ],
         "rows": [
           {
             "point_id": "pt_67e9fa97ecdff2a945959a1563f6dcc299e55eddeb03da4a80ba3318f50362",
