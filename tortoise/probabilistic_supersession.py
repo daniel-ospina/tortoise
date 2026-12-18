@@ -937,7 +937,12 @@ def _settle_event_supersession(
     if is_decision and not has_ended:
         update_props["endedAt"] = now
         update_props["supersessionStampedEndedAt"] = True
-    sdk.update_knowledge(old_id, **update_props)
+    applied = sdk.update_knowledge(old_id, **update_props)
+    if not applied:
+        raise ValueError(
+            f"Event supersession: the write on :Event {old_id!r} matched no row "
+            "— nothing was superseded"
+        )
     downstream = (
         _decision_downstream_review(proj, old_id, visibility=visibility)
         if is_decision else []

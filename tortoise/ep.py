@@ -41,6 +41,7 @@ from .live import (
     epistemic_disjunction,
     epistemic_identity,
     epistemic_label_queries,
+    is_definitional_measurement_predicate as _is_definitional_measurement_predicate,
 )
 
 logger = logging.getLogger(__name__)
@@ -201,23 +202,9 @@ _EP_GUARD_MIN_GRAPH_CLAIMS = 500
 _EP_ANCHOR_BARRIER = "WITH * "
 
 #: Declared definitional measurement predicates (ONTOLOGY §8, goal-measurement
-#: spine). They are CARRIAGE links — a reading reaches a goal through the
-#: derived judgement, never through these definitional links — so a direct
-#: `:IMPL` edge carrying one is NOT an epistemic factor and must never move the
-#: endpoint's EP confidence. `create_direct_edge` writes the predicate to
-#: `r.label` (the declared domain verb); the overlay keeps the same key.
-_DEFINITIONAL_MEASUREMENT_PREDICATES = frozenset({"measuredBy", "hasTarget"})
-
-
-def _is_definitional_measurement_predicate(label: object) -> bool:
-    """Is ``label`` a declared definitional measurement predicate?
-
-    Carried on a direct edge's ``r.label`` or an operator Point's ``label``.
-    Such a link is carriage, never evidence — it is excluded from factor
-    extraction, message loading and affected-set traversal so a Goal's EP
-    confidence only moves through the derived judgement (ONTOLOGY §8).
-    """
-    return isinstance(label, str) and label.strip() in _DEFINITIONAL_MEASUREMENT_PREDICATES
+#: spine). Their filtering reads the shared declaration in ``live.py`` —
+#: ``is_definitional_measurement_predicate`` is imported below so this module and
+#: the anchors selector (``analyze.py``) cannot drift.
 
 
 def _non_operator(var: str) -> str:

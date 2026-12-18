@@ -232,6 +232,22 @@ def test_definitional_measurement_links_stay_ep_inert_on_operator_affected_and_c
     p_stale = float(_node_row(sdk, p_dst)["props"]["confidence"])
     assert p_stale == pytest.approx(p_clean, rel=1e-4, abs=1e-6)
 
+    # The anchors/dream selector must not admit definitional edges/operators
+    # either, so compute_confidence(anchors=[goal]) never seeds the far endpoint.
+    assert sdk._select_subgraph([goal_id], max_hops=2) == ([], set())
+    ind2_ev = sdk.create_entity(
+        "point", "Indicator2 evidence", status="live"
+    )["node"]["id"]
+    sdk._set_point_baseline(ind2_ev, 9.0, 1.0)
+    sdk._create_operator("IMPL", ind2_ev, [ind2], direction="bidirectional")
+    sdk._get_ep().run([ind2], max_hops=2)
+    ind2_before = float(_node_row(sdk, ind2)["props"]["confidence"])
+    assert sdk._select_subgraph([goal2], max_hops=2)[1] == set()
+    sdk._compute_confidence(anchors=[goal2], max_hops=2)
+    assert ind2 not in (sdk._get_ep()._last_affected or set())
+    ind2_after = float(_node_row(sdk, ind2)["props"]["confidence"])
+    assert ind2_after == pytest.approx(ind2_before, rel=1e-9, abs=1e-9)
+
 
 # ── 2. Decision Event (eventId-keyed) groundedness parity ────────────────────
 
@@ -502,3 +518,13 @@ def test_terminal_event_supersession_guards_and_visibility_filtering(sdk):
     assert locked["superseded"] is True
     assert locked["needs_review"] == []
     assert locked["needs_review_details"] == []
+
+
+def test_event_settle_refuses_unlanded_write(sdk, monkeypatch):
+    old_id = _seed_established_decision_event(sdk, "Adopt Unlanded")
+    new_id = _seed_established_decision_event(sdk, "Adopt Unlanded 2")
+    monkeypatch.setattr(sdk, "update_knowledge", lambda *a, **k: {})
+    with pytest.raises(ValueError, match="matched no row"):
+        approve_and_lock_in_supersession(
+            sdk, old_id, new_id=new_id, actor_id="owner"
+        )
