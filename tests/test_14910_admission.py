@@ -756,6 +756,17 @@ def test_tier4_phrase_threshold_and_stopwords_align_with_noise_scorer() -> None:
     year_source = build_raw_source_index(
         _raw("the schema is frozen for a year under the new rule"))
     assert verify_entity_in_source("one-year rule", year_source)[0] is True
+    assert verify_entity_in_source(
+        "one-year rule",
+        build_raw_source_index(
+            _raw("the rule requires a one-year schema freeze")))[0] is True
+    # An earlier unrelated mention of the first token must not anchor the span
+    # bound and reject a valid local ordered phrase.
+    span_source = build_raw_source_index(_raw(
+        "The schema rules apply widely. " + "alpha beta " * 8
+        + "The schema freeze is in the rule book."))
+    assert verify_entity_in_source(
+        "schema freeze rule", span_source)[0] is True
 
 
 @pytest.mark.parametrize("head, plural_head, kind", [
