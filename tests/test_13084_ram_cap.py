@@ -221,7 +221,7 @@ _GATE_ENTRY_POINTS = frozenset({
     "_check_org_limit", "_check_org_limit_off_loop", "_enforce_quota",
     "_check_capture_limits", "_check_capture_limits_off_loop",
     "enforce_capture_limits",
-    "enforce_allowances", "enforce_org_limit",
+    "enforce_allowances", "enforce_org_limit", "_enforce_ruled_allowances",
 })
 
 #: ⛔ THE DECLARED DOOR LIST — every allowance-gate call site in the package, as
@@ -235,10 +235,11 @@ _GATE_ENTRY_POINTS = frozenset({
 #: is a deliberate act with a reviewer looking at it — that is the whole point:
 #: an armed cap that a READ could reach would stop a tenant reading its own graph.
 _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
-    # the REST seams (they forward their caller's resource; `_gate` is the
-    # closure inside `_check_org_limit` that holds the one `enforce_org_limit`
-    # call, #10133)
-    ("tortoise/hosted_api.py", "_gate", None),
+    # the REST seams (they forward their caller's resource;
+    # `_check_org_limit_gate` is the closure inside `_check_org_limit` that
+    # holds the one `enforce_org_limit` call, #10133 — uniquely named so a read
+    # handler cannot shadow the declared door with a closure of its own)
+    ("tortoise/hosted_api.py", "_check_org_limit_gate", None),
     ("tortoise/hosted_api.py", "_check_org_limit_off_loop", None),
     # the REST write doors
     ("tortoise/hosted_api.py", "create_object", "points"),
@@ -275,6 +276,8 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     # the gate itself: the one production call (shared by `enforce_org_limit`
     # and `enforce_capture_limits`, #10133), plus the observed-only report
     ("tortoise/quota.py", "_enforce_ruled_allowances", None),
+    ("tortoise/quota.py", "enforce_org_limit", None),
+    ("tortoise/quota.py", "enforce_capture_limits", "sessions"),
     ("tortoise/quota.py", "org_quota_state", None),
 })
 

@@ -15537,7 +15537,7 @@ def _check_org_limit(org: dict, resource: str, *,
     # own "unconfigured = unlimited" default (#9567 review round 11).
     from tortoise.quota import enforce_org_limit
 
-    def _gate():
+    def _check_org_limit_gate():
         # ⚠️ The allowance gate's IMPORT and CARRY live INSIDE this ``try``
         # (review round 10), factored into ``_carry_allowances`` so the off-loop
         # twin below runs the SAME code on a different lane. They used to sit
@@ -15590,7 +15590,7 @@ def _check_org_limit(org: dict, resource: str, *,
             truth_carried=truth_carried,
             sdk_factory=(None if sdk is not None
                          else (lambda: _gate_sdk_for(carried, resource))))
-    cache_fold = _run_quota_gate(org_id, resource, _gate)
+    cache_fold = _run_quota_gate(org_id, resource, _check_org_limit_gate)
     # #13134: the gate's cache-fold verdict, threaded OUT rather than only left
     # in this context's ContextVar. The capture door's FOLD runs in a different
     # context (a capture-pool submission under a copy of the request's), so a
