@@ -3423,7 +3423,12 @@ def _capture_intake_legacy_graph_ids(
             return {}
         row = default_graph_row_for(cp, org_id)
         if row and row.get("id"):
-            return {"default_graph_id": str(row["id"])}
+            resolved = {"default_graph_id": str(row["id"])}
+            # Preserve the default row's NAMESPACE so a promoted default (#10180)
+            # opens the graph its record tenant names, not the demoted one.
+            if row.get("namespace"):
+                resolved["graph_namespace"] = str(row["namespace"])
+            return resolved
     except Exception as exc:  # fail-closed, retried next pass
         _logger.warning(
             "capture intake legacy tenant lookup failed for %s (graph %r): "
@@ -3458,6 +3463,8 @@ def _capture_intake_recovered_org(org_id: str, graph: str | None,
     recovered: dict = {"org_id": org_id, _INTAKE_GRAPH_NAME_KEY: graph}
     if graph:
         recovered["graph_namespace"] = graph
+    elif tenancy.get("graph_namespace"):
+        recovered["graph_namespace"] = str(tenancy["graph_namespace"])
     for field in ("graph_id", "default_graph_id"):
         value = tenancy.get(field)
         if value:

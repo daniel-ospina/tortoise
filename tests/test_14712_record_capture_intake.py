@@ -548,6 +548,26 @@ def test_legacy_body_without_ids_resolves_graph_from_control_plane(
     assert set(db.rows) == {(ORG_ID, GRAPH_ID, "item_legacy")}
 
 
+def test_graph_less_legacy_body_keeps_promoted_default_namespace(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A graph-less legacy body resolves the org default's id AND namespace."""
+    import tortoise.supabase_control as supabase_control
+
+    promoted_ns = f"org_{ORG_ID}_{GRAPH_ID}"
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(supabase_control, "get_control_plane", lambda: object())
+    monkeypatch.setattr(
+        supabase_control, "default_graph_row_for",
+        lambda cp, org_id: {"id": GRAPH_ID, "namespace": promoted_ns})
+
+    resolved = ha._capture_intake_legacy_graph_ids(ORG_ID, None)
+    assert resolved == {
+        "default_graph_id": GRAPH_ID, "graph_namespace": promoted_ns}
+    recovered = ha._capture_intake_recovered_org(ORG_ID, None, resolved)
+    assert recovered["default_graph_id"] == GRAPH_ID
+    assert recovered["graph_namespace"] == promoted_ns
+
+
 # ── (c) recovered drain binds _record_tenant only when record is armed ──────
 
 def test_recovered_drain_binds_record_tenant_only_when_record_is_armed(
