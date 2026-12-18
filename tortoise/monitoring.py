@@ -3480,6 +3480,136 @@ def wait_bound_outcome_counts() -> dict:
             "by_tool": by_tool, "error": None}
 
 
+# ── #16700: per-stage write latency instrumentation ─────────────────────────
+#
+# A single interactive write traverses quota gate → SDK/record/cache write →
+# post-write metering/abuse/onboarding. When one stage stretches past the 10 s
+# transport bound, the old surface only reported the aggregate wait-bound
+# breach, which named the door and never the stage. These bounded per-stage
+# samples make the slow stage directly attributable on `/health.write_stages`
+# (additive, never folded into `status`).
+_WRITE_STAGE_SAMPLE_CAP = 128
+_WRITE_STAGES: dict[str, dict] = {}
+_WRITE_STAGE_LOCK = threading.Lock()
+
+
+def record_write_stage(stage: str, duration_s: float, *,
+                       op: str | None = None, outcome: str = "ok") -> None:
+    """Record ONE write-stage duration (seconds). Best-effort, never raises."""
+    try:
+        key = str(stage or "unknown")[:64]
+        ms = max(0.0, float(duration_s) * 1000.0)
+        with _WRITE_STAGE_LOCK:
+            row = _WRITE_STAGES.get(key)
+            if row is None:
+                row = {
+                    "samples": deque(maxlen=_WRITE_STAGE_SAMPLE_CAP),
+                    "n": 0, "errors": 0, "max_ms": 0.0,
+                    "last_ms": None, "last_op": None, "last_at": None,
+                }
+                _WRITE_STAGES[key] = row
+            row["samples"].append(ms)
+            row["n"] += 1
+            if ms > row["max_ms"]:
+                row["max_ms"] = ms
+            row["last_ms"] = ms
+            row["last_op"] = str(op)[:120] if op else None
+            row["last_at"] = datetime.datetime.now(datetime.UTC).isoformat()
+            if outcome in ("error", "refused", "timeout"):
+                row["errors"] += 1
+    except Exception:
+        pass
+
+
+def _write_stage_percentile(samples: list[float], q: float) -> float | None:
+    if not samples:
+        return None
+    idx = min(len(samples) - 1, max(0, math.ceil(q * len(samples)) - 1))
+    return round(samples[idx], 2)
+
+
+def write_stage_latency_snapshot() -> dict:
+    """In-process per-stage write latency summary for `/health.write_stages`.
+
+    Each stage carries sample count, error count, bounded-window p50/p95/max
+    milliseconds and the last observation's op/time. Never raises; an
+    unreadable map is reported as ``{"error": ...}`` rather than a zeroed
+    success shape.
+    """
+    try:
+        out: dict[str, dict] = {}
+        with _WRITE_STAGE_LOCK:
+            snapshot = {
+                k: {**v, "samples": list(v["samples"])}
+                for k, v in _WRITE_STAGES.items()
+            }
+        for stage, row in sorted(snapshot.items()):
+            ordered = sorted(row["samples"])
+            out[stage] = {
+                "n": row["n"],
+                "errors": row["errors"],
+                "p50_ms": _write_stage_percentile(ordered, 0.50),
+                "p95_ms": _write_stage_percentile(ordered, 0.95),
+                "max_ms": round(row["max_ms"], 2),
+                "last_ms": (round(row["last_ms"], 2)
+                            if row["last_ms"] is not None else None),
+                "last_op": row["last_op"],
+                "last_at": row["last_at"],
+            }
+        return out
+    except Exception as exc:
+        return {"error": f"write_stages unreadable: {type(exc).__name__}"}
+
+
+def submit_control_plane_best_effort(fn, *, pool: str, op: str,
+                                     on_refused=None) -> bool:
+    """Submit blocking best-effort control-plane work to its bounded lane (#16700).
+
+    Returns True when the callable was ACCEPTED (it may still be queued or
+    running), False when the lane's bounded backlog REFUSED it or submission
+    itself raised. Never raises. Context is copied at submission time (the
+    daemon worker is process-lifetime) so request-scoped ContextVars are
+    visible to the callable and nothing it sets can leak into the next job.
+    A callable that raises is consumed quietly; ``on_refused`` is only for a
+    submission REFUSAL (so a caller can fire its own drop signal).
+    """
+    refused = {"value": False}
+
+    def _settle(future) -> None:
+        try:
+            if future.cancelled():
+                return
+            exc = future.exception()
+        except Exception:
+            return
+        if exc is None:
+            return
+        if isinstance(exc, _WorkerBacklogFull):
+            refused["value"] = True
+            if on_refused is not None:
+                with contextlib.suppress(Exception):
+                    on_refused(exc)
+        else:
+            with contextlib.suppress(Exception):
+                logger.debug(
+                    "background control-plane job %s failed: %r", op, exc)
+
+    try:
+        future = control_plane_worker(pool).submit(confine_context(fn))
+    except Exception as exc:
+        try:
+            if on_refused is not None:
+                on_refused(exc)
+        except Exception:
+            pass
+        return False
+    if future.done():
+        _settle(future)
+        return not refused["value"]
+    future.add_done_callback(_settle)
+    return True
+
+
 def record_health_setup_clamp() -> None:
     """Count one MCP health probe left UNOBSERVED by a CLAMPED cold-start allowance (#10749).
 
@@ -4694,6 +4824,15 @@ CONTROL_PLANE_ABUSE_WORKERS = 4
 #: than swallowed.
 CONTROL_PLANE_ABUSE_BACKLOG = 256
 
+#: #16700: a DEDICATED bounded lane for post-write metering increments, so an
+#: interactive MCP write response never waits for a control-plane RPC that is
+#: bookkeeping rather than durability. Separate from ``abuse`` because abuse
+#: hooks are per-request telemetry while this ledger is billing-relevant, and
+#: separate from ``auth``/``graph`` so neither can starve the other.
+CONTROL_PLANE_METERING_WORKER_NAME = "tortoise-metering"
+CONTROL_PLANE_METERING_WORKERS = 2
+CONTROL_PLANE_METERING_BACKLOG = 128
+
 #: #3669: a THIRD pool, for the OAuth client-resolution lane. A CIMD fetch is
 #: attacker-reachable (an unauthenticated ``client_id`` URL), so sharing the
 #: ``auth`` pool would let a fetch flood occupy every auth slot — the same
@@ -5536,6 +5675,10 @@ def control_plane_worker(pool: str = "auth") -> _SingleSlotWorker:
         return daemon_worker(CONTROL_PLANE_ABUSE_WORKER_NAME,
                              workers=CONTROL_PLANE_ABUSE_WORKERS,
                              max_backlog=CONTROL_PLANE_ABUSE_BACKLOG)
+    if pool == "metering":
+        return daemon_worker(CONTROL_PLANE_METERING_WORKER_NAME,
+                             workers=CONTROL_PLANE_METERING_WORKERS,
+                             max_backlog=CONTROL_PLANE_METERING_BACKLOG)
     if pool == "auth":
         return daemon_worker(CONTROL_PLANE_WORKER_NAME,
                              workers=CONTROL_PLANE_WORKERS,

@@ -1282,10 +1282,15 @@ _MUTATIONS = {
         "    journal_skipped = False"),
     "append-moved-out-of-the-guard": (
         "    seq: int | None\n"
-        "    if journal_skipped:  # noqa: SIM108 — see above\n"
+        "    _append_t0 = _time.perf_counter()\n"
+        "    if journal_skipped:\n"
         "        seq = None\n"
         "    else:\n"
-        "        seq = append() if append is not None else log.append(event)",
+        "        try:\n"
+        "            seq = append() if append is not None else log.append(event)\n"
+        "        except BaseException:\n"
+        "            _record_stage(\"live_append\", _append_t0, outcome=\"error\")\n"
+        "            raise",
         "    seq: int | None = (append() if append is not None\n"
         "                        else log.append(event))"),
     "helper-answers-a-constant": (

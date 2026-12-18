@@ -76054,35 +76054,13 @@ class TortoiseSDK:
         # out-param on `_create_point`, because that door's call shape is
         # itself pinned ("the arm carries the door's own props and invents
         # nothing"), and one extra indexed read is the cheaper side of that.
-        if props.get("dedup"):
-            _supplied_key = props.get("key")
-            _hit_id = None
-            try:
-                _hit_id, _key_hits = self._resolve_dedup_hit(
-                    name, pointKind=point_kind,
-                    key=(_supplied_key if isinstance(_supplied_key, str)
-                         and _supplied_key.strip() else None))
-            except Exception as _probe_exc:  # noqa: BLE001, RUF100 — never fails the write
-                # I1: an identity check that did not RUN is not a `minted`.
-                _point_identity.update(
-                    outcome="unresolved",
-                    node="Point",
-                    basis=(
-                        "the identity check could not run "
-                        f"({_probe_exc.__class__.__name__}), so this reply does "
-                        "NOT assert that the write minted a new Point (I1)"),
-                )
-            if _hit_id:
-                _point_identity.update(
-                    outcome="merged",
-                    id=_hit_id,
-                    node="Point",
-                    basis=(
-                        "a Point already held this claim's identity, so the "
-                        "write folded onto it instead of minting a second "
-                        "(#6110: the identity is (pointKind, content_hash), "
-                        "plus (pointKind, key) when a key is supplied)"),
-                )
+        # #16700: the pre-write `_resolve_dedup_hit` probe was removed here.
+        # `_create_point` already resolves the same identity (and reports the
+        # fold on its own result as `folded_into`/`dedup_outcome`/`dedup_match`),
+        # so probing first ran every dedup query twice — including the hash-less
+        # full-`:Point` fallback — on an interactive write path. The receipt is
+        # derived from the writer's own answer below, which is authoritative
+        # (it also covers the paraphrase fold and any race the probe could miss).
         point = self._create_point(
             point_kind, name, is_episodic=is_episodic, **props)
         # ── #15700 WU 4: the PARAPHRASE fold outranks the pre-write probe ────
@@ -76092,18 +76070,27 @@ class TortoiseSDK:
         # #15144's I1 forbids ("a resolved identity is never reported as new").
         # Read from the writer's own answer, not from a second derivation.
         if point.get("folded_into"):
+            _fold_outcome = point.get("dedup_outcome") or "fold"
+            _fold_match = point.get("dedup_match") or "dedup"
+            if _fold_match in ("key", "content_hash") or _fold_outcome == "NOOP":
+                _fold_basis = (
+                    "a Point already held this claim's identity, so the "
+                    "write folded onto it instead of minting a second "
+                    "(#6110: the identity is (pointKind, content_hash), "
+                    "plus (pointKind, key) when a key is supplied)")
+            else:
+                _fold_basis = (
+                    "a live Point already carries this claim "
+                    f"({_fold_match} — {_fold_outcome}), so the write "
+                    "folded onto it instead of minting a second (D12/O4: the "
+                    "canonical text is preserved and the new Source is "
+                    "attached). Re-submit with dedup=False for a distinct "
+                    "claim.")
             _point_identity = {
                 "outcome": "merged",
                 "id": point["folded_into"],
                 "node": "Point",
-                "basis": (
-                    "a live Point already carries this claim "
-                    f"({point.get('dedup_match') or 'dedup'} — "
-                    f"{point.get('dedup_outcome') or 'fold'}), so the write "
-                    "folded onto it instead of minting a second (D12/O4: the "
-                    "canonical text is preserved and the new Source is "
-                    "attached). Re-submit with dedup=False for a distinct "
-                    "claim."),
+                "basis": _fold_basis,
             }
         # `_point_identity` is filled by the dedup branch; absent means the write
         # minted. Either way the reply SAYS which (I1: an unresolved identity is

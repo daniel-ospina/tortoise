@@ -1194,9 +1194,8 @@ class SupabaseAbuseStore:
         return bool(rows)
 
     def _org_field(self, org_id: str, field: str):
-        rows = self._cp.query("organizations", select=[field],
-                              filters=[("id", "eq", org_id)])
-        return rows[0].get(field) if rows else None
+        from tortoise.supabase_control import org_row_field
+        return org_row_field(self._cp, org_id, field)
 
     def org_state(self, org_id: str) -> dict:
         """The org's enforcement state in ONE read (#4874).

@@ -2012,6 +2012,19 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         return self._registry_sdk
 
     async def dispatch(self, request: Request, call_next):
+        """Wrap the whole authenticated MCP request in the org-row read memo.
+
+        #16700: the memo must cover auth resolution too — a cache-miss
+        `resolve_api_key` reads the organizations row on its offloaded worker,
+        and because the memo's backing dict is shared through the copied
+        context, seeding it there lets the subsequent write path (quota,
+        metering, abuse, onboarding) reuse that single row read.
+        """
+        from tortoise.supabase_control import org_row_read_memo
+        with org_row_read_memo():
+            return await self._dispatch_inner(request, call_next)
+
+    async def _dispatch_inner(self, request: Request, call_next):
         # GET metadata route + DELETE (stateless no-op) skip auth (cycle-2 P1 fix)
         if request.method != "POST":
             return await call_next(request)
@@ -2482,7 +2495,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # plane could not name that row (unset, tombstoned, unreadable), which
         # is the fail-closed direction. Guessing it here is exactly the
         # cross-tenant write #9192 exists to stop.
-        from tortoise.supabase_control import is_supabase_enabled
+        from tortoise.supabase_control import (
+            is_supabase_enabled,
+            org_row_read_memo,
+        )
 
         tenant_scope = _record_tenant_scope(
             org, control_plane_ids=is_supabase_enabled())
@@ -2570,10 +2586,16 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 tenant_scope,
                 recording_scope,
                 capture_consent_scope,
+                org_row_read_memo(),
                 _request_ep_visibility_frame(_ep_vis_ctx),
             ):
                 return await call_next(request)
-        with tenant_scope, recording_scope, capture_consent_scope:
+        with (
+            tenant_scope,
+            recording_scope,
+            capture_consent_scope,
+            org_row_read_memo(),
+        ):
             return await call_next(request)
 
 
