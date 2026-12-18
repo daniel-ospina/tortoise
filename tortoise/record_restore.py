@@ -62,7 +62,10 @@ WHAT A RESTORE MUST REFUSE — the four ways it could be worthless
    message matching and no second copy of the name rule — and anything raised
    after that pre-flight is reported as UNKNOWN (``restore_unavailable``),
    never as "nothing was written", because by then the wipe may already have
-   run.
+   run. A production graph may be restored ONLY with an explicit exact-name
+   operator confirmation (``--confirm-production-graph <EXACT_GRAPH_NAME>`` /
+   ``allow_production_graph``): string equality with the resolved cache graph,
+   no wildcards/prefixes/booleans/whitespace; unconfirmed remains fail-closed.
 
 WHAT IS REPORTED, AND WHY THE PRE-WIPE COUNT IS ONE OF THE NUMBERS
 =================================================================
@@ -138,6 +141,7 @@ __all__ = [
     "log_result",
     "refuse_unrestorable_source",
     "restore_from_record_view",
+    "validate_production_confirmation",
 ]
 
 LOG_NAME = "tortoise.record_restore"
@@ -490,7 +494,30 @@ def _target_nodes_before(project: Any) -> int | None:
         return None
 
 
-def _ask_the_wipe_guard(project: Any, cache_graph: str) -> None:
+def validate_production_confirmation(allow_production_graph: str | None,
+                                     *, cache_graph: str) -> None:
+    """Validate an explicit operator confirmation of a production graph name.
+
+    Exact string equality only — no wildcards, no prefix match, no booleans,
+    no whitespace tricks. ``None`` means unconfirmed (the default fail-closed
+    path); any supplied value that is not an exact match raises
+    :class:`RestoreRefused` BEFORE any wipe (and, at the CLI, before the
+    target graph is opened).
+    """
+    if allow_production_graph is None:
+        return
+    if (not isinstance(allow_production_graph, str)
+            or not bool(allow_production_graph.strip())
+            or allow_production_graph != cache_graph):
+        raise RestoreRefused(
+            f"--confirm-production-graph must be the EXACT cache graph name "
+            f"{cache_graph!r} (string equality; empty, whitespace, wildcard "
+            f"and partial names are refused) — got "
+            f"{allow_production_graph!r}. Nothing was written.")
+
+
+def _ask_the_wipe_guard(project: Any, cache_graph: str,
+                        allow_production_graph: str | None = None) -> None:
     """Ask the projection's OWN L2 guard whether this target may be wiped.
 
     ``rebuild_from_record`` runs ``_assert_test_graph`` (#2944) and refuses a
@@ -506,13 +533,29 @@ def _ask_the_wipe_guard(project: Any, cache_graph: str) -> None:
     the real guard still runs inside the rebuild, and its refusal then lands in
     the post-preflight UNKNOWN class, which is the honest reading of a refusal
     this function could not place.
+
+    ``allow_production_graph`` is an explicit exact-name operator confirmation:
+    when supplied it is validated against ``cache_graph`` here (pre-wipe, exact
+    string equality) and logged at WARNING before the guard is asked.
     """
+    if allow_production_graph is not None:
+        validate_production_confirmation(
+            allow_production_graph, cache_graph=cache_graph)
+        logging.getLogger(LOG_NAME).warning(
+            "record-restore: operator CONFIRMED production graph %r via exact "
+            "--confirm-production-graph match — asking the cache wipe guard "
+            "with this confirmation", cache_graph)
     guard = getattr(project, "_assert_test_graph", None)
     if not callable(guard):
         return
     try:
-        guard(f"REFUSING to run bulk DETACH DELETE on non-test graph "
-              f"(record-restore into {cache_graph!r})")
+        if allow_production_graph is None:
+            guard(f"REFUSING to run bulk DETACH DELETE on non-test graph "
+                  f"(record-restore into {cache_graph!r})")
+        else:
+            guard(f"REFUSING to run bulk DETACH DELETE on non-test graph "
+                  f"(record-restore into {cache_graph!r})",
+                  allow_production_graph=allow_production_graph)
     except RuntimeError as e:
         raise RestoreRefused(
             f"the cache refused the restore: {e} — the operator's next step is "
@@ -565,7 +608,9 @@ def restore_from_record_view(view: Any, *, org_id: str, graph_id: str,
                              cache_graph: str, project: Any,
                              allow_empty: bool = False,
                              limit: int | None = None,
-                             scope: str = "") -> RestoreOutcome:
+                             scope: str = "",
+                             allow_production_graph: str | None = None,
+                             ) -> RestoreOutcome:
     """Restore ``cache_graph`` from ``view`` (the record's state for one scope).
 
     ``project`` is a ``FalkorProjection`` built over the TARGET graph — the
@@ -577,9 +622,11 @@ def restore_from_record_view(view: Any, *, org_id: str, graph_id: str,
 
     Refusals (:class:`RestoreRefused` — all of them PRE-wipe, so "nothing was
     written" is true of every one):
+      * an invalid/mismatched ``allow_production_graph`` confirmation;
       * an empty view without ``allow_empty`` (see the module docstring, 1);
-      * a wipe the cache's L2 guard refuses (a non-``test_`` server graph,
-        asked BEFORE the rebuild — see :func:`_ask_the_wipe_guard`).
+      * a wipe the cache's L2 guard refuses (a non-``test_`` server graph
+        without an exact-name production confirmation, asked BEFORE the rebuild
+        — see :func:`_ask_the_wipe_guard`).
     Unavailability (:class:`RestoreUnavailable` — no verdict, the cache's state
     must be treated as UNKNOWN or as LOST): ``--limit`` below 1, a rebuild that
     materialised none of the record's rows, a rebuild whose measured counts
@@ -597,6 +644,11 @@ def restore_from_record_view(view: Any, *, org_id: str, graph_id: str,
     length: a rebuild that wiped and materialised nothing reports ``0`` here and
     lands in the UNKNOWN class, not on exit ``0``.
     """
+    # Exact production-graph confirmation is validated FIRST, before any
+    # target-graph read or write (the guard's own comparison is the same
+    # exact-equality rule; this is the pre-wipe attribution).
+    validate_production_confirmation(
+        allow_production_graph, cache_graph=cache_graph)
     refuse_unrestorable_source(view, org_id=org_id, graph_id=graph_id,
                                cache_graph=cache_graph,
                                allow_empty=allow_empty, limit=limit)
@@ -612,11 +664,13 @@ def restore_from_record_view(view: Any, *, org_id: str, graph_id: str,
     # a `RuntimeError` subclass raised post-wipe (e.g. `DirectCacheWriteRefused`
     # from `project_records`) must never be reported as "REFUSED, nothing was
     # written".
-    _ask_the_wipe_guard(project, cache_graph)
+    _ask_the_wipe_guard(project, cache_graph,
+                        allow_production_graph=allow_production_graph)
 
     try:
         result = project.rebuild_from_record(
-            view, confirm_destructive=True, scope=scope, limit=limit)
+            view, confirm_destructive=True, scope=scope, limit=limit,
+            allow_production_graph=allow_production_graph)
     except (RestoreRefused, RestoreUnavailable):
         raise
     except Exception as e:

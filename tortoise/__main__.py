@@ -1704,6 +1704,7 @@ def _cmd_record_restore(args):
         log_result,
         refuse_unrestorable_source,
         restore_from_record_view,
+        validate_production_confirmation,
     )
 
     # The DSN is resolved by the module that DECLARES the arming surface, so a
@@ -1788,6 +1789,16 @@ def _cmd_record_restore(args):
               f"Nothing was restored.",
               file=sys.stderr)
         return EXIT_UNAVAILABLE
+    # A supplied production confirmation must be EXACT before the target graph
+    # is opened (opening it MERGEs `:Meta`), so a typo never touches the graph.
+    confirm_production_graph = getattr(
+        args, "confirm_production_graph", None)
+    try:
+        validate_production_confirmation(
+            confirm_production_graph, cache_graph=args.cache_graph)
+    except RestoreRefused as e:
+        print(f"Restore REFUSED: {e}", file=sys.stderr)
+        return EXIT_REFUSED
 
     try:
         import psycopg2  # noqa: F401 — availability probe; `_connect_record` connects
@@ -1835,6 +1846,9 @@ def _cmd_record_restore(args):
                 f"cache {args.cache_graph!r} could not be opened "
                 f"({type(e).__name__}) — nothing was restored") from e
 
+        restore_extra = (
+            {} if confirm_production_graph is None
+            else {"allow_production_graph": confirm_production_graph})
         outcome = restore_from_record_view(
             view,
             org_id=args.org,
@@ -1843,6 +1857,7 @@ def _cmd_record_restore(args):
             project=proj,
             allow_empty=bool(args.allow_empty),
             limit=args.limit,
+            **restore_extra,
         )
     except RestoreRefused as e:
         print(f"Restore REFUSED: {e}", file=sys.stderr)
@@ -20978,6 +20993,14 @@ def main(argv: list[str] | None = None) -> int:
                           "this scope. Without it an empty source is REFUSED "
                           "(exit 3) because such a run wipes the cache and "
                           "puts nothing back")
+    rr2.add_argument("--confirm-production-graph", default=None,
+                     metavar="EXACT_GRAPH_NAME",
+                     help="DANGER: explicitly confirm a destructive restore "
+                          "into a PRODUCTION graph (a name not starting with "
+                          "test_/tortoise_test). The value must EXACTLY equal "
+                          "the resolved cache graph name — no wildcards, "
+                          "prefixes or whitespace. Without it the cache's L2 "
+                          "guard (#2944) refuses the wipe (exit 3)")
     rr2.add_argument("--json", action="store_true",
                      help="Machine-readable JSON output")
     # #9555 / R7: §9.4's VERBATIM-EVIDENCE FETCH, served from the record. The
