@@ -326,10 +326,11 @@ def _record_monthly_spend_usd(proj: Any, amount_usd: float, now_dt: datetime) ->
     if amount_usd <= 0.0:
         return prior
     total = round(prior + float(amount_usd), 6)
-    proj.g.query(
+    _graph_query(
+        proj.g,
         "MERGE (b:ConsolidationBudgetState {id: 'monthly'}) "
         "SET b.month = $month, b.spendUsd = $total, b.updatedAt = $now_iso",
-        params={"month": month, "total": total, "now_iso": now_dt.isoformat()},
+        {"month": month, "total": total, "now_iso": now_dt.isoformat()},
     )
     return total
 

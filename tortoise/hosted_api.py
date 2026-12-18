@@ -3102,7 +3102,17 @@ def _memory_consolidation_sweep_pass() -> dict:
         "clarify_queued": 0,
         "errors": 0,
     }
+    existing = None  # None = no gate (Supabase mode)
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if not is_supabase_enabled():
+        existing = _registry_existing_graphs()
+        if existing is None:
+            _logger.warning("memory consolidation sweep skipped: registry graph probe failed")
+            return summary
     for org in (_iter_registered_orgs() or []):
+        if existing is not None and f"org_{org['org_id']}" not in existing:
+            continue
         summary["orgs"] += 1
         try:
             sdk = _org_sdk(org["org_id"], namespace=org.get("graph_name"))
