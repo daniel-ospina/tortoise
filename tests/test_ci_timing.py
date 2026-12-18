@@ -7208,6 +7208,20 @@ def test_refresh_refuses_a_map_whose_held_equal_pin_the_render_split(
     assert pair_hold_rows["test_pinned.py"] == pair_hold_rows["test_measured.py"] == 100.0, (
         pair_hold_rows)
     assert ci_timing.validate_refreshed_manifest(pair_hold) == []
+    # …and a parametrised source's collected denominator (#11607) backs BOTH
+    # rows too, so the sibling does not hold on an absent denominator while the
+    # source adopts the discount.
+    param_pair, _ = ci_timing.render_refreshed_manifest(
+        pinned_manifest, {"test_pinned.py": 4.0, "test_measured.py": 25.0},
+        "2026-10-26T00:00:00Z",
+        coverage={"test_pinned.py": (10, 0), "test_measured.py": (5, 0)},
+        collected={"test_pinned.py": 10},
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    param_rows = yaml.safe_load(param_pair)["durations"]
+    assert param_rows["test_pinned.py"] == param_rows["test_measured.py"] == 4.0, (
+        param_rows)
+    assert ci_timing.validate_refreshed_manifest(param_pair) == []
 
 
 _STALE_FLAT_DEFAULT_CLAIM_MANIFEST = """\

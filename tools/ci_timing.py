@@ -3098,6 +3098,10 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     if coverage:
         _resolve_to_manifest_keys({path: 0.0 for path in coverage}, classified_keys)
         coverage_by_key = dict(coverage)
+    # A local copy so the pin loop can lend the source row's collected
+    # denominator to both members of the pair without mutating the caller's dict.
+    collected_by_key: dict[str, int] | None = (
+        dict(collected) if collected else None)
     # #10035: the same resolution the coverage witness goes through — a
     # corroboration set keyed differently from the rows would guard a file while
     # the weight came from another. Computed BEFORE the pin loop below, because
@@ -3148,6 +3152,13 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
             else:
                 coverage_by_key[pinned] = witness
                 coverage_by_key[sibling] = witness
+        if collected_by_key is not None:
+            # Same rule for the #11607 second denominator: the pair carries the
+            # source reading, so a parametrised source's collected count must
+            # back both rows too, or one side holds on an absent denominator.
+            probe = collected_by_key.get(source_key, 0)
+            collected_by_key[pinned] = probe
+            collected_by_key[sibling] = probe
     floors = _declared_floors(manifest_text)
     kept_as_lower_bound = 0
     kept_at_declared_cap = 0
@@ -3198,8 +3209,8 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
         # `declared > 1` / `observed >= declared` rule below and the single-test
         # guard are unchanged for every key that has one.
         declared_by_collection = False
-        if collected and declared <= 1:
-            probe = collected.get(key, 0)
+        if collected_by_key and declared <= 1:
+            probe = collected_by_key.get(key, 0)
             if probe > 1:
                 declared = probe
                 declared_by_collection = True
@@ -4627,8 +4638,9 @@ def main() -> int:
                 "`durations_captured_at` exactly as a census sweep does. "
                 "Download the run's `pytest-log-*` artifacts (each carries "
                 "`junit.xml` beside `pytest.log`), or pass --allow-window-only "
-                "to accept a window-only refresh (the coverage witness still "
-                "forbids any weight from shrinking).",
+                "to accept a window-only refresh (every file it measures is "
+                "uncorroborated, so rows keep their prior values — neither "
+                "raised nor lowered).",
                 file=sys.stderr)
             return 2
         # ⛔ AND ITS SOURCE MUST BE A PUSH TO MAIN (PR #9651 review, P1).
