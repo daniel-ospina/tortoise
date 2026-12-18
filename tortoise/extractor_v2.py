@@ -12287,7 +12287,11 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # goal` / `we are chasing`) still folds.
     _class_a = _neutral_pronoun_classes(content_a)
     _class_b = _neutral_pronoun_classes(content_b)
-    if fold_pronouns and _class_a and _class_b and _class_a != _class_b:
+    # Only a SWAP between classes refuses (`our plan` / `my plan`): a one-sided
+    # neutral pronoun (`we ship this widget` / `we ship the widget`) is the
+    # elision this flag neutralises.
+    if (fold_pronouns and _class_a and _class_b
+            and (_class_a - _class_b) and (_class_b - _class_a)):
         out.add("substituted_content")
     # #14691 review: the FOLD guard drops the generic two-way substitution arm
     # for genuine re-wordings, but a bilateral pair with NOTHING shared has no
@@ -12504,12 +12508,24 @@ def _reversed_shared_content(a: str, b: str) -> bool:
 _FOLD_SYNONYM_CLASSES: tuple[frozenset[str], ...] = (
     frozenset({"need", "needs", "needed", "needing",
                "require", "requires", "required", "requiring"}),
+    frozenset({"keep", "keeps", "keeping", "kept",
+               "continue", "continues", "continuing", "continued",
+               "provide", "provides", "providing", "provided"}),
 )
 
 
 def _fold_synonym_equivalent(a: str, b: str) -> bool:
     """True when two content tokens are a declared fold-only synonym pair."""
     return any(a in cls and b in cls for cls in _FOLD_SYNONYM_CLASSES)
+
+
+def _fold_block_synonym_equivalent(a_tokens: list[str],
+                                   b_tokens: list[str]) -> bool:
+    """True when an unequal replace block stays inside one declared class."""
+    if not a_tokens or not b_tokens:
+        return False
+    union = set(a_tokens) | set(b_tokens)
+    return any(union <= cls for cls in _FOLD_SYNONYM_CLASSES)
 
 
 def _pure_single_slot_substitution(a: str, b: str) -> bool:
@@ -13204,9 +13220,14 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
     # One-sided elision (`our plan` / `the plan`) AND a swap between DIFFERENT
     # neutral-referent classes (`our rollout plan` / `my approved rollout
     # plan`) are both re-subjections (#5080; #14691 review). Same-class
-    # paraphrase (`our goal` / `we are chasing`) is not.
-    return bool(_neutral_pronoun_classes(content_a)
-                ^ _neutral_pronoun_classes(content_b))
+    # paraphrase (`our goal` / `we are chasing`) is not, and neither is an
+    # extra neutral pronoun beside a shared one (`we ship this widget` /
+    # `we ship the widget`).
+    class_a = _neutral_pronoun_classes(content_a)
+    class_b = _neutral_pronoun_classes(content_b)
+    if class_a and class_b:
+        return bool((class_a - class_b) and (class_b - class_a))
+    return bool(class_a or class_b)
 
 
 def noop_fold_allowed(old_content: str, content: str, *,
@@ -13307,6 +13328,31 @@ def _weak_anchor_bilateral_substitution(a: str, b: str) -> bool:
     return len(shared) / min(len(content_a), len(content_b)) < 0.80
 
 
+def _unequal_block_substitution(a: str, b: str) -> bool:
+    """True when a marker-free pair has a replace block that is not a declared
+    fold-synonym paraphrase (`approved` / `rejected quickly`).
+
+    The fold guard drops the generic two-way arm, and `_pure_single_slot_substitution`
+    only sees a replace block with NO insert/delete anywhere. A replaced
+    predicate plus an added modifier is still a substitution, not broadening:
+    an unlisted replace block refuses.
+    """
+    if (_negation_markers(a) or _negation_markers(b)
+            or _condition_markers(a) or _condition_markers(b)):
+        return False
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb:
+        return False
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+            None, sa, sb, autojunk=False).get_opcodes():
+        if tag != "replace":
+            continue
+        if _fold_block_synonym_equivalent(sa[i1:i2], sb[j1:j2]):
+            continue
+        return True
+    return False
+
+
 def _noop_fold_difference(old_content: str, content: str) -> str | None:
     """The FOLD guard's refusal for the NOOP rung (#14691).
 
@@ -13326,6 +13372,8 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
     if _marker_free_pronoun_resubjection(old_content, content):
         return "substituted_content"
     if _noop_multi_site_substitution(old_content, content):
+        return "substituted_content"
+    if _unequal_block_substitution(old_content, content):
         return "substituted_content"
     hard = hard_never_across_difference(old_content, content)
     if hard != "substituted_content":
