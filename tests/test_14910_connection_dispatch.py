@@ -1680,7 +1680,9 @@ class TestCoMentionIsNotContainment:
         # `plan_relation_edges(..., registry=...)`.
         class _RegMeaning:
             def list_relations(self):
-                return [{"predicate": "realises", "semantics": "realises",
+                # Declared under ANOTHER predicate spelling, so the ONLY way
+                # `realises` learns the pair is the meaning-keyed read.
+                return [{"predicate": "implements", "semantics": "realises",
                          "fromKind": "test:feature",
                          "toKind": "test:capability",
                          "mechanism": "IMPL"}]
