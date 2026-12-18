@@ -472,8 +472,11 @@ def canonical_fold(canonical: str, candidate: str) -> tuple[bool, str, float]:
     input: no caller branches on the string.
     """
     ov = _token_overlap(canonical, candidate)
+    from tortoise.extractor_v2 import record_fold_absorbed
+
     basis = value_anchored_paraphrase(canonical, candidate)
     if basis is not None:
+        record_fold_absorbed(canonical, candidate)
         return True, basis, ov
     from tortoise.extractor_v2 import noop_fold_allowed
 

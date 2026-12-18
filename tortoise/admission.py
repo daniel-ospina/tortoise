@@ -1024,10 +1024,11 @@ def _ordered_phrase_grounded(content_tokens: Sequence[str],
         cursor = start + 1
         last = start
         matched = True
+        window_end = min(len(doc_tokens), start + limit)
         for token in eligible[1:]:
             stem = _light_stem(token)
             found = None
-            for i in range(cursor, len(doc_tokens)):
+            for i in range(cursor, window_end):
                 if _light_stem(doc_tokens[i]) == stem:
                     found = i
                     break

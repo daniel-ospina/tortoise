@@ -168,6 +168,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "the database is really not the bottleneck for 5 reads"),
         ("we ship 5 widgets to Europe",
          "we ship 5 gadgets and tools to Europe"),
+        ("we ship 5 widgets and crates to the northern depot in 3 days",
+         "we ship 5 crates to the northern depot daily in 3 days"),
         ("our rollout plan is approved", "my approved rollout plan"),
         ("we did not ship 1,000 units",
          "we did not ship 1,000 crates and boxes"),
@@ -243,6 +245,13 @@ def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
     assert v2.classify_consolidation(
         {"content": candidate},
         [{"id": "pt_70db", "content": prior}]).decision == "NOOP"
+    # Single-valued agreement between the classifier and the shared arm.
+    single_prior = "the plan costs 5 dollars"
+    single_cand = "our plan costs 5 dollars"
+    assert v2.classify_consolidation(
+        {"content": single_cand},
+        [{"id": "pt", "content": single_prior}]).decision == "NOOP"
+    assert svc.canonical_fold(single_prior, single_cand)[0] is True
 
     query = v2._candidate_query_text("point", candidate)
     assert len(query) <= v2._QUERY_TEXT_WIDTH["point"]

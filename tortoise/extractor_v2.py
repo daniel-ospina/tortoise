@@ -13003,14 +13003,33 @@ def value_anchored_paraphrase(a: str, b: str) -> str | None:
         return None
     if _noop_multi_site_substitution(a, b):
         return None
+    # #14691 review: a bilateral delete+insert with no replace block is a
+    # substitution even when both sides carry the same value (`widgets`
+    # dropped, `daily` added). The committed authored/T2 paraphrases carry a
+    # replace block, so they stay foldable.
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if sa and sb:
+        has_insert = has_delete = has_replace = False
+        for tag, _i1, _i2, _j1, _j2 in difflib.SequenceMatcher(
+                None, sa, sb, autojunk=False).get_opcodes():
+            if tag == "replace":
+                has_replace = True
+            elif tag == "insert":
+                has_insert = True
+            elif tag == "delete":
+                has_delete = True
+        if has_insert and has_delete and not has_replace:
+            return None
     if not (_content_tokens(a) & _content_tokens(b)):
         return None
-    # #14691 review: the run-scoped #5329/#10626 census is fed by every fold
-    # path, including the value-anchored arm.
+    return "value_anchored"
+
+
+def record_fold_absorbed(a: str, b: str) -> None:
+    """Record the one-sided tokens a fold ACTUALLY absorbs (#5329/#10626)."""
     absorbed = sorted(_content_tokens(a) ^ _content_tokens(b))
     if absorbed:
         _record_vocabulary_gap(absorbed)
-    return "value_anchored"
 
 
 # ── D12/O4 (#5006) — a fold may not lose EVIDENCE either ───────────────────
@@ -13312,10 +13331,7 @@ def noop_fold_allowed(old_content: str, content: str, *,
         # vocabulary-gap census the same way `_boundary` did on the old
         # lexical arm — an admitted fold records its absorbed one-sided
         # content tokens on the run's receipt.
-        absorbed = sorted(_content_tokens(old_content)
-                          ^ _content_tokens(content))
-        if absorbed:
-            _record_vocabulary_gap(absorbed)
+        record_fold_absorbed(old_content, content)
     return admitted
 
 
@@ -13629,7 +13645,9 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # predicate; it runs even when the lexical fold guard refuses, so the
         # against-store classifier agrees with `canonical_fold`/`resolve_claim`.
         _va = (value_anchored_paraphrase(old_content, content)
-               if gate and len(_fold_values(old_content)) >= 2 else None)
+               if gate and (len(_fold_values(old_content)) >= 2
+                            or fold_difference is not None)
+               else None)
         # ── #15628: the NEAR-MISS trail — recorded, never decided ──
         # `classify_consolidation` scans the WHOLE prior set per candidate and
         # keeps only the winner, so on ADD every comparison it made was thrown
@@ -13650,7 +13668,8 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                 difference=difference, later=later,
                 value_differs=value_differs, sig_equal=sig_equal,
                 current_date=current_date,
-                fold_difference=fold_difference)
+                fold_difference=(None if _va is not None
+                                 else fold_difference))
         priors_scanned += 1
         # 2) UPDATE — priority over NOOP
         if gate and later and value_differs and not identity:
@@ -13715,14 +13734,10 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     if best_noop is not None and (best_merge is None
                                   or best_noop[0] > best_merge[0]):
         ov, p, mode = best_noop
-        if mode != "value_anchored":
-            _ignored, _ident = _boundary(str(p.get("content") or ""),
-                                         content)
-            if _ident:
-                _absorbed = sorted(_content_tokens(
-                    str(p.get("content") or "")) ^ _content_tokens(content))
-                if _absorbed:
-                    _record_vocabulary_gap(_absorbed)
+        _prior_content = str(p.get("content") or "")
+        _ignored, _ident = _boundary(_prior_content, content)
+        if _ident:
+            record_fold_absorbed(_prior_content, content)
         return DecisionRecord(
             "NOOP", prior_id=str(p.get("id") or ""), overlap=round(ov, 3),
             reason="paraphrase",
