@@ -50,7 +50,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 #: The httpx fork `_BearerProvider` must subclass — the one the INSTALLED fastmcp
@@ -289,6 +289,30 @@ class Connection:
     #: but down" from "never set up" (#3805) needs this flag, since "a URL
     #: resolves" cannot answer it.
     declared: bool = False
+    #: where the CREDENTIAL came from: `"env"` (one of `_ENV_KEY_NAMES`) or
+    #: `"store"` (a credential file); `None` when no credential resolved. Its own
+    #: field rather than something parsed out of `source` (an env var name vs a
+    #: file path), because whether the credential CLAIMS `url` turns on it: a
+    #: store key always does — the file supplies both halves (#2369 D1.1), its
+    #: `api_url` or the built-in default when it records none — while an env key
+    #: claims a host only when `TORTOISE_MCP_URL` supplied one. A URL-less env
+    #: key's `url` is the built-in FALLBACK, not a host anyone named, so it
+    #: follows the client's endpoint instead of being withheld from every
+    #: non-default one (#10795).
+    key_source: Literal["env", "store"] | None = None
+
+    def owns_endpoint(self) -> bool:
+        """Does this credential's own source claim the host `url` names?
+
+        The question `_BearerProvider.auth_flow` withholds on: a credential whose
+        source named NO host (a URL-less env key) is not a host claim, so a client
+        built for a non-default endpoint still holds the key that serves it
+        (#10795). A store-sourced key always claims its endpoint — the file
+        supplies both halves (#2369 D1.1), falling back to the built-in default
+        when it records no `api_url` — and an env key claims one when
+        `TORTOISE_MCP_URL` supplied it.
+        """
+        return self.declared or self.key_source == "store"
 
 
 def _credential_paths() -> tuple[tuple[Path, bool], ...]:
@@ -602,7 +626,7 @@ def resolve_connection() -> Connection:
         if value and value.strip():
             return Connection(
                 env_url or _DEFAULT_URL, value.strip(), name, tuple(sources),
-                declared=bool(env_url),
+                declared=bool(env_url), key_source="env",
             )
 
     for path, repo_controlled in _credential_paths():
@@ -675,7 +699,8 @@ def resolve_connection() -> Connection:
         # store — `tortoise init` writes it.)
         url = (api_url.strip().rstrip("/") + "/mcp/") if endpoint_declared else _DEFAULT_URL
         return Connection(
-            url, key.strip(), label, tuple(sources), declared=endpoint_declared,
+            url, key.strip(), label, tuple(sources),
+            declared=endpoint_declared, key_source="store",
         )
 
     return Connection(
@@ -898,9 +923,11 @@ class _BearerProvider(_client_httpx.Auth):
 
     `sent` is the provenance of the last request, which is what a refusal is
     classified from. `withheld` records a CO-SOURCE conflict: a client's endpoint
-    is fixed at construction, so a credential that now resolves to a DIFFERENT
-    host is not this request's credential — it is withheld (never handed to a
-    host the environment chose) and reported by name on the failure path.
+    is fixed at construction, so a credential whose OWN source claims a DIFFERENT
+    host (see `Connection.owns_endpoint`) is not this request's credential — it is
+    withheld (never handed to a host the environment chose) and reported by name
+    on the failure path. A credential that claims no host at all — a URL-less env
+    key — is not a conflict and is sent to this client's endpoint (#10795).
     """
 
     def __init__(self, url: str) -> None:
@@ -913,7 +940,11 @@ class _BearerProvider(_client_httpx.Auth):
         self.sent = connection
         _LAST_SENT[0] = connection
         self.withheld = None
-        if connection.key and not _same_endpoint(connection.url, self.url):
+        if (
+            connection.key
+            and connection.owns_endpoint()
+            and not _same_endpoint(connection.url, self.url)
+        ):
             self.withheld = connection
         elif connection.key:  # a blank resolution is absent, never `Bearer ` + nothing
             request.headers["Authorization"] = f"Bearer {connection.key}"
@@ -963,6 +994,20 @@ def _store_base(client_url: str) -> str:
 
 
 def _mismatch(connection: Connection, client_url: str) -> MCPCredentialHostMismatchError:
+    if connection.key_source == "env":
+        # Only reachable for an env key that CAME WITH a `TORTOISE_MCP_URL`: a
+        # URL-less env key claims no host and follows the client's endpoint
+        # (#10795). The store remedy below is impossible for an env key, so
+        # naming it here would misdirect.
+        return MCPCredentialHostMismatchError(
+            f"MCP-CREDENTIAL-HOST-MISMATCH: the credential from {connection.source} "
+            f"belongs to {connection.url} (its TORTOISE_MCP_URL), but this client "
+            f"talks to {client_url}. The credential was NOT sent — a credential whose "
+            f"source names a host is not handed to a different one. Fix the source: "
+            f"point TORTOISE_MCP_URL at {client_url} (or unset it — a URL-less env key "
+            f"is sent to this client's endpoint), or build the client for "
+            f"{connection.url}."
+        )
     return MCPCredentialHostMismatchError(
         f"MCP-CREDENTIAL-HOST-MISMATCH: the credential from {connection.source} belongs "
         f"to {connection.url}, but this client talks to {client_url} (#2369 D1.1). The "
