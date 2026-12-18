@@ -1631,3 +1631,97 @@
   font-size: 10.5px;
   color: var(--sm-text-dim);
 }
+
+/* Wave 4B: Low-Fatigue Clarify Queue Drawer & Header Badge */
+.sm-clarify-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sm-clarify-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sm-clarify-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+.sm-clarify-batch {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--sm-border);
+}
+
+.sm-clarify-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sm-clarify-item {
+  border: 1px solid var(--sm-border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: rgba(10, 20, 36, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sm-clarify-item-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sm-clarify-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--sm-text);
+}
+
+.sm-clarify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sm-clarify-pill-btn {
+  cursor: pointer;
+  border: 1px solid var(--sm-border);
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--sm-text);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sm-clarify-pill-btn.has-items {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+}
+
+.sm-clarify-pill-btn.active,
+.sm-clarify-pill-btn:hover {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(56, 189, 248, 0.24);
+  color: #e0f2fe;
+}

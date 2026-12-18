@@ -2,6 +2,7 @@ import { describe, test, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import {
   BusinessSpineView,
+  ClarifyDrawer,
   DriftDrawer,
   GoalCascadeMap,
   DecisionArgumentGraph,
@@ -1712,5 +1713,488 @@ describe('Wave 3C.2 Canonical Drift & Writeback UI (#16682)', () => {
     await waitFor(() => expect(screen.getByLabelText('Official GitHub record')).toBeTruthy())
     expect(screen.getByText('GH-2')).toBeTruthy()
     expect(screen.queryByLabelText('Official Linear record')).toBeNull()
+  })
+})
+
+describe('Wave 4B Low-Fatigue Clarify Queue UI (#15903)', () => {
+  function makeClarifyItem({
+    id = 'clarify_1',
+    kind = 'merge_entities',
+    summary = 'Merge duplicate items "Checkout API" and "Checkout Service"?',
+    confidence = 0.91,
+    entityIds = ['ent_1', 'ent_2'],
+    canWrite = true,
+    canPromote = true,
+  } = {}) {
+    return {
+      id,
+      kind,
+      summary,
+      confidence,
+      impact: 0.8,
+      voi_score: 0.728,
+      entity_ids: entityIds,
+      source_ids: ['src_1'],
+      payload: { survivor_id: entityIds[0], candidate_id: entityIds[1] },
+      pattern_key: 'merge:checkout',
+      status: 'open',
+      snoozed_until: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      workspace_url: `https://app.premiselabs.co/#/map/entity/${entityIds[0]}?drawer=clarify`,
+      capabilities: {
+        can_write: canWrite,
+        can_promote: canPromote,
+        can_writeback: false,
+      },
+    }
+  }
+
+  test('ClarifyDrawer renders plain-English copy (zero jargon/provider names), filters Batch Accept by promotion authority, invokes per-item actions, hides controls for read-only callers, and persists empty-state notices', () => {
+    const onAcceptItem = vi.fn()
+    const onBatchAccept = vi.fn()
+    const onSnoozeItem = vi.fn()
+    const onMuteItem = vi.fn()
+    const onDismissItem = vi.fn()
+    const onViewEntity = vi.fn()
+
+    const restrictedMerge = makeClarifyItem({
+      id: 'clarify_merge_no_promote',
+      kind: 'merge_entities',
+      summary: 'Combine "Billing Engine" and "Billing Core" into one item?',
+      confidence: 0.93,
+      entityIds: ['ent_bill_1', 'ent_bill_2'],
+      canWrite: true,
+      canPromote: false,
+    })
+    const highBridge = makeClarifyItem({
+      id: 'clarify_bridge_high',
+      kind: 'bridge_to_spine',
+      summary: 'Connect "Checkout Reliability" to the "Payments" product area?',
+      confidence: 0.88,
+      entityIds: ['ent_rel_1'],
+      canWrite: true,
+      canPromote: false,
+    })
+    const mediumClaim = makeClarifyItem({
+      id: 'clarify_claim_med',
+      kind: 'promote_claim',
+      summary: 'Confirm whether "Self-serve onboarding cut setup time by 40%" is still current.',
+      confidence: 0.68,
+      entityIds: ['ent_claim_1'],
+      canWrite: true,
+      canPromote: true,
+    })
+    const fallbackKind = makeClarifyItem({
+      id: 'clarify_other',
+      kind: 'unrecognized_kind',
+      summary: 'Review this suggested map update.',
+      confidence: 0.62,
+      entityIds: [],
+      canWrite: true,
+      canPromote: true,
+    })
+
+    const { container, rerender } = render(
+      <ClarifyDrawer
+        items={[restrictedMerge, highBridge, mediumClaim, fallbackKind]}
+        totalOpen={12}
+        canWrite
+        onAcceptItem={onAcceptItem}
+        onBatchAccept={onBatchAccept}
+        onSnoozeItem={onSnoozeItem}
+        onMuteItem={onMuteItem}
+        onDismissItem={onDismissItem}
+        onViewEntity={onViewEntity}
+      />,
+    )
+
+    // Plain-English header, overflow indicator, kind labels, and confidence labels
+    expect(screen.getByLabelText('Clarify queue')).toBeTruthy()
+    expect(screen.getByText('Showing top 4 of 12')).toBeTruthy()
+    expect(screen.getByText('Possible duplicate')).toBeTruthy()
+    expect(screen.getByText('Suggested connection')).toBeTruthy()
+    expect(screen.getByText('Suggested update')).toBeTruthy()
+    expect(screen.getByText('Suggested improvement')).toBeTruthy()
+    expect(screen.getByText('High confidence (93%)')).toBeTruthy()
+    expect(screen.getByText('High confidence (88%)')).toBeTruthy()
+    expect(screen.getByText('Needs your input (68%)')).toBeTruthy()
+
+    // Zero internal jargon and zero managed-provider names
+    const txt = container.textContent
+    for (const forbidden of [
+      'VOI',
+      'voi_score',
+      'IMPL',
+      'NAND',
+      'objectKind',
+      'T0',
+      'T1',
+      'T4',
+      'SPRT',
+      'LLR',
+      'Staging',
+      'ConsolidationClarify',
+      'pattern_key',
+      'Stripe',
+      'Attio',
+      'PostHog',
+      'CRM',
+    ]) {
+      expect(txt).not.toContain(forbidden)
+    }
+
+    // No nested interactive elements
+    expect(container.querySelectorAll('button button')).toHaveLength(0)
+
+    // Batch Accept only includes authorized >=85% items (excludes restrictedMerge with can_promote: false)
+    const batchBtn = screen.getByRole('button', { name: 'Accept high-confidence (1)' })
+    fireEvent.click(batchBtn)
+    expect(onBatchAccept).toHaveBeenCalledWith(['clarify_bridge_high'])
+
+    // Restricted merge item hides Accept but keeps Snooze 14d / Mute similar / Dismiss / View item
+    const restrictedRow = container.querySelector('[data-clarify-id="clarify_merge_no_promote"]')
+    expect(restrictedRow.textContent).not.toContain('Accept')
+    expect(restrictedRow.textContent).toContain('Snooze 14d')
+
+    // Per-item controls on authorized item
+    const bridgeRow = container.querySelector('[data-clarify-id="clarify_bridge_high"]')
+    fireEvent.click(bridgeRow.querySelector('button.primary'))
+    expect(onAcceptItem).toHaveBeenCalledWith(highBridge)
+
+    const buttons = Array.from(bridgeRow.querySelectorAll('button'))
+    fireEvent.click(buttons.find((b) => b.textContent === 'Snooze 14d'))
+    expect(onSnoozeItem).toHaveBeenCalledWith(highBridge)
+    fireEvent.click(buttons.find((b) => b.textContent === 'Mute similar'))
+    expect(onMuteItem).toHaveBeenCalledWith(highBridge)
+    fireEvent.click(buttons.find((b) => b.textContent === 'Dismiss'))
+    expect(onDismissItem).toHaveBeenCalledWith(highBridge)
+    fireEvent.click(buttons.find((b) => b.textContent === 'View item'))
+    expect(onViewEntity).toHaveBeenCalledWith('ent_rel_1')
+
+    // Read-only callers hide all mutation buttons cleanly and show subtle read-only note
+    const readOnlyItem = makeClarifyItem({
+      id: 'clarify_ro',
+      kind: 'bridge_to_spine',
+      confidence: 0.92,
+      canWrite: false,
+      canPromote: false,
+    })
+    rerender(
+      <ClarifyDrawer
+        items={[readOnlyItem]}
+        totalOpen={1}
+        canWrite={false}
+        onAcceptItem={onAcceptItem}
+        onBatchAccept={onBatchAccept}
+        onSnoozeItem={onSnoozeItem}
+        onMuteItem={onMuteItem}
+        onDismissItem={onDismissItem}
+        onViewEntity={onViewEntity}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Accept high-confidence/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Accept$/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Snooze 14d/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Mute similar/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Dismiss$/i })).toBeNull()
+    expect(screen.getByText(/Read-only view/i)).toBeTruthy()
+
+    // Empty state still surfaces action confirmation notice and error alert
+    rerender(
+      <ClarifyDrawer
+        items={[]}
+        totalOpen={0}
+        canWrite
+        notice="Accepted 1 high-confidence suggestion."
+        error="Could not dismiss question."
+      />,
+    )
+    expect(
+      screen.getByText('Everything looks clear — no open questions waiting for your input.'),
+    ).toBeTruthy()
+    expect(screen.getByText('Accepted 1 high-confidence suggestion.')).toBeTruthy()
+    expect(screen.getByText('Could not dismiss question.')).toBeTruthy()
+  })
+
+  test('MapView renders Clarify header badge, supports ?drawer=clarify deep-link, Batch/Item actions, mutual drawer exclusion, clean Back/Close/graph-switch reset, and graceful 404 degradation', async () => {
+    const highItem = makeClarifyItem({
+      id: 'clarify_high',
+      kind: 'bridge_to_spine',
+      summary: 'Connect "Checkout API" to "Payments"?',
+      confidence: 0.91,
+      entityIds: ['ent_1'],
+      canWrite: true,
+      canPromote: true,
+    })
+    const medItem = makeClarifyItem({
+      id: 'clarify_med',
+      kind: 'promote_claim',
+      summary: 'Confirm "Checkout latency dropped 30%".',
+      confidence: 0.72,
+      entityIds: ['ent_2'],
+      canWrite: true,
+      canPromote: true,
+    })
+
+    let clarifyItemsState = [highItem, medItem]
+    let clarifyReturns404 = false
+    let spineFetches = 0
+    const recordedCalls = []
+
+    const spinePayload = {
+      columns: [
+        { id: 'markets_segments', label: 'Markets & Segments', items: [], total: 0 },
+        { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 0 },
+        {
+          id: 'products_features',
+          label: 'Products & Features',
+          items: [
+            {
+              id: 'ent_1',
+              name: 'Checkout API',
+              title: 'Checkout API',
+              kind_label: 'Product',
+              grounding: { stage: 'established', stage_label: 'Established' },
+              supersession: null,
+              capabilities: { can_write: true, can_promote: true, can_writeback: false },
+              neighbors: [],
+            },
+          ],
+          total: 1,
+        },
+        { id: 'journeys_workflows', label: 'Journeys & Workflows', items: [], total: 0 },
+      ],
+      strips: [],
+      items: [
+        {
+          id: 'ent_1',
+          name: 'Checkout API',
+          title: 'Checkout API',
+          kind_label: 'Product',
+          grounding: { stage: 'established', stage_label: 'Established' },
+          supersession: null,
+          capabilities: { can_write: true, can_promote: true, can_writeback: false },
+          neighbors: [],
+        },
+      ],
+      total_count: 1,
+      contested_count: 0,
+      established_count: 1,
+      emerging_count: 0,
+      capabilities: { can_write: true },
+    }
+
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      const method = init.method || 'GET'
+      const body = init.body ? JSON.parse(init.body) : null
+      recordedCalls.push({ method, url: s, body })
+      const jsonResp = (payload, status = 200) =>
+        new Response(JSON.stringify(payload), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+
+      if (method === 'POST' && s.includes('/sense-making/clarify/batch-accept')) {
+        const accepted = Array.isArray(body?.item_ids) ? body.item_ids : []
+        clarifyItemsState = clarifyItemsState.filter((it) => !accepted.includes(it.id))
+        return jsonResp({
+          accepted_ids: accepted,
+          skipped_ids: [],
+          count: accepted.length,
+          results: [],
+          capabilities: { can_write: true, can_promote: true },
+        })
+      }
+      if (method === 'POST' && s.includes('/sense-making/clarify/') && s.includes('/snooze')) {
+        const targetId = s.split('/sense-making/clarify/')[1].split('/snooze')[0]
+        clarifyItemsState = clarifyItemsState.filter((it) => it.id !== targetId)
+        return jsonResp({
+          id: targetId,
+          status: body?.mute ? 'muted' : 'open',
+          snoozed_until: new Date(Date.now() + 86400_000 * (body?.days || 14)).toISOString(),
+        })
+      }
+      if (method === 'POST' && s.includes('/sense-making/clarify/') && s.includes('/dismiss')) {
+        const targetId = s.split('/sense-making/clarify/')[1].split('/dismiss')[0]
+        clarifyItemsState = clarifyItemsState.filter((it) => it.id !== targetId)
+        return jsonResp({ id: targetId, status: 'dismissed' })
+      }
+      if (s.includes('/sense-making/clarify')) {
+        if (clarifyReturns404) {
+          return jsonResp({ detail: 'Not found' }, 404)
+        }
+        return jsonResp({
+          items: clarifyItemsState,
+          count: clarifyItemsState.length,
+          total_open: clarifyItemsState.length,
+          fatigue_cap: 5,
+          batch_accept_eligible: clarifyItemsState.filter((i) => i.confidence >= 0.85).length,
+          capabilities: { can_write: true, can_promote: true },
+        })
+      }
+      if (s.includes('/sense-making/drift')) {
+        return jsonResp({
+          items: [
+            {
+              entity_id: 'ent_1',
+              entity_name: 'Checkout API',
+              system_name: 'Linear',
+              external_id: 'LIN-1',
+              official_state: { status: 'Active' },
+              contradicting_signals: [],
+              reality_confidence: 0.4,
+              capabilities: { can_write: true, can_writeback: false },
+            },
+          ],
+          total: 1,
+          count: 1,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/spine')) {
+        spineFetches += 1
+        return jsonResp(spinePayload)
+      }
+      if (s.includes('/sense-making/goals')) return jsonResp({ goals: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions')) return jsonResp({ decisions: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds')) return jsonResp({ connected: [], catalog: [] })
+      return jsonResp({})
+    })
+
+    const graphs = [
+      { graph_id: 'default', name: 'Default', is_default: true },
+      { graph_id: 'eng', name: 'Engineering' },
+    ]
+    const onNavigateHash = vi.fn((h) => {
+      window.location.hash = h
+    })
+    window.location.hash = '#/map/spine'
+
+    const { rerender, container } = render(
+      <MapView
+        orgId="org-w4b"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: null, graphId: 'default', drawer: null }}
+      />,
+    )
+
+    // 1. Header badge shows open count; opening & closing DriftDrawer must NOT wipe clarifyQueue or badge
+    const clarifyBadge = await waitFor(() => {
+      const btn = container.querySelector('[data-map-clarify-badge="true"]')
+      expect(btn?.textContent).toBe('Clarify · 2')
+      return btn
+    })
+    fireEvent.click(container.querySelector('[data-map-drift-badge="true"]'))
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    await waitFor(() => expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull())
+    expect(container.querySelector('[data-map-clarify-badge="true"]')?.textContent).toBe('Clarify · 2')
+
+    fireEvent.click(clarifyBadge)
+    await waitFor(() => expect(screen.getByLabelText('Clarify queue')).toBeTruthy())
+    expect(window.location.hash).toContain('drawer=clarify')
+
+    // 2. Batch Accept calls /batch-accept with authorized item_ids & refreshes map data
+    const spineFetchesBeforeAccept = spineFetches
+    fireEvent.click(screen.getByRole('button', { name: 'Accept high-confidence (1)' }))
+    await waitFor(() =>
+      expect(
+        recordedCalls.some(
+          (c) =>
+            c.method === 'POST' &&
+            c.url.includes('/sense-making/clarify/batch-accept') &&
+            c.body?.min_confidence === 0.85 &&
+            JSON.stringify(c.body?.item_ids) === JSON.stringify(['clarify_high']),
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(spineFetches).toBeGreaterThan(spineFetchesBeforeAccept))
+    await waitFor(() => expect(screen.getByText('Accepted 1 high-confidence suggestion.')).toBeTruthy())
+    expect(container.querySelector('[data-map-clarify-badge="true"]')?.textContent).toBe('Clarify · 1')
+
+    // 3. Snooze 14d on remaining item sends days: 14, mute: false and keeps confirmation notice in empty state
+    fireEvent.click(screen.getByRole('button', { name: 'Snooze 14d' }))
+    await waitFor(() =>
+      expect(
+        recordedCalls.some(
+          (c) =>
+            c.method === 'POST' &&
+            c.url.includes('/sense-making/clarify/clarify_med/snooze') &&
+            c.body?.days === 14 &&
+            c.body?.mute === false,
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByText('Everything looks clear — no open questions waiting for your input.'),
+      ).toBeTruthy(),
+    )
+    expect(screen.getByText('Snoozed for 14 days.')).toBeTruthy()
+
+    // 4. Opening Drift closes Clarify; opening Clarify closes Drift
+    const driftBadge = container.querySelector('[data-map-drift-badge="true"]')
+    fireEvent.click(driftBadge)
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
+    expect(screen.queryByLabelText('Clarify queue')).toBeNull()
+    expect(window.location.hash).toContain('drawer=drift')
+    expect(window.location.hash).not.toContain('drawer=clarify')
+
+    fireEvent.click(container.querySelector('[data-map-clarify-badge="true"]'))
+    await waitFor(() => expect(screen.getByLabelText('Clarify queue')).toBeTruthy())
+    expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull()
+    expect(window.location.hash).toContain('drawer=clarify')
+
+    // 5. Close button clears ?drawer=clarify
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    await waitFor(() => expect(screen.queryByLabelText('Clarify queue')).toBeNull())
+    expect(window.location.hash).not.toContain('drawer=clarify')
+
+    // 6. Deep-link ?drawer=clarify opens drawer; browser Back closes it
+    rerender(
+      <MapView
+        orgId="org-w4b"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: null, graphId: 'default', drawer: 'clarify' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Clarify queue')).toBeTruthy())
+
+    rerender(
+      <MapView
+        orgId="org-w4b"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: null, graphId: 'default', drawer: null }}
+      />,
+    )
+    await waitFor(() => expect(screen.queryByLabelText('Clarify queue')).toBeNull())
+
+    // 7. Switching graph while Clarify is open resets drawer & degrades gracefully if /clarify returns 404
+    clarifyReturns404 = true
+    rerender(
+      <MapView
+        orgId="org-w4b"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: null, graphId: 'default', drawer: 'clarify' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Clarify queue')).toBeTruthy())
+    const graphSelect = screen.getByLabelText(/Active graph/i)
+    fireEvent.change(graphSelect, { target: { value: 'eng' } })
+    await waitFor(() => expect(screen.queryByLabelText('Clarify queue')).toBeNull())
+    expect(window.location.hash).not.toContain('drawer=clarify')
+    await waitFor(() =>
+      expect(container.querySelector('[data-map-clarify-badge="true"]')?.textContent).toBe('Clarify'),
+    )
   })
 })

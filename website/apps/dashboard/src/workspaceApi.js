@@ -185,6 +185,31 @@ export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } =
         method: 'POST',
         body,
       }),
+    getClarifyQueue: ({ limit = 5, includeSnoozed = false } = {}) =>
+      requestJson('/sense-making/clarify', {
+        params: {
+          limit,
+          include_snoozed: includeSnoozed ? 'true' : 'false',
+        },
+      }),
+    batchAcceptClarify: ({ itemIds = null, minConfidence = 0.85 } = {}) =>
+      requestJson('/sense-making/clarify/batch-accept', {
+        method: 'POST',
+        body: {
+          item_ids: Array.isArray(itemIds) ? itemIds : null,
+          min_confidence: minConfidence,
+        },
+      }),
+    snoozeClarifyItem: (itemId, { days = 14, mute = false } = {}) =>
+      requestJson(`/sense-making/clarify/${encodeURIComponent(itemId)}/snooze`, {
+        method: 'POST',
+        body: { days, mute },
+      }),
+    dismissClarifyItem: (itemId, body = {}) =>
+      requestJson(`/sense-making/clarify/${encodeURIComponent(itemId)}/dismiss`, {
+        method: 'POST',
+        body,
+      }),
     listDecisions: ({
       includeLoggedNotes = false,
       product = null,

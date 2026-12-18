@@ -3,6 +3,7 @@ import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
 import {
   BusinessSpineView,
+  ClarifyDrawer,
   ConnectComposer,
   DecisionArgumentGraph,
   DriftDrawer,
@@ -164,6 +165,11 @@ export function MapView({
   const [driftBusy, setDriftBusy] = useState(false)
   const [driftNotice, setDriftNotice] = useState('')
   const [driftError, setDriftError] = useState('')
+  const [clarifyQueue, setClarifyQueue] = useState(null)
+  const [clarifyDrawerOpen, setClarifyDrawerOpen] = useState(initialRoute?.drawer === 'clarify')
+  const [clarifyBusy, setClarifyBusy] = useState(false)
+  const [clarifyNotice, setClarifyNotice] = useState('')
+  const [clarifyError, setClarifyError] = useState('')
   const [undoToast, setUndoToast] = useState(null)
   const undoTimerRef = useRef(null)
   const keepToastOnNextDrawerExitRef = useRef(false)
@@ -624,7 +630,7 @@ export function MapView({
           focusParams.owner ||
           (focusParams.lifecycle && focusParams.lifecycle !== 'active'),
       )
-      const [gRes, dRes, fRes, bpRes, focusRes, driftRes] = await Promise.all([
+      const [gRes, dRes, fRes, bpRes, focusRes, driftRes, clarifyRes] = await Promise.all([
         api.listGoals(focusParams),
         api.listDecisions({ includeLoggedNotes, ...focusParams }),
         api.getFeeds().catch(() => ({ connected: [], catalog: [] })),
@@ -635,9 +641,15 @@ export function MapView({
           ? api.getFocusOptions({ includeDrafts: includeFocusDrafts }).catch(() => null)
           : Promise.resolve(null),
         api.getCanonicalDriftQueue({ limit: 50 }).catch(() => ({ items: [], total: 0 })),
+        api.getClarifyQueue({ limit: 5, includeSnoozed: false }).catch(() => ({
+          items: [],
+          count: 0,
+          total_open: 0,
+        })),
       ])
       if (loadSeqRef.current !== seq) return
       setDriftQueue(driftRes || { items: [], total: 0 })
+      setClarifyQueue(clarifyRes || { items: [], count: 0, total_open: 0 })
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
       const rawDecisions = Array.isArray(dRes?.decisions) ? dRes.decisions : []
       const structuredDecisions = rawDecisions.filter(isStructuredDecision)
@@ -672,7 +684,8 @@ export function MapView({
         dRes?.capabilities ||
         bpRes?.capabilities ||
         focusRes?.capabilities ||
-        driftRes?.capabilities
+        driftRes?.capabilities ||
+        clarifyRes?.capabilities
       if (caps && typeof caps.can_write === 'boolean') {
         setCanWrite(caps.can_write)
       }
@@ -953,6 +966,11 @@ export function MapView({
     setDriftDrawerEntityId(null)
     setDriftNotice('')
     setDriftError('')
+    setClarifyQueue(null)
+    setClarifyDrawerOpen(false)
+    setClarifyBusy(false)
+    setClarifyNotice('')
+    setClarifyError('')
     if (undoTimerRef.current) {
       clearTimeout(undoTimerRef.current)
       undoTimerRef.current = null
@@ -1006,6 +1024,11 @@ export function MapView({
     setDriftDrawerEntityId(null)
     setDriftNotice('')
     setDriftError('')
+    setClarifyQueue(null)
+    setClarifyDrawerOpen(false)
+    setClarifyBusy(false)
+    setClarifyNotice('')
+    setClarifyError('')
     if (undoTimerRef.current) {
       clearTimeout(undoTimerRef.current)
       undoTimerRef.current = null
@@ -1525,7 +1548,10 @@ export function MapView({
     setPickModeActive(false)
     setDriftDrawerOpen(false)
     setDriftDrawerEntityId(null)
-    if (routeQuery.drawer === 'drift') {
+    setClarifyDrawerOpen(false)
+    setClarifyNotice('')
+    setClarifyError('')
+    if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') {
       const nextQuery = { ...routeQuery, drawer: null }
       setRouteQuery(nextQuery)
       const { activeKind, activeId } = activeRouteDescriptor()
@@ -1591,6 +1617,15 @@ export function MapView({
     return map
   }, [driftItems])
 
+  const clarifyItems = useMemo(
+    () => (Array.isArray(clarifyQueue?.items) ? clarifyQueue.items : []),
+    [clarifyQueue],
+  )
+  const clarifyTotalOpen = useMemo(() => {
+    const raw = Number(clarifyQueue?.total_open)
+    return Number.isFinite(raw) && raw > 0 ? raw : clarifyItems.length
+  }, [clarifyQueue, clarifyItems.length])
+
   const clearDrawerQuery = useCallback(() => {
     if (routeQuery.drawer) {
       const nextQuery = { ...routeQuery, drawer: null }
@@ -1605,6 +1640,9 @@ export function MapView({
       setConnectState(null)
       setPickModeActive(false)
       setHistoryState({ data: null, loading: false, error: '' })
+      setClarifyDrawerOpen(false)
+      setClarifyNotice('')
+      setClarifyError('')
       setDriftNotice('')
       setDriftError('')
       setDriftDrawerOpen(true)
@@ -1620,16 +1658,149 @@ export function MapView({
     [routeQuery, activeRouteDescriptor, syncRoute, resolvedGraphId],
   )
 
+  const handleOpenClarify = useCallback(() => {
+    setConnectState(null)
+    setPickModeActive(false)
+    setHistoryState({ data: null, loading: false, error: '' })
+    setDriftDrawerOpen(false)
+    setDriftDrawerEntityId(null)
+    setDriftNotice('')
+    setDriftError('')
+    setClarifyNotice('')
+    setClarifyError('')
+    setClarifyDrawerOpen(true)
+    if (routeQuery.drawer !== 'clarify') {
+      const nextQuery = { ...routeQuery, drawer: 'clarify' }
+      setRouteQuery(nextQuery)
+      const { activeKind, activeId } = activeRouteDescriptor()
+      syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
+    }
+  }, [routeQuery, activeRouteDescriptor, syncRoute, resolvedGraphId])
+
+  const handleCloseClarify = useCallback(() => {
+    setClarifyDrawerOpen(false)
+    setClarifyNotice('')
+    setClarifyError('')
+    clearDrawerQuery()
+  }, [clearDrawerQuery])
+
+  const handleAcceptClarifyItem = useCallback(
+    async (item) => {
+      if (!item?.id) return
+      setClarifyBusy(true)
+      setClarifyError('')
+      setClarifyNotice('')
+      try {
+        const res = await runWrite(() =>
+          api.batchAcceptClarify({ itemIds: [item.id], minConfidence: 0 }),
+        )
+        const acceptedCount =
+          typeof res?.count === 'number'
+            ? res.count
+            : Array.isArray(res?.accepted_ids)
+              ? res.accepted_ids.length
+              : 1
+        setClarifyNotice(
+          acceptedCount > 0
+            ? 'Accepted suggestion and updated the map.'
+            : 'This suggestion was already resolved.',
+        )
+      } catch (err) {
+        setClarifyError(err?.message || 'Could not accept suggestion.')
+      } finally {
+        setClarifyBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
+  const handleBatchAcceptClarify = useCallback(
+    async (itemIds) => {
+      if (!Array.isArray(itemIds) || itemIds.length === 0) return
+      setClarifyBusy(true)
+      setClarifyError('')
+      setClarifyNotice('')
+      try {
+        const res = await runWrite(() =>
+          api.batchAcceptClarify({ itemIds, minConfidence: 0.85 }),
+        )
+        const acceptedCount =
+          typeof res?.count === 'number'
+            ? res.count
+            : (Array.isArray(res?.accepted_ids) ? res.accepted_ids.length : itemIds.length)
+        setClarifyNotice(
+          acceptedCount === 1
+            ? 'Accepted 1 high-confidence suggestion.'
+            : `Accepted ${acceptedCount} high-confidence suggestions.`,
+        )
+      } catch (err) {
+        setClarifyError(err?.message || 'Could not accept high-confidence suggestions.')
+      } finally {
+        setClarifyBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
+  const handleSnoozeClarifyItem = useCallback(
+    async (item) => {
+      if (!item?.id) return
+      setClarifyBusy(true)
+      setClarifyError('')
+      setClarifyNotice('')
+      try {
+        await runWrite(() => api.snoozeClarifyItem(item.id, { days: 14, mute: false }))
+        setClarifyNotice('Snoozed for 14 days.')
+      } catch (err) {
+        setClarifyError(err?.message || 'Could not snooze question.')
+      } finally {
+        setClarifyBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
+  const handleMuteClarifyItem = useCallback(
+    async (item) => {
+      if (!item?.id) return
+      setClarifyBusy(true)
+      setClarifyError('')
+      setClarifyNotice('')
+      try {
+        await runWrite(() => api.snoozeClarifyItem(item.id, { days: 365, mute: true }))
+        setClarifyNotice('Muted similar questions.')
+      } catch (err) {
+        setClarifyError(err?.message || 'Could not mute similar questions.')
+      } finally {
+        setClarifyBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
+  const handleDismissClarifyItem = useCallback(
+    async (item) => {
+      if (!item?.id) return
+      setClarifyBusy(true)
+      setClarifyError('')
+      setClarifyNotice('')
+      try {
+        await runWrite(() => api.dismissClarifyItem(item.id, {}))
+        setClarifyNotice('Question dismissed.')
+      } catch (err) {
+        setClarifyError(err?.message || 'Could not dismiss question.')
+      } finally {
+        setClarifyBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
   const handleCloseDrift = useCallback(() => {
     setDriftDrawerOpen(false)
     setDriftDrawerEntityId(null)
     setDriftNotice('')
     setDriftError('')
-    if (undoTimerRef.current) {
-      clearTimeout(undoTimerRef.current)
-      undoTimerRef.current = null
-    }
-    setUndoToast(null)
     dismissUndoToast()
     clearDrawerQuery()
   }, [dismissUndoToast, clearDrawerQuery])
@@ -1812,11 +1983,33 @@ export function MapView({
                 ? selectedEntityId
                 : null
 
+    if (routeQuery.drawer === 'clarify') {
+      supersessionDrawerOpenedRef.current = null
+      pendingDriftEntityRef.current = null
+      setConnectState(null)
+      setPickModeActive(false)
+      setHistoryState({ data: null, loading: false, error: '' })
+      setDriftDrawerOpen(false)
+      setDriftDrawerEntityId(null)
+      setDriftNotice('')
+      setDriftError('')
+      setClarifyDrawerOpen(true)
+      return
+    }
+    if (prevDrawer === 'clarify') {
+      setClarifyDrawerOpen(false)
+      setClarifyNotice('')
+      setClarifyError('')
+    }
+
     if (routeQuery.drawer === 'drift') {
       supersessionDrawerOpenedRef.current = null
       setConnectState(null)
       setPickModeActive(false)
       setHistoryState({ data: null, loading: false, error: '' })
+      setClarifyDrawerOpen(false)
+      setClarifyNotice('')
+      setClarifyError('')
       setDriftDrawerOpen(true)
       if (prevDrawer !== 'drift') {
         const explicit = pendingDriftEntityRef.current
@@ -2012,6 +2205,26 @@ export function MapView({
         />
       )
     }
+    if (clarifyDrawerOpen) {
+      return (
+        <ClarifyDrawer
+          items={clarifyItems}
+          totalOpen={clarifyTotalOpen}
+          canWrite={canWrite}
+          actionBusy={clarifyBusy}
+          loading={loading && !clarifyQueue}
+          notice={clarifyNotice}
+          error={clarifyError}
+          onAcceptItem={handleAcceptClarifyItem}
+          onBatchAccept={handleBatchAcceptClarify}
+          onSnoozeItem={handleSnoozeClarifyItem}
+          onMuteItem={handleMuteClarifyItem}
+          onDismissItem={handleDismissClarifyItem}
+          onViewEntity={handleOpenEntity}
+          onClose={handleCloseClarify}
+        />
+      )
+    }
     if (driftDrawerOpen) {
       return (
         <DriftDrawer
@@ -2060,6 +2273,21 @@ export function MapView({
     handleConnect,
     handleMitigate,
     handleCloseConnect,
+    clarifyDrawerOpen,
+    clarifyItems,
+    clarifyTotalOpen,
+    clarifyBusy,
+    clarifyQueue,
+    clarifyNotice,
+    clarifyError,
+    loading,
+    handleAcceptClarifyItem,
+    handleBatchAcceptClarify,
+    handleSnoozeClarifyItem,
+    handleMuteClarifyItem,
+    handleDismissClarifyItem,
+    handleOpenEntity,
+    handleCloseClarify,
     driftDrawerOpen,
     activeDriftItem,
     driftItems,
@@ -2233,6 +2461,15 @@ export function MapView({
         </div>
 
         <div className="sm-toolbar-actions">
+          <button
+            type="button"
+            className={`sm-clarify-pill-btn ${clarifyDrawerOpen ? 'active' : ''} ${clarifyTotalOpen > 0 ? 'has-items' : ''}`}
+            data-map-clarify-badge="true"
+            aria-pressed={clarifyDrawerOpen}
+            onClick={() => (clarifyDrawerOpen ? handleCloseClarify() : handleOpenClarify())}
+          >
+            {clarifyTotalOpen > 0 ? `Clarify · ${clarifyTotalOpen}` : 'Clarify'}
+          </button>
           {driftItems.length > 0 && (
             <button
               type="button"
@@ -2415,7 +2652,10 @@ export function MapView({
             setHistoryState({ data: null, loading: false, error: '' })
             setDriftDrawerOpen(false)
             setDriftDrawerEntityId(null)
-            if (routeQuery.drawer === 'drift') clearDrawerQuery()
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
             setConnectState({
               fromEntity,
               toEntity: opts.toEntity || null,
@@ -2427,7 +2667,10 @@ export function MapView({
             setHistoryState({ data: null, loading: false, error: '' })
             setDriftDrawerOpen(false)
             setDriftDrawerEntityId(null)
-            if (routeQuery.drawer === 'drift') clearDrawerQuery()
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
             setConnectState({ targetEdge: edge })
           }}
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
@@ -2471,6 +2714,11 @@ export function MapView({
             if (driftDrawerOpen) {
               setDriftDrawerOpen(false)
               setDriftDrawerEntityId(null)
+            }
+            if (clarifyDrawerOpen) {
+              setClarifyDrawerOpen(false)
+              setClarifyNotice('')
+              setClarifyError('')
             }
             if (routeQuery.drawer) {
               const nextQuery = { ...routeQuery, drawer: null }
@@ -2518,6 +2766,12 @@ export function MapView({
           onOpenHistory={handleOpenHistory}
           onOpenConnect={(fromEntity, opts = {}) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
             setConnectState({
               fromEntity,
               toEntity: opts.toEntity || null,
@@ -2571,10 +2825,22 @@ export function MapView({
           onOpenHistory={handleOpenHistory}
           onOpenConnect={(fromEntity, opts = {}) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
             setConnectState({ fromEntity, toEntity: opts.toEntity || null, contextView: opts.contextView || null, defaultPredicate: opts.defaultPredicate || null })
           }}
           onMitigateEdge={(edge) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
             setConnectState({ targetEdge: edge })
           }}
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
@@ -2636,18 +2902,49 @@ export function MapView({
           }}
           onMitigateEdge={(edge) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
             setConnectState({ targetEdge: edge })
           }}
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
           onOpenConnect={(fromEntity, opts = {}) => {
             setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
             setConnectState({ fromEntity, contextView: opts.contextView || 'claims_only', defaultPredicate: opts.defaultPredicate || null })
           }}
           onOpenHistory={handleOpenHistory}
         />
       )}
 
-      {!hasActiveLensCanvas && driftDrawerOpen && (
+      {!hasActiveLensCanvas && clarifyDrawerOpen && (
+        <ClarifyDrawer
+          items={clarifyItems}
+          totalOpen={clarifyTotalOpen}
+          canWrite={canWrite}
+          actionBusy={clarifyBusy}
+          loading={loading && !clarifyQueue}
+          notice={clarifyNotice}
+          error={clarifyError}
+          onAcceptItem={handleAcceptClarifyItem}
+          onBatchAccept={handleBatchAcceptClarify}
+          onSnoozeItem={handleSnoozeClarifyItem}
+          onMuteItem={handleMuteClarifyItem}
+          onDismissItem={handleDismissClarifyItem}
+          onViewEntity={handleOpenEntity}
+          onClose={handleCloseClarify}
+        />
+      )}
+
+      {!hasActiveLensCanvas && !clarifyDrawerOpen && driftDrawerOpen && (
         <DriftDrawer
           driftItem={activeDriftItem}
           driftItems={driftItems}
@@ -2667,7 +2964,7 @@ export function MapView({
         />
       )}
 
-      {!hasActiveLensCanvas && !driftDrawerOpen && historyOpen && (
+      {!hasActiveLensCanvas && !clarifyDrawerOpen && !driftDrawerOpen && historyOpen && (
         <HistoryDrawer
           history={historyState.data}
           loading={historyState.loading}

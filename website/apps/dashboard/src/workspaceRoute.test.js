@@ -141,6 +141,11 @@ test('buildMapHash constructs canonical Phase-1 #/map/... routes, normalizes leg
     '#/map/decisions/dec%3A1?graph=eng&product=Core%20API&segment=SMB&owner=team_a&lifecycle=include_drafts&drawer=drift',
   )
   assert.equal(buildMapHash({ kind: 'decisions', drawer: 'unknown' }), '#/map/decisions')
+  assert.equal(buildMapHash({ kind: 'data-model', drawer: 'clarify' }), '#/map/data-model?drawer=clarify')
+  assert.equal(
+    buildMapHash({ kind: 'entity', id: 'ent_1', drawer: 'clarify' }),
+    '#/map/entity/ent_1?drawer=clarify',
+  )
 })
 
 test('savePendingMapHash and consumePendingMapHash round-trip and normalize valid map routes once through storage', () => {

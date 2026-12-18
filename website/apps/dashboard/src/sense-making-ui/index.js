@@ -6,6 +6,7 @@ export { WorkCascadeView } from './WorkCascadeView.jsx'
 export { BusinessSpineView } from './BusinessSpineView.jsx'
 export { MapFocusBar } from './MapFocusBar.jsx'
 export { ConnectComposer } from './ConnectComposer.jsx'
+export { ClarifyDrawer } from './ClarifyDrawer.jsx'
 export { DriftDrawer } from './DriftDrawer.jsx'
 export { HistoryDrawer } from './HistoryDrawer.jsx'
 export { SpatialCanvas } from './SpatialCanvas.jsx'
@@ -31,6 +32,12 @@ export {
 export {
   CREDIBILITY_TIERS,
   DRAFT_KIND_OPTIONS,
+  clarifyBatchAcceptLabel,
+  clarifyConfidenceBadge,
+  clarifyEmptyMessage,
+  clarifyKindLabel,
+  clarifyReadOnlyNote,
+  clarifySubtitle,
   confidenceBadgeForNode,
   displayPredicateLabel,
   driftDismissActionLabel,
