@@ -943,6 +943,8 @@ _WORKSPACE_ROUTE_ALIASES: dict[str, str] = {
     "goal": "goals",
     "goals": "goals",
     "work": "work",
+    "spine": "spine",
+    "business-spine": "spine",
     "decision": "decisions",
     "decisions": "decisions",
     "model": "data-model",
@@ -950,19 +952,21 @@ _WORKSPACE_ROUTE_ALIASES: dict[str, str] = {
     "entity": "entity",
 }
 _WORKSPACE_VALID_DRAWERS: frozenset[str] = frozenset({"clarify", "drift", "supersession"})
-_WORKSPACE_OPTIONAL_ID_ROUTES: frozenset[str] = frozenset({"goals", "work", "decisions", "data-model"})
+_WORKSPACE_OPTIONAL_ID_ROUTES: frozenset[str] = frozenset({"goals", "work", "spine", "decisions", "data-model"})
 
 
 def build_workspace_url(
     route_kind: Literal[
         "goals",
         "work",
+        "spine",
         "decisions",
         "data-model",
         "entity",
         "goal",
         "decision",
         "model",
+        "business-spine",
     ],
     entity_id: str | None = None,
     *,
@@ -3376,9 +3380,26 @@ def entity_history_and_sources(
     supersession_state = read_visible_supersession_state(
         proj, raw_props, visibility=visibility
     )
+    if supersession_state and supersession_state.get("new_id"):
+        cand_resolved = _ro_resolve_entity(g, str(supersession_state["new_id"]))
+        if cand_resolved is not None:
+            _cand_lbls, cand_props = cand_resolved
+            supersession_state = {
+                **supersession_state,
+                "new_title": str(
+                    cand_props.get("name")
+                    or cand_props.get("title")
+                    or cand_props.get("content")
+                    or supersession_state["new_id"]
+                ),
+            }
+
+    grounding_payload = _format_grounding_payload(proj, eid, visibility=visibility)
+    entity = {**entity, "grounding": grounding_payload}
 
     return {
         "entity": entity,
+        "grounding": grounding_payload,
         "sources": sources,
         "revisions": revisions,
         "readings": readings,
@@ -5813,11 +5834,512 @@ def work_cascade_projection(
     }
 
 
+# ── Wave 3A: Business Spine 4-Column Swimlane Matrix & Grounding Summary ─────
+
+_SPINE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("markets_segments", "Markets & Segments"),
+    ("pain_points_jobs", "Pain Points & Jobs"),
+    ("products_features", "Products & Features"),
+    ("journeys_workflows", "Journeys & Workflows"),
+)
+_SPINE_STRIPS: tuple[tuple[str, str], ...] = (
+    ("marketing_positioning", "Marketing & Positioning"),
+    ("system_architecture", "System Architecture"),
+)
+
+_SPINE_MARKETS_TOKENS: frozenset[str] = frozenset({
+    "customersegment",
+    "segment",
+    "market",
+    "audience",
+    "persona",
+    "customerprofile",
+    "customer",
+    "competitor",
+    "organization",
+    "legalperson",
+    "naturalperson",
+    "user",
+    "subject",
+    "account",
+    "buyer",
+    "icp",
+})
+_SPINE_PAIN_TOKENS: frozenset[str] = frozenset({
+    "customerproblem",
+    "painpoint",
+    "jobtobedone",
+    "job",
+    "jtbd",
+    "need",
+    "problem",
+    "opportunity",
+    "requirement",
+    "friction",
+    "challenge",
+})
+_SPINE_PRODUCTS_TOKENS: frozenset[str] = frozenset({
+    "product",
+    "feature",
+    "capability",
+    "offer",
+    "offering",
+    "pricing",
+    "plan",
+    "valueproposition",
+    "theme",
+    "asset",
+    "companystake",
+    "goal",
+    "strategy",
+    "outcome",
+    "indicator",
+    "target",
+    "rule",
+    "standard",
+    "agreement",
+    "budget",
+})
+_SPINE_JOURNEYS_TOKENS: frozenset[str] = frozenset({
+    "userjourney",
+    "journey",
+    "workflow",
+    "process",
+    "funnel",
+    "onboarding",
+    "usecase",
+    "scenario",
+    "flow",
+    "skill",
+    "tool",
+    "playbook",
+})
+_SPINE_MARKETING_TOKENS: frozenset[str] = frozenset({
+    "channel",
+    "campaign",
+    "messaging",
+    "positioning",
+    "brand",
+    "brandguide",
+    "keyword",
+    "content",
+    "narrative",
+})
+_SPINE_ARCH_TOKENS: frozenset[str] = frozenset({
+    "infrastructure",
+    "component",
+    "interface",
+    "service",
+    "system",
+    "api",
+    "datastore",
+    "database",
+    "integration",
+    "architecture",
+    "platform",
+    "module",
+    "pipeline",
+})
+
+
+def _norm_spine_token(raw: str | None) -> str:
+    if not raw:
+        return ""
+    tail = str(raw).strip().rsplit(":", 1)[-1].lower()
+    return re.sub(r"[^a-z0-9]+", "", tail)
+
+
+def _classify_spine_bucket(
+    raw_kind: str | None,
+    kind_label: str | None,
+    layer: str,
+) -> tuple[str | None, str | None]:
+    """Map an ``altitude == 'spine'`` entity into ``(column_id, strip_id)``."""
+    tokens = [
+        _norm_spine_token(raw_kind),
+        _norm_spine_token(kind_label),
+    ]
+    raw_lower = str(raw_kind or "").strip().lower()
+    label_lower = str(kind_label or "").strip().lower()
+
+    for tok in tokens:
+        if not tok:
+            continue
+        if tok in _SPINE_MARKETING_TOKENS:
+            return None, "marketing_positioning"
+        if tok in _SPINE_ARCH_TOKENS:
+            return None, "system_architecture"
+        if tok in _SPINE_MARKETS_TOKENS:
+            return "markets_segments", None
+        if tok in _SPINE_PAIN_TOKENS:
+            return "pain_points_jobs", None
+        if tok in _SPINE_JOURNEYS_TOKENS:
+            return "journeys_workflows", None
+        if tok in _SPINE_PRODUCTS_TOKENS:
+            return "products_features", None
+
+    combined = f"{raw_lower} {label_lower}"
+    if any(k in combined for k in ("marketing", "channel", "brand", "positioning", "messaging", "keyword")):
+        return None, "marketing_positioning"
+    if any(k in combined for k in ("infra", "service", "system", "api", "data store", "datastore", "integrat", "architect", "component", "interface")):
+        return None, "system_architecture"
+    if any(k in combined for k in ("segment", "market", "persona", "customer", "competitor", "audience")):
+        return "markets_segments", None
+    if any(k in combined for k in ("pain", "job", "need", "problem", "opportunit", "require")):
+        return "pain_points_jobs", None
+    if any(k in combined for k in ("journey", "workflow", "process", "funnel", "onboard", "use case", "flow")):
+        return "journeys_workflows", None
+    if layer == "Subject":
+        return "markets_segments", None
+    return "products_features", None
+
+
+def _format_grounding_payload(
+    proj: Any,
+    node_id: str,
+    *,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, Any]:
+    """Compute plain-English 'How well-established' grounding payload (zero raw T0-T4/LLR/Staging)."""
+    from .probabilistic_supersession import fetch_node_grounding
+
+    raw_grounding, locked_in = fetch_node_grounding(proj, node_id, visibility=visibility)
+    raw_stage = str(raw_grounding.get("stage") or "emerging").strip().lower()
+    stage = "established" if raw_stage == "established" else "emerging"
+    stage_label = "Established" if stage == "established" else "Emerging"
+
+    distinct_sources = int(raw_grounding.get("distinct_sources") or 0)
+    decision_links = int(raw_grounding.get("decision_links") or 0)
+    goal_links = int(raw_grounding.get("goal_links") or 0)
+    distinct_neighbor_kinds = int(raw_grounding.get("distinct_neighbor_kinds") or 0)
+    score = float(raw_grounding.get("score") or 0.0)
+    recency_factor = float(raw_grounding.get("recency_factor") or 1.0)
+
+    if recency_factor >= 0.85:
+        freshness_label = "Active recently"
+    elif recency_factor >= 0.65:
+        freshness_label = "Steady"
+    else:
+        freshness_label = "Needs refresh"
+
+    parts: list[str] = []
+    if distinct_sources > 0:
+        parts.append(
+            f"{distinct_sources} independent {'source' if distinct_sources == 1 else 'sources'}"
+        )
+    if decision_links > 0:
+        parts.append(f"{decision_links} {'decision' if decision_links == 1 else 'decisions'}")
+    if goal_links > 0:
+        parts.append(f"{goal_links} {'goal' if goal_links == 1 else 'goals'}")
+
+    if parts:
+        if len(parts) == 1:
+            joined = parts[0]
+        elif len(parts) == 2:
+            joined = f"{parts[0]} and {parts[1]}"
+        else:
+            joined = f"{', '.join(parts[:-1])}, and {parts[-1]}"
+        how_summary = f"Backed by {joined}"
+    else:
+        how_summary = "Newly added — not yet corroborated across sources or decisions"
+
+    return {
+        "stage": stage,
+        "stage_label": stage_label,
+        "score": round(score, 4),
+        "distinct_sources": distinct_sources,
+        "decision_links": decision_links,
+        "goal_links": goal_links,
+        "distinct_neighbor_kinds": distinct_neighbor_kinds,
+        "recency_factor": round(recency_factor, 4),
+        "freshness_label": freshness_label,
+        "locked_in": bool(locked_in),
+        "how_established_summary": how_summary,
+    }
+
+
+def business_spine_projection(
+    sdk: Any,
+    *,
+    goal_id: str | None = None,
+    q: str | None = None,
+    stage: str | None = None,
+    contested_only: bool = False,
+    product: str | None = None,
+    segment: str | None = None,
+    owner: str | None = None,
+    lifecycle: str | None = None,
+    include_drafts: bool = False,
+    limit: int = 200,
+    offset: int = 0,
+    can_write: bool = False,
+    visibility: ReadVisibilityPolicy | None = None,
+    promotion_policy: PromotionAuthorityPolicy | None = None,
+    write_authority_policy: WriteAuthorityPolicy | None = None,
+) -> dict[str, Any]:
+    """Wave 3A Business Spine 4-column swimlane matrix + 2 collapsible strips.
+
+    Strictly filters to ``altitude == 'spine'`` (0 Daily Ops items), computes
+    derived Structural Groundedness, caller-visible probabilistic supersession
+    state (enforcing ``#16596`` / ``perm-d7`` non-interference), per-item
+    ``capabilities``, and cross-column Spine ``neighbors`` for hover/click-to-trace.
+    """
+    from .probabilistic_supersession import read_visible_supersession_state
+
+    proj = sdk._get_proj()
+    g = proj.g
+    registry = _safe_registry()
+    caches = _concept_caches_for_proj(proj, registry)
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+
+    cap = max(1, min(int(limit or 200), 500))
+    off = max(0, int(offset or 0))
+    eff_drafts, eff_completed, lifecycle_norm = _resolve_lifecycle_flags(
+        lifecycle, include_drafts=include_drafts, include_completed=False
+    )
+
+    allowed_ids = _focus_filter_allowed_ids(
+        g,
+        product=product,
+        segment=segment,
+        owner=owner,
+        visibility=visibility,
+    )
+
+    goal_scope_ids: set[str] | None = None
+    clean_goal_id = str(goal_id or "").strip()
+    if clean_goal_id:
+        if not _admit_node(visibility, clean_goal_id):
+            goal_scope_ids = set()
+        else:
+            goal_scope_ids = {clean_goal_id}
+            g_rows = g.ro_query(
+                f"MATCH (g)-[r*1..2]-(m) WHERE g.id = $gid AND m.id IS NOT NULL "
+                f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'm.')} "
+                f"AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:Source "
+                f"RETURN DISTINCT m.id",
+                params={"gid": clean_goal_id},
+            ).result_set
+            for (mid,) in g_rows:
+                if mid and _admit_node(visibility, str(mid)):
+                    goal_scope_ids.add(str(mid))
+
+    # Query candidate live/draft entities across Object & Subject (plus Document for brandGuide)
+    rows = g.ro_query(
+        f"MATCH (n) "
+        f"WHERE (n:Object OR n:Subject OR n:Document) "
+        f"AND n.id IS NOT NULL "
+        f"AND {_NON_OPERATOR_CLAUSE} "
+        f"AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
+        f"RETURN labels(n), properties(n)",
+    ).result_set
+
+    needle = (q or "").strip().lower()
+    stage_filter = (stage or "").strip().lower()
+    if stage_filter not in ("emerging", "established"):
+        stage_filter = ""
+
+    raw_cards: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for lbls, raw_props in rows:
+        if not isinstance(raw_props, Mapping):
+            continue
+        eid = _entity_id_of(raw_props)
+        if not eid or eid in seen_ids:
+            continue
+        if not _admit_node(visibility, eid):
+            continue
+        if allowed_ids is not None and eid not in allowed_ids:
+            continue
+        if goal_scope_ids is not None and eid not in goal_scope_ids:
+            continue
+
+        # Lifecycle filtering: keep active; optionally include drafts / completed;
+        # always exclude retracted. Note: superseded nodes are excluded from active
+        # matrix cards unless lifecycle includes completed/all.
+        if _is_work_retracted(raw_props):
+            continue
+        status_norm = str(raw_props.get("status") or "").strip().lower()
+        if status_norm == "draft" and not eff_drafts:
+            continue
+        if is_terminal_status(status_norm) and not eff_completed:
+            continue
+        if _is_work_done(raw_props) and not eff_completed:
+            continue
+
+        layer = _primary_layer(lbls)
+        raw_kind = _raw_kind_of(raw_props, lbls)
+        meta = _resolve_kind_metadata(
+            raw_kind, layer, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        altitude = meta.get("altitude")
+        if altitude != "spine":
+            continue
+
+        seen_ids.add(eid)
+        kind_label = str(
+            meta.get("pref_label") or _kind_display_label(raw_kind, lbls, registry=registry)
+        )
+        name = str(
+            raw_props.get("name")
+            or raw_props.get("title")
+            or raw_props.get("content")
+            or eid
+        ).strip()
+        description = str(raw_props.get("description") or raw_props.get("content") or "").strip()
+
+        if needle:
+            haystack = f"{name} {description} {kind_label}".lower()
+            if needle not in haystack:
+                continue
+
+        grounding = _format_grounding_payload(proj, eid, visibility=visibility)
+        if stage_filter and grounding["stage"] != stage_filter:
+            continue
+
+        supersession = read_visible_supersession_state(
+            proj, raw_props, visibility=visibility
+        )
+        if supersession and supersession.get("new_id"):
+            cand_res = _ro_resolve_entity(g, str(supersession["new_id"]))
+            if cand_res is not None:
+                _clbls, cprops = cand_res
+                supersession = {
+                    **supersession,
+                    "new_title": str(
+                        cprops.get("name")
+                        or cprops.get("title")
+                        or cprops.get("content")
+                        or supersession["new_id"]
+                    ),
+                }
+
+        if contested_only and (not supersession or supersession.get("band") == "settled"):
+            continue
+
+        column_id, strip_id = _classify_spine_bucket(raw_kind, kind_label, layer)
+        item_caps = resolve_item_capabilities(
+            eid,
+            can_write=can_write,
+            promotion_policy=promotion_policy,
+            write_authority_policy=write_authority_policy,
+        )
+
+        raw_cards.append({
+            "id": eid,
+            "name": name,
+            "title": name,
+            "description": description,
+            "layer": layer,
+            "kind_label": kind_label,
+            "altitude": "spine",
+            "status": status_norm or "live",
+            "is_draft": status_norm == "draft",
+            "column": column_id,
+            "strip": strip_id,
+            "grounding": grounding,
+            "supersession": supersession,
+            "capabilities": item_caps,
+            "neighbors": [],
+        })
+
+    # Deterministic sort: contested first, then established before emerging, then grounding score desc, then name
+    def _sort_key(card: Mapping[str, Any]) -> tuple[Any, ...]:
+        sup = card.get("supersession")
+        is_contested = 0 if (isinstance(sup, Mapping) and sup.get("band") != "settled") else 1
+        gr = card.get("grounding") or {}
+        stage_ord = 0 if gr.get("stage") == "established" else 1
+        score_neg = -float(gr.get("score") or 0.0)
+        return (is_contested, stage_ord, score_neg, str(card.get("name") or "").lower(), str(card.get("id") or ""))
+
+    raw_cards.sort(key=_sort_key)
+
+    total_count = len(raw_cards)
+    contested_count = sum(
+        1
+        for c in raw_cards
+        if isinstance(c.get("supersession"), Mapping) and c["supersession"].get("band") != "settled"
+    )
+    established_count = sum(1 for c in raw_cards if (c.get("grounding") or {}).get("stage") == "established")
+    emerging_count = total_count - established_count
+
+    page_cards = raw_cards[off : off + cap]
+    truncated = (off + len(page_cards)) < total_count
+
+    # Populate cross-column Spine neighbors in a single batched ro_query (zero hairball at rest;
+    # frontend uses `neighbors` for hover/click-to-trace).
+    page_ids = [c["id"] for c in page_cards]
+    if len(page_ids) >= 2:
+        nbr_map: dict[str, set[str]] = {cid: set() for cid in page_ids}
+        edge_rows = g.ro_query(
+            f"MATCH (a)-[r]-(b) "
+            f"WHERE a.id IN $ids AND b.id IN $ids AND a.id <> b.id "
+            f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            f"RETURN DISTINCT a.id, b.id",
+            params={"ids": page_ids},
+        ).result_set
+        for aid, bid in edge_rows:
+            sa, sb = str(aid or ""), str(bid or "")
+            if sa in nbr_map and sb in nbr_map and sa != sb:
+                nbr_map[sa].add(sb)
+                nbr_map[sb].add(sa)
+        for card in page_cards:
+            card["neighbors"] = sorted(nbr_map.get(card["id"], ()))
+
+    columns_payload = []
+    for col_id, col_label in _SPINE_COLUMNS:
+        col_items = [c for c in page_cards if c["column"] == col_id]
+        columns_payload.append({
+            "id": col_id,
+            "label": col_label,
+            "items": col_items,
+            "total": sum(1 for c in raw_cards if c["column"] == col_id),
+        })
+
+    strips_payload = []
+    for st_id, st_label in _SPINE_STRIPS:
+        st_items = [c for c in page_cards if c["strip"] == st_id]
+        strips_payload.append({
+            "id": st_id,
+            "label": st_label,
+            "items": st_items,
+            "total": sum(1 for c in raw_cards if c["strip"] == st_id),
+        })
+
+    return {
+        "columns": columns_payload,
+        "strips": strips_payload,
+        "items": page_cards,
+        "total_count": total_count,
+        "contested_count": contested_count,
+        "established_count": established_count,
+        "emerging_count": emerging_count,
+        "limit": cap,
+        "offset": off,
+        "truncated": truncated,
+        "filters": {
+            "goal_id": clean_goal_id or None,
+            "q": (q or "").strip() or None,
+            "stage": stage_filter or None,
+            "contested_only": bool(contested_only),
+            "product": product or None,
+            "segment": segment or None,
+            "owner": owner or None,
+            "lifecycle": lifecycle_norm,
+        },
+        "focus_options": focus_bar_options(
+            sdk, include_drafts=eff_drafts, visibility=visibility
+        ),
+    }
+
+
 __all__ = [
     "ReadVisibilityPolicy",
     "SenseMakingNotFoundError",
     "build_workspace_url",
     "business_model_blueprint",
+    "business_spine_projection",
     "decision_argument_graph",
     "entity_history_and_sources",
     "entity_neighborhood_projection",

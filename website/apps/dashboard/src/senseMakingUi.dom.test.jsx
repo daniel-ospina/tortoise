@@ -1,6 +1,7 @@
 import { describe, test, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import {
+  BusinessSpineView,
   GoalCascadeMap,
   DecisionArgumentGraph,
   ConnectComposer,
@@ -877,5 +878,206 @@ describe('HistoryDrawer & InlineCards & XSS inert rendering', () => {
     const links = screen.getAllByRole('link', { name: /Open full map/i })
     expect(links).toHaveLength(1)
     expect(links[0].getAttribute('href')).toBe('https://tortoise.premiselabs.co/team#/map/goal/goal-1')
+  })
+})
+
+describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () => {
+  function makeSpineFixture({ canPromote = true } = {}) {
+    const seg = {
+      id: 'seg-1',
+      name: 'Enterprise Platform Teams',
+      kind_label: 'Customer Segment',
+      column: 'markets_segments',
+      strip: null,
+      grounding: {
+        stage: 'emerging',
+        stage_label: 'Emerging',
+        score: 0.25,
+        distinct_sources: 1,
+        decision_links: 0,
+        goal_links: 0,
+        freshness_label: 'Active recently',
+        how_established_summary: 'Backed by 1 independent source',
+      },
+      supersession: null,
+      capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
+      neighbors: ['prod-1'],
+    }
+    const prod = {
+      id: 'prod-1',
+      name: 'Living Operating Model',
+      kind_label: 'Product',
+      column: 'products_features',
+      strip: null,
+      grounding: {
+        stage: 'established',
+        stage_label: 'Established',
+        score: 0.82,
+        distinct_sources: 3,
+        decision_links: 2,
+        goal_links: 1,
+        freshness_label: 'Active recently',
+        how_established_summary: 'Backed by 3 independent sources, 2 decisions, and 1 goal',
+      },
+      supersession: {
+        transition_id: 'sup:prod-1->prod-2',
+        old_id: 'prod-1',
+        new_id: 'prod-2',
+        new_title: 'Living Operating Model v2',
+        band: 'likely_superseded',
+        band_label: 'Likely outdated',
+        corroboration_count: 2,
+        locked_in: false,
+      },
+      capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
+      neighbors: ['seg-1'],
+    }
+    const chan = {
+      id: 'chan-1',
+      name: 'Developer Docs Portal',
+      kind_label: 'Channel',
+      column: null,
+      strip: 'marketing_positioning',
+      grounding: {
+        stage: 'established',
+        stage_label: 'Established',
+        score: 0.7,
+        distinct_sources: 2,
+        decision_links: 1,
+        goal_links: 0,
+        freshness_label: 'Steady',
+        how_established_summary: 'Backed by 2 independent sources and 1 decision',
+      },
+      supersession: null,
+      capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
+      neighbors: [],
+    }
+    return {
+      columns: [
+        { id: 'markets_segments', label: 'Markets & Segments', items: [seg], total: 1 },
+        { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 0 },
+        { id: 'products_features', label: 'Products & Features', items: [prod], total: 1 },
+        { id: 'journeys_workflows', label: 'Journeys & Workflows', items: [], total: 0 },
+      ],
+      strips: [
+        { id: 'marketing_positioning', label: 'Marketing & Positioning', items: [chan], total: 1 },
+        { id: 'system_architecture', label: 'System Architecture', items: [], total: 0 },
+      ],
+      items: [seg, prod, chan],
+      total_count: 3,
+      contested_count: 1,
+      established_count: 2,
+      emerging_count: 1,
+    }
+  }
+
+  test('renders 4-column matrix, collapsible strips, emerging dashed cue, hover trace, and Lock-In / read-only gating', () => {
+    const onSelectCard = vi.fn()
+    const onApprove = vi.fn()
+    const onReject = vi.fn()
+
+    const { container, rerender } = render(
+      <BusinessSpineView
+        spineData={makeSpineFixture({ canPromote: true })}
+        selectedId="prod-1"
+        focusSupersession
+        onSelectCard={onSelectCard}
+        onApproveSupersession={onApprove}
+        onRejectSupersession={onReject}
+      />,
+    )
+
+    // 4 primary columns + 2 collapsible strips
+    expect(screen.getByRole('region', { name: 'Markets & Segments' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Pain Points & Jobs' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Products & Features' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Journeys & Workflows' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Marketing & Positioning/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /System Architecture/i })).toBeTruthy()
+
+    // Emerging dashed visual cue + Established solid card
+    const segBtn = container.querySelector('[data-spine-id="seg-1"]')
+    const prodBtn = container.querySelector('[data-spine-id="prod-1"]')
+    expect(segBtn.className).toContain('sm-spine-card-emerging')
+    expect(prodBtn.className).toContain('sm-spine-card-established')
+    // Selected prod-1 traces seg-1 across columns
+    expect(segBtn.className).toContain('sm-spine-card-traced')
+
+    // Zero hairball SVG lines at rest
+    expect(container.querySelectorAll('svg')).toHaveLength(0)
+
+    // Inspector shows How well-established + Likely outdated + Approve & Lock In
+    expect(screen.getByLabelText('How well-established')).toBeTruthy()
+    expect(screen.getByText(/Backed by 3 independent sources, 2 decisions, and 1 goal/i)).toBeTruthy()
+    expect(screen.getAllByText('Likely outdated').length).toBeGreaterThan(0)
+
+    const approveBtn = screen.getByRole('button', { name: /Approve & Lock In/i })
+    expect(approveBtn.disabled).toBe(false)
+    fireEvent.click(approveBtn)
+    expect(onApprove).toHaveBeenCalledTimes(1)
+
+    const rejectBtn = screen.getByRole('button', { name: /Keep previous/i })
+    fireEvent.click(rejectBtn)
+    expect(onReject).toHaveBeenCalledTimes(1)
+
+    // Zero raw internal jargon in rendered text
+    const txt = container.textContent
+    for (const raw of ['IMPL', 'NAND', 'objectKind', 'T0', 'T4', 'SPRT', 'LLR', 'Staging']) {
+      expect(txt).not.toContain(raw)
+    }
+
+    // Read-only / non-promoter view disables Approve & Lock In with plain-English tooltip
+    rerender(
+      <BusinessSpineView
+        spineData={makeSpineFixture({ canPromote: false })}
+        selectedId="prod-1"
+        onSelectCard={onSelectCard}
+        onApproveSupersession={onApprove}
+        onRejectSupersession={onReject}
+      />,
+    )
+    const disabledApprove = screen.getByRole('button', { name: /Approve & Lock In/i })
+    expect(disabledApprove.disabled).toBe(true)
+    expect(disabledApprove.getAttribute('title')).toMatch(/Only workspace owners or authorized leads/i)
+  })
+
+  test('HistoryDrawer renders How well-established and Restore as active for settled items', () => {
+    const onRestore = vi.fn()
+    render(
+      <HistoryDrawer
+        history={{
+          entity: { id: 'prod-1', title: 'Living Operating Model', status: 'superseded' },
+          capabilities: { can_write: true, can_promote: true, can_writeback: false },
+          grounding: {
+            stage: 'established',
+            stage_label: 'Established',
+            distinct_sources: 3,
+            decision_links: 1,
+            goal_links: 1,
+            freshness_label: 'Active recently',
+            how_established_summary: 'Backed by 3 independent sources, 1 decision, and 1 goal',
+          },
+          supersession: {
+            transition_id: 'sup:prod-1->prod-2',
+            old_id: 'prod-1',
+            new_id: 'prod-2',
+            new_title: 'Living Operating Model v2',
+            band: 'settled',
+            band_label: 'Settled',
+            locked_in: true,
+          },
+          sources: [],
+          revisions: [],
+          readings: [],
+          confidence_history: [],
+        }}
+        onRestoreSupersession={onRestore}
+      />,
+    )
+    expect(screen.getByLabelText('How well-established')).toBeTruthy()
+    const restoreBtn = screen.getByRole('button', { name: /Restore as active/i })
+    expect(restoreBtn.disabled).toBe(false)
+    fireEvent.click(restoreBtn)
+    expect(onRestore).toHaveBeenCalledWith('prod-1', expect.objectContaining({ id: 'prod-1' }))
   })
 })

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
 import {
+  BusinessSpineView,
   ConnectComposer,
   DecisionArgumentGraph,
   GoalCascadeMap,
@@ -24,6 +25,7 @@ function isStructuredDecision(d) {
 
 function modeForInitialRoute(route) {
   const norm = normalizeMapKind(route?.kind)
+  if (norm === 'spine') return 'spine'
   if (norm === 'decisions') return 'decision'
   if (norm === 'work') return 'work'
   if (norm === 'data-model') return 'model'
@@ -72,6 +74,8 @@ function targetKey(
   goalId,
   workId,
   workGroupBy,
+  spineId,
+  spineFilterKey,
   decisionId,
   entityId,
   modelKind,
@@ -88,6 +92,8 @@ function targetKey(
     goalId || '',
     workId || '',
     workGroupBy || '',
+    spineId || '',
+    spineFilterKey || '',
     decisionId || '',
     entityId || '',
     modelKind || '',
@@ -143,6 +149,14 @@ export function MapView({
   const [selectedWorkId, setSelectedWorkId] = useState(
     initialNormKind === 'work' ? (initialRoute.id || null) : null,
   )
+  const [selectedSpineId, setSelectedSpineId] = useState(
+    initialNormKind === 'spine' ? (initialRoute.id || null) : null,
+  )
+  const [spineData, setSpineData] = useState(null)
+  const [spineFilters, setSpineFilters] = useState({ q: '', stage: null, contestedOnly: false })
+  const [supersessionBusy, setSupersessionBusy] = useState(false)
+  const [undoToast, setUndoToast] = useState(null)
+  const undoTimerRef = useRef(null)
   const [workGroupBy, setWorkGroupBy] = useState('goal')
   const [selectedDecisionId, setSelectedDecisionId] = useState(
     initialNormKind === 'decisions' ? initialRoute.id : null,
@@ -298,9 +312,18 @@ export function MapView({
       setReloadNonce((n) => n + 1)
     }
     setGraphId(nextGraphId)
-    if (initialKind === 'decisions') {
+    if (initialKind === 'spine') {
+      setMode('spine')
+      setSelectedSpineId(initialId || null)
+      setSelectedGoalId(null)
+      setSelectedWorkId(null)
+      setSelectedDecisionId(null)
+      setSelectedEntityId(null)
+      setSelectedModelKind(null)
+    } else if (initialKind === 'decisions') {
       setMode('decision')
       setSelectedDecisionId(initialId || null)
+      setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
       setSelectedEntityId(null)
@@ -308,6 +331,7 @@ export function MapView({
     } else if (initialKind === 'work') {
       setMode('work')
       setSelectedWorkId(initialId || null)
+      setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
@@ -315,6 +339,7 @@ export function MapView({
     } else if (initialKind === 'goals') {
       setMode('goal')
       setSelectedGoalId(initialId || null)
+      setSelectedSpineId(null)
       setSelectedWorkId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
@@ -323,6 +348,7 @@ export function MapView({
       setMode('model')
       setSelectedModelKind(initialId || null)
       setModelViewPref(initialId ? 'instances' : 'blueprint')
+      setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
       setSelectedDecisionId(null)
@@ -331,12 +357,14 @@ export function MapView({
       setMode('entity')
       setSelectedEntityId(initialId)
       setNeighborhoodFilters({ limit: 36, neighborKinds: null })
+      setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
       setSelectedDecisionId(null)
       setSelectedModelKind(null)
     } else {
       setMode('goal')
+      setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
       setSelectedDecisionId(null)
@@ -363,6 +391,11 @@ export function MapView({
   const neighborFilterKey = useMemo(
     () => `${neighborhoodFilters.limit}:${(neighborhoodFilters.neighborKinds || []).join(',')}`,
     [neighborhoodFilters.limit, neighborhoodFilters.neighborKinds],
+  )
+
+  const spineFilterKey = useMemo(
+    () => `${spineFilters.q || ''}|${spineFilters.stage || ''}|${spineFilters.contestedOnly ? '1' : '0'}`,
+    [spineFilters.q, spineFilters.stage, spineFilters.contestedOnly],
   )
 
   const routeQueryKey = useMemo(
@@ -395,6 +428,8 @@ export function MapView({
       selectedGoalId,
       effectiveSelectedWorkId,
       workGroupBy,
+      selectedSpineId,
+      spineFilterKey,
       selectedDecisionId,
       selectedEntityId,
       selectedModelKind,
@@ -427,6 +462,8 @@ export function MapView({
             null,
             null,
             workGroupBy,
+            null,
+            spineFilterKey,
             targetDid,
             null,
             null,
@@ -439,6 +476,7 @@ export function MapView({
           lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('decision')
           setSelectedDecisionId(targetDid)
+          setSelectedSpineId(null)
           setSelectedGoalId(null)
           setSelectedWorkId(null)
           setSelectedEntityId(null)
@@ -475,6 +513,8 @@ export function MapView({
             null,
             workGroupBy,
             null,
+            spineFilterKey,
+            null,
             null,
             null,
             modelViewPref,
@@ -486,6 +526,7 @@ export function MapView({
           lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('goal')
           setSelectedGoalId(targetGid)
+          setSelectedSpineId(null)
           setSelectedWorkId(null)
           setSelectedDecisionId(null)
           setSelectedEntityId(null)
@@ -537,6 +578,8 @@ export function MapView({
           null,
           workGroupBy,
           null,
+          spineFilterKey,
+          null,
           null,
           null,
           modelViewPref,
@@ -547,6 +590,7 @@ export function MapView({
         )
         lastRequestedKeyRef.current = autoSelectedTargetRef.current
         setMode('model')
+        setSelectedSpineId(null)
         setSelectedGoalId(null)
         setSelectedWorkId(null)
         setSelectedDecisionId(null)
@@ -621,7 +665,35 @@ export function MapView({
         setCanWrite(caps.can_write)
       }
 
-      if (mode === 'work') {
+      if (mode === 'spine') {
+        setCascade(null)
+        setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
+        try {
+          const sRes = await api.getBusinessSpine({
+            q: spineFilters.q || null,
+            stage: spineFilters.stage || null,
+            contestedOnly: Boolean(spineFilters.contestedOnly),
+            ...focusParams,
+            includeDrafts: includeFocusDrafts,
+            limit: 200,
+            offset: 0,
+          })
+          if (loadSeqRef.current !== seq) return
+          setSpineData(sRes)
+          if (sRes?.focus_options) {
+            setFocusOptions(sRes.focus_options)
+          }
+          if (typeof sRes?.capabilities?.can_write === 'boolean') {
+            setCanWrite(sRes.capabilities.can_write)
+          }
+        } catch (spineErr) {
+          if (loadSeqRef.current !== seq) return
+          setSpineData(null)
+          setActionError(spineErr?.message || 'Could not load Business Spine.')
+        }
+      } else if (mode === 'work') {
         setCascade(null)
         setDecisionGraph(null)
         setModelInstances(null)
@@ -775,6 +847,11 @@ export function MapView({
     selectedGoalId,
     selectedWorkId,
     workGroupBy,
+    selectedSpineId,
+    spineFilterKey,
+    spineFilters.q,
+    spineFilters.stage,
+    spineFilters.contestedOnly,
     selectedDecisionId,
     selectedEntityId,
     selectedModelKind,
@@ -801,6 +878,8 @@ export function MapView({
       selectedGoalId,
       selectedWorkId,
       workGroupBy,
+      selectedSpineId,
+      spineFilterKey,
       selectedDecisionId,
       selectedEntityId,
       selectedModelKind,
@@ -831,6 +910,8 @@ export function MapView({
     selectedGoalId,
     selectedWorkId,
     workGroupBy,
+    selectedSpineId,
+    spineFilterKey,
     selectedDecisionId,
     selectedEntityId,
     selectedModelKind,
@@ -857,6 +938,7 @@ export function MapView({
     setGoals([])
     setGoalEdges([])
     setWorkData(null)
+    setSpineData(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
@@ -899,6 +981,7 @@ export function MapView({
     setGoals([])
     setGoalEdges([])
     setWorkData(null)
+    setSpineData(null)
     setFocusedWorkItem(null)
     setFocusOptions(null)
     focusOptionsFetchKeyRef.current = null
@@ -928,6 +1011,7 @@ export function MapView({
     autoSelectedTargetRef.current = null
     lastRequestedKeyRef.current = null
     setMode('goal')
+    setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
     setSelectedDecisionId(null)
@@ -948,6 +1032,7 @@ export function MapView({
     }
     setGraphId(nextGraphId)
     setRouteQuery(clearedQuery)
+    setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
     setSelectedDecisionId(null)
@@ -986,29 +1071,33 @@ export function MapView({
 
   const activeRouteDescriptor = useCallback(() => {
     const activeKind =
-      mode === 'decision'
-        ? 'decisions'
-        : mode === 'work'
-          ? 'work'
-          : mode === 'entity'
-            ? 'entity'
-            : mode === 'model'
-              ? 'data-model'
-              : cascade
-                ? 'goals'
-                : 'index'
+      mode === 'spine'
+        ? 'spine'
+        : mode === 'decision'
+          ? 'decisions'
+          : mode === 'work'
+            ? 'work'
+            : mode === 'entity'
+              ? 'entity'
+              : mode === 'model'
+                ? 'data-model'
+                : cascade
+                  ? 'goals'
+                  : 'index'
     const activeId =
-      mode === 'decision'
-        ? selectedDecisionId
-        : mode === 'work'
-          ? selectedWorkId
-          : mode === 'entity'
-            ? selectedEntityId
-            : mode === 'model'
-              ? selectedModelKind
-              : selectedGoalId
+      mode === 'spine'
+        ? selectedSpineId
+        : mode === 'decision'
+          ? selectedDecisionId
+          : mode === 'work'
+            ? selectedWorkId
+            : mode === 'entity'
+              ? selectedEntityId
+              : mode === 'model'
+                ? selectedModelKind
+                : selectedGoalId
     return { activeKind, activeId }
-  }, [mode, cascade, selectedDecisionId, selectedWorkId, selectedEntityId, selectedModelKind, selectedGoalId])
+  }, [mode, cascade, selectedSpineId, selectedDecisionId, selectedWorkId, selectedEntityId, selectedModelKind, selectedGoalId])
 
   const handleFocusFilterChange = useCallback(
     (partial) => {
@@ -1035,11 +1124,25 @@ export function MapView({
     syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
   }, [routeQuery, activeRouteDescriptor, syncRoute, resolvedGraphId])
 
+  const handleOpenSpine = useCallback((spineId = null) => {
+    autoSelectedTargetRef.current = null
+    lastRequestedKeyRef.current = null
+    setMode('spine')
+    setSelectedSpineId(spineId || null)
+    setSelectedWorkId(null)
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    setSelectedModelKind(null)
+    syncRoute('spine', spineId || null)
+  }, [syncRoute])
+
   const handleOpenWork = useCallback((workId = null) => {
     autoSelectedTargetRef.current = null
     lastRequestedKeyRef.current = null
     setMode('work')
     setSelectedWorkId(workId || null)
+    setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
@@ -1399,6 +1502,134 @@ export function MapView({
     }
   }
 
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
+    }
+  }, [])
+
+  const showUndoLockInToast = useCallback((entityId, title) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
+    setUndoToast({ entityId, title: title || entityId })
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null)
+      undoTimerRef.current = null
+    }, 8000)
+  }, [])
+
+  const dismissUndoToast = useCallback(() => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoToast(null)
+  }, [])
+
+  const handleApproveSupersession = useCallback(
+    async (transitionId, entityObj = null, supObj = null) => {
+      if (!transitionId) return
+      setSupersessionBusy(true)
+      try {
+        const body = supObj?.new_id ? { new_id: supObj.new_id } : {}
+        await runWrite(() => api.approveSupersession(transitionId, body))
+        const oldId = supObj?.old_id || entityObj?.id || transitionId
+        const label = entityObj?.name || entityObj?.title || oldId
+        showUndoLockInToast(oldId, label)
+        if (historyState.data?.entity?.id === oldId) {
+          handleOpenHistory(oldId)
+        }
+      } catch {
+        // Error banner handled by runWrite
+      } finally {
+        setSupersessionBusy(false)
+      }
+    },
+    [api, runWrite, showUndoLockInToast, historyState.data?.entity?.id],
+  )
+
+  const handleRejectSupersession = useCallback(
+    async (transitionId, entityObj = null, supObj = null) => {
+      if (!transitionId) return
+      setSupersessionBusy(true)
+      try {
+        await runWrite(() => api.rejectSupersession(transitionId, {}))
+        const oldId = supObj?.old_id || entityObj?.id || transitionId
+        if (historyState.data?.entity?.id === oldId) {
+          handleOpenHistory(oldId)
+        }
+      } catch {
+        // Error banner handled by runWrite
+      } finally {
+        setSupersessionBusy(false)
+      }
+    },
+    [api, runWrite, historyState.data?.entity?.id],
+  )
+
+  const handleRestoreSupersession = useCallback(
+    async (entityId) => {
+      if (!entityId) return
+      dismissUndoToast()
+      setSupersessionBusy(true)
+      try {
+        await runWrite(() => api.restoreSupersession(entityId, {}))
+        if (historyState.data?.entity?.id === entityId) {
+          handleOpenHistory(entityId)
+        }
+      } catch {
+        // Error banner handled by runWrite
+      } finally {
+        setSupersessionBusy(false)
+      }
+    },
+    [api, runWrite, dismissUndoToast, historyState.data?.entity?.id],
+  )
+
+  // Deep-link `?drawer=supersession`: open the Inspector / History supersession
+  // panel directly on the target item across Spine, Goals, Work, Decisions, Entity.
+  const supersessionDrawerOpenedRef = useRef(null)
+  useEffect(() => {
+    if (routeQuery.drawer !== 'supersession') {
+      supersessionDrawerOpenedRef.current = null
+      return
+    }
+    const targetId =
+      mode === 'spine'
+        ? selectedSpineId
+        : mode === 'goal'
+          ? selectedGoalId
+          : mode === 'work'
+            ? selectedWorkId
+            : mode === 'decision'
+              ? selectedDecisionId
+              : mode === 'entity'
+                ? selectedEntityId
+                : null
+    if (!targetId) return
+    if (mode === 'spine') {
+      // BusinessSpineView renders its inline Supersession Inspector when the
+      // card is present in spineData; if not present (e.g. already settled/archived),
+      // open HistoryDrawer so Restore as active is immediately reachable.
+      if (!spineData) return
+      const inSpine = Array.isArray(spineData.items) && spineData.items.some((c) => c?.id === targetId)
+      if (inSpine) return
+    }
+    const key = `${resolvedGraphId}:${mode}:${targetId}:supersession`
+    if (supersessionDrawerOpenedRef.current === key) return
+    supersessionDrawerOpenedRef.current = key
+    handleOpenHistory(targetId)
+  }, [
+    routeQuery.drawer,
+    mode,
+    selectedSpineId,
+    selectedGoalId,
+    selectedWorkId,
+    selectedDecisionId,
+    selectedEntityId,
+    spineData,
+    resolvedGraphId,
+  ])
+
   const totalModelEntities = Number(blueprint?.total_entities || 0)
   const totalWorkItems =
     Number(workData?.total_groups || 0) + Number(workData?.unlinked?.total_count || 0)
@@ -1421,8 +1652,10 @@ export function MapView({
     loggedNotesCount === 0 &&
     totalModelEntities === 0 &&
     totalWorkItems === 0 &&
+    Number(spineData?.total_count || 0) === 0 &&
     mode !== 'model' &&
     mode !== 'work' &&
+    mode !== 'spine' &&
     !unavailableError &&
     !actionError
 
@@ -1433,12 +1666,13 @@ export function MapView({
     (Boolean(modelInstances) || (!shouldExpectInstances && Boolean(blueprint)))
   const hasEntityCanvas = mode === 'entity' && Boolean(entityNeighborhood)
   const hasWorkView = mode === 'work' && Boolean(workData)
+  const hasSpineView = mode === 'spine' && Boolean(spineData)
   const hasSpatialCanvas =
     (mode === 'goal' && (Boolean(cascade) || isAllGoalsOverview)) ||
     (mode === 'decision' && Boolean(decisionGraph)) ||
     hasModelCanvas ||
     hasEntityCanvas
-  const hasActiveLensCanvas = hasSpatialCanvas || hasWorkView
+  const hasActiveLensCanvas = hasSpatialCanvas || hasWorkView || hasSpineView
   const isLoadingCanvas =
     (loading || graphsPending) && !hasActiveLensCanvas && !unavailableError && !actionError
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
@@ -1505,6 +1739,11 @@ export function MapView({
           history={historyState.data}
           loading={historyState.loading}
           error={historyState.error}
+          focusSupersession={routeQuery.drawer === 'supersession'}
+          actionBusy={supersessionBusy}
+          onApproveSupersession={handleApproveSupersession}
+          onRejectSupersession={handleRejectSupersession}
+          onRestoreSupersession={handleRestoreSupersession}
           onClose={() => setHistoryState({ data: null, loading: false, error: '' })}
         />
       )
@@ -1525,23 +1764,30 @@ export function MapView({
     historyState.data,
     historyState.loading,
     historyState.error,
+    routeQuery.drawer,
+    supersessionBusy,
+    handleApproveSupersession,
+    handleRejectSupersession,
+    handleRestoreSupersession,
   ])
 
   const selectedGoalObj = goals.find((g) => g.id === selectedGoalId) || null
   const selectedDecisionObj = decisions.find((d) => (d.decision_id || d.id) === selectedDecisionId) || null
   const currentFocusLabel =
-    mode === 'goal'
-      ? selectedGoalObj?.title || (isAllGoalsOverview ? `All goals (${goals.length})` : cascade?.root?.title || '')
-      : mode === 'work'
-        ? focusedWorkItem?.title || 'Work Cascade'
-        : mode === 'decision'
-          ? selectedDecisionObj?.title || decisionGraph?.decision?.title || ''
-          : mode === 'entity'
-            ? entityNeighborhood?.entity?.title || historyState.data?.entity?.title || ''
-            : modelInstances?.kind?.kind_label || 'Data Model'
+    mode === 'spine'
+      ? 'Business Spine'
+      : mode === 'goal'
+        ? selectedGoalObj?.title || (isAllGoalsOverview ? `All goals (${goals.length})` : cascade?.root?.title || '')
+        : mode === 'work'
+          ? focusedWorkItem?.title || 'Work Cascade'
+          : mode === 'decision'
+            ? selectedDecisionObj?.title || decisionGraph?.decision?.title || ''
+            : mode === 'entity'
+              ? entityNeighborhood?.entity?.title || historyState.data?.entity?.title || ''
+              : modelInstances?.kind?.kind_label || 'Data Model'
 
   const showFocusBar =
-    (mode === 'goal' || mode === 'work' || mode === 'decision') &&
+    (mode === 'spine' || mode === 'goal' || mode === 'work' || mode === 'decision') &&
     !isEmptyGraph &&
     !graphsPending &&
     (goals.length > 0 ||
@@ -1549,8 +1795,10 @@ export function MapView({
       loggedNotesCount > 0 ||
       totalModelEntities > 0 ||
       totalWorkItems > 0 ||
+      Number(spineData?.total_count || 0) > 0 ||
       hasActiveFocusFilters ||
-      mode === 'work')
+      mode === 'work' ||
+      mode === 'spine')
 
   return (
     <section className="sm-root" aria-label="Knowledge Map">
@@ -1592,9 +1840,16 @@ export function MapView({
             </button>
           )}
 
-          {(goals.length > 0 || structuredDecisionCount > 0 || loggedNotesCount > 0 || totalModelEntities > 0 || totalWorkItems > 0 || hasActiveFocusFilters || mode === 'work' || mode === 'model') && (
+          {(goals.length > 0 || structuredDecisionCount > 0 || loggedNotesCount > 0 || totalModelEntities > 0 || totalWorkItems > 0 || Number(spineData?.total_count || 0) > 0 || hasActiveFocusFilters || mode === 'work' || mode === 'model' || mode === 'spine') && (
             <>
               <div className="sm-seg" role="group" aria-label="Map view">
+                <button
+                  type="button"
+                  className={`sm-seg-btn ${mode === 'spine' ? 'active' : ''}`}
+                  onClick={() => handleOpenSpine(null)}
+                >
+                  Business Spine
+                </button>
                 <button
                   type="button"
                   className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
@@ -1855,6 +2110,31 @@ export function MapView({
         />
       )}
 
+      {mode === 'spine' && (spineData || !isLoadingCanvas) && !unavailableError && (
+        <BusinessSpineView
+          spineData={spineData}
+          selectedId={selectedSpineId}
+          focusSupersession={routeQuery.drawer === 'supersession'}
+          loading={loading && !spineData}
+          actionBusy={supersessionBusy}
+          filters={spineFilters}
+          externalInspector={externalInspector}
+          onFilterChange={(partial) => {
+            lastRequestedKeyRef.current = null
+            setSpineFilters((prev) => ({ ...prev, ...partial }))
+          }}
+          onSelectCard={(cid) => {
+            setSelectedSpineId(cid)
+            syncRoute('spine', cid)
+          }}
+          onOpenHistory={handleOpenHistory}
+          onOpenEntity={handleOpenEntity}
+          onApproveSupersession={handleApproveSupersession}
+          onRejectSupersession={handleRejectSupersession}
+          onRestoreSupersession={handleRestoreSupersession}
+        />
+      )}
+
       {mode === 'work' && (workData || !isLoadingCanvas) && !unavailableError && (
         <WorkCascadeView
           workData={workData}
@@ -2018,8 +2298,36 @@ export function MapView({
           history={historyState.data}
           loading={historyState.loading}
           error={historyState.error}
+          focusSupersession={routeQuery.drawer === 'supersession'}
+          actionBusy={supersessionBusy}
+          onApproveSupersession={handleApproveSupersession}
+          onRejectSupersession={handleRejectSupersession}
+          onRestoreSupersession={handleRestoreSupersession}
           onClose={() => setHistoryState({ data: null, loading: false, error: '' })}
         />
+      )}
+
+      {undoToast && (
+        <div className="sm-undo-toast" role="status" aria-live="polite">
+          <span>
+            Update locked in for <strong>{undoToast.title}</strong>.
+          </span>
+          <button
+            type="button"
+            className="sm-btn primary sm-btn-xs"
+            disabled={supersessionBusy}
+            onClick={() => handleRestoreSupersession(undoToast.entityId)}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="sm-chip-btn sm-btn-xs"
+            onClick={dismissUndoToast}
+          >
+            Dismiss
+          </button>
+        </div>
       )}
     </section>
   )
