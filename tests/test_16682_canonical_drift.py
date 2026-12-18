@@ -42,6 +42,7 @@ from tortoise.canonical_drift import (
     canonical_binding_from_props,
     encode_official_state,
     evaluate_entity_drift,
+    list_drift_queue,
     read_visible_drift_state,
     register_canonical_system,
     register_writeback_adapter,
@@ -52,7 +53,7 @@ from tortoise.canonical_drift import (
 )
 from tortoise.ep_visibility import ep_visibility_scope, internal_ep_props_to_strip
 from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
-from tortoise.sense_making import build_workspace_url
+from tortoise.sense_making import SenseMakingNotFoundError, build_workspace_url
 
 
 @pytest.fixture(autouse=True)
@@ -536,6 +537,62 @@ def test_eval_track4_structural_contradiction_forms_and_clean_baseline(drift_env
             for it in client.get("/v1/sense-making/drift").json()["items"]
         )
 
+        # A malformed observedAt must not shadow a FRESH sourceDate: the
+        # signal still drives drift using the parseable evidence-age clock.
+        shadow_ent = _create_canonical(
+            sdk, "Shadowed Clock", system="External Tracker", external_id="EXT-521",
+            official_state={"status": "open"},
+        )["id"]
+        shadow_url = "https://signals.example.test/shadow-source"
+        sdk.register_source(
+            shadow_url, "document", title="Fresh call", tier="T1",
+            sourceDate=_days_ago(1),
+        )
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}), (s:Source {url: $url}) "
+            "MERGE (s)-[:references]->(n) "
+            "SET s.contradictsOfficialState = true, s.observedStatus = 'closed', "
+            "    s.observedAt = 'not-a-timestamp'",
+            {"nid": shadow_ent, "url": shadow_url},
+        )
+        shadow_item = next(
+            it for it in client.get("/v1/sense-making/drift").json()["items"]
+            if it["entity_id"] == shadow_ent
+        )
+        assert shadow_item["status"] == "drift"
+        assert shadow_item["contradicting_signals"][0]["credibility_tier"] == "T1"
+
+        # Forward provenance arm with an eventId-only signal node exercises the
+        # coalesced identity in `(m)-[:references|extractedFrom]->(Source)`.
+        fwd_ent = _create_canonical(
+            sdk, "Forward EventId Arm", system="External Tracker", external_id="EXT-522",
+            official_state={"status": "open"},
+        )["id"]
+        fwd_url = "https://signals.example.test/fwd-event-source"
+        sdk.register_source(
+            fwd_url, "document", title="Authoritative forward", tier="T0",
+            sourceDate=_days_ago(1),
+        )
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}), (s:Source {url: $url}) "
+            "CREATE (sig:Event {eventId: 'EV-FWD-1', observedStatus: 'closed', "
+            "createdAt: $fresh})-[:aboutEvent]->(n) "
+            "MERGE (sig)-[:extractedFrom]->(s)",
+            {"nid": fwd_ent, "url": fwd_url, "fresh": _days_ago(1)},
+        )
+        fwd_item = next(
+            it for it in client.get("/v1/sense-making/drift").json()["items"]
+            if it["entity_id"] == fwd_ent
+        )
+        assert fwd_item["contradicting_signals"][0]["credibility_tier"] == "T0"
+
+        # limit=0 clamps to 1 (never falls back to the default 50).
+        capped = list_drift_queue(sdk, limit=0)
+        assert capped["total"] >= 2
+        assert capped["count"] == 1
+
         # Credibility inherited through the forward provenance arm
         # (signal)-[:extractedFrom]->(Source as provenance record).
         prov_ent = _create_canonical(
@@ -648,6 +705,7 @@ def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
         raw_after = _raw_props(sdk, ent_id)
         assert raw_after["officialState"] == official_before
         assert raw_after["lastSyncedAt"] > _SYNC_BASE
+        assert raw_after.get("driftLastSyncSource") == "writeback"
         assert raw_after.get("driftWritebackAt") is not None
         assert '"confirmed":true' in str(raw_after.get("driftWritebackIntent") or "")
 
@@ -712,6 +770,58 @@ def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
                 f"/v1/sense-making/drift/{ent3}/writeback", json={}
             )
             assert r_fail.status_code == 500, r_fail.text
+        unregister_writeback_adapter("External Tracker")
+
+        # The real `_reload_props` fails closed (raises, never returns {}).
+        with pytest.raises(SenseMakingNotFoundError):
+            canonical_drift._reload_props(
+                sdk._get_proj(), "does-not-exist-999", None, None
+            )
+
+        # A malformed adapter returning a non-boolean `confirmed`/`dry_run`
+        # cannot fail open into a confirmed reconverge.
+        ent4 = _create_canonical(
+            sdk, "Malformed Adapter", system="External Tracker", external_id="EXT-703",
+        )["id"]
+        _attach_source_signal(
+            sdk, ent4, slug="wb4-signal", text="Contradiction for malformed adapter",
+            tier="T2", observed_at=_days_ago(1),
+        )
+
+        def _malformed_adapter(request: dict) -> dict:
+            return {
+                "confirmed": "false",
+                "dry_run": "false",
+                "mode": "adapter",
+                "synced_at": "2099-01-01T00:00:00+00:00",
+            }
+
+        register_writeback_adapter("External Tracker", _malformed_adapter)
+        monkeypatch.setattr(
+            sm_routes, "_resolve_write_authority",
+            lambda _o: _ScopedWritebackPolicy({ent4}),
+        )
+        r_mal = client.post(f"/v1/sense-making/drift/{ent4}/writeback", json={})
+        assert r_mal.status_code == 200, r_mal.text
+        mal = r_mal.json()
+        assert mal["writeback"]["confirmed"] is False
+        assert mal["writeback"]["dry_run"] is False
+        assert mal["reconverged"] is False
+        assert mal["status"] == "drift"
+        assert _raw_props(sdk, ent4)["lastSyncedAt"] == _SYNC_BASE
+        unregister_writeback_adapter("External Tracker")
+
+        # An unconfirmed writeback attempt does not wipe the previous
+        # driftLastSyncSource provenance.
+        register_writeback_adapter("External Tracker", _unconfirmed_adapter)
+        monkeypatch.setattr(
+            sm_routes, "_resolve_write_authority",
+            lambda _o: _ScopedWritebackPolicy({ent_id}),
+        )
+        r_keep = client.post(f"/v1/sense-making/drift/{ent_id}/writeback", json={})
+        assert r_keep.status_code == 200, r_keep.text
+        assert r_keep.json()["writeback"]["confirmed"] is False
+        assert _raw_props(sdk, ent_id).get("driftLastSyncSource") == "writeback"
         unregister_writeback_adapter("External Tracker")
     finally:
         sdk.close()
