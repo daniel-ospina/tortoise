@@ -3394,7 +3394,9 @@ def entity_history_and_sources(
                 ),
             }
 
-    grounding_payload = _format_grounding_payload(proj, eid, visibility=visibility)
+    grounding_payload = _format_grounding_payload(
+        proj, eid, visibility=visibility, supersession=supersession_state
+    )
     entity = {**entity, "grounding": grounding_payload}
 
     return {
@@ -6059,12 +6061,20 @@ def _format_grounding_payload(
     node_id: str,
     *,
     visibility: ReadVisibilityPolicy | None = None,
+    supersession: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute plain-English 'How well-established' grounding payload (zero raw T0-T4/LLR/Staging)."""
+    """Compute plain-English 'How well-established' grounding payload (zero raw T0-T4/LLR/Staging).
+
+    ``locked_in`` is gated on caller-visible supersession state (#16596 / perm-d7):
+    a hidden challenge must not leak its existence through grounding.
+    """
     from .probabilistic_supersession import fetch_node_grounding
 
-    raw_grounding, locked_in = fetch_node_grounding(proj, node_id, visibility=visibility)
-    return _format_grounding_dict(raw_grounding, locked_in=locked_in)
+    raw_grounding, _locked_in = fetch_node_grounding(proj, node_id, visibility=visibility)
+    visible_locked_in = (
+        bool(supersession.get("locked_in")) if isinstance(supersession, Mapping) else False
+    )
+    return _format_grounding_dict(raw_grounding, locked_in=visible_locked_in)
 
 
 def _batch_compute_spine_grounding(
@@ -6086,12 +6096,14 @@ def _batch_compute_spine_grounding(
     # 1. Direct :Source provenance (both directions, matching fetch_node_sources)
     direct_src_rows = g.ro_query(
         "MATCH (n)-[:references|extractedFrom]->(s:Source) "
-        "WHERE n.id IN $ids "
-        "RETURN DISTINCT n.id AS nid, coalesce(s.id, s.url) AS sid, properties(s) AS sp "
+        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "RETURN DISTINCT coalesce(n.id, n.eventId, n.url) AS nid, "
+        "coalesce(s.id, s.url) AS sid, properties(s) AS sp "
         "UNION "
         "MATCH (s:Source)-[:references]->(n) "
-        "WHERE n.id IN $ids "
-        "RETURN DISTINCT n.id AS nid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
+        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "RETURN DISTINCT coalesce(n.id, n.eventId, n.url) AS nid, "
+        "coalesce(s.id, s.url) AS sid, properties(s) AS sp",
         params={"ids": cand_ids},
     ).result_set
     for nid, sid, sp in direct_src_rows:
@@ -6109,9 +6121,10 @@ def _batch_compute_spine_grounding(
     # 2. Inbound claim :Source provenance
     claim_src_rows = g.ro_query(
         "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
-        "WHERE n.id IN $ids "
+        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
         "MATCH (p)-[:references|extractedFrom]->(s:Source) "
-        "RETURN DISTINCT n.id AS nid, p.id AS pid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
+        "RETURN DISTINCT coalesce(n.id, n.eventId, n.url) AS nid, p.id AS pid, "
+        "coalesce(s.id, s.url) AS sid, properties(s) AS sp",
         params={"ids": cand_ids},
     ).result_set
     for nid, pid, sid, sp in claim_src_rows:
@@ -6135,9 +6148,13 @@ def _batch_compute_spine_grounding(
 
     nbr_rows = g.ro_query(
         "MATCH (n)-[r]-(m) "
-        "WHERE n.id IN $ids AND m.id IS NOT NULL AND m.id <> n.id "
+        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "AND coalesce(m.id, m.eventId, m.url) IS NOT NULL "
+        "AND coalesce(m.id, m.eventId, m.url) <> coalesce(n.id, n.eventId, n.url) "
         "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
-        "RETURN DISTINCT n.id AS nid, m.id, labels(m), m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
+        "RETURN DISTINCT coalesce(n.id, n.eventId, n.url) AS nid, "
+        "coalesce(m.id, m.eventId, m.url), labels(m), "
+        "m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
         params={"ids": cand_ids},
     ).result_set
     for nid, mid, lbls, okind, skind, pkind, ekind in nbr_rows:
@@ -6237,11 +6254,13 @@ def business_spine_projection(
         else:
             goal_scope_ids = {clean_goal_id}
             g_rows_1 = g.ro_query(
-                f"MATCH (g)-[r]-(m) WHERE g.id = $gid AND m.id IS NOT NULL "
+                f"MATCH (g)-[r]-(m) "
+                f"WHERE coalesce(g.id, g.eventId, g.url) = $gid "
+                f"AND coalesce(m.id, m.eventId, m.url) IS NOT NULL "
                 f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                 f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'm.')} "
                 f"AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:Source "
-                f"RETURN DISTINCT m.id",
+                f"RETURN DISTINCT coalesce(m.id, m.eventId, m.url)",
                 params={"gid": clean_goal_id},
             ).result_set
             for (m_id,) in g_rows_1:
@@ -6250,14 +6269,18 @@ def business_spine_projection(
 
             g_rows_2 = g.ro_query(
                 f"MATCH (g)-[r1]-(mid)-[r2]-(m) "
-                f"WHERE g.id = $gid AND mid.id IS NOT NULL AND m.id IS NOT NULL AND m.id <> $gid "
+                f"WHERE coalesce(g.id, g.eventId, g.url) = $gid "
+                f"AND coalesce(mid.id, mid.eventId, mid.url) IS NOT NULL "
+                f"AND coalesce(m.id, m.eventId, m.url) IS NOT NULL "
+                f"AND coalesce(m.id, m.eventId, m.url) <> $gid "
                 f"AND NOT type(r1) IN [{_SKOS_REL_CYPHER}] "
                 f"AND NOT type(r2) IN [{_SKOS_REL_CYPHER}] "
                 f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'mid.')} "
                 f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'm.')} "
                 f"AND NOT mid:Concept AND NOT mid:ConceptScheme AND NOT mid:Tag AND NOT mid:Source "
                 f"AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:Source "
-                f"RETURN DISTINCT mid.id, m.id",
+                f"RETURN DISTINCT coalesce(mid.id, mid.eventId, mid.url), "
+                f"coalesce(m.id, m.eventId, m.url)",
                 params={"gid": clean_goal_id},
             ).result_set
             for mid_id, m_id in g_rows_2:
@@ -6273,7 +6296,7 @@ def business_spine_projection(
     rows = g.ro_query(
         f"MATCH (n) "
         f"WHERE (n:Object OR n:Subject OR n:Document) "
-        f"AND n.id IS NOT NULL "
+        f"AND coalesce(n.id, n.eventId, n.url) IS NOT NULL "
         f"AND {_NON_OPERATOR_CLAUSE} "
         f"AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
         f"RETURN labels(n), properties(n)",
@@ -6358,16 +6381,21 @@ def business_spine_projection(
         eid = cand["id"]
         raw_props = cand["raw_props"]
         raw_grounding, locked_in = groundings_by_id[eid]
-        grounding = _format_grounding_dict(raw_grounding, locked_in=locked_in)
-        if stage_filter and grounding["stage"] != stage_filter:
-            continue
-
         supersession = read_visible_supersession_state(
             proj,
             raw_props,
             visibility=visibility,
             precomputed_grounding=(raw_grounding, locked_in),
         )
+        grounding = _format_grounding_dict(
+            raw_grounding,
+            locked_in=bool(supersession.get("locked_in"))
+            if isinstance(supersession, Mapping)
+            else False,
+        )
+        if stage_filter and grounding["stage"] != stage_filter:
+            continue
+
         if contested_only and (not supersession or supersession.get("band") == "settled"):
             continue
 
@@ -6430,8 +6458,8 @@ def business_spine_projection(
     })
     if sup_cand_ids:
         cand_title_rows = g.ro_query(
-            "MATCH (c) WHERE c.id IN $cand_ids "
-            "RETURN c.id, c.name, c.title, c.content",
+            "MATCH (c) WHERE coalesce(c.id, c.eventId, c.url) IN $cand_ids "
+            "RETURN coalesce(c.id, c.eventId, c.url), c.name, c.title, c.content",
             params={"cand_ids": sup_cand_ids},
         ).result_set
         cand_titles: dict[str, str] = {}
@@ -6453,9 +6481,11 @@ def business_spine_projection(
         nbr_map: dict[str, set[str]] = {cid: set() for cid in page_ids}
         edge_rows = g.ro_query(
             f"MATCH (a)-[r]-(b) "
-            f"WHERE a.id IN $ids AND b.id IN $ids AND a.id <> b.id "
+            f"WHERE coalesce(a.id, a.eventId, a.url) IN $ids "
+            f"AND coalesce(b.id, b.eventId, b.url) IN $ids "
+            f"AND coalesce(a.id, a.eventId, a.url) <> coalesce(b.id, b.eventId, b.url) "
             f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
-            f"RETURN DISTINCT a.id, b.id",
+            f"RETURN DISTINCT coalesce(a.id, a.eventId, a.url), coalesce(b.id, b.eventId, b.url)",
             params={"ids": page_ids},
         ).result_set
         for aid, bid in edge_rows:

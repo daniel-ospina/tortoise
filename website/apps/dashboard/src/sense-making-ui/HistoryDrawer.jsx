@@ -4,7 +4,8 @@ import {
   supersessionBadgeForState,
 } from './vocabulary.js'
 
-const READ_ONLY_PROMOTE_TOOLTIP = 'Only workspace owners or authorized leads can lock in updates.'
+const READ_ONLY_PROMOTE_NOTE =
+  'Read-only view — locking in updates requires a contributor or owner role.'
 
 function plainCredibilityLabel(tier) {
   const clean = String(tier || '').trim().toLowerCase()
@@ -111,40 +112,46 @@ export function HistoryDrawer({
                       : 'independent sources'}
                     .
                   </p>
-                  <div className="sm-pill-group">
-                    <button
-                      type="button"
-                      className="sm-btn primary sm-btn-xs"
-                      disabled={!canPromote || actionBusy || typeof onApproveSupersession !== 'function'}
-                      title={canPromote ? 'Lock in this replacement as active' : READ_ONLY_PROMOTE_TOOLTIP}
-                      onClick={() =>
-                        onApproveSupersession?.(
-                          supersession.transition_id || entity.id,
-                          entity,
-                          supersession,
-                        )
-                      }
-                    >
-                      Approve &amp; Lock In
-                    </button>
-                    <button
-                      type="button"
-                      className="sm-btn sm-btn-xs"
-                      disabled={!canPromote || actionBusy || typeof onRejectSupersession !== 'function'}
-                      title={canPromote ? 'Keep the current version active' : READ_ONLY_PROMOTE_TOOLTIP}
-                      onClick={() =>
-                        onRejectSupersession?.(
-                          supersession.transition_id || entity.id,
-                          entity,
-                          supersession,
-                        )
-                      }
-                    >
-                      Keep previous
-                    </button>
-                  </div>
+                  {canPromote && (
+                    <div className="sm-pill-group">
+                      {typeof onApproveSupersession === 'function' && (
+                        <button
+                          type="button"
+                          className="sm-btn primary sm-btn-xs"
+                          disabled={actionBusy}
+                          title="Lock in this replacement as active"
+                          onClick={() =>
+                            onApproveSupersession(
+                              supersession.transition_id || entity.id,
+                              entity,
+                              supersession,
+                            )
+                          }
+                        >
+                          Approve &amp; Lock In
+                        </button>
+                      )}
+                      {typeof onRejectSupersession === 'function' && (
+                        <button
+                          type="button"
+                          className="sm-btn sm-btn-xs"
+                          disabled={actionBusy}
+                          title="Keep the current version active"
+                          onClick={() =>
+                            onRejectSupersession(
+                              supersession.transition_id || entity.id,
+                              entity,
+                              supersession,
+                            )
+                          }
+                        >
+                          Keep previous
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {!canPromote && (
-                    <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_TOOLTIP}</p>
+                    <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_NOTE}</p>
                   )}
                 </>
               ) : (
@@ -154,19 +161,21 @@ export function HistoryDrawer({
                       ? `Replaced by ${supersession.new_title}.`
                       : 'This item has been replaced and archived.'}
                   </p>
-                  <div className="sm-pill-group">
-                    <button
-                      type="button"
-                      className="sm-btn sm-btn-xs"
-                      disabled={!canPromote || actionBusy || typeof onRestoreSupersession !== 'function'}
-                      title={canPromote ? 'Restore this item as active' : READ_ONLY_PROMOTE_TOOLTIP}
-                      onClick={() => onRestoreSupersession?.(entity.id, entity)}
-                    >
-                      Restore as active
-                    </button>
-                  </div>
+                  {canPromote && typeof onRestoreSupersession === 'function' && (
+                    <div className="sm-pill-group">
+                      <button
+                        type="button"
+                        className="sm-btn sm-btn-xs"
+                        disabled={actionBusy}
+                        title="Restore this item as active"
+                        onClick={() => onRestoreSupersession(entity.id, entity)}
+                      >
+                        Restore as active
+                      </button>
+                    </div>
+                  )}
                   {!canPromote && (
-                    <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_TOOLTIP}</p>
+                    <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_NOTE}</p>
                   )}
                 </>
               )}

@@ -1027,7 +1027,7 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
       expect(txt).not.toContain(raw)
     }
 
-    // Read-only / non-promoter view disables Approve & Lock In with plain-English tooltip
+    // Read-only view hides mutation controls cleanly behind a Read-only note
     rerender(
       <BusinessSpineView
         spineData={makeSpineFixture({ canPromote: false })}
@@ -1037,9 +1037,9 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
         onRejectSupersession={onReject}
       />,
     )
-    const disabledApprove = screen.getByRole('button', { name: /Approve & Lock In/i })
-    expect(disabledApprove.disabled).toBe(true)
-    expect(disabledApprove.getAttribute('title')).toMatch(/Only workspace owners or authorized leads/i)
+    expect(screen.queryByRole('button', { name: /Approve & Lock In/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Keep previous/i })).toBeNull()
+    expect(screen.getAllByText(/Read-only view/i).length).toBeGreaterThan(0)
   })
 
   test('HistoryDrawer renders How well-established and Restore as active for settled items', () => {

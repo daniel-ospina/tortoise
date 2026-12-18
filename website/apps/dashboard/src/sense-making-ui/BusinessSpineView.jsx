@@ -5,8 +5,8 @@ import {
   supersessionBadgeForState,
 } from './vocabulary.js'
 
-const READ_ONLY_PROMOTE_TOOLTIP =
-  'Only workspace owners or authorized leads can lock in updates.'
+const READ_ONLY_PROMOTE_NOTE =
+  'Read-only view — locking in updates requires a contributor or owner role.'
 
 const DEFAULT_COLUMNS = [
   { id: 'markets_segments', label: 'Markets & Segments', items: [], total: 0 },
@@ -407,48 +407,46 @@ export function BusinessSpineView({
                           : 'independent sources'}
                         .
                       </p>
-                      <div className="sm-pill-group">
-                        <button
-                          type="button"
-                          className="sm-btn primary sm-btn-xs"
-                          disabled={!selectedCanPromote || actionBusy}
-                          title={
-                            selectedCanPromote
-                              ? 'Approve and lock in this update'
-                              : READ_ONLY_PROMOTE_TOOLTIP
-                          }
-                          onClick={() =>
-                            onApproveSupersession?.(
-                              selectedSup.transition_id || selectedCard.id,
-                              selectedCard,
-                              selectedSup,
-                            )
-                          }
-                        >
-                          Approve &amp; Lock In
-                        </button>
-                        <button
-                          type="button"
-                          className="sm-btn sm-btn-xs"
-                          disabled={!selectedCanPromote || actionBusy}
-                          title={
-                            selectedCanPromote
-                              ? 'Keep the previous version active'
-                              : READ_ONLY_PROMOTE_TOOLTIP
-                          }
-                          onClick={() =>
-                            onRejectSupersession?.(
-                              selectedSup.transition_id || selectedCard.id,
-                              selectedCard,
-                              selectedSup,
-                            )
-                          }
-                        >
-                          Keep previous
-                        </button>
-                      </div>
+                      {selectedCanPromote && (
+                        <div className="sm-pill-group">
+                          {typeof onApproveSupersession === 'function' && (
+                            <button
+                              type="button"
+                              className="sm-btn primary sm-btn-xs"
+                              disabled={actionBusy}
+                              title="Approve and lock in this update"
+                              onClick={() =>
+                                onApproveSupersession(
+                                  selectedSup.transition_id || selectedCard.id,
+                                  selectedCard,
+                                  selectedSup,
+                                )
+                              }
+                            >
+                              Approve &amp; Lock In
+                            </button>
+                          )}
+                          {typeof onRejectSupersession === 'function' && (
+                            <button
+                              type="button"
+                              className="sm-btn sm-btn-xs"
+                              disabled={actionBusy}
+                              title="Keep the previous version active"
+                              onClick={() =>
+                                onRejectSupersession(
+                                  selectedSup.transition_id || selectedCard.id,
+                                  selectedCard,
+                                  selectedSup,
+                                )
+                              }
+                            >
+                              Keep previous
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {!selectedCanPromote && (
-                        <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_TOOLTIP}</p>
+                        <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_NOTE}</p>
                       )}
                     </>
                   ) : (
@@ -457,23 +455,21 @@ export function BusinessSpineView({
                         Replaced by{' '}
                         <strong>{selectedSup.new_title || selectedSup.new_id}</strong>.
                       </p>
-                      <div className="sm-pill-group">
-                        <button
-                          type="button"
-                          className="sm-btn sm-btn-xs"
-                          disabled={!selectedCanPromote || actionBusy}
-                          title={
-                            selectedCanPromote
-                              ? 'Restore this item as active'
-                              : READ_ONLY_PROMOTE_TOOLTIP
-                          }
-                          onClick={() => onRestoreSupersession?.(selectedCard.id, selectedCard)}
-                        >
-                          Restore as active
-                        </button>
-                      </div>
+                      {selectedCanPromote && typeof onRestoreSupersession === 'function' && (
+                        <div className="sm-pill-group">
+                          <button
+                            type="button"
+                            className="sm-btn sm-btn-xs"
+                            disabled={actionBusy}
+                            title="Restore this item as active"
+                            onClick={() => onRestoreSupersession(selectedCard.id, selectedCard)}
+                          >
+                            Restore as active
+                          </button>
+                        </div>
+                      )}
                       {!selectedCanPromote && (
-                        <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_TOOLTIP}</p>
+                        <p className="sm-dim sm-readonly-note">{READ_ONLY_PROMOTE_NOTE}</p>
                       )}
                     </>
                   )}

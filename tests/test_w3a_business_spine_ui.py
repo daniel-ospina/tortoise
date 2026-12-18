@@ -9,7 +9,10 @@ from fastapi.testclient import TestClient
 
 from tortoise import hosted_api as ha
 from tortoise import sense_making_routes as smr
-from tortoise.probabilistic_supersession import evaluate_and_record_supersession
+from tortoise.probabilistic_supersession import (
+    approve_and_lock_in_supersession,
+    evaluate_and_record_supersession,
+)
 from tortoise.sdk import TortoiseSDK
 from tortoise.sense_making import (
     build_workspace_url,
@@ -311,5 +314,33 @@ def test_spine_goal_filter_non_interference_hides_two_hop_via_restricted_interme
         restricted_ids = {c["id"] for c in restricted_res["items"]}
         assert direct_prod in restricted_ids
         assert two_hop_prod not in restricted_ids
+    finally:
+        sdk.close()
+
+
+def test_spine_locked_in_visibility_does_not_leak_through_grounding(tmp_path: Path) -> None:
+    """#16596 / perm-d7: a hidden supersession challenge must not leak via grounding.locked_in."""
+    sdk, ids = _seed_established_spine_graph(tmp_path)
+    try:
+        replacement_id = sdk.create_entity(
+            "object", "Living Operating Model v2", objectKind="product-strategy:product"
+        )["node"]["id"]
+        approve_and_lock_in_supersession(
+            sdk, ids["product"], new_id=replacement_id, actor_id="user-1"
+        )
+
+        full_hist = entity_history_and_sources(sdk, ids["product"])
+        assert full_hist["supersession"] is not None
+        assert full_hist["supersession"]["locked_in"] is True
+        assert full_hist["grounding"]["locked_in"] is True
+
+        allowed = frozenset(
+            {ids["product"], ids["segment"], ids["pain"], ids["src_1"], ids["src_2"], ids["src_3"]}
+        )
+        hidden_hist = entity_history_and_sources(
+            sdk, ids["product"], visibility=_StaticVisibility(allowed)
+        )
+        assert hidden_hist["supersession"] is None
+        assert hidden_hist["grounding"]["locked_in"] is False
     finally:
         sdk.close()
