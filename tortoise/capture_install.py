@@ -1448,7 +1448,7 @@ def _install_home_scoped(harness: str, home: Path, *,
                     "tortoise."))
             payloads.append((spec, spec.windows_name, wsrc.read_bytes(), False))
 
-    for spec, name, payload, _primary in payloads:
+    for _spec, name, payload, _primary in payloads:
         dst = hooks_dir / name
         for target in (dst, settings_path):
             escape = _symlink_escape(
