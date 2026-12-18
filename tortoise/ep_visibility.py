@@ -96,6 +96,30 @@ INTERNAL_SUPERSESSION_VISIBILITY_PROPS: frozenset[str] = frozenset({
     "supersessionTargetId",
 })
 
+# Canonical-drift reconciliation state persisted on graph nodes (#16682).
+# Stripped from raw-property read/export payloads whenever a caller visibility
+# scope is active so dismissal/writeback audit metadata cannot leak; the filtered
+# drift record is served via ``canonical_drift.read_visible_drift_state``.
+INTERNAL_DRIFT_VISIBILITY_PROPS: frozenset[str] = frozenset({
+    "driftSnoozedAt",
+    "driftSnoozedBy",
+    "driftSnoozedUntilSync",
+    "driftSnoozedReason",
+    "driftDismissedAt",
+    "driftDismissedBy",
+    "driftDismissedAtSync",
+    "driftDismissReason",
+    "driftRestoredAt",
+    "driftRestoredBy",
+    "driftRestoreReason",
+    "driftWritebackAt",
+    "driftWritebackBy",
+    "driftWritebackMode",
+    "driftWritebackIntent",
+    "driftLastSyncSource",
+    "driftLastSyncAt",
+})
+
 _CURRENT_VISIBLE_IDS: ContextVar[frozenset[str] | None] = ContextVar(
     "tortoise_ep_visible_ids",
     default=None,
@@ -481,6 +505,7 @@ def internal_ep_props_to_strip(
             INTERNAL_EP_PRESSURE_PROPS
             | INTERNAL_EP_VISIBILITY_PROPS
             | INTERNAL_SUPERSESSION_VISIBILITY_PROPS
+            | INTERNAL_DRIFT_VISIBILITY_PROPS
         )
     return INTERNAL_EP_PRESSURE_PROPS
 

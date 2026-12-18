@@ -3,6 +3,7 @@ import './tokens.css'
 export { GoalCascadeMap } from './GoalCascadeMap.jsx'
 export { DecisionArgumentGraph } from './DecisionArgumentGraph.jsx'
 export { WorkCascadeView } from './WorkCascadeView.jsx'
+export { BusinessSpineView } from './BusinessSpineView.jsx'
 export { MapFocusBar } from './MapFocusBar.jsx'
 export { ConnectComposer } from './ConnectComposer.jsx'
 export { HistoryDrawer } from './HistoryDrawer.jsx'
@@ -32,9 +33,11 @@ export {
   confidenceBadgeForNode,
   displayPredicateLabel,
   familyLabelForKey,
+  groundingBadgeForNode,
   layerLabelForKey,
   measurementBadgeForNode,
   safeExternalUrl,
   sanitizeDisplayText,
   statusBadgeForNode,
+  supersessionBadgeForState,
 } from './vocabulary.js'

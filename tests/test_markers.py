@@ -1374,6 +1374,12 @@ def test_no_redirect_stems_registry_exact():
         # row and its timing weight — so a full selection red this pin. Declared here
         # because the pin reding on the addition is the pin working as designed.
         "test_14853_search_door",
+        # #16682 (Wave 3C.1): per-test embedded `TortoiseSDK(db_path=…)` stores
+        # in a non-guard-passing namespace (`team-w3c1`); a URI-set lane would
+        # discard the path and redirect constructions onto the shared server
+        # graph (#5084 class). Registered in all THREE homes —
+        # config/ci-surfaces.yml `carve_out:`, TEST_NO_REDIRECT_STEMS, and here.
+        "test_16682_canonical_drift",
     })
     assert frozenset(TEST_NO_REDIRECT_STEMS) == expected, (
         "TEST_NO_REDIRECT_STEMS drifted from the pinned carve-out stems "

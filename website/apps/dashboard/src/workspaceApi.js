@@ -118,6 +118,49 @@ export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } =
           include_drafts: includeDrafts ? 'true' : 'false',
         },
       }),
+    getBusinessSpine: ({
+      goalId = null,
+      q = null,
+      stage = null,
+      contestedOnly = false,
+      product = null,
+      segment = null,
+      owner = null,
+      lifecycle = null,
+      includeDrafts = false,
+      limit = 200,
+      offset = 0,
+    } = {}) =>
+      requestJson('/sense-making/spine', {
+        params: {
+          goal_id: goalId,
+          q,
+          stage,
+          contested_only: contestedOnly ? 'true' : undefined,
+          product,
+          segment,
+          owner,
+          lifecycle,
+          include_drafts: includeDrafts ? 'true' : undefined,
+          limit,
+          offset,
+        },
+      }),
+    approveSupersession: (transitionId, body = {}) =>
+      requestJson(`/sense-making/supersessions/${encodeURIComponent(transitionId)}/approve`, {
+        method: 'POST',
+        body,
+      }),
+    rejectSupersession: (transitionId, body = {}) =>
+      requestJson(`/sense-making/supersessions/${encodeURIComponent(transitionId)}/reject`, {
+        method: 'POST',
+        body,
+      }),
+    restoreSupersession: (entityId, body = {}) =>
+      requestJson(`/sense-making/supersessions/${encodeURIComponent(entityId)}/restore`, {
+        method: 'POST',
+        body,
+      }),
     listDecisions: ({
       includeLoggedNotes = false,
       product = null,

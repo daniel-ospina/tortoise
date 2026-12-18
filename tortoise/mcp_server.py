@@ -15013,6 +15013,22 @@ def _resolve_ui_visibility(org_id: str | None, graph_id: str | None):
     return _resolve_read_visibility({"org_id": org_id, "graph_id": graph_id})
 
 
+def _drift_ui_summary(state: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Compact UI summary of a caller-visible canonical drift record (#16682)."""
+    if not isinstance(state, dict):
+        return None
+    return {
+        "entity_id": state.get("entity_id"),
+        "system_name": state.get("system_name"),
+        "external_id": state.get("external_id"),
+        "status": state.get("status"),
+        "reality_confidence": state.get("reality_confidence"),
+        "headline": state.get("headline"),
+        "last_synced_at": state.get("last_synced_at"),
+        "signal_count": len(state.get("contradicting_signals") or ()),
+    }
+
+
 def _build_ui_enrichment_sync(
     name: str,
     arguments: dict[str, Any] | None,
@@ -15089,40 +15105,72 @@ def _build_ui_enrichment_sync(
             raw_props=raw_props,
             registry=reg,
         )
+        # #16682 (Wave 3C.1): attach ?drawer=drift when a caller-visible
+        # canonical entity has active (un-snoozed, un-dismissed) drift.
+        drift_state: dict[str, Any] | None = None
+        try:
+            from tortoise.canonical_drift import read_visible_drift_state
+
+            drift_state = read_visible_drift_state(
+                proj, raw_props, labels=labels, visibility=visibility
+            )
+        except Exception:
+            drift_state = None
+        drift_drawer = (
+            "drift"
+            if drift_state is not None and drift_state.get("status") == "drift"
+            else None
+        )
         if route_kind in ("goals", "work"):
             ws_url = (
+                sense_making.build_workspace_url(
+                    route_kind, eid, graph_id=graph_id, drawer=drift_drawer, hosted=hosted
+                )
+                if drift_drawer
+                else (
+                    clarify_nudge["workspace_url"]
+                    if clarify_nudge and clarify_nudge.get("workspace_url")
+                    else sense_making.build_workspace_url(
+                        route_kind, eid, graph_id=graph_id, hosted=hosted
+                    )
+                )
+            )
+            cascade = sense_making.goal_cascade_projection(
+                s, eid, depth=2, visibility=visibility
+            )
+            out: dict[str, Any] = {
+                **cascade,
+                "kind": "goal_cascade",
+                "workspaceUrl": ws_url,
+            }
+            if drift_state is not None and drift_state.get("status") == "drift":
+                out["canonicalDrift"] = _drift_ui_summary(drift_state)
+            if clarify_nudge is not None:
+                out["clarify_nudge"] = clarify_nudge
+            return out, ws_url
+        ws_url = (
+            sense_making.build_workspace_url(
+                route_kind, eid, graph_id=graph_id, drawer=drift_drawer, hosted=hosted
+            )
+            if drift_drawer
+            else (
                 clarify_nudge["workspace_url"]
                 if clarify_nudge and clarify_nudge.get("workspace_url")
                 else sense_making.build_workspace_url(
                     route_kind, eid, graph_id=graph_id, hosted=hosted
                 )
             )
-            cascade = sense_making.goal_cascade_projection(
-                s, eid, depth=2, visibility=visibility
-            )
-            ui_out: dict[str, Any] = {
-                **cascade,
-                "kind": "goal_cascade",
-                "workspaceUrl": ws_url,
-            }
-            if clarify_nudge is not None:
-                ui_out["clarify_nudge"] = clarify_nudge
-            return ui_out, ws_url
-        ws_url = (
-            clarify_nudge["workspace_url"]
-            if clarify_nudge and clarify_nudge.get("workspace_url")
-            else sense_making.build_workspace_url(
-                route_kind, eid, graph_id=graph_id, hosted=hosted
-            )
         )
-        ui_summary: dict[str, Any] = {
+        out = {
             "kind": "entity_summary",
             "entity": projected,
             "workspaceUrl": ws_url,
         }
+        if drift_state is not None and drift_state.get("status") == "drift":
+            out["canonicalDrift"] = _drift_ui_summary(drift_state)
         if clarify_nudge is not None:
-            ui_summary["clarify_nudge"] = clarify_nudge
-        return ui_summary, ws_url
+            out["clarify_nudge"] = clarify_nudge
+        return out, ws_url
 
     if name == "tortoise_write_question":
         dec_id = payload.get("decision_id")
@@ -15225,6 +15273,7 @@ def _build_ui_enrichment_sync(
                 # caller-visible contested supersession exists on the hit.
                 sup_drawer: str | None = None
                 sup_meta: dict[str, Any] | None = None
+                drift_meta: dict[str, Any] | None = None
                 try:
                     from tortoise.probabilistic_supersession import (
                         BAND_LIKELY_SUPERSEDED,
@@ -15245,6 +15294,27 @@ def _build_ui_enrichment_sync(
                             sup_meta = _sup_state
                 except Exception:
                     pass
+                # #16682 (Wave 3C.1): surface ?drawer=drift for a caller-visible
+                # canonical entity with active (un-snoozed) drift.
+                if sup_drawer is None:
+                    try:
+                        from tortoise.canonical_drift import read_visible_drift_state
+
+                        _proj_d = _get_org_sdk()._get_proj()
+                        _resolved_d = sense_making._ro_resolve_entity(_proj_d.g, cand_id)
+                        if _resolved_d is not None:
+                            _d_labels, _d_props = _resolved_d
+                            _d_state = read_visible_drift_state(
+                                _proj_d,
+                                dict(_d_props or {}),
+                                labels=list(_d_labels or []),
+                                visibility=visibility,
+                            )
+                            if _d_state is not None and _d_state.get("status") == "drift":
+                                sup_drawer = "drift"
+                                drift_meta = _drift_ui_summary(_d_state)
+                    except Exception:
+                        pass
                 ws_url = sense_making.build_workspace_url(
                     s_route,
                     cand_id,
@@ -15256,6 +15326,12 @@ def _build_ui_enrichment_sync(
                     return {
                         "kind": "contested_supersession",
                         "supersession": sup_meta,
+                        "workspaceUrl": ws_url,
+                    }, ws_url
+                if drift_meta is not None:
+                    return {
+                        "kind": "canonical_drift",
+                        "drift": drift_meta,
                         "workspaceUrl": ws_url,
                     }, ws_url
                 # #15903 (Wave 4A): max 1 caller-visible Clarify volunteer nudge

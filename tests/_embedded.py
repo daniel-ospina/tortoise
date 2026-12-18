@@ -788,6 +788,12 @@ TEST_NO_REDIRECT_STEMS: tuple[str, ...] = (
     # config/ci-surfaces.yml `carve_out:`, this tuple, and
     # tests/test_markers.py::test_no_redirect_stems_registry_exact.
     "test_14853_search_door",
+    # #16682 (Wave 3C.1): per-test embedded `TortoiseSDK(db_path=…)` stores in a
+    # non-guard-passing namespace (`team-w3c1`); a URI-set lane would discard the
+    # path and redirect those constructions onto the shared server graph (#5084
+    # class). Registered in all THREE homes — config/ci-surfaces.yml `carve_out:`,
+    # this tuple, and tests/test_markers.py::test_no_redirect_stems_registry_exact.
+    "test_16682_canonical_drift",
 )
 
 _HAS_FALKOR: bool | None = None

@@ -41,6 +41,7 @@ from .sense_making import (
     _safe_registry,
     build_workspace_url,
     business_model_blueprint,
+    business_spine_projection,
     decision_argument_graph,
     entity_history_and_sources,
     entity_neighborhood_projection,
@@ -98,7 +99,12 @@ def _resolve_promotion_authority(_org: Mapping[str, Any]) -> PromotionAuthorityP
 
 
 def _resolve_write_authority(_org: Mapping[str, Any]) -> WriteAuthorityPolicy | None:
-    """Single #16672 plug-in point returning ``None`` until Wave 3C.1."""
+    """Single #16672/#16682 plug-in point returning ``None`` in OSS mode.
+
+    OSS deployments stay auth-free: ``resolve_item_capabilities`` then defaults
+    ``can_writeback`` to ``False`` (fail closed). Private hosted deployments
+    inject scoped ``security_bindings`` here.
+    """
     return None
 
 
@@ -1087,6 +1093,64 @@ async def get_sense_making_work(
     res["workspace_url"] = build_workspace_url(
         "work",
         parent_id,
+        graph_id=scoped_org.get("graph_id"),
+        product=product,
+        segment=segment,
+        owner=owner,
+        lifecycle=lifecycle,
+        hosted=True,
+    )
+    return res
+
+
+@router.get("/sense-making/spine")
+async def get_sense_making_spine(
+    goal_id: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    stage: Literal["emerging", "established", "all"] | None = Query(default=None),
+    contested_only: bool = Query(default=False),
+    product: str | None = Query(default=None),
+    segment: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    lifecycle: str | None = Query(default=None),
+    include_drafts: bool = Query(default=False),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Wave 3A Business Spine 4-column swimlane matrix & collapsible strips."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.spine", graph_id=graph_id
+    )
+    promotion_policy = _resolve_promotion_authority(scoped_org)
+    write_authority_policy = _resolve_write_authority(scoped_org)
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: business_spine_projection(
+            sdk,
+            goal_id=goal_id,
+            q=q,
+            stage=None if stage == "all" else stage,
+            contested_only=contested_only,
+            product=product,
+            segment=segment,
+            owner=owner,
+            lifecycle=lifecycle,
+            include_drafts=include_drafts,
+            limit=limit,
+            offset=offset,
+            can_write=capabilities["can_write"],
+            visibility=visibility,
+            promotion_policy=promotion_policy,
+            write_authority_policy=write_authority_policy,
+        ),
+        op="sense_making.spine",
+    )
+    res["capabilities"] = capabilities
+    res["workspace_url"] = build_workspace_url(
+        "spine",
+        None,
         graph_id=scoped_org.get("graph_id"),
         product=product,
         segment=segment,
@@ -3229,6 +3293,280 @@ async def post_clarify_dismiss(
     return await _run_write(
         request, scoped_org, _do, op="sense_making.clarify_dismiss", check_limit=True
     )
+
+
+# ── Canonical Systems of Record & Drift Engine (#16682 / Wave 3C.1) ──────────
+
+
+class DriftActionRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
+    graph_id: str | None = None
+
+
+class DriftSnoozeRequest(DriftActionRequest):
+    snoozed: bool = True
+
+
+def _drift_item_capabilities(
+    scoped_org: Mapping[str, Any],
+    base_capabilities: Mapping[str, bool],
+    entity_id: str,
+) -> dict[str, bool]:
+    return resolve_item_capabilities(
+        entity_id,
+        can_write=bool(base_capabilities.get("can_write")),
+        promotion_policy=_resolve_promotion_authority(scoped_org),
+        write_authority_policy=_resolve_write_authority(scoped_org),
+    )
+
+
+@router.get("/sense-making/drift")
+async def get_sense_making_drift(
+    limit: int = Query(default=50, ge=1, le=200),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Caller-visible ranked Drift Queue ("Out of sync with {System}")."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.drift", graph_id=graph_id
+    )
+    write_policy = _resolve_write_authority(scoped_org)
+    promotion_policy = _resolve_promotion_authority(scoped_org)
+
+    def _do(sdk):
+        from .canonical_drift import list_drift_queue
+
+        return list_drift_queue(
+            sdk,
+            visibility=visibility,
+            limit=limit,
+            base_can_write=bool(capabilities.get("can_write")),
+            write_authority_policy=write_policy,
+            promotion_policy=promotion_policy,
+            graph_id=scoped_org.get("graph_id"),
+            hosted=True,
+        )
+
+    res = await _run_read(scoped_org, _do, op="sense_making.drift")
+    res["capabilities"] = capabilities
+    return res
+
+
+@router.post("/sense-making/drift/{entity_id}/writeback")
+async def post_drift_writeback(
+    entity_id: str,
+    request: Request,
+    req: DriftActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Authorized writeback to the canonical external system (#16682).
+
+    Fails closed ``403 INSUFFICIENT_WRITEBACK_AUTHORITY`` unless the OSS
+    ``WriteAuthorityPolicy`` hook grants ``can_writeback`` for this entity.
+    """
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.drift_writeback",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .canonical_drift import perform_drift_writeback
+
+        proj = sdk._get_proj()
+        canonical_id, _ = _resolve_admitted_entity(
+            proj.g, visibility, entity_id, label="Drift item"
+        )
+        item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        if not item_caps["can_writeback"]:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error_code": "INSUFFICIENT_WRITEBACK_AUTHORITY",
+                    "message": "Caller lacks writeback authority to push changes to this canonical system.",
+                    "entity_id": canonical_id,
+                },
+            )
+        res = perform_drift_writeback(
+            sdk,
+            canonical_id,
+            actor_id=scoped_org.get("actor_user_id"),
+            reason=req.reason if req else None,
+            visibility=visibility,
+        )
+        ws_url = build_workspace_url(
+            "entity",
+            canonical_id,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="drift",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": item_caps, "workspace_url": ws_url},
+            1,
+            "entity",
+            canonical_id,
+            {
+                "action": "drift_writeback",
+                "system_name": res.get("system_name"),
+                "confirmed": bool((res.get("writeback") or {}).get("confirmed")),
+            },
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.drift_writeback"
+    )
+
+
+@router.post("/sense-making/drift/{entity_id}/snooze")
+async def post_drift_snooze(
+    entity_id: str,
+    request: Request,
+    req: DriftSnoozeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Snooze drift until ``lastSyncedAt`` advances (next sync) or un-snooze."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.drift_snooze",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+    snoozed = bool(req.snoozed) if req is not None else True
+
+    def _do(sdk):
+        from .canonical_drift import set_drift_snooze
+
+        proj = sdk._get_proj()
+        canonical_id, _ = _resolve_admitted_entity(
+            proj.g, visibility, entity_id, label="Drift item"
+        )
+        item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        res = set_drift_snooze(
+            sdk,
+            canonical_id,
+            snoozed=snoozed,
+            actor_id=scoped_org.get("actor_user_id"),
+            reason=req.reason if req else None,
+            visibility=visibility,
+        )
+        ws_url = build_workspace_url(
+            "entity",
+            canonical_id,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="drift",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": item_caps, "workspace_url": ws_url},
+            1,
+            "entity",
+            canonical_id,
+            {"action": res.get("action"), "snoozed": bool(res.get("snoozed"))},
+        )
+
+    return await _run_write(request, scoped_org, _do, op="sense_making.drift_snooze")
+
+
+@router.post("/sense-making/drift/{entity_id}/dismiss")
+async def post_drift_dismiss(
+    entity_id: str,
+    request: Request,
+    req: DriftActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Dismiss the drift alert with audit metadata (undoable for 8 seconds)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.drift_dismiss",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .canonical_drift import dismiss_drift
+
+        proj = sdk._get_proj()
+        canonical_id, _ = _resolve_admitted_entity(
+            proj.g, visibility, entity_id, label="Drift item"
+        )
+        item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        res = dismiss_drift(
+            sdk,
+            canonical_id,
+            actor_id=scoped_org.get("actor_user_id"),
+            reason=req.reason if req else None,
+            visibility=visibility,
+        )
+        ws_url = build_workspace_url(
+            "entity",
+            canonical_id,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="drift",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": item_caps, "workspace_url": ws_url},
+            1,
+            "entity",
+            canonical_id,
+            {"action": "drift_dismiss", "reason": req.reason if req else None},
+        )
+
+    return await _run_write(request, scoped_org, _do, op="sense_making.drift_dismiss")
+
+
+@router.post("/sense-making/drift/{entity_id}/restore")
+async def post_drift_restore(
+    entity_id: str,
+    request: Request,
+    req: DriftActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Undo a drift dismissal/snooze — restores the alert to the active queue."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.drift_restore",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .canonical_drift import restore_drift
+
+        proj = sdk._get_proj()
+        canonical_id, _ = _resolve_admitted_entity(
+            proj.g, visibility, entity_id, label="Drift item"
+        )
+        item_caps = _drift_item_capabilities(scoped_org, capabilities, canonical_id)
+        res = restore_drift(
+            sdk,
+            canonical_id,
+            actor_id=scoped_org.get("actor_user_id"),
+            reason=req.reason if req else None,
+            visibility=visibility,
+        )
+        ws_url = build_workspace_url(
+            "entity",
+            canonical_id,
+            graph_id=scoped_org.get("graph_id"),
+            drawer="drift",
+            hosted=True,
+        )
+        return (
+            {**res, "capabilities": item_caps, "workspace_url": ws_url},
+            1,
+            "entity",
+            canonical_id,
+            {"action": "drift_restore"},
+        )
+
+    return await _run_write(request, scoped_org, _do, op="sense_making.drift_restore")
 
 
 __all__ = [

@@ -31,6 +31,12 @@ THE POLICY (owner criteria verbatim, `#13989` 2026-11-20)
    additive in log-space and therefore **not absolute**: a Point searched
    meaningfully more recently than an Object still outranks it. `#13990` C4
    requires BOTH halves asserted, and a booster that always wins fails.
+2b. *"Recent Daily Ops stay live/warm in fast memory while the Business Spine is
+   more perennial … though neither is permanently pinned forever"* (`#16668`,
+   owner 2026-12-17) — the SKOS `Concept.behavior.altitude` (`#10061`/`#16667`)
+   multiplies the score by a **bounded** altitude booster (`ALTITUDE_BOOSTER`).
+   It is a multiplier, never a pin: a fresh Ops key still outranks a cold Spine
+   one, and `resident_pin.pin()` is never called for Spine hubs (`#14012`).
 3. A key the working set **still needs** is never evicted — a pin (`#14012`), a key
    read inside the hot window, or a key the caller declares protected. This is
    checked before deletion, per key, and again by the executor's own per-node
@@ -96,6 +102,19 @@ CLASS_BOOSTER: Mapping[str, float] = {
 #: reader needs. It is boosted like a hub and COUNTED in the report, so the gap is
 #: visible instead of silent.
 UNCLASSIFIED_BOOSTER = 3.0
+
+#: SKOS `Concept.behavior.altitude` -> retention MULTIPLIER on heat (`#16668`).
+#: Applied beside the class booster, so it is additive in log-space and bounded:
+#: `spine` is worth one extra half-life (7 d) over `ops`, not eternity. A fresh
+#: Daily Ops key therefore still outranks a cold/never-read Spine key (`#13990`
+#: C4 + the owner's 2026-12-17 soft-retention ruling), and Spine gets no pin
+#: (`#14012`). Unclassified/default altitude is 1.0 (no boost, fail-safe).
+ALTITUDE_BOOSTER: Mapping[str, float] = {
+    "spine": 2.0,
+    "execution": 1.25,
+    "ops": 1.0,
+}
+DEFAULT_ALTITUDE_BOOSTER = 1.0
 
 #: ⛔ THE BOOSTER'S TRACTION ON THE NEVER-READ MASS, and it is not cosmetic.
 #: ``score = booster * (heat + HEAT_FLOOR)``: a plain ``heat * booster`` product is
@@ -187,6 +206,170 @@ def booster_for(label: Any) -> tuple[float, bool]:
     return boost, True
 
 
+def _clean_altitude(value: Any) -> str | None:
+    """A recognised SKOS altitude tier, or ``None`` (fail-safe, no boost)."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    return cleaned if cleaned in ALTITUDE_BOOSTER else None
+
+
+def altitude_booster_for(altitude: Any) -> float:
+    """The bounded retention multiplier for an altitude tier (`#16668`).
+
+    Unknown/missing altitudes get ``DEFAULT_ALTITUDE_BOOSTER`` (1.0), so a node
+    whose kind has no altitude is never accidentally promoted or demoted.
+    """
+    cleaned = _clean_altitude(altitude)
+    if cleaned is None:
+        return DEFAULT_ALTITUDE_BOOSTER
+    return float(ALTITUDE_BOOSTER[cleaned])
+
+
+def _label_kind_scheme(label: str | None) -> str | None:
+    """The Core Type Scheme a label's own kind slug belongs to, if any."""
+    try:
+        from .skos_kind_resolver import (
+            CORE_EVENT_TYPES_SCHEME,
+            CORE_OBJECT_TYPES_SCHEME,
+            CORE_POINT_TYPES_SCHEME,
+            CORE_SOURCE_TYPES_SCHEME,
+            CORE_SUBJECT_TYPES_SCHEME,
+            SCHEME_IDS,
+        )
+    except Exception:
+        return None
+    slug = {
+        "Object": CORE_OBJECT_TYPES_SCHEME,
+        "Subject": CORE_SUBJECT_TYPES_SCHEME,
+        "Point": CORE_POINT_TYPES_SCHEME,
+        "Event": CORE_EVENT_TYPES_SCHEME,
+        "Source": CORE_SOURCE_TYPES_SCHEME,
+    }.get(label or "")
+    # `ConceptCache.resolve_by_label` compares against `rec.scheme_id`, which
+    # is `SCHEME_IDS[slug]` (`cs_core:eventTypes`), never the bare slug.
+    return SCHEME_IDS.get(slug, slug) if slug else None
+
+
+def _resolve_altitude_candidate(
+    value: Any, registry: Any, scheme_id: str | None,
+) -> tuple[bool, str | None]:
+    """Resolve ONE kind candidate: ``(found_a_concept, altitude_or_None)``.
+
+    Kind slugs are only unique per scheme (``decision`` is a Point kind with no
+    altitude AND a spine Event kind), so a scheme hint scopes label-specific raw
+    slugs. Canonical concept IDs win outright; a miss falls through to the next
+    candidate.
+    """
+    if not isinstance(value, str) or not value.strip() or registry is None:
+        return False, None
+    cleaned = value.strip()
+    cache = getattr(registry, "concept_cache", None)
+    if cache is None and callable(getattr(registry, "resolve_kind_or_other", None)):
+        cache = registry
+    has_cache = (
+        cache is not None
+        and callable(getattr(cache, "resolve_kind_or_other", None))
+        and callable(getattr(cache, "effective_altitude", None))
+    )
+    if has_cache:
+        try:
+            if cleaned.startswith("cpt_"):
+                if cleaned in cache._concepts:
+                    return True, _clean_altitude(cache.effective_altitude(cleaned))
+                return False, None
+            if scheme_id is not None:
+                # Use `resolve_by_label` directly: `resolve_kind_or_other` has an
+                # unscoped deterministic-map fallback that crosses schemes
+                # (`Point`+`milestone` would become an Event).
+                matches = cache.resolve_by_label(
+                    cleaned, scheme_id=scheme_id, include_deprecated=True)
+                if matches:
+                    rec = matches[0]
+                    return True, _clean_altitude(cache.effective_altitude(rec.id))
+                # A pack kind (`pack:slug`) lives in its own scheme; a bare
+                # slug missing from ITS scheme stays a miss.
+                if ":" not in cleaned:
+                    return False, None
+            alt = cache.resolve_altitude(cleaned)
+            return alt is not None, _clean_altitude(alt)
+        except Exception:
+            # A resolver FAULT (e.g. a behavior conflict) is terminal: fail
+            # closed to no boost, never fall through to another candidate.
+            return True, None
+    # Plain/mock registry: unqualified resolver, newest API first.
+    resolver = getattr(registry, "resolve_altitude", None)
+    if not callable(resolver):
+        resolver = getattr(registry, "effective_altitude", None)
+    if not callable(resolver):
+        return False, None
+    try:
+        resolved = resolver(cleaned)
+    except Exception:
+        return True, None
+    cleaned_alt = _clean_altitude(resolved)
+    return cleaned_alt is not None, cleaned_alt
+
+
+def _altitude_for_kind(
+    raw_kind: Any, registry: Any, label: str | None = None,
+) -> str | None:
+    """Resolve a node's kind candidate(s) to its inherited SKOS altitude.
+
+    ``raw_kind`` is either a legacy single value or the ordered candidate list
+    from `_scan_label`: ``(genreConceptId, documentKind, kindConceptId, raw)``.
+    The first candidate that resolves to a known concept decides the answer
+    (even when its altitude is ``None``), so an empty/stale raw string cannot
+    shadow a canonical concept pointer and a label slug cannot be read against
+    the wrong SKOS scheme. Fails closed to ``None`` on any resolver fault.
+    """
+    if registry is None or raw_kind is None:
+        return None
+    label_scheme = _label_kind_scheme(label)
+    if isinstance(raw_kind, str):
+        candidates: list[tuple[Any, str | None]] = [(raw_kind, label_scheme)]
+    elif isinstance(raw_kind, (list, tuple)):
+        doc_scheme = None
+        try:
+            from .skos_kind_resolver import (
+                CORE_DOCUMENT_GENRES_SCHEME,
+                SCHEME_IDS,
+            )
+
+            doc_scheme = SCHEME_IDS.get(
+                CORE_DOCUMENT_GENRES_SCHEME, CORE_DOCUMENT_GENRES_SCHEME)
+        except Exception:
+            pass
+        # A legacy single value is the label's own raw kind; the 4-tuple is
+        # `(genreConceptId, documentKind, kindConceptId, raw label kind)`.
+        schemes = (
+            {0: label_scheme}
+            if len(raw_kind) == 1
+            else {0: None, 1: doc_scheme, 2: None, 3: label_scheme}
+        )
+        candidates = [
+            (value, schemes.get(index))
+            for index, value in enumerate(raw_kind)
+        ]
+    else:
+        return None
+    for value, scheme_id in candidates:
+        found, altitude = _resolve_altitude_candidate(value, registry, scheme_id)
+        if found:
+            return altitude
+    return None
+
+
+def _default_altitude_registry() -> Any:
+    """The canonical process-cached `PackRegistry`, or ``None`` if unavailable."""
+    try:
+        from .domain_loader import _get_registry
+
+        return _get_registry()
+    except Exception:
+        return None
+
+
 def _parse_stamp(value: Any) -> datetime | None:
     """An ISO-8601 instant, or ``None``. Never raises — a bad stamp is cold."""
     if not isinstance(value, str) or not value:
@@ -242,6 +425,8 @@ class ScoredKey:
     heat: float
     booster: float
     classified: bool
+    altitude: str | None = None
+    altitude_booster: float = DEFAULT_ALTITUDE_BOOSTER
     last_read_at: str | None = None
     first_written_at: str | None = None
     read_count: int = 0
@@ -257,6 +442,8 @@ class ScoredKey:
             "score": self.score,
             "heat": self.heat,
             "booster": self.booster,
+            "altitude": self.altitude,
+            "altitude_booster": self.altitude_booster,
             "classified": self.classified,
             "last_read_at": self.last_read_at,
             "read_count": self.read_count,
@@ -265,7 +452,9 @@ class ScoredKey:
 
 def rank(folded: LedgerFold, *, now: datetime | None = None,
          half_life_days: float = HALF_LIFE_DAYS,
-         tenant: str | None = None) -> list[ScoredKey]:
+         tenant: str | None = None,
+         altitude_for: Callable[[str, str], str | None] | None = None,
+         ) -> list[ScoredKey]:
     """Rank ONE tenant's live stock keys, coldest first. PURE — no I/O.
 
     The input is a `read_ledger` fold, which is the only per-key usage signal the
@@ -294,16 +483,25 @@ def rank(folded: LedgerFold, *, now: datetime | None = None,
             continue
         boost, classified = booster_for(family)
         h = heat(row.last_read_at, now, half_life_days=half_life_days)
+        altitude = None
+        if altitude_for is not None:
+            try:
+                altitude = _clean_altitude(altitude_for(family, row.key))
+            except Exception:
+                altitude = None
+        alt_boost = altitude_booster_for(altitude)
         scored.append(ScoredKey(
             label=family,
             key=row.key,
-            # ⛔ The booster multiplies ``heat + HEAT_FLOOR``, not ``heat``: see
+            # ⛔ The boosters multiply ``heat + HEAT_FLOOR``, not ``heat``: see
             # HEAT_FLOOR's comment — a product with a zero heat ranks every
             # never-read key identically and voids the class booster exactly
             # where it is needed.
-            score=boost * (h + HEAT_FLOOR),
+            score=boost * alt_boost * (h + HEAT_FLOOR),
             heat=h,
             booster=boost,
+            altitude=altitude,
+            altitude_booster=alt_boost,
             classified=classified,
             last_read_at=row.last_read_at,
             first_written_at=row.first_written_at,
@@ -1147,23 +1345,39 @@ def _effective_signal_tenant(reading: Any, tenant: str | None) -> str | None:
     return None
 
 
-def _scan_label(graph: Any, label: str, limit: int, offsets: dict[str, int]) -> tuple[list[str], int]:
-    """A BOUNDED read of the resident keys of ONE graph label.
+def _scan_label(
+    graph: Any, label: str, limit: int, offsets: dict[str, int]
+) -> tuple[list[tuple[str, tuple[Any, ...]]], int]:
+    """A BOUNDED read of resident keys + kind candidates for ONE graph label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
-    own identity property,
-    because reading one property and deleting on another is the two halves of the
-    identity disagreeing.
+    own identity property, because reading one property and deleting on another
+    is the two halves of the identity disagreeing. The kind candidates feed the
+    altitude multiplier (`#16668`) — read from the node's own properties, never
+    persisted as an altitude column. ALL candidates travel in one pair list so
+    a null never truncates the page, and the caller resolves them in order with
+    the label's SKOS scheme (`genreConceptId`, `documentKind`, `kindConceptId`,
+    label-specific raw kind).
+
+    A fake/older reply carrying only the key column is accepted: kinds default
+    to ``()`` (altitude booster 1.0), so existing callers stay valid.
     """
     from .graph_key_restore import _quote_identifier
 
     quoted_label = _quote_identifier(graph_label(label))
     quoted_prop = _quote_identifier(key_prop_for(label))
     start = offsets.get(label, 0)
+    # ⛔ ONE projection (`collect([key, kind])`), never two parallel `collect()`s:
+    # Cypher `collect()` DROPS nulls, so a single node with no kind property would
+    # shorten the kind list and shift every later node's altitude onto the wrong
+    # key. A list literal is non-null even when its kind element is null.
     result = _graph_query(
         graph,
         f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
-        f"WITH n SKIP $start LIMIT $limit RETURN collect(n.{quoted_prop})",
+        f"WITH n SKIP $start LIMIT $limit "
+        f"RETURN collect([n.{quoted_prop}, n.genreConceptId, n.documentKind, "
+        f"n.kindConceptId, coalesce(n.objectKind, n.subjectKind, n.pointKind, "
+        f"n.eventKind, n.sourceKind)])",
         {"start": start, "limit": int(limit)},
     )
     rows = getattr(result, "result_set", None) or []
@@ -1172,8 +1386,40 @@ def _scan_label(graph: Any, label: str, limit: int, offsets: dict[str, int]) -> 
     if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
         raise ProjectionPolicyError("missing resident scan page")
     page = rows[0][0]
-    keys: list[str] = []
-    for value in page:
+    # Legacy/fake two-column shape (separate key and kind lists). Guard against
+    # length mismatch so malformed replies fail safe to 1.0 instead of shifting.
+    legacy_kinds = (
+        rows[0][1]
+        if (len(rows[0]) > 1 and isinstance(rows[0][1], list)
+            and len(rows[0][1]) == len(page))
+        else None
+    )
+    entries: list[tuple[str, tuple[Any, ...]]] = []
+
+    def _text(raw: Any) -> str | None:
+        if isinstance(raw, (bytes, bytearray)):
+            try:
+                raw = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+        if not isinstance(raw, str):
+            return None
+        cleaned = raw.strip()
+        return cleaned or None
+
+    for index, item in enumerate(page):
+        if isinstance(item, (list, tuple)):
+            value = item[0] if item else None
+            # Candidate list: genreConceptId, documentKind, kindConceptId, raw.
+            raw_kinds = tuple(item[1:]) if len(item) > 1 else ()
+        else:
+            value = item
+            legacy = (
+                legacy_kinds[index]
+                if legacy_kinds is not None and index < len(legacy_kinds)
+                else None
+            )
+            raw_kinds = (legacy,) if legacy is not None else ()
         if value is None:
             continue
         # A node key is a string in the record's identity contract. A non-string
@@ -1184,10 +1430,12 @@ def _scan_label(graph: Any, label: str, limit: int, offsets: dict[str, int]) -> 
                 value = value.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-        if isinstance(value, str) and value:
-            keys.append(value)
+        if not isinstance(value, str) or not value:
+            continue
+        # Preserve positions (None included): the resolver maps index to scheme.
+        entries.append((value, tuple(_text(raw) for raw in raw_kinds)))
     offsets[label] = start + len(page) if len(page) == limit else 0
-    return keys, len(page)
+    return entries, len(page)
 
 
 def rank_from_usage_signal(
@@ -1200,6 +1448,7 @@ def rank_from_usage_signal(
     scan_limit: int = 5000,
     deadline: float | None = None,
     scan_offsets: dict[str, int] | None = None,
+    registry: Any = None,
 ) -> list[ScoredKey]:
     """Rank the RESIDENT keys of *graph* by the sanctioned usage signal.
 
@@ -1301,6 +1550,18 @@ def rank_from_usage_signal(
     scored: list[ScoredKey] = []
     remaining = int(scan_limit)
     offsets = {} if scan_offsets is None else scan_offsets.copy()
+    altitude_registry = registry
+    altitude_registry_loaded = registry is not None
+
+    def resolve_altitude(raw_kinds: tuple[Any, ...], label: str) -> str | None:
+        nonlocal altitude_registry, altitude_registry_loaded
+        if not raw_kinds:
+            return None
+        if not altitude_registry_loaded:
+            altitude_registry = _default_altitude_registry()
+            altitude_registry_loaded = True
+        return _altitude_for_kind(raw_kinds, altitude_registry, label=label)
+
     try:
         for i, label in enumerate(EVICTABLE_LABELS):
             if remaining <= 0:
@@ -1312,11 +1573,11 @@ def rank_from_usage_signal(
                 break
             # Reserve a share for every later label. Unused slots flow on.
             share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
-            keys, count = _scan_label(graph, label, share, offsets)
+            page_entries, count = _scan_label(graph, label, share, offsets)
             remaining -= count
             family = _family(label)
             boost, classified = booster_for(family)
-            for key in keys:
+            for key, raw_kind in page_entries:
                 entry = index.get((family, key))
                 last = getattr(entry, "last_served_at", None) if entry is not None else None
                 if entry is None:
@@ -1330,12 +1591,16 @@ def rank_from_usage_signal(
                     h = 1.0
                 else:
                     h = heat(last, now, half_life_days=half_life_days)
+                altitude = resolve_altitude(raw_kind, graph_label(label))
+                alt_boost = altitude_booster_for(altitude)
                 scored.append(ScoredKey(
                     label=family,
                     key=key,
-                    score=boost * (h + HEAT_FLOOR),
+                    score=boost * alt_boost * (h + HEAT_FLOOR),
                     heat=h,
                     booster=boost,
+                    altitude=altitude,
+                    altitude_booster=alt_boost,
                     classified=classified,
                     # ⛔ `last_read_at` CARRIES THE LAST SERVE here. The field name
                     # is the ranking contract's (a recency stamp), not a claim
