@@ -150,9 +150,9 @@ INVARIANTS, ASSERTED IN `run()` — because they falsify the INSTRUMENT
     — the same per-demoted detector M2 uses, kept because the window requirement
     it enforces (§7: a window may not serve a node it demoted, on ANY leg) is
     unchanged by this measurement.
- 3. ``miss == fault_in_rate + miss_resident`` — the decomposition ADDS UP. A
-    reader who quotes one half as "the miss rate" would otherwise be quoting a
-    quantity the artifact never defined.
+ 3. ``miss == fault_in_rate + miss_resident × resident_query_share`` — the
+    decomposition ADDS UP. A reader who quotes one half as "the miss rate" would
+    otherwise be quoting a quantity the artifact never defined.
  4. The graph holds EXACTLY the intended resident set after eviction (over- or
     under-eviction makes every rate a figure about a graph state that did not
     exist).

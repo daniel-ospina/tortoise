@@ -627,6 +627,12 @@ def test_the_artifact_declares_which_retrieval_leg_it_measured():
     the sentence around it still called the figure lexical. So the mode is pinned
     against the LEGS it claims, against the embedder a dense leg needs, and against
     the sentence the record prints — in BOTH directions.
+
+    ⛔ The embedder half is ONE-WAY since `#14196`: an embedder being AVAILABLE does
+    not mean the dense leg ran. On the canonical dev env (`uv sync --extra
+    embeddings`) a lexical-only run correctly records `has_embedder: true` with
+    `legs_seen.vector: false` and `mode: keyword_only`, so asserting the two are
+    equal would refuse a CORRECT artifact from that box.
     """
     art = _artifact()
     retrieval = art["retrieval"]
@@ -637,9 +643,9 @@ def test_the_artifact_declares_which_retrieval_leg_it_measured():
     assert retrieval["legs_seen"]["vector"] is dense, (
         f"mode={mode!r} with legs_seen.vector={retrieval['legs_seen']['vector']!r} "
         f"is a record contradicting itself about which legs ran")
-    assert retrieval["has_embedder"] is dense, (
-        f"mode={mode!r} with has_embedder={retrieval['has_embedder']!r}: a dense "
-        f"leg needs an embedder, and a keyword-only run cannot have had one")
+    assert not dense or retrieval["has_embedder"] is True, (
+        f"mode={mode!r} claims the dense leg ran but has_embedder="
+        f"{retrieval['has_embedder']!r}: a dense leg needs an embedder")
     readme = README.read_text()
     assert f"**Retrieval mode:** `{mode}`" in readme, (
         f"the record does not state the mode the artifact measured ({mode!r})")
@@ -1704,6 +1710,7 @@ def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
     assert not (lo <= first["pp_removed"] <= hi), (
         "the premise moved: the first doubling no longer sits outside the range, so this pin "
         f"has lost its subject ({first['pp_removed']} pp vs {lo}–{hi})")
+    matched = 0
     for name, text in _m5_documents():
         # PARAGRAPH scope, not document scope: a scoped sentence elsewhere in the same file must
         # not license an unscoped one here (measured — a document-wide window kept the pin green
@@ -1715,11 +1722,15 @@ def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
             flat = " ".join(para.split())
             if _num(lo) not in flat or _num(hi) not in flat or "per doubling" not in flat:
                 continue
+            matched += 1
             para = flat
             assert "after the first" in para.lower(), (
                 f"{name}: a paragraph prints the {lo}–{hi} pp per-doubling range without scoping "
                 f"it to after the first doubling, which the artifact puts at {first['pp_removed']} pp "
                 f"— the range is refuted as written: {para.strip()[:200]!r}")
+    assert matched > 0, (
+        f"the {lo}–{hi} pp per-doubling range pin matched no paragraph — its bounds are "
+        f"stale after a re-cut; re-derive lo/hi from the artifact")
 
 
 # Tables the record publishes that are NOT figure tables, and so are not cell-recomputed:
