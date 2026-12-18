@@ -12538,8 +12538,8 @@ def _fold_block_synonym_equivalent(a_tokens: list[str],
     set_a, set_b = set(a_tokens), set(b_tokens)
     if any(set_a <= cls and set_b <= cls for cls in _FOLD_SYNONYM_CLASSES):
         return True
-    return any((set_a <= left and set_b <= right)
-               or (set_a <= right and set_b <= left)
+    return any((set_a == left and set_b == right)
+               or (set_a == right and set_b == left)
                for left, right in _FOLD_PARAPHRASE_BLOCKS)
 
 
@@ -13366,6 +13366,31 @@ def _unequal_block_substitution(a: str, b: str) -> bool:
     return False
 
 
+def _bilateral_insert_delete(a: str, b: str) -> bool:
+    """True when each side carries material the other lacks via insert+delete.
+
+    The fold guard drops the generic two-way arm; a pair whose difference is
+    BOTH an insert on one side and a delete at a different position (widgets
+    dropped, daily added) is a bilateral substitution, not one-sided
+    broadening, and must refuse.
+    """
+    content_a, content_b = _content_tokens(a), _content_tokens(b)
+    if not (content_a - content_b) or not (content_b - content_a):
+        # One-sided or same-multiset reorder is not a bilateral insert+delete.
+        return False
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb:
+        return False
+    has_insert = has_delete = False
+    for tag, _i1, _i2, _j1, _j2 in difflib.SequenceMatcher(
+            None, sa, sb, autojunk=False).get_opcodes():
+        if tag == "insert":
+            has_insert = True
+        elif tag == "delete":
+            has_delete = True
+    return has_insert and has_delete
+
+
 def _noop_fold_difference(old_content: str, content: str) -> str | None:
     """The FOLD guard's refusal for the NOOP rung (#14691).
 
@@ -13387,6 +13412,8 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
     if _noop_multi_site_substitution(old_content, content):
         return "substituted_content"
     if _unequal_block_substitution(old_content, content):
+        return "substituted_content"
+    if _bilateral_insert_delete(old_content, content):
         return "substituted_content"
     hard = hard_never_across_difference(old_content, content)
     if hard != "substituted_content":
