@@ -860,15 +860,18 @@ def _apply_source_on_create_defaults(
         s.contentHash   = coalesce($hash, '')
         s.sourceKind    = coalesce($sk, _prev_pins.sourceKind)
         s.externalId    = CASE WHEN $stub_completion THEN NULL ELSE $ext END
-        s.is_episodic   = $ep   (session: refs only, edges.py::_mint_source_stub)
 
-    and `_mint_source_stub` (`projection/edges.py`) writes the same shape for
-    the structural stub. Those are not constants and not another record column:
-    they are a copy, a URL normalisation, a prefix rule, or a creator-only
-    default conditioned on `$stub_completion`. The record row holds the inputs
-    (`url`, the `stub_completion` column #9710 adds), so this rule supplies the
-    same fallback the fold supplies where the row is SILENT (`None`/absent),
-    and never overwrites an explicit value.
+    `_mint_source_stub` (`projection/edges.py`, the STUB-COMPLETION arm) writes
+    the same shape plus `s.is_episodic=$ep` for a `session:` ref (and
+    `sourceKind='agentSession'` for a `session:` ref, else `'document'`).
+    `_upsert_source` (the CREATOR arm) conversely NEVER writes `is_episodic`,
+    and its silent `sourceKind` default is `'document'` even for a `session:`
+    URL (`ev.get("sourceKind", "document")`). Those are not constants and not
+    another record column: they are a copy, a URL normalisation, a prefix rule,
+    or a creator-only default conditioned on `$stub_completion`. The record row
+    holds the inputs (`url`, the `stub_completion` column #9710 adds), so this
+    rule supplies the same fallback the fold supplies where the row is SILENT
+    (`None`/absent), and never overwrites an explicit value.
 
     `version` is NOT derived: the record never writes the ordinal, and after
     a hash-diff ON MATCH bump the live node holds `2, 3, …` — a value the row
@@ -882,10 +885,14 @@ def _apply_source_on_create_defaults(
     writes it. The flag is read from the row column, then the legacy/sparse
     key spellings, and only a real bool counts (a placeholder string is not a
     discriminator). A row whose marker is NULL/absent is a DIFFERENT writer
-    (`DocumentCreated` — `_upsert_document` writes neither `externalId` nor a
-    hash-less `contentHash` — an ON-MATCH `SourceCreated`, or a pre-migration
-    legacy row): nothing is derived, so no `_upsert_source` create default is
-    fabricated on it.
+    (`DocumentCreated` — `_upsert_document` writes `title=coalesce($title,
+    s.title)` with NO `url` fallback, preserves a hash-less `contentHash` as
+    absent, and writes no `externalId` — an ON-MATCH `SourceCreated`, or a
+    pre-migration legacy row whose writer the row cannot name): nothing is
+    derived, so no `_upsert_source` create default is fabricated on it.
+    Adopting a default on the NULL arm is REFUSED because it would fabricate
+    on `DocumentCreated` (the second review round of #9710 removed exactly
+    that); legacy rows are therefore a stated residual, not an accident.
 
     `id` needs no rule here: after #15702 it is the MERGE key, so
     `node_from_row` has already projected it from the contract key.
@@ -933,32 +940,44 @@ def _apply_source_on_create_defaults(
     if not isinstance(url, str):
         url = ""
 
-    def _silent(column: str) -> bool:
-        # The record ROW must be silent about the column: a row that STATED a
-        # value the projection declined (e.g. an EPISODIC Source's declined
-        # name) must not get it back from a default.
-        return row.get(column) is None
+    def _silent(*columns: str) -> bool:
+        # The record ROW must be silent about the field: a row that STATED a
+        # value (in either the record-column or graph-property spelling) must
+        # not get it back from a default. Checked against every spelling so a
+        # raw row and a served (`node_from_row`) row answer the same question.
+        return all(row.get(column) is None for column in columns)
 
     if props.get("title") is None and _silent("title") and url:
         props["title"] = url
-    if (props.get("canonicalUrl") is None and _silent("canonical_url")
+    if (props.get("canonicalUrl") is None
+            and _silent("canonical_url", "canonicalUrl")
             and url and props.get("id") != url):
         from .source_identity import normalize_source_url
 
         props["canonicalUrl"] = normalize_source_url(url)
-    if props.get("urlAliases") is None and _silent("url_aliases") and url:
+    if (props.get("urlAliases") is None
+            and _silent("url_aliases", "urlAliases") and url):
         props["urlAliases"] = [url]
-    if props.get("contentHash") is None and _silent("content_hash"):
+    if (props.get("contentHash") is None
+            and _silent("content_hash", "contentHash")):
         props["contentHash"] = ""
-    if props.get("sourceKind") is None and _silent("source_kind"):
+    if props.get("sourceKind") is None and _silent("source_kind", "sourceKind"):
+        # Only `_mint_source_stub` (the TRUE arm) derives `agentSession` from
+        # the `session:` prefix; `_upsert_source` (the FALSE creator arm)
+        # defaults a silent kind to `document`.
         props["sourceKind"] = (
-            "agentSession" if url.startswith("session:") else "document"
+            "agentSession"
+            if stub_completion and url.startswith("session:")
+            else "document"
         )
-    if (url.startswith("session:") and props.get("is_episodic") is None
+    # `is_episodic` is written ONLY by `_mint_source_stub` (the TRUE arm); a
+    # creator `ON CREATE` never writes it, so the FALSE arm must not gain it.
+    if (stub_completion and url.startswith("session:")
+            and props.get("is_episodic") is None
             and _silent("is_episodic")):
         props["is_episodic"] = True
     if (not stub_completion and props.get("externalId") is None
-            and _silent("external_id")):
+            and _silent("external_id", "externalId")):
         props["externalId"] = ""
 
 
@@ -977,7 +996,8 @@ _ON_CREATE_ROW_RULES: dict[
 
 
 def fold_on_create_derived_default(
-    label: str, prop: str, value: Any, props: Mapping[str, Any]
+    label: str, prop: str, value: Any, props: Mapping[str, Any], *,
+    row: Mapping[str, Any] | None = None,
 ) -> bool:
     """Whether `value` is a declared row-derived ON CREATE default for `label`.
 
@@ -985,22 +1005,37 @@ def fold_on_create_derived_default(
     asymmetries without re-implementing the rule: the same declaration
     `node_from_row` applies answers whether the value matches what it would
     derive from `props`. A label with no rule answers False.
+
+    `row` is the RECORD side (its row columns, or the served map) and is the
+    ONLY thing `_silent` consults: a record that STATED the field is never
+    explained by a derived default. `props` is the merged context the rule
+    reads its inputs from (`url`, `id`). Passing the record row matters — the
+    previous merged-context-only reading made `_silent` vacuously true and
+    could report a cache missing an explicitly stated `title` as clean.
     """
     rule = _ON_CREATE_ROW_RULES.get(label)
     if rule is None:
         return False
     probe = dict(props)
     probe.pop(prop, None)
-    # Carry any stated discriminator from the merged context as the ROW marker,
-    # so a stub-completion row cannot have its suppressed creator-only defaults
-    # explained as fold defaults (#9710 review).
-    row: dict[str, Any] = {}
-    for marker_key in ("stub_completion", "_stub_completion", "stubCompletion"):
-        raw_marker = probe.get(marker_key)
-        if isinstance(raw_marker, bool):
-            row[marker_key] = raw_marker
-            break
-    rule(row, probe)
+    row_map: dict[str, Any] = {}
+    source_row = row if row is not None else {}
+    tail = source_row.get("props")
+    if isinstance(tail, Mapping):
+        row_map.update(tail)
+    for key, val in source_row.items():
+        if key != "props":
+            row_map[key] = val
+    # The marker may ride the row itself or (legacy callers that pass no row)
+    # the merged props; carry it onto the row context either way.
+    marker_keys = ("stub_completion", "_stub_completion", "stubCompletion")
+    if not any(isinstance(row_map.get(k), bool) for k in marker_keys):
+        for marker_key in marker_keys:
+            raw_marker = probe.get(marker_key)
+            if isinstance(raw_marker, bool):
+                row_map[marker_key] = raw_marker
+                break
+    rule(row_map, probe)
     return prop in probe and probe[prop] == value
 
 

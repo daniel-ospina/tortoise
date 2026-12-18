@@ -5005,13 +5005,17 @@ def _upsert_statement(
                         "THEN COALESCE(source.kind_concept_id, EXCLUDED.kind_concept_id) "
                         "ELSE source.kind_concept_id END")
             if column == "stub_completion":
-                # First stated arm wins: a row created as a creator (FALSE)
-                # must keep the live node's `version`/`externalId` even when a
-                # later capture record states TRUE, and a row that completed a
-                # stub (TRUE) must never flip back to a creator. NULL (not
-                # stated) yields to the first statement of the fact.
-                return ("stub_completion = COALESCE(source.stub_completion, "
-                        "EXCLUDED.stub_completion)")
+                # First stated arm wins, and an UNSTATED (NULL) legacy row
+                # KEEPS its unknown marker: a later capture record must not
+                # flip NULL -> TRUE and suppress creator-only defaults the
+                # legacy row's live node may hold (#9710 review). A creator
+                # arm (FALSE) is still adopted when the row has no statement
+                # of the fact yet; a stated TRUE/FALSE never flips.
+                return ("stub_completion = CASE "
+                        "WHEN source.stub_completion IS NOT NULL "
+                        "THEN source.stub_completion "
+                        "WHEN EXCLUDED.stub_completion IS FALSE THEN FALSE "
+                        "ELSE NULL END")
         return f"{column} = EXCLUDED.{column}"
 
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)

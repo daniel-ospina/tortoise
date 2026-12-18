@@ -3041,7 +3041,7 @@ def parity_difference(cache_props: Mapping[str, Any],
         # creator-only `externalId`, the `session:` prefix kind/flag) is the
         # cache reproducing the fold, not an invention.
         return fold_on_create_derived_default(
-            label, field_name, value, derived_context)
+            label, field_name, value, derived_context, row=record_props)
 
     unexplained: dict[str, Any] = {}
     explained: dict[str, Any] = {}

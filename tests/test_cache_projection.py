@@ -664,12 +664,19 @@ def test_the_source_discriminator_is_declared_excluded_not_guessed():
         "for session: refs) — a single constant here fabricates a kind; it is "
         "derived by the #9710 row rule instead"
     )
-    session_source = _node(
+    session_stub = _node(
+        "Source", {"url": "session:abc", "source_kind": None,
+                   "stub_completion": True})
+    assert session_stub.props["sourceKind"] == "agentSession", (
+        "a session stub completion whose record row is silent about "
+        "sourceKind did not get the prefix rule's agentSession (#9710)"
+    )
+    session_creator = _node(
         "Source", {"url": "session:abc", "source_kind": None,
                    "stub_completion": False})
-    assert session_source.props["sourceKind"] == "agentSession", (
-        "a session Source whose record row is silent about sourceKind did not "
-        "get the prefix rule's agentSession (#9710)"
+    assert session_creator.props["sourceKind"] == "document", (
+        "a creator-arm session Source got the stub-mint prefix rule; "
+        "`_upsert_source` defaults a silent kind to document (#9710)"
     )
     document_source = _node(
         "Source", {"url": "https://x.test/a", "source_kind": None,

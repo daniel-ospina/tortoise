@@ -71,14 +71,23 @@ def test_populated_source_row_preserves_every_explicit_value():
     assert props["is_episodic"] is explicit["is_episodic"]
 
 
-def test_a_session_source_row_gets_the_prefix_rule_kind_and_flag():
+def test_the_session_prefix_rule_applies_only_on_the_stub_completion_arm():
+    """`_mint_source_stub` (TRUE) writes `agentSession` + `is_episodic` for
+    a `session:` ref; `_upsert_source` (FALSE creator) writes neither — its
+    silent `sourceKind` default is `document` even for a `session:` URL and
+    it never writes `is_episodic`."""
     session_id = "session:s-parity-9710"
-    props = cp.node_from_row(
+    stub = cp.node_from_row(
+        "Source", {"id": "src_sess_9710", "url": session_id,
+                   "stub_completion": True, "props": {}}).props
+    assert stub["sourceKind"] == "agentSession"
+    assert stub["is_episodic"] is True
+
+    creator = cp.node_from_row(
         "Source", {"id": "src_sess_9710", "url": session_id,
                    "stub_completion": False, "props": {}}).props
-
-    assert props["sourceKind"] == "agentSession"
-    assert props["is_episodic"] is True
+    assert creator["sourceKind"] == "document"
+    assert "is_episodic" not in creator
 
 
 def test_a_stub_completion_row_does_not_gain_creator_only_defaults():
@@ -164,6 +173,41 @@ def test_a_document_created_row_does_not_gain_the_upsert_source_defaults():
     props = cp.node_from_row("Source", row).props
     assert "externalId" not in props
     assert "contentHash" not in props
+    # Nor the `title=url` copy `_upsert_source` writes: `_upsert_document`
+    # writes `title=coalesce($title, s.title)` with NO url fallback, so a
+    # title-less document's live node carries no title at all.
+    assert "title" not in props
+
+
+def test_parity_does_not_explain_a_record_STATED_title_as_a_derived_default():
+    """The #9710 parity explainer must consult the RECORD row's silence: a
+    record that explicitly states `title` / `canonical_url` cannot have the
+    cache's missing or contradictory value explained away as a fold default."""
+    from tortoise import record_serve as rs
+
+    url = "https://example.test/a"
+    # Cache lacks a title the record explicitly stated -> a real gap.
+    missing = rs.parity_difference(
+        {"id": "src_x", "url": url},
+        {"id": "src_x", "url": url, "title": url,
+         "stub_completion": False},
+        label="Source")
+    assert not missing.clean, missing.as_dict()
+    assert "title" in missing.invented, missing.as_dict()
+
+    # Cache derived canonicalUrl/sourceKind against a record that STATED
+    # different values -> unexplained, not explained.
+    divergent = rs.parity_difference(
+        {"id": "src_x", "url": url,
+         "canonicalUrl": normalize_source_url(url),
+         "sourceKind": "document"},
+        {"id": "src_x", "url": url,
+         "canonical_url": "https://explicit.example/other",
+         "source_kind": "web", "stub_completion": False},
+        label="Source")
+    assert not divergent.clean, divergent.as_dict()
+    assert "canonicalUrl" in divergent.unexplained_missing, divergent.as_dict()
+    assert "sourceKind" in divergent.unexplained_missing, divergent.as_dict()
 
 
 def test_creator_record_states_the_creator_arm_and_the_marker_is_sticky():
@@ -182,8 +226,11 @@ def test_creator_record_states_the_creator_arm_and_the_marker_is_sticky():
                   if s.sql.startswith("INSERT INTO public.source ("))
     bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
     assert bound["stub_completion"] is False
-    assert ("stub_completion = COALESCE(source.stub_completion, "
-            "EXCLUDED.stub_completion)") in upsert.sql
+    assert ("stub_completion = CASE "
+            "WHEN source.stub_completion IS NOT NULL "
+            "THEN source.stub_completion "
+            "WHEN EXCLUDED.stub_completion IS FALSE THEN FALSE "
+            "ELSE NULL END") in upsert.sql
 
     for forged in (
         {"type": "DocumentCreated", "ts": "2026-12-18T00:00:00Z",
