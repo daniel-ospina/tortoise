@@ -570,9 +570,9 @@ def _decision_node_role(node: Mapping[str, Any], goal_kinds: set[str]) -> str:
         return "goal"
     if lk in _CRITERION_KIND_NAMES or bare in _CRITERION_KIND_NAMES:
         return "criterion"
-    if str(node.get("layer") or "") == "Point":
-        return "claim"
-    return "criterion"
+    # #16673 review P2: unknown/generic entities are NOT criteria by default —
+    # only an explicit criterion-role kind (or a Goal) is classified as one.
+    return "claim"
 
 
 def _ro_resolve_entity(g: Any, entity_id: str) -> tuple[list[str], dict[str, Any]] | None:
@@ -2408,18 +2408,23 @@ def _collect_related_decisions(
         # business link (addresses, dependsOn, produces, causes, realises,
         # serves) from a cascade entity to an option that participates in a
         # Decision surfaces that Decision on the Goal.
-        "MATCH (n)-[:addresses|dependsOn|produces|causes|realises|serves]-(o) "
-        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "MATCH (n)-[r]-(o) "
+        "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
+        "'realises', 'serves'] "
+        "AND coalesce(n.id, n.eventId, n.url) IN $ids "
         "AND coalesce(o.is_operator, false) = false "
         "AND coalesce(o.id, o.eventId, '') <> '' "
         "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+        "WITH n, o "
         "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
         f"WHERE ({_DECISION_KIND_PREFILTER}) "
         "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, properties(e), "
         "       collect(DISTINCT coalesce(n.id, n.eventId, n.url)) AS via_ids "
         "UNION "
-        "MATCH (n)-[:addresses|dependsOn|produces|causes|realises|serves]-(e:Event) "
-        "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
+        "MATCH (n)-[r]-(e:Event) "
+        "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
+        "'realises', 'serves'] "
+        "AND coalesce(n.id, n.eventId, n.url) IN $ids "
         f"AND ({_DECISION_KIND_PREFILTER}) "
         "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, properties(e), "
         "       collect(DISTINCT coalesce(n.id, n.eventId, n.url)) AS via_ids "
@@ -2432,6 +2437,7 @@ def _collect_related_decisions(
         "AND coalesce(op.outdated, false) = false "
         "AND coalesce(o.id, o.eventId, '') <> '' "
         "AND o.id <> n.id AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+        "WITH n, o "
         "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
         f"WHERE ({_DECISION_KIND_PREFILTER}) "
         "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, properties(e), "
@@ -3153,7 +3159,7 @@ def decision_argument_graph(
             "argument_weight": argument_weight,
             "operator_id": rec["operator_id"],
             "mitigations": mits,
-            "signal_label": sig_label if argument_weight else None,
+            "signal_label": sig_label,
             "signal_weight": argument_weight,
         })
 
@@ -3227,7 +3233,9 @@ def decision_argument_graph(
     # the option through the argument graph, so surface it as an affected goal
     # too — and make sure it appears as a first-class graph node.
     for nid, anode in arg_nodes_by_id.items():
-        if _decision_node_role(anode, goal_kinds) == "goal" and nid not in seen_goals:
+        if (not anode.get("is_terminal")
+                and _decision_node_role(anode, goal_kinds) == "goal"
+                and nid not in seen_goals):
             seen_goals.add(nid)
             affected_goals.append(anode)
     for gnode in affected_goals:
@@ -3283,7 +3291,7 @@ def decision_argument_graph(
             ep_st = "measured"
             conf_val = round(float(conf), 4)
             b_label = f"{round(float(conf_val) * 100)}% scenario confidence"
-        options.append(_enrich_node({
+        opt_node = _enrich_node({
             **meta,
             "option_id": oid,
             "rank": row.get("rank"),
@@ -3293,7 +3301,13 @@ def decision_argument_graph(
             "belief_label": b_label,
             "basis": row.get("basis"),
             "signal_label": _weighted_option_signal(oid, edges),
-        }, "option"))
+        }, "option")
+        # #16673 review P2: ``options[].role`` has always been the PARTICIPATION
+        # role (considered/selected/rejected) — keep it for backward
+        # compatibility; the display role ("option") lives in ``node_role``.
+        opt_node["role"] = row.get("role")
+        opt_node["node_role"] = "option"
+        options.append(opt_node)
 
     nodes_out = [
         _enrich_node(node, _decision_node_role(node, goal_kinds))

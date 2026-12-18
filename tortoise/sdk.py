@@ -47874,6 +47874,32 @@ class TortoiseSDK:
                         "entity playing the criterion role) — omit it and pass "
                         "statement strings in evidence instead")
 
+        # Existing-entity evidence ids (``{"id": ...}``) get the same fail-closed
+        # existence check as options/criteria: a dangling id would otherwise be
+        # wired as an IMPL operator against a node that does not exist.
+        evidence_entity_ids = [
+            str(ev["id"]) for ev in evidence
+            if isinstance(ev, dict) and ev.get("id")
+        ]
+        if evidence_entity_ids:
+            _efound = {row[0] for row in proj.g.ro_query(
+                "MATCH (n) WHERE (n:Point OR n:Subject OR n:Object OR n:Event) "
+                "AND coalesce(n.id, n.eventId) IN $ids "
+                "RETURN coalesce(n.id, n.eventId)",
+                params={"ids": evidence_entity_ids},
+            ).result_set}
+            _emissing = [eid for eid in evidence_entity_ids if eid not in _efound]
+            if _emissing:
+                _rec_ev = self._lookup_nodes_in_record(
+                    _emissing, labels=("Point", "Subject", "Object", "Event"))
+                _efound |= set(_rec_ev)
+                _emissing = [eid for eid in evidence_entity_ids if eid not in _efound]
+            if _emissing:
+                raise ValueError(
+                    f"evidence names entities that do not exist: {_emissing}. "
+                    "An evidence entry may name an EXISTING entity by id or be "
+                    "a statement string to mint")
+
         # 1. The OPTION entities.
         _created_opt_label: str | None = None
         if option_entities is None:

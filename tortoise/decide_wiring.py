@@ -197,6 +197,16 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
         # above: never re-minted, never re-labelled.
         if isinstance(spec, dict) and spec.get("id"):
             node_id = str(spec["id"])
+            exists = bool(sdk._get_entity(node_id))
+            if not exists and hasattr(sdk, "_lookup_nodes_in_record"):
+                exists = bool(sdk._lookup_nodes_in_record(
+                    [node_id],
+                    labels=("Point", "Subject", "Object", "Event")))
+            if not exists:
+                raise ValueError(
+                    f"{pid} names an entity that does not exist: {node_id!r}. "
+                    "A criterion/finding may name an EXISTING entity by id, "
+                    "or be a text statement to mint")
             id_by_key[pid] = node_id
             say(f"  ✓ {pid} → {node_id} (existing entity)")
             continue

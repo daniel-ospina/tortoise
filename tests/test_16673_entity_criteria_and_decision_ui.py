@@ -10,6 +10,8 @@ Behavioral coverage for:
 """
 from __future__ import annotations
 
+import pytest
+
 
 def _count(sdk, label: str) -> int:
     rows = sdk._get_proj().g.ro_query(
@@ -211,12 +213,19 @@ def test_decision_argument_graph_structural_edges_roles_kinds_mechanisms_and_sou
             graph["decision"],
         ]
         for node in all_nodes:
-            assert node.get("role") in {"option", "criterion", "goal", "claim", "decision"}
+            assert node.get("role") in {
+                "option", "criterion", "goal", "claim", "decision",
+                "considered", "selected", "rejected",
+            }
             assert node.get("kind_label")
             assert "mechanism" in node
             assert isinstance(node.get("sources"), list)
         assert graph["decision"]["role"] == "decision"
-        assert all(opt["role"] == "option" for opt in graph["options"])
+        assert all(opt.get("node_role") == "option" for opt in graph["options"])
+        assert all(
+            opt.get("role") in {"considered", "selected", "rejected"}
+            for opt in graph["options"]
+        )
     finally:
         sdk.close()
 
@@ -272,5 +281,32 @@ def test_goal_cascade_projection_surfaces_structurally_linked_decisions(sdk_fact
         assert filed["decision_id"] in related2, (
             "Decision using the Goal as a criterion is not surfaced on that Goal"
         )
+    finally:
+        sdk.close()
+
+
+def test_nonexistent_entity_ids_fail_closed_with_value_error(sdk_factory):
+    """#16673 review P1: dangling existing-entity ids are refused, never wired."""
+    sdk = sdk_factory()
+    try:
+        from tortoise.decide_wiring import create_decision_nodes
+
+        missing = "does-not-exist-criterion-entity"
+
+        with pytest.raises(ValueError, match="do not exist"):
+            sdk.write_question(
+                ["Option A", "Option B"], [], 0, criteria_entities=[missing])
+
+        with pytest.raises(ValueError, match="do not exist"):
+            sdk.write_question(
+                ["Option A", "Option B"], [{"id": missing}], 0)
+
+        with pytest.raises(ValueError, match="does not exist"):
+            create_decision_nodes(
+                sdk,
+                {"opt:a": "Option A"},
+                {"crit:missing": {"id": missing}},
+                {},
+            )
     finally:
         sdk.close()
