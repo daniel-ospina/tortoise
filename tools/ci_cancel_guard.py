@@ -90,12 +90,16 @@ status/evidence is contradictory or unreadable all still REFUSE. Pinned by
 itself, and nothing in this repo cancelled a superseded `queued` predecessor, so
 tortoise#10905 reproduced for weeks with every instrument reporting it. The
 `sweep` mode reads the unfinished PR-event runs, pre-filters candidates from the
-LIST (an index only — every candidate is re-decided in full by `evaluate()` on a
-fresh single-run read inside the 60 s window before any POST), and calls the SAME
-gate. It is scheduled by `.github/workflows/ci-queue-health.yml --sweep --apply`
-every 20 minutes, bounded by `--max` per pass. ⛔ A candidate that has already
-settled is never selected; a run whose PR is MERGED or CLOSED, or whose branch is
-not owned by exactly one open PR, is REFUSED by clause 4 exactly as before.
+LIST — a superseded run of this repo on a branch owned by exactly one open PR,
+ONLY while a run of the same workflow+branch at that PR's LIVE head sits `pending`
+(waiting for the group) — and calls the SAME gate. It is scheduled by
+`.github/workflows/ci-queue-health.yml --sweep --apply` every 20 minutes, bounded
+by `--max` per pass. ⛔ The list is an index only: every candidate is re-decided by
+`evaluate()` on fresh single-run reads inside the 60 s window before any POST; a
+candidate that has already settled is never selected; a run whose PR is MERGED or
+CLOSED, or whose branch is not owned by exactly one open PR, is REFUSED by clause 4
+exactly as before; and a superseded run with NO live pending waiter is not offered
+(that is queue hygiene, not this wedge — see `sweep_candidates`).
 
 ⛔ THE `started_at` MISREADING WAS CROSS-CHECKED AT ALL THREE (#11045 item 3,
 2026-11-13). Only `tools/run_reaper.py` carried it, and it is fixed in the same
@@ -111,11 +115,11 @@ Usage:
   uv run python tools/ci_cancel_guard.py --self-test
 
   --apply        issue the cancel (default is a DRY RUN that only decides)
-  --sweep        judge every pre-filtered unresolved PR-event run (an index of
-                 candidates, not a decision) and act on each PERMIT; each run is
-                 re-decided in full by the same gate. Bounded by --max (default
-                 SWEEP_DEFAULT_MAX, ceiling SWEEP_MAX_CEILING) per pass.
-                 `--fake-elapsed` is refused with `--sweep`.
+  --sweep        judge every superseded predecessor that HOLDS a live head's pending
+                 run (an index of candidates, not a decision) and act on each
+                 PERMIT; each run is re-decided in full by the same gate. Bounded by
+                 --max (default SWEEP_DEFAULT_MAX, ceiling SWEEP_MAX_CEILING) per
+                 pass. `--fake-elapsed` is refused with `--sweep`.
   --max N        the number of candidate runs one --sweep pass may evaluate
   --repo         owner/name (default: this repo)
   --max-age S    the comparison window in seconds (default 60; do not raise it
@@ -666,6 +670,16 @@ def act_force_cancel(repo: str, run_id: int) -> tuple[int, str]:
 SWEEP_SETTLE_POLLS = 3
 SWEEP_SETTLE_SLEEP_S = 1.0
 
+#: The API's refusal for a run that cannot be cancelled at all — the frozen
+#: never-dispatched residue this repo measured (#12906): `/cancel` answers
+#: "Cannot cancel a workflow run that is completed" while the same id reads
+#: `status=queued`, or "has not been queued yet" (orgs/community#206436).
+#: That is a TERMINAL refusal, not a transient POST failure: it is recorded and
+#: reported, but it must not alarm as "a cancel POST failed" on every pass.
+_TERMINAL_CANCEL_REFUSAL_RE = re.compile(
+    r"cannot cancel a workflow run that is (?:completed|not in progress)"
+    r"|has not been queued yet", re.I)
+
 
 def _observed_run_status(repo: str, run_id: int) -> str | None:
     """The run's status read back, or None when the read failed/unreadable."""
@@ -693,18 +707,30 @@ def release(repo: str, run_id: int) -> dict[str, Any]:
     """Cancel a PERMITTED run and OBSERVE it settle, with a force-cancel fallback.
 
     Returns a record of what was DONE and what was SEEN: `post_rc` is the `/cancel`
-    POST's result (`0` accepted), `force_cancel_rc` the fallback's (or None when not
-    needed), `final_status` the run status read back, and `settled` whether the run
-    was observed `completed`. ⛔ `settled` — not the 202 — is the outcome, because
-    `/cancel` on a queued run returns 202 without landing (#10760).
+    POST's result (`0` accepted), `terminal_refusal` says the API answered that the
+    run cannot be cancelled at all (the frozen residue), `force_cancel_rc` the
+    fallback's (or None when not needed), `final_status` the run status read back,
+    `settled` whether the run was observed `completed`, and `unreadable` when a
+    status read after an accepted cancel could not be performed. ⛔ `settled` —
+    not the 202 — is the outcome, because `/cancel` on a queued run returns 202
+    without landing (#10760). ⛔ BOTH POSTs are transport-guarded: `_gh` raises
+    `Unreadable` on a timeout/OSError, and one stalled POST must not abort the
+    whole pass and discard its audit record (the single-run path guards `act` the
+    same way).
     """
-    rc, detail = act(repo, run_id)
     rec: dict[str, Any] = {
-        "post_rc": rc, "post_detail": detail,
+        "post_rc": None, "post_detail": "", "terminal_refusal": False,
         "force_cancel_rc": None, "force_cancel_detail": "",
-        "final_status": None, "settled": False,
+        "final_status": None, "settled": False, "unreadable": False,
     }
+    try:
+        rc, detail = act(repo, run_id)
+    except Unreadable as exc:  # a transport failure on the POST itself
+        rc, detail = 1, str(exc)
+    rec["post_rc"] = rc
+    rec["post_detail"] = detail
     if rc != 0:
+        rec["terminal_refusal"] = bool(_TERMINAL_CANCEL_REFUSAL_RE.search(detail or ""))
         return rec
     status = _settle(repo, run_id)
     if status == "completed":
@@ -713,14 +739,23 @@ def release(repo: str, run_id: int) -> dict[str, Any]:
         return rec
     if status is None:
         # The read surface is unreadable: never escalate to /force-cancel on a run
-        # whose state cannot be observed. Reported as unsettled, nothing more.
-        rec["final_status"] = None
+        # whose state cannot be observed. Reported as unreadable, never as done.
+        rec["unreadable"] = True
         return rec
-    frc, fdetail = act_force_cancel(repo, run_id)
+    try:
+        frc, fdetail = act_force_cancel(repo, run_id)
+    except Unreadable as exc:
+        frc, fdetail = 1, str(exc)
     rec["force_cancel_rc"] = frc
     rec["force_cancel_detail"] = fdetail
     if frc == 0:
         status = _settle(repo, run_id)
+        if status is None:
+            rec["unreadable"] = True
+    else:
+        # The run may have COMPLETED between the last read and this POST: a non-2xx
+        # on a run that is already completed is not a cancel failure.
+        status = _observed_run_status(repo, run_id)
     rec["final_status"] = status
     rec["settled"] = status == "completed"
     return rec
@@ -772,47 +807,91 @@ def read_unfinished_pr_runs(repo: str) -> tuple[list[dict[str, Any]], bool]:
     return rows, truncated
 
 
+def _owning_pr(row: dict[str, Any],
+               prs: dict[tuple[str, str], list[tuple[int, str]]],
+               repo: str) -> tuple[str, int, str] | None:
+    """(branch, PR number, live PR head) for a feed row owned by ONE open PR.
+
+    FAIL-CLOSED, from the LIST row + the open-PR map (an INDEX only — never a
+    decision): the head repository must be THIS repo, the head an OID, the branch
+    must map to exactly one open PR with no unkeyable sentinel row, and that PR's
+    head must be a valid OID. Anything else is None.
+    """
+    branch = row.get("head_branch")
+    sha = row.get("head_sha")
+    if not isinstance(branch, str) or not branch or not isinstance(sha, str):
+        return None
+    if not _OID_RE.match(sha.strip()):
+        return None
+    hrepo = row.get("head_repository")
+    full = hrepo.get("full_name") if isinstance(hrepo, dict) else None
+    if not isinstance(full, str) or full.lower() != repo.lower():
+        return None
+    if prs.get(("", branch)):
+        return None
+    entries = prs.get((repo.lower(), branch), [])
+    if len(entries) != 1:
+        return None
+    pr_number, pr_sha = entries[0]
+    if not isinstance(pr_sha, str) or not _OID_RE.match(pr_sha.strip()):
+        return None
+    return branch, pr_number, pr_sha
+
+
 def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list[tuple[int, str]]],
                      repo: str) -> list[dict[str, Any]]:
-    """Pre-filter the feed rows to runs that MAY be superseded. FAIL-CLOSED.
+    """The runs to judge: superseded predecessors HOLDING a live head's pending run.
 
-    This selects which runs `evaluate()` will judge — it does not decide. A row is
-    offered only when its own list fields show a plausible supersession:
-      * `event` in SWEEP_EVENTS;
-      * `status` in CANCELLABLE_STATUSES;
-      * a non-empty string `head_branch`, an OID `head_sha`, and a
-        `head_repository.full_name` equal to this repo (a foreign head is refused);
-      * the branch maps to EXACTLY ONE open PR (no sentinel/unkeyable row) whose
-        head is a valid OID that DIFFERS from the row's head_sha.
-    `evaluate()` re-checks all of it from fresh single-run reads; a row this filter
-    drops is simply not judged (the next pass re-reads the feed).
+    ⛔ TARGETED AT #10905'S WEDGE, NOT GENERAL QUEUE HYGIENE. The failure this sweep
+    exists to clear is a live head's run stuck `pending` (waiting for its concurrency
+    group) behind an earlier head's run on the same workflow+branch. So a row is
+    offered only when BOTH hold, from the list rows + the open-PR map (an INDEX —
+    `evaluate()` re-decides every candidate from fresh single-run reads):
+      1. the row is a PR-event run, status in CANCELLABLE_STATUSES, of this repo, on
+         a branch owned by EXACTLY ONE open PR, and its head_sha DIFFERS from that
+         PR's live head (superseded); AND
+      2. there is a row in the `pending` leg of the SAME workflow name + branch whose
+         head_sha IS that PR's live head — the live head's run waiting for the group.
+    A merely superseded run with NO live pending waiter is NOT offered: it costs a
+    queue slot, not the required check (agent-infra's `ci-queue-hygiene.sh` owns the
+    whole-queue supersession sweep), and offering it here let an uncancellable
+    residue (the zero-job runs `/cancel` refuses, #12906) occupy the whole `--max`
+    budget on every pass without ever reaching the real holder.
     """
+    live_pending: set[tuple[str, str]] = set()
+    for row in rows:
+        if row.get("status") != "pending" or row.get("event") not in SWEEP_EVENTS:
+            continue
+        owned = _owning_pr(row, prs, repo)
+        if owned is None:
+            continue
+        branch, _pr, pr_head = owned
+        if row["head_sha"].strip().lower() != pr_head.strip().lower():
+            continue
+        name = row.get("name")
+        if isinstance(name, str) and name:
+            live_pending.add((name, branch))
     out: list[dict[str, Any]] = []
+    seen: set[int] = set()
     for row in rows:
         rid = row.get("id")
-        if type(rid) is not int:
+        if type(rid) is not int or rid in seen:
             continue
         if row.get("event") not in SWEEP_EVENTS:
             continue
         status = row.get("status")
         if not isinstance(status, str) or status not in CANCELLABLE_STATUSES:
             continue
-        branch = row.get("head_branch")
-        sha = row.get("head_sha")
-        if not isinstance(branch, str) or not branch or not isinstance(sha, str):
+        owned = _owning_pr(row, prs, repo)
+        if owned is None:
             continue
-        hrepo = row.get("head_repository")
-        full = hrepo.get("full_name") if isinstance(hrepo, dict) else None
-        if not isinstance(full, str) or full.lower() != repo.lower():
+        branch, _pr, pr_head = owned
+        if row["head_sha"].strip().lower() == pr_head.strip().lower():
             continue
-        entries = prs.get((repo.lower(), branch), [])
-        if len(entries) != 1 or prs.get(("", branch)):
+        name = row.get("name")
+        if not isinstance(name, str) or (name, branch) not in live_pending:
             continue
-        pr_sha = entries[0][1]
-        if not _OID_RE.match(pr_sha.strip()) or not _OID_RE.match(sha.strip()):
-            continue
-        if sha.strip().lower() == pr_sha.strip().lower():
-            continue
+        seen.add(rid)
         out.append(row)
     out.sort(key=lambda r: (str(r.get("created_at") or chr(0x10FFFF)), r["id"]))
     return out
@@ -850,8 +929,13 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         if verdict == "PERMIT" and apply:
             rel = release(repo, run_id)
             rec.update(rel)
-            rec["applied"] = rel.get("post_rc") == 0
-            if rel.get("post_rc") != 0 or rel.get("force_cancel_rc") not in (None, 0):
+            rec["applied"] = rel.get("post_rc") == 0 and not rel.get("unreadable")
+            if rel.get("unreadable"):
+                saw_unreadable = True
+            if rel.get("post_rc") != 0:
+                if not rel.get("terminal_refusal"):
+                    post_failed = True
+            elif rel.get("force_cancel_rc") not in (None, 0) and not rel.get("settled"):
                 post_failed = True
         records.append(rec)
     payload = {
@@ -872,7 +956,9 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         tail = ""
         if r.get("verdict") == "PERMIT" and apply:
             tail = (f" — POST rc={r.get('post_rc')}, settled={r.get('settled')}, "
-                    f"final={r.get('final_status')}, force_cancel_rc={r.get('force_cancel_rc')}")
+                    f"final={r.get('final_status')}, force_cancel_rc={r.get('force_cancel_rc')}"
+                    + (", terminal_refusal" if r.get("terminal_refusal") else "")
+                    + (", unreadable" if r.get("unreadable") else ""))
         lines.append(f"  run {r['run']}: {r.get('verdict')} — {r.get('why', '')}{tail}")
     text = "\n".join(lines)
     if as_json:

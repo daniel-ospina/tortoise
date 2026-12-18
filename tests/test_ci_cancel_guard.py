@@ -71,6 +71,8 @@ if argv[:3] == ["api", "-X", "POST"] and (argv[3].endswith("/cancel")
                                                  or argv[3].endswith("/force-cancel")):
     if argv[3].endswith("/cancel") and os.path.exists(os.path.join(fx, "cancel.fail")):
         emit("HTTP 403: Resource not accessible by integration", 1)
+    if argv[3].endswith("/cancel") and os.path.exists(os.path.join(fx, "cancel.terminal")):
+        emit("HTTP 409: Cannot cancel a workflow run that is completed", 1)
     if argv[3].endswith("/force-cancel") and os.path.exists(os.path.join(fx, "force.fail")):
         emit("HTTP 409: not cancellable", 1)
     fname = "forcecancelled.ids" if argv[3].endswith("/force-cancel") else "cancelled.ids"
@@ -91,6 +93,9 @@ if argv[:1] == ["api"] and "/actions/runs/" in argv[1]:
         p = os.path.join(fx, fname)
         return open(p).read().split() if os.path.exists(p) else []
     if isinstance(data, dict):
+        if (os.path.exists(os.path.join(fx, "run.unreadable-after-cancel"))
+                and rid in _ids("cancelled.ids")):
+            emit("HTTP 502", 1)
         if rid in _ids("forcecancelled.ids") or (
                 rid in _ids("cancelled.ids")
                 and os.path.exists(os.path.join(fx, "complete-on-cancel"))):
@@ -1168,11 +1173,17 @@ def _seed_sweep(fixture, rows_queued, rows_pending=()):
                                         "workflow_runs": list(rows_pending)})
 
 
+def _live_pending(row_id=5900, branch="surface-containers"):
+    """The live head's run sitting `pending` — the waiter a holder is blocking."""
+    return _run_row(row_id, sha=PR_HEAD_MOVED, branch=branch, status="pending")
+
+
 def test_sweep_cancels_only_the_superseded_holder_and_never_the_current_head(fixture):
-    """#10905: the superseded QUEUED holder is cancelled; the live head is not."""
+    """#10905: the superseded QUEUED holder of a live pending run is cancelled; the
+    live head is not."""
     fixture.apply("prs.json", pr(PR_HEAD_MOVED))
     _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD),
-                          _run_row(5002, sha=PR_HEAD_MOVED)])
+                          _run_row(5002, sha=PR_HEAD_MOVED)], [_live_pending()])
     fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
     fixture.apply("run-5002.json", dict(_run_meta(sha=PR_HEAD_MOVED), id=5002))
     fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
@@ -1186,9 +1197,59 @@ def test_sweep_cancels_only_the_superseded_holder_and_never_the_current_head(fix
     assert fixture.cancelled() == ["5001"]
 
 
-def test_sweep_dry_run_posts_nothing(fixture):
+def test_sweep_skips_a_superseded_run_with_no_live_pending_waiter(fixture):
+    """A merely superseded queued run is queue hygiene, not this wedge: offering it
+    would let the uncancellable zero-job residue (#12906) eat the whole --max budget."""
     fixture.apply("prs.json", pr(PR_HEAD_MOVED))
     _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)])
+    fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
+    fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["candidates"] == 0, payload
+    assert payload["evaluated"] == 0
+    assert fixture.cancelled() == []
+
+
+def test_sweep_treats_a_terminal_cancel_refusal_as_reported_not_a_post_failure(fixture):
+    """#12906: a frozen run's `/cancel` answers \"Cannot cancel a workflow run that is
+    completed\". That is terminal, not a failed POST — exit 1 plus a warning every
+    pass for a run nobody can cancel is the alarm that hides a real failure."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
+    fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
+    fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
+    fixture.touch("cancel.terminal")
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    rec = json.loads(r.stdout)["records"][0]
+    assert rec["verdict"] == "PERMIT"
+    assert rec["post_rc"] == 1
+    assert rec["terminal_refusal"] is True
+    assert rec["applied"] is False
+
+
+def test_sweep_reports_an_unreadable_settle_as_a_fail_closed_abstention(fixture):
+    """A cancel accepted, then the status read fails: the run's state is UNKNOWN
+    and may still hold the group — exit 2 and never `cancelled`."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
+    fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
+    fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
+    fixture.touch("run.unreadable-after-cancel")
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 2, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    rec = payload["records"][0]
+    assert rec["unreadable"] is True
+    assert rec["applied"] is False
+    assert payload["cancelled"] == []
+
+
+def test_sweep_dry_run_posts_nothing(fixture):
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
     fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
     fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
     r = guard(fixture, "--sweep", "--json")
@@ -1203,7 +1264,7 @@ def test_sweep_re_decides_each_candidate_from_a_fresh_single_run_read(fixture):
     """The feed is an INDEX, never a decision: a row that looked superseded in the
     list but whose re-read shows the PR's current head must not be cancelled."""
     fixture.apply("prs.json", pr(PR_HEAD_MOVED))
-    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)])
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
     # the single-run read disagrees with the list: it IS the PR's current head
     fixture.apply("run-5001.json", dict(_run_meta(sha=PR_HEAD_MOVED), id=5001))
     fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
@@ -1232,7 +1293,7 @@ def test_sweep_force_cancels_when_cancel_does_not_settle(fixture):
     """Measured remedy (#9955/#11126): a queued run's `/cancel` returns 202 and does
     not land, so the sweep observes the run and falls back to `/force-cancel`."""
     fixture.apply("prs.json", pr(PR_HEAD_MOVED))
-    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)])
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
     fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
     fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
     r = guard(fixture, "--sweep", "--apply", "--json")
@@ -1245,10 +1306,42 @@ def test_sweep_force_cancels_when_cancel_does_not_settle(fixture):
     assert (fixture.dir / "forcecancelled.ids").read_text().split() == ["5001"]
 
 
+def test_release_survives_a_post_transport_failure_and_a_force_cancel_race(monkeypatch):
+    """Two P2/P3 review findings on `release()`:
+
+    * `_gh` raises `Unreadable` on a transport failure; a bare `act()` let one
+      stalled POST abort the whole sweep and discard its audit record.
+    * a `/force-cancel` answering non-2xx because the run completed between the
+      last read and the POST is not a cancel failure.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ccg_release", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def boom(repo, run_id):
+        raise mod.Unreadable("gh api: timed out")
+
+    monkeypatch.setattr(mod, "act", boom)
+    rec = mod.release("o/r", 123)
+    assert rec["post_rc"] == 1 and "timed out" in rec["post_detail"]
+    assert rec["settled"] is False and rec["terminal_refusal"] is False
+
+    monkeypatch.setattr(mod, "act", lambda repo, run_id: (0, ""))
+    monkeypatch.setattr(mod, "_settle", lambda repo, run_id: "queued")
+    monkeypatch.setattr(mod, "act_force_cancel", lambda repo, run_id: (1, "HTTP 409"))
+    monkeypatch.setattr(mod, "_observed_run_status", lambda repo, run_id: "completed")
+    rec = mod.release("o/r", 123)
+    assert rec["force_cancel_rc"] == 1
+    assert rec["settled"] is True and rec["final_status"] == "completed"
+
+
 def test_sweep_bound_by_max_and_usage_errors(fixture):
     fixture.apply("prs.json", pr(PR_HEAD_MOVED))
     _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD, created="2026-12-18T19:00:00Z"),
-                          _run_row(5003, sha=HEAD_OLD, created="2026-12-18T20:00:00Z")])
+                          _run_row(5003, sha=HEAD_OLD, created="2026-12-18T20:00:00Z")],
+                [_live_pending()])
     for rid in (5001, 5003):
         fixture.apply(f"run-{rid}.json", dict(_run_meta(sha=HEAD_OLD), id=rid))
         fixture.apply(f"jobs-{rid}.json", {"total_count": 0, "jobs": []})

@@ -261,7 +261,8 @@ jobs:
       # ZERO jobs, `python-ci-gate` never materialises, and the rail refuses the
       # head forever. Nothing in this repo cancelled that predecessor before this
       # step. `--sweep` runs the SAME gate (tools/ci_cancel_guard.py) over the
-      # unfinished PR-event runs, bounded to 5 candidates per pass: the feed is
+      # superseded predecessors that HOLD a live head's pending run, bounded to 5
+      # candidates per pass: the feed is
       # only an index and every candidate is re-decided from fresh single-run
       # reads inside the 60 s window before any POST. A run whose job list carries
       # unfinished started work is REFUSED; a superseded run whose completed
