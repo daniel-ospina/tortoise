@@ -2370,8 +2370,11 @@ class RecordWriter:
             # Seeding shares the record transaction (#15783). If provisioning
             # cannot start (e.g. a handle without a cursor), still run replay
             # so an invalid plan can report plan_refused. A database error
-            # during seeding can abort this transaction. Subsequent SQL then
-            # fails and the caller sees write_failed.
+            # during seeding aborts this transaction, so replay cannot commit:
+            # the seed error itself is re-raised (never a replay into the
+            # downstream 25P02), which keeps its real cause on the failure
+            # counter and lets retryable seed aborts (40001/40P01/57014) reach
+            # the bounded retry (#15094).
             #
             # #16502: seeding now runs for EVERY way a target reaches the seam
             # — default connect, a custom ``connect`` hook AND an explicit
@@ -2413,7 +2416,20 @@ class RecordWriter:
                     org_id, graph_id, seed_exc,
                 )
             except Exception as seed_exc:
-                # Provisioning is best-effort; the write below is what this call is FOR.
+                if _seed_failure_aborted_transaction(seed_exc):
+                    # The shared transaction is aborted; replay would only
+                    # raise a masking 25P02. Propagate the real failure so the
+                    # counter names it and a retryable abort is retried.
+                    _logger.warning(
+                        "SKOS Type Scheme seeding aborted the record "
+                        "transaction for %s/%s (%s: %s) — the write reports "
+                        "this cause instead of the masked "
+                        "InFailedSqlTransaction/25P02 a replay would raise",
+                        org_id, graph_id, type(seed_exc).__name__, seed_exc,
+                    )
+                    raise
+                # Provisioning is best-effort; the write below is what this
+                # call is FOR, and a pre-SQL seed failure has aborted nothing.
                 _logger.warning(
                     "SKOS Type Scheme seeding did not run for %s/%s (%s: %s) "
                     "— the record write proceeds, and the vocabulary is "
@@ -4286,6 +4302,35 @@ def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
         return monitoring.record_write_failure_cause(exc, depth=depth)
     except Exception:  # noqa: BLE001, RUF100 — a failing message must not mask the failure
         return None
+
+
+def _seed_failure_aborted_transaction(exc: BaseException) -> bool:
+    """Did this seeding failure come from SQL that aborted the record txn?
+
+    Seeding shares the record transaction (#15783 / #16502), and PostgreSQL
+    aborts a transaction on the first statement error. A seeding failure that
+    carries a driver SQLSTATE (``pgcode``/``sqlstate``, read from the chain —
+    never the message) therefore means the shared transaction is aborted and
+    replay cannot commit. Re-running replay there only raises the downstream
+    ``InFailedSqlTransaction/25P02`` (the ``set_config`` prologue), which masks
+    the real seed error on the failure counter and bypasses
+    :func:`_retryable_cause` (#15094).
+
+    A seed failure without a SQLSTATE (e.g. ``_SeedConnectionUnsupported`` or a
+    pre-SQL plan/manifest error) has not aborted anything, so the write still
+    runs replay and an invalid plan can report ``plan_refused`` (the #15783
+    owner decision: a seed failure before SQL may still allow plan evaluation).
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(seen) <= 8:
+        seen.add(id(current))
+        code = (getattr(current, "pgcode", None)
+                or getattr(current, "sqlstate", None))
+        if isinstance(code, str) and code:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
