@@ -11259,9 +11259,29 @@ _TEMPORAL_FRAME_NOUNS = (
 _AS_FRAME_PREPOSITIONS = ("of", "at", "per")
 _AS_PREDICATIVE_DETERMINERS = ("its", "our", "their", "his", "her", "my",
                              "your")
+#: Verbs that select a ROLE phrase (`chose X as its delivery partner`). Only
+#: a role-selecting verb licenses `as <possessive>` to be neutralised; a
+#: clause-level `as our build passes` stays the #5139 connective.
+_AS_ROLE_VERBS = (
+    "choose", "chooses", "chose", "chosen", "choosing",
+    "select", "selects", "selected", "selecting",
+    "name", "names", "named", "naming",
+    "regard", "regards", "regarded", "regarding",
+    "appoint", "appoints", "appointed", "appointing",
+    "designate", "designates", "designated",
+    "serve", "serves", "served", "serving",
+    "act", "acts", "acted", "acting",
+    "use", "uses", "used", "using",
+    "hire", "hires", "hired", "elect", "elects", "elected",
+    "revert", "reverts", "reverted", "return", "returns", "returned",
+    "switch", "switches", "switched", "promote", "promotes", "promoted",
+    "treat", "treats", "treated", "recognise", "recognised",
+    "recognize", "recognized", "keep", "keeps", "kept",
+)
 _AS_FRAME_RE = re.compile(
     r"\bas\s+(?=(?:" + "|".join(_AS_FRAME_PREPOSITIONS) + r")\b)")
-_AS_PREDICATIVE_RE = re.compile(
+_AS_ROLE_PREDICATIVE_RE = re.compile(
+    r"(\b(?:" + "|".join(_AS_ROLE_VERBS) + r")\b[^.;!?]{0,60}?)"
     r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\b)")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
     r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b)")
@@ -11280,7 +11300,7 @@ def _clause_connectives(content: str) -> str:
     """
     text = _canonicalise_coordinations(_norm(content))
     text = _AS_FRAME_RE.sub("zzframe ", text)
-    text = _AS_PREDICATIVE_RE.sub("zzframe ", text)
+    text = _AS_ROLE_PREDICATIVE_RE.sub(r"\1zzframe ", text)
     text = _FOR_TEMPORAL_FRAME_RE.sub("zzframe ", text)
     return text
 
@@ -12043,7 +12063,13 @@ def _marker_scope(content: str, *, fold_pronouns: bool = False,
             # Kept in position, and checked BEFORE the frame stop set: several
             # relative days are frame words, so a marker on one of two dates
             # would otherwise vanish ("we ship today, not tomorrow" vs its
-            # mirror) — the difference a date-word set cannot see.
+            # mirror) — the difference a date-word set cannot see. A ONE-SIDED
+            # fold-frame date (`today`) is not a marker-attachment change
+            # (#14691 review).
+            if shared_content is not None and t in _FOLD_DATE_FRAME:
+                ident = _apostrophe_free(_deaccent(t))
+                if ident not in shared_content:
+                    continue
             out.append(t)
             continue
         if fold_pronouns and t in _FOLD_NEUTRAL_PRONOUNS:
@@ -12099,7 +12125,10 @@ def _marker_operands(content: str) -> list[list[str]]:
     """The content tokens governed by each marker, per clause (#14691)."""
     out: list[list[str]] = []
     for clause in _split_marker_clauses(_norm(content)):
-        seq = _guard_token_seq(clause)
+        # Flatten internal separators (`so-long-as`, `in_case`, zero-width
+        # marks) the same way `_condition_markers` does, so a hyphenated
+        # multi-word phrase still matches and its operand is compared.
+        seq = _guard_token_seq(_flat_words(clause))
         i = 0
         while i < len(seq):
             span = 0
@@ -12293,13 +12322,19 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # paraphrase may reorder freely — "backpressure control is missing from
     # the ingest queue" and "the ingest queue is missing backpressure
     # control" are one claim, and #4652 pins that they fold.
-    if (neg_a or neg_b or con_a or con_b) \
-            and (_marker_scope(a, fold_pronouns=fold_pronouns,
-                               shared_content=content_a & content_b)
-                 != _marker_scope(b, fold_pronouns=fold_pronouns,
-                                  shared_content=content_a & content_b)
-                 or _marker_operand_substituted(a, b)):
-        out.add("scope")
+    if neg_a or neg_b or con_a or con_b:
+        # A one-sided fold-frame date (`today`) is ignored, but a SHARED one
+        # (the marker-attachment pin `today, not tomorrow` vs its mirror)
+        # stays in position so the inversion still differs.
+        _shared_scope = (content_a & content_b) | (
+            (set(_date_tokens(a)) & set(_date_tokens(b)))
+            & _FOLD_DATE_FRAME)
+        if (_marker_scope(a, fold_pronouns=fold_pronouns,
+                          shared_content=_shared_scope)
+                != _marker_scope(b, fold_pronouns=fold_pronouns,
+                                 shared_content=_shared_scope)
+                or _marker_operand_substituted(a, b)):
+            out.add("scope")
     return frozenset(out)
 
 

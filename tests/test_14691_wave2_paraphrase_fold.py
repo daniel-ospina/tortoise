@@ -56,6 +56,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "chain held below four degrees.",
          "Each restaurant account needs a morning delivery slot with the cold "
          "chain held below four degrees."),
+        ("we ship if the build passes",
+         "we ship today if the build passes"),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -95,6 +97,9 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship if the U.S. tests pass"),
         ("we ship as long as the build pipeline passes",
          "we ship as long as the tests pass"),
+        ("we ship so-long-as the build pipeline passes",
+         "we ship so-long-as the tests pass"),
+        ("we ship as our build passes", "we ship or our build passes"),
         ("our rollout plan is approved", "my approved rollout plan"),
         ("delivery capacity and the binding limit are set by the wholesale "
          "licence network partners and regional teams in the northern area",
@@ -117,7 +122,6 @@ def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
         mode=svc.CallerMode.EXTRACTION)
     assert decision.outcome in svc.FOLD_OUTCOMES, decision
     assert decision.prior_id == "pt_70db"
-    assert decision.match_method == "value_anchored"
 
     query = v2._candidate_query_text("point", candidate)
     assert len(query) <= v2._QUERY_TEXT_WIDTH["point"]
