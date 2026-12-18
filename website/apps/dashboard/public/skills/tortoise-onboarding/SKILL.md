@@ -590,15 +590,21 @@ are written by the product's own installer, so prefer it over hand-editing:
 
 **Preferred (OAuth, no API key — #16780):**
 
+Add the credential-free entry to `$HERMES_HOME/config.yaml` (Hermes docs
+`user-guide/features/mcp`) — Tier 1 installs no plugin, hook or key:
+
+```yaml
+mcp_servers:
+  tortoise:
+    url: "https://api.premiselabs.co/mcp"
+    auth: oauth
+```
+
+Then install the three reusable skills into `$HERMES_HOME/skills` (Hermes' own
+"primary directory and source of truth" for skills, docs
+`user-guide/features/skills`):
+
 ```bash
-# Writes mcp_servers.tortoise (auth: oauth, no credential) and the plugin at
-# $HERMES_HOME/plugins/tortoise-volunteer/ — the tools, and the capture half
-# stays INERT until enabled below (Hermes plugins are opt-in).
-# It does NOT install the reusable skills; that is the step below.
-tortoise install hermes
-# The three reusable capabilities, into $HERMES_HOME/skills (Hermes' own
-# "primary directory and source of truth" for skills, docs
-# user-guide/features/skills):
 curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
 ```
 
@@ -610,8 +616,8 @@ environment or `MCP_TORTOISE_API_KEY` from `$HERMES_HOME/.env` (never paste the
 key into `config.yaml`). Then install and enable the plugin:
 
 ```bash
-# Writes the MCP entry only when the config has none of ours — an entry that is
-# already ours is left exactly as it is:
+# Writes the tortoise-volunteer plugin; it writes the MCP entry only when the
+# config has none of ours — an existing OAuth entry is left exactly as it is:
 tortoise record on --harness hermes
 # Hermes plugins are opt-in: without enabling it the plugin is only discovered,
 # never loaded:
