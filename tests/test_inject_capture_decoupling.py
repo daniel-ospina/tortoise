@@ -96,7 +96,7 @@ class TestClaudeAndCodexDefaultOnAndDecoupling:
         monkeypatch.setattr(Path, "home", lambda: home)
         monkeypatch.delenv("CODEX_HOME", raising=False)
 
-        assert hook_install.contract_version(hook_install.get_layout("codex")) == 7
+        assert hook_install.contract_version(hook_install.get_layout("codex")) == 8
         res = capture_install.install_capture("codex", home=home)
         assert res.ok and res.changed
         assert (codex_dir / "hooks" / "tortoise-session-end.sh").is_file()

@@ -1,4 +1,4 @@
-# tortoise-hook-version: 7
+# tortoise-hook-version: 8
 # Tortoise SessionStart install-probe hook for Codex on Windows (#16781).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -31,8 +31,15 @@ try {
         try { [void]($raw | ConvertFrom-Json) } catch { }
     }
 
+    # CO-SOURCE (#2369 D1.1): one identity = one source chain. An env key
+    # takes its URL from the env (else the hosted default) and never reads
+    # the store; a FILE-sourced key takes its URL from that SAME file (else
+    # the hosted default) and ignores TORTOISE_API_URL — a poisoned env URL
+    # must never redirect a stored key to an attacker host. A blank/
+    # whitespace env key is treated as unset, as the CLI resolver does.
     $apiKey = $env:TORTOISE_API_KEY
-    $apiUrl = $env:TORTOISE_API_URL
+    if ($apiKey -and -not $apiKey.Trim()) { $apiKey = $null }
+    $apiUrl = $null
 
     $homeDir = $HOME
     if (-not $homeDir) {
@@ -43,11 +50,16 @@ try {
         $credPath = Join-Path (Join-Path $homeDir '.tortoise') 'credentials.json'
     }
 
-    if ((-not $apiKey -or -not $apiUrl) -and $credPath -and (Test-Path -LiteralPath $credPath)) {
+    if ($apiKey) {
+        $apiUrl = $env:TORTOISE_API_URL
+    } elseif ($credPath -and (Test-Path -LiteralPath $credPath)) {
         try {
             $cred = Get-Content -LiteralPath $credPath -Raw -ErrorAction Stop | ConvertFrom-Json
-            if (-not $apiKey -and $cred.api_key) { $apiKey = [string]$cred.api_key }
-            if (-not $apiUrl -and $cred.api_url) { $apiUrl = [string]$cred.api_url }
+            $storedKey = [string]$cred.api_key
+            if ($storedKey -and $storedKey.Trim()) {
+                $apiKey = $storedKey
+                $apiUrl = [string]$cred.api_url
+            }
         } catch { }
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 7
+# tortoise-hook-version: 8
 # Tortoise SessionStart install-probe hook for Codex CLI/Desktop (#16781).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation

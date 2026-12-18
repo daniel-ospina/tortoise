@@ -221,8 +221,8 @@ def test_codex_ps1_companion_needs_no_exec_bit(tmp_path, monkeypatch):
 
 def test_windows_ps1_companion_declares_the_same_contract_and_probe():
     text = CODEX_START_PS1.read_text(encoding="utf-8")
-    assert text.startswith("# tortoise-hook-version: 7\n")
-    assert hook_install.read_hook_version(CODEX_START_PS1) == 7
+    assert text.startswith("# tortoise-hook-version: 8\n")
+    assert hook_install.read_hook_version(CODEX_START_PS1) == 8
     # Assert against EXECUTABLE lines only: the header comments also mention
     # the payload, endpoint and credential names, so a substring check over
     # the whole file stays green even when the body sends the wrong harness
@@ -234,6 +234,12 @@ def test_windows_ps1_companion_declares_the_same_contract_and_probe():
     assert "/v1/sessions/install-probe" in code
     assert "$env:TORTOISE_API_KEY" in code
     assert "credentials.json" in code
+    assert "$apiUrl = $env:TORTOISE_API_URL" in code, (
+        "an env key must take its URL from the env (co-source #2369 D1.1)")
+    assert "$apiUrl = [string]$cred.api_url" in code, (
+        "a FILE-sourced key must take its URL from the SAME file")
+    assert "if (-not $apiUrl -and $cred.api_url)" not in code, (
+        "an env-supplied URL must never redirect a stored key")
     assert "exit 0" in code
     assert SECRET not in code
 
