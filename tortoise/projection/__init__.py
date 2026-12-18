@@ -23700,10 +23700,14 @@ class FalkorProjection(
                     and isinstance(allow_production_graph, str)
                     and bool(allow_production_graph.strip())
                     and allow_production_graph == name):
+                # Log the operator-confirmed parameter, NOT the URI-derived
+                # `name` (equal by the exact-match check above): it is the
+                # same string for the audit trail and does not carry the
+                # credential-adjacent value CodeQL flags as a password leak.
                 logger.warning(
                     "Graph guard: operator-CONFIRMED production graph %r via "
                     "exact name match (%s) — allowing destructive bulk "
-                    "operation", name, reason)
+                    "operation", allow_production_graph, reason)
                 return
             msg = (
                 f"Graph guard: operation blocked on non-test graph "

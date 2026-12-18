@@ -16,7 +16,6 @@ import logging
 import sys
 import types
 import uuid
-from pathlib import Path
 
 import pytest
 
@@ -186,7 +185,7 @@ def test_cli_accepts_exact_confirm_and_rejects_missing_or_mismatched_pre_wipe(
         monkeypatch, caplog, capsys):
     # Missing confirmation: the L2 guard refuses, pre-wipe.
     projection = _GuardedProjection()
-    rc, conn, projection, _ = _drive_cli(monkeypatch, projection)
+    rc, _conn, projection, _ = _drive_cli(monkeypatch, projection)
     err = capsys.readouterr().err
     assert rc == rrestore.EXIT_REFUSED, err
     assert "non-test graph 'org_prod_123'" in err, err
@@ -194,7 +193,7 @@ def test_cli_accepts_exact_confirm_and_rejects_missing_or_mismatched_pre_wipe(
 
     # Mismatched confirmation: refused BEFORE the target graph is opened.
     projection = _GuardedProjection()
-    rc, conn, projection, opened = _drive_cli(
+    rc, _conn, projection, opened = _drive_cli(
         monkeypatch, projection,
         extra_args=("--confirm-production-graph", "org_other"))
     err = capsys.readouterr().err
@@ -206,7 +205,7 @@ def test_cli_accepts_exact_confirm_and_rejects_missing_or_mismatched_pre_wipe(
     # Exact confirmation: accepted, threaded to the rebuild, job completes.
     projection = _GuardedProjection()
     with caplog.at_level(logging.WARNING):
-        rc, conn, projection, opened = _drive_cli(
+        rc, _conn, projection, opened = _drive_cli(
             monkeypatch, projection,
             extra_args=("--confirm-production-graph", PRODUCTION_GRAPH))
     out = capsys.readouterr().out
