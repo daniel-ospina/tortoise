@@ -1620,3 +1620,157 @@ def test_the_recovered_tenant_binds_the_same_record_tenant_and_graph(
         ha._capture_session_key(wide_req, "s1")
     assert record_tenant_for(wide, control_plane_ids=True) == \
         ("org_2", "g_2222222222222222")
+
+
+# ── #16806: a recovered tenant's limits come from the ONE resolver ──────────
+
+def test_recovered_tenant_drain_resolves_current_limits_and_passes_gate(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """#16806: a recovered drain resolves its REAL limits before claiming.
+
+    The recovered dict carries tenancy but no `tier`/`max_points`, so after
+    #10133 the capture door's fail-closed presence gate refuses every drained
+    item with 500. The drain must resolve the limits off-loop from the ONE
+    resolver, pass the real gate, and refresh them on a later drain (a tenant
+    upgraded while its rows waited sees its current limits, not a stale cache).
+    """
+    from tortoise import quota
+
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    assert len(intake.rows(state="queued")) == 1
+
+    resolved_calls: list[str] = []
+    paid = {"org_id": "org_1", "tier": "pro", "max_users": 10,
+            "max_graphs": 10, "max_points": 250000, "max_api_keys": 5,
+            "max_sessions": None, "max_graph_storage_mb": 102}
+
+    async def _resolve(org_id):
+        resolved_calls.append(org_id)
+        return dict(paid)
+
+    monkeypatch.setattr(ha, "_resolve_org_limits_off_loop", _resolve)
+
+    seen: list[dict] = []
+
+    async def _impl(body, request, org, slot=None, state=None,
+                    deferred_resume=False, gate_only=False,
+                    ingest_charged=False):
+        if not deferred_resume:
+            return {}  # the door's gate-only preflight / direct request path
+        # the REAL #10133 gate: missing max_points would raise QuotaCheckError
+        quota.enforce_capture_limits(org)
+        seen.append(dict(org))
+        return {}
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _impl)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+
+    recovered = ha._capture_intake_recovered_org("org_1", None, {})
+    # Pre-fix failure: the recovered dict has no max_points -> fail closed 500.
+    with pytest.raises(quota.QuotaCheckError, match="max_points"):
+        quota.enforce_capture_limits(recovered)
+
+    asyncio.run(ha._capture_intake_drain(recovered, None, "org_1:None"))
+
+    assert resolved_calls == ["org_1"]
+    assert seen and seen[0]["tier"] == "pro"
+    assert seen[0]["max_points"] == 250000, (
+        "the drain ran with no/real max_points — #10133 would fail closed or "
+        "the points gate would bind on the wrong cap")
+    assert intake.rows() == []
+    assert ha._CAPTURE_INTAKE_COUNTERS.completed == 1
+
+    # A second drain refreshes the limits: a tenant upgraded while rows waited
+    # sees the current tier/cap, never a stale cached one.
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(2), None, _org()))
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+    team = {**paid, "tier": "team", "max_points": 615000}
+    monkeypatch.setattr(ha, "_resolve_org_limits_off_loop",
+                        lambda org_id: _resolved(org_id, team, resolved_calls))
+    asyncio.run(ha._capture_intake_drain(recovered, None, "org_1:None"))
+    assert resolved_calls[-1] == "org_1"
+    assert seen[-1]["tier"] == "team" and seen[-1]["max_points"] == 615000
+
+
+async def _resolved(org_id, limits, calls):
+    calls.append(org_id)
+    return dict(limits)
+
+
+@pytest.mark.parametrize("exc", [
+    "org_not_found",
+    "resolver_fault",
+])
+def test_recovered_tenant_drain_fails_closed_when_limits_unresolvable(
+    monkeypatch: pytest.MonkeyPatch, intake, exc,
+) -> None:
+    """#16806: no resolvable limits is a FAIL-CLOSED tenant fault, never a
+    free-tier fallback: nothing is claimed, no attempt charged, no capture."""
+    from tortoise import quota
+
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    assert len(intake.rows(state="queued")) == 1
+
+    async def _boom(org_id):
+        if exc == "org_not_found":
+            raise quota.OrgNotFoundError(f"Team {org_id!r} not found")
+        raise RuntimeError("control-plane read failed")
+
+    monkeypatch.setattr(ha, "_resolve_org_limits_off_loop", _boom)
+    reached: list[str] = []
+
+    async def _impl(body, request, org, slot=None, state=None,
+                    deferred_resume=False, gate_only=False,
+                    ingest_charged=False):
+        if deferred_resume:
+            reached.append(body.session_id)
+        return {}
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _impl)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+
+    recovered = ha._capture_intake_recovered_org("org_1", None, {})
+    asyncio.run(ha._capture_intake_drain(recovered, None, "org_1:None"))
+
+    assert reached == [], "an unresolvable tenant must never reach capture"
+    rows = intake.rows(state="queued")
+    assert len(rows) == 1 and rows[0].attempts == 0, (
+        "the queued item must stay queued with no attempt charged")
+    assert "max_points" not in recovered and "tier" not in recovered, (
+        "no limits may be fabricated (e.g. a free-tier fallback) on a fault")
+
+
+def test_a_registered_real_tenant_is_not_overwritten_or_resolved(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """#16806: the recovery marker belongs to SYNTHESISED dicts only.
+
+    A real request org dict was already resolved by the auth layer; the enrol
+    pass's `keep_existing=True` leaves it in place, and its drain must not pay
+    an extra control-plane resolve or overwrite its limits.
+    """
+    real_org = {"org_id": "org_1", "tier": "pro", "max_points": 250000,
+                "legacy_full_access": True}
+    key = "org_1:None"
+    ha._capture_intake_note_tenant(real_org, None)
+    ha._capture_intake_note_tenant(
+        ha._capture_intake_recovered_org("org_1", None, {}), None,
+        keep_existing=True)
+    assert ha._CAPTURE_INTAKE_TENANTS[key][0] is real_org
+    assert ha._INTAKE_RECOVERED_KEY not in real_org
+
+    calls: list[str] = []
+
+    async def _resolve(org_id):
+        calls.append(org_id)
+        raise AssertionError("a real request org dict must not be re-resolved")
+
+    monkeypatch.setattr(ha, "_resolve_org_limits_off_loop", _resolve)
+    asyncio.run(ha._capture_intake_drain(real_org, None, key))
+
+    assert calls == []
+    assert real_org["tier"] == "pro" and real_org["max_points"] == 250000
