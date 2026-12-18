@@ -65,6 +65,24 @@ DEFAULT_COST_PER_1K_TOKENS_USD = 0.002
 DEFAULT_FATIGUE_CAP = 5
 DEFAULT_SNOOZE_DAYS = 14
 BATCH_ACCEPT_CONFIDENCE_FLOOR = 0.85
+CONSOLIDATION_INTERVAL_ENV = "TORTOISE_MEMORY_CONSOLIDATION_INTERVAL_S"
+CONSOLIDATION_INTERVAL_DEFAULT_S = 86400
+
+
+def sweep_interval_s() -> int:
+    """Validate ``TORTOISE_MEMORY_CONSOLIDATION_INTERVAL_S`` to a positive int."""
+    import os
+
+    raw = os.environ.get(CONSOLIDATION_INTERVAL_ENV)
+    if raw is None or not str(raw).strip():
+        return CONSOLIDATION_INTERVAL_DEFAULT_S
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        value = 0
+    if value <= 0:
+        return CONSOLIDATION_INTERVAL_DEFAULT_S
+    return value
 
 # Fallback Spine kind keywords when a kind is not registered in a pack manifest
 _FALLBACK_SPINE_KINDS: frozenset[str] = frozenset({
@@ -280,6 +298,42 @@ def _parse_iso(raw: Any) -> datetime | None:
         return None
 
 
+def _month_key(dt: datetime) -> str:
+    return dt.strftime("%Y-%m")
+
+
+def _read_monthly_spend_usd(proj: Any, now_dt: datetime) -> float:
+    """Read the persisted current-month consolidation spend (0.0 when absent)."""
+    rows = proj.g.ro_query(
+        "MATCH (b:ConsolidationBudgetState {id: 'monthly'}) "
+        "RETURN b.month, b.spendUsd LIMIT 1",
+    ).result_set
+    if not rows:
+        return 0.0
+    month, spend = rows[0][0], rows[0][1]
+    if str(month or "") != _month_key(now_dt):
+        return 0.0
+    try:
+        return max(0.0, float(spend or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _record_monthly_spend_usd(proj: Any, amount_usd: float, now_dt: datetime) -> float:
+    """Persist this month's cumulative spend; returns the new total."""
+    month = _month_key(now_dt)
+    prior = _read_monthly_spend_usd(proj, now_dt)
+    if amount_usd <= 0.0:
+        return prior
+    total = round(prior + float(amount_usd), 6)
+    proj.g.query(
+        "MERGE (b:ConsolidationBudgetState {id: 'monthly'}) "
+        "SET b.month = $month, b.spendUsd = $total, b.updatedAt = $now_iso",
+        params={"month": month, "total": total, "now_iso": now_dt.isoformat()},
+    )
+    return total
+
+
 def _short_kind(kind: str | None) -> str:
     if not kind:
         return ""
@@ -401,7 +455,9 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _resolve_altitude(props: Mapping[str, Any], *, reg: Any = None) -> str | None:
+def _resolve_altitude(
+    props: Mapping[str, Any], *, reg: Any = None, proj: Any = None
+) -> str | None:
     preset = props.get("altitude")
     if isinstance(preset, str) and preset.strip().lower() in ("spine", "execution", "ops"):
         return preset.strip().lower()
@@ -409,7 +465,7 @@ def _resolve_altitude(props: Mapping[str, Any], *, reg: Any = None) -> str | Non
     if raw_kind:
         from .sense_making import resolve_kind_altitude
 
-        resolved = resolve_kind_altitude(str(raw_kind), registry=reg)
+        resolved = resolve_kind_altitude(str(raw_kind), registry=reg, proj=proj)
         if resolved:
             return resolved
         sk = _short_kind(str(raw_kind))
@@ -526,7 +582,7 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
     for oid, props in obj_rows:
         if not oid:
             continue
-        alt = _resolve_altitude(props or {}, reg=reg)
+        alt = _resolve_altitude(props or {}, reg=reg, proj=proj)
         if alt == "spine":
             spine_ids.add(str(oid))
 
@@ -711,13 +767,17 @@ def _hydrate_clarify_row(props: Mapping[str, Any]) -> dict[str, Any]:
 def _clarify_workspace_url(
     item: Mapping[str, Any],
     *,
+    primary_entity_id: str | None = None,
     graph_id: str | None = None,
     hosted: bool = False,
 ) -> str | None:
     from .sense_making import build_workspace_url
 
     entity_ids = item.get("entity_ids") or ()
-    primary_id = next((e for e in entity_ids if isinstance(e, str) and e), None)
+    if primary_entity_id and primary_entity_id in entity_ids:
+        primary_id: str | None = primary_entity_id
+    else:
+        primary_id = next((e for e in entity_ids if isinstance(e, str) and e), None)
     if primary_id:
         return build_workspace_url(
             "entity",
@@ -845,8 +905,15 @@ def batch_accept_clarify_items(
     visibility: Any = None,
     actor_id: str | None = None,
     now: datetime | None = None,
+    authorize: Any = None,
 ) -> dict[str, Any]:
-    """Batch-accept caller-visible Clarify items (default: confidence >= 0.85)."""
+    """Batch-accept caller-visible Clarify items (default: confidence >= 0.85).
+
+    ``authorize``, when supplied, is called once per candidate BEFORE any
+    mutation; a raising callable aborts the whole batch (used by the REST route
+    to enforce promotion authority on every target, including items past the
+    fatigue-cap display slice).
+    """
     proj = sdk._get_proj()
     ref_now = _now_utc(now)
     now_iso = ref_now.isoformat()
@@ -874,6 +941,10 @@ def batch_accept_clarify_items(
         else:
             if float(item["confidence"]) >= float(min_confidence):
                 candidates.append(item)
+
+    if authorize is not None:
+        for item in candidates:
+            authorize(item)
 
     accepted_ids: list[str] = []
     skipped_ids: list[str] = []
@@ -1013,7 +1084,12 @@ def top_clarify_nudge_for_entity(
                 "summary": item["summary"],
                 "voi_score": item["voi_score"],
                 "confidence": item["confidence"],
-                "workspace_url": item["workspace_url"],
+                "workspace_url": _clarify_workspace_url(
+                    item,
+                    primary_entity_id=entity_id,
+                    graph_id=graph_id,
+                    hosted=hosted,
+                ),
             }
     return None
 
@@ -1050,7 +1126,7 @@ def _load_graph_snapshot(
         desc = str(p.get("description") or p.get("summary") or p.get("text") or "")
         aliases = p.get("aliases") if isinstance(p.get("aliases"), list) else []
         kind = str(p.get("objectKind") or "object")
-        altitude = _resolve_altitude(p, reg=reg)
+        altitude = _resolve_altitude(p, reg=reg, proj=proj)
         objects.append({
             "id": oid_str,
             "name": name,
@@ -1142,10 +1218,12 @@ def run_consolidation_cycle(
       3. Unlinked high-signal claim promoter -> autonomous agent-cited
          ``:aboutObject`` link (or ``Clarify`` when ambiguous).
     """
-    cfg = budget or ConsolidationBudget()
     ref_now = _now_utc(now)
     now_iso = ref_now.isoformat()
     proj = sdk._get_proj()
+    cfg = budget if budget is not None else ConsolidationBudget(
+        monthly_spend_usd=_read_monthly_spend_usd(proj, ref_now)
+    )
 
     connectedness_before = measure_spine_connectedness(sdk)
 
@@ -1154,7 +1232,7 @@ def run_consolidation_cycle(
     written_proposals: list[dict[str, Any]] = []
     queued_clarify: list[dict[str, Any]] = []
 
-    if cfg.max_nodes == 0:
+    if cfg.max_nodes == 0 or cfg.monthly_spend_usd >= cfg.monthly_cost_cap_usd:
         return {
             "dry_run": dry_run,
             "agent_source_id": None,
@@ -1166,6 +1244,7 @@ def run_consolidation_cycle(
             "connectedness_after": connectedness_before,
             "tokens_used": 0,
             "estimated_cost_usd": 0.0,
+            "monthly_spend_usd": cfg.monthly_spend_usd,
             "monthly_cost_cap_usd": cfg.monthly_cost_cap_usd,
             "budget_capped": True,
         }
@@ -1189,6 +1268,13 @@ def run_consolidation_cycle(
         if agent_source_id is None:
             agent_source_id = ensure_consolidation_source(sdk)
         return agent_source_id
+
+    def _can_queue_clarify() -> bool:
+        # max_proposals=0 disables Clarify writes too; max_clarify_items bounds
+        # the per-cycle Clarify queue writes.
+        if cfg.max_proposals <= 0:
+            return False
+        return len(queued_clarify) < cfg.max_clarify_items
 
     # ── Detector 1: Near-Duplicate Entity Detector -> Clarify (reversible merge) ─
     duplicate_pairs: set[tuple[str, str]] = set()
@@ -1229,8 +1315,18 @@ def run_consolidation_cycle(
                 or locked_by_id[survivor["id"]]
                 or locked_by_id[candidate["id"]]
             )
-            impact = 0.90 if either_established else (0.75 if both_spine else 0.60)
+            # Owner ruling: route to Clarify only when uncertain AND high-value
+            # (established/confirmed or Spine-to-Spine). Low-value duplicate
+            # pairs are not queued for human review.
+            if not (either_established or both_spine):
+                continue
             confidence = round(sim, 4)
+            if confidence >= 0.99:
+                continue
+            if not _can_queue_clarify():
+                budget_capped = True
+                continue
+            impact = 0.90 if either_established else 0.75
             voi = compute_voi(impact, confidence)
 
             item_id = _stable_clarify_id("merge_entities", f"{pair_key[0]}|{pair_key[1]}")
@@ -1328,6 +1424,9 @@ def run_consolidation_cycle(
         )
 
         if is_high_value_uncertain:
+            if not _can_queue_clarify():
+                budget_capped = True
+                continue
             impact = 0.85 if (is_goal_bridge or either_established) else 0.65
             voi = compute_voi(impact, best_conf)
             item_id = _stable_clarify_id(
@@ -1424,6 +1523,17 @@ def run_consolidation_cycle(
         ambiguous = len(matches) > 1 and (best_score - matches[1][0]) < 0.10
 
         if ambiguous:
+            best_g = grounding_by_id.get(best_ent["id"], {})
+            high_value_claim_link = (
+                best_g.get("stage") == GROUNDING_STAGE_ESTABLISHED
+                or best_ent["short_kind"] == "goal"
+                or len(claim["source_ids"]) >= 2
+            )
+            if not high_value_claim_link:
+                continue
+            if not _can_queue_clarify():
+                budget_capped = True
+                continue
             impact = 0.70
             voi = compute_voi(impact, best_score)
             item_id = _stable_clarify_id("link_claim", f"{claim['id']}|{best_ent['id']}")
@@ -1484,7 +1594,11 @@ def run_consolidation_cycle(
         connectedness_before if dry_run else measure_spine_connectedness(sdk)
     )
     estimated_cost = cfg.estimate_cost_usd(tokens_used)
-    if (cfg.monthly_spend_usd + estimated_cost) > cfg.monthly_cost_cap_usd:
+    if dry_run:
+        monthly_spend_after = round(cfg.monthly_spend_usd + estimated_cost, 6)
+    else:
+        monthly_spend_after = _record_monthly_spend_usd(proj, estimated_cost, ref_now)
+    if monthly_spend_after > cfg.monthly_cost_cap_usd:
         budget_capped = True
 
     return {
@@ -1498,6 +1612,7 @@ def run_consolidation_cycle(
         "connectedness_after": connectedness_after,
         "tokens_used": tokens_used,
         "estimated_cost_usd": estimated_cost,
+        "monthly_spend_usd": monthly_spend_after,
         "monthly_cost_cap_usd": cfg.monthly_cost_cap_usd,
         "budget_capped": budget_capped,
     }
@@ -1522,5 +1637,6 @@ __all__ = [
     "measure_spine_connectedness",
     "run_consolidation_cycle",
     "snooze_clarify_item",
+    "sweep_interval_s",
     "top_clarify_nudge_for_entity",
 ]

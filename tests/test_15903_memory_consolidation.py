@@ -297,11 +297,13 @@ def test_clarify_rest_routes_fatigue_cap_snooze_batch_accept_and_visibility(
         # Add 5 more near-duplicate pairs so total open Clarify items exceed fatigue cap (5)
         extra_pairs = []
         for idx in range(5):
-            a = sdk.create_entity("object", f"Widget Module {idx}", objectKind="feature")["node"]["id"]
-            b = sdk.create_entity("object", f"Widget Module {idx} v2", objectKind="feature")["node"]["id"]
+            a = sdk.create_entity("object", f"Widget Module {idx}", objectKind="product")["node"]["id"]
+            b = sdk.create_entity("object", f"Widget Module {idx} v2", objectKind="product")["node"]["id"]
             extra_pairs.append((a, b))
 
-        run_consolidation_cycle(sdk)
+        run_consolidation_cycle(
+            sdk, budget=ConsolidationBudget(max_clarify_items=10)
+        )
     finally:
         sdk.close()
 

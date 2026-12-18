@@ -3095,7 +3095,8 @@ async def post_clarify_batch_accept(
                 else float(it["confidence"]) >= min_conf
             )
         ]
-        for it in target_items:
+
+        def _authorize_candidate(it: Mapping[str, Any]) -> None:
             if it.get("kind") == "merge_entities":
                 gate_ids: list[str] = []
                 for eid in it.get("entity_ids") or ():
@@ -3118,6 +3119,7 @@ async def post_clarify_batch_accept(
                 min_confidence=min_conf,
                 visibility=visibility,
                 actor_id=scoped_org.get("actor_user_id"),
+                authorize=_authorize_candidate,
             )
         else:
             res = {"accepted_ids": [], "skipped_ids": [], "count": 0, "results": []}

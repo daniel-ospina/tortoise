@@ -1618,6 +1618,9 @@ def test_liveness_start_and_stop_share_one_task_attribute_tuple():
         # duplicated one (same-process re-entry) doubles every tenant's drain
         # kicks. Registered rather than tracked separately.
         "_capture_intake_sweep_task",
+        # #15903: the decoupled memory consolidation periodic worker — the only
+        # production trigger that runs run_consolidation_cycle.
+        "_memory_consolidation_sweep_task",
     }
     attr_tuple: tuple[str, ...] | None = None
     for node in ast.walk(tree):
