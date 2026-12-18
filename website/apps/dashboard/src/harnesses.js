@@ -563,8 +563,10 @@ tortoise install cursor
 // by the Settings mount's collapsed manual-install disclosure and the wizard's
 // capture step, so the two surfaces cannot drift (the same sharing rule the
 // Pi/Codex/Cursor constants above follow).
-// `optIn: false` because installing the plugin IS the opt-in: it reads no
-// `TORTOISE_CAPTURE`, exactly like Pi's extension and OpenClaw's plugin.
+// `optIn: false` because installing AND ENABLING the plugin IS the opt-in: it
+// reads no `TORTOISE_CAPTURE`, exactly like Pi's extension and OpenClaw's
+// plugin. Hermes plugins stay opt-in even once written, so the enable step is
+// part of the install.
 export const HERMES_CAPTURE_INSTALL = `${captureInstallNote({
   heading: 'Session capture for Hermes (#15545)',
   optIn: false,
@@ -581,6 +583,9 @@ export const HERMES_CAPTURE_INSTALL = `${captureInstallNote({
 # merges the mcp_servers.tortoise entry and refuses a directory it cannot
 # prove it wrote):
 tortoise record on --harness hermes
+# Hermes plugins are opt-in even once installed — enable it or it is only
+# discovered, never loaded:
+hermes plugins enable tortoise-volunteer
 # Stop recording later without disconnecting the tools:
 tortoise record off --harness hermes
 # Backfill past Hermes sessions with (a separate, consent-gated path):

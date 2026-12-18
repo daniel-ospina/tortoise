@@ -595,14 +595,19 @@ hermes plugins enable tortoise-volunteer
 Restart Hermes from a new shell and validate with
 `hermes plugins doctor --ci` / `hermes mcp list`.
 
-**Optional API-key fallback (separate-key mode):** the bearer form puts the
-token in `$HERMES_HOME/.env` as `MCP_TORTOISE_API_KEY` and leaves only a
-`${MCP_TORTOISE_API_KEY}` reference in `config.yaml` — never paste the key into
-the config file. Install the bearer form with
+**Optional API-key fallback (separate-key mode):** the key is stored in
+`$HERMES_HOME/.env` as `MCP_TORTOISE_API_KEY` — never paste the key into
+`config.yaml`. That `.env` line is the credential the Hermes capture plugin
+reads, so it is needed for local capture even when `mcp_servers.tortoise` stays
+on OAuth (the plugin also accepts `TORTOISE_API_KEY` from Hermes's launching
+environment). Store it with
 `export TORTOISE_API_KEY=tt_YOUR_KEY; tortoise install hermes --api-key "$TORTOISE_API_KEY"`
-(never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc` in separate-key
-mode). Omitting `--api-key` writes the OAuth form (`auth: oauth`, no credential
-at all), which is the right shape for a member who holds no key of their own.
+(it writes the `.env` line with 0600 permissions and leaves an existing OAuth
+`mcp_servers.tortoise` entry unchanged; never write `TORTOISE_API_KEY` to
+`~/.zshrc` or `~/.bashrc` in separate-key mode). On a machine with no
+`mcp_servers.tortoise` entry yet, omitting `--api-key` writes the OAuth form
+(`auth: oauth`, no credential at all), which is the right shape for a member
+who holds no key of their own.
 **Password manager / secret store (separate-key mode):** when the user selected
 "Key separate from prompt" or asked to keep the key in their password manager,
 **never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** — either use the

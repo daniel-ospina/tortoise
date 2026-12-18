@@ -10375,9 +10375,9 @@ function claimIntentInFlight() {
                                   ) : groupOwnsKeyAffordance(leaf, keyBlockLeaf, wizardLocalLaneKeyOwner) ? (
                                     wizardKeyAffordance
                                   ) : (
-                                    keyBlockLeaf === null ? null : (
+                                    (keyBlockLeaf ?? wizardLocalLaneKeyOwner) !== null && (
                                       <p className="dim small">
-                                        This uses the same organization API key as {harnessDisplayName(keyBlockLeaf)}.
+                                        This uses the same organization API key as {harnessDisplayName(keyBlockLeaf ?? wizardLocalLaneKeyOwner)} above. Create or paste it once to include it here too.
                                       </p>
                                     )
                                   )

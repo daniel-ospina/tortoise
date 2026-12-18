@@ -154,7 +154,16 @@ export function localCaptureSetupText(leaf, key, mode) {
   }
 
   if (leaf === 'hermes') {
-    return `Add the local Tortoise CLI and Hermes session capture plugin on this machine (macOS/Linux). First verify the hosted OAuth connection works. If not, stop and finish hosted setup first.\nConfirm TORTOISE_API_URL is unset or exactly ${ORIGIN}. Privately check any existing ~/.tortoise/credentials.json and TORTOISE_API_KEY without displaying secrets. On any mismatch or uncertainty, stop and ask me before making changes.\nInstall the CLI: uv tool install tortoise-graph\n${credential}\nEnable capture for Hermes: tortoise record on --harness hermes (leaves mcp_servers.tortoise on auth: oauth and writes the tortoise-volunteer plugin).\nActivate the Hermes plugin: hermes plugins enable tortoise-volunteer (Hermes plugins are opt-in, so it is only discovered until enabled).\nRestart Hermes from a new shell.\n${DOCS_LINE}`
+    // The Hermes capture plugin reads TORTOISE_API_KEY from the launching
+    // environment or MCP_TORTOISE_API_KEY from $HERMES_HOME/.env — it never
+    // reads ~/.tortoise/credentials.json. `tortoise install hermes --api-key`
+    // writes that .env line (0600) and leaves an existing OAuth MCP entry
+    // unchanged, so the key must land there (included mode) or in the launch
+    // env (separate mode).
+    const hermesCredential = keyIncluded
+      ? `Skip this save if the same credentials are already stored. Otherwise save my Tortoise API key for the local CLI and the Hermes capture plugin: TORTOISE_API_URL=${ORIGIN} tortoise init --api-key ${key} --global (it writes ~/.tortoise/credentials.json with 0600 permissions), and store the same key for Hermes: TORTOISE_API_URL=${ORIGIN} tortoise install hermes --api-key ${key} (it writes MCP_TORTOISE_API_KEY to $HERMES_HOME/.env with 0600 permissions and leaves an existing OAuth mcp_servers.tortoise entry unchanged).`
+      : `Keep my API key out of this chat. Ask me to save my Tortoise API key in my password manager (like 1Password) or preferred secret store, and let you know once the tool can read it as TORTOISE_API_KEY (for example by starting the tool through your password manager's environment injection), or read it directly if you already have access to my secret store. Do not add the key to my shell profile; it belongs in my password manager. The Hermes capture plugin reads TORTOISE_API_KEY from the launching environment or MCP_TORTOISE_API_KEY from $HERMES_HOME/.env, so launch Hermes with TORTOISE_API_KEY injected or store MCP_TORTOISE_API_KEY in $HERMES_HOME/.env.`
+    return `Add the local Tortoise CLI and Hermes session capture plugin on this machine (macOS/Linux). First verify the hosted OAuth connection works. If not, stop and finish hosted setup first.\nConfirm TORTOISE_API_URL is unset or exactly ${ORIGIN}. Privately check any existing ~/.tortoise/credentials.json and TORTOISE_API_KEY without displaying secrets. On any mismatch or uncertainty, stop and ask me before making changes.\nInstall the CLI: uv tool install tortoise-graph\n${hermesCredential}\nEnable capture for Hermes: tortoise record on --harness hermes (leaves mcp_servers.tortoise on auth: oauth and writes the tortoise-volunteer plugin).\nActivate the Hermes plugin: hermes plugins enable tortoise-volunteer (Hermes plugins are opt-in, so it is only discovered until enabled).\nRestart Hermes from a new shell.\n${DOCS_LINE}`
   }
 
   return ''
