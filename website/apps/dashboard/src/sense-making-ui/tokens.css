@@ -1349,8 +1349,26 @@
 }
 
 .sm-spine-card:hover,
-.sm-spine-card:focus-visible {
+.sm-spine-card:focus-within {
   border-color: var(--sm-accent);
+  outline: none;
+}
+
+.sm-spine-card-main {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  border: none;
+  padding: 0;
+  font: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.sm-spine-card-main:focus-visible {
   outline: none;
 }
 

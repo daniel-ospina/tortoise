@@ -1347,6 +1347,40 @@ describe('Wave 3C.2 Canonical Drift & Writeback UI (#16682)', () => {
     const syncBtn = screen.getByRole('button', { name: /Sync to GitHub/i })
     fireEvent.click(syncBtn)
     expect(onWriteback).toHaveBeenCalledWith(writableItem)
+
+    // can_write: false hides triage actions and shows the plain-English read-only note
+    const triageReadOnlyItem = makeDriftItem({
+      systemName: 'GitHub',
+      externalId: 'GH-913',
+      canWrite: false,
+      canWriteback: true,
+    })
+    rerender(
+      <DriftDrawer
+        driftItem={triageReadOnlyItem}
+        driftItems={[triageReadOnlyItem]}
+        canWrite={false}
+        onWriteback={onWriteback}
+        onSnooze={onSnooze}
+        onDismiss={onDismiss}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Snooze until next sync/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Dismiss$/i })).toBeNull()
+    expect(screen.getByText(/Read-only view/i)).toBeTruthy()
+
+    // Empty queue still surfaces action notice / error feedback
+    rerender(
+      <DriftDrawer
+        driftItem={null}
+        driftItems={[]}
+        notice="Synced to Linear."
+        error="Could not sync to external system."
+      />,
+    )
+    expect(screen.getByText('No active sync drift')).toBeTruthy()
+    expect(screen.getByText('Synced to Linear.')).toBeTruthy()
+    expect(screen.getByText('Could not sync to external system.')).toBeTruthy()
   })
 
   test('MapView renders drift pills on Spine cards, supports ?drawer=drift deep-link, writeback, snooze, dismiss + 8s Undo toast restore, and clean Back/Close/graph-switch lifecycle', async () => {
@@ -1562,8 +1596,121 @@ describe('Wave 3C.2 Canonical Drift & Writeback UI (#16682)', () => {
     await waitFor(() => expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull())
     expect(window.location.hash).not.toContain('drawer=drift')
 
+    // Reopen the drawer, then switch graphs: an open drawer must close and clear ?drawer=drift
+    rerender(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    rerender(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: 'drift' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
     const graphSelect = screen.getByLabelText(/Active graph/i)
     fireEvent.change(graphSelect, { target: { value: 'eng' } })
+    await waitFor(() => expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull())
     expect(window.location.hash).not.toContain('drawer=drift')
+  })
+
+  test('MapView drift pill opens the clicked non-selected Spine card, not the current selection', async () => {
+    const first = makeDriftItem({
+      entityId: 'prod-1',
+      entityName: 'First Item',
+      systemName: 'Linear',
+      externalId: 'LIN-1',
+      canWrite: true,
+      canWriteback: true,
+    })
+    const second = makeDriftItem({
+      entityId: 'prod-2',
+      entityName: 'Second Item',
+      systemName: 'GitHub',
+      externalId: 'GH-2',
+      canWrite: true,
+      canWriteback: true,
+    })
+    const makeCard = (id, name) => ({
+      id,
+      name,
+      title: name,
+      kind_label: 'Product',
+      grounding: { stage: 'established', stage_label: 'Established' },
+      supersession: null,
+      capabilities: { can_write: true, can_promote: true, can_writeback: true },
+      neighbors: [],
+    })
+    const spinePayload = {
+      columns: [
+        { id: 'markets_segments', label: 'Markets & Segments', items: [], total: 0 },
+        { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 0 },
+        {
+          id: 'products_features',
+          label: 'Products & Features',
+          items: [makeCard('prod-1', 'First Item'), makeCard('prod-2', 'Second Item')],
+          total: 2,
+        },
+        { id: 'journeys_workflows', label: 'Journeys & Workflows', items: [], total: 0 },
+      ],
+      strips: [],
+      items: [makeCard('prod-1', 'First Item'), makeCard('prod-2', 'Second Item')],
+      total_count: 2,
+      contested_count: 0,
+      established_count: 2,
+      emerging_count: 0,
+      capabilities: { can_write: true },
+    }
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      const jsonResp = (body) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      if (s.includes('/sense-making/drift')) {
+        return jsonResp({
+          items: [first, second],
+          total: 2,
+          count: 2,
+          capabilities: { can_write: true, can_writeback: true },
+        })
+      }
+      if (s.includes('/sense-making/spine')) return jsonResp(spinePayload)
+      if (s.includes('/sense-making/goals')) return jsonResp({ goals: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions')) {
+        return jsonResp({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds')) {
+        return jsonResp({ connected: [], catalog: [] })
+      }
+      return jsonResp({})
+    })
+    const graphs = [{ graph_id: 'default', name: 'Default', is_default: true }]
+    const { container } = render(
+      <MapView
+        orgId="org-w3c2"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={vi.fn()}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-drift-pill="prod-2"]')).toBeTruthy(),
+    )
+    // prod-1 is selected; clicking prod-2's drift pill must open prod-2's comparison
+    fireEvent.click(container.querySelector('[data-drift-pill="prod-2"]'))
+    await waitFor(() => expect(screen.getByLabelText('Official GitHub record')).toBeTruthy())
+    expect(screen.getByText('GH-2')).toBeTruthy()
+    expect(screen.queryByLabelText('Official Linear record')).toBeNull()
   })
 })

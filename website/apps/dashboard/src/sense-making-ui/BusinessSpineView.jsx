@@ -54,54 +54,50 @@ function SpineCard({
     .join(' ')
 
   return (
-    <button
-      type="button"
+    <div
       className={classes}
       data-spine-id={card.id}
       data-spine-stage={isEmerging ? 'emerging' : 'established'}
-      aria-pressed={isSelected}
       onMouseEnter={() => onHover(card.id)}
       onMouseLeave={() => onHover(null)}
       onFocus={() => onHover(card.id)}
       onBlur={() => onHover(null)}
       onClick={() => onSelect(card.id)}
     >
-      <div className="sm-spine-card-top">
-        <span className="sm-spine-card-kind">
-          {sanitizeDisplayText(card.kind_label || 'Business item', 'Business item')}
-        </span>
-        <span className={`sm-pill sm-pill-xs ${groundingBadge.tone}`}>
-          {groundingBadge.label}
-        </span>
-      </div>
+      <button
+        type="button"
+        className="sm-spine-card-main"
+        aria-pressed={isSelected}
+      >
+        <div className="sm-spine-card-top">
+          <span className="sm-spine-card-kind">
+            {sanitizeDisplayText(card.kind_label || 'Business item', 'Business item')}
+          </span>
+          <span className={`sm-pill sm-pill-xs ${groundingBadge.tone}`}>
+            {groundingBadge.label}
+          </span>
+        </div>
 
-      <div className="sm-spine-card-title">{card.name || card.title}</div>
+        <div className="sm-spine-card-title">{card.name || card.title}</div>
 
-      {card.description && (
-        <div className="sm-spine-card-desc">{card.description}</div>
-      )}
+        {card.description && (
+          <div className="sm-spine-card-desc">{card.description}</div>
+        )}
+      </button>
 
       <div className="sm-spine-card-footer">
         {showDriftBadge && (
-          <span
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
             className="sm-drift-pill-btn"
             data-drift-pill={card.id}
             onClick={(e) => {
               e.stopPropagation()
               onOpenDrift?.(card.id)
             }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                e.stopPropagation()
-                onOpenDrift?.(card.id)
-              }
-            }}
           >
             {driftHeadline}
-          </span>
+          </button>
         )}
         {driftLastSynced && (
           <span className="sm-drift-card-meta">{driftLastSynced}</span>
@@ -117,7 +113,7 @@ function SpineCard({
           </span>
         )}
       </div>
-    </button>
+    </div>
   )
 }
 

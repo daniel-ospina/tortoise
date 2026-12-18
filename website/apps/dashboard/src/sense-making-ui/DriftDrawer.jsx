@@ -71,6 +71,18 @@ export function DriftDrawer({
             </button>
           )}
         </div>
+        {notice && (
+          <div className="sm-banner" role="status" aria-live="polite">
+            <span>{notice}</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="sm-banner error" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
+
         <p className="sm-dim">
           No active sync discrepancies are queued for this item in the current graph.
         </p>

@@ -167,6 +167,7 @@ export function MapView({
   const [undoToast, setUndoToast] = useState(null)
   const undoTimerRef = useRef(null)
   const keepToastOnNextDrawerExitRef = useRef(false)
+  const pendingDriftEntityRef = useRef(null)
   const [workGroupBy, setWorkGroupBy] = useState('goal')
   const [selectedDecisionId, setSelectedDecisionId] = useState(
     initialNormKind === 'decisions' ? initialRoute.id : null,
@@ -1514,6 +1515,12 @@ export function MapView({
     setPickModeActive(false)
     setDriftDrawerOpen(false)
     setDriftDrawerEntityId(null)
+    if (routeQuery.drawer === 'drift') {
+      const nextQuery = { ...routeQuery, drawer: null }
+      setRouteQuery(nextQuery)
+      const { activeKind, activeId } = activeRouteDescriptor()
+      syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
+    }
     setHistoryState({ data: null, loading: true, error: '' })
     try {
       const data = await api.getEntityHistory(entityId)
@@ -1592,6 +1599,7 @@ export function MapView({
       setDriftError('')
       setDriftDrawerOpen(true)
       setDriftDrawerEntityId(entityId || null)
+      pendingDriftEntityRef.current = entityId || null
       if (routeQuery.drawer !== 'drift') {
         const nextQuery = { ...routeQuery, drawer: 'drift' }
         setRouteQuery(nextQuery)
@@ -1795,11 +1803,18 @@ export function MapView({
       setPickModeActive(false)
       setHistoryState({ data: null, loading: false, error: '' })
       setDriftDrawerOpen(true)
-      if (targetId) {
-        setDriftDrawerEntityId(targetId)
+      if (prevDrawer !== 'drift') {
+        const explicit = pendingDriftEntityRef.current
+        pendingDriftEntityRef.current = null
+        if (explicit) {
+          setDriftDrawerEntityId(explicit)
+        } else if (targetId) {
+          setDriftDrawerEntityId(targetId)
+        }
       }
       return
     }
+    pendingDriftEntityRef.current = null
     if (prevDrawer === 'drift') {
       setDriftDrawerOpen(false)
       setDriftDrawerEntityId(null)
