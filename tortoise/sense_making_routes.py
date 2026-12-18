@@ -41,6 +41,7 @@ from .sense_making import (
     _safe_registry,
     build_workspace_url,
     business_model_blueprint,
+    business_spine_projection,
     decision_argument_graph,
     entity_history_and_sources,
     entity_neighborhood_projection,
@@ -1087,6 +1088,64 @@ async def get_sense_making_work(
     res["workspace_url"] = build_workspace_url(
         "work",
         parent_id,
+        graph_id=scoped_org.get("graph_id"),
+        product=product,
+        segment=segment,
+        owner=owner,
+        lifecycle=lifecycle,
+        hosted=True,
+    )
+    return res
+
+
+@router.get("/sense-making/spine")
+async def get_sense_making_spine(
+    goal_id: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    stage: Literal["emerging", "established", "all"] | None = Query(default=None),
+    contested_only: bool = Query(default=False),
+    product: str | None = Query(default=None),
+    segment: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    lifecycle: str | None = Query(default=None),
+    include_drafts: bool = Query(default=False),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Wave 3A Business Spine 4-column swimlane matrix & collapsible strips."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.spine", graph_id=graph_id
+    )
+    promotion_policy = _resolve_promotion_authority(scoped_org)
+    write_authority_policy = _resolve_write_authority(scoped_org)
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: business_spine_projection(
+            sdk,
+            goal_id=goal_id,
+            q=q,
+            stage=None if stage == "all" else stage,
+            contested_only=contested_only,
+            product=product,
+            segment=segment,
+            owner=owner,
+            lifecycle=lifecycle,
+            include_drafts=include_drafts,
+            limit=limit,
+            offset=offset,
+            can_write=capabilities["can_write"],
+            visibility=visibility,
+            promotion_policy=promotion_policy,
+            write_authority_policy=write_authority_policy,
+        ),
+        op="sense_making.spine",
+    )
+    res["capabilities"] = capabilities
+    res["workspace_url"] = build_workspace_url(
+        "spine",
+        None,
         graph_id=scoped_org.get("graph_id"),
         product=product,
         segment=segment,

@@ -186,3 +186,34 @@ test('resolveInitialMapRoute falls back to the pending map hash on a non-map lan
   assert.equal(storage.getItem('tortoise.pendingMapHash'), null)
   assert.equal(resolveInitialMapRoute('#/overview', storage), null)
 })
+
+test('Wave 3A Business Spine canonical URLs, ?drawer=supersession, and ?altitude=spine redirect', () => {
+  assert.deepEqual(parseMapHash('#/map/spine'), {
+    kind: 'spine',
+    id: null,
+    ...EMPTY_QUERY,
+  })
+  assert.deepEqual(parseMapHash('#/map/spine/obj_42?drawer=supersession&graph=g7'), {
+    kind: 'spine',
+    id: 'obj_42',
+    ...EMPTY_QUERY,
+    graphId: 'g7',
+    drawer: 'supersession',
+  })
+  assert.equal(
+    buildMapHash({ kind: 'spine', id: 'obj_42', graphId: 'g7', drawer: 'supersession' }),
+    '#/map/spine/obj_42?graph=g7&drawer=supersession',
+  )
+  // Legacy ?altitude=spine query redirects cleanly to kind='spine'
+  assert.deepEqual(parseMapHash('#/map?altitude=spine&segment=seg-1'), {
+    kind: 'spine',
+    id: null,
+    ...EMPTY_QUERY,
+    segment: 'seg-1',
+  })
+  assert.deepEqual(parseMapHash('#/map/data-model?altitude=spine'), {
+    kind: 'spine',
+    id: null,
+    ...EMPTY_QUERY,
+  })
+})

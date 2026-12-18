@@ -310,6 +310,7 @@ window.addEventListener('message', (ev) => {
     try:
         yield {
             "base_url": f"http://127.0.0.1:{port}",
+            "sdk": shared_sdk,
             "role_state": role_state,
             "parent_goal": parent_goal,
             "root_goal": root_goal,
@@ -588,5 +589,119 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         day1_page.get_by_role("button", name="Create Goal").click()
         expect(day1_page.get_by_role("heading", name="Zero-defect deploys")).to_be_visible(timeout=15_000)
         assert day1_errors == [], f"Unexpected Day-1 console/page errors: {day1_errors}"
+    finally:
+        context.close()
+
+
+def test_w3a_business_spine_matrix_hover_trace_and_contested_lock_in_undo(
+    e2e_server: dict, browser: Browser
+) -> None:
+    """Wave 3A E2E: 1440px 4-column Business Spine, hover-to-trace, Emerging cue,
+    Contested badge -> Approve & Lock In -> 8s Undo toast restore, and zero jargon."""
+    from tortoise.probabilistic_supersession import evaluate_and_record_supersession
+
+    base_url = e2e_server["base_url"]
+    sdk: TortoiseSDK = e2e_server["sdk"]
+    role_state = e2e_server["role_state"]
+    role_state["role"] = "owner"
+    role_state["org_id"] = "team-e2e-sm"
+    role_state["graph_ns"] = "team_e2e_sm"
+
+    seg_id = sdk.create_entity(
+        "object", "Mid-Market SaaS Teams", objectKind="product-strategy:customerSegment"
+    )["node"]["id"]
+    pain_id = sdk.create_entity(
+        "object", "Slow quarterly alignment", objectKind="product-strategy:customerProblem"
+    )["node"]["id"]
+    prod_id = sdk.create_entity(
+        "object", "Living Operating Spine", objectKind="product-strategy:product"
+    )["node"]["id"]
+    prod_v2_id = sdk.create_entity(
+        "object", "Living Operating Spine v2", objectKind="product-strategy:product"
+    )["node"]["id"]
+    journey_id = sdk.create_entity(
+        "object", "Executive Planning Flow", objectKind="product-strategy:userJourney"
+    )["node"]["id"]
+    ops_id = sdk.create_entity(
+        "object", "Daily Ops Retry Ticket", objectKind="core:WorkItem"
+    )["node"]["id"]
+    assert ops_id
+
+    sdk.link_entities("related", seg_id, pain_id)
+    sdk.link_entities("related", prod_id, pain_id)
+    sdk.link_entities("related", prod_id, journey_id)
+
+    proj = sdk._get_proj()
+    for idx in range(1, 4):
+        proj.g.query(
+            "MERGE (s:Source {id: $sid}) "
+            "SET s.url = $url, s.title = $title, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+            "WITH s MATCH (n {id: $nid}) MERGE (n)-[:references]->(s)",
+            params={
+                "sid": f"e2e_spine_src_{idx}",
+                "url": f"https://example.com/spine-doc-{idx}",
+                "title": f"Spine Evidence {idx}",
+                "nid": prod_id,
+            },
+        )
+
+    should_settle, _rec = evaluate_and_record_supersession(
+        sdk,
+        prod_id,
+        prod_v2_id,
+        label="Object",
+        extra_sources=[
+            {"id": "e2e_chal_src_1", "url": "https://example.com/chal-e2e", "credibilityTier": "T2"}
+        ],
+    )
+    assert should_settle is False
+
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    try:
+        page.goto(f"{base_url}/#/map/spine", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("region", name="Markets & Segments")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("region", name="Pain Points & Jobs")).to_be_visible()
+        expect(page.get_by_role("region", name="Products & Features")).to_be_visible()
+        expect(page.get_by_role("region", name="Journeys & Workflows")).to_be_visible()
+
+        # Zero Daily Ops leakage on Business Spine
+        main_text = page.locator("main").inner_text()
+        assert "Daily Ops Retry Ticket" not in main_text
+        for forbidden in ("IMPL", "NAND", "objectKind", "SPRT", "LLR", "Staging"):
+            assert forbidden not in main_text
+
+        # Emerging card carries dashed visual cue
+        seg_card = page.locator(f'[data-spine-id="{seg_id}"]')
+        expect(seg_card).to_be_visible()
+        assert "sm-spine-card-emerging" in (seg_card.get_attribute("class") or "")
+
+        # Hover-to-trace highlights linked pain card and dims unrelated journey card
+        seg_card.hover()
+        pain_card = page.locator(f'[data-spine-id="{pain_id}"]')
+        journey_card = page.locator(f'[data-spine-id="{journey_id}"]')
+        expect(pain_card).to_have_class(re.compile(r"sm-spine-card-traced"), timeout=5_000)
+        expect(journey_card).to_have_class(re.compile(r"sm-spine-card-dimmed"), timeout=5_000)
+
+        # Click contested product card -> Inspector How well-established + Approve & Lock In -> 8s Undo toast
+        prod_card = page.locator(f'[data-spine-id="{prod_id}"]')
+        expect(prod_card).to_contain_text(re.compile(r"Update suggested|Likely outdated"))
+        prod_card.click()
+        expect(page.get_by_label("How well-established")).to_be_visible(timeout=10_000)
+        approve_btn = page.get_by_role("button", name="Approve & Lock In")
+        expect(approve_btn).to_be_enabled()
+        approve_btn.click()
+
+        # 8-second Undo toast appears -> clicking Undo calls restore and brings card back
+        undo_btn = page.get_by_role("button", name="Undo", exact=True)
+        expect(undo_btn).to_be_visible(timeout=10_000)
+        undo_btn.click()
+        expect(page.locator(f'[data-spine-id="{prod_id}"]')).to_be_visible(timeout=15_000)
+
+        assert errors == [], f"Unexpected console/page errors on Business Spine: {errors}"
     finally:
         context.close()

@@ -1,0 +1,346 @@
+"""Wave 3A: Business Spine 4-Column Swimlane Matrix & Contested/Lock-In UI tests."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from tortoise import hosted_api as ha
+from tortoise import sense_making_routes as smr
+from tortoise.probabilistic_supersession import (
+    approve_and_lock_in_supersession,
+    evaluate_and_record_supersession,
+)
+from tortoise.sdk import TortoiseSDK
+from tortoise.sense_making import (
+    build_workspace_url,
+    business_spine_projection,
+    entity_history_and_sources,
+)
+
+
+@dataclass(frozen=True)
+class _StaticVisibility:
+    allowed_ids: frozenset[str] | None
+
+    def allows_node(self, entity_id: str) -> bool:
+        if self.allowed_ids is None:
+            return True
+        return str(entity_id) in self.allowed_ids
+
+
+@dataclass(frozen=True)
+class _DenyPromote:
+    def can_promote(self, _entity_id: str) -> bool:
+        return False
+
+
+def _seed_established_spine_graph(tmp_path: Path) -> tuple[TortoiseSDK, dict[str, str]]:
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3a_spine.db"), namespace="w3a_spine")
+    ids: dict[str, str] = {}
+
+    # 4 primary Business Spine columns
+    ids["segment"] = sdk.create_entity(
+        "object", "Enterprise Platform Teams", objectKind="product-strategy:customerSegment"
+    )["node"]["id"]
+    ids["pain"] = sdk.create_entity(
+        "object", "Fragmented context across teams", objectKind="product-strategy:customerProblem"
+    )["node"]["id"]
+    ids["product"] = sdk.create_entity(
+        "object", "Living Operating Model", objectKind="product-strategy:product"
+    )["node"]["id"]
+    ids["journey"] = sdk.create_entity(
+        "object", "Quarterly Strategy Review", objectKind="product-strategy:userJourney"
+    )["node"]["id"]
+
+    # 2 collapsible strips
+    ids["channel"] = sdk.create_entity(
+        "object", "Developer Docs Portal", objectKind="marketing:channel"
+    )["node"]["id"]
+    ids["infra"] = sdk.create_entity(
+        "object", "Graph Projection Engine", objectKind="dev:infrastructure"
+    )["node"]["id"]
+
+    # Daily Ops + Execution items (MUST NEVER leak onto Business Spine)
+    ids["work_item"] = sdk.create_entity(
+        "object", "Fix retry flake #991", objectKind="core:WorkItem"
+    )["node"]["id"]
+    ids["ops_problem"] = sdk.create_entity(
+        "object", "Transient Redis timeout", objectKind="core:Problem"
+    )["node"]["id"]
+    ids["project"] = sdk.create_entity(
+        "object", "Q4 Reliability Sprint", objectKind="core:Project"
+    )["node"]["id"]
+
+    # Cross-column links for hover/click-to-trace
+    sdk.link_entities("related", ids["segment"], ids["pain"])
+    sdk.link_entities("related", ids["product"], ids["pain"])
+    sdk.link_entities("related", ids["product"], ids["journey"])
+
+    # Establish `product` with 3 independent high-credibility sources + a Goal + a Decision
+    ids["goal"] = sdk.create_entity("object", "Cut onboarding time by 50%", objectKind="core:goal")["node"]["id"]
+    ids["decision"] = sdk.create_entity("event", "Adopt Living Spine", eventKind="decision")["node"]["id"]
+    sdk.link_entities("addresses", ids["product"], ids["goal"])
+    sdk.link_entities("related", ids["product"], ids["decision"])
+
+    proj = sdk._get_proj()
+    for i in range(1, 4):
+        sid = f"src_spine_{i}"
+        proj.g.query(
+            "MERGE (s:Source {id: $sid}) "
+            "SET s.url = $url, s.title = $title, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+            "WITH s MATCH (n {id: $nid}) MERGE (n)-[:references]->(s)",
+            params={
+                "sid": sid,
+                "url": f"https://example.com/spec-{i}",
+                "title": f"Architecture Spec {i}",
+                "nid": ids["product"],
+            },
+        )
+        ids[f"src_{i}"] = sid
+
+    return sdk, ids
+
+
+def test_spine_4column_and_2strip_grouping_and_zero_daily_ops_leakage(tmp_path: Path) -> None:
+    sdk, ids = _seed_established_spine_graph(tmp_path)
+    try:
+        res = business_spine_projection(sdk, can_write=True)
+
+        col_map = {c["id"]: c for c in res["columns"]}
+        strip_map = {s["id"]: s for s in res["strips"]}
+
+        assert list(col_map.keys()) == [
+            "markets_segments",
+            "pain_points_jobs",
+            "products_features",
+            "journeys_workflows",
+        ]
+        assert list(strip_map.keys()) == [
+            "marketing_positioning",
+            "system_architecture",
+        ]
+
+        assert ids["segment"] in {c["id"] for c in col_map["markets_segments"]["items"]}
+        assert ids["pain"] in {c["id"] for c in col_map["pain_points_jobs"]["items"]}
+        assert ids["product"] in {c["id"] for c in col_map["products_features"]["items"]}
+        assert ids["journey"] in {c["id"] for c in col_map["journeys_workflows"]["items"]}
+        assert ids["channel"] in {c["id"] for c in strip_map["marketing_positioning"]["items"]}
+        assert ids["infra"] in {c["id"] for c in strip_map["system_architecture"]["items"]}
+
+        # Zero Daily Ops or Execution items on the Spine
+        all_ids = {c["id"] for c in res["items"]}
+        assert ids["work_item"] not in all_ids
+        assert ids["ops_problem"] not in all_ids
+        assert ids["project"] not in all_ids
+
+        by_id = {c["id"]: c for c in res["items"]}
+
+        # Cross-column neighbors populated for hover/click-to-trace
+        assert ids["pain"] in by_id[ids["segment"]]["neighbors"]
+        assert ids["segment"] in by_id[ids["pain"]]["neighbors"]
+        assert ids["journey"] in by_id[ids["product"]]["neighbors"]
+
+        # Grounding stages: established vs emerging, zero raw jargon
+        prod_grounding = by_id[ids["product"]]["grounding"]
+        assert prod_grounding["stage"] == "established"
+        assert prod_grounding["stage_label"] == "Established"
+        assert prod_grounding["distinct_sources"] >= 3
+        assert "independent sources" in prod_grounding["how_established_summary"]
+        for forbidden in ("T0", "T1", "T4", "LLR", "SPRT", "Staging"):
+            assert forbidden not in prod_grounding["how_established_summary"]
+
+        seg_grounding = by_id[ids["segment"]]["grounding"]
+        assert seg_grounding["stage"] == "emerging"
+        assert seg_grounding["stage_label"] == "Emerging"
+
+        # Filters: q, stage, goal_id
+        q_res = business_spine_projection(sdk, q="Quarterly Strategy")
+        assert {c["id"] for c in q_res["items"]} == {ids["journey"]}
+
+        est_res = business_spine_projection(sdk, stage="established")
+        assert ids["product"] in {c["id"] for c in est_res["items"]}
+        assert ids["segment"] not in {c["id"] for c in est_res["items"]}
+
+        goal_res = business_spine_projection(sdk, goal_id=ids["goal"])
+        assert ids["product"] in {c["id"] for c in goal_res["items"]}
+    finally:
+        sdk.close()
+
+
+def test_spine_supersession_visibility_non_interference_16596_and_authority(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sdk, ids = _seed_established_spine_graph(tmp_path)
+    try:
+        replacement_id = sdk.create_entity(
+            "object", "Living Operating Model v2", objectKind="product-strategy:product"
+        )["node"]["id"]
+
+        # Record a Band 1 contested supersession on the established product
+        should_settle, rec = evaluate_and_record_supersession(
+            sdk,
+            ids["product"],
+            replacement_id,
+            label="Object",
+            extra_sources=[
+                {"id": "src_chal_1", "url": "https://example.com/chal-1", "credibilityTier": "T2"}
+            ],
+        )
+        assert should_settle is False
+        assert rec["band"] in ("unverified_challenge", "likely_superseded")
+
+        # 1. Caller WITH visibility sees supersession pill + new_title + can_promote=True
+        full_res = business_spine_projection(sdk, can_write=True)
+        prod_card = next(c for c in full_res["items"] if c["id"] == ids["product"])
+        assert prod_card["supersession"] is not None
+        assert prod_card["supersession"]["band_label"] in ("Update suggested", "Likely outdated")
+        assert prod_card["supersession"]["new_title"] == "Living Operating Model v2"
+        assert prod_card["capabilities"]["can_promote"] is True
+
+        contested_only = business_spine_projection(sdk, contested_only=True, can_write=True)
+        assert [c["id"] for c in contested_only["items"]] == [ids["product"]]
+
+        # 2. #16596 / perm-d7 non-interference: caller WITHOUT visibility to replacement_id
+        #    MUST observe supersession=None (zero pill, zero contested leak)
+        allowed = frozenset({ids["product"], ids["segment"], ids["pain"], ids["src_1"], ids["src_2"], ids["src_3"]})
+        hidden_res = business_spine_projection(
+            sdk, can_write=True, visibility=_StaticVisibility(allowed)
+        )
+        hidden_card = next(c for c in hidden_res["items"] if c["id"] == ids["product"])
+        assert hidden_card["supersession"] is None
+
+        # 3. Scoped PromotionAuthorityPolicy denying promotion surfaces can_promote=False
+        denied_res = business_spine_projection(
+            sdk, can_write=True, promotion_policy=_DenyPromote()
+        )
+        denied_card = next(c for c in denied_res["items"] if c["id"] == ids["product"])
+        assert denied_card["capabilities"]["can_write"] is True
+        assert denied_card["capabilities"]["can_promote"] is False
+
+        # 4. Route integration: GET /v1/sense-making/spine returns workspace_url + capabilities
+        app = FastAPI()
+        app.include_router(smr.router)
+        monkeypatch.setattr(ha, "_data_sdk", lambda _org, attach_projection=False: sdk)
+        monkeypatch.setattr(ha, "_require_scope", lambda *_a, **_kw: None)
+
+        async def _sync_offload(fn, op="", **_kw):
+            return fn()
+
+        monkeypatch.setattr(ha, "_read_offload", _sync_offload)
+        app.dependency_overrides[ha.get_current_org_session_ungated] = lambda: {
+            "org_id": "org-w3a",
+            "key_id": None,
+            "actor_user_id": "user-1",
+            "membership_role": "owner",
+            "graph_id": None,
+            "graph_namespace": "w3a_spine",
+        }
+
+        client = TestClient(app)
+        resp = client.get("/v1/sense-making/spine")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["workspace_url"].endswith("/#/map/spine")
+        assert len(body["columns"]) == 4
+        assert len(body["strips"]) == 2
+        assert body["contested_count"] >= 1
+    finally:
+        sdk.close()
+
+
+def test_spine_canonical_url_and_history_grounding_parity(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://app.example.com")
+    assert build_workspace_url("spine", None) == "https://app.example.com/#/map/spine"
+    assert (
+        build_workspace_url("spine", "obj_123", drawer="supersession")
+        == "https://app.example.com/#/map/spine/obj_123?drawer=supersession"
+    )
+    assert (
+        build_workspace_url("business-spine", "obj_123")
+        == "https://app.example.com/#/map/spine/obj_123"
+    )
+
+    sdk, ids = _seed_established_spine_graph(tmp_path)
+    try:
+        hist = entity_history_and_sources(sdk, ids["product"])
+        assert "grounding" in hist
+        assert hist["grounding"]["stage"] == "established"
+        assert hist["grounding"]["stage_label"] == "Established"
+        assert hist["entity"]["grounding"]["stage"] == "established"
+    finally:
+        sdk.close()
+
+
+def test_spine_goal_filter_non_interference_hides_two_hop_via_restricted_intermediate(
+    tmp_path: Path,
+) -> None:
+    """#16596 / perm-d7 non-interference: a Spine node reachable from a Goal ONLY
+    through a hidden intermediate node MUST NOT be admitted when visibility excludes
+    the intermediate node."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3a_goal_scope.db"), namespace="w3a_goal_scope")
+    try:
+        goal_id = sdk.create_entity("object", "Expand Enterprise ARR", objectKind="core:goal")[
+            "node"
+        ]["id"]
+        direct_prod = sdk.create_entity(
+            "object", "Direct Spine Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        hidden_mid = sdk.create_entity(
+            "object", "Restricted Initiative", objectKind="core:Project"
+        )["node"]["id"]
+        two_hop_prod = sdk.create_entity(
+            "object", "Two-Hop Spine Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+
+        sdk.link_entities("addresses", direct_prod, goal_id)
+        sdk.link_entities("addresses", hidden_mid, goal_id)
+        sdk.link_entities("related", hidden_mid, two_hop_prod)
+
+        # Full visibility: both direct and 2-hop products are in goal scope.
+        full_vis = _StaticVisibility(frozenset({goal_id, direct_prod, hidden_mid, two_hop_prod}))
+        full_res = business_spine_projection(sdk, goal_id=goal_id, visibility=full_vis)
+        full_ids = {c["id"] for c in full_res["items"]}
+        assert direct_prod in full_ids
+        assert two_hop_prod in full_ids
+
+        # Restricted visibility excluding `hidden_mid`: `two_hop_prod` MUST NOT be admitted!
+        restricted_vis = _StaticVisibility(frozenset({goal_id, direct_prod, two_hop_prod}))
+        restricted_res = business_spine_projection(
+            sdk, goal_id=goal_id, visibility=restricted_vis
+        )
+        restricted_ids = {c["id"] for c in restricted_res["items"]}
+        assert direct_prod in restricted_ids
+        assert two_hop_prod not in restricted_ids
+    finally:
+        sdk.close()
+
+
+def test_spine_locked_in_visibility_does_not_leak_through_grounding(tmp_path: Path) -> None:
+    """#16596 / perm-d7: a hidden supersession challenge must not leak via grounding.locked_in."""
+    sdk, ids = _seed_established_spine_graph(tmp_path)
+    try:
+        replacement_id = sdk.create_entity(
+            "object", "Living Operating Model v2", objectKind="product-strategy:product"
+        )["node"]["id"]
+        approve_and_lock_in_supersession(
+            sdk, ids["product"], new_id=replacement_id, actor_id="user-1"
+        )
+
+        full_hist = entity_history_and_sources(sdk, ids["product"])
+        assert full_hist["supersession"] is not None
+        assert full_hist["supersession"]["locked_in"] is True
+        assert full_hist["grounding"]["locked_in"] is True
+
+        allowed = frozenset(
+            {ids["product"], ids["segment"], ids["pain"], ids["src_1"], ids["src_2"], ids["src_3"]}
+        )
+        hidden_hist = entity_history_and_sources(
+            sdk, ids["product"], visibility=_StaticVisibility(allowed)
+        )
+        assert hidden_hist["supersession"] is None
+        assert hidden_hist["grounding"]["locked_in"] is False
+    finally:
+        sdk.close()

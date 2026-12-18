@@ -73,6 +73,16 @@ const BANNED_UI_LABEL_TOKENS = new Set([
   'subjectkind',
   'pointkind',
   'eventkind',
+  'impl',
+  'nand',
+  'sprt',
+  'llr',
+  'staging',
+  't0',
+  't1',
+  't2',
+  't3',
+  't4',
 ])
 
 const MEASUREMENT_LABELS = {
@@ -176,6 +186,30 @@ export function confidenceBadgeForNode(node) {
     return { label: `${Math.round(node.belief * 100)}% confidence`, tone: 'good' }
   }
   return { label: 'Unmeasured', tone: 'dim' }
+}
+
+export function groundingBadgeForNode(grounding) {
+  const stage = String(grounding?.stage || 'emerging').trim().toLowerCase()
+  if (stage === 'established') {
+    return { label: 'Established', tone: 'good' }
+  }
+  return { label: 'Emerging', tone: 'warn' }
+}
+
+export function supersessionBadgeForState(supersession) {
+  if (!supersession || typeof supersession !== 'object') return null
+  const band = String(supersession.band || '').trim().toLowerCase()
+  if (band === 'settled') {
+    return { label: 'Settled', tone: 'dim' }
+  }
+  if (band === 'likely_superseded') {
+    return { label: 'Likely outdated', tone: 'bad' }
+  }
+  if (band === 'unverified_challenge') {
+    return { label: 'Update suggested', tone: 'warn' }
+  }
+  const fallback = sanitizeDisplayText(supersession.band_label || '', 'Update suggested')
+  return { label: fallback, tone: 'warn' }
 }
 
 export function safeExternalUrl(url) {

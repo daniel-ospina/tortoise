@@ -1,6 +1,7 @@
 import { describe, test, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import {
+  BusinessSpineView,
   GoalCascadeMap,
   DecisionArgumentGraph,
   ConnectComposer,
@@ -10,6 +11,7 @@ import {
   GoalCascadeCard,
   EntitySummaryCard,
 } from './sense-making-ui/index.js'
+import { MapView } from './MapView.jsx'
 
 afterEach(() => {
   cleanup()
@@ -877,5 +879,356 @@ describe('HistoryDrawer & InlineCards & XSS inert rendering', () => {
     const links = screen.getAllByRole('link', { name: /Open full map/i })
     expect(links).toHaveLength(1)
     expect(links[0].getAttribute('href')).toBe('https://tortoise.premiselabs.co/team#/map/goal/goal-1')
+  })
+})
+
+describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () => {
+  function makeSpineFixture({ canPromote = true } = {}) {
+    const seg = {
+      id: 'seg-1',
+      name: 'Enterprise Platform Teams',
+      kind_label: 'Customer Segment',
+      column: 'markets_segments',
+      strip: null,
+      grounding: {
+        stage: 'emerging',
+        stage_label: 'Emerging',
+        score: 0.25,
+        distinct_sources: 1,
+        decision_links: 0,
+        goal_links: 0,
+        freshness_label: 'Active recently',
+        how_established_summary: 'Backed by 1 independent source',
+      },
+      supersession: null,
+      capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
+      neighbors: ['prod-1'],
+    }
+    const prod = {
+      id: 'prod-1',
+      name: 'Living Operating Model',
+      kind_label: 'Product',
+      column: 'products_features',
+      strip: null,
+      grounding: {
+        stage: 'established',
+        stage_label: 'Established',
+        score: 0.82,
+        distinct_sources: 3,
+        decision_links: 2,
+        goal_links: 1,
+        freshness_label: 'Active recently',
+        how_established_summary: 'Backed by 3 independent sources, 2 decisions, and 1 goal',
+      },
+      supersession: {
+        transition_id: 'sup:prod-1->prod-2',
+        old_id: 'prod-1',
+        new_id: 'prod-2',
+        new_title: 'Living Operating Model v2',
+        band: 'likely_superseded',
+        band_label: 'Likely outdated',
+        corroboration_count: 2,
+        locked_in: false,
+      },
+      capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
+      neighbors: ['seg-1'],
+    }
+    const chan = {
+      id: 'chan-1',
+      name: 'Developer Docs Portal',
+      kind_label: 'Channel',
+      column: null,
+      strip: 'marketing_positioning',
+      grounding: {
+        stage: 'established',
+        stage_label: 'Established',
+        score: 0.7,
+        distinct_sources: 2,
+        decision_links: 1,
+        goal_links: 0,
+        freshness_label: 'Steady',
+        how_established_summary: 'Backed by 2 independent sources and 1 decision',
+      },
+      supersession: null,
+      capabilities: { can_write: true, can_promote: canPromote, can_writeback: false },
+      neighbors: [],
+    }
+    return {
+      columns: [
+        { id: 'markets_segments', label: 'Markets & Segments', items: [seg], total: 1 },
+        { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 0 },
+        { id: 'products_features', label: 'Products & Features', items: [prod], total: 1 },
+        { id: 'journeys_workflows', label: 'Journeys & Workflows', items: [], total: 0 },
+      ],
+      strips: [
+        { id: 'marketing_positioning', label: 'Marketing & Positioning', items: [chan], total: 1 },
+        { id: 'system_architecture', label: 'System Architecture', items: [], total: 0 },
+      ],
+      items: [seg, prod, chan],
+      total_count: 3,
+      contested_count: 1,
+      established_count: 2,
+      emerging_count: 1,
+    }
+  }
+
+  test('renders 4-column matrix, collapsible strips, emerging dashed cue, hover trace, and Lock-In / read-only gating', () => {
+    const onSelectCard = vi.fn()
+    const onApprove = vi.fn()
+    const onReject = vi.fn()
+
+    const { container, rerender } = render(
+      <BusinessSpineView
+        spineData={makeSpineFixture({ canPromote: true })}
+        selectedId="prod-1"
+        focusSupersession
+        onSelectCard={onSelectCard}
+        onApproveSupersession={onApprove}
+        onRejectSupersession={onReject}
+      />,
+    )
+
+    // 4 primary columns + 2 collapsible strips
+    expect(screen.getByRole('region', { name: 'Markets & Segments' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Pain Points & Jobs' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Products & Features' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Journeys & Workflows' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Marketing & Positioning/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /System Architecture/i })).toBeTruthy()
+
+    // Emerging dashed visual cue + Established solid card
+    const segBtn = container.querySelector('[data-spine-id="seg-1"]')
+    const prodBtn = container.querySelector('[data-spine-id="prod-1"]')
+    expect(segBtn.className).toContain('sm-spine-card-emerging')
+    expect(prodBtn.className).toContain('sm-spine-card-established')
+    // Selected prod-1 traces seg-1 across columns
+    expect(segBtn.className).toContain('sm-spine-card-traced')
+
+    // Zero hairball SVG lines at rest
+    expect(container.querySelectorAll('svg')).toHaveLength(0)
+
+    // Inspector shows How well-established + Likely outdated + Approve & Lock In
+    expect(screen.getByLabelText('How well-established')).toBeTruthy()
+    expect(screen.getByText(/Backed by 3 independent sources, 2 decisions, and 1 goal/i)).toBeTruthy()
+    expect(screen.getAllByText('Likely outdated').length).toBeGreaterThan(0)
+
+    const approveBtn = screen.getByRole('button', { name: /Approve & Lock In/i })
+    expect(approveBtn.disabled).toBe(false)
+    fireEvent.click(approveBtn)
+    expect(onApprove).toHaveBeenCalledTimes(1)
+
+    const rejectBtn = screen.getByRole('button', { name: /Keep previous/i })
+    fireEvent.click(rejectBtn)
+    expect(onReject).toHaveBeenCalledTimes(1)
+
+    // Zero raw internal jargon in rendered text
+    const txt = container.textContent
+    for (const raw of ['IMPL', 'NAND', 'objectKind', 'T0', 'T4', 'SPRT', 'LLR', 'Staging']) {
+      expect(txt).not.toContain(raw)
+    }
+
+    // Read-only view hides mutation controls cleanly behind a Read-only note
+    rerender(
+      <BusinessSpineView
+        spineData={makeSpineFixture({ canPromote: false })}
+        selectedId="prod-1"
+        onSelectCard={onSelectCard}
+        onApproveSupersession={onApprove}
+        onRejectSupersession={onReject}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Approve & Lock In/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Keep previous/i })).toBeNull()
+    expect(screen.getAllByText(/Read-only view/i).length).toBeGreaterThan(0)
+  })
+
+  test('HistoryDrawer renders How well-established and Restore as active for settled items', () => {
+    const onRestore = vi.fn()
+    render(
+      <HistoryDrawer
+        history={{
+          entity: { id: 'prod-1', title: 'Living Operating Model', status: 'superseded' },
+          capabilities: { can_write: true, can_promote: true, can_writeback: false },
+          grounding: {
+            stage: 'established',
+            stage_label: 'Established',
+            distinct_sources: 3,
+            decision_links: 1,
+            goal_links: 1,
+            freshness_label: 'Active recently',
+            how_established_summary: 'Backed by 3 independent sources, 1 decision, and 1 goal',
+          },
+          supersession: {
+            transition_id: 'sup:prod-1->prod-2',
+            old_id: 'prod-1',
+            new_id: 'prod-2',
+            new_title: 'Living Operating Model v2',
+            band: 'settled',
+            band_label: 'Settled',
+            locked_in: true,
+          },
+          sources: [],
+          revisions: [],
+          readings: [],
+          confidence_history: [],
+        }}
+        onRestoreSupersession={onRestore}
+      />,
+    )
+    expect(screen.getByLabelText('How well-established')).toBeTruthy()
+    const restoreBtn = screen.getByRole('button', { name: /Restore as active/i })
+    expect(restoreBtn.disabled).toBe(false)
+    fireEvent.click(restoreBtn)
+    expect(onRestore).toHaveBeenCalledWith('prod-1', expect.objectContaining({ id: 'prod-1' }))
+  })
+
+  test('renders column and strip pagination totals (col.total / strip.total) when total > items.length', () => {
+    const paginated = makeSpineFixture({ canPromote: true })
+    paginated.columns[0].total = 17
+    paginated.strips[0].total = 9
+    const { container } = render(<BusinessSpineView spineData={paginated} />)
+    const colBadge = container.querySelector('[data-spine-column="markets_segments"] .sm-spine-column-header .sm-pill')
+    const stripBadge = container.querySelector('[data-spine-strip="marketing_positioning"] .sm-spine-strip-toggle .sm-pill')
+    expect(colBadge?.textContent).toBe('17')
+    expect(stripBadge?.textContent).toBe('9')
+  })
+
+  test('MapView clears sticky ?drawer=supersession on close/Back/graph-switch and avoids Spine refetch on card click', async () => {
+    const spineFixture = makeSpineFixture({ canPromote: true })
+    const historyPayload = {
+      entity: { id: 'archived-1', title: 'Archived Positioning', kind_label: 'Product', status: 'superseded' },
+      capabilities: { can_write: true, can_promote: true, can_writeback: false },
+      grounding: {
+        stage: 'established',
+        stage_label: 'Established',
+        distinct_sources: 3,
+        decision_links: 1,
+        goal_links: 1,
+        freshness_label: 'Active recently',
+        how_established_summary: 'Backed by 3 independent sources, 1 decision, and 1 goal',
+      },
+      supersession: {
+        transition_id: 'sup:archived-1->prod-1',
+        old_id: 'archived-1',
+        new_id: 'prod-1',
+        new_title: 'Living Operating Model',
+        band: 'settled',
+        band_label: 'Settled',
+        locked_in: true,
+      },
+      sources: [],
+      revisions: [],
+      readings: [],
+      confidence_history: [],
+    }
+
+    let spineFetchCount = 0
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      const jsonResp = (body, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      if (init.method === 'POST' && s.includes('/supersessions/') && s.includes('/approve')) {
+        return jsonResp({ status: 'approved', locked_in: true })
+      }
+      if (s.includes('/sense-making/spine')) {
+        spineFetchCount += 1
+        return jsonResp(spineFixture)
+      }
+      if (s.includes('/sense-making/entities/archived-1/history')) {
+        return jsonResp(historyPayload)
+      }
+      if (s.includes('/sense-making/goals')) {
+        return jsonResp({ goals: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions')) {
+        return jsonResp({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds')) {
+        return jsonResp({ connected: [], catalog: [] })
+      }
+      return jsonResp({}, 200)
+    })
+
+    const graphs = [
+      { graph_id: 'default', name: 'Default', is_default: true },
+      { graph_id: 'eng', name: 'Engineering' },
+    ]
+
+    const onNavigateHash = vi.fn((h) => {
+      window.location.hash = h
+    })
+    window.location.hash = '#/map/spine/archived-1?drawer=supersession'
+    const { rerender, container } = render(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'archived-1', graphId: 'default', drawer: 'supersession' }}
+      />,
+    )
+
+    // 1. Deep-link ?drawer=supersession on archived item opens HistoryDrawer
+    await waitFor(() => expect(screen.getByRole('button', { name: /Restore as active/i })).toBeTruthy())
+    const initialSpineFetches = spineFetchCount
+
+    // 2. Closing HistoryDrawer clears ?drawer=supersession from URL hash
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull())
+    expect(window.location.hash).not.toContain('drawer=supersession')
+
+    // 3. Clicking a Spine card to inspect/trace does NOT trigger a /v1/sense-making/spine refetch
+    const prodBtn = container.querySelector('[data-spine-id="prod-1"]')
+    expect(prodBtn).toBeTruthy()
+    fireEvent.click(prodBtn)
+    await waitFor(() => expect(screen.getByRole('button', { name: /Approve & Lock In/i })).toBeTruthy())
+    expect(spineFetchCount).toBe(initialSpineFetches)
+
+    // 4. Approve & Lock In shows undo toast; switching graphs dismisses undo toast & clears drawer/filters
+    fireEvent.click(screen.getByRole('button', { name: /Approve & Lock In/i }))
+    await waitFor(() => expect(screen.getByText(/Update locked in for/i)).toBeTruthy())
+
+    // Sync parent route to prod-1 (mirroring main.jsx updating initialRoute from onNavigateHash),
+    // then navigate to ?drawer=supersession on archived-1 and simulate browser Back button.
+    rerender(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    rerender(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'archived-1', graphId: 'default', drawer: 'supersession' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: /Restore as active/i })).toBeTruthy())
+
+    // Simulate browser Back button removing ?drawer=supersession
+    rerender(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'archived-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull())
+
+    // Switch graph via graph selector: undo toast must be dismissed and URL must not keep drawer=supersession
+    const graphSelect = screen.getByLabelText(/Active graph/i)
+    fireEvent.change(graphSelect, { target: { value: 'eng' } })
+    await waitFor(() => expect(screen.queryByText(/Update locked in for/i)).toBeNull())
+    expect(window.location.hash).not.toContain('drawer=supersession')
   })
 })

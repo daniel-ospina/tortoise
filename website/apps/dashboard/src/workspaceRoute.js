@@ -6,6 +6,8 @@ const KIND_ALIASES = {
   goal: 'goals',
   goals: 'goals',
   work: 'work',
+  spine: 'spine',
+  'business-spine': 'spine',
   decision: 'decisions',
   decisions: 'decisions',
   model: 'data-model',
@@ -14,7 +16,7 @@ const KIND_ALIASES = {
   index: 'index',
 }
 
-const OPTIONAL_ID_KINDS = new Set(['goals', 'work', 'decisions', 'data-model'])
+const OPTIONAL_ID_KINDS = new Set(['goals', 'work', 'spine', 'decisions', 'data-model'])
 
 export function normalizeMapKind(kind) {
   if (typeof kind !== 'string') return null
@@ -82,9 +84,16 @@ export function parseMapHash(rawHash) {
   let owner = null
   let lifecycle = null
   let drawer = null
+  let altitudeRedirectSpine = false
 
   if (queryPart) {
     const rawParams = parseRawQueryParams(queryPart)
+    if (typeof rawParams.altitude === 'string' && rawParams.altitude !== '') {
+      const decodedAlt = safeDecodeQueryParam(rawParams.altitude)
+      if (decodedAlt && decodedAlt.toLowerCase() === 'spine') {
+        altitudeRedirectSpine = true
+      }
+    }
     if (typeof rawParams.graph === 'string' && rawParams.graph !== '') {
       const decodedGraph = safeDecode(rawParams.graph)
       if (!decodedGraph) return null
@@ -123,15 +132,17 @@ export function parseMapHash(rawHash) {
   const queryFields = { graphId, product, segment, owner, lifecycle, drawer }
 
   if (segments.length === 1) {
-    return { kind: 'index', id: null, ...queryFields }
+    return { kind: altitudeRedirectSpine ? 'spine' : 'index', id: null, ...queryFields }
   }
 
   const normalizedKind = normalizeMapKind(segments[1])
   if (!normalizedKind || normalizedKind === 'index') return null
 
+  const effectiveKind = altitudeRedirectSpine ? 'spine' : normalizedKind
+
   if (segments.length === 2) {
-    if (!OPTIONAL_ID_KINDS.has(normalizedKind)) return null
-    return { kind: normalizedKind, id: null, ...queryFields }
+    if (!OPTIONAL_ID_KINDS.has(effectiveKind)) return null
+    return { kind: effectiveKind, id: null, ...queryFields }
   }
 
   if (segments.length !== 3) return null
@@ -139,7 +150,7 @@ export function parseMapHash(rawHash) {
   const id = safeDecode(segments[2])
   if (!id) return null
 
-  return { kind: normalizedKind, id, ...queryFields }
+  return { kind: effectiveKind, id, ...queryFields }
 }
 
 export function buildMapHash({

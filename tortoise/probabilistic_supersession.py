@@ -979,6 +979,7 @@ def read_visible_supersession_state(
     *,
     visibility: Any = None,
     visible_ids: Iterable[str] | None = None,
+    precomputed_grounding: tuple[dict[str, Any], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Return caller-visible probabilistic supersession state, or ``None``.
 
@@ -1024,11 +1025,14 @@ def read_visible_supersession_state(
             # Re-evaluate strictly on caller-visible sources (or suppress if none visible).
             if not visible_sources and not locked_in:
                 return None
-            grounding, target_locked = (
-                fetch_node_grounding(proj, old_id, visibility=visibility, vis_set=vis_set)
-                if (proj and old_id)
-                else ({}, False)
-            )
+            if precomputed_grounding is not None:
+                grounding, target_locked = precomputed_grounding
+            else:
+                grounding, target_locked = (
+                    fetch_node_grounding(proj, old_id, visibility=visibility, vis_set=vis_set)
+                    if (proj and old_id)
+                    else ({}, False)
+                )
             re_eval = evaluate_supersession_band(
                 target_grounding=grounding,
                 target_locked_in=target_locked,
