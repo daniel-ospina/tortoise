@@ -568,6 +568,46 @@ def _supersession_label(labels: Iterable[str]) -> str:
     return "Subject"
 
 
+def _event_predecessor_guard(old_id: str, old_props: Mapping[str, Any]) -> None:
+    """Refuse re-terminalizing a dead Event (terminalization is one-way)."""
+    old_status = str(old_props.get("status") or "live").strip().lower()
+    if old_status in _EVENT_TERMINAL_STATUSES or bool(old_props.get("outdated")):
+        raise ValueError(
+            f"Event supersession: {old_id!r} is already terminal ({old_status}) — "
+            "terminalization is one-way; the dead row keeps its recorded successor "
+            "and instant."
+        )
+
+
+def _event_successor_guard(
+    proj: Any, old_id: str, new_id: str
+) -> tuple[dict[str, Any], str]:
+    """Validate an Event successor: differs, exists as :Event, live, named."""
+    if str(new_id) == str(old_id):
+        raise ValueError("Event supersession: old_id and new_id must differ")
+    new_info = _node_props_by_id(proj, new_id)
+    labels = list(new_info[0] or ()) if new_info else []
+    if new_info is None or "Event" not in set(labels):
+        raise ValueError(
+            f"Event supersession: no :Event {new_id!r} — the successor must be a "
+            "same-family node."
+        )
+    new_props = new_info[1]
+    new_status = str(new_props.get("status") or "live").strip().lower()
+    if new_status in _EVENT_TERMINAL_STATUSES or bool(new_props.get("outdated")):
+        raise ValueError(
+            f"Event supersession: the successor {new_id!r} is itself terminal "
+            f"({new_status}) — name a current :Event."
+        )
+    successor_name = str(new_props.get("name") or "").strip()
+    if not successor_name:
+        raise ValueError(
+            f"Event supersession: the successor {new_id!r} carries no name — "
+            "`supersededBy` stores the successor's NAME."
+        )
+    return new_props, successor_name
+
+
 def evaluate_and_record_supersession(
     sdk: Any,
     old_id: str,
@@ -596,6 +636,9 @@ def evaluate_and_record_supersession(
 
     old_info = _node_props_by_id(proj, old_id)
     old_props = old_info[1] if old_info else {}
+    if label == "Event":
+        _event_predecessor_guard(old_id, old_props)
+        _event_successor_guard(proj, old_id, new_id)
     existing_cand = old_props.get("supersessionCandidateId")
     prior_sources: list[dict[str, Any]] = []
     prior_verifications = 0
@@ -816,16 +859,8 @@ def corroborate_supersession(
     info = _node_props_by_id(proj, old_id)
     if info is None:
         raise ValueError(f"Supersession target not found: {old_id!r}")
-    labels, old_props = info
+    labels, _props = info
     label = _supersession_label(labels)
-    if label == "Event":
-        _st = str(old_props.get("status") or "live").strip().lower()
-        if _st in _EVENT_TERMINAL_STATUSES or bool(old_props.get("outdated")):
-            raise ValueError(
-                f"Event supersession: {old_id!r} is already terminal ({_st}) — "
-                "terminalization is one-way; the dead row keeps its recorded "
-                "successor and instant."
-            )
 
     should_settle, payload = evaluate_and_record_supersession(
         sdk,
@@ -883,36 +918,10 @@ def _settle_event_supersession(
     if old_info is None or "Event" not in set(old_info[0] or ()):
         raise ValueError(f"Event supersession: no :Event {old_id!r}")
     _old_labels, old_props = old_info
-    old_status = str(old_props.get("status") or "live").strip().lower()
-    if old_status in _EVENT_TERMINAL_STATUSES or bool(old_props.get("outdated")):
-        raise ValueError(
-            f"Event supersession: {old_id!r} is already terminal ({old_status}) — "
-            "terminalization is one-way; the dead row keeps its recorded successor "
-            "and instant."
-        )
-    if str(new_id) == str(old_id):
-        raise ValueError("Event supersession: old_id and new_id must differ")
-    new_info = _node_props_by_id(proj, new_id)
-    if new_info is None or "Event" not in set(new_info[0] or ()):
-        raise ValueError(
-            f"Event supersession: no :Event {new_id!r} — the successor must be a "
-            "same-family node."
-        )
-    _new_labels, new_props = new_info
-    new_status = str(new_props.get("status") or "live").strip().lower()
-    if new_status in _EVENT_TERMINAL_STATUSES or bool(new_props.get("outdated")):
-        raise ValueError(
-            f"Event supersession: the successor {new_id!r} is itself terminal "
-            f"({new_status}) — name a current :Event."
-        )
-    successor_name = str(new_props.get("name") or "").strip()
-    if not successor_name:
-        raise ValueError(
-            f"Event supersession: the successor {new_id!r} carries no name — "
-            "`supersededBy` stores the successor's NAME."
-        )
+    _event_predecessor_guard(old_id, old_props)
+    _, successor_name = _event_successor_guard(proj, old_id, new_id)
     now = _now_iso()
-    prior_status = old_status or "live"
+    prior_status = str(old_props.get("status") or "live").strip().lower() or "live"
     is_decision = names_a_decision(old_props.get("eventKind"))
     prior_ended = old_props.get("endedAt")
     has_ended = bool(prior_ended is not None and str(prior_ended).strip())

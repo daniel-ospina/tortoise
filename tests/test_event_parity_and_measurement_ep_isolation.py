@@ -362,19 +362,30 @@ def test_terminal_event_supersession_guards_and_visibility_filtering(sdk):
     # A terminal Event is never re-superseded: lineage and prior status survive.
     with pytest.raises(ValueError, match="already terminal"):
         corroborate_supersession(sdk, old_id, other_id, verifications=1)
+    with pytest.raises(ValueError, match="already terminal"):
+        approve_and_lock_in_supersession(sdk, old_id, new_id=other_id, actor_id="owner")
     old_after = _node_row(sdk, old_id)["props"]
     assert old_after["status"] == "superseded"
     assert old_after["supersededBy"] == "Adopt Beta"
     assert old_after["supersessionPriorStatus"] == "live"
+    assert _node_row(sdk, other_id)["props"].get("supersessionTargetId") is None
 
-    # Invalid successors are refused (terminal, missing, wrong family, self).
+    # Invalid successors are refused (terminal, missing, wrong family, self) on
+    # both the settle path and the Band 1/2 contention path.
     object_id = sdk.create_entity(
         "object", "Not a decision event", objectKind="core:note", status="live",
     )["node"]["id"]
     for bad in (old_id, "does-not-exist", object_id, live_a):
         with pytest.raises(ValueError):
             approve_and_lock_in_supersession(sdk, live_a, new_id=bad, actor_id="owner")
-    assert _node_row(sdk, live_a)["props"].get("status", "live") == "live"
+        with pytest.raises(ValueError):
+            evaluate_and_record_supersession(
+                sdk, live_a, bad, label="Event",
+                extra_sources=[{"id": "bad-cand-src", "sourceKind": "agentSession"}],
+            )
+    live_a_props = _node_row(sdk, live_a)["props"]
+    assert live_a_props.get("status", "live") == "live"
+    assert live_a_props.get("supersessionBand") is None
 
     # Restore returns to the true prior status (live), not a dead-word fallback.
     restore_superseded_node(sdk, old_id, actor_id="owner")
