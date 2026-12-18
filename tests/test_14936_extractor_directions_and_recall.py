@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tortoise import domain_loader, llm_choice, s2_decision_seam
 from tortoise import extractor_v2 as v2
 from tortoise.pack_registry import PackRegistry, default_packs_dir
-from tortoise.relation_guards import ABSTAIN, RULE_ORIENTATION, orient_declared_pair
+from tortoise.relation_guards import RULE_ORIENTATION, orient_declared_pair
 from tortoise.relation_write import (
     _managed_by_orientation,
     apply_relation_edges,
