@@ -280,6 +280,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
       return `${CLAUDE_PLUGIN_ROUTE}\n`
         + `If your Claude Code cannot install plugins, connect manually instead (still OAuth, no API key needed):\n`
         + `Run: claude mcp add --transport http tortoise ${CANONICAL_MCP_URL}\n`
+        + `Only on that manual path (the plugin already bundles the three skills):\n`
         + `${osNeutralSkillsBlock('~/.claude/skills', 'claude')}\n`
         + `Skip API-key setup and session-capture activation for now; I choose local capture separately in the dashboard.\n`
         + `${onboardingInstructions}\n`
