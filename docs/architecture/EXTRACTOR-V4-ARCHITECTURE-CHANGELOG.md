@@ -2199,4 +2199,3 @@ normalises the body-derived nonce before its nothing-else-moved comparison.
 outside that block", reads as certifying other untrusted regions) is NOT closed here — it stays
 open as its own decision; this change removes its most concrete instance (the embed list) but does
 not narrow the clause's wording.
-
