@@ -22,6 +22,12 @@ uses `PyJWK.from_dict` (not `PyJWKClient`/`PyJWKSet`) and its fail-closed
 except chain maps both the old and the new exception types to 401, so the
 external contract is unchanged. `max_length` is still absent from `jwt.decode`
 in 2.15.0, so the in-repo 16KB guard remains load-bearing.
+
+Version note — pyjwt 2.15.1 (dependabot bump, PR #16734): both exact-tick pins
+re-verified on 2.15.1 (77/77 pass, `uv run python tools/test_lane.py run --
+tests/test_session_auth.py -q`). 2.15.1 only accepts trailing Base64URL `=`
+padding when decoding JWS segments (non-alphabet junk stays rejected); it does
+not change claim validation or this boundary.
 """
 from __future__ import annotations
 
