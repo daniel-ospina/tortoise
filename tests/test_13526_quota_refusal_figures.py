@@ -1044,7 +1044,7 @@ def test_the_refusal_text_is_not_cut_inside_the_hard_stop_figure(monkeypatch):
 
     error = org_quota_state(_limits(), "points")["error"]
 
-    assert f"The hard stop is {PRO_HARD_STOP_MB:g}" in error, (
+    assert f"eviction threshold {PRO_HARD_STOP_MB:g}" in error, (
         "the report cut the gate's refusal inside the figure: published "
         f"{error[-80:]!r}")
     assert "UNMEASURED" in error, (
@@ -1391,5 +1391,5 @@ def test_the_facts_survive_to_the_PUBLISHED_health_block(monkeypatch):
     assert block["dimension_limit"] == pytest.approx(PRO_HARD_STOP_MB)
     assert block["dimension_used"] == pytest.approx(MEASURED_USED_MB)
     assert block["dimension_unit"] == "MB"
-    assert f"The hard stop is {PRO_HARD_STOP_MB:g}" in block["error"], (
+    assert f"eviction threshold {PRO_HARD_STOP_MB:g}" in block["error"], (
         f"the published figure was cut again: {block['error'][-80:]!r}")

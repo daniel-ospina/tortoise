@@ -1564,6 +1564,47 @@ def _graph_storage_write_seams(
         return meters, None
 
 
+def _graph_storage_bg_scheduler(sdk: object, org_id: str | None):
+    """The non-blocking background eviction trigger for the write gate (#15576).
+
+    Returns a callable compatible with ``enforce_allowances(
+    schedule_bg_eviction=…)``, or ``None`` on an unarmed/ledger deployment (the
+    same precondition as the synchronous ``make_room`` hook). Kept separate from
+    ``_graph_storage_write_seams`` so that helper's tested ``(meters, hook)``
+    2-tuple signature stays intact.
+    """
+    if sdk is None or not org_id:
+        return None
+    try:
+        from .allowance_gate import meter_is_live
+        from .projection_eviction import (
+            eviction_armed,
+            schedule_background_eviction,
+        )
+
+        if not eviction_armed() or not meter_is_live():
+            return None
+    except Exception:
+        _logger.warning(
+            "graph-storage background eviction could not be armed (team=%s)",
+            org_id, exc_info=True)
+        return None
+
+    def _schedule(dim, org, allowance, refuse_at, used) -> bool:
+        try:
+            return schedule_background_eviction(
+                sdk, org_id=str(org), allowance_mb=float(allowance),
+                stop_mb=float(refuse_at), used_mb=float(used),
+                dimension=dim)
+        except Exception:
+            _logger.warning(
+                "graph-storage background eviction scheduling failed "
+                "(team=%s)", org, exc_info=True)
+            return False
+
+    return _schedule
+
+
 def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                       slot_credit: int = 0, sdk_factory=None,
                       truth_carried: bool = False):
@@ -1756,9 +1797,11 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
     # the write lane as data (`cache_fold_denial=`) rather than re-publishing it
     # into the request context (the #13829 lifetime rule).
     _meters, _make_room = _graph_storage_write_seams(sdk, org_id)
+    _schedule_bg = _graph_storage_bg_scheduler(sdk, org_id)
     _cache_denial = enforce_allowances(limits, org_id=org_id, resource=resource,
                                        truth_carried=truth_carried,
-                                       meters=_meters, make_room=_make_room)
+                                       meters=_meters, make_room=_make_room,
+                                       schedule_bg_eviction=_schedule_bg)
     # ── documents: DERIVED-CONSTANT cap (T2-P2a, #1726) — handled BEFORE the
     # pricing-keyed generic path. Deliberately NOT in _RESOURCE_LIMIT_KEYS: a
     # pricing.json max_documents field would ripple through tier_limits /

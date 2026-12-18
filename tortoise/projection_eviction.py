@@ -55,6 +55,7 @@ no second `DETACH DELETE` in this file and there must never be one.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
 import math
 import os
@@ -63,6 +64,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from .cache_evictor import Candidate, evict_selected
@@ -745,6 +747,24 @@ DEFAULT_TIME_BUDGET_S = 4.0
 EVICTION_COOLDOWN_ENV = "TORTOISE_EVICTION_COOLDOWN_S"
 DEFAULT_COOLDOWN_S = 30.0
 
+#: Background eviction cadence (#15576). The write path only triggers a
+#: synchronous make-room pass once the reading has crossed the refusal stop
+#: (1.5x the cap); between the cap (warn at 1.0x) and that stop nothing drains
+#: the excess, so a tenant sits on the warning line until the burst finally
+#: refuses. Hysteresis fixes that: a HIGH-water trigger strictly below the stop
+#: schedules an out-of-band drain down to a LOW-water target, leaving room for
+#: the next write burst without thrashing on every request.
+EVICTION_HIGH_WATER_RATIO = 1.15
+EVICTION_HIGH_WATER_RATIO_ENV = "TORTOISE_EVICTION_HIGH_WATER_RATIO"
+EVICTION_LOW_WATER_RATIO = 0.85
+EVICTION_LOW_WATER_RATIO_ENV = "TORTOISE_EVICTION_LOW_WATER_RATIO"
+
+#: Per-org cooldown for background eviction scheduling, so a burst of writes
+#: over the high-water mark submits ONE bounded background pass, not one per
+#: request. The in-flight set additionally deduplicates before the cooldown.
+BG_EVICTION_COOLDOWN_ENV = "TORTOISE_BG_EVICTION_COOLDOWN_S"
+DEFAULT_BG_COOLDOWN_S = 300.0
+
 #: ⛔ The narrow escape from the fail-closed ranking: a deployment that has never
 #: observed a serve may still order candidates by the class booster alone (every
 #: key `heat=0.0`). Without it, an unobserved counter yields NO candidates — the
@@ -822,6 +842,41 @@ def _env_seconds(name: str, default: float) -> float:
             name, raw, default)
         return default
     return value
+
+
+def _env_ratio(name: str, default: float) -> float:
+    """A positive finite multiplier from the environment.
+
+    A malformed, non-finite or non-positive value falls back to *default*: a
+    zero/negative high-water ratio would evict on every write, and a NaN would
+    bypass the `< high_water` check so it would trigger on every write too.
+    """
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        _logger.warning(
+            "projection eviction: %s=%r is not a number — using %s",
+            name, raw, default)
+        return default
+    if not math.isfinite(value) or value <= 0:
+        _logger.warning(
+            "projection eviction: %s=%r is not a usable ratio — using %s",
+            name, raw, default)
+        return default
+    return value
+
+
+def _eviction_low_water_mb(allowance_mb: float, stop_mb: float) -> float | None:
+    """The drain target for a background pass, strictly below the stop."""
+    ratio = _env_ratio(EVICTION_LOW_WATER_RATIO_ENV, EVICTION_LOW_WATER_RATIO)
+    low = min(float(allowance_mb) * ratio,
+              float(stop_mb) * PRODUCTION_TARGET_HEADROOM)
+    if not math.isfinite(low) or low <= 0 or low >= stop_mb:
+        return None
+    return low
 
 
 def _eviction_write_scope(reason: str):
@@ -1684,6 +1739,488 @@ def _note_attempt(key: tuple[str, str], moment: float, cooldown: float) -> None:
         _EVICTION_LAST_ATTEMPT[key] = moment
 
 
+#: Background eviction scheduler state (#15576). At most TWO daemon threads
+#: run a drain concurrently for the whole process, never a caller write thread
+#: and never a non-daemon pool that would block interpreter shutdown.
+#: `_BG_IN_FLIGHT` deduplicates a job per org; the per-org cooldown batches
+#: write bursts cleanly.
+_BG_MAX_WORKERS = 2
+_BG_SLOTS = threading.BoundedSemaphore(_BG_MAX_WORKERS)
+_BG_IN_FLIGHT: set[str] = set()
+_BG_LAST_SCHEDULED: dict[str, float] = {}
+_BG_COOLDOWN_LOCK = threading.Lock()
+
+
+def _submit_background_eviction(
+        sdk: Any, org_id: str, allowance_mb: float, stop_mb: float,
+        *, graph_id: str | None = None,
+        owned_target: tuple | None = None) -> bool:
+    """Start ONE bounded daemon thread for a background drain.
+
+    The worker slot is acquired HERE, non-blocking, before any thread exists,
+    so a multi-tenant burst creates at most `_BG_MAX_WORKERS` threads instead
+    of spawning an unbounded pile blocked on the semaphore. The scheduling
+    thread's contextvars are copied into the worker (the MCP lane's ambient
+    `use_record_tenant` scope lives there).
+    """
+    if not _BG_SLOTS.acquire(blocking=False):
+        return False
+    ctx = contextvars.copy_context()
+
+    def _run() -> None:
+        _background_eviction_task(
+            sdk, org_id, allowance_mb, stop_mb,
+            graph_id=graph_id, owned_target=owned_target)
+
+    try:
+        worker = threading.Thread(
+            target=ctx.run, args=(_run,), daemon=True,
+            name=f"proj-evict-bg-{org_id}")
+        worker.start()
+    except Exception:
+        _BG_SLOTS.release()
+        raise
+    return True
+
+
+def reset_background_state_for_tests() -> None:
+    """Clear background scheduler dedupe/cooldown state (tests only)."""
+    with _BG_COOLDOWN_LOCK:
+        _BG_IN_FLIGHT.clear()
+        _BG_LAST_SCHEDULED.clear()
+
+
+def _build_owned_background_sdk(target: tuple) -> Any:
+    """Build the worker's own SDK for a detached drain (#16727 review R2).
+
+    A hosted request handler closes its request-scoped SDK shortly after the
+    quota check, while the background worker may not have started yet. The
+    scheduler therefore captures only plain connection/identity facts on the
+    scheduling thread and the worker opens its own handle, closing it in
+    `finally`.
+    """
+    (db_uri, db_path, namespace, explicit_graph,
+     existing_graph_name, event_log_path, effective_tenant) = target
+    from .record_writer import is_usable_tenant
+    from .sdk import TortoiseSDK
+
+    graph_name = existing_graph_name or explicit_graph
+    fresh = TortoiseSDK(
+        db_path=db_path if db_uri is None else None,
+        namespace=namespace,
+        event_log_path=event_log_path,
+        graph_name=graph_name,
+        _skip_embed_warmup=True,
+    )
+    # Bind the transport/mode exactly as TortoiseSDK.__init__ sets them: the
+    # process env at worker time may differ from the request's target, and an
+    # embedded path must not be replaced by a URI in the environment.
+    fresh._db_uri = db_uri
+    fresh._db_path = db_path
+    if is_usable_tenant(effective_tenant):
+        fresh._bind_record_tenant(*effective_tenant)
+    return fresh
+
+
+def _run_org_bounded_pass(sdk: Any, *, org_id: str, allowance_mb: float,
+                          stop_mb: float, graph_id: str | None = None,
+                          dimension: Any = None,
+                          _stats_out: dict[str, int] | None = None) -> bool:
+    """Run ONE bounded multi-graph production pass through the existing hook.
+
+    This is the single seam both the background scheduler and the hourly sweep
+    use: it constructs `build_production_make_room` and invokes its hook with a
+    low-water target as the allowance and the stop as `refuse_at`.
+    """
+    try:
+        if _stats_out is not None:
+            _stats_out["observed"] = 1
+        hook = build_production_make_room(
+            sdk, org_id=str(org_id), graph_id=graph_id,
+            _stats_out=_stats_out)
+        return bool(hook(dimension, str(org_id), float(allowance_mb),
+                         float(stop_mb)))
+    except Exception:
+        _logger.warning(
+            "projection eviction: bounded production pass failed for %s",
+            org_id, exc_info=True)
+        return False
+
+
+def _background_eviction_task(
+        sdk: Any, org_id: str, allowance_mb: float, stop_mb: float,
+        *, graph_id: str | None = None,
+        owned_target: tuple | None = None) -> None:
+    bg_sdk: Any = None
+    try:
+        low_water = _eviction_low_water_mb(allowance_mb, stop_mb)
+        if low_water is None:
+            return
+        if owned_target is not None:
+            bg_sdk = _build_owned_background_sdk(owned_target)
+            active_sdk = bg_sdk
+        else:
+            if getattr(sdk, "_t_closed", False):
+                return
+            active_sdk = sdk
+        _run_org_bounded_pass(
+            active_sdk, org_id=org_id, allowance_mb=low_water,
+            stop_mb=stop_mb, graph_id=graph_id)
+    except Exception:
+        _logger.warning(
+            "projection eviction: background pass failed for %s",
+            org_id, exc_info=True)
+    finally:
+        try:
+            if bg_sdk is not None:
+                bg_sdk.close()
+        except Exception:
+            _logger.warning(
+                "projection eviction: could not close background SDK for %s",
+                org_id, exc_info=True)
+        finally:
+            with _BG_COOLDOWN_LOCK:
+                _BG_IN_FLIGHT.discard(org_id)
+            _BG_SLOTS.release()
+
+
+def schedule_background_eviction(
+        sdk: Any, *, org_id: str, allowance_mb: float, stop_mb: float,
+        used_mb: float, dimension: Any = None) -> bool:
+    """Schedule ONE bounded background eviction pass, without blocking the write.
+
+    Triggered only when eviction is armed, the live meter is in force, and the
+    reading has reached `allowance_mb * EVICTION_HIGH_WATER_RATIO`. The drain
+    target is `_eviction_low_water_mb(allowance_mb, stop_mb)` — hysteresis
+    between high and low water that keeps headroom and batches bursts.
+    Returns True when a job was submitted, False where suppressed (unarmed,
+    below high water, in-flight, inside cooldown, or invalid input). Never
+    raises into the caller.
+    """
+    try:
+        if dimension is not None:
+            name = getattr(dimension, "dimension", None)
+            if name not in (None, "graph_storage"):
+                return False
+        if not isinstance(org_id, str) or not org_id.strip():
+            return False
+        try:
+            allowance = float(allowance_mb)
+            stop = float(stop_mb)
+            used = float(used_mb)
+        except (TypeError, ValueError):
+            return False
+        if (not math.isfinite(allowance) or allowance <= 0
+                or not math.isfinite(stop) or stop <= 0
+                or not math.isfinite(used) or used < 0):
+            return False
+        if not eviction_armed():
+            return False
+        try:
+            from .allowance_gate import meter_is_live
+
+            if not meter_is_live():
+                return False
+        except Exception:
+            return False
+        high_ratio = _env_ratio(
+            EVICTION_HIGH_WATER_RATIO_ENV, EVICTION_HIGH_WATER_RATIO)
+        high_water = allowance * high_ratio
+        if used < high_water:
+            return False
+        if _eviction_low_water_mb(allowance, stop) is None:
+            return False
+        cooldown = _env_seconds(BG_EVICTION_COOLDOWN_ENV, DEFAULT_BG_COOLDOWN_S)
+        now = time.monotonic()
+        # Resolve ambient/carried tenant state and the request SDK's transport
+        # facts SYNCHRONOUSLY, before the request that owns `sdk` closes it.
+        try:
+            from .record_writer import (
+                is_usable_tenant,
+                record_tenant_effective,
+            )
+
+            effective_tenant = record_tenant_effective(
+                getattr(sdk, "_record_tenant", None))
+            if (is_usable_tenant(effective_tenant)
+                    and effective_tenant[0] == org_id):
+                graph_id: str | None = effective_tenant[1]
+            else:
+                graph_id = None
+        except Exception:
+            effective_tenant = None
+            graph_id = None
+        owned_target = None
+        db_uri = getattr(sdk, "_db_uri", None)
+        db_path = getattr(sdk, "_db_path", None)
+        if db_uri or (db_path and db_path != ":memory:"):
+            proj = getattr(sdk, "_proj", None)
+            owned_target = (
+                db_uri,
+                db_path,
+                getattr(sdk, "_namespace", None),
+                getattr(sdk, "_graph_name", None),
+                getattr(proj, "graph_name", None) if proj is not None else None,
+                getattr(sdk, "_event_log_path", None),
+                effective_tenant,
+            )
+        with _BG_COOLDOWN_LOCK:
+            if len(_BG_LAST_SCHEDULED) > 4096:
+                horizon = max(60.0, cooldown)
+                stale = [k for k, stamp in _BG_LAST_SCHEDULED.items()
+                         if now - stamp > horizon]
+                for stale_key in stale:
+                    _BG_LAST_SCHEDULED.pop(stale_key, None)
+            if org_id in _BG_IN_FLIGHT:
+                return False
+            last = _BG_LAST_SCHEDULED.get(org_id)
+            if (last is not None and cooldown > 0
+                    and (now - last) < cooldown):
+                return False
+            _BG_IN_FLIGHT.add(org_id)
+            _BG_LAST_SCHEDULED[org_id] = now
+
+        def _rollback() -> None:
+            with _BG_COOLDOWN_LOCK:
+                _BG_IN_FLIGHT.discard(org_id)
+                if last is None:
+                    _BG_LAST_SCHEDULED.pop(org_id, None)
+                else:
+                    _BG_LAST_SCHEDULED[org_id] = last
+
+        try:
+            submitted = _submit_background_eviction(
+                sdk, org_id, allowance, stop, graph_id=graph_id,
+                owned_target=owned_target)
+        except Exception:
+            _rollback()
+            _logger.warning(
+                "projection eviction: could not schedule background pass for %s",
+                org_id, exc_info=True)
+            return False
+        if not submitted:
+            _rollback()
+            return False
+        return True
+    except Exception:
+        _logger.warning(
+            "projection eviction: background scheduling failed for %s",
+            org_id, exc_info=True)
+        return False
+
+
+def _resolve_sweep_graph_id(
+        default: Mapping[str, Any], graphs: Sequence[Any], org_id: str,
+        registry: Any = None) -> str | None:
+    """Resolve the REAL control-plane graph id for the sweep's default row.
+
+    `_sweep_graph_list` always emits `graphs[0]` with the literal alias
+    `graph_id="default"` and puts the real row id in `alias_ids`; `_record_graphs`
+    refuses the literal `"default"` by design, so the sweep must resolve the real
+    id before binding the pass. Every source is failure-soft and returns None
+    when no usable id exists.
+    """
+    from .graph_identity import is_graph_id_shaped
+
+    def _usable(candidate: Any) -> str | None:
+        if (isinstance(candidate, str) and candidate.strip()
+                and candidate != "default"):
+            return candidate
+        return None
+
+    resolved = _usable(default.get("graph_id"))
+    if resolved is not None:
+        return resolved
+    alias_ids = default.get("alias_ids")
+    if isinstance(alias_ids, (list, tuple)):
+        for alias in alias_ids:
+            resolved = _usable(alias)
+            if resolved is not None:
+                return resolved
+    graph_name = str(
+        default.get("graph_name") or default.get("namespace") or "")
+    for row in graphs:
+        if row is default or not isinstance(row, Mapping) or row.get("_invalid"):
+            continue
+        candidate = _usable(row.get("graph_id"))
+        if candidate is None or not is_graph_id_shaped(candidate):
+            continue
+        row_name = str(row.get("graph_name") or row.get("namespace") or "")
+        if row_name == graph_name:
+            return candidate
+    try:
+        from .supabase_control import (
+            default_graph_id_for,
+            get_control_plane,
+            is_supabase_enabled,
+        )
+
+        if is_supabase_enabled():
+            sources: list[Any] = []
+            if registry is not None:
+                sources.append(registry)
+            with contextlib.suppress(Exception):
+                sources.append(get_control_plane())
+            for source in sources:
+                try:
+                    candidate = default_graph_id_for(source, org_id)
+                except Exception:
+                    continue
+                resolved = _usable(candidate)
+                if resolved is not None:
+                    return resolved
+    except Exception:
+        _logger.debug(
+            "projection eviction: control-plane default id resolution failed "
+            "for %s", org_id, exc_info=True)
+    return None
+
+
+def run_sweep_eviction_if_needed(
+        db: Any, registry: Any, *, org_id: str, total_mb: float,
+        per_graph_mb: Mapping[str, float]) -> dict | None:
+    """Maintain eviction headroom during the hourly backup sweep (#15576).
+
+    Returns None when eviction is unarmed, the live meter is off, or inputs
+    are invalid/unreadable. Below the high-water mark returns a `triggered:
+    False` summary; at/above it runs ONE bounded multi-graph pass targeting
+    the low-water line, reusing the production eviction hooks. Never raises
+    into the backup sweep.
+    """
+    try:
+        if not eviction_armed():
+            return None
+        try:
+            from .allowance_gate import meter_is_live
+
+            if not meter_is_live():
+                return None
+        except Exception:
+            return None
+        if not isinstance(org_id, str) or not org_id.strip():
+            return None
+        try:
+            total = float(total_mb)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(total) or total < 0:
+            return None
+        if not isinstance(per_graph_mb, Mapping):
+            return None
+        cleaned: dict[str, float] = {}
+        for name, value in per_graph_mb.items():
+            try:
+                mb = float(value)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(mb) or mb < 0:
+                return None
+            cleaned[str(name)] = mb
+        if not cleaned or db is None or registry is None:
+            return None
+        from . import quota
+
+        try:
+            limits = quota.resolve_org_limits(org_id)
+        except Exception:
+            return None
+        if not isinstance(limits, Mapping):
+            return None
+        try:
+            cap_mb = float(limits.get("max_graph_storage_mb"))
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(cap_mb) or cap_mb <= 0:
+            return None
+        high_ratio = _env_ratio(
+            EVICTION_HIGH_WATER_RATIO_ENV, EVICTION_HIGH_WATER_RATIO)
+        high_water = cap_mb * high_ratio
+        if total < high_water:
+            return {"triggered": False, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water}
+        try:
+            from .allowance_gate import DIMENSIONS, HARD_STOP_MULTIPLE
+
+            dim = next((d for d in DIMENSIONS
+                        if d.dimension == "graph_storage"), None)
+            stop_multiple = (dim.cap_band.refuse_at if dim is not None
+                             else HARD_STOP_MULTIPLE)
+        except Exception:
+            stop_multiple = 1.5
+        stop_mb = cap_mb * float(stop_multiple)
+        low_water = _eviction_low_water_mb(cap_mb, stop_mb)
+        if low_water is None:
+            return None
+        from .backup_sweep import _sweep_graph_list
+
+        try:
+            graphs = _sweep_graph_list(registry, org_id)
+        except Exception:
+            graphs = []
+        default = next(
+            (g for g in graphs
+             if not g.get("_invalid")
+             and (g.get("graph_name") or g.get("namespace"))),
+            None,
+        )
+        if default is None:
+            _logger.warning(
+                "projection eviction: sweep has no usable graph for %s — "
+                "skipping pass", org_id)
+            return {"triggered": True, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water, "low_water_mb": low_water,
+                    "swept": False}
+        graph_name = str(default.get("graph_name")
+                         or default.get("namespace") or "")
+        graph_id = _resolve_sweep_graph_id(
+            default, graphs, org_id, registry)
+        if graph_id is None:
+            _logger.warning(
+                "projection eviction: sweep could not resolve a real graph_id "
+                "for %s (the default row carries only the 'default' alias) — "
+                "skipping pass", org_id)
+            return {"triggered": True, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water, "low_water_mb": low_water,
+                    "swept": False}
+        try:
+            raw_graph = db.select_graph(graph_name)
+        except Exception:
+            raw_graph = None
+        if raw_graph is None or not graph_name:
+            return {"triggered": True, "org_id": org_id, "used_mb": total,
+                    "high_water_mb": high_water, "low_water_mb": low_water,
+                    "swept": False}
+        def _refuse_bulk_wipe(message, graph_name=None):
+            raise ProjectionPolicyError(message)
+
+        proj = SimpleNamespace(
+            g=raw_graph, db=db, graph_name=graph_name, _journal_backed=False,
+            _assert_test_graph=_refuse_bulk_wipe,
+        )
+        sdk = SimpleNamespace(
+            _proj=proj,
+            _record_tenant=(org_id, graph_id),
+            _get_proj=lambda: proj,
+            _get_registry=lambda create=True: registry,
+        )
+        stats: dict[str, int] = {"removed": 0, "observed": 0}
+        moved = _run_org_bounded_pass(
+            sdk, org_id=org_id, allowance_mb=low_water, stop_mb=stop_mb,
+            graph_id=graph_id, _stats_out=stats)
+        # A mocked `_run_org_bounded_pass` returns a plain bool without
+        # touching the stats dict; keep its contract for existing tests.
+        swept = (stats.get("removed", 0) > 0 if stats.get("observed")
+                 else bool(moved))
+        return {"triggered": True, "org_id": org_id, "used_mb": total,
+                "high_water_mb": high_water, "low_water_mb": low_water,
+                "swept": swept, "refresh_needed": bool(moved)}
+    except Exception:
+        _logger.warning(
+            "projection eviction: sweep eviction check failed for %s",
+            org_id, exc_info=True)
+        return None
+
+
 def reset_production_state_for_tests() -> None:
     """Clear the cooldown/lock registry (tests only — never called in production)."""
     with _EVICTION_LOCKS_GUARD:
@@ -1691,6 +2228,7 @@ def reset_production_state_for_tests() -> None:
         _EVICTION_LAST_ATTEMPT.clear()
         _NEXT_GRAPH.clear()
         _NEXT_CANDIDATE.clear()
+    reset_background_state_for_tests()
 
 
 @dataclass(frozen=True)
@@ -1804,6 +2342,7 @@ def build_production_make_room(
     org_id: str,
     graph_id: str | None = None,
     target_headroom: float = PRODUCTION_TARGET_HEADROOM,
+    _stats_out: dict[str, int] | None = None,
 ):
     """Build the ``allowance_gate.MakeRoom`` hook for ONE org (#15822).
 
@@ -1938,6 +2477,7 @@ def build_production_make_room(
                 proj=proj, allowance=allowance,
                 refuse_at=refuse_at, target_headroom=headroom,
                 request_refresh=request_refresh,
+                _stats_out=_stats_out,
             )
             return refresh_needed
         except Exception:
@@ -1964,6 +2504,7 @@ def _run_production_pass(
     refuse_at: float,
     target_headroom: float,
     request_refresh: Callable[[], None],
+    _stats_out: dict[str, int] | None = None,
 ) -> None:
     from .graph_storage import (
         invalidate_live_storage_cache,
@@ -2111,6 +2652,9 @@ def _run_production_pass(
                     dry_run=False)
             finally:
                 invalidate_live_storage_cache(org_id, name)
+            if _stats_out is not None:
+                _stats_out["removed"] = (
+                    _stats_out.get("removed", 0) + int(report.removed))
             _logger.info("projection eviction %s/%s: %s", org_id, name, report.as_dict())
             if report.delete_unverified or report.after_mb is None:
                 break
