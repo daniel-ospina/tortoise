@@ -367,8 +367,8 @@ def job_at_risk(job: dict[str, Any]) -> bool:
 
     PURE, and fail-closed in the same direction as `job_has_started`:
       * a job whose status is literally the string `completed` is FINISHED → not
-        at risk, whatever its `runner_name` now reads (GitHub drops it) or
-        whichever conclusion it carries;
+        at risk, whatever its `runner_name` now reads (GitHub keeps the field on
+        a completed job) or whichever conclusion it carries;
       * ANY other job for which `job_has_started` is True is UNFINISHED work that
         started → at risk (an `in_progress` job, a runner-claimed still-`queued`
         job, a row carrying `completed_at`/`conclusion` while its status still
@@ -846,6 +846,28 @@ def _owning_pr(row: dict[str, Any],
     return branch, pr_number, pr_sha
 
 
+def _sweep_band(row: dict[str, Any]) -> int:
+    """Ordering band for the bounded `--max` slice: the most likely REAL holder
+    first — 0 = the run object has MOVED since creation, 1 = it never moved.
+
+    ⛔ ORDERING IS THE ONLY BOUND ON THE UNCANCELLABLE RESIDUE (#10905 review P2).
+    There is no state between passes, and a run whose `/cancel` is terminally
+    refused (the frozen never-dispatched population, #12906) stays in the feed and
+    is re-selected every pass. Sorted oldest-first it could occupy every `--max`
+    slot while a live head's real holder waits behind it. A run whose `updated_at`
+    moved since creation has been driven by GitHub (jobs created/completed); the
+    frozen residue's object never moved (`updated_at == created_at`, #13825's
+    corroborating condition). ⛔ THIS NEVER EXCLUDES A RUN: a never-moved candidate
+    is still selected when budget is left (and the tie-break is NEWEST first —
+    the holder of a live pending head is the most recent predecessor), so a
+    genuine queued holder that has not moved yet is never dropped — it only yields
+    its slot to a more likely holder.
+    """
+    created = str(row.get("created_at") or "")
+    updated = str(row.get("updated_at") or "")
+    return 1 if (created and updated and updated == created) else 0
+
+
 def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list[tuple[int, str]]],
                      repo: str) -> list[dict[str, Any]]:
     """The runs to judge: superseded predecessors HOLDING a live head's pending run.
@@ -862,9 +884,13 @@ def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list
          head_sha IS that PR's live head — the live head's run waiting for the group.
     A merely superseded run with NO live pending waiter is NOT offered: it costs a
     queue slot, not the required check (agent-infra's `ci-queue-hygiene.sh` owns the
-    whole-queue supersession sweep), and offering it here let an uncancellable
-    residue (the zero-job runs `/cancel` refuses, #12906) occupy the whole `--max`
-    budget on every pass without ever reaching the real holder.
+    whole-queue supersession sweep).
+
+    ⛔ ORDER: moved-run band first, then NEWEST first (`_sweep_band`). A frozen
+    residue run that `/cancel` terminally refuses stays in the feed and is
+    re-selected every pass, so ordering — not a persisted skip list — is what keeps
+    it from consuming the whole `--max` slice while a real holder waits. Nothing is
+    excluded by it: a never-moved candidate is still judged when budget remains.
     """
     live_pending: set[tuple[str, str]] = set()
     for row in rows:
@@ -901,7 +927,8 @@ def sweep_candidates(rows: list[dict[str, Any]], prs: dict[tuple[str, str], list
             continue
         seen.add(rid)
         out.append(row)
-    out.sort(key=lambda r: (str(r.get("created_at") or chr(0x10FFFF)), r["id"]))
+    out.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    out.sort(key=_sweep_band)
     return out
 
 

@@ -309,6 +309,12 @@ jobs:
             echo "::warning::ci-cancel-guard --sweep: a surface could not be read — nothing was cancelled for that candidate; see the step summary."
           elif [ "$sweep_rc" -eq 124 ]; then
             echo "::warning::ci-cancel-guard --sweep: timed out after 180 s — the pass was cut short; see the step summary."
+          elif [ "$sweep_rc" -ne 0 ]; then
+            echo "::warning::ci-cancel-guard --sweep: unexpected exit $sweep_rc — see the step summary."
+          fi
+          truncated_n="$(python3 -c "import json; print(1 if json.load(open('/tmp/ci-cancel-guard.json')).get('feed_truncated') else 0)" 2>/dev/null || echo 0)"
+          if [ "${truncated_n:-0}" -eq 1 ]; then
+            echo "::warning::ci-cancel-guard --sweep: the queued/pending feed was TRUNCATED at one page — candidates beyond it were not seen this pass."
           fi
           # The sweep's exit never masks the queue measurement below: a cancel
           # problem is warned above, and the measure step owns this job's verdict.

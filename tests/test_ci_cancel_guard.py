@@ -1166,9 +1166,10 @@ def test_a_COMPLETED_matrix_with_one_IN_PROGRESS_waiter_is_REFUSED(fixture):
 
 # ------------------------------------------------------------------- the sweep (#10905)
 def _run_row(rid, sha=HEAD_OLD, branch="surface-containers", status="queued",
-             event="pull_request", created="2026-12-18T20:00:00Z"):
+             event="pull_request", created="2026-12-18T20:00:00Z", updated=None):
     return {"id": rid, "name": "Python CI", "event": event, "status": status,
             "head_branch": branch, "head_sha": sha, "created_at": created,
+            "updated_at": created if updated is None else updated,
             "head_repository": {"full_name": "daniel-ospina/tortoise"}}
 
 
@@ -1399,12 +1400,35 @@ def test_sweep_bound_by_max_and_usage_errors(fixture):
     assert r.returncode == 0, r.stdout + r.stderr
     payload = json.loads(r.stdout)
     assert payload["evaluated"] == 1
-    assert payload["cancelled"] == [5001], "oldest candidate first"
+    assert payload["cancelled"] == [5003], "newest candidate first within a band"
     for bad in (("--max", "0"), ("--max", "abc"), ("--max", "26")):
         r = guard(fixture, "--sweep", *bad)
         assert r.returncode == 64, r.stdout + r.stderr
     r = guard(fixture, "--sweep", "--fake-elapsed", "5")
     assert r.returncode == 64, r.stdout + r.stderr
+
+
+def test_sweep_ranks_a_moved_holder_ahead_of_never_moved_residue(fixture):
+    """Review P2 (starvation): an uncancellable never-moved residue run that is
+    OLDER must not steal the --max slot from the real holder the live head waits
+    behind. Ordering (moved-run band first), never exclusion."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture,
+                [_run_row(5001, sha=HEAD_OLD, created="2026-11-05T16:00:00Z"),
+                 _run_row(5003, sha=HEAD_OLD, created="2026-12-18T20:00:00Z",
+                          updated="2026-12-18T20:05:00Z")],
+                [_live_pending()])
+    for rid in (5001, 5003):
+        fixture.apply(f"run-{rid}.json", dict(_run_meta(sha=HEAD_OLD), id=rid))
+        fixture.apply(f"jobs-{rid}.json", {"total_count": 0, "jobs": []})
+    fixture.touch("complete-on-cancel")
+    r = guard(fixture, "--sweep", "--apply", "--max", "1", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["evaluated"] == 1
+    assert payload["records"][0]["run"] == 5003, (
+        "the moved (driven) holder must outrank the never-moved residue")
+    assert fixture.cancelled() == ["5003"]
 
 
 def test_the_ci_queue_health_workflow_schedules_the_sweep():
