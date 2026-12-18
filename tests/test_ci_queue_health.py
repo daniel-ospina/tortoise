@@ -5537,24 +5537,29 @@ def test_unborn_proof_guards_each_abstention_leaves_the_run_a_waiter(monkeypatch
 
     # 2. every other abstention: cut leg (all four read legs), no branch, unreported
     # attempt, young.
-    for label, patch in [
-        ("pending_truncated", lambda kw: kw.update(pending_truncated=True)),
-        ("queued_truncated", lambda kw: kw.update(queued_truncated=True)),
-        ("running_truncated", lambda kw: kw.update(running_truncated=True)),
-        ("requested_truncated", lambda kw: kw.update(requested_truncated=True)),
-        ("no_branch", lambda kw: kw["row"].update(head_branch="")),
-        ("no_attempt", lambda kw: kw["row"].pop("run_attempt", None)),
-        ("young", lambda kw: kw.update(row=_unborn_pending_row(42062387969, age_seconds=100))),
+    for label, cut_leg, age_seconds in [
+        ("pending_truncated", "pending_truncated", None),
+        ("queued_truncated", "queued_truncated", None),
+        ("running_truncated", "running_truncated", None),
+        ("requested_truncated", "requested_truncated", None),
+        ("no_branch", "", None),
+        ("no_attempt", "", None),
+        ("young", "", 100),
     ]:
-        kw = {"row": dict(base), "pending_truncated": False, "queued_truncated": False,
-              "running_truncated": False, "requested_truncated": False}
-        patch(kw)
+        row = dict(base)
+        if label == "no_branch":
+            row["head_branch"] = ""
+        elif label == "no_attempt":
+            row.pop("run_attempt", None)
+        elif age_seconds is not None:
+            row = _unborn_pending_row(42062387969, age_seconds=age_seconds)
         called = []
         monkeypatch.setattr(Q, "read_runs", _feeds(
-            [kw["row"]], queued_truncated=kw["queued_truncated"],
-            pending_truncated=kw["pending_truncated"],
-            running_truncated=kw["running_truncated"],
-            requested_truncated=kw["requested_truncated"]))
+            [row],
+            queued_truncated=cut_leg == "queued_truncated",
+            pending_truncated=cut_leg == "pending_truncated",
+            running_truncated=cut_leg == "running_truncated",
+            requested_truncated=cut_leg == "requested_truncated"))
 
         def counting_probe(repo, rid, timeout=None, _called=called):
             _called.append(rid)
