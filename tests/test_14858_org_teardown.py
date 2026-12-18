@@ -417,13 +417,14 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
     `test_e2e_<hex>` namespace — and its own rollback deletes only the `Team`
     node. So a namespace-only teardown reported `[]` while the default graph
     stayed: permanent, and unreapable (the reaper refuses a graph that maps to
-    no org). The fixture recovers the minted namespace from the :Graph row.
+    no org). The fixture captures the minted `ulid` at its source; this test
+    reads the surviving Team row (the audit raise is outside `_org_create`'s
+    rollback try) for the deterministic `org_{tid}` name.
     """
     import tests._org_teardown as teardown_mod
 
     sdk, namespace = uri_shaped_sdk
     org_name = f"e2e-{uuid.uuid4().hex[:8]}"
-    before = set(graph_names(sdk._get_proj().db))
 
     # The audit write is the last thing `_org_create` does, AFTER its rollback
     # window (sdk.py) — so this leaves the graphs behind exactly as a real
@@ -434,13 +435,16 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
     with pytest.raises(RuntimeError):
         sdk._org_create(org_name)
 
+    rows = sdk._get_registry().query(
+        "MATCH (t:Team {name:$n}) RETURN t.id, t.graph_name",
+        params={"n": org_name}).result_set
+    assert len(rows) == 1, rows
+    team_id, graph_name = rows[0]
+    assert graph_name == f"org_{team_id}", (team_id, graph_name)
     present = graph_names(sdk._get_proj().db)
-    minted = [g for g in present
-              if g.startswith("org_") and g not in before]
-    assert len(minted) == 1, (
-        "the reproduction did not leave exactly one opaque default graph "
-        f"behind — test would prove nothing; minted={minted} present={present}")
-    graph_name = minted[0]
+    assert graph_name in present, (
+        "the reproduction did not leave the org's default graph behind — the "
+        f"test would prove nothing; present={present}")
     record = {"sdk": sdk, "org_id": None, "namespace": namespace,
               "graph_name": graph_name, "uri_backed": True}
 
@@ -711,6 +715,14 @@ def test_both_fixtures_still_call_their_teardown():
     assert body.index("_org_name = f\"e2e-") < body.index("created.append(record)"), (
         "the org name is generated AFTER the provisional record, so "
         "`org_<org_name>` cannot be named on the setup-failure path")
+    # #16812: the opaque org_{tid} name is captured at its source (the module
+    # `ulid`) — a refactor dropping the wrapper would leak the default graph on
+    # a URI-backed setup error with every test green.
+    assert "import tortoise.sdk as _sdk_mod" in body and (
+        "_sdk_mod.ulid = _record_ulid" in body), (
+        "the setup-failure provisional record no longer captures the minted ulid")
+    assert 'f"org_{_minted_ids[-1]}"' in body, (
+        "the provisional record no longer derives graph_name from the minted id")
     # ⛔ AND THE LOOP MUST NOT INTERPRET THE RECORD ITSELF. Round 12's mutation
     # attribution found that the fixture built the `org_<name>` call inline, so
     # deleting that argument left every behavioural test GREEN — the only pin
