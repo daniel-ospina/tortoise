@@ -20,6 +20,7 @@ import os
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -275,7 +276,7 @@ def test_wall_time_deadline_bounds_every_read_stage_and_skips_projection(
         )
         _install_record(monkeypatch, record)
         clock = [0.0]
-        monkeypatch.setattr(cache_rehydrate.time, "monotonic",
+        monkeypatch.setattr(cache_rehydrate, "_monotonic",
                             lambda: clock[0])
         real_fetch = cache_rehydrate._fetch_nodes_by_label
 
@@ -533,6 +534,17 @@ def test_fault_in_promotion_survives_closed_request_sdk(monkeypatch):
     """A request-scoped SDK closed before the worker runs stays closed."""
     from tortoise.sdk import _fault_in_missing
 
+    real_executor = cache_rehydrate._executor
+
+    def _gate_executor(gate_event):
+        class _GatedExecutor:
+            def submit(self, fn, *args, **kwargs):
+                def _after_close():
+                    gate_event.wait(5.0)
+                    return fn(*args, **kwargs)
+                return real_executor().submit(_after_close)
+        return _GatedExecutor()
+
     db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_rehydrate_closed_"),
                            "test.db")
     sdk = TortoiseSDK(db_path)
@@ -546,17 +558,8 @@ def test_fault_in_promotion_survives_closed_request_sdk(monkeypatch):
         monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
 
         gate = threading.Event()
-        real_executor = cache_rehydrate._executor
-
-        class _GatedExecutor:
-            def submit(self, fn, *args, **kwargs):
-                def _after_close():
-                    gate.wait(5.0)
-                    return fn(*args, **kwargs)
-                return real_executor().submit(_after_close)
-
         monkeypatch.setattr(cache_rehydrate, "_executor",
-                            lambda: _GatedExecutor())
+                            lambda: _gate_executor(gate))
         hit_props = {hot_key: {"content": "closed sdk claim",
                                "pointKind": "statement"}}
 
@@ -590,6 +593,40 @@ def test_fault_in_promotion_survives_closed_request_sdk(monkeypatch):
         if observer is not None:
             observer.close()
         sdk.close()
+
+    # Borrowed-projection arm (#16698 review R5): an embedded SDK (no db_uri /
+    # file db_path) is borrowed via `sdk_ref`; once closed, the worker must
+    # refuse it without touching `_get_proj()` or hydrating anything.
+    stub_get_proj_calls: list[bool] = []
+    stub_sdk = SimpleNamespace(
+        _db_uri=None, _db_path=None, _namespace=None, _graph_name=None,
+        _proj=None, _t_closed=False,
+        _get_proj=lambda: stub_get_proj_calls.append(True))
+    borrowed_key = "p-borrowed-closed-16698"
+    borrowed_gate = threading.Event()
+    monkeypatch.setattr(cache_rehydrate, "_executor",
+                        lambda: _gate_executor(borrowed_gate))
+    cache_rehydrate.reset_rehydrate_counts()
+    try:
+        # First touch primes admission; the enqueue below is the second touch.
+        assert not cache_rehydrate.record_touch_and_should_admit(
+            "org1", "g1", "Point", borrowed_key, immediate=False)
+        scheduled = cache_rehydrate.enqueue_rehydration(
+            stub_sdk, org_id="org1", graph_id="g1",
+            items=[("Point", borrowed_key)])
+        assert scheduled == 1
+        stub_sdk._t_closed = True
+        borrowed_gate.set()
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            if cache_rehydrate._PENDING == 0:
+                break
+            time.sleep(0.05)
+        assert cache_rehydrate._PENDING == 0
+        assert stub_get_proj_calls == []
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] == 0
+    finally:
+        borrowed_gate.set()
 
 
 def test_non_positive_admission_window_falls_back_to_default(monkeypatch):

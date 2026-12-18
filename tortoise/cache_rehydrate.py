@@ -43,6 +43,10 @@ from typing import Any
 
 _logger = logging.getLogger(__name__)
 
+#: Module-local monotonic clock — tests patch this binding instead of the
+#: process-global `time.monotonic` attribute.
+_monotonic = time.monotonic
+
 #: Explicit arming flag. When unset/blank the default follows the pair it
 #: exists to pair: residency armed AND projection eviction armed.
 REHYDRATE_ENV = "TORTOISE_CACHE_REHYDRATE"
@@ -353,7 +357,7 @@ def _tighten_statement_timeout(cur: Any, deadline: float,
     sets the remaining budget (clamped to the caller's ceiling) and returns
     True so the next Postgres read stage cannot outlive the overall budget.
     """
-    remaining_ms = round((deadline - time.monotonic()) * 1000)
+    remaining_ms = round((deadline - _monotonic()) * 1000)
     if remaining_ms <= 0:
         return False
     bound_ms = max(1, min(ceiling_ms, remaining_ms))
@@ -413,7 +417,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     # `set_config(..., true)` to the remaining budget (clamped to the caller's
     # ceiling) and checks the monotonic deadline before it starts. The
     # FalkorDB cache projection runs only if the deadline has not elapsed.
-    deadline = time.monotonic() + timeout_seconds_value
+    deadline = _monotonic() + timeout_seconds_value
 
     from .record_projection import scope_connection
     from .record_serve import NODE_KEY_COLUMN, _read_row
@@ -516,7 +520,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     if not written_nodes:
         _count("not_found")
         return RehydrateResult(False, reason="not_found")
-    if time.monotonic() >= deadline:
+    if _monotonic() >= deadline:
         _count("errors")
         return RehydrateResult(False, reason="timeout")
 
