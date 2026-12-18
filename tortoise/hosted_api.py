@@ -2648,7 +2648,13 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     enrol_staged_bodies as _enrol_staged_bodies,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    read_staged_meta as _read_staged_meta,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     rearm_delay_s as _capture_intake_rearm_delay_s,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    staged_body_paths as _staged_body_paths,
 )
 
 #: Process-wide counters (observability only). The QUEUE is per tenant, so one
@@ -3475,6 +3481,17 @@ def _capture_intake_enrol_sync() -> int:
 
     known_cache: dict[tuple[str, str | None], set[str] | None] = {}
 
+    # ⛔ HEADER PRE-PASS BEFORE THE ENROL WALK. A legacy staged body without
+    # `graph_id`/`default_graph_id` may be OLDER than the body that names the
+    # tenant. `enrol_staged_bodies` reads bodies oldest-first and calls
+    # `existing_ids` as it goes: if the oldest body arrives before any body has
+    # named the tenant, `_known_ids` cannot open the armed record store and
+    # answers `None`, which makes the walk SKIP that body for the pass — and
+    # because it stays the oldest, every later pass skipped it again (a
+    # permanent silent loss of an accepted turn). Reading the headers first
+    # populates `tenancy` for every eligible body, so the tenant is known before
+    # any index read — the same grace cutoff as the walk below.
+
     def _known_ids(org_id: str, graph: str | None) -> set[str] | None:
         """The item ids this tenant's index already holds, or None if unreadable.
 
@@ -3516,12 +3533,23 @@ def _capture_intake_enrol_sync() -> int:
             known_cache.pop(key, None)
         return ids
 
+    now = time.time()
+    cutoff = now - max(0.0, float(_CAPTURE_INTAKE_ENROL_GRACE_S))
+    for path, mtime in _staged_body_paths(root):
+        if float(mtime) > cutoff:
+            continue
+        try:
+            _seen(_read_staged_meta(path))
+        except _StagedBodyUnavailable:
+            # An unreadable header is skipped by the walk too; it stays on disk.
+            continue
+
     # One share of the pass's budget per tenant would need a tenant list we do
     # not have; the limit is global and the ordering is oldest-first, so a
     # backlog drains oldest-mtime-first over successive passes — and only NEW
     # bodies count against it.
     _enrol_staged_bodies(
-        root, _bucket, now=time.time(),
+        root, _bucket, now=now,
         grace_s=_CAPTURE_INTAKE_ENROL_GRACE_S,
         limit=_CAPTURE_INTAKE_ENROL_LIMIT,
         existing_ids=_known_ids, seen=_seen)

@@ -474,11 +474,13 @@ def test_record_store_and_accept_path_issue_zero_mutating_graph_queries(
 
 def test_enrolment_does_not_memoize_a_tenant_binding_failure(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A legacy (graph_id-less) body must not block the tenant's enrolment.
+    """A legacy (graph_id-less) body must not block OR be dropped from enrolment.
 
     On an armed record deployment the index read needs the record tenant, which
-    the oldest body may not name. The failure must not be memoized: a later body
-    that carries `graph_id` has to be able to resolve it and enrol.
+    the oldest body may not name. The failure must not be memoized AND the
+    header pre-pass must let a later body that carries `graph_id` resolve the
+    tenant for the whole walk — the oldest legacy body is enrolled too, not
+    skipped forever.
     """
     import tortoise.supabase_control as supabase_control
 
@@ -504,10 +506,13 @@ def test_enrolment_does_not_memoize_a_tenant_binding_failure(
     # The legacy body is the OLDER one, so the oldest-first walk reads it first.
     os.utime(legacy_path, (os.path.getmtime(legacy_path) - 100,) * 2)
 
-    assert ha._capture_intake_enrol_sync() == 1, (
-        "the graph_id-bearing body was skipped after the legacy body's tenant "
-        "binding failure was memoized")
-    assert set(db.rows) == {(ORG_ID, GRAPH_ID, "item_named")}
+    assert ha._capture_intake_enrol_sync() == 2, (
+        "the flagged bodies were not both enrolled — the legacy body's tenant "
+        "binding failure blocked or dropped accepted work")
+    assert set(db.rows) == {
+        (ORG_ID, GRAPH_ID, "item_legacy"),
+        (ORG_ID, GRAPH_ID, "item_named"),
+    }, "the oldest legacy body was dropped instead of enrolled once the tenant was named"
 
 
 # ── (c) recovered drain binds _record_tenant only when record is armed ──────
