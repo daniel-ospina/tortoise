@@ -536,6 +536,47 @@ class TestResolveApiKey:
             invitation_accept(fake, inv["token"], _U2)
         assert ei.value.field == "max_users"
 
+    def test_invitation_accept_by_id_refuses_corrupt_stored_max_users(self, fake):
+        from tortoise.quota import QuotaCheckError
+        org = next(o for o in fake.tables["organizations"]
+                   if o["id"] == "team-1")
+        inv = invitation_mint(fake, "team-1", "bob@example.com", "member",
+                              "owner-1")
+        org["max_users"] = "unreadable"
+        with pytest.raises(QuotaCheckError, match="max_users") as ei:
+            invitation_accept_by_id(fake, inv["id"], _U2,
+                                    user_email="bob@example.com")
+        assert ei.value.field == "max_users"
+
+    def test_session_user_org_refuses_corrupt_limit_by_field(self, fake,
+                                                            monkeypatch):
+        """#10136: the session-lane resolver refuses a corrupt stored limit by
+        field name (the key-auth twin is covered above)."""
+        import asyncio
+
+        from starlette.datastructures import Headers
+        from starlette.requests import Request
+
+        import tortoise.supabase_control as sc
+        from tortoise.hosted_api import _session_user_org
+        from tortoise.quota import QuotaCheckError
+        monkeypatch.setenv("SUPABASE_URL", "https://10136.supabase.co")
+        monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc-10136")
+        monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
+        monkeypatch.setenv("TORTOISE_ABUSE_DISABLED", "1")
+        monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+        fake.seed("org_memberships", [{
+            "user_id": _U1, "org_id": "team-free-001", "role": "owner",
+            "status": "active", "org_name": "free-team"}])
+        fake.tables["organizations"][0]["max_points"] = "unreadable"
+        request = Request({
+            "type": "http", "method": "GET", "path": "/v1/team",
+            "query_string": b"", "headers": Headers({}).raw,
+        })
+        with pytest.raises(QuotaCheckError, match="max_points") as ei:
+            asyncio.run(_session_user_org(request, {"user_id": _U1}))
+        assert ei.value.field == "max_points"
+
 
 
 # ── #1096 fail-soft additive teams columns (post-#1001 auth resilience) ───
@@ -2955,6 +2996,12 @@ class TestResolveTeamLimitsSupabase:
         assert limits["max_users"] is None  # unlimited, not pricing default
         assert limits["max_graphs"] is None
         assert limits["max_points"] == 500000
+        # #10136 regression pin: a PAID tier's NULL columns are unlimited too —
+        # the pricing default belongs to a MISSING key, not a present NULL.
+        fake.tables["organizations"][0]["tier"] = "pro"
+        limits = q.resolve_org_limits("team-1")
+        assert limits["max_users"] is None
+        assert limits["max_graphs"] is None
 
 
 # ── Claim seam (#1082, PR1 — 20260813000004) ────────────────────────────────

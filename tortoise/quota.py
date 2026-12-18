@@ -906,13 +906,13 @@ def resolve_org_limits(org_id: str) -> dict:
                              org_id=org_id)
                 if cap_override else
                 coerce_limit(mu, "max_users",
-                             default=lim["max_users_per_team"], org_id=org_id)),
+                             default=None, org_id=org_id)),
             "max_graphs": (
                 coerce_limit(lim["max_graphs_per_team"], "max_graphs",
                              org_id=org_id)
                 if cap_override else
                 coerce_limit(mg, "max_graphs",
-                             default=lim["max_graphs_per_team"], org_id=org_id)),
+                             default=None, org_id=org_id)),
             "max_points": (
                 coerce_limit(lim["max_graph_nodes"], "max_points",
                              org_id=org_id)

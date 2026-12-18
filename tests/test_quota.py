@@ -511,6 +511,87 @@ class TestUnreadableStoredLimits:
             ha._mint_key("team-1")
         assert ei.value.field == "max_api_keys"
 
+    def test_effective_max_users_refuses_corrupt_stored_seat_cap(self):
+        from tortoise.hosted_api import _effective_max_users
+        with pytest.raises(QuotaCheckError, match="max_users") as ei:
+            _effective_max_users({"id": "t", "tier": "pro",
+                                  "max_users": "unreadable"})
+        assert ei.value.field == "max_users"
+        assert _effective_max_users(
+            {"id": "t", "tier": "team", "max_users": None}) is None
+
+    def test_oauth_quota_fields_refuses_corrupt_limit_by_field(self):
+        from tortoise.oauth import _quota_fields
+        with pytest.raises(QuotaCheckError, match="max_points") as ei:
+            _quota_fields(None, {"id": "t", "tier": "free",
+                                 "max_users": 1, "max_graphs": 1,
+                                 "max_points": "unreadable"})
+        assert ei.value.field == "max_points"
+        # missing keeps the existing pricing fallback (not a corrupt path)
+        assert _quota_fields(None, {"id": "t", "tier": "free"})[
+            "max_points"] == 10000
+
+    def test_registry_auth_wrapper_maps_corrupt_limit_to_structured_refusal(
+            self, reg_sdk, monkeypatch):
+        import asyncio
+
+        from starlette.datastructures import Headers
+        from starlette.requests import Request
+
+        import tortoise.hosted_api as ha
+        import tortoise.supabase_control as sc
+        org = reg_sdk._org_create(name="quota-10136")
+        tid = org["id"]
+        api_key = reg_sdk._apikey_create(tid, "user-10136")["api_key"]
+        reg_sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_points = 'unreadable'",
+            params={"id": tid})
+        monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
+        monkeypatch.setattr(ha, "_make_sdk", lambda *a, **k: reg_sdk)
+        monkeypatch.setattr(ha, "first_api_call_pending", lambda _oid: False)
+        monkeypatch.setattr(ha, "last_used_due", lambda _kid: False)
+
+        async def _noop(*_a, **_k):
+            return None
+        monkeypatch.setattr(ha, "_abuse_post_auth", _noop)
+        request = Request({
+            "type": "http", "method": "GET", "path": "/v1/sessions",
+            "query_string": b"",
+            "headers": Headers({"Authorization": f"Bearer {api_key}"}).raw,
+        })
+        with pytest.raises(Exception) as ei:
+            asyncio.run(ha.get_current_org(request))
+        assert ei.type.__name__ == "HTTPException"
+        assert ei.value.status_code == 500
+        detail = ei.value.detail
+        assert isinstance(detail, dict), detail
+        assert detail["code"] == "quota_limit_unreadable"
+        assert detail["field"] == "max_points"
+
+    def test_sdk_membership_create_refuses_corrupt_max_users(self, reg_sdk):
+        org = reg_sdk._org_create(name="quota-10136-members")
+        tid = org["id"]
+        reg_sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_users = 'unreadable'",
+            params={"id": tid})
+        with pytest.raises(QuotaCheckError, match="max_users") as ei:
+            reg_sdk._membership_create(tid, "user-10136", "member")
+        assert ei.value.field == "max_users"
+
+    def test_sdk_signup_token_recover_refuses_corrupt_max_api_keys(
+            self, reg_sdk, monkeypatch):
+        monkeypatch.setattr(
+            reg_sdk, "_signup_token_lookup",
+            lambda _tok: {"org_id": "org-10136", "revoked_at": None})
+        monkeypatch.setattr(
+            reg_sdk, "_org_get",
+            lambda _oid: {"id": "org-10136", "tier": "free",
+                          "deleted_at": None,
+                          "max_api_keys": "unreadable"})
+        with pytest.raises(QuotaCheckError, match="max_api_keys") as ei:
+            reg_sdk._signup_token_recover("st_" + "9" * 64)
+        assert ei.value.field == "max_api_keys"
+
 
 # ── #947 (epic #909 slice 2): sessions branch + is_episodic + constants ──
 

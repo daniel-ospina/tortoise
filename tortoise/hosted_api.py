@@ -37948,10 +37948,7 @@ async def _graph_quota_gate(org: dict) -> None:
     while accepting writes. C5/C7 handoff: narrow the swallow to the
     404-class (table missing) and re-raise transport errors."""
     limits = _org_limits_from_node(org)
-    from tortoise.quota import coerce_limit
-    max_graphs = coerce_limit(
-        limits.get("max_graphs"), "max_graphs", default=None,
-        org_id=org.get("org_id") or org.get("id"))
+    max_graphs = limits.get("max_graphs")
     if max_graphs is None:
         return  # unlimited (Builder = tier `pro`, #4336; and Team)
     try:
@@ -38085,10 +38082,7 @@ def _provision_graph(org: dict, name: str,
         # just-inserted graph + 409 (never over-subscribe — degrades to
         # "loser rolls back" instead of a silent overshoot).
         limits = _org_limits_from_node(org)
-        from tortoise.quota import coerce_limit as _coerce_limit
-        max_graphs = _coerce_limit(
-            limits.get("max_graphs"), "max_graphs", default=None,
-            org_id=org.get("org_id") or org.get("id"))
+        max_graphs = limits.get("max_graphs")
         if max_graphs is not None:
             try:
                 after = sdk._graph_count(org["id"])
