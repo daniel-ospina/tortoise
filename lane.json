@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-16781-codex-plugin.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16781-codex-plugin-session-start"
+    },
+    {
+      "kind": "sha",
+      "value": "2b847bd2df8ebab6713aba785344f89169525113"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-16781-codex-plugin"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1006,
+  "ended_at": 1797615730,
+  "exit_code": 0,
+  "heartbeat_at": 1797615730,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-feat-16781-codex-plugin-1797614724-p2137005-1b923da5",
+  "lease_until": 1797652330,
+  "pid": 2137005,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797614724,
+  "state": "DONE",
+  "tag": "feat-16781-codex-plugin",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-16781-codex-plugin"
+}
