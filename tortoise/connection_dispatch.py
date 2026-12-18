@@ -1405,7 +1405,16 @@ def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
 
 def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
     """Does a contrastive/negating marker sit between a cue and its named end?"""
-    return any(t in _CONTAINMENT_CONTRAST for t in tokens[start + 1:end])
+    for k in range(start + 1, end):
+        token = tokens[k]
+        if token not in _CONTAINMENT_CONTRAST:
+            continue
+        # "not only X" is additive, not a negation of X.
+        if (token == "not" and k + 1 < len(tokens)
+                and tokens[k + 1] in {"only", "just"}):
+            continue
+        return True
+    return False
 
 
 def _contrast_before(tokens: Sequence[str], position: int) -> bool:
@@ -1426,6 +1435,12 @@ def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
     references it") does not make the containment conditional.
     """
     tail = tokens[start:start + 8]
+    # A relative clause opens its own scope: a `when` inside "which lowers
+    # weight when unused" does not condition the containment claim.
+    for k, token in enumerate(tail):
+        if token in {"which", "that", "who", "whose", "whom"}:
+            tail = tail[:k]
+            break
     if any(t in _CONTAINMENT_POST_CONDITIONAL for t in tail):
         return True
     return any(tail[k] in {"as", "so"} and tail[k + 1] == "long"
@@ -1894,10 +1909,11 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     "refused", "refusing", "lack", "lacks", "lacked", "lacking",
     # Modal / reportative hedges: a hedged clause asserts no containment fact.
     "can", "likely", "unlikely", "probably", "possibly", "perhaps", "should",
-    "shall", "ought", "seem", "seems", "seemed", "appear", "appears",
-    "appeared", "reportedly", "allegedly", "said", "rarely", "seldom",
-    "supposedly", "expected", "believed", "thought", "considered",
-    "apparently", "seemingly", "ostensibly",
+    "shall", "ought", "must", "seem", "seems", "seemed", "appear", "appears",
+    "appeared", "reportedly", "allegedly", "alleged", "said", "claim",
+    "claims", "claimed", "claiming", "rarely", "seldom", "hardly",
+    "barely", "nowhere", "supposedly", "expected", "believed", "thought",
+    "considered", "apparently", "seemingly", "ostensibly",
     # Leading conditional / subordinate clauses: "When Harbor contains …",
     # "While Harbor contains …" — a conditional premise states no fact.
     "when", "whenever", "until", "provided", "assuming", "wherever",
@@ -1946,7 +1962,13 @@ CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
 #: "Harbor, the catalog product, contains Quickstart") nor a bare conjunction
 #: (coordinated objects: "Harbor contains search and Quickstart").
 _CLAUSE_BREAK_RE = re.compile(
-    r"(;|,\s*(?:and|but|while|whereas|although|though|yet|however|nor|or)\b)",
+    r"(;"
+    r"|,\s*(?:and|but|while|whereas|although|though|yet|however|nor|or)\b"
+    r"|:|—|–"
+    r"|,"
+    r"|(?<![A-Za-z0-9_])"
+    r"(?:and|but|while|whereas|although|though|yet|however|nor|or)"
+    r"(?![A-Za-z0-9_]))",
     re.IGNORECASE)
 
 #: Tokens that make a `, and`/`, or` follower a real clause rather than a
@@ -1963,23 +1985,42 @@ _CLAUSE_VERB_HINTS: frozenset[str] = frozenset({
 def _split_clauses(chunk: str) -> list[str]:
     """Clause-bounded pieces of a sentence.
 
-    A comma + conjunction is a clause boundary ONLY when the follower carries
-    a finite verb (or its own containment cue); otherwise it is a serial-comma
-    list item ("Harbor contains search, export, and Quickstart") and stays in
-    the cue's clause. A comma before a non-conjunction (an appositive) never
-    splits.
+    * `;` always splits.
+    * A conjunction (with or without a comma) splits ONLY when the follower
+      carries a finite verb (or its own containment cue); otherwise it is a
+      list/coordination item ("Harbor contains search, export, and Quickstart")
+      and stays in the cue's clause.
+    * A bare comma splits only when it closes a LEADING contrast phrase
+      ("Unlike Acme, Harbor contains …"); an appositive comma never splits.
+    * A dash/colon splits only when the follower carries a verb and the left
+      side already holds a cue (so "Harbor — a product — contains X" stays).
     """
     parts = _CLAUSE_BREAK_RE.split(chunk)
     clauses = [parts[0]]
     for i in range(1, len(parts), 2):
         delimiter, following = parts[i], parts[i + 1]
         tokens = set(_raw_token_seq(following))
-        if (delimiter.lstrip().startswith(",")
-                and not tokens & (_CLAUSE_VERB_HINTS
-                                  | _CONTAINMENT_VERB_CUES)):
-            clauses[-1] = clauses[-1] + " " + delimiter + " " + following
+        has_finite = bool(tokens & (_CLAUSE_VERB_HINTS
+                                    | _CONTAINMENT_VERB_CUES))
+        bare = delimiter.strip()
+        if bare == ";":
+            split = True
+        elif bare in {":", "—", "–"}:
+            left_tokens = set(_raw_token_seq(clauses[-1]))
+            split = has_finite and bool(
+                left_tokens & (CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED))
+        elif bare == ",":
+            left = _raw_token_seq(clauses[-1])
+            split = bool(left) and left[0] in _CONTAINMENT_CONTRAST
         else:
+            # A bare conjunction at the START of the sentence has no left
+            # clause to split from; keeping it in-clause lets the leading-
+            # conditional guard ("While Harbor contains …") see it.
+            split = has_finite and bool(_raw_token_seq(clauses[-1]))
+        if split:
             clauses.append(following)
+        else:
+            clauses[-1] = clauses[-1] + " " + delimiter + " " + following
     return clauses
 
 

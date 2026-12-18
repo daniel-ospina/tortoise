@@ -1301,6 +1301,17 @@ class TestCoMentionIsNotContainment:
             "Harbor includes all features but Quickstart.",
             "Acme, like Harbor, contains Quickstart.",
             "Acme, similar to Harbor, contains Quickstart.",
+            # Comma-less coordinating clauses / dash, and further hedges.
+            "Harbor contains features and Quickstart is separate.",
+            "Harbor contains features yet Quickstart is separate.",
+            "Harbor contains features however Quickstart is separate.",
+            "Harbor contains features — Quickstart is separate.",
+            "Harbor is alleged to contain Quickstart.",
+            "Harbor must contain Quickstart.",
+            "Harbor claims to contain Quickstart.",
+            "Harbor hardly contains Quickstart.",
+            "Harbor barely contains Quickstart.",
+            "Quickstart is nowhere inside Harbor.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1360,6 +1371,10 @@ class TestCoMentionIsNotContainment:
             "Harbor contains search and Quickstart.",
             "Harbor contains search, export, and Quickstart.",
             "Quickstart, the newest capability, is inside Harbor.",
+            "Unlike Acme, Harbor contains Quickstart.",
+            "Harbor contains Quickstart, which lowers weight when unused.",
+            "Harbor contains not only Quickstart but also export.",
+            "Harbor — a product — contains Quickstart.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (
