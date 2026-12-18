@@ -738,15 +738,35 @@ def test_tier4_phrase_threshold_and_stopwords_align_with_noise_scorer() -> None:
     index = build_raw_source_index(_raw("alpha gamma beta delta"))
     # 3 of 4 content tokens = 0.75: below the 0.80 bar now.
     assert verify_entity_in_source("alpha beta gamma omega", index)[0] is False
-    # 4 of 5 = 0.80 with the head token present: admitted.
+    # 4 of 5 = 0.80 with the head token present and SOURCE ORDER: admitted.
+    # A scrambled order (`alpha beta gamma delta omega`) is refused by #14691.
     assert verify_entity_in_source(
-        "alpha beta gamma delta omega", index)[0] is True
+        "alpha gamma beta delta omega", index)[0] is True
+    assert verify_entity_in_source(
+        "alpha beta gamma delta omega", index)[0] is False
 
     source = build_raw_source_index(_raw("alpha gamma beta"))
     # "after" is a score stopword -> filtered, leaving the 2/2 phrase grounded.
     assert verify_entity_in_source("alpha beta after", source)[0] is True
     # "own" is NOT a score stopword -> counted, so 2/3 falls below the bar.
     assert verify_entity_in_source("alpha beta own", source)[0] is False
+
+    # A quantity word is ignored for ORDER, not deleted from the phrase: a
+    # short head beside it still grounds (`one-year rule` from `a year ... rule`).
+    year_source = build_raw_source_index(
+        _raw("the schema is frozen for a year under the new rule"))
+    assert verify_entity_in_source("one-year rule", year_source)[0] is True
+    assert verify_entity_in_source(
+        "one-year rule",
+        build_raw_source_index(
+            _raw("the rule requires a one-year schema freeze")))[0] is True
+    # An earlier unrelated mention of the first token must not anchor the span
+    # bound and reject a valid local ordered phrase.
+    span_source = build_raw_source_index(_raw(
+        "The schema rules apply widely. " + "alpha beta " * 8
+        + "The schema freeze is in the rule book."))
+    assert verify_entity_in_source(
+        "schema freeze rule", span_source)[0] is True
 
 
 @pytest.mark.parametrize("head, plural_head, kind", [

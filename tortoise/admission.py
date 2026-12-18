@@ -126,6 +126,7 @@ __all__ = [
     "build_raw_source_index",
     "classify_kind",
     "declared_kind_universe",
+    "is_claim_shaped_entity_name",
     "is_minutiae_entity",
     "is_standalone_minutiae_point",
     "verify_entity_in_source",
@@ -156,6 +157,7 @@ ADMITTED = DECLARED
 UNGROUNDED_ENTITY = "ungrounded_entity"
 UNGROUNDED_QUOTE = "ungrounded_quote"
 STANDALONE_MINUTIAE = "standalone_minutiae"
+CLAIM_SHAPED_ENTITY = "claim_shaped_entity"
 
 #: Which TABLE a row lives in — never a kind. See the module docstring.
 LAYER_LABELS: frozenset[str] = frozenset({
@@ -693,6 +695,308 @@ _NUMBER_WORDS: Mapping[str, str] = {
     "twelve": "12",
 }
 
+#: Duration/quantity modifiers are not identity tokens for phrase grounding or
+#: order (#14691: `one-year schema freeze` is grounded by `schema frozen for a
+#: year`; `40 restaurant accounts by December` is grounded by its words, not
+#: the numeral).
+_PHRASE_QUANTITY_WORDS: frozenset[str] = frozenset({
+    "year", "years", "month", "months", "week", "weeks", "day", "days",
+    "quarter", "quarters", "hour", "hours", "minute", "minutes",
+    "percent", "pct",
+})
+
+#: Claim-shape gate vocabularies (#14691). Only entity NAMES are graded, never
+#: Event `content` and never a pack-authored entity kind.
+_CLAIM_FINITE_PREDICATE: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "has", "have", "had", "will", "would", "can", "cannot", "could",
+    "should", "must", "do", "does", "did", "may", "might", "shall",
+})
+_CLAIM_LEADING_BLOCK: frozenset[str] = frozenset({
+    "no", "not", "never", "neither", "nor", "without", "unless", "if",
+    "when", "where", "which", "who",
+}) | _CLAIM_FINITE_PREDICATE
+_CLAIM_CLAUSE_CONNECTIVE_RE = re.compile(
+    r"\b(?:unless|because|although|though|whereas|whilst|while|"
+    r"so\s+that|such\s+that|which|who|whom|whose|when|where|if|then|that)\b")
+#: Irregular participles that are ALSO ordinary nouns: a Title-Case proper
+#: name ending in one (`Can Opener Set`, `No Left Turn`, `No Frills Made`)
+#: is not a clause.
+_CLAIM_TITLE_NOUN_HOMOGRAPHS: frozenset[str] = frozenset({
+    "set", "left", "found", "lost", "run", "put", "built", "made",
+    "done", "bound", "held", "kept",
+})
+_CLAIM_REGULAR_PARTICIPLES: frozenset[str] = frozenset({
+    "approved", "required", "pending", "scheduled", "validated",
+    "completed", "rejected", "confirmed", "cancelled", "canceled",
+    "proposed", "agreed", "signed", "submitted", "delivered",
+    "resolved", "created", "deleted", "updated", "failed", "passed",
+})
+_CLAIM_IRREGULAR_PARTICIPLES: frozenset[str] = frozenset({
+    "held", "kept", "made", "built", "sent", "paid", "sold", "taken",
+    "given", "shown", "known", "written", "frozen", "done", "seen", "run",
+    "set", "put", "bound", "left", "found", "lost", "born", "gone",
+    "torn", "worn", "driven", "fallen", "hidden", "broken", "chosen",
+    "stolen", "spoken", "drawn", "grown", "thrown", "brought", "bought",
+    "caught", "taught", "thought", "told",
+})
+#: Finite predicates that still signal a clause when Title-Cased: be/have/do
+#: forms, NOT the modals (`Will`, `May`, `Can`, `Do` can all open a proper name).
+_CLAIM_TITLE_CASE_FINITE: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "has", "have", "had", "does", "did",
+})
+_CLAIM_MODAL_SUBJECTS: frozenset[str] = frozenset({
+    "i", "we", "you", "he", "she", "it", "they",
+})
+#: Common lexical predicates that signal a clause after a capitalised subject
+#: (`Marta Reyes owns delivery scheduling`), not a name.
+_CLAIM_LEXICAL_PREDICATES: frozenset[str] = frozenset({
+    "owns", "operates", "manages", "leads", "provides", "requires",
+    "needs", "holds", "keeps", "ships", "delivers", "approves",
+    "rejects", "buys", "sells", "runs", "uses", "includes",
+    "supports", "produces", "creates", "plans", "targets", "serves",
+    "works", "makes", "takes", "gives", "gets", "sets", "adds",
+    "opens", "closes", "reports", "confirms", "cancels", "schedules",
+})
+
+
+def _modal_in_aux_position(tokens: list[str], idx: int) -> bool:
+    """A lowercase modal is a predicate in aux position.
+
+    After a subject pronoun (`we will ship`), before a negator/auxiliary, after
+    a determiner-led subject (`the build will pass`), or after a plural subject
+    followed by a base verb (`dogs can swim`). After a determiner the modal
+    itself is a noun (`the will call fee policy`, `no can opener policy`).
+    """
+    prev = tokens[idx - 1] if idx > 0 else ""
+    nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+    if (prev in _CLAIM_MODAL_SUBJECTS
+            or nxt in {"not", "no", "never", "be", "have", "do"}):
+        return True
+    if not _claim_base_verb_like(nxt):
+        return False
+    if idx >= 2 and tokens[0] in {
+            "the", "a", "an", "this", "that", "these", "those"}:
+        return True
+    return bool(idx >= 1 and prev.endswith("s"))
+_CLAIM_MODALS: frozenset[str] = frozenset({
+    "will", "would", "can", "cannot", "could", "should", "must",
+    "may", "might", "shall",
+})
+
+
+def _claim_base_verb_like(word: str) -> bool:
+    """Heuristic base-verb shape: not a plural noun ending in -s/-es/-ies."""
+    return bool(word) and not (
+        word.endswith("ies") or word.endswith("es")
+        or (word.endswith("s") and not word.endswith("ss")))
+
+
+_CLAIM_LEAD_SUBJECTS: frozenset[str] = frozenset({
+    "i", "we", "you", "they", "he", "she", "it",
+    "our", "your", "their", "my", "his", "her", "its",
+    "the", "a", "an", "this", "that", "these", "those",
+})
+
+
+def _claim_body_after_leading(tokens: list[str]) -> bool:
+    """True when a lowercase leading negator/auxiliary opens clause material.
+
+    Without a finite predicate, connective or participial head the rest is a
+    noun phrase (`no show policy`, `can opener`), not a claim.
+    """
+    for i, t in enumerate(tokens):
+        if i == 0 or t not in _CLAIM_FINITE_PREDICATE:
+            continue
+        if t not in _CLAIM_MODALS or _modal_in_aux_position(tokens, i):
+            return True
+    # Ordinary subject + finite-verb shape (`if the build passes`,
+    # `when the build fails`): a determiner/pronoun-led subject followed by a
+    # third-person `-s` or past `-ed` verb.
+    for i in range(2, len(tokens)):
+        word = tokens[i]
+        if ((word.endswith("s") or word.endswith("ed"))
+                and tokens[i - 2] in _CLAIM_LEAD_SUBJECTS):
+            return True
+    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(tokens[1:])):
+        return True
+    last = tokens[-1]
+    return bool(last in _CLAIM_IRREGULAR_PARTICIPLES
+                or last in _CLAIM_REGULAR_PARTICIPLES)
+
+
+_CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
+    "ltd.", "inc.", "co.", "corp.", "plc.", "llc.", "jr.", "sr.", "st.",
+})
+#: Common non-corporate name abbreviations that end with a period but are not
+#: terminal sentence punctuation (`Sales Dept.`, `Order No.`, `Acme Bros.`).
+_CLAIM_NAME_ABBREV: frozenset[str] = frozenset({
+    "dept.", "no.", "bros.", "mfg.", "mr.", "mrs.", "ms.", "dr.",
+    "prof.", "univ.", "assoc.", "intl.", "natl.", "bldg.", "ave.",
+    "rd.", "hq.", "pty.", "sa.", "nv.", "gmbh.",
+})
+
+
+def is_claim_shaped_entity_name(name: object) -> bool:
+    """True when an entity NAME is a clause / descriptive claim, not a name (#14691).
+
+    Gates entity rows only (never Event content — an Event is legitimately a
+    sentence — and never a pack-authored entity kind, which the caller owns).
+    Rejects terminal sentence punctuation, a leading negator/auxiliary, a finite
+    copula/auxiliary predicate, a clause connective, or a >=9-content-token
+    phrase carrying a participial clause head (`morning delivery slot with the
+    cold chain held below four degrees`). Legitimate qualified names
+    (`validated cold-chain certificate`, `40 restaurant accounts by December`,
+    `first delivery with a temperature log`, roles/persons/orgs) stay admitted.
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return False
+    norm = _norm_grounding_text(raw)
+    if not norm:
+        return False
+    last_word = raw.split()[-1].lower()
+    _dotted_abbrev = re.search(r"(?:[A-Za-z]{1,4}\.){2,}\s*$", raw)
+    _single_initial = re.search(r"(?:^|[\s,])[A-Za-z]\.\s*$", raw)
+    # Only a period/semicolon reads as terminal sentence punctuation; `!`/`?`
+    # are stylised names (`Yahoo!`) and dotted abbreviations (`Ph.D.`, `U.S.`)
+    # are not sentence ends.
+    if (re.search(r"[.;]\s*$", raw)
+            and last_word not in _CLAIM_LEGAL_ABBREV
+            and last_word not in _CLAIM_NAME_ABBREV
+            and not _dotted_abbrev and not _single_initial):
+        return True
+    tokens = _TOKEN_RE.findall(norm)
+    if not tokens:
+        return False
+    # #14691 review: read the RAW CASING. A Title-Cased proper name
+    # (`Will Smith`, `Good Will Industries`, `No Frills`, `IF Insurance`,
+    # `Will of the People`, `May the Force`, `U.S.`) must not be read as a
+    # clause on the strength of a capitalised word that happens to spell an
+    # auxiliary/connective. Initialisms ending in a period are not sentence
+    # punctuation (`Washington, D.C.`).
+    raw_words = re.findall(r"[A-Za-z0-9]+", raw)
+    lower_words = {w.lower() for w in raw_words if w.islower()}
+    first_raw = raw.split()[0]
+    first_lexeme = first_raw.strip(".,;:!?\"'()[]{}").lower()
+    first_lower = bool(raw_words and raw_words[0].islower())
+    if (tokens[0] in _CLAIM_LEADING_BLOCK and first_lower
+            and len(tokens) >= 3 and first_lexeme in _CLAIM_LEADING_BLOCK
+            and _claim_body_after_leading(tokens)):
+        return True
+    # A Title-Case modal followed by a pronoun subject is a clause
+    # (`Can We Ship This Widget`); a proper name's modal is not followed by a
+    # pronoun (`May the Force`, `Will Smith`).
+    if (len(raw_words) >= 3
+            and raw_words[0].lower() in _CLAIM_MODALS
+            and raw_words[1].lower() in {"i", "we", "you", "they", "he",
+                                         "she", "it"}):
+        return True
+    for idx, t in enumerate(tokens):
+        if t not in _CLAIM_FINITE_PREDICATE:
+            continue
+        if t in lower_words and len(tokens) >= 3:
+            # A modal beside a coordination is a NOUN (`last will and
+            # testament`, `rock and roll`), not a clause predicate.
+            if (t in _CLAIM_MODALS and idx + 1 < len(tokens)
+                    and tokens[idx + 1] in {"and", "or"}):
+                continue
+            # A lowercase modal is a predicate only in aux position; otherwise
+            # it is a noun in a name (`good will industries`, `will smith jr`,
+            # `the will call fee policy`).
+            if t in _CLAIM_MODALS and not _modal_in_aux_position(tokens, idx):
+                continue
+            return True
+        if t in _CLAIM_TITLE_CASE_FINITE:
+            if idx > 0:
+                return True
+            if (len(tokens) >= 3
+                    and t in {"is", "are", "was", "were", "am", "be",
+                              "been", "being", "does", "did"}
+                    and tokens[1] in {"the", "a", "an", "this", "that",
+                                      "these", "those", "i", "we", "you",
+                                      "they", "he", "she", "it"}):
+                return True
+        if (t in _CLAIM_MODALS and idx > 0 and len(tokens) >= 3):
+            # Title-Case modal in clause position: determiner-led subject (`The
+            # Build Will Pass`), or a plural subject followed by a base verb
+            # (`Dogs Can Swim`), keeping `Good Will Industries` admitted.
+            prev = tokens[idx - 1]
+            nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+            det_subject = (idx >= 2 and tokens[0] in {
+                "the", "a", "an", "this", "that", "these", "those"})
+            if (det_subject or prev.endswith("s")) \
+                    and _claim_base_verb_like(nxt):
+                return True
+    connective_words = [w.lower() for w in raw_words if w.islower()]
+    # A leading `if`/`when` in a noun phrase (`if insurance group`) is not a
+    # clause connective when the body carries no clause material.
+    if (connective_words and first_lower
+            and tokens[0] in _CLAIM_LEADING_BLOCK
+            and not _claim_body_after_leading(tokens)
+            and connective_words[0] == first_lexeme):
+        connective_words = connective_words[1:]
+    if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(connective_words)):
+        return True
+    content_tokens = [t for t in tokens if t not in _STOPWORDS]
+    # Only the declared IRREGULAR participles count as a participial clause
+    # head: a blanket -ed/-ing/-en suffix matched ordinary adjectives/nouns
+    # (`validated cold-chain certificate`, `morning`).
+    if len(content_tokens) >= 9 and any(
+            t in _CLAIM_IRREGULAR_PARTICIPLES for t in content_tokens):
+        return True
+    if "with" in tokens:
+        tail = tokens[tokens.index("with") + 1:]
+        if len(content_tokens) >= 6 and any(
+                t in _CLAIM_IRREGULAR_PARTICIPLES for t in tail):
+            return True
+    # A short participial predicate after a subject (`delivery scheduled for
+    # tomorrow`) is a clause; a participle as modifier (`validated cold-chain
+    # certificate`, `with a validated ...`) is not.
+    if len(content_tokens) >= 3:
+        for i, t in enumerate(tokens):
+            if i == 0:
+                continue
+            if tokens[i - 1] in {"a", "an", "the"}:
+                continue
+            if (t in _CLAIM_REGULAR_PARTICIPLES
+                    or (t in _CLAIM_IRREGULAR_PARTICIPLES
+                        and t not in _CLAIM_TITLE_NOUN_HOMOGRAPHS)):
+                return True
+    # A capitalised subject followed by a lowercase lexical predicate
+    # (`Marta Reyes owns delivery scheduling`) or a third-person-singular verb
+    # with a following phrase (`ColdPath Logistics offers a 9pm cutoff`) is a
+    # clause.
+    if raw_words and raw_words[0][:1].isupper():
+        for i, w in enumerate(raw_words):
+            if i == 0 or not w.islower():
+                continue
+            if w in _CLAIM_LEXICAL_PREDICATES and i < len(raw_words) - 1:
+                return True
+            if (w.endswith("s") and not w.endswith("ss") and len(w) > 3
+                    and i + 2 < len(raw_words)):
+                return True
+    # A Title-Case claim with a leading negator and a participial predicate
+    # (`No Capital Spend Approved`) still reads as a clause. Only DECLARED
+    # participles count — a blanket suffix test demoted ordinary names
+    # (`No Country for Old Men`, `No 10 Garden`).
+    if len(raw_words) >= 3 and raw_words[0].lower() in _CLAIM_LEADING_BLOCK:
+        # Any DECLARED non-homograph participle after the leading word (not
+        # only the last token), so a trailing qualifier (`No Capital Spend
+        # Approved This Quarter`) does not hide the clause while ordinary
+        # names (`Can Opener Set`, `No Left Turn`, `No Frills Made`) stay
+        # admitted.
+        if any(w.lower() in _CLAIM_REGULAR_PARTICIPLES
+               or (w.lower() in _CLAIM_IRREGULAR_PARTICIPLES
+                   and w.lower() not in _CLAIM_TITLE_NOUN_HOMOGRAPHS)
+               for w in raw_words[1:]):
+            return True
+        # Auxiliary/negator + `not` is a clause (`Do Not Ship This Widget`).
+        if raw_words[1].lower() in {"not", "no", "never"}:
+            return True
+    return False
+
 
 def _strip_legal_suffix(norm: str) -> str:
     """Drop a corporate/legal suffix (`Corp`, `Inc`, `Ltd`, …) so `Acme Corp`
@@ -731,6 +1035,87 @@ def _acronym_matches(norm: str, index: RawSourceIndex) -> bool:
         if "".join(token[0] for token in window if token) == compact:
             return True
     return False
+
+
+def _ordered_phrase_grounded(content_tokens: Sequence[str],
+                             index: RawSourceIndex) -> bool:
+    """Tier-4 phrase check requiring ORDER + a bounded span (#14691).
+
+    The token-set ratio is not enough: `missing cold-chain log entry
+    accountability` matched 5/6 source stems in a scrambled order (source:
+    `cold-chain temperature log entry is missing … accountable`). Matched
+    content tokens must appear as an ordered subsequence of the source tokens
+    (light-stem equality). The caller already enforces the >=0.80 ratio over
+    the full content_tokens; a tight span bound is NOT used because a
+    legitimate nominalised phrase spans a whole document/turn (`the delivery
+    partner decision` names a decision taken many tokens after `delivery
+    partner`, `the cold-chain rules as operational preferences` draws tokens
+    from several turns). Quantity/wrapper words are ignored for order because
+    a nominalised quantity (`one-year schema freeze`) legitimately moves and
+    the wrapper head has its own presence check above.
+    """
+    doc_tokens = index["doc_tokens"]
+    stem_set = index["stem_set"]
+    if not content_tokens or not doc_tokens:
+        return False
+    # A wrapper head is a nominalisation the caller added around a real phrase
+    # (`capital spend approval rule` from `rules for capital spend approval`):
+    # the head's own presence is checked separately, so the ORDER check reads
+    # the substantive phrase only (`capital spend approval`).
+    order_tokens = (
+        [t for t in content_tokens
+         if t not in _PHRASE_QUANTITY_WORDS
+         and t not in _WRAPPER_HEADS
+         and _light_stem(t) not in _WRAPPER_HEAD_STEMS]
+        or [t for t in content_tokens
+            if t not in _PHRASE_QUANTITY_WORDS]
+        or list(content_tokens))
+    eligible = [t for t in order_tokens if _light_stem(t) in stem_set]
+    if not eligible:
+        return False
+    limit = max(12, 3 * len(order_tokens))
+    first_stem = _light_stem(eligible[0])
+    # Try EVERY occurrence of the first token: a greedy earliest match can
+    # anchor on an earlier unrelated mention elsewhere in the document and
+    # fail the span bound even though a valid local ordered phrase exists.
+    for start in range(len(doc_tokens)):
+        if _light_stem(doc_tokens[start]) != first_stem:
+            continue
+        cursor = start + 1
+        last = start
+        matched = True
+        window_end = min(len(doc_tokens), start + limit)
+        for token in eligible[1:]:
+            stem = _light_stem(token)
+            found = None
+            for i in range(cursor, window_end):
+                if _light_stem(doc_tokens[i]) == stem:
+                    found = i
+                    break
+            if found is None:
+                matched = False
+                break
+            cursor = found + 1
+            last = found
+        if matched and (last - start + 1) <= limit:
+            return True
+    # Fallback for a nominalised phrase that spans a whole document/turn
+    # (`the delivery partner decision`, `the cold-chain rules as operational
+    # preferences`): the eligible tokens are still in SOURCE ORDER, just
+    # farther apart than the local window. A scrambled phrase fails this order
+    # check as well.
+    cursor = 0
+    for token in eligible:
+        stem = _light_stem(token)
+        found = None
+        for i in range(cursor, len(doc_tokens)):
+            if _light_stem(doc_tokens[i]) == stem:
+                found = i
+                break
+        if found is None:
+            return False
+        cursor = found + 1
+    return True
 
 
 def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
@@ -786,11 +1171,13 @@ def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
         matched = sum(1 for t in content_tokens
                       if _light_stem(t) in index["stem_set"])
         if len(content_tokens) == 2:
-            if matched == 2:
+            if matched == 2 and _ordered_phrase_grounded(
+                    content_tokens, index):
                 return True, "entity_phrase"
         elif (matched >= 1
               and matched / len(content_tokens) >= _PHRASE_GROUNDING_MIN_RATIO
-              and _light_stem(content_tokens[0]) in index["stem_set"]):
+              and _light_stem(content_tokens[0]) in index["stem_set"]
+              and _ordered_phrase_grounded(content_tokens, index)):
             return True, "entity_phrase"
     # Tier 5 — a single lowercase non-proper token of some length.
     if len(content_tokens) == 1:
@@ -1090,6 +1477,7 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         # #15710 additive buckets — each a distinct failure, never flattened
         # into `demoted`'s total without its own name.
         "ungrounded_entity": 0, "minutiae_entity": 0,
+        "claim_shaped_entity": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
         "standalone_minutiae_events": 0,
@@ -1287,6 +1675,7 @@ def admission_test(
                                 source, supports, _full_content} ],
           "stats":           {entities, admitted, entities_demoted, not_typed,
                               not_declared, ungrounded_entity, minutiae_entity,
+                              claim_shaped_entity,
                               points, points_admitted, points_demoted,
                               ungrounded_quote, standalone_minutiae_points,
                               standalone_minutiae_events,
@@ -1362,14 +1751,15 @@ def admission_test(
     admitted: list[Mapping] = []
     demoted_entities: list[tuple[Mapping, str, str]] = []
     declared_count = 0
+    _core_kinds = _core_concept_kinds()
     for entity in rows:
         kind_verdict = classify_kind(entity.get("kind"), universe)
         if kind_verdict != DECLARED:
             demoted_entities.append((entity, kind_verdict, kind_verdict))
             continue
         declared_count += 1
+        name = entity.get("name")
         if index is not None:
-            name = entity.get("name")
             grounded, reason = verify_entity_in_source(
                 name, index, alias_origins=alias_origins)
             if not grounded:
@@ -1380,6 +1770,27 @@ def admission_test(
                 demoted_entities.append((entity, STANDALONE_MINUTIAE,
                                          "bare operational telemetry"))
                 stats["minutiae_entity"] += 1
+                continue
+            # The claim-shape gate lives inside the grounding block so the
+            # documented `edus is None` back-compat contract (kind-only
+            # admission) is preserved; `edus` is always supplied on the real
+            # capture path.
+            _full_kind, _local_kind = _spellings(entity.get("kind"))
+            _kind_prefix = (_full_kind.split(":", 1)[0]
+                            if ":" in _full_kind else "")
+            if _kind_prefix and _kind_prefix != "core":
+                _is_pack_kind = True
+            elif not _core_kinds:
+                # Vocabulary unreadable: fail CLOSED (gate applies), never
+                # silently skip the gate for every entity.
+                _is_pack_kind = False
+            else:
+                _is_pack_kind = (_full_kind not in _core_kinds
+                                 and _local_kind not in _core_kinds)
+            if not _is_pack_kind and is_claim_shaped_entity_name(name):
+                demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
+                                         "claim-shaped entity name"))
+                stats["claim_shaped_entity"] += 1
                 continue
         admitted.append(entity)
 
