@@ -1454,7 +1454,8 @@ _SUBJECT_FILLER: frozenset[str] = frozenset({
     "often", "actually", "directly", "still", "now", "then", "only",
     "always", "never", "not", "no", "just", "already", "generally",
     "typically", "simply", "currently", "commonly", "largely", "mostly",
-    "the", "a", "an",
+    "the", "a", "an", "as", "inc", "ltd", "co", "corp", "plc",
+    "llc",
 })
 
 #: Prepositions/participles that place the container inside a modifying NP,
@@ -1559,7 +1560,19 @@ def _subject_span_ok(tokens: Sequence[str], index: int, j: int,
     if any(t in _RELATIVE_MARKERS for t in between):
         return not _crosses_relative(tokens, j, index, container_tokens)
     allowed = _SUBJECT_FILLER | _POSSESSIVE_PART_HEADS | _POSSESSIVE_MODIFIERS
-    return all(t in allowed for t in between)
+    # A coordinated predicate shares the same subject ("Harbor provides X
+    # and includes Y"): what follows the conjunction is that predicate's own.
+    for k in range(len(between) - 1, -1, -1):
+        if between[k] in {"and", "but"}:
+            between = between[k + 1:]
+            break
+    trimmed = list(between)
+    while trimmed and trimmed[-1] in _SUBJECT_FILLER:
+        trimmed.pop()
+    if (trimmed and trimmed[0] in {"the", "a", "an"}
+            and trimmed[-1] in _POSSESSIVE_PART_HEADS):
+        return True
+    return all(t in allowed or t[-1:].isdigit() for t in between)
 
 
 def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
@@ -1639,10 +1652,19 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         return None
     for item_index, item in _batch_items(embed_list):
         own_item = item_index in part_items
-        pieces = re.split(r"([.!?;]+|\n+)",
-                          str(item.get("content") or ""))
+        _text = str(item.get("content") or "")
+        # Protect periods inside decimals / abbreviations from the sentence
+        # split ("Harbor v2.0 contains Quickstart", "Harbor Inc. contains …").
+        _text = re.sub(r"(?<=\d)\.(?=\d)", "\u2024", _text)
+        _text = re.sub(r"\b(Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)[.]",
+                       "\\1\u2024", _text, flags=re.IGNORECASE)
+        _text = re.sub(r"\b([ei])[.]g[.]", "\\1\u2024g\u2024", _text,
+                       flags=re.IGNORECASE)
+        _text = re.sub(r"\b([ei])[.]e[.]", "\\1\u2024e\u2024", _text,
+                       flags=re.IGNORECASE)
+        pieces = re.split(r"([.!?;]+|\n+)", _text)
         for piece_index in range(0, len(pieces), 2):
-            chunk = pieces[piece_index]
+            chunk = pieces[piece_index].replace("\u2024", ".")
             delimiter = (pieces[piece_index + 1]
                          if piece_index + 1 < len(pieces) else "")
             # An interrogative or negated/hedged/conditional clause states no fact.
@@ -1659,7 +1681,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             container_present = container_tokens <= sentence_set
             part_present = part_tokens <= sentence_set
             clause_spans = []
-            for clause in _split_clauses(chunk):
+            for clause in _split_clauses(
+                    chunk, part_tokens | container_tokens):
                 ctoks = _raw_token_seq(clause)
                 if not ctoks:
                     continue
@@ -1710,9 +1733,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     is_verb = not passive
                 # An object pronoun right after the cue (never a demonstrative),
                 # and only in the part's own item so its subject is this part.
-                anaphor = own_item and any(
+                closing_anaphor = any(
                     t in CONTAINMENT_ANAPHORA
                     for t in tokens[index + 1:index + 3])
+                anaphor = own_item and closing_anaphor
                 if is_verb:
                     container_before = any(
                         0 <= index - j <= 8
@@ -1723,24 +1747,30 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     # Passive locative fronting ("In Harbor, Quickstart is
                     # included"): container inside the locative PP before the
                     # part, with a passive auxiliary between part and cue.
+                    _AUX = {"is", "are", "was", "were", "be", "been", "being",
+                            "also", "typically", "usually", "commonly", "now",
+                            "then", "fully", "generally"}
+                    _LOC_PREPS = {"in", "inside", "within", "on", "at"}
                     passive_fronted = (
                         token in {"included", "contained", "comprised"}
                         and any(
                             0 <= index - j <= 8
-                            and j > 0
-                            and tokens[j - 1] in {
-                                "in", "inside", "within", "on", "at"}
+                            and any(
+                                tokens[k] in _LOC_PREPS
+                                and all(
+                                    t in _POSSESSIVE_MODIFIERS
+                                    | {"the", "a", "an"}
+                                    for t in tokens[k + 1:j])
+                                for k in range(j))
                             and not _contrast_before(tokens, j)
                             and any(
                                 j < p < index
-                                and all(
-                                    t in {"is", "are", "was", "were", "be",
-                                          "been", "being"}
-                                    for t in tokens[p + 1:index])
+                                and all(t in _AUX
+                                        for t in tokens[p + 1:index])
                                 for p in part_at)
                             for j in container_at))
                     subject_it = (
-                        own_item and index > 0
+                        index > 0
                         and tokens[index - 1] in {"it", "itself"}
                         and container_present)
                     part_after_at = [j for j in part_at
@@ -1771,11 +1801,11 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                                   container_tokens)
                         for j in container_at)
                     part_ok = (part_present
-                               and (any(j < index
-                                        and not _crosses_relative(
-                                            tokens, j, index, part_tokens)
+                               and (any(0 < index - j <= 8
+                                        and _subject_span_ok(
+                                            tokens, index, j, part_tokens)
                                         for j in part_at)
-                                    or any(j > index
+                                    or any(0 < j - index <= 8
                                            and not _contrast_between(
                                                tokens, index, j)
                                            and not _crosses_relative(
@@ -1794,10 +1824,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     # part of its offering"); a bare `it` in another clause
                     # ("… part of it, and Harbor is a product") stays blocked.
                     its_backref = (
-                        any(t == "its" for t in tokens[index + 1:index + 3])
+                        closing_anaphor
                         and any(jc < jp for jc in container_at
                                 for jp in part_at))
-                    if (anaphor and part_ok
+                    if ((anaphor or its_backref) and part_ok
                             and not (container_present and not container_after
                                      and not its_backref)):
                         return token
@@ -2136,7 +2166,7 @@ _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
     # Subordinate-clause conjunctions between a cue and an anchor: "Harbor
     # contains search while Quickstart is separate", "contains everything but
     # Quickstart", and comparators "Acme, like Harbor, contains Quickstart".
-    "while", "whereas", "although", "though", "but", "like", "similar",
+    "while", "whereas", "although", "though", "but", "like", "similar", "with",
     # Leading contrast phrases: "In contrast to Harbor, …", "Compared with
     # Harbor, …", "As opposed to Harbor, …", "Different from Harbor, …".
     "contrast", "compared", "opposed", "different", "versus", "vs",
@@ -2205,7 +2235,8 @@ _CONDITIONAL_STARTERS: frozenset[str] = frozenset({
 })
 
 
-def _looks_like_verb(token: str, tokens: Sequence[str], i: int) -> bool:
+def _looks_like_verb(token: str, tokens: Sequence[str], i: int,
+                     anchors: frozenset[str] = frozenset()) -> bool:
     """Broad finite-verb signal for a conjunct follower: known auxiliaries /
     cues plus ordinary 3rd-person, past and participial endings ("provides",
     "handles", "generated"). A final `-s` word, one after a preposition /
@@ -2217,10 +2248,12 @@ def _looks_like_verb(token: str, tokens: Sequence[str], i: int) -> bool:
         return False
     nxt = tokens[i + 1] if i + 1 < len(tokens) else None
     if len(token) >= 4 and token.endswith("ed"):
+        if nxt in anchors:
+            return False
         return nxt not in {"for", "by", "in", "of", "with", "to", "from",
                            "at", "on", "that", "which"}
     if len(token) >= 4 and token.endswith("ing"):
-        return nxt not in _POSSESSIVE_PART_HEADS
+        return nxt not in _POSSESSIVE_PART_HEADS and nxt not in anchors
     return bool(len(token) >= 4 and token.endswith("s")
                 and not token.endswith(("ss", "'s"))
                 and nxt is not None
@@ -2240,7 +2273,8 @@ _LEADING_PHRASE_STARTERS: frozenset[str] = frozenset({
 })
 
 
-def _split_clauses(chunk: str) -> list[str]:
+def _split_clauses(chunk: str,
+                   anchors: frozenset[str] = frozenset()) -> list[str]:
     """Clause-bounded pieces of a sentence.
 
     * `;` always splits.
@@ -2258,7 +2292,7 @@ def _split_clauses(chunk: str) -> list[str]:
     for i in range(1, len(parts), 2):
         delimiter, following = parts[i], parts[i + 1]
         follow = _raw_token_seq(following)
-        has_finite = any(_looks_like_verb(t, follow, k)
+        has_finite = any(_looks_like_verb(t, follow, k, anchors)
                          for k, t in enumerate(follow))
         bare = delimiter.strip()
         if bare == ";":
@@ -2270,7 +2304,9 @@ def _split_clauses(chunk: str) -> list[str]:
         elif bare == ",":
             left = _raw_token_seq(clauses[-1])
             if not left or (left[0] in {"in", "inside", "within"}
-                            and len(left) <= 2):
+                            and (len(left) <= 2
+                                 or any(_anchor_matches(t, anchors)
+                                        for t in left))):
                 split = False
             elif left[0] in _CONDITIONAL_STARTERS:
                 # A reduced adjunct ("Once installed", "When configured") is
@@ -2283,8 +2319,14 @@ def _split_clauses(chunk: str) -> list[str]:
         else:
             # A bare conjunction at the START of the sentence has no left
             # clause to split from; keeping it in-clause lets the leading-
-            # conditional guard ("While Harbor contains …") see it.
-            split = has_finite and bool(_raw_token_seq(clauses[-1]))
+            # conditional guard ("While Harbor contains …") see it. A follower
+            # that starts with the verb/cue is a coordinated predicate sharing
+            # the same subject ("Harbor provides X and includes Y").
+            starts_verb = bool(follow) and (
+                follow[0] in _CONTAINMENT_VERB_CUES
+                or _looks_like_verb(follow[0], follow, 0, anchors))
+            split = (has_finite and bool(_raw_token_seq(clauses[-1]))
+                     and not starts_verb)
         if split:
             clauses.append(following)
         else:
