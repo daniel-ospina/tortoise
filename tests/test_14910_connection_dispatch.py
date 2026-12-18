@@ -1312,6 +1312,15 @@ class TestCoMentionIsNotContainment:
             "Harbor hardly contains Quickstart.",
             "Harbor barely contains Quickstart.",
             "Quickstart is nowhere inside Harbor.",
+            # Relative-clause subjects and other leading contrast phrases.
+            "Harbor is a product whose competitors include Quickstart.",
+            "Harbor is part of Acme, which contains Quickstart.",
+            "Harbor is a feature of Acme that includes Quickstart.",
+            "Acme includes Harbor, which contains Quickstart.",
+            "In contrast to Harbor, Acme contains Quickstart.",
+            "Compared with Harbor, Acme contains Quickstart.",
+            "As opposed to Harbor, Acme includes Quickstart.",
+            "Different from Harbor, Acme contains Quickstart.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
@@ -1375,6 +1384,11 @@ class TestCoMentionIsNotContainment:
             "Harbor contains Quickstart, which lowers weight when unused.",
             "Harbor contains not only Quickstart but also export.",
             "Harbor — a product — contains Quickstart.",
+            # Possessive container names and a same-clause possessive anaphor.
+            "Harbor's features include Quickstart.",
+            "Harbor's catalog includes Quickstart.",
+            "Harbor's feature set contains Quickstart.",
+            "Harbor ships Quickstart as part of its offering.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (

@@ -1403,6 +1403,30 @@ def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
     return _content_set(text)
 
 
+_RELATIVE_MARKERS: frozenset[str] = frozenset({
+    "which", "that", "who", "whose", "whom",
+})
+
+
+def _crosses_relative(tokens: Sequence[str], a: int, b: int) -> bool:
+    """Does a relative-clause marker sit between positions ``a`` and ``b``?"""
+    lo, hi = (a, b) if a < b else (b, a)
+    return any(t in _RELATIVE_MARKERS for t in tokens[lo + 1:hi])
+
+
+def _anchor_matches(token: str, wanted: frozenset[str]) -> bool:
+    """Does a raw token name a wanted token, allowing a possessive `'s`?"""
+    if token in wanted:
+        return True
+    return token.endswith("'s") and token[:-2] in wanted
+
+
+def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
+    out = set(tokens)
+    out.update(t[:-2] for t in tokens if t.endswith("'s"))
+    return out
+
+
 def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
     """Does a contrastive/negating marker sit between a cue and its named end?"""
     for k in range(start + 1, end):
@@ -1492,7 +1516,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             sentence_tokens = _raw_token_seq(chunk)
             if not sentence_tokens:
                 continue
-            sentence_set = set(sentence_tokens)
+            sentence_set = _token_set_with_possessives(sentence_tokens)
             # Presence is SENTENCE-wide so the anaphor/wrong-side guards can
             # see a container named in another clause ("Quickstart is part of
             # it, and Harbor is a product" must NOT hook the anaphor to Harbor);
@@ -1507,9 +1531,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 clause_spans.append((
                     ctoks,
                     [i for i, t in enumerate(ctoks)
-                     if t in container_tokens] if container_present else [],
+                     if _anchor_matches(t, container_tokens)]
+                    if container_present else [],
                     [i for i, t in enumerate(ctoks)
-                     if t in part_tokens] if part_present else [],
+                     if _anchor_matches(t, part_tokens)] if part_present else [],
                 ))
             for tokens, container_at, part_at, index, token in (
                     (ctoks, cat, pat, i, tok)
@@ -1559,10 +1584,12 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     container_before = any(
                         0 <= index - j <= 8
                         and not _contrast_before(tokens, j)
+                        and not _crosses_relative(tokens, j, index)
                         for j in container_at)
                     part_after_at = [j for j in part_at
                                      if 0 < j - index <= 8
-                                     and not _contrast_between(tokens, index, j)]
+                                     and not _contrast_between(tokens, index, j)
+                                     and not _crosses_relative(tokens, index, j)]
                     part_after = bool(part_after_at)
                     # An anaphor is not a part anchor when the part is already
                     # named on the WRONG side (co-subject): "Harbor and
@@ -1579,11 +1606,17 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     container_after = any(
                         0 < j - index <= 4
                         and not _contrast_between(tokens, index, j)
+                        and not _crosses_relative(tokens, index, j)
                         for j in container_at)
                     part_ok = (part_present
-                               and (any(j < index for j in part_at)
+                               and (any(j < index
+                                        and not _crosses_relative(
+                                            tokens, j, index)
+                                        for j in part_at)
                                     or any(j > index
                                            and not _contrast_between(
+                                               tokens, index, j)
+                                           and not _crosses_relative(
                                                tokens, index, j)
                                            for j in part_at)))
                     if container_after and part_ok:
@@ -1594,8 +1627,16 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     # It also needs the part NAMED in the sentence: the item
                     # being about the part does not make its subject the part
                     # ("The admin can find settings inside it.").
+                    # Possessive `its` may refer back to a container named
+                    # earlier in the SAME clause ("Harbor ships Quickstart as
+                    # part of its offering"); a bare `it` in another clause
+                    # ("… part of it, and Harbor is a product") stays blocked.
+                    its_backref = (
+                        any(t == "its" for t in tokens[index + 1:index + 3])
+                        and any(j < index for j in container_at))
                     if (anaphor and part_ok
-                            and not (container_present and not container_after)):
+                            and not (container_present and not container_after
+                                     and not its_backref)):
                         return token
     return None
 
@@ -1933,6 +1974,9 @@ _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
     # contains search while Quickstart is separate", "contains everything but
     # Quickstart", and comparators "Acme, like Harbor, contains Quickstart".
     "while", "whereas", "although", "though", "but", "like", "similar",
+    # Leading contrast phrases: "In contrast to Harbor, …", "Compared with
+    # Harbor, …", "As opposed to Harbor, …", "Different from Harbor, …".
+    "contrast", "compared", "opposed", "different", "versus", "vs",
 })
 
 #: Trailing conditional/hedge tokens that make the whole claim non-asserted
@@ -1951,7 +1995,7 @@ _CONTAINMENT_POST_CONDITIONAL: frozenset[str] = frozenset({
 #: ABSENT — "a key part of this roadmap", "belongs to this team" and "belongs
 #: to them" are not statements about the candidate container.
 CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
-    "it", "itself",
+    "it", "itself", "its",
 })
 
 
