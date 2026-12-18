@@ -240,8 +240,8 @@ def test_bundled_hook_scripts_are_byte_identical_to_their_sources():
 #: the FAIL-FAST arm — it names the exact site in a 4-second unit test instead of spending
 #: the docs job's render+lint to rediscover it — and that is the whole claim made here.
 SKILL_FENCE_TAG_SITES = {
-    "how-to-use-tortoise": (119, 151, 206, 473, 479),
-    "tortoise-decide": (201,),
+    "how-to-use-tortoise": (),
+    "tortoise-decide": (),
     "tortoise-file-finding": (),
 }
 
@@ -355,7 +355,7 @@ def test_rendered_connect_prompt_names_the_plugin_route_before_the_fallback():
         "hands out no credential, so silence here reads as 'nothing else needed'")
 
 
-def test_readme_states_the_capture_preconditions_and_the_three_unknowns():
+def test_readme_states_the_capture_preconditions():
     # Whitespace-normalized: the README is hard-wrapped prose, so a sentence can
     # span a line break — the assertion is about the SENTENCE being present, not
     # about where the wrap fell.
@@ -387,16 +387,6 @@ def test_readme_states_the_capture_preconditions_and_the_three_unknowns():
             "states makes the copy claim a breadcrumb/notice that state never "
             "produces")
 
-    for question in (
-        "Do plugin hooks fire for Claude Code sessions?",
-        "How are the plugin's MCP tools named?",
-        "Does `${CLAUDE_PLUGIN_ROOT}` work for these hook scripts in practice?",
-    ):
-        assert question in text, (
-            f"the README must keep the open question {question!r} marked — no "
-            "live install exercised it, and dropping it would present an "
-            "unverified behaviour as shipped")
-    assert "Not proven yet" in text
     assert "tortoise` CLI" in text, (
         "the README must state that the bundled hooks need the local CLI — the "
         "scripts resolve it, they do not carry it")

@@ -1706,7 +1706,7 @@ class TestDocsPageAndSkillConfig:
         Python cannot decide it without a shape heuristic (#4880).
         """
         skill = self.SKILL.read_text(encoding="utf-8")
-        marker = "> **#1701 —"
+        marker = "> **ChatGPT is a 9th harness"
         assert marker in skill, "SKILL.md lost the §2 7th-harness note"
         terminator = "\n\n## 3. Install + connect"
         assert terminator in skill, (
@@ -3051,7 +3051,7 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
          # deliberately a FAILURE when it cannot be found — it guards the ChatGPT
          # recipe's Organization-before-Authorize order, and a test that tolerated
          # a missing anchor would silently stop guarding it.
-         span(skill, "#1701 — ChatGPT is a 9th harness",
+         span(skill, "ChatGPT is a 9th harness",
               "installing the three reusable skills")),
     ]
     for label, block in blocks:
