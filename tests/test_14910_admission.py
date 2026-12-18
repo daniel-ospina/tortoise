@@ -756,6 +756,10 @@ def test_tier4_phrase_threshold_and_stopwords_align_with_noise_scorer() -> None:
     year_source = build_raw_source_index(
         _raw("the schema is frozen for a year under the new rule"))
     assert verify_entity_in_source("one-year rule", year_source)[0] is True
+    assert verify_entity_in_source(
+        "one-year rule",
+        build_raw_source_index(
+            _raw("the rule requires a one-year schema freeze")))[0] is True
 
 
 @pytest.mark.parametrize("head, plural_head, kind", [

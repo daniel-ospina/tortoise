@@ -907,11 +907,14 @@ def _ordered_phrase_grounded(content_tokens: Sequence[str],
     # (`capital spend approval rule` from `rules for capital spend approval`):
     # the head's own presence is checked separately, so the ORDER check reads
     # the substantive phrase only (`capital spend approval`).
-    order_tokens = [
-        t for t in content_tokens
-        if t not in _PHRASE_QUANTITY_WORDS
-        and t not in _WRAPPER_HEADS
-        and _light_stem(t) not in _WRAPPER_HEAD_STEMS] or list(content_tokens)
+    order_tokens = (
+        [t for t in content_tokens
+         if t not in _PHRASE_QUANTITY_WORDS
+         and t not in _WRAPPER_HEADS
+         and _light_stem(t) not in _WRAPPER_HEAD_STEMS]
+        or [t for t in content_tokens
+            if t not in _PHRASE_QUANTITY_WORDS]
+        or list(content_tokens))
     matched = 0
     cursor = 0
     first = last = None

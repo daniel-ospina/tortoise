@@ -60,6 +60,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship today if the build passes"),
         ("we ship if the build passes by 6pm",
          "we ship if the build passes by six pm"),
+        ("we ship if the build passes and we test",
+         "we ship if the build passes, and we test"),
     ]
     for prior, candidate in folds:
         decision, record = _fold_pair(prior, candidate)
@@ -91,6 +93,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "the dog chased the cat in a park"),
         ("we ship if the build passes",
          "we ship if the build passes and the tests pass"),
+        ("we ship the blue widget if, for example, the build pipeline passes",
+         "we ship the blue widget if the tests pass"),
         ("the build passed and the tests failed",
          "the tests failed or the build passed"),
         ("the flag is on and the cache is empty",

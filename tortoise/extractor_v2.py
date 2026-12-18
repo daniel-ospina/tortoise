@@ -7173,7 +7173,10 @@ _FRAME_STOPWORDS = frozenset({
 
 def _frame_tokens(content: str) -> set[str]:
     """Stopword-stripped content tokens — the shared non-value frame."""
-    return {t for t in _norm(content).split() if t not in _FRAME_STOPWORDS}
+    # Strip sentence punctuation from each token: a comma before a coordinated
+    # clause (`passes,`) is not a different frame token from `passes`.
+    words = (t.strip(".,;:!?\"'()[]{}") for t in _norm(content).split())
+    return {t for t in words if t and t not in _FRAME_STOPWORDS}
 
 
 def _fact_value_contradiction(content: str, about_entities: list[str] | None,
@@ -12126,37 +12129,68 @@ def _marker_operands(content: str) -> list[list[str]]:
     return [tokens for _cond, tokens in _marker_operand_entries(content)]
 
 
+def _marker_span_at(seq: list[str], i: int) -> tuple[int, bool]:
+    """(span, is_condition) when a marker starts at ``seq[i]``, else (0, False)."""
+    for phrase in _MARKER_PHRASE_TOKENS:
+        if phrase and tuple(seq[i:i + len(phrase)]) == phrase:
+            return len(phrase), True
+    t = seq[i]
+    if t in _CONDITION_MARKERS:
+        return 1, True
+    if t in _NEGATION_MARKERS or _CLITIC_RE.search(t):
+        return 1, False
+    return 0, False
+
+
 def _marker_operand_entries(content: str) -> list[tuple[bool, list[str]]]:
-    """(is_condition_marker, operand tokens) for each marker clause (#14691)."""
+    """(is_condition_marker, operand tokens) for each marker (#14691).
+
+    A negation's operand is clause-scoped (a trailing comma clause is not part
+    of `not demand`). A CONDITION's operand runs to the next marker regardless
+    of punctuation, so a comma inside the condition (`if, for example, the
+    build passes`) neither truncates it nor turns a comma paraphrase into a
+    difference.
+    """
+    text = _norm(_canonicalise_clocks(content))
     out: list[tuple[bool, list[str]]] = []
-    for clause in _split_marker_clauses(_norm(_canonicalise_clocks(content))):
+    for clause in _split_marker_clauses(text):
         # Flatten internal separators (`so-long-as`, `in_case`, zero-width
         # marks) the same way `_condition_markers` does, so a hyphenated
         # multi-word phrase still matches and its operand is compared.
         seq = _guard_token_seq(_flat_words(clause))
         i = 0
         while i < len(seq):
-            span = 0
-            is_cond = False
-            for phrase in _MARKER_PHRASE_TOKENS:
-                if phrase and tuple(seq[i:i + len(phrase)]) == phrase:
-                    span = len(phrase)
-                    is_cond = True
-                    break
-            if not span and (seq[i] in _NEGATION_MARKERS
-                             or seq[i] in _CONDITION_MARKERS
-                             or _CLITIC_RE.search(seq[i])):
-                span = 1
-                is_cond = seq[i] in _CONDITION_MARKERS
+            span, is_cond = _marker_span_at(seq, i)
             if not span:
                 i += 1
                 continue
             start = i + span
-            out.append((is_cond, [
-                _apostrophe_free(_deaccent(w))
-                for w in seq[start:]
-                if w not in _CONTENT_STOPWORDS]))
+            if not is_cond:
+                out.append((False, [
+                    _apostrophe_free(_deaccent(w))
+                    for w in seq[start:]
+                    if w not in _CONTENT_STOPWORDS]))
             i = start
+    seq = _guard_token_seq(_flat_words(text))
+    i = 0
+    while i < len(seq):
+        span, is_cond = _marker_span_at(seq, i)
+        if not span:
+            i += 1
+            continue
+        if is_cond:
+            start = i + span
+            end = start
+            while end < len(seq):
+                next_span, _ = _marker_span_at(seq, end)
+                if next_span:
+                    break
+                end += 1
+            out.append((True, [
+                _apostrophe_free(_deaccent(w))
+                for w in seq[start:end]
+                if w not in _CONTENT_STOPWORDS]))
+        i = start if is_cond else i + span
     return out
 
 
@@ -12180,13 +12214,15 @@ def _marker_operand_substituted(a: str, b: str) -> bool:
     if len(ops_a) != len(ops_b):
         return False
     for (cond_a, xa), (cond_b, xb) in zip(ops_a, ops_b, strict=True):
-        if not xa or not xb:
-            continue
         if cond_a or cond_b:
             # A condition is distinguishing: adding/removing an operand
             # narrows or widens the claim, it is not a descriptive modifier.
-            if xa != xb:
+            # Checked BEFORE the empty-operand skip: an empty operand from a
+            # punctuation split is a difference, not a free pass.
+            if xa != xb or cond_a != cond_b:
                 return True
+            continue
+        if not xa or not xb:
             continue
         if _is_subsequence(xa, xb) or _is_subsequence(xb, xa):
             continue
