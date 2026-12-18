@@ -391,12 +391,21 @@ name: ai-review-gate
 # forcing a re-record on the final artifact.
 #
 # Security: runs via pull_request_target so the workflow file is always the
-# trusted main-branch copy. It NEVER checks out PR code and NEVER executes
+# trusted default-branch copy. It NEVER checks out PR code and NEVER executes
 # anything from the PR — it only reads event-payload env vars, the PR body and
 # the PR's issue comments via the REST API, then computes an HMAC with the repo
-# secret. No code-injection or secret-exfiltration vector. The diff is fetched
-# and hashed as bytes only; it is never evaluated. Comment text is likewise
-# only pattern-matched and HMAC-verified — never executed.
+# secret. No code-injection or secret-exfiltration vector. The repo checkout
+# this job now carries is the DEFAULT BRANCH's latest commit (`github.sha` —
+# under pull_request_target GitHub takes both the workflow file AND the
+# checkout commit from the default branch, regardless of the PR's base), i.e.
+# the same trusted revision whose workflow file is running; it exists only so
+# the runner tool contract step can read `.github/scripts/runner-tools.sh`
+# (#9942).
+# ⛔ NEVER point that checkout at the PR head or the merge ref: that would
+# execute PR code with this job's token — the "pwn request" this trigger
+# exists to avoid. The diff is fetched and hashed as bytes only; it is never
+# evaluated. Comment text is likewise only pattern-matched and HMAC-verified —
+# never executed.
 #
 # ⛔ FUTURE EDITORS: never add `if:` conditions, path filters, or `needs:` to
 # this job. A SKIPPED job reports as Success and would silently pass the check
@@ -430,6 +439,23 @@ jobs:
     # docs/ops/ci-wall-clock.md.
     timeout-minutes: 15
     steps:
+      # ── THE RUNNER TOOL CONTRACT (#9018, #9942) ─────────────────────────
+      # `runs-on: ubuntu-latest` names a GitHub-HOSTED IMAGE, and the fallback pool
+      # has served that label since `scripts/ci_runner_gate.sh` attaches it while the
+      # fallback is engaged. A pool runner's service PATH is a minimal NON-login one
+      # with no `gh`, so a pool-served run of this REQUIRED context reds with
+      # `gh: command not found` / exit 127 — a red that reads as a gate verdict and
+      # blocks every merge (#9942). `ensure gh` provides the tool or fails NAMING it.
+      #
+      # `actions/checkout` is what puts `.github/scripts/runner-tools.sh` in the
+      # workspace. Default branch's latest commit, never the PR head — see the header's
+      # Security paragraph. `persist-credentials: false` because this job never pushes.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Ensure gh
+        run: bash .github/scripts/runner-tools.sh ensure gh
       # NOTE (#1224): the step NAME is matched verbatim by
       # tests/test_ai_review_gate_contract.py (the block is selected by name, not
       # position, so it cannot drift onto a different step). It is deliberately
@@ -461,8 +487,9 @@ jobs:
           #
           # `github.token` is the least-privilege choice: it honours the
           # `permissions:` block above (contents: read, pull-requests: read),
-          # which is exactly what reading a PR diff requires. This job never
-          # checks out or executes PR code, so there is no exfiltration vector.
+          # which is exactly what reading a PR diff requires. The checkout above
+          # takes the default branch's own commit (not the PR head), so this job still
+          # never executes PR code — no exfiltration vector.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

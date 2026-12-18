@@ -435,8 +435,11 @@ refused must not reinstate them; reopen #14926 in its own home instead.
 
 ### Tests
 
-The gate's shell logic runs inline in the workflow (this workflow has no
-checkout step, so it cannot reference a repo script), so
+The gate's shell logic runs inline in the workflow step (the job carries an
+`actions/checkout` of the DEFAULT-branch revision and an `Ensure gh` step —
+`bash .github/scripts/runner-tools.sh ensure gh`, the #9018 runner tool
+contract that closed #9942 — so the script is in the workspace, but the gate
+logic itself is still inline rather than a repo script), so
 `.github/scripts/ai-review-gate.test.sh` **extracts the `run:` block verbatim**
 and drives it with a stubbed `gh` and a fabricated HMAC key. It also asserts the
 non-runtime invariants — the job carries no

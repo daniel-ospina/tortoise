@@ -2,9 +2,10 @@
 # ai-review-gate.test.sh — shell harness for the `ai-review-gate` workflow's
 # signed-evidence validation logic (#2982).
 #
-# The gate lives inline in .github/workflows/ai-review-gate.yml (this workflow
-# has no checkout step, so it cannot reference a repo script). To test its
-# shell logic we EXTRACT the step's `run: |` block
+# The gate lives inline in .github/workflows/ai-review-gate.yml (the job checks
+# out the default-branch revision only for the #9018 `runner-tools.sh ensure gh`
+# step, so the gate logic itself is still inline rather than a repo script). To
+# test its shell logic we EXTRACT the step's `run: |` block
 # verbatim and execute it with a stubbed `gh` and a test HMAC key. Nothing is
 # posted to GitHub and the real key is never read.
 #
