@@ -612,10 +612,13 @@ class Dreamer:
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
         stamp_now = stamp and converged
-        params_list = [
-            {"id": cid, "c": ep.compute_confidence(cid)["mean"]}
-            for cid in affected
-        ]
+        # #16801: a claim refused at a partial-residency truncation boundary
+        # carries ``mean`` None — skip it rather than writing confidence=NULL.
+        params_list = []
+        for cid in affected:
+            _mean = ep.compute_confidence(cid).get("mean")
+            if _mean is not None:
+                params_list.append({"id": cid, "c": _mean})
         # #3139: record the belief-state write count for this pass (0 when
         # EP found no factors) — the silent-no-op guard's primary signal.
         self._last_belief_write_count = len(params_list)

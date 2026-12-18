@@ -371,12 +371,13 @@ def test_the_silence_claims_are_bound_to_the_code_that_makes_them():
     """The ARCHITECTURAL half of "and it is silent", which prose cannot keep true.
 
     ⛔ Same class, measured green under mutation (#13126 round 4): flipping
-    `record_serve.ANCHORED_READS["whole-graph"]` to SERVED, or landing either of
-    §7's two reason strings anywhere in the tree, redded nothing. §9.1's crux is
-    that a demoted candidate has no record-served set read to repair from, and
-    route 3 in the record prices the work as "the two §7 reason strings, the
-    residency marker armed, and a record-served text read" — so a reader deciding
-    whether to arm the window is reading these three facts.
+    `record_serve.ANCHORED_READS["whole-graph"]` to SERVED, or moving §7's two
+    reason strings, redded nothing. §9.1's crux is that a demoted candidate has
+    no record-served set read to repair from, and route 3 in the record prices
+    the work as "the two §7 reason strings, the residency marker armed, and a
+    record-served text read". "Whole-graph" remains NOT_SERVED, and since
+    #16801 the two reason strings ARE shipped — attached to the recorded
+    ``degraded`` term, never minted as a fifth status term.
     """
     import tortoise.record_serve as record_serve
 
@@ -386,31 +387,26 @@ def test_the_silence_claims_are_bound_to_the_code_that_makes_them():
         f"`whole-graph` is now {status!r} in record_serve — if a record-served set "
         f"read exists, §9.1's 'no set read to repair from' and the record's route 3 "
         f"both change; correct them in that PR")
-    # …and the two reason strings §7 requires still appear in NO MODULE of the
-    # tree. ⛔ The scan used to read `tortoise/` only, while the claim it pins is
-    # tree-wide (README: "appear in no module of the tree"; §9.1 the same): a
-    # reason string landed in `tools/` — the tree that SHIPS the instrument — and
-    # the pin stayed green (#13126 round 5, Finding 4/P2). The scan is therefore
-    # tree-wide over Python modules, and the only exclusion is THIS file, which
-    # must name the strings in order to forbid them.
+    # …and the two reason strings §7 requires NOW SHIP (#16801) in their ONE
+    # home — attached to the recorded ``degraded`` term as reason fields, never
+    # minted as a fifth status term. Reversing the shipping, or leaking either
+    # string into ``status_vocabulary``, reds here.
+    from tortoise import residency as _residency
+    from tortoise import status_vocabulary as _status_vocabulary
     reason_strings = ("truncated_boundary", "insufficient_graph")
-    this_file = Path(__file__).resolve()
-    skip_dirs = {".venv", ".git", "node_modules", ".worktrees", "build", "dist",
-                 "__pycache__", ".mypy_cache", ".pytest_cache"}
-    offenders = []
-    for path in ROOT.rglob("*.py"):
-        parts = path.relative_to(ROOT).parts
-        if set(parts) & skip_dirs or any(p.startswith(".") for p in parts):
-            continue
-        if path.resolve() == this_file:
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        if any(s in text for s in reason_strings):
-            offenders.append(str(path.relative_to(ROOT)))
-    assert not offenders, (
-        f"a §7 reason string now appears in {sorted(offenders)} — the record's "
-        f"Finding 5 ('the two reason strings appear in no module of the tree') is "
-        f"stale, and §7's signal requirement is closer than the record says")
+    assert reason_strings[0] == _residency.DEGRADED_TRUNCATED_BOUNDARY
+    assert reason_strings[1] == _residency.DEGRADED_INSUFFICIENT_GRAPH
+    assert reason_strings == _residency.EP_BOUNDARY_DEGRADATIONS
+    assert _status_vocabulary.CLIENT_STATUS_TERMS == (
+        "available", "empty", "degraded", "unconfigured")
+    for reason in reason_strings:
+        assert reason not in _status_vocabulary.CLIENT_STATUS_TERMS
+    vocab_text = (ROOT / "tortoise" / "status_vocabulary.py").read_text(
+        encoding="utf-8")
+    for reason in reason_strings:
+        assert reason not in vocab_text, (
+            f"§7 reason string {reason!r} leaked into status_vocabulary.py — "
+            "the reasons attach to `degraded`, they never mint a status term")
 
 
 def test_no_arm_returns_a_demoted_node(artifact):

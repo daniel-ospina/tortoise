@@ -53997,8 +53997,11 @@ class TortoiseSDK:
         # here (get_confidence passes stamp_dreamed_at=False for the same
         # reason); the dream write-back owns the write-path stamp.
         if confidences:
+            # #16801: a claim refused at the truncation boundary carries
+            # ``mean`` None and must not overwrite its stored confidence.
             params_list = [{"id": cid, "c": conf["mean"]}
-                           for cid, conf in confidences.items()]
+                           for cid, conf in confidences.items()
+                           if conf.get("mean") is not None]
             # #7853: the run set spans all four epistemic labels, so sweep ONE
             # query per label to keep the id index-anchored (a label predicate
             # over the UNWIND drops the per-(label, property) anchor —
@@ -54758,6 +54761,24 @@ class TortoiseSDK:
         retains shared ``mean`` while omitting raw ``alpha``, ``beta``,
         ``variance``, and ``effective_n``.
         """
+        # #16801 / SEARCH-ARCHITECTURE §7: on a partial-residency declaration,
+        # inspect the claim's EP boundary BEFORE the calibration gate / lazy
+        # dream (a non-resident claim has no prior to gate on, and a refused
+        # read must not write). A complete graph yields None here and every
+        # pre-existing path is unchanged.
+        from .ep import (
+            ep_boundary_refusal,
+            inspect_ep_truncation_boundary,
+        )
+        from .residency import (
+            DEGRADED_INSUFFICIENT_GRAPH,
+            DEGRADED_TRUNCATED_BOUNDARY,
+        )
+        inspection = inspect_ep_truncation_boundary(
+            self._get_proj().g, claim_id)
+        if (inspection is not None
+                and inspection.degradation == DEGRADED_INSUFFICIENT_GRAPH):
+            return ep_boundary_refusal(claim_id, inspection)
         if require_calibration is None:
             require_calibration = _ep_require_calibration_default()
         if require_calibration:
@@ -54777,7 +54798,15 @@ class TortoiseSDK:
                        stamp_dreamed_at=False,  # read path — never stamps (epic 903-C2)
                        warm_start=False)  # from-scratch reads (epic 903-C4)
         _ep_kwargs = {"visible_ids": visible_ids} if visible_ids is not None else {}
-        return self._get_ep().compute_confidence(claim_id, **_ep_kwargs)
+        view = self._get_ep().compute_confidence(claim_id, **_ep_kwargs)
+        # The EP door inspects again; annotate here as well so the SDK door's
+        # own inspection is honoured even if EP is substituted.
+        if (inspection is not None
+                and inspection.degradation == DEGRADED_TRUNCATED_BOUNDARY
+                and isinstance(view, dict)
+                and "degraded" not in view):
+            view = {**view, "degraded": DEGRADED_TRUNCATED_BOUNDARY}
+        return view
 
     def _apply_source_inheritance(self, recency_decay: float | None = None,
                                    recompute_interval: float | None = None):
