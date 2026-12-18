@@ -46,6 +46,9 @@ a surface change needing the owner's approval and a ``config/surface-manifest.ym
 cut (`CONTRIBUTING.md`). The two entry points an MCP tool would call are
 :func:`set_write` and :func:`read_choices`; :class:`TortoiseSDK` exposes them as
 the private ``_choice_set_write`` / ``_choice_set_read`` doors.
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 

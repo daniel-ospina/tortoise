@@ -25,6 +25,9 @@ per-field / per-sourceType decay curves are explicitly deferred (issue open ques
 answered: deferred — see docs/plans/2026-08-07-source-credibility.md).
 
 This module is pure (no graph I/O) — the SDK adapter in sdk.py owns the queries.
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 

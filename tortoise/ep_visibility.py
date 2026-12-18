@@ -23,6 +23,9 @@ side-channel statistics whenever a claim has hidden incident evidence:
 - Internal tilt accumulators (``ep_support_pressure``, ``ep_attack_pressure``)
   are ALWAYS stripped unconditionally on non-admin read and export payloads,
   regardless of whether a caller-visibility scope is active.
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 

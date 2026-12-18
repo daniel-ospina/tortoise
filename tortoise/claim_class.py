@@ -120,6 +120,9 @@ the read contract; a producer adopts them by passing ``claim_class="derived"``.
 **Uniqueness / ONTOLOGY.** The marker is a Point property in the §4.1 sense
 (camelCase, like ``validFrom`` / ``goalState``) and it is DECLARED for replay
 parity in ``projection.entities._POINT_DECLARED_PROPS``.
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 

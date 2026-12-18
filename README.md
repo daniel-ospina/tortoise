@@ -150,6 +150,8 @@ Tortoise is licensed under **Business Source License 1.1** — see [LICENSE](LIC
 - **MPL 2.0 conversion:** Each version converts to Mozilla Public License 2.0 four years after publication.
 - **Hosted service restriction:** The BSL grant does not permit reselling Tortoise (or a substantially similar product) as a hosted or managed service.
 
+*Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism are patent pending (patent application filed).*
+
 ## Documentation & repository layout
 
 - [`docs/quickstart-cloud.md`](docs/quickstart-cloud.md) — Hosted Cloud quickstart

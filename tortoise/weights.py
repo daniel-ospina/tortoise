@@ -97,6 +97,9 @@ Every other doc site (sdk._mitigate_operator, MCP tortoise_mitigate_operator,
 skills/how-to-use-tortoise, tortoise/onboarding, graph-scripts/decide.py,
 commit_ops, audit, docs/ONTOLOGY.md §3.9) references THIS docstring for the
 ladder + formula.
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 
 import math

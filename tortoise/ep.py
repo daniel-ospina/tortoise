@@ -5,6 +5,9 @@ via Gauss-Jacobi quadrature on [0,1]². Batch I/O eliminates
 FalkorDBLite SQLite concurrent-write crashes (#6761).
 
 See: tortoise/research/reflection-agentic-systems/ep-implementation-plan.md
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations  # noqa: I001
 

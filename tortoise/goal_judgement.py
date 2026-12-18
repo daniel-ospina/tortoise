@@ -105,6 +105,9 @@ judgement was derived under (``comparator``/``threshold``/``dwell`` and, since
 which is what makes a revision detectable on claims written before that module
 existed), and the definition boundary (:data:`DEFINITION_BOUNDARY_PROP`, read by
 :func:`judge` so a trend is never drawn across it).
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 

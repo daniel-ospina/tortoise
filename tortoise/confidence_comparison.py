@@ -152,6 +152,9 @@ doublings — so the exponential count a caller pays is ``130,560`` at the desig
 fixture, not ``32,768``.
 Both forms are per pair, and neither is on a hot path (the module has no product
 caller).
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 
