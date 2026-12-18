@@ -1117,6 +1117,26 @@ assert_eq "$RC" 1 "22. closed-issue recurrence exits RED (1)"
 assert_match "$(cat "$LOG")" "GH POST .*/issues \{" "22. a closed issue RE-FILES (not swallowed)"
 assert_match "$(cat "$LOG")" "AWS put-object body=\{\"kind\":\"SWEEP_CONFIG_ERROR\",\"issue_number\":[0-9]" "22. the re-filed issue number is backfilled (body proven)"
 
+# ── 22b. #15132: a 412 recurrence whose open-issue read FAILS defers, LOUD ──
+# The 412 branch's failed-read refusal is the sibling of the create-once branch
+# (case 64): a failed read must never become a duplicate issue, and the log
+# line names the HTTP status.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
+export STUB_412=1
+export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","issue_number":42}'
+export GH_ISSUE_STATE=closed
+export STUB_LIST_CODE=403
+export STUB_GH_LIST_BODY='{"message":"API rate limit exceeded"}'
+run_driver
+assert_eq "$RC" 1 "22b. a failed read on the 412 recurrence exits RED (1)"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "22b. a failed read files NO duplicate"
+assert_contains "$OUT" "filing DEFERRED (412 branch)" "22b. the 412-branch deferral is loud and explicit"
+assert_match "$OUT" 'dedup: the issue search FAILED for SWEEP_CONFIG_ERROR/_.*HTTP 403' \
+  "22b. the deferral line names the HTTP status"
+
 # ── 23. WATCHER_DOWN self-heals on watcher EVIDENCE even on no_work (R3) ────
 reset_case
 export R2_TEAMS=$'backups/teamA/'
@@ -2696,7 +2716,8 @@ run_driver
 assert_eq "$RC" 1 "73. a 403 search exits RED (1)"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "73. a failed search files NO duplicate"
 assert_contains "$OUT" "refusing to file a possible duplicate" "73. the refusal says why"
-assert_contains "$OUT" "HTTP 403" "73. the failed read logs the HTTP status"
+assert_match "$OUT" 'dedup: the issue search FAILED for SWEEP_CONFIG_ERROR/_.*HTTP 403' \
+  "73. the failed read logs the HTTP status on the file_alert line"
 assert_match "$(cat "$LOG")" "AWS put-object key=ops/alerts/SWEEP_CONFIG_ERROR/_.json" "73. the create-once sentinel is kept for the next run"
 
 # ── 74. the open-issue list PAGES to an exact match beyond page 1 (P1) ─────
@@ -2739,7 +2760,7 @@ assert_contains "$OUT" "GitHub search failed for WATCHER_DOWN" "74b. resolve rep
 assert_contains "$OUT" "HTTP 403" "74b. the log line names the HTTP status (403 rate-limit)"
 assert_contains "$OUT" "API rate limit exceeded" "74b. the log line carries the non-secret error message"
 assert_not_match "$(cat "$LOG")" "search/issues" "74b. no Search API call is made on the resolve path"
-assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/77" "74b. the unverifiable target is never closed"
+assert_not_match "$(cat "$LOG")" "GH PATCH " "74b. the unverifiable target is never closed (no close attempted at all)"
 
 # ── 75. a FAILED issue CREATE files nothing and claims no filing (P2) ─────
 # The pre-fix create was a bare curl whose `.number // empty` conflated an HTTP
