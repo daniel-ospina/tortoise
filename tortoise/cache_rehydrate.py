@@ -387,9 +387,14 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         eff_max = _DEFAULT_MAX_NEIGHBORS
     eff_timeout = (timeout_seconds() if timeout_s is None else timeout_s)
     try:
-        timeout_ms = max(1, round(float(eff_timeout) * 1000))
+        timeout_seconds_value = float(eff_timeout)
     except (TypeError, ValueError):
-        timeout_ms = max(1, round(_DEFAULT_TIMEOUT_S * 1000))
+        timeout_seconds_value = _DEFAULT_TIMEOUT_S
+    timeout_ms = max(1, round(timeout_seconds_value * 1000))
+    # The statement timeout bounds one Postgres query; the wall-time deadline
+    # bounds the whole multi-batch closure read + projection so a slow record
+    # cannot exceed the caller's budget across many sequential queries.
+    deadline = time.monotonic() + timeout_seconds_value
 
     from .record_projection import scope_connection
     from .record_serve import NODE_KEY_COLUMN, _read_row
@@ -424,6 +429,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
             return RehydrateResult(False, reason="unprojectable")
         nodes_by_coord[(seed_node.label, seed_node.key)] = seed_node
 
+        if time.monotonic() >= deadline:
+            _count("errors")
+            return RehydrateResult(False, reason="timeout")
         rel_rows = _read_incident_relations(
             cur, org_id=org_id, graph_id=graph_id, label=label, key=key,
             limit=eff_max + 1)
@@ -449,6 +457,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                     continue
                 neighbours.setdefault(coord[0], set()).add(coord[1])
         for n_label, n_keys in neighbours.items():
+            if time.monotonic() >= deadline:
+                _count("errors")
+                return RehydrateResult(False, reason="timeout")
             raw_fetched = _fetch_nodes_by_label(
                 cur, org_id=org_id, graph_id=graph_id, label=n_label,
                 keys=n_keys, apply_folds=False)
@@ -483,6 +494,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     if not written_nodes:
         _count("not_found")
         return RehydrateResult(False, reason="not_found")
+    if time.monotonic() >= deadline:
+        _count("errors")
+        return RehydrateResult(False, reason="timeout")
 
     try:
         plan = record_plan(written_nodes, filtered_relations)
@@ -497,6 +511,10 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         point_ids = [node.key for node in written_nodes
                      if node.label == "Point"]
         with _replay_write_scope():
+            # Parity boundary: `fill_missing_row_vectors` is intentionally
+            # omitted on this read/repair path (`#13447` — no embedding model
+            # calls on read or repair); vectorless rows stay lexically
+            # searchable via FalkorDB until a rebuild/backfill supplies them.
             project_records(graph, plan)
             if point_ids:
                 # #13207/#16698: `ep_alpha`/`ep_beta`/`baseline_set` are derived
@@ -516,21 +534,19 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         if callable(invalidate):
             invalidate()
 
-    # Best-effort recency stamping: a just-replaced node must score hot, not
-    # like a fresh miss, or the next eviction pass would immediately remove it.
+    # Best-effort recency stamping: the requested seed was served and must
+    # score hot, not like a fresh miss, or the next eviction pass would
+    # immediately remove it. Closure neighbours were only materialised as
+    # supporting context — they were never served to the caller, so stamping
+    # them would inject un-served coordinates into the eviction hot set.
     if record_usage:
         with contextlib.suppress(Exception):
             from . import usage_signal
 
             if usage_signal.enabled():
-                by_label: dict[str, list[dict[str, Any]]] = {}
-                for node in written_nodes:
-                    by_label.setdefault(node.label, []).append(
-                        {"id": node.key})
                 use_tenant = tenant_id or org_id
-                for n_label, rows in by_label.items():
-                    usage_signal.record_serves(
-                        n_label, rows, tenant_id=use_tenant)
+                usage_signal.record_serves(
+                    label, [{"id": key}], tenant_id=use_tenant)
 
     _count("hydrated")
     return RehydrateResult(
@@ -557,18 +573,68 @@ def _executor() -> ThreadPoolExecutor:
         return _EXECUTOR
 
 
-def _run_promotion(sdk: Any, org_id: str, graph_id: str, label: str,
-                   key: str, tenant_id: str | None) -> None:
+def _snapshot_projection_target(sdk: Any) -> tuple[str | None, str | None, str]:
+    """Snapshot immutable projection coordinates synchronously from `sdk`.
+
+    A request-scoped SDK is closed as soon as the request returns; holding it
+    into a detached background worker would let the promotion write into a
+    closing projection or lazily reopen one on a closed SDK. The target graph
+    name is derived once, here, via the SDK's ONE canonical derivation.
+    """
+    from .sdk import _derive_graph_name, _uri_graph_name
+
+    db_uri = getattr(sdk, "_db_uri", None)
+    db_path = getattr(sdk, "_db_path", None)
+    existing_proj = getattr(sdk, "_proj", None)
+    resolved_graph_name = (
+        getattr(existing_proj, "graph_name", None)
+        or _derive_graph_name(
+            namespace=getattr(sdk, "_namespace", None),
+            graph_name=getattr(sdk, "_graph_name", None),
+            uri_graph=_uri_graph_name(db_uri),
+        )
+    )
+    return db_uri, db_path, resolved_graph_name
+
+
+def _run_promotion(*, db_uri: str | None, db_path: str | None,
+                   resolved_graph_name: str, sdk_ref: Any,
+                   org_id: str, graph_id: str, label: str, key: str,
+                   tenant_id: str | None) -> None:
     global _PENDING
+    own_proj: Any = None
+    owns_proj = False
     try:
-        proj = sdk._get_proj()
-        hydrate_node_closure(proj, org_id=org_id, graph_id=graph_id,
+        if db_uri is not None or (db_path is not None
+                                  and db_path != ":memory:"):
+            from .projection import FalkorProjection
+
+            if db_uri is not None:
+                own_proj = FalkorProjection.from_uri(
+                    db_uri, graph_name=resolved_graph_name,
+                    skip_health_check=True, ensure_indexes=False)
+            else:
+                own_proj = FalkorProjection(
+                    db_path, graph_name=resolved_graph_name,
+                    skip_health_check=True, ensure_indexes=False)
+            owns_proj = True
+        else:
+            # Embedded `:memory:` (or a stub test double): the database only
+            # exists inside the SDK's own process-local handle, so it has to
+            # be borrowed — but never from an SDK that has already closed.
+            if sdk_ref is None or getattr(sdk_ref, "_t_closed", False):
+                return
+            own_proj = sdk_ref._get_proj()
+        hydrate_node_closure(own_proj, org_id=org_id, graph_id=graph_id,
                              label=label, key=key, tenant_id=tenant_id)
     except Exception:  # noqa: BLE001, RUF100 — background repair, never fatal
         _logger.debug("cache_rehydrate: background promotion failed for %s %r",
                       label, key, exc_info=True)
         _count("errors")
     finally:
+        if owns_proj and own_proj is not None:
+            with contextlib.suppress(Exception):
+                own_proj.close()
         with _EXECUTOR_LOCK:
             _PENDING = max(0, _PENDING - 1)
 
@@ -596,6 +662,17 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
         seen: set[tuple[str, str]] = set()
         scheduled = 0
         tenant_id = None
+        try:
+            db_uri, db_path, resolved_graph_name = (
+                _snapshot_projection_target(sdk))
+        except Exception:  # noqa: BLE001, RUF100
+            _logger.debug("cache_rehydrate: projection target snapshot failed",
+                          exc_info=True)
+            return 0
+        owns_own_projection = (
+            db_uri is not None
+            or (db_path is not None and db_path != ":memory:"))
+        sdk_ref = None if owns_own_projection else sdk
         with _EXECUTOR_LOCK:
             pending_now = _PENDING
         for item in items or ():
@@ -628,8 +705,18 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
                 _PENDING += 1
                 pending_now += 1
             try:
-                _executor().submit(_run_promotion, sdk, org_id, graph_id,
-                                   label, key, tenant_id)
+                _executor().submit(
+                    _run_promotion,
+                    db_uri=db_uri,
+                    db_path=db_path,
+                    resolved_graph_name=resolved_graph_name,
+                    sdk_ref=sdk_ref,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    label=label,
+                    key=key,
+                    tenant_id=tenant_id,
+                )
                 scheduled += 1
             except Exception:  # noqa: BLE001, RUF100
                 with _EXECUTOR_LOCK:

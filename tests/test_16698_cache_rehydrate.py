@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
 
 import pytest
@@ -412,9 +413,11 @@ def test_fault_in_missing_admission_cooldown_and_recency_stamp(
 
     sdk = _fresh_sdk()
     try:
-        hot_key = "p-hot-16698"
+        hot_key, nbr_key = "p-hot-16698", "o-hot-nbr-16698"
         record = _FakeRecord(
-            rows={("Point", hot_key): _point_row(hot_key, "hot claim")})
+            rows={("Point", hot_key): _point_row(hot_key, "hot claim"),
+                  ("Object", nbr_key): _object_row(nbr_key, "Hot Corp")},
+            relations=[_relation("Point", hot_key, "Object", nbr_key)])
         _install_record(monkeypatch, record)
         monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
         usage_path = tmp_path / "usage.jsonl"
@@ -465,7 +468,74 @@ def test_fault_in_missing_admission_cooldown_and_recency_stamp(
         serves = [e for e in events if e.get("event") == "serve"]
         assert any(e.get("label") == "Point" and e.get("key") == hot_key
                    and e.get("tenant") == "org1" for e in serves), events
+        # The closure neighbour was materialised for context, never served to
+        # the caller — it must not enter the eviction hot set.
+        assert not any(e.get("label") == "Object" and e.get("key") == nbr_key
+                       for e in serves), events
     finally:
+        sdk.close()
+
+
+def test_fault_in_promotion_survives_closed_request_sdk(monkeypatch):
+    """A request-scoped SDK closed before the worker runs stays closed."""
+    from tortoise.sdk import _fault_in_missing
+
+    db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_rehydrate_closed_"),
+                           "test.db")
+    sdk = TortoiseSDK(db_path)
+    observer = None
+    gate = None
+    try:
+        hot_key = "p-closed-16698"
+        record = _FakeRecord(
+            rows={("Point", hot_key): _point_row(hot_key, "closed sdk claim")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+
+        gate = threading.Event()
+        real_executor = cache_rehydrate._executor
+
+        class _GatedExecutor:
+            def submit(self, fn, *args, **kwargs):
+                def _after_close():
+                    gate.wait(5.0)
+                    return fn(*args, **kwargs)
+                return real_executor().submit(_after_close)
+
+        monkeypatch.setattr(cache_rehydrate, "_executor",
+                            lambda: _GatedExecutor())
+        hit_props = {hot_key: {"content": "closed sdk claim",
+                               "pointKind": "statement"}}
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            _fault_in_missing(sdk, "point", [hot_key], hit_props=hit_props)
+            _fault_in_missing(sdk, "point", [hot_key], hit_props=hit_props)
+
+        sdk.close()
+        assert sdk._t_closed is True
+        assert sdk._proj is None
+        gate.set()
+
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            if (cache_rehydrate.rehydrate_counts()["hydrated"] >= 1
+                    and cache_rehydrate._PENDING == 0):
+                break
+            time.sleep(0.05)
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] == 1
+        assert sdk._t_closed is True
+        assert sdk._proj is None, "worker must not reopen the closed request SDK"
+
+        observer = TortoiseSDK(db_path)
+        rows = observer._get_proj().g._query(
+            "MATCH (n:Point {id: $id}) RETURN n.id",
+            params={"id": hot_key}).result_set
+        assert rows and rows[0][0] == hot_key
+    finally:
+        if gate is not None:
+            gate.set()
+        if observer is not None:
+            observer.close()
         sdk.close()
 
 
