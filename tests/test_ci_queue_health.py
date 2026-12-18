@@ -4810,6 +4810,7 @@ def test_R2_the_floor_is_the_REPAIR_tools_own_constant():
     honest.)
     """
     assert Q.NEVER_DISPATCHED_MIN_AGE_SECONDS == R.ZERO_JOB_MIN_AGE_S
+    assert Q.UNBORN_MIN_AGE_SECONDS == Q.NEVER_DISPATCHED_MIN_AGE_SECONDS
 
 
 def test_R2_a_pending_leg_zero_job_run_is_never_proved_even_when_ancient():
@@ -5524,16 +5525,30 @@ def test_unborn_proof_guards_each_abstention_leaves_the_run_a_waiter(monkeypatch
     base = _unborn_pending_row(42062387969)
 
     # 1. a concurrency-group OCCUPANT on the same workflow+branch -> not a hold-free run.
-    holder = _unborn_pending_row(9, name="Python CI", branch="feat/x", age_seconds=600,
-                                 status="queued")
-    called: list[int] = []
-    monkeypatch.setattr(Q, "read_runs", _feeds([base], queued_rows=[holder]))
-    monkeypatch.setattr(Q, "read_run_job_count",
-                        lambda repo, rid, timeout=None: (called.append(rid), 0)[1])
-    health = Q.read_health("o/r", NOW)
-    assert called == [], "a held run must not even be probed"
-    assert health.pr_no_verdict == 0
-    assert health.oldest_pr_queued_age_seconds == 14 * 86400.0
+    # The tally reads every non-terminal leg, so a holder in ANY of them (queued,
+    # pending, requested, in_progress) must disqualify the run.
+    for leg in ("queued", "pending", "requested", "running"):
+        holder = _unborn_pending_row(
+            9, name="Python CI", branch="feat/x", age_seconds=600,
+            status={"queued": "queued", "pending": "pending",
+                    "requested": "requested", "running": "in_progress"}[leg])
+        called: list[int] = []
+        if leg == "pending":
+            feeds = _feeds([base, holder])
+        elif leg == "queued":
+            feeds = _feeds([base], queued_rows=[holder])
+        elif leg == "requested":
+            feeds = _feeds([base], requested_rows=[holder])
+        else:
+            feeds = _feeds([base], running_rows=[holder])
+        monkeypatch.setattr(Q, "read_runs", feeds)
+        monkeypatch.setattr(Q, "read_run_job_count",
+                            lambda repo, rid, timeout=None, _called=called:
+                                (_called.append(rid), 0)[1])
+        health = Q.read_health("o/r", NOW)
+        assert called == [], f"a {leg}-leg holder must disqualify the run before any probe"
+        assert health.pr_no_verdict == 0, leg
+        assert health.oldest_pr_queued_age_seconds == 14 * 86400.0, leg
 
     # 2. every other abstention: cut leg (all four read legs), no branch, unreported
     # attempt, young.
@@ -5545,6 +5560,8 @@ def test_unborn_proof_guards_each_abstention_leaves_the_run_a_waiter(monkeypatch
         ("no_branch", lambda kw: kw["row"].update(head_branch="")),
         ("no_attempt", lambda kw: kw["row"].pop("run_attempt", None)),
         ("young", lambda kw: kw.update(row=_unborn_pending_row(42062387969, age_seconds=100))),
+        ("young_1000", lambda kw: kw.update(row=_unborn_pending_row(42062387969, age_seconds=1000))),
+        ("young_4000", lambda kw: kw.update(row=_unborn_pending_row(42062387969, age_seconds=4000))),
     ]:
         kw = {"row": dict(base), "pending_truncated": False, "queued_truncated": False,
               "running_truncated": False, "requested_truncated": False}
@@ -5564,7 +5581,7 @@ def test_unborn_proof_guards_each_abstention_leaves_the_run_a_waiter(monkeypatch
         h = Q.read_health("o/r", NOW)
         assert h.pr_no_verdict == 0, f"{label} must not prove an unborn run"
         assert h.oldest_pr_queued_age_seconds is not None, f"{label} stays a waiter"
-        if label in ("no_branch", "no_attempt", "young"):
+        if label in ("no_branch", "no_attempt") or label.startswith("young"):
             assert called == [], f"{label} is ineligible before any probe"
 
     # 3. a job read that measures >0 is a MEASURED waiter, not an abstention.
