@@ -11306,7 +11306,10 @@ _AS_ROLE_PREDICATIVE_RE = re.compile(
     r"|\b(?:and|or|but|yet|so|then|in|on|at|for|with|from|by|to|of|as"
     r"|that|which|who)\b)))")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
-    r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b)")
+    r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b"
+    # Only a true trailing frame is neutralised: a clause head after the
+    # temporal noun (`for the day the build failed`) keeps the causal `for`.
+    r"(?=\s*(?:[,.;:!?]|$|\b(?:and|or|but|in|on|at|of|to|by|from|with|for)\b)))")
 
 
 def _clause_connectives(content: str) -> str:
