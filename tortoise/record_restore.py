@@ -536,15 +536,12 @@ def _ask_the_wipe_guard(project: Any, cache_graph: str,
 
     ``allow_production_graph`` is an explicit exact-name operator confirmation:
     when supplied it is validated against ``cache_graph`` here (pre-wipe, exact
-    string equality) and logged at WARNING before the guard is asked.
+    string equality) and passed to the guard, which emits the audit WARNING
+    naming the confirmed target before any wipe executes.
     """
     if allow_production_graph is not None:
         validate_production_confirmation(
             allow_production_graph, cache_graph=cache_graph)
-        logging.getLogger(LOG_NAME).warning(
-            "record-restore: operator CONFIRMED production graph %r via exact "
-            "--confirm-production-graph match — asking the cache wipe guard "
-            "with this confirmation", cache_graph)
     guard = getattr(project, "_assert_test_graph", None)
     if not callable(guard):
         return

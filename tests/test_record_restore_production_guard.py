@@ -249,6 +249,11 @@ def test_live_production_restore_requires_exact_confirmation(
         assert [r[0] for r in survivors] == ["p-16802-survivor"], (
             "an unconfirmed production restore must refuse BEFORE the wipe")
 
+        # The confirmation is scoped to the rebuild's own wipe: a raw guarded
+        # handle cannot self-authorize a production bulk wipe.
+        with pytest.raises(RuntimeError):
+            projection.g.query("MATCH (n) DETACH DELETE n")
+
         with caplog.at_level(logging.WARNING):
             outcome = rrestore.restore_from_record_view(
                 _view(2), org_id="org", graph_id="g",

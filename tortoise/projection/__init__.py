@@ -5036,6 +5036,16 @@ _RAW_QUERY_CLOSED_DEPTH: ContextVar[int] = ContextVar(
 _REPLAY_WINDOW_DEPTH: ContextVar[int] = ContextVar(
     "tortoise_cache_replay_window", default=0)
 
+#: Operator confirmation of an exact PRODUCTION graph name, scoped to the wipe
+#: the rebuild lane is authorized to run (`_wipe_all_nodes`). It is a ContextVar
+#: rather than a parameter on `_GuardedGraph.query` so an ordinary raw-handle
+#: caller cannot self-authorize a production bulk wipe by passing a keyword it
+#: already knows the value of. `_assert_test_graph` reads this ONLY when no
+#: explicit `allow_production_graph` was passed, and still requires exact
+#: string equality with the resolved graph name.
+_PRODUCTION_WIPE_CONFIRMATION: ContextVar[str | None] = ContextVar(
+    "tortoise_production_wipe_confirmation", default=None)
+
 
 def _lane_of(reason: str) -> str:
     """The LANE a declaration reason belongs to: the prefix before the detail.
@@ -6730,10 +6740,13 @@ class _GuardedGraph:
     unconditional — there is deliberately NO bypass attribute. The only
     relaxation is an explicit per-call exact-name operator confirmation
     (``allow_production_graph``, threaded from the rebuild lane), which is
-    string-equal to the resolved graph name and logged at WARNING. It is also the
-    ONLY layer on the raw-query lane (``proj.g.query`` / ``query``), where a
-    bulk DELETE on an embedded or test-named graph is allowed through
-    without a token. The rebuild lane additionally requires L1 —
+    string-equal to the resolved graph name and logged at WARNING. The
+    confirmation reaches the guarded bulk-delete handle only through the
+    ``_PRODUCTION_WIPE_CONFIRMATION`` ContextVar that ``_wipe_all_nodes`` binds
+    around its own wipe — an ordinary raw-handle caller cannot pass a keyword
+    to self-authorize. It is also the ONLY layer on the raw-query lane
+    (``proj.g.query`` / ``query``), where a bulk DELETE on an embedded or
+    test-named graph is allowed through without a token. The rebuild lane additionally requires L1 —
     ``FalkorProjection._wipe_all_nodes()`` asserts the caller's explicit
     per-call opt-in BEFORE reaching here.
 
@@ -6910,8 +6923,7 @@ class _GuardedGraph:
             "statement=" + " ".join((statement or "").split())[:160]
         )
 
-    def query(self, cypher: str, params=None, timeout=None,
-              *, allow_production_graph: str | None = None):
+    def query(self, cypher: str, params=None, timeout=None):
         self._refuse_unauthorized_cache_write(cypher)
         # #3595: refuse an unsupported operator BEFORE it is sent. FalkorDB
         # answers `=~` with an EMPTY result set, so this is the one decision
@@ -6946,7 +6958,6 @@ class _GuardedGraph:
             self._proj._assert_test_graph(
                 "REFUSING to run bulk DETACH DELETE on non-test graph",
                 graph_name=self._statement_graph_name(),
-                allow_production_graph=allow_production_graph,
             )
         # #3359: count the op as ISSUED to the raw handle, AFTER the destructive
         # guard — a refused bulk wipe is not work the capture caused, and the
@@ -23640,12 +23651,15 @@ class FalkorProjection(
         # replay that follows it. Measured without it: `rebuild_all` raises
         # `DirectCacheWriteRefused` on this literal statement and the rebuild
         # path breaks (#9124's own acceptance run found it).
-        with _replay_write_scope():
-            if allow_production_graph is None:
+        # The operator confirmation is bound to THIS wipe through the ContextVar
+        # rather than a keyword on the guarded handle, so the protected bulk
+        # delete statement itself stays unconditional for every other caller.
+        token = _PRODUCTION_WIPE_CONFIRMATION.set(allow_production_graph)
+        try:
+            with _replay_write_scope():
                 self.g.query("MATCH (n) DETACH DELETE n")
-            else:
-                self.g.query("MATCH (n) DETACH DELETE n",
-                             allow_production_graph=allow_production_graph)
+        finally:
+            _PRODUCTION_WIPE_CONFIRMATION.reset(token)
 
     def _assert_test_graph(self, reason: str = "", *,
                            graph_name: str | None = None,
@@ -23686,6 +23700,8 @@ class FalkorProjection(
         """
         if getattr(self, "_is_embedded", False):
             return
+        if allow_production_graph is None:
+            allow_production_graph = _PRODUCTION_WIPE_CONFIRMATION.get()
         name = self._graph_name if graph_name is None else graph_name
         # A name that is not even a string cannot be shown to be disposable, so
         # it is refused rather than raising ``AttributeError`` somewhere later.
