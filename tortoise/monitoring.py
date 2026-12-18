@@ -5658,6 +5658,18 @@ def confine_context(fn: Callable[..., object]) -> Callable[..., object]:
     """
     snapshot = contextvars.copy_context()
     name = getattr(fn, "__name__", None) or repr(fn)
+    # #7500: `projection._resolve_caller_stem` falls back to the executing
+    # thread's `_tortoise_test_stem` ATTRIBUTE (the spawn-time inherited one),
+    # not a ContextVar — `confine_context` copies contextvars only. A pooled
+    # worker reused across tests therefore carries a STALE stamp, and an SDK
+    # constructed in it resolves the wrong store graph (tortoise#7500).
+    # Capture the CURRENT main-thread test stem at wrap time and stamp it on
+    # the executing thread for this invocation only, restoring the previous
+    # stamp on exit so the currency check's stale-stamp protection still
+    # holds between invocations. The capture is None outside a test session,
+    # which makes this branch a no-op in production.
+    main_test_stem = getattr(
+        threading.main_thread(), "_tortoise_test_stem", None)
 
     def _confined(*args, **kwargs):
         try:
@@ -5672,7 +5684,23 @@ def confine_context(fn: Callable[..., object]) -> Callable[..., object]:
             # an outer callable already part-way through its work.
             err.origin = _confined
             raise err from exc
-        return ctx.run(fn, *args, **kwargs)
+        if main_test_stem is None:
+            return ctx.run(fn, *args, **kwargs)
+        current = threading.current_thread()
+        had_prev = hasattr(current, "_tortoise_test_stem")
+        prev_stem = getattr(current, "_tortoise_test_stem", None)
+        try:
+            current._tortoise_test_stem = main_test_stem
+        except AttributeError:
+            return ctx.run(fn, *args, **kwargs)
+        try:
+            return ctx.run(fn, *args, **kwargs)
+        finally:
+            if had_prev:
+                current._tortoise_test_stem = prev_stem
+            else:
+                with contextlib.suppress(AttributeError):
+                    del current._tortoise_test_stem
 
     return _confined
 

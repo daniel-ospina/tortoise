@@ -411,3 +411,60 @@ def test_submit_off_loop_still_propagates_the_caller_context() -> None:
     assert in_worker == "written-in-the-worker"
     assert var.get() == "caller-value", (
         "the worker's write must NOT leak back into the caller's context")
+
+
+def test_confine_context_stamps_the_current_test_stem_on_a_pooled_worker() -> None:
+    """#7500: a pooled worker carries a STALE inherited test-module stamp, so an
+    SDK constructed in it resolves the wrong store graph. A confined invocation
+    must see the CURRENT submitting test's stem and restore the worker's
+    previous stamp afterwards (the currency check still rejects stale stamps
+    between invocations)."""
+    from tortoise.projection import _resolve_caller_stem
+
+    current = _resolve_caller_stem()
+    assert current is not None, "conftest must record the current test stem"
+    import os as _os
+
+    # The probe frames must live in a NON-test module: `_caller_test_stem`
+    # walks the stack for a `test_*` frame first, and a test-file frame would
+    # satisfy it without the inherited-stem fallback this exercises.
+    fake_mod = {
+        "__file__": _os.path.join(_os.sep, "worker_probe.py"),
+        "threading": threading,
+        "confine_context": confine_context,
+        "resolve": _resolve_caller_stem,
+        "results": [],
+    }
+    exec(compile(
+        "def probe():\n"
+        "    return (resolve(), threading.current_thread()"
+        "._tortoise_test_stem)\n"
+        "def run():\n"
+        "    cur = threading.current_thread()\n"
+        "    cur._tortoise_test_stem = 'stale_predecessor_test'\n"
+        "    seen = confine_context(probe)()\n"
+        "    results.append((seen, getattr(cur, "
+        "'_tortoise_test_stem', None)))\n",
+        "worker_probe.py", "exec"), fake_mod)
+
+    t = threading.Thread(target=fake_mod["run"])
+    t.start()
+    t.join(timeout=_TIMEOUT)
+    assert not t.is_alive()
+    seen, after = fake_mod["results"][0]
+    assert seen == (current, current), (
+        "confined worker must resolve the current stem, not the stale one", seen)
+    assert after == "stale_predecessor_test", after
+
+    # …and through the offload seam that submits hosted worker callables.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(
+            lambda: setattr(
+                threading.current_thread(), "_tortoise_test_stem",
+                "stale_predecessor_test")).result(timeout=_TIMEOUT)
+        seen2 = asyncio.run(ha._run_off_loop(executor, fake_mod["probe"]))
+        after2 = executor.submit(
+            lambda: getattr(threading.current_thread(),
+                            "_tortoise_test_stem", None)).result(timeout=_TIMEOUT)
+    assert seen2 == (current, current), seen2
+    assert after2 == "stale_predecessor_test", after2

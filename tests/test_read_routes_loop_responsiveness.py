@@ -1643,7 +1643,6 @@ _OFFLOADED_ASYNC_BODIES = frozenset({
 #:   of these bodies is still a failure, not an upgrade to "construction-only".
 _OFFLOADED_ASYNC_BODIES_WITH_ON_LOOP_SDK_CONSTRUCTION = frozenset({
     "list_api_keys", "list_members", "list_pending_invites_for_me",
-    "patch_onboarding_state",
     # The public invite-info read: its READS are off-loaded — the registry legs
     # via ``asyncio.to_thread`` (the sibling registry reads' house style) and the
     # Supabase control-plane legs via ``_cp_offload`` — but its TWO

@@ -220,7 +220,8 @@ def test_the_starter_seed_runner_binds_the_default_graph_tenant(
 def test_the_github_index_walk_binds_the_default_graph_tenant(
         bound, monkeypatch):
     """`POST /v1/index/github` → the detached `_run_indexing` task."""
-    monkeypatch.setattr(ha, "_github_token_enc", lambda org_id: "enc-token")
+    monkeypatch.setattr(ha, "_github_credentials",
+                        lambda org_id: ("enc-token", "acme"))
     monkeypatch.setattr("tortoise.crypto.decrypt_token",
                         lambda enc: "plain-token")
     monkeypatch.setattr(ha, "_get_onboarding_state", lambda org_id: {})
@@ -233,7 +234,8 @@ def test_the_docs_index_walk_binds_the_default_graph_tenant(
         bound, monkeypatch):
     """`POST /v1/index/docs` → the detached `_run_docs_indexing` task."""
     monkeypatch.setenv("TORTOISE_INGEST_BASE_DIR", "/tmp/10047-ingest")
-    monkeypatch.setattr(ha, "_github_token_enc", lambda org_id: "enc-token")
+    monkeypatch.setattr(ha, "_github_credentials",
+                        lambda org_id: ("enc-token", "acme"))
     monkeypatch.setattr("tortoise.crypto.decrypt_token",
                         lambda enc: "plain-token")
     with pytest.raises(_LaneStopped):
