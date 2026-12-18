@@ -759,6 +759,11 @@ def release(repo: str, run_id: int) -> dict[str, Any]:
         # The run may have COMPLETED between the last read and this POST: a non-2xx
         # on a run that is already completed is not a cancel failure.
         status = _observed_run_status(repo, run_id)
+        if status is None:
+            # The re-read after the failed fallback could not be performed: the
+            # run's state is UNKNOWN (exit 2), not "settled" and not claimed
+            # released.
+            rec["unreadable"] = True
     rec["final_status"] = status
     rec["settled"] = status == "completed"
     return rec
@@ -932,7 +937,9 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         if verdict == "PERMIT" and apply:
             rel = release(repo, run_id)
             rec.update(rel)
-            rec["applied"] = rel.get("post_rc") == 0 and not rel.get("unreadable")
+            # `applied` means the cancel LANDED — the run was OBSERVED completed,
+            # not merely that the POST answered 202 (#10760).
+            rec["applied"] = rel.get("post_rc") == 0 and rel.get("settled") is True
             if rel.get("unreadable"):
                 saw_unreadable = True
             if rel.get("post_rc") != 0:
@@ -953,13 +960,13 @@ def _sweep(repo: str, max_runs: int, max_age: int, apply: bool, as_json: bool) -
         "cancelled": [r["run"] for r in records
                       if r.get("verdict") == "PERMIT" and r.get("applied")],
         "unsettled": [r["run"] for r in records
-                      if r.get("verdict") == "PERMIT" and r.get("applied")
-                      and not r.get("settled")],
+                      if r.get("verdict") == "PERMIT" and r.get("post_rc") == 0
+                      and not r.get("settled") and not r.get("unreadable")],
         "records": records,
     }
     lines = [f"ci_cancel_guard sweep: {len(candidates)} candidate(s), "
              f"{len(selected)} evaluated, {payload['permitted']} permitted, "
-             f"{len(payload['cancelled'])} cancel POST accepted, "
+             f"{len(payload['cancelled'])} cancelled-and-observed-completed, "
              f"{len(payload['unsettled'])} accepted-but-unsettled"
              + (" [feed TRUNCATED — more runs than one page]" if truncated else "")]
     for r in records:

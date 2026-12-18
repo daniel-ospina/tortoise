@@ -74,6 +74,8 @@ if argv[:3] == ["api", "-X", "POST"] and (argv[3].endswith("/cancel")
     if argv[3].endswith("/cancel") and os.path.exists(os.path.join(fx, "cancel.terminal")):
         emit("HTTP 409: Cannot cancel a workflow run that is completed", 1)
     if argv[3].endswith("/force-cancel") and os.path.exists(os.path.join(fx, "force.fail")):
+        open(os.path.join(fx, "forcefailed.ids"), "a").write(
+            argv[3].split("/")[-2] + "\n")
         emit("HTTP 409: not cancellable", 1)
     fname = "forcecancelled.ids" if argv[3].endswith("/force-cancel") else "cancelled.ids"
     open(os.path.join(fx, fname), "a").write(argv[3].split("/")[-2] + "\n")
@@ -95,6 +97,9 @@ if argv[:1] == ["api"] and "/actions/runs/" in argv[1]:
     if isinstance(data, dict):
         if (os.path.exists(os.path.join(fx, "run.unreadable-after-cancel"))
                 and rid in _ids("cancelled.ids")):
+            emit("HTTP 502", 1)
+        if (os.path.exists(os.path.join(fx, "run.unreadable-after-force-fail"))
+                and rid in _ids("forcefailed.ids")):
             emit("HTTP 502", 1)
         if (rid in _ids("forcecancelled.ids")
                 and not os.path.exists(os.path.join(fx, "force.no-settle"))) or (
@@ -1264,7 +1269,31 @@ def test_sweep_an_accepted_cancel_that_never_settles_is_exit_1(fixture):
     assert rec["post_rc"] == 0
     assert rec["force_cancel_rc"] == 0
     assert rec["settled"] is False
+    assert rec["applied"] is False, "applied means the cancel LANDED (#10760)"
+    assert payload["cancelled"] == [], "a never-settled run is not reported cancelled"
     assert payload["unsettled"] == [5001], payload
+
+
+def test_sweep_an_unreadable_reread_after_a_failed_force_cancel_is_exit_2(fixture):
+    """T3 (#10905): `/cancel` accepted, `/force-cancel` failed, and the re-read that
+    would tell whether the run completed is unreadable — the state is UNKNOWN, so
+    exit 2, `unreadable: true`, and never `applied`/`cancelled`."""
+    fixture.apply("prs.json", pr(PR_HEAD_MOVED))
+    _seed_sweep(fixture, [_run_row(5001, sha=HEAD_OLD)], [_live_pending()])
+    fixture.apply("run-5001.json", dict(_run_meta(sha=HEAD_OLD), id=5001))
+    fixture.apply("jobs-5001.json", {"total_count": 0, "jobs": []})
+    fixture.touch("force.fail")
+    fixture.touch("run.unreadable-after-force-fail")
+    r = guard(fixture, "--sweep", "--apply", "--json")
+    assert r.returncode == 2, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    rec = payload["records"][0]
+    assert rec["post_rc"] == 0
+    assert rec["force_cancel_rc"] == 1
+    assert rec["unreadable"] is True
+    assert rec["applied"] is False
+    assert payload["cancelled"] == []
+    assert payload["unsettled"] == []
 
 
 def test_sweep_dry_run_posts_nothing(fixture):
@@ -1413,6 +1442,9 @@ def test_the_ci_queue_health_workflow_schedules_the_sweep():
         "dispatch issues live --apply cancels")
     assert 'if [ "${DRY_RUN}" = "true" ]' in run, (
         "the DRY_RUN condition must guard the --apply arm")
+    assert run.count("timeout 180 python3 tools/ci_cancel_guard.py --sweep") == 2, (
+        "each sweep invocation must be hard-bounded: an unbounded stall runs the "
+        "whole 10-minute job out and the measure step below never runs")
 
 
 def test_a_unicode_digit_run_id_is_a_usage_error(fixture):
