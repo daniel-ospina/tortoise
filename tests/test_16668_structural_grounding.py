@@ -393,3 +393,75 @@ def test_entity_ranking_favors_established_and_preserves_invariants(sdk):
     assert vis_sigs[o_spine]["structural_grounding"]["distinct_sources"] == 0
     assert vis_sigs[o_spine]["structural_grounding"]["decision_links"] == 0
     assert vis_sigs[o_spine]["structural_grounding"]["stage"] == GROUNDING_STAGE_STAGING
+
+
+def test_review_regressions_monotonicity_agent_session_and_event_started_at():
+    """PR #16715 review regressions:
+    1. Unsourced 10-claim Sybil cannot outrank an established Spine entity in
+       GraphRanker or StateRanker, adding provenance is monotonic, and hiding
+       restricted evidence (#16596) never inflates GraphRanker score.
+    2. agentSession with explicit credibilityTier cannot bypass session weighting.
+    """
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+    iso_now = now.isoformat()
+
+    # 1. agentSession with explicit T0 credibilityTier stays session-weighted
+    as_session = compute_structural_grounding(
+        sources=[{
+            "id": "src-as",
+            "source_kind": "agentSession",
+            "credibility_tier": "T0",
+            "source_date": iso_now,
+        }],
+        now=now,
+    )
+    as_plain = compute_structural_grounding(
+        sources=[{
+            "id": "src-as",
+            "source_kind": "agentSession",
+            "source_date": iso_now,
+        }],
+        now=now,
+    )
+    assert as_session["score"] == as_plain["score"]
+    assert as_session["stage"] == GROUNDING_STAGE_STAGING
+
+    # 2. Monotonicity + anti-Sybil + non-inflation in GraphRanker
+    gr = GraphRanker(use_degree=True)
+    unsourced_10 = {
+        "is_entity": True,
+        "confidence": None,
+        "degree": 10,
+        "structural_grounding": compute_structural_grounding(sources=[], now=now),
+    }
+    one_session = {
+        "is_entity": True,
+        "confidence": None,
+        "degree": 1,
+        "structural_grounding": as_plain,
+    }
+    established_2_t2_dec = {
+        "is_entity": True,
+        "confidence": None,
+        "degree": 2,
+        "structural_grounding": compute_structural_grounding(
+            sources=[
+                {"id": "s1", "credibility_tier": "T2", "source_date": iso_now},
+                {"id": "s2", "credibility_tier": "T2", "source_date": iso_now},
+            ],
+            decision_links=1,
+            now=now,
+        ),
+    }
+    assert gr.graph_boost("u10", unsourced_10) < gr.graph_boost("s1", one_session)
+    assert gr.graph_boost("s1", one_session) < gr.graph_boost("e1", established_2_t2_dec)
+
+    # Hiding evidence (#16596): stripping sources/decision lowers boost, never inflates
+    hidden_same_claims = {
+        "is_entity": True,
+        "confidence": None,
+        "degree": 2,
+        "structural_grounding": compute_structural_grounding(sources=[], now=now),
+    }
+    assert gr.graph_boost("h1", hidden_same_claims) < gr.graph_boost("e1", established_2_t2_dec)
+

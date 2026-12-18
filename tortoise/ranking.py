@@ -1615,19 +1615,20 @@ def compute_structural_grounding(
             if dt is not None:
                 activity_dates.append(dt)
 
-        tier = _resolve_source_tier(cred_tier, src_kind)
-        if tier is not None:
-            tiered_groups.append((tier, src_date, ingested, 1.0))
-        elif src_kind == "agentSession":
+        if src_kind == "agentSession":
             session_count += 1
             dt = _parse_iso(src_date) or _parse_iso(ingested)
             if dt is not None:
                 session_dates.append(dt)
         else:
-            untiered_count += 1
-            dt = _parse_iso(src_date) or _parse_iso(ingested)
-            if dt is not None:
-                untiered_dates.append(dt)
+            tier = _resolve_source_tier(cred_tier, src_kind)
+            if tier is not None:
+                tiered_groups.append((tier, src_date, ingested, 1.0))
+            else:
+                untiered_count += 1
+                dt = _parse_iso(src_date) or _parse_iso(ingested)
+                if dt is not None:
+                    untiered_dates.append(dt)
 
     tiered_pc = 0.0
     if tiered_groups:
@@ -1794,13 +1795,15 @@ def _fetch_entity_grounding_inputs(
             for pid in pids:
                 if pid:
                     pid_to_eids.setdefault(pid, []).append(eid)
-        src_claim_rows = projection.g.query(
+        src_claim_rows = epistemic_sweep(
+            projection.g,
+            "MATCH (p:{label}) WHERE p.id IN $pids "
+            "WITH p "
             "MATCH (p)-[:extractedFrom]->(s:Source) "
-            "WHERE p.id IN $pids "
             "RETURN p.id, s.id, s.url, s.canonicalUrl, s.credibilityTier, "
             "s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
-            params={"pids": all_pids},
-        ).result_set
+            {"pids": all_pids},
+        )
         for row in src_claim_rows:
             pid = row[0]
             for eid in pid_to_eids.get(pid, ()):
@@ -1810,12 +1813,14 @@ def _fetch_entity_grounding_inputs(
     #    (s:Source)-[:references]->(n).
     if label != "Source":
         for direct_cypher in (
-            "MATCH (n:" + label + ")-[:extractedFrom]->(s:Source) "
-            "WHERE n." + id_prop + " IN $ids "
+            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "WITH n "
+            "MATCH (n)-[:extractedFrom]->(s:Source) "
             "RETURN n." + id_prop + ", s.id, s.url, s.canonicalUrl, "
             "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
-            "MATCH (s:Source)-[:references]->(n:" + label + ") "
-            "WHERE n." + id_prop + " IN $ids "
+            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "WITH n "
+            "MATCH (s:Source)-[:references]->(n) "
             "RETURN n." + id_prop + ", s.id, s.url, s.canonicalUrl, "
             "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.createdAt",
         ):
@@ -1824,16 +1829,17 @@ def _fetch_entity_grounding_inputs(
 
     # 3. Cross-spine non-SKOS neighbors (Decisions, Goals, distinct entity kinds).
     nb_cypher = (
-        "MATCH (n:" + label + ")-[r]-(nb) "
-        "WHERE n." + id_prop + " IN $ids "
-        f"  AND NOT type(r) IN [{_GROUNDING_EXCLUDED_RELS_CYPHER}] "
+        "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+        "WITH n "
+        "MATCH (n)-[r]-(nb) "
+        f"WHERE NOT type(r) IN [{_GROUNDING_EXCLUDED_RELS_CYPHER}] "
         "  AND NOT nb:Concept AND NOT nb:ConceptScheme AND NOT nb:Tag "
         "  AND NOT nb:GraphEvent AND NOT nb:Source "
         "  AND (NOT nb:Point OR nb.pointType IN ['goal', 'core:goal'] "
         "       OR nb.kind IN ['goal', 'core:goal']) "
         "RETURN n." + id_prop + ", coalesce(nb.id, nb.eventId), labels(nb), "
         "nb.eventKind, nb.objectKind, nb.objectType, nb.kind, nb.subjectType, "
-        "nb.pointType, nb.updatedAt, nb.createdAt"
+        "nb.pointType, coalesce(nb.updatedAt, nb.startedAt, nb.createdAt)"
     )
     for row in projection.g.query(nb_cypher, params={"ids": ids}).result_set:
         eid = row[0]
@@ -1847,7 +1853,7 @@ def _fetch_entity_grounding_inputs(
         nb_obj_kind = row[4] or row[5] or row[6]
         nb_subj_kind = row[7] or row[6]
         nb_pt_kind = row[8] or row[6]
-        _bump_latest(eid, row[9] or row[10])
+        _bump_latest(eid, row[9])
 
         entry = per_entity[eid]
         if "Event" in nb_labels:
@@ -2434,18 +2440,20 @@ class GraphRanker:
                 # degree is its INBOUND CLAIM count, which is still a degree.
                 connectivity = 1.0 - 1.0 / (1.0 + (degree or 0))
                 grounding = signals.get("structural_grounding")
-                grounding_score = (
-                    float(grounding.get("score", 0.0))
-                    if isinstance(grounding, dict)
-                    else 0.0
-                )
-                # #16668 Wave 2B.1: prefer derived Structural Groundedness when
-                # source/spine evidence exists (anti-Sybil + cross-spine
-                # diversity + recency); fall back to inbound claim connectivity
-                # for bare-claim graphs with zero source/spine links.
-                structural_term = (
-                    grounding_score if grounding_score > 0.0 else connectivity
-                )
+                if isinstance(grounding, dict):
+                    grounding_score = float(grounding.get("score", 0.0))
+                    # #16668 Wave 2B.1: keep bare-claim fallback strictly below
+                    # single-session grounding (~0.067) so adding provenance is
+                    # always monotonic, unsourced Sybil claims cannot beat an
+                    # established entity, and hiding restricted evidence (#16596)
+                    # never inflates score.
+                    structural_term = (
+                        grounding_score
+                        if grounding_score > 0.0
+                        else min(0.04, 0.04 * connectivity)
+                    )
+                else:
+                    structural_term = connectivity
                 if not self.use_degree:
                     if confidence is None:
                         return 0.0
@@ -3230,14 +3238,22 @@ class StateRanker:
             norm_deg = _min_max_normalize(degrees)
         else:
             norm_deg = [0.0] * len(degrees)
+        any_grounded = any(
+            isinstance(a["recall_ranking"].get("structural_grounding"), dict)
+            and float(a["recall_ranking"]["structural_grounding"].get("score", 0.0)) > 0.0
+            for a in ann
+        )
         for a, nd in zip(ann, norm_deg):  # noqa: B905
             grounding = a["recall_ranking"].get("structural_grounding")
-            grounding_score = (
-                float(grounding.get("score", 0.0))
-                if isinstance(grounding, dict)
-                else 0.0
-            )
-            eff_centrality = grounding_score if grounding_score > 0.0 else nd
+            if isinstance(grounding, dict) and any_grounded:
+                grounding_score = float(grounding.get("score", 0.0))
+                eff_centrality = (
+                    grounding_score
+                    if grounding_score > 0.0
+                    else min(0.04, 0.04 * nd)
+                )
+            else:
+                eff_centrality = nd
             a["recall_ranking"]["centrality_norm"] = round(eff_centrality, 6)
             base = a["recall_ranking"]["base_score"]
             cb = contested_boosts.get(a.get("id"), 0.0)
