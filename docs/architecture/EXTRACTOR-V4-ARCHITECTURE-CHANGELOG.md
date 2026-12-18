@@ -2198,7 +2198,8 @@ nonce that differs from a forged close, and a byte-unchanged body (rows intact; 
 byte-equal to its `json.dumps` serialization); a forged `<<<END-UNTRUSTED-…>>>` inside graph content stays inside its block; no
 placeholder token in either region is re-expanded; a drops-the-clause-reddens mutant per region;
 all four `core_only`/`delta` template variants frame both regions; and the lookup-note test pins
-the #5095/#15456 notes outside the envelope (partial) and no envelope at all (degraded). The two
+the #5095/#15456 notes outside the envelope (partial and structural-prior failure) and no
+envelope at all (degraded). The two
 `#10311` no-framing assertions that asserted "no UNTRUSTED anywhere in
 `render_s4_prompt('', {}, {})`" are narrowed to the SESSION-TEXT regions' empty-region path (no
 S1-STORY / SOURCE-TRANSCRIPT envelope) now that the embed region frames its blank `{}`;

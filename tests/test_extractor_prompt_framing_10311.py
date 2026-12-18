@@ -416,11 +416,12 @@ def test_a_non_str_untrusted_body_raises():
     # passes however the empty path behaves (ruff PLR0124, comparison-with-
     # itself), and this is the only pin the empty-region byte identity has.
     empty_story = v2.render_s4_prompt("", {}, {})
-    # #10365: S4's two GRAPH regions (`{search_results}` / `{embed_list_json}`)
-    # now always carry their own envelope (their bodies are never empty — a
-    # degraded note, the `{}` JSON), so "no UNTRUSTED anywhere" is no longer
-    # the fact. The empty-region path this pins is the STORY's: no story
-    # clause and no S1-STORY envelope.
+    # #10365: S4's embed region always carries its own envelope (its body is
+    # the `{}` JSON even when empty), and `{search_results}` frames only when
+    # it has graph rows — a degraded/hit-less lookup renders its trusted note
+    # with no envelope at all. So "no UNTRUSTED anywhere" is no longer the
+    # fact. The empty-region path this pins is the STORY's: no story clause
+    # and no S1-STORY envelope.
     assert v2.UNTRUSTED_DATA_CLAUSE.format(label="S1 STORY") not in empty_story
     assert _envelopes(empty_story, "S1-STORY") == [], (
         "an empty story region must render NO S1-STORY framing — the "
@@ -1358,6 +1359,20 @@ def test_the_lookup_note_stays_outside_the_graph_envelope():
         "the lookup note must not sit inside the untrusted block")
     assert _framing_gaps(prompt, "S3 GRAPH SEARCH RESULTS") == []
     assert "- pt-1 | we adopted B over A | statement" in body
+
+    # The #15456 structural-prior note is the OTHER trusted note (the
+    # attachment traversal failed): it must also stay outside the envelope.
+    structural = dict(_GRAPH_SEARCH, structural_prior={
+        "error": "attachment traversal timed out", "ran": False})
+    sp_prompt = v2.render_s4_prompt("STORY", structural, _GRAPH_EMBED)
+    sp_prefix, sp_body, _sp_suffix = _only_envelope(
+        sp_prompt, "S3-GRAPH-SEARCH-RESULTS")
+    assert "ATTACHMENT TRAVERSAL did not run" in sp_prefix, (
+        "the #15456 structural-prior note is our instruction and must stay on "
+        "the trusted side")
+    assert "ATTACHMENT TRAVERSAL" not in sp_body, (
+        "the #15456 structural-prior note must not sit inside the untrusted block")
+    assert _framing_gaps(sp_prompt, "S3 GRAPH SEARCH RESULTS") == []
 
     degraded = {"degraded": True, "reason": "S3 skipped: no graph client"}
     prompt = v2.render_s4_prompt("STORY", degraded, _GRAPH_EMBED)
