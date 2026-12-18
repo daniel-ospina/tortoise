@@ -5,9 +5,10 @@ Hosted document extraction is never silently unlimited:
 * :func:`remaining_document_tokens` resolves the org's ``capture_extraction``
   token allowance (``ALLOWANCE_KEYS["capture_extraction"]``) from the plan
   limits or the ``TORTOISE_GITHUB_DOCS_TOKEN_LIMITS`` server-side grant map,
-  then subtracts the measured capture token spend for the current billing
-  window. Fail-closed: an absent/unreadable cap or an unreadable meter yields
-  ``0`` (brand-new orgs with a truly absent ledger row keep the full cap).
+  then subtracts the measured capture token spend from
+  :func:`tortoise.allowance_gate._extraction_tokens`. Fail-closed: an
+  absent/unreadable cap or an unreadable meter (``MeterUnavailable``) yields
+  ``0`` (brand-new orgs with a truly ``ABSENT`` ledger row keep the full cap).
 * :class:`DocumentBudget` wraps an extractor ``model`` and enforces a
   conservative per-call budget while recording measured prompt/completion
   token counts through ``on_usage`` **before** returning to the caller, so
@@ -21,12 +22,18 @@ Hosted document extraction is never silently unlimited:
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from collections.abc import Callable
 from typing import Any
 
-from tortoise.allowance_gate import ALLOWANCE_KEYS
+from tortoise.allowance_gate import (
+    ABSENT,
+    ALLOWANCE_KEYS,
+    MeterUnavailable,
+    _extraction_tokens,
+)
 
 
 class DocumentBudgetStopped(RuntimeError):
@@ -80,17 +87,25 @@ def remaining_document_tokens(org_id: str, limits: dict) -> int:
     if type(cap) is not int or cap <= 0:
         return 0
 
-    from tortoise.metering import get_capture_usage
-
-    usage = get_capture_usage(org_id)
-    if not isinstance(usage, dict):
+    try:
+        reading = _extraction_tokens(org_id)
+    except MeterUnavailable:
         return 0
-    if not usage.get("measured"):
-        return cap if usage.get("unmeasured_reason") == "absent" else 0
-    used = usage.get("capture_tokens_total")
-    if type(used) is not int or used < 0:
+    except Exception:
         return 0
-    return max(0, cap - used)
+    if reading is ABSENT:
+        return cap
+    if reading is None:
+        return 0
+    used = getattr(reading, "used", None)
+    if (
+        isinstance(used, bool)
+        or not isinstance(used, (int, float))
+        or not math.isfinite(used)
+        or used < 0
+    ):
+        return 0
+    return max(0, cap - math.ceil(used))
 
 
 class DocumentBudget:

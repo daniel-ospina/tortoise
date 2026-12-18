@@ -58241,6 +58241,10 @@ class DocsIndexRequest(BaseModel):
     path_scopes: list[str] | None = None
 
 
+# #16684/#16034: background GitHub Docs indexing & document extraction emits
+# unbounded :Point truth embeds off-loop on _DOCS_EXECUTOR (which inherits
+# contextvars via _submit_off_loop) and must queue behind interactive traffic.
+@_background_capture_embeds_async
 @_embed_metered
 async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                              scopes: list[dict] | None, *,
@@ -58411,6 +58415,9 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
 
         def _docs_quota_check() -> None:
             enforce_org_limit(limits, "documents", sdk=org_sdk)
+
+        def _points_quota_check() -> None:
+            enforce_org_limit(limits, "points", sdk=org_sdk)
 
         from pathlib import Path
 
@@ -58616,8 +58623,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     # #16034 review P3: the points count is a blocking graph
                     # read — run it on the dedicated docs executor rather
                     # than on the event loop.
-                    await _docs_off_loop(
-                        enforce_org_limit, limits, "points", sdk=org_sdk)
+                    await _docs_off_loop(_points_quota_check)
                 except (QuotaExceededError, QuotaCheckError) as e:
                     totals["quota_hit"] = isinstance(e, QuotaExceededError)
                     if isinstance(e, QuotaExceededError):

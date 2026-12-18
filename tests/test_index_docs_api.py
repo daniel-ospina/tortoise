@@ -1840,3 +1840,75 @@ def test_document_budget_stop_is_deferral_not_extraction_failure(
         assert points == 0, "budget stop must write no over-budget points"
     finally:
         sdk.close()
+
+
+def test_docs_indexing_offloads_extraction_under_background_capture_lane(
+        provisioned, ingest_base, monkeypatch):
+    """#16684/#16034: _run_docs_indexing runs under @_background_capture_embeds_async
+    so offloaded extraction work inherits PRIORITY_LANE_BACKGROUND."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.embed_seam import (
+        PRIORITY_LANE_BACKGROUND,
+        PRIORITY_LANE_INTERACTIVE_WRITE,
+        current_write_priority_lane,
+    )
+    from tortoise.sdk import _V2SessionMock as _OrigV2Mock
+
+    data = b"# Docs Guide\nEnterprise teams use annual contracts.\n"
+    entry = gh_docs_entry("docs/guide.md", data=data)
+    transport = MockGitHubDocsTransport(
+        repos=["acme/repo1"],
+        trees={"acme/repo1": {"main": {"sha": "tree-v1", "entries": [entry]}}},
+        blobs={entry["sha"]: data},
+    )
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({provisioned.org_id: 1_000_000}),
+    )
+
+    class _MeasuredMock(_OrigV2Mock):
+        def __init__(self):
+            super().__init__()
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            text = super().complete(
+                system=system, user=user, max_tokens=max_tokens)
+            self.last_prompt_tokens = max(1, len(system) + len(user))
+            self.last_completion_tokens = max(1, len(text) // 4)
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _MeasuredMock)
+
+    observed_lanes: list[str] = []
+    orig_ingest = TortoiseSDK._ingest_document_text
+
+    def _recording_ingest(self, *args, **kwargs):
+        observed_lanes.append(current_write_priority_lane())
+        return orig_ingest(self, *args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_ingest_document_text", _recording_ingest)
+    assert current_write_priority_lane() == PRIORITY_LANE_INTERACTIVE_WRITE
+
+    resp = provisioned.tc.post("/v1/index/docs", json={"org": "acme", "repo": "repo1"})
+    assert resp.status_code == 200, resp.text
+    body = _poll_until(provisioned.tc, resp.json()["job_id"], "completed")
+    assert body["documents_extracted"] == 1, body
+    assert body["extraction_failures"] == 0, body
+    assert observed_lanes == [PRIORITY_LANE_BACKGROUND], observed_lanes
+    assert current_write_priority_lane() == PRIORITY_LANE_INTERACTIVE_WRITE
