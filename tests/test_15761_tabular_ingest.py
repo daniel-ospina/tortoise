@@ -673,8 +673,8 @@ def test_tabular_ingest_adds_no_tools_and_keeps_the_retired_shim():
     assert "content_base64" in description, (
         "the spreadsheet arm must be discoverable from the tool list, or no "
         "agent will ever call it")
-    # #3662 disclosure wording survives the rewrite.
+    # #8547 consent disclosure wording survives the rewrite.
     lowered = description.lower()
-    for phrase in ("consent", "agreement", "before you call"):
+    for phrase in ("consent", "x-tortoise-capture", "before you call"):
         assert phrase in lowered, (phrase, description)
     assert "tortoise_mine_knowledge_from_session" not in by_name
