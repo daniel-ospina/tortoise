@@ -341,7 +341,10 @@ def _declared_pairs_by_field(
     :func:`declared_relation_pairs_by_meaning` (keyed on the Layer-2 meaning),
     so the two readers cannot drift about which rows contribute a pair (#15674).
     """
-    rows = declared_relation_rows(registry)
+    # Keep the zero-arg call when no registry is threaded: existing callers
+    # (and tests) monkeypatch `declared_relation_rows` with a no-arg reader.
+    rows = (declared_relation_rows(registry) if registry is not None
+            else declared_relation_rows())
     if rows is None:
         return None
     out: dict[str, list[tuple[str, str]]] = {}

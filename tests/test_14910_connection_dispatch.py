@@ -1269,9 +1269,14 @@ class TestCoMentionIsNotContainment:
             "Does Harbor contain Quickstart?",
             "If Harbor contains Quickstart, then it is a product.",
             "Harbor may or may not contain Quickstart.",
+            "Harbor fails to contain Quickstart.",
+            "Harbor is unable to contain Quickstart.",
+            "Harbor refuses to include Quickstart.",
+            "Harbor is likely to contain Quickstart.",
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
+            "Harbor contains many features instead of Quickstart.",
             # Long-distance negation (whole-clause lookback) and pre-container
             # contrast / co-subject anaphor.
             "Harbor does not in any conceivable way ever contain Quickstart.",
@@ -1464,6 +1469,25 @@ class TestCoMentionIsNotContainment:
             edges, drops = plan_relation_edges(rels, idx)
             assert len(edges) == 1 and not drops, (rels, edges, drops)
             assert edges[0].folded == (), (rels, edges[0].folded)
+
+        # Two UNDECLARED containment spellings over unconstrained kinds were
+        # never unified by a declaration: the second verb is NAMED as a fold
+        # (not silently dropped), whichever order the statements arrive in.
+        undeclared_idx = {
+            "Alpha": [("id-a", "custom:alpha")],
+            "Beta": [("id-b", "custom:beta")],
+        }
+        for rels, second in (
+            ([{"src": "Alpha", "dst": "Beta", "predicate": "contains"},
+              {"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"}],
+             "decomposesInto"),
+            ([{"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"},
+              {"src": "Alpha", "dst": "Beta", "predicate": "contains"}],
+             "contains"),
+        ):
+            edges, drops = plan_relation_edges(rels, undeclared_idx)
+            assert len(edges) == 1 and not drops, (rels, edges, drops)
+            assert edges[0].folded == (second,), (rels, edges[0].folded)
 
         # A `part_first` hierarchy row keeps its written (part, container) order
         # in the declaration table itself — not swapped to container-first.

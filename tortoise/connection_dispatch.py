@@ -1856,6 +1856,13 @@ _CONTAINMENT_VERB_CUES: frozenset[str] = frozenset({
 _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     "not", "no", "never", "cannot", "without", "neither", "nor", "none",
     "if", "whether", "unless", "may", "might", "could", "would",
+    # Failure / refusal / absence constructions: "fails to contain",
+    # "unable to include", "refuses to include", "lacks".
+    "fail", "fails", "failed", "failing", "unable", "refuse", "refuses",
+    "refused", "refusing", "lack", "lacks", "lacked", "lacking",
+    # Hedges: a hedged clause asserts no containment fact.
+    "likely", "unlikely", "probably", "possibly", "perhaps", "should",
+    "shall", "ought",
 })
 
 #: Contrastive / negating markers between a cue and its named end — "Harbor
@@ -1864,6 +1871,8 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
 _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
     "unlike", "except", "excluding", "than", "not", "no", "never",
     "cannot", "without", "neither", "nor", "none",
+    # "contains many features instead of / rather than Quickstart".
+    "instead", "rather", "apart",
 })
 
 #: Trailing conditional/hedge tokens that make the whole claim non-asserted

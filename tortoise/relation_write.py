@@ -219,10 +219,12 @@ pair that the containment re-predication leg unifies (``contains`` / ``hasPart``
   fold of the declared spelling. The graph result is identical in both orders;
   only this receipt's accounting differs. ⚠️ TWO containment spellings over
   one pair (`contains`, `hasPart`, `partOfSprint` …) are ONE containment fact
-  once the declaration/orientation leg re-predicates them, so they dedupe with
-  `folded=0` in EITHER input order, exactly like a literal repeat —
-  `written=1, dropped=0, folded=0` for two stated relations is intended here,
-  not a lost meaning.
+  once the declaration/orientation leg re-predicates them to the SAME
+  effective spelling, so they dedupe with `folded=0` in EITHER input order,
+  exactly like a literal repeat — `written=1, dropped=0, folded=0` for two
+  stated relations is intended here, not a lost meaning. Two containment verbs
+  a declaration NEVER unified (`contains` + `decomposesInto` on unconstrained
+  kinds) are a real fold and stay named on `RelationEdge.folded`.
 
 RESIDUALS THIS LEG DOES NOT CLOSE (measured, not assumed)
 ---------------------------------------------------------
@@ -1323,6 +1325,7 @@ def _containment_orientation(
 def _fold_onto(
     edges: list[RelationEdge], kept_at: int, stated_predicate: str,
     *, stated_qualifier: str | None = None,
+    effective_predicate: str | None = None,
 ) -> None:
     """Record a second, DIFFERENT stated verb absorbed by the edge at ``kept_at``.
 
@@ -1362,16 +1365,26 @@ def _fold_onto(
         return
     # Two CONTAINMENT spellings over the same pair (`contains` / `hasPart` /
     # `partOfSprint`) are ONE fact once the declaration or the orientation leg
-    # has re-predicated them: not a lost second meaning. Without this the plan
-    # was input-order dependent — `[card contains S, S partOfSprint card]`
-    # recorded no fold, the reverse order recorded `contains` as folded.
+    # has re-predicated them to the SAME effective spelling: then it is not a
+    # lost second meaning. Without this the plan was input-order dependent —
+    # `[card contains S, S partOfSprint card]` recorded no fold, the reverse
+    # order recorded `contains` as folded.
+    # ⛔ Only when they actually resolve to the same effective spelling. Two
+    # undeclared containment verbs over one pair (`contains` +
+    # `decomposesInto` on unconstrained kinds) were NEVER unified by a
+    # declaration: the second is a distinct stated verb folded onto the first
+    # edge and must be NAMED, or the receipt reads `written=1, dropped=0,
+    # folded=0` for two statements with an input-order-dependent keeper.
     try:
         from .connection_dispatch import CONTAINMENT_DIRECTION
         both_containment = (stated_predicate in CONTAINMENT_DIRECTION
                             and kept.stated_predicate in CONTAINMENT_DIRECTION)
     except Exception:  # noqa: BLE001, RUF100 — a cue read must not raise
         both_containment = False
-    if both_containment and stated_qualifier == kept.qualifier:
+    effective = (effective_predicate
+                 if effective_predicate is not None else stated_predicate)
+    if (both_containment and stated_qualifier == kept.qualifier
+            and effective == kept_base):
         return
     edges[kept_at] = dataclasses.replace(
         kept, folded=(*kept.folded, label))
@@ -1945,7 +1958,9 @@ def plan_relation_edges(
                     # same edge. A different verb is a second meaning folded
                     # onto it and is NAMED; a literal repeat is the same
                     # statement and is deduped silently.
-                    _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
+                    _fold_onto(edges, kept_at, stated_predicate,
+                               stated_qualifier=qualifier,
+                               effective_predicate=predicate)
                     landed = True
                     continue
                 routed = _routed_away_reason(edge.predicate)
@@ -2023,7 +2038,9 @@ def plan_relation_edges(
             key = (predicate, src_id, dst_id)
             kept_at = structural_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
+                _fold_onto(edges, kept_at, stated_predicate,
+                           stated_qualifier=qualifier,
+                           effective_predicate=predicate)
                 continue
             routed = _routed_away_reason(predicate)
             if routed:
@@ -2060,7 +2077,9 @@ def plan_relation_edges(
             key = (mechanism, src_id, dst_id)
             kept_at = direct_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
+                _fold_onto(edges, kept_at, stated_predicate,
+                           stated_qualifier=qualifier,
+                           effective_predicate=label)
                 continue
             direct_at[key] = len(edges)
             edges.append(RelationEdge(
