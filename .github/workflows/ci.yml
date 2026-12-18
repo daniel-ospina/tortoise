@@ -2025,8 +2025,10 @@ jobs:
 
       # ── ai-review-gate-tests (#2982) ──────────────────────────────────────
       # The ai-review-gate's evidence-validation shell logic runs inline in the
-      # workflow (that workflow has no checkout step, so it cannot reference a
-      # repo script). This harness extracts that run block and drives it with
+      # workflow step (the job carries a default-branch `actions/checkout` and
+      # #9942's `Ensure gh`, so the script is in the workspace; the gate logic
+      # itself is still inline, not a repo script). This harness extracts that
+      # run block and drives it with
       # fabricated signed markers + a stubbed gh, covering sha-match, diff-match,
       # backward compat, fail-closed-on-API-failure, signature-over-diff,
       # PR/repo binding, and the PR-body source. It ALSO asserts the non-runtime

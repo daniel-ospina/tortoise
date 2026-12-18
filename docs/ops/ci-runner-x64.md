@@ -1210,10 +1210,10 @@ Two things this pin keeps TRUE, which is why it is safe on a pool runner:
   `.github/scripts/runner-tools.sh`, no `continue-on-error`), so a pool box without `gh` REDS this
   leg instead of silently reporting the advisory as measured — the property
   `tests/test_runner_tool_contract.py` pins for the `gh`-using jobs that can land on the pool (its
-  `GH_JOBS` literal, **20 jobs across 18 workflows** — count it from the literal), and DECLARES the
-  rest as gaps in `KNOWN_UNCOVERED` — each with a stated reason, and only the oldest with an owning
-  issue (`ai-review-gate`, #9942; the other three name a reason and no owner, so a green run does
-  NOT certify an owner for the population) rather than pretending to a gap-free population. A job
+  `GH_JOBS` literal, **23 jobs across 21 workflows** — count it from the literal), and DECLARES the
+  rest as gaps in `KNOWN_UNCOVERED` — each with a stated reason and no owning issue (four jobs
+  across two workflows; #9942's `ai-review-gate` gap closed, so a green run does NOT certify an
+  owner for the population) rather than pretending to a gap-free population. A job
   that calls no `gh` is outside the sweep by construction, which is why `redis-guard` needs no step.
 - `redis-guard` needs no contract step: its only `run:` is `python tools/redis-guard.py`, whose only
   subprocess is `git rev-parse --show-toplevel`, and the job pins `actions/setup-python@v5` / `3.12`

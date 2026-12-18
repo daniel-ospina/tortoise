@@ -66,7 +66,7 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: served). Each reaches `gh` one of two ways, and which one is not obvious from the
 #: entry, so: INLINE in the workflow's own `run:` blocks (`canary-streak`,
 #: `finding-provenance`, `ci-timing`, `injection-eval-ladder`, `supabase-deploy`,
-#: `mergify-guard-recut`'s digest step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
+#: `ai-review-gate`, `mergify-guard-recut`'s digest step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
 #: `ci_queue_health.py` (`ci-queue-health`), `ci_timing.py` (`ci-timing`),
 #: `availability-watchdog.sh` / `availability-liveness.sh` / `availability-record.sh`,
 #: `auto-file-issue.sh` (`e2e-live-reconcile`, `prod-csp-monitor`,
@@ -129,6 +129,15 @@ GH_JOBS = {
     # rather than absent (#12363 review round 6). `report` is the job that actually runs
     # them: the alert moved to a downstream job so a canary killed at its own
     # `timeout-minutes` still files (#12363 round 8).
+    # #9942 closes the last OWNED gap in `KNOWN_UNCOVERED`: `ai-review-gate` is a
+    # REQUIRED context on a poolable label (`runs-on: ubuntu-latest`) that calls `gh`
+    # for its PR body/diff/comment reads, and it had no checkout, so the contract
+    # script was not in its workspace and `ensure gh` could not run there. The job now
+    # checks out the DEFAULT-branch revision (`ref: ${{ github.sha }}` under
+    # `pull_request_target` — never the PR head, so no PR code is executed), which
+    # puts `.github/scripts/runner-tools.sh` in the workspace, and runs `ensure gh`
+    # before the gate step.
+    "ai-review-gate.yml": ["ai-review-gate"],
 }
 
 #: Jobs that use `gh` and are NOT covered, with the reason each one cannot simply take
@@ -136,18 +145,6 @@ GH_JOBS = {
 #: coverage nobody checked, which is the defect class this file exists for. The scan at
 #: the bottom of this file reports EVERY such job, so this map cannot quietly shrink.
 KNOWN_UNCOVERED = {
-    # The job has NO `actions/checkout`, so `.github/scripts/runner-tools.sh` is not in
-    # the workspace and the step cannot run. It is a required context, so a 127 here
-    # blocks every merge — closing it means adding a checkout to a gate #1224 documents
-    # carefully, or inlining the provisioner, and that is its own reviewed change. NOTE
-    # on the checkout: the job DOES grant `contents: read` (`ai-review-gate.yml:242-244`),
-    # so a checkout would work — `persist-credentials: false` is hygiene (the same job
-    # carries `pull-requests: read`), not the obstacle. The obstacle is that a gate's
-    # step list is not a drive-by edit. Filed as #9942 — that number is the claim that
-    # this is owned; an earlier round said "filed as its own task" with no issue behind it.
-    "ai-review-gate.yml": {
-        "ai-review-gate": "no checkout in the job — the contract script is not in the workspace (#9942)"
-    },
     # TWO hazard sources in this job at least, so the reason names both. Measured, the
     # job body hazards on `python3 tools/mergify_config_guard.py --static` AND
     # `python3 .github/scripts/check-required-set.py`: `mergify_config_guard.py` executes
