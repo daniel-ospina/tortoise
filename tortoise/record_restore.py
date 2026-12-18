@@ -536,8 +536,9 @@ def _ask_the_wipe_guard(project: Any, cache_graph: str,
 
     ``allow_production_graph`` is an explicit exact-name operator confirmation:
     when supplied it is validated against ``cache_graph`` here (pre-wipe, exact
-    string equality) and passed to the guard, which emits the audit WARNING
-    naming the confirmed target before any wipe executes.
+    string equality) and passed to the guard for its exact-match decision; the
+    wipe site (``FalkorProjection._wipe_all_nodes``) emits the audit WARNING
+    naming the confirmed target before executing the wipe.
     """
     if allow_production_graph is not None:
         validate_production_confirmation(
