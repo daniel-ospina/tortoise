@@ -31,19 +31,19 @@ _SOURCE = (Path(__file__).resolve().parent.parent / "tortoise"
 
 #: Raw `X.get(field, '')[:N]` slices deliberately NOT routed through `_clip`,
 #: keyed `(enclosing function, unparsed expression) -> allowed occurrences`.
-#: They render S3 GRAPH-search results in `_render_search_results` — a path
-#: whose caller supplies graph content that `execute_embed`'s write gate has
-#: `str`-coerced (`content = str(p.get("content", "")).strip()[:1000]`). The
-#: slice itself is NOT inherently safe: called directly with a non-string
-#: `content` it raises. The key's function name is a BARE name, so the same
-#: expression text in a differently-named function still reds, and two
-#: same-named scopes red as an ambiguity rather than silently sharing the
-#: allowance.
+#: They render S3 GRAPH-search rows in `_search_results_parts` (the rows body
+#: `_render_search_results` composes, #10365) — a path whose caller supplies
+#: graph content that `execute_embed`'s write gate has `str`-coerced
+#: (`content = str(p.get("content", "")).strip()[:1000]`). The slice itself is
+#: NOT inherently safe: called directly with a non-string `content` it raises.
+#: The key's function name is a BARE name, so the same expression text in a
+#: differently-named function still reds, and two same-named scopes red as an
+#: ambiguity rather than silently sharing the allowance.
 #: Growth rule: an entry is added only with evidence that the site renders
 #: graph content — never to silence a real defect.
 _GRAPH_SIDE_RAW_SLICES: dict[tuple[str, str], int] = {
-    ("_render_search_results", "p.get('content', '')[:120]"): 1,
-    ("_render_search_results", "e.get('content', '')[:120]"): 1,
+    ("_search_results_parts", "p.get('content', '')[:120]"): 1,
+    ("_search_results_parts", "e.get('content', '')[:120]"): 1,
 }
 
 #: Values that REPRODUCE the #5060 defect: slicing each of these raised before
@@ -112,8 +112,12 @@ class TestMitigatesWarningCoerces5060:
         return {
             "points": [{"content": "12345", "pointKind": "statement"},
                        {"content": "dst point", "pointKind": "statement"}],
-            "operators": [{"src": 12345, "dst": "dst point",
-                           "op_type": "MITIGATES", "strength": strength}],
+            "operators": [{
+                "src": 12345, "dst": "dst point",
+                "op_type": "MITIGATES", "strength": strength,
+                "target_edge": {"src": "12345", "dst": "dst point",
+                                "op_type": "IMPL"},
+            }],
         }
 
     def test_non_numeric_strength_returns_a_payload(self):
@@ -144,8 +148,12 @@ class TestMitigatesWarningCoerces5060:
         out = _embed({
             "points": [{"content": src_value, "pointKind": "statement"},
                        {"content": dst_value, "pointKind": "statement"}],
-            "operators": [{"src": src_value, "dst": dst_value,
-                           "op_type": "MITIGATES", "strength": strength}],
+            "operators": [{
+                "src": src_value, "dst": dst_value,
+                "op_type": "MITIGATES", "strength": strength,
+                "target_edge": {"src": src_value, "dst": dst_value,
+                                "op_type": "IMPL"},
+            }],
         })
         assert any(f"('{src_value[:40]}'→'{dst_value[:40]}')" in w
                    for w in out["warnings"]), out["warnings"]
@@ -224,8 +232,12 @@ class TestEveryReportLaneCoerces5060:
         out = _embed({
             "points": [{"content": str(src_value), "pointKind": "statement"},
                        {"content": str(dst_value), "pointKind": "statement"}],
-            "operators": [{"src": src_value, "dst": dst_value,
-                           "op_type": "MITIGATES", "strength": strength}],
+            "operators": [{
+                "src": src_value, "dst": dst_value,
+                "op_type": "MITIGATES", "strength": strength,
+                "target_edge": {"src": str(src_value), "dst": str(dst_value),
+                                "op_type": "IMPL"},
+            }],
         })
         assert out["payload"] is not None
         label = ("MITIGATES strength 'n/a' not numeric" if strength == "n/a"
@@ -336,7 +348,7 @@ def test_no_unallowlisted_raw_get_slice_in_the_module():
 #: A synthetic module carrying exactly the two reviewed graph-side slices, so
 #: every branch of `_raw_get_slice_problems` has a positive control below.
 _GRAPH_SIDE_BASELINE = (
-    "def _render_search_results(search):\n"
+    "def _search_results_parts(search):\n"
     "    for p in search['points']:\n"
     "        yield p, p.get('content', '')[:120]\n"
     "    for e in search['events']:\n"
@@ -365,7 +377,7 @@ def test_the_guard_flags_an_ambiguous_allowlisted_function_name():
     """The allowlist key is a BARE function name, so two same-named scopes
     must red rather than silently share the allowance."""
     tree = ast.parse(_GRAPH_SIDE_BASELINE +
-                     "def _render_search_results(other):\n"
+                     "def _search_results_parts(other):\n"
                      "    return other.get('content', '')[:120]\n")
     assert any("is defined 2x" in p
                for p in _raw_get_slice_problems(tree))
@@ -382,7 +394,7 @@ def test_the_guard_flags_a_duplicated_graph_side_slice():
 
 def test_the_guard_flags_a_missing_graph_side_slice():
     tree = ast.parse(
-        "def _render_search_results(search):\n"
+        "def _search_results_parts(search):\n"
         "    for p in search['points']:\n"
         "        yield p, p.get('content', '')[:120]\n")
     assert any("e.get('content', '')[:120] expects 1" in p

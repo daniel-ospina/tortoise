@@ -2360,15 +2360,18 @@ _STATIC_ROW_SLOTS: dict[str, tuple[tuple[str, str], ...]] = {
 #: `0c06906012f6`, B).
 _UNCHARGED_STATIC_SLOTS: dict[str, dict[str, str]] = {
     "s4": {
-        #: 1 token/call in the committed posture. The row that would charge the
-        #: REAL list is `**S2's embed list**`, solved as
-        #: `pc4 − s4_sys − story − clause` — i.e. NET of this empty `{}`
-        #: render, so charging this token here as well would need the solve
-        #: changed in lockstep. Left in `unattributed` (≈4 tokens/doc, 0.009 %)
-        #: rather than perturbing a published bundle for 0.009 %.
+        #: The EMPTY list render (`{}`) inside its #10365 untrusted-data
+        #: envelope — the clause + markers are the static baseline every real
+        #: S4 prompt also carries. The row that would charge the REAL list is
+        #: `**S2's embed list**`, solved as `pc4 − s4_sys − story − clause` —
+        #: i.e. NET of this static baseline, so charging this render again
+        #: would need the solve changed in lockstep. Left in `unattributed`
+        #: (a small static figure — the envelope is its bulk) rather than
+        #: perturbing a published bundle.
         "embed_list_json": (
-            "the EMPTY list render (`{}`, 1 token/call); the real list is the "
-            "solved embed row, which subtracts this render"),
+            "the EMPTY list render (`{}`) inside its #10365 envelope; "
+            "the real list is the solved embed row, which subtracts this "
+            "render"),
         #: 0 tokens/call: a blank body renders as the EMPTY STRING (#10311
         #: envelope measured separately), so the static render carries no story.
         "story": (
