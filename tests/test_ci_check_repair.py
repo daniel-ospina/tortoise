@@ -4894,3 +4894,10 @@ def test_no_verdict_reading_is_measured_for_the_per_run_exemption_only():
     # hand-built reading (classify refuses a cut feed into PR-UNWITNESSED first): pin
     # that a truncated NO-VERDICT reading answers None, not False.
     assert dataclasses.replace(reading, truncated=True).congests_pr_apart_from(77) is None
+    for flag in ("truncated", "pending_truncated"):
+        built = dataclasses.replace(reading, **{flag: True})
+        assert built.verdict == Q.NO_VERDICT_WILL_ARRIVE, f"{flag} keeps the verdict"
+        assert R.queue_congestion_apart_from_measured(built) is None, (
+            f"{flag} must refuse the per-run exemption")
+        assert built.congests_pr_apart_from(77) is None, (
+            f"{flag} must refuse the per-run exemption in the reading's own answer")

@@ -86,7 +86,9 @@ issue's admission-stage "unborn" shape, not a concurrency hold.
   (each condition's absence abstains, mutation-provable);
 - holder present → not unborn (the #9955/#14905 shape);
 - state line names `NO-VERDICT-WILL-ARRIVE(run <id>, pending, 0 jobs, <age>s)` verbatim;
-- unborn > 0 makes `OK` unavailable; all-unborn queue → `NO-VERDICT-WILL-ARRIVE` exit 0;
+- unborn > 0 makes `OK` unavailable; ≥1 proved-unborn run → `NO-VERDICT-WILL-ARRIVE`
+  exit 0 (the verdict does not claim the wait population is empty — a live waiter
+  still reads in `oldest=`/`pr_queued`/`pr_pending`);
 - probe budget/deadline truncation note;
 - `congests_pr_apart_from` clearance.
 
