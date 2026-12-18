@@ -1554,11 +1554,13 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
 
 
 def _enqueue_rehydration(sdk, *, org_id: str, graph_id: str, label: str,
-                         keys: list[str]) -> None:
+                         keys: list[str], verify_absent: bool = False) -> None:
     """Best-effort, non-blocking admission of hot faulted-in hits (#16698).
 
     Never raises: promotion is a background cache repair and must not slow or
-    break the search read that observed the miss.
+    break the search read that observed the miss. `verify_absent=True` is for
+    record-first reads (which do not probe the cache synchronously), so the
+    background worker verifies residency before hydrating.
     """
     if not keys:
         return
@@ -1568,7 +1570,8 @@ def _enqueue_rehydration(sdk, *, org_id: str, graph_id: str, label: str,
         cache_rehydrate.enqueue_rehydration(
             sdk, org_id=org_id, graph_id=graph_id,
             items=[(label, key) for key in keys],
-            tenant_id=_sdk_read_tenant_id(sdk))
+            tenant_id=_sdk_read_tenant_id(sdk),
+            verify_absent=verify_absent)
     except Exception:  # noqa: BLE001, RUF100 — a repair must never break a read
         _logger.debug("cache rehydrate enqueue failed", exc_info=True)
 
@@ -39392,13 +39395,16 @@ class TortoiseSDK:
                 answer = _cache_answered(FALLBACK_RECORD_BOUND_MISS)
         if (tenant is not None and answer.served_from == "record"
                 and answer.found):
-            # #16698: a caller-facing read answered from the record is a cache
-            # miss; admission control promotes hot coordinates back into
-            # FalkorDB asynchronously. Never on the internal (`served_out=None`)
-            # accessor (see the #7983 note above).
+            # #16698: a caller-facing read answered from the record consulted
+            # Postgres first without a cache probe, so the node may already be
+            # resident in FalkorDB. Enqueue with `verify_absent=True` so the
+            # background worker checks cache residency (and the known-resident
+            # LRU suppresses repeat admissions) instead of re-hydrating an
+            # already-resident hot node. Never on the internal
+            # (`served_out=None`) accessor (see the #7983 note above).
             _enqueue_rehydration(
                 self, org_id=tenant[0], graph_id=tenant[1],
-                label="Point", keys=[id])
+                label="Point", keys=[id], verify_absent=True)
         served_out.update(answer.as_wire())
         # ⛔ THE SEAM DECIDES HERE, NOT THE DECLARATION. In an armed mode the
         # record was (or could have been) asked, so `answer.not_hot` already
@@ -66070,6 +66076,9 @@ class TortoiseSDK:
                                     key=faulted["key"],
                                     tenant_id=_sdk_read_tenant_id(self))
                                 if _hres is not None and _hres.hydrated:
+                                    cache_rehydrate.mark_resident(
+                                        self, label=faulted["label"],
+                                        key=faulted["key"])
                                     seeds, exact = self._resolve_subgraph_seed(
                                         seed, exact_only=True)
                                     if exact and seeds:
@@ -81212,10 +81221,14 @@ class TortoiseSDK:
                 and answer.found
                 and answer.matched_label in ENTITY_UNION_LABELS):
             # #16698: promote an admitted hot record-served entity back into
-            # FalkorDB, using the exact label that answered the union read.
+            # FalkorDB, using the exact label that answered the union read. The
+            # record-first read did not probe the cache, so residency is
+            # verified off-thread (`verify_absent=True`) and the known-resident
+            # LRU suppresses already-resident nodes.
             _enqueue_rehydration(
                 self, org_id=tenant[0], graph_id=tenant[1],
-                label=answer.matched_label, keys=[id_val])
+                label=answer.matched_label, keys=[id_val],
+                verify_absent=True)
         return strip_internal_ep_props(
             {**payload, **answer.as_wire()}, visible_ids=_vis,
         )

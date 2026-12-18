@@ -56,18 +56,22 @@ REHYDRATE_WINDOW_S_ENV = "TORTOISE_REHYDRATE_WINDOW_S"
 REHYDRATE_COOLDOWN_S_ENV = "TORTOISE_REHYDRATE_COOLDOWN_S"
 REHYDRATE_MAX_NEIGHBORS_ENV = "TORTOISE_REHYDRATE_MAX_NEIGHBORS"
 REHYDRATE_TIMEOUT_S_ENV = "TORTOISE_REHYDRATE_TIMEOUT_S"
+REHYDRATE_RESIDENT_TTL_S_ENV = "TORTOISE_REHYDRATE_RESIDENT_TTL_S"
 
 _DEFAULT_MIN_TOUCHES = 2
 _DEFAULT_WINDOW_S = 3600.0
 _DEFAULT_COOLDOWN_S = 60.0
 _DEFAULT_MAX_NEIGHBORS = 50
 _DEFAULT_TIMEOUT_S = 1.5
+_DEFAULT_RESIDENT_TTL_S = 3600.0
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
 
 #: Bounded admission state: never grows without limit under scan traffic.
 _MAX_TRACKED_KEYS = 4096
+#: Bounded known-resident cache (process-local, TTL-bounded LRU).
+_MAX_RESIDENT_KEYS = 16384
 #: Bounded background backlog: excess promotions are dropped, not queued.
 _MAX_PENDING = 256
 
@@ -77,6 +81,7 @@ _COUNTER_NAMES: tuple[str, ...] = (
     "skipped_disabled",
     "skipped_cooldown",
     "skipped_admission",
+    "skipped_resident",
     "skipped_unserved_label",
     "not_found",
     "errors",
@@ -190,6 +195,10 @@ def timeout_seconds() -> float:
     return _env_seconds(REHYDRATE_TIMEOUT_S_ENV, _DEFAULT_TIMEOUT_S)
 
 
+def resident_ttl_seconds() -> float:
+    return _env_seconds(REHYDRATE_RESIDENT_TTL_S_ENV, _DEFAULT_RESIDENT_TTL_S)
+
+
 @dataclass(frozen=True)
 class RehydrateResult:
     """What one closure re-materialisation did."""
@@ -214,10 +223,108 @@ _ADMISSION_LOCK = threading.RLock()
 _ADMISSION: OrderedDict[tuple[str, str, str, str], _AdmissionEntry] = OrderedDict()
 
 
+def _target_scope(db_uri: str | None, db_path: str | None,
+                  sdk_ref: Any) -> str:
+    """Identify the backing store so request-scoped SDKs share residency state."""
+    if db_uri is not None:
+        return f"uri:{db_uri}"
+    if db_path is not None and db_path != ":memory:":
+        return f"path:{os.path.abspath(db_path)}"
+    return f"mem:{id(sdk_ref)}"
+
+
+_RESIDENT_LOCK = threading.RLock()
+_KNOWN_RESIDENT: OrderedDict[tuple[str, str, str, str], float] = OrderedDict()
+
+
+def _is_known_resident(target_scope: str, graph_name: str, label: str,
+                       key: str) -> bool:
+    try:
+        if resident_ttl_seconds() <= 0:
+            return False
+        coord = (str(target_scope), str(graph_name), str(label), str(key))
+        with _RESIDENT_LOCK:
+            stamped = _KNOWN_RESIDENT.get(coord)
+            if stamped is None:
+                return False
+            if _monotonic() - stamped >= resident_ttl_seconds():
+                _KNOWN_RESIDENT.pop(coord, None)
+                return False
+            _KNOWN_RESIDENT.move_to_end(coord)
+            return True
+    except Exception:  # noqa: BLE001, RUF100 — never break a read
+        return False
+
+
+def _mark_known_resident(target_scope: str, graph_name: str, label: str,
+                         key: str) -> None:
+    try:
+        if resident_ttl_seconds() <= 0:
+            return
+        coord = (str(target_scope), str(graph_name), str(label), str(key))
+        with _RESIDENT_LOCK:
+            _KNOWN_RESIDENT[coord] = _monotonic()
+            _KNOWN_RESIDENT.move_to_end(coord)
+            while len(_KNOWN_RESIDENT) > _MAX_RESIDENT_KEYS:
+                _KNOWN_RESIDENT.popitem(last=False)
+    except Exception:  # noqa: BLE001, RUF100 — never break a read
+        return
+
+
+def _clear_known_resident_coord(target_scope: str, graph_name: str,
+                                label: str, key: str) -> None:
+    try:
+        coord = (str(target_scope), str(graph_name), str(label), str(key))
+        with _RESIDENT_LOCK:
+            _KNOWN_RESIDENT.pop(coord, None)
+    except Exception:  # noqa: BLE001, RUF100
+        return
+
+
+def mark_resident(sdk: Any, *, label: str, key: str) -> None:
+    """Record a materialised coordinate as known-resident. Never raises."""
+    try:
+        if not isinstance(label, str) or not isinstance(key, str) or not key:
+            return
+        db_uri, db_path, resolved_graph_name = _snapshot_projection_target(sdk)
+        scope = _target_scope(db_uri, db_path, sdk)
+        _mark_known_resident(scope, resolved_graph_name, label, key)
+    except Exception:  # noqa: BLE001, RUF100
+        return
+
+
+def forget_resident(graph_name: str | None,
+                    keys: Iterable[str] | None = None) -> int:
+    """Drop known-resident entries for a graph (optionally named keys)."""
+    try:
+        if not isinstance(graph_name, str) or not graph_name:
+            return 0
+        graph_name = str(graph_name)
+        key_set = None
+        if keys is not None:
+            key_set = {str(k) for k in keys
+                       if isinstance(k, str) and k}
+        removed = 0
+        with _RESIDENT_LOCK:
+            coords = list(_KNOWN_RESIDENT)
+            for coord in coords:
+                if coord[1] != graph_name:
+                    continue
+                if key_set is not None and coord[3] not in key_set:
+                    continue
+                _KNOWN_RESIDENT.pop(coord, None)
+                removed += 1
+        return removed
+    except Exception:  # noqa: BLE001, RUF100
+        return 0
+
+
 def reset_admission_state() -> None:
     """Clear the bounded admission window — for a test."""
     with _ADMISSION_LOCK:
         _ADMISSION.clear()
+    with _RESIDENT_LOCK:
+        _KNOWN_RESIDENT.clear()
 
 
 def record_touch_and_should_admit(org_id: str, graph_id: str, label: str,
@@ -314,6 +421,7 @@ def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
         _rows,
         node_from_row,
     )
+    from .record_serve import NODE_KEY_COLUMN, AnchorDidNotBind
 
     unique = sorted({k for k in keys if isinstance(k, str) and k})
     if not unique:
@@ -328,12 +436,32 @@ def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
         (org_id, graph_id, unique),
     )
     built = []
+    seen: set[str] = set()
+    seen_raw: set[str] = set()
     for row in rows:
+        raw_key = row.get(NODE_KEY_COLUMN)
+        raw_norm = raw_key if isinstance(raw_key, str) and raw_key else None
+        if raw_norm is not None:
+            if raw_norm in seen_raw:
+                raise AnchorDidNotBind(
+                    f"{table}: the coordinate {raw_norm!r} matched more than "
+                    "one row — the anchor did not restrict")
+            seen_raw.add(raw_norm)
         try:
-            built.append(node_from_row(label, row))
+            node = node_from_row(label, row)
         except UnprojectableRecord as exc:
             _logger.debug("cache_rehydrate: skipping unprojectable %s row: %s",
                           label, exc)
+            continue
+        key = raw_norm if raw_norm is not None else str(node.key)
+        node_key = str(node.key)
+        if key in seen or node_key in seen:
+            raise AnchorDidNotBind(
+                f"{table}: the coordinate {key!r} matched more than one row — "
+                "the anchor did not restrict")
+        seen.add(key)
+        seen.add(node_key)
+        built.append(node)
     if apply_folds:
         return _fold_lifecycle_nodes(cur, org_id=org_id, graph_id=graph_id,
                                      label=label, nodes=built)
@@ -597,6 +725,46 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
 _EXECUTOR_LOCK = threading.Lock()
 _EXECUTOR: ThreadPoolExecutor | None = None
 _PENDING = 0
+_MAX_UNVERIFIED_PENDING = _MAX_PENDING // 4
+_PENDING_UNVERIFIED = 0
+
+
+def _node_exists_in_graph(proj: Any, *, label: str, key: str) -> bool | None:
+    """Read-only cache existence probe for background residency verification.
+
+    Returns True when the node is resident, False when the query ran and found
+    nothing, and None when the probe cannot run (unknown label, invalid key
+    property, or no graph handle). Query errors propagate so the caller counts
+    them as errors rather than inventing an absence.
+    """
+    from .cache_projection import KEY_PROPERTY
+    from .record_serve import ENTITY_UNION_LABELS
+
+    if label not in ENTITY_UNION_LABELS:
+        return None
+    key_prop = KEY_PROPERTY.get(label)
+    if not isinstance(key_prop, str) or not key_prop.isidentifier():
+        return None
+    graph = getattr(proj, "g", None)
+    if graph is None:
+        return None
+    query_fn = getattr(graph, "ro_query", None) or getattr(graph, "_query", None)
+    if not callable(query_fn):
+        return None
+    try:
+        res = query_fn(
+            f"MATCH (n:{label} {{{key_prop}: $key}}) RETURN 1 LIMIT 1",
+            params={"key": key})
+    except Exception as exc:  # noqa: BLE001, RUF100
+        from .projection import is_missing_graph_error
+
+        # A graph key that does not exist yet holds no nodes (RO_QUERY answers
+        # "Invalid graph operation on empty key" for it): that is absence, not
+        # a failed probe. Every other error propagates so the caller counts it.
+        if is_missing_graph_error(exc):
+            return False
+        raise
+    return bool(getattr(res, "result_set", None))
 
 
 def _executor() -> ThreadPoolExecutor:
@@ -635,8 +803,10 @@ def _snapshot_projection_target(sdk: Any) -> tuple[str | None, str | None, str]:
 def _run_promotion(*, db_uri: str | None, db_path: str | None,
                    resolved_graph_name: str, sdk_ref: Any,
                    org_id: str, graph_id: str, label: str, key: str,
-                   tenant_id: str | None) -> None:
-    global _PENDING
+                   tenant_id: str | None,
+                   verify_absent: bool = False,
+                   target_scope: str = "") -> None:
+    global _PENDING, _PENDING_UNVERIFIED
     own_proj: Any = None
     owns_proj = False
     try:
@@ -660,8 +830,20 @@ def _run_promotion(*, db_uri: str | None, db_path: str | None,
             if sdk_ref is None or getattr(sdk_ref, "_t_closed", False):
                 return
             own_proj = sdk_ref._get_proj()
-        hydrate_node_closure(own_proj, org_id=org_id, graph_id=graph_id,
-                             label=label, key=key, tenant_id=tenant_id)
+        if verify_absent:
+            exists = _node_exists_in_graph(own_proj, label=label, key=key)
+            if exists is True:
+                _mark_known_resident(target_scope, resolved_graph_name,
+                                     label, key)
+                _count("skipped_resident")
+                return
+            if exists is None:
+                _count("errors")
+                return
+        res = hydrate_node_closure(own_proj, org_id=org_id, graph_id=graph_id,
+                                   label=label, key=key, tenant_id=tenant_id)
+        if res.hydrated:
+            _mark_known_resident(target_scope, resolved_graph_name, label, key)
     except Exception:  # noqa: BLE001, RUF100 — background repair, never fatal
         _logger.debug("cache_rehydrate: background promotion failed for %s %r",
                       label, key, exc_info=True)
@@ -672,17 +854,24 @@ def _run_promotion(*, db_uri: str | None, db_path: str | None,
                 own_proj.close()
         with _EXECUTOR_LOCK:
             _PENDING = max(0, _PENDING - 1)
+            if verify_absent:
+                _PENDING_UNVERIFIED = max(0, _PENDING_UNVERIFIED - 1)
 
 
 def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
                         items: Sequence[tuple[str, str]],
-                        tenant_id: str | None = None) -> int:
+                        tenant_id: str | None = None,
+                        verify_absent: bool = False) -> int:
     """Admission-control and enqueue background promotions. Returns scheduled.
 
     Never raises: an unarmed or saturated queue simply schedules nothing, and
-    the caller's read proceeds unaffected.
+    the caller's read proceeds unaffected. With `verify_absent=True` the
+    background worker verifies cache absence before hydrating (for reads that
+    consult the record first without probing the cache), and a bounded
+    known-resident LRU suppresses already-resident coordinates before they
+    consume admission touches or queue slots.
     """
-    global _PENDING
+    global _PENDING, _PENDING_UNVERIFIED
     try:
         if not enabled():
             with contextlib.suppress(Exception):
@@ -703,12 +892,11 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
             _logger.debug("cache_rehydrate: projection target snapshot failed",
                           exc_info=True)
             return 0
+        target_scope = _target_scope(db_uri, db_path, sdk)
         owns_own_projection = (
             db_uri is not None
             or (db_path is not None and db_path != ":memory:"))
         sdk_ref = None if owns_own_projection else sdk
-        with _EXECUTOR_LOCK:
-            pending_now = _PENDING
         for item in items or ():
             if not (isinstance(item, tuple) and len(item) == 2):
                 continue
@@ -722,22 +910,50 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
                 with contextlib.suppress(Exception):
                     _count("skipped_unserved_label")
                 continue
-            # Capacity first: a saturated queue must not consume a promotion's
-            # cooldown/admission slot only to drop the work.
-            if pending_now >= _MAX_PENDING:
-                with contextlib.suppress(Exception):
-                    _count("skipped_admission")
-                continue
+            if verify_absent:
+                if _is_known_resident(target_scope, resolved_graph_name,
+                                      label, key):
+                    with contextlib.suppress(Exception):
+                        _count("skipped_resident")
+                    continue
+                # Capacity first: a saturated backlog must not consume a
+                # promotion's cooldown/admission slot only to drop the work.
+                with _EXECUTOR_LOCK:
+                    pending_now = _PENDING
+                    unverified_now = _PENDING_UNVERIFIED
+                if (unverified_now >= _MAX_UNVERIFIED_PENDING
+                        or pending_now >= _MAX_PENDING):
+                    with contextlib.suppress(Exception):
+                        _count("skipped_admission")
+                    continue
+            else:
+                # Confirmed miss: clear any stale known-resident marker so it
+                # can be re-admitted and promoted.
+                _clear_known_resident_coord(target_scope, resolved_graph_name,
+                                            label, key)
+                with _EXECUTOR_LOCK:
+                    pending_now = _PENDING
+                    unverified_now = _PENDING_UNVERIFIED
+                if ((pending_now - unverified_now) >= _MAX_PENDING
+                        or pending_now >= _MAX_PENDING):
+                    with contextlib.suppress(Exception):
+                        _count("skipped_admission")
+                    continue
             if not record_touch_and_should_admit(
                     org_id, graph_id, label, key, immediate=False):
                 continue
             with _EXECUTOR_LOCK:
-                if _PENDING >= _MAX_PENDING:
+                if _PENDING >= _MAX_PENDING or (
+                        verify_absent
+                        and _PENDING_UNVERIFIED >= _MAX_UNVERIFIED_PENDING) or (
+                        not verify_absent
+                        and (_PENDING - _PENDING_UNVERIFIED) >= _MAX_PENDING):
                     with contextlib.suppress(Exception):
                         _count("skipped_admission")
                     continue
                 _PENDING += 1
-                pending_now += 1
+                if verify_absent:
+                    _PENDING_UNVERIFIED += 1
             try:
                 _executor().submit(
                     _run_promotion,
@@ -750,11 +966,15 @@ def enqueue_rehydration(sdk: Any, *, org_id: str, graph_id: str,
                     label=label,
                     key=key,
                     tenant_id=tenant_id,
+                    verify_absent=verify_absent,
+                    target_scope=target_scope,
                 )
                 scheduled += 1
             except Exception:  # noqa: BLE001, RUF100
                 with _EXECUTOR_LOCK:
                     _PENDING = max(0, _PENDING - 1)
+                    if verify_absent:
+                        _PENDING_UNVERIFIED = max(0, _PENDING_UNVERIFIED - 1)
                 _logger.debug("cache_rehydrate: enqueue failed", exc_info=True)
                 _count("errors")
         return scheduled

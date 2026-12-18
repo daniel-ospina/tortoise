@@ -19901,9 +19901,11 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
             raise HTTPException(status_code=404, detail=hidden_detail)
     if (served is not None and served.served_from == "record"
             and served.found and tenant is not None):
-        # #16698: a record-served point read is a cache miss. Admission-
-        # controlled promotion back into FalkorDB runs in the background; the
-        # descriptor is built WITHOUT opening an SDK/projection on this thread.
+        # #16698: a record-first point read consults Postgres without probing
+        # the cache, so the node may already be resident. Enqueue with
+        # `verify_absent=True` so the background worker verifies cache
+        # residency before hydrating; the descriptor is built WITHOUT opening
+        # an SDK/projection on this thread.
         try:
             from types import SimpleNamespace
 
@@ -19928,7 +19930,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                     )
                     cache_rehydrate.enqueue_rehydration(
                         target, org_id=tenant[0], graph_id=tenant[1],
-                        items=[("Point", point_id)])
+                        items=[("Point", point_id)], verify_absent=True)
         except Exception:  # noqa: BLE001, RUF100 — best-effort repair
             _logger.debug("get_point: cache rehydration enqueue failed",
                           exc_info=True)

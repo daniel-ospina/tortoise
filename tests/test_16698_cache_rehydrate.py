@@ -141,6 +141,7 @@ def _reset_cache_rehydrate_state(monkeypatch):
                  cache_rehydrate.REHYDRATE_COOLDOWN_S_ENV,
                  cache_rehydrate.REHYDRATE_MAX_NEIGHBORS_ENV,
                  cache_rehydrate.REHYDRATE_TIMEOUT_S_ENV,
+                 cache_rehydrate.REHYDRATE_RESIDENT_TTL_S_ENV,
                  "TORTOISE_USAGE_SIGNAL", "TORTOISE_USAGE_SIGNAL_PATH"):
         monkeypatch.delenv(name, raising=False)
     yield
@@ -509,9 +510,8 @@ def test_fault_in_missing_admission_cooldown_and_recency_stamp(
             assert third[hot_key]["residency"] == "faulted-in"
             assert fourth[hot_key]["residency"] == "faulted-in"
 
-        # 1st touch schedules 0; 2nd promotes 1; 3rd repopulates touches (len 1);
-        # 4th reaches min_touches=2 inside the 60 s cooldown — only the cooldown
-        # guard suppresses it.
+        # 1st touch schedules 0; 2nd promotes 1; 3rd and 4th hit the cooldown
+        # check before appending touches (skipped_cooldown), so they schedule 0.
         assert scheduled == [0, 1, 0, 0], scheduled
 
         # The background promotion lands the node and stamps its recency.
@@ -826,3 +826,219 @@ def test_entity_record_serve_promotes_hot_hit_and_skips_invisible(monkeypatch):
         assert rows and rows[0][0] == key
     finally:
         sdk.close()
+
+# ── 7. residency-gated record-serve doors + queue isolation ────────────────
+
+
+def test_point_record_serve_skips_already_resident_until_evicted(monkeypatch):
+    """Resident hot nodes are skipped by the known-resident LRU, re-admitted after eviction."""
+    from tortoise import cache_evictor
+
+    sdk = _fresh_sdk()
+    try:
+        key = "p-resident-16698"
+        record = _FakeRecord(
+            rows={("Point", key): _point_row(key, "resident claim")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
+                           record_serve.MODE_RECORD)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_COOLDOWN_S_ENV, "0")
+
+        proj = sdk._get_proj()
+        proj.g._query(
+            "CREATE (n:Point {id: $id, content: $content})",
+            params={"id": key, "content": "resident claim"})
+        node_id = proj.g._query(
+            "MATCH (n:Point {id: $id}) RETURN id(n)",
+            params={"id": key}).result_set[0][0]
+
+        hydrate_calls: list[tuple[str, str]] = []
+        real_hydrate = cache_rehydrate.hydrate_node_closure
+
+        def _spy_hydrate(*args, **kwargs):
+            hydrate_calls.append((kwargs.get("label"), kwargs.get("key")))
+            return real_hydrate(*args, **kwargs)
+
+        monkeypatch.setattr(cache_rehydrate, "hydrate_node_closure",
+                            _spy_hydrate)
+        scheduled: list[int] = []
+        real_enqueue = cache_rehydrate.enqueue_rehydration
+
+        def _spy_enqueue(sdk_arg, **kwargs):
+            n = real_enqueue(sdk_arg, **kwargs)
+            scheduled.append(n)
+            return n
+
+        monkeypatch.setattr(cache_rehydrate, "enqueue_rehydration",
+                            _spy_enqueue)
+
+        def _wait_pending():
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if cache_rehydrate._PENDING == 0:
+                    return
+                time.sleep(0.05)
+            pytest.fail("background rehydration did not drain")
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(key, served_out={})["id"] == key
+            _wait_pending()
+            assert hydrate_calls == [], hydrate_calls
+            assert cache_rehydrate.rehydrate_counts()["hydrated"] == 0
+            assert cache_rehydrate.rehydrate_counts()["skipped_resident"] >= 1
+
+            resident_skips = cache_rehydrate.rehydrate_counts()["skipped_resident"]
+            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(key, served_out={})["id"] == key
+            assert scheduled[-2:] == [0, 0], scheduled
+            assert cache_rehydrate.rehydrate_counts()["skipped_resident"] >= (
+                resident_skips + 2)
+
+            graph_name = sdk._get_proj().graph_name
+            scope = cache_rehydrate._target_scope(
+                sdk._db_uri, sdk._db_path, sdk)
+            assert cache_rehydrate._is_known_resident(
+                scope, graph_name, "Point", key) is True
+            cache_evictor._delete_nodes(
+                sdk._get_proj().g,
+                [cache_evictor.Candidate(
+                    node_id=int(node_id), key=key, population="Point")],
+                "id")
+            assert cache_rehydrate._is_known_resident(
+                scope, graph_name, "Point", key) is False
+
+            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(key, served_out={})["id"] == key
+        assert scheduled[-2:] == [0, 1], scheduled
+        _wait_pending()
+        assert len(hydrate_calls) == 1, hydrate_calls
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] == 1
+        rows = sdk._get_proj().g._query(
+            "MATCH (n:Point {id: $id}) RETURN n.id",
+            params={"id": key}).result_set
+        assert rows and rows[0][0] == key
+    finally:
+        sdk.close()
+
+
+def test_unverified_probe_backlog_never_starves_confirmed_misses(monkeypatch):
+    """A saturated unverified backlog refuses unverified probes but admits confirmed misses."""
+    sdk = _fresh_sdk()
+    try:
+        unverified_key = "p-unverified-16698"
+        confirmed_key = "p-confirmed-16698"
+        record = _FakeRecord(
+            rows={("Point", confirmed_key): _point_row(confirmed_key, "confirmed")})
+        _install_record(monkeypatch, record)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+
+        submitted: list[tuple] = []
+
+        class _FakeExecutor:
+            def submit(self, fn, *args, **kwargs):
+                submitted.append((fn, args, kwargs))
+                return None
+
+        monkeypatch.setattr(cache_rehydrate, "_executor",
+                            lambda: _FakeExecutor())
+
+        try:
+            cache_rehydrate._PENDING = cache_rehydrate._MAX_UNVERIFIED_PENDING
+            cache_rehydrate._PENDING_UNVERIFIED = (
+                cache_rehydrate._MAX_UNVERIFIED_PENDING)
+            skipped_before = cache_rehydrate.rehydrate_counts()["skipped_admission"]
+            assert cache_rehydrate.enqueue_rehydration(
+                sdk, org_id="org1", graph_id="g1",
+                items=[("Point", unverified_key)],
+                verify_absent=True) == 0
+            assert cache_rehydrate.rehydrate_counts()["skipped_admission"] == (
+                skipped_before + 1)
+
+            # First touch primes admission; the confirmed-miss enqueue is the
+            # second touch and must still schedule despite the unverified backlog.
+            assert not cache_rehydrate.record_touch_and_should_admit(
+                "org1", "g1", "Point", confirmed_key, immediate=False)
+            assert cache_rehydrate.enqueue_rehydration(
+                sdk, org_id="org1", graph_id="g1",
+                items=[("Point", confirmed_key)],
+                verify_absent=False) == 1
+            assert len(submitted) == 1
+            _fn, _args, kwargs = submitted[0]
+            assert kwargs["verify_absent"] is False
+            assert kwargs["key"] == confirmed_key
+        finally:
+            cache_rehydrate._PENDING = 0
+            cache_rehydrate._PENDING_UNVERIFIED = 0
+            submitted_fn = submitted[0] if submitted else None
+        if submitted_fn is not None:
+            _fn, _args, kwargs = submitted_fn
+            _fn(*_args, **kwargs)
+            assert cache_rehydrate.rehydrate_counts()["hydrated"] == 1
+        assert cache_rehydrate._PENDING == 0
+        assert cache_rehydrate._PENDING_UNVERIFIED == 0
+    finally:
+        cache_rehydrate._PENDING = 0
+        cache_rehydrate._PENDING_UNVERIFIED = 0
+        sdk.close()
+
+
+def test_fetch_nodes_by_label_raises_anchor_did_not_bind_on_duplicate_key():
+    """A duplicate node_key is an unbound-anchor refusal, not last-writer-wins."""
+    row = _point_row("p-dup-16698", "dup claim")
+    row["node_key"] = "p-dup-16698"
+
+    class _DupCursor:
+        description = None
+
+        def execute(self, sql, params=None):
+            self._rows = [dict(row), dict(row)]
+
+        def fetchall(self):
+            return [dict(r) for r in self._rows]
+
+    with pytest.raises(record_serve.AnchorDidNotBind):
+        cache_rehydrate._fetch_nodes_by_label(
+            _DupCursor(), org_id="org1", graph_id="g1", label="Point",
+            keys=["p-dup-16698"])
+
+    # hydrate_node_closure catches the refusal and degrades cleanly.
+    sdk = _fresh_sdk()
+    try:
+        seed_key = "p-seed-16698"
+        nbr_key = "o-dup-16698"
+        record = _FakeRecord(
+            rows={("Point", seed_key): _point_row(seed_key, "seed"),
+                  ("Object", nbr_key): _object_row(nbr_key, "dup object")},
+            relations=[_relation("Point", seed_key, "Object", nbr_key)])
+
+        class _DupFakeCursor(_FakeCursor):
+            def execute(self, sql, params=None):
+                super().execute(sql, params)
+                text = sql or ""
+                if "FROM public." in text and "node_key = ANY(%s)" in text:
+                    self._rows = list(self._rows) + list(self._rows)
+
+        class _DupConn(_FakeConn):
+            def cursor(self, *args, **kwargs):
+                return _DupFakeCursor(self)
+
+        monkeypatch_conn = _DupConn(record)
+        import tortoise.cache_rehydrate as cr
+        original_open = record_serve.open_record
+        record_serve.open_record = lambda *a, **k: monkeypatch_conn
+        try:
+            res = cr.hydrate_node_closure(
+                sdk._get_proj(), org_id="org1", graph_id="g1",
+                label="Point", key=seed_key)
+        finally:
+            record_serve.open_record = original_open
+        assert res == cache_rehydrate.RehydrateResult(False, reason="error")
+        assert cache_rehydrate.rehydrate_counts()["errors"] >= 1
+        assert sdk._get_proj().g._query(
+            "MATCH (n) WHERE n.id = $id OR n.id = $nbr RETURN n.id",
+            params={"id": seed_key, "nbr": nbr_key}).result_set == []
+    finally:
+        sdk.close()
+
