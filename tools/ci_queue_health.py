@@ -159,19 +159,21 @@ EIGHT STATES, DELIBERATELY NOT INTERCHANGEABLE
               absence cannot be read off a leg whose OLDEST rows were dropped).
               Exit 0, warned.
   NO-VERDICT-WILL-ARRIVE
-              per REPO — every live PR-event run in the wait legs was PROVED to have
-              no verdict coming: a `pending`/`requested`-leg run aged past
-              `UNBORN_MIN_AGE_SECONDS` with a MEASURED `total_count == 0`, a reported
-              attempt, a non-empty `head_branch`, NO other non-terminal run of the
-              same workflow+branch (its concurrency group is provably unoccupied) and
-              every read leg UNTRUNCATED (#10647). It is EXCLUDED from `wait_runs`
-              (so it cannot pin `oldest` forever), and named verbatim on the state
-              line as `NO-VERDICT-WILL-ARRIVE(run <id>, <status>, 0 jobs, <age>s)`.
-              `unborn > 0` makes `OK` unavailable even when a live waiter exists;
-              this state is the all-unborn shape, mirroring `PR-NEVER-DISPATCHED`
-              (exit 0, warned, `congests_pr` is `None`). Any abstention — unprobed,
-              unread, cut feed, missing branch/attempt — leaves the run a WAITER
-              (fail-closed).
+              per REPO — one or more `pending`/`requested`-leg PR-event runs were
+              PROVED to have no verdict coming: aged past `UNBORN_MIN_AGE_SECONDS` WITH a
+              MEASURED `total_count == 0`, a reported attempt, a non-empty `head_branch`,
+              NO other non-terminal run of the same workflow+branch (its concurrency
+              group is provably unoccupied) and every read leg UNTRUNCATED (#10647).
+              Each is EXCLUDED from `wait_runs` (so it cannot pin `oldest` forever) and
+              named verbatim on the state line as
+              `NO-VERDICT-WILL-ARRIVE(run <id>, <status>, 0 jobs, <age>s)`. This verdict
+              is reached in TWO shapes: the all-unborn one (no live wait remains,
+              mirroring `PR-NEVER-DISPATCHED`), AND the mixed one where live waiters
+              remain — `unborn > 0` makes `OK` unavailable, converting an otherwise-`OK`
+              reading to this state while the live counts stay on the line. Exit 0,
+              warned, `congests_pr` is `None` (no repo-wide clearance from an exclusion).
+              Any abstention — unprobed, unread, cut feed, missing branch/attempt —
+              leaves the run a WAITER (fail-closed).
 
 The truncation note, MEASURED rather than assumed (it is what makes
 PR-UNWITNESSED necessary):
@@ -371,11 +373,12 @@ PR_UNWITNESSED = "PR-UNWITNESSED"
 #: `delays_pr` are False and `congests_pr` is ``None``: no destructive act is
 #: authorised on the strength of an exclusion.
 PR_NEVER_DISPATCHED = "PR-NEVER-DISPATCHED"
-#: Every live PR-event waiter on the `pending`/`requested` leg was PROVED unborn —
+#: One or more PR-event waiters on the `pending`/`requested` leg were PROVED unborn —
 #: a MEASURED zero job count, no concurrency-group occupant, an age past the
 #: calibrated floor, and an untruncated read (#10647). Mirrors `PR_NEVER_DISPATCHED`
-#: for the other wait leg: no live wait remains, nothing can serve these runs by
-#: waiting, and `OK` (the string the fleet samples) is unavailable. Exit 0, warned,
+#: for the other wait leg: no live wait can be certified and `OK` (the string the
+#: fleet samples) is unavailable; it covers BOTH the all-unborn shape and the mixed
+#: shape where live waiters remain (the live counts stay on the line). Exit 0, warned,
 #: `congests_pr` is `None`.
 NO_VERDICT_WILL_ARRIVE = "NO-VERDICT-WILL-ARRIVE"
 UNKNOWN = "UNKNOWN"
@@ -1194,8 +1197,7 @@ class QueueHealth:
 
     @property
     def _state_line_base(self) -> str:
-        """The verdict/counts line, before the per-run unborn tokens."""
-        """The one-line state the fleet reads (#9115 acceptance 3).
+        """The verdict/counts line, before the per-run unborn tokens.
 
         FLOOD carries the offender and the exact `queued=N, pr_running=0`
         spelling the issue names; the other two states carry the same counts so
@@ -2126,10 +2128,19 @@ def classify_queue(
                 f"produce a verdict for them"
             )
         if no_verdict_probe_attempted and (no_verdict_unprobed or no_verdict_unread):
+            unproven_parts: list[str] = []
+            if no_verdict_unprobed:
+                unproven_parts.append(
+                    f"{no_verdict_unprobed} the probe budget/deadline never REACHED"
+                )
+            if no_verdict_unread:
+                unproven_parts.append(
+                    f"{no_verdict_unread} whose jobs read FAILED or returned nothing "
+                    "usable (empty, malformed, or self-contradictory)"
+                )
             nv_notes.append(
                 "the rest of the aged zero-job pending population is UNPROVEN and "
-                "therefore still counted as WAITING: "
-                + _unmeasured_because(no_verdict_unprobed, no_verdict_unread)
+                "therefore still counted as WAITING: " + ", ".join(unproven_parts)
             )
         reasons.append("; ".join(nv_notes))
     # ⛔ A COUNT THAT EXCLUDED OR ABSTAINED ON A RUN MUST SAY SO (#12037). Silence here

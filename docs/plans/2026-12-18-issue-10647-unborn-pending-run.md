@@ -77,7 +77,7 @@ issue's admission-stage "unborn" shape, not a concurrency hold.
 | `tools/ci_queue_health.py` `read_health` | `main()`, `tools/ci_check_repair.py::read_queue_health` | new bounded probe phase + `max_unborn_probes`/`unborn_probe_deadline` kwargs |
 | `classify_queue` / `QueueHealth` | `ci_check_repair` congestion gate, workflow annotation | new verdict, `pr_no_verdict`, `no_verdict_ids`, `no_verdict_runs`, abstention counts, state-line tokens |
 | `ci_check_repair.queue_congestion_apart_from_measured` | `classify()` zero-job repair gate | accept `NO-VERDICT-WILL-ARRIVE` |
-| `.github/workflows/ci-queue-health.yml` | scheduled run | no YAML change needed; new verdict is exit 0 with a reason line |
+| `.github/workflows/ci-queue-health.yml` | scheduled run | warns on `NO-VERDICT-WILL-ARRIVE` (count/exclusion statement) and reports seven exit-0 shapes |
 
 ## Tests
 

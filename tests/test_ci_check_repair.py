@@ -15,6 +15,7 @@ without touching GitHub. The three things these tests exist to keep true:
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -4888,4 +4889,8 @@ def test_no_verdict_reading_is_measured_for_the_per_run_exemption_only():
 
     cut = Q.classify_queue([], [], None, pending=[unborn], pending_truncated=True)
     assert R.queue_congestion_apart_from_measured(cut) is None, "a cut feed refuses"
-    assert reading.congests_pr_apart_from(77) is False
+    assert cut.congests_pr_apart_from(77) is None, "a cut reading gets no clearance"
+    # The truncation conjuncts of the new NO-VERDICT clearance are only reachable on a
+    # hand-built reading (classify refuses a cut feed into PR-UNWITNESSED first): pin
+    # that a truncated NO-VERDICT reading answers None, not False.
+    assert dataclasses.replace(reading, truncated=True).congests_pr_apart_from(77) is None

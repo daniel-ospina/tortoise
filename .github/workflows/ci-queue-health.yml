@@ -397,15 +397,19 @@ jobs:
             # it — and it must not read as "PR CI is slow".
             echo "::warning::${state} — every PR-event run waiting was PROVED never dispatched: GitHub created the run and never created a single job for it, so no runner slot can ever serve them and they will leave on GitHub's own retention rather than by draining. This is NOT capacity, NOT a retryable read, and NOT a flood — the live PR queue is empty. Tracked by tortoise#12906."
           elif [ "$verdict" = "NO-VERDICT-WILL-ARRIVE" ]; then
-            # ⛔ NOT `OK` (#10647). Every aged, zero-job PR-event run left in the
-            # wait legs was PROVED unborn: a pending/requested-leg run with a MEASURED
-            # zero job count, no concurrency-group occupant on the same workflow+branch,
-            # and an untruncated read. Waiting cannot produce a verdict for them. Like
-            # `PR-NEVER-DISPATCHED`, there is no lever here: a rerun inherits the same
-            # state, and the only escape is an owner-side planner/queue fix or GitHub's
-            # own retention. `--max-unborn-probes` raises how many aged candidates one
+            # ⛔ NOT `OK` (#10647). One or more aged, zero-job PR-event runs on the
+            # pending/requested leg were PROVED unborn and EXCLUDED from the wait
+            # population: a MEASURED zero job count, no concurrency-group occupant on
+            # the same workflow+branch, and an untruncated read. Waiting cannot produce
+            # a verdict for THOSE runs. ⛔ NOT a universal claim about the wait legs:
+            # this verdict is ALSO emitted in the mixed shape where live waiters
+            # remain (OK is unavailable whenever unborn > 0) — the state line carries
+            # the live counts. There is no lever here: a rerun inherits the same state,
+            # and the only escape is an owner-side planner/queue fix or GitHub's own
+            # retention. `--max-unborn-probes` raises how many aged candidates one
             # reading probes (oldest first) so a large residue is named faster.
-            echo "::warning::${state} — every live PR-event run waiting was PROVED unborn: a pending/requested-leg run with ZERO job records, no concurrency-group occupant on its workflow+branch, past the calibrated age floor. Waiting cannot produce a verdict for them and this is NOT health — not OK, not a retryable read, not capacity."
+            no_verdict_n="$(python3 -c "import json; print(len(json.load(open('/tmp/ci-queue-health.json')).get('no_verdict_ids') or []))" 2>/dev/null || echo '?')"
+            echo "::warning::${state} — ${no_verdict_n} pending/requested-leg PR-event run(s) were PROVED unborn and excluded from the wait population (zero job records, no concurrency-group occupant on the same workflow+branch, past the calibrated age floor); waiting cannot produce a verdict for those runs. This is NOT health — not OK, not a retryable read, not capacity; any live wait is on the state line above."
           elif [ "$verdict" = "PR-UNWITNESSED" ]; then
             # ⛔ THE CAUSE IS READ FROM THE PAYLOAD'S OWN FLAG, NOT RE-DERIVED FROM COUNTS.
             # `PR-UNWITNESSED` has three causes on different dimensions and they take
