@@ -74,7 +74,6 @@ function targetKey(
   goalId,
   workId,
   workGroupBy,
-  spineId,
   spineFilterKey,
   decisionId,
   entityId,
@@ -92,7 +91,6 @@ function targetKey(
     goalId || '',
     workId || '',
     workGroupBy || '',
-    spineId || '',
     spineFilterKey || '',
     decisionId || '',
     entityId || '',
@@ -404,14 +402,12 @@ export function MapView({
       routeQuery.segment || '',
       routeQuery.owner || '',
       routeQuery.lifecycle || '',
-      routeQuery.drawer || '',
     ].join('|'),
     [
       routeQuery.product,
       routeQuery.segment,
       routeQuery.owner,
       routeQuery.lifecycle,
-      routeQuery.drawer,
     ],
   )
 
@@ -428,7 +424,6 @@ export function MapView({
       selectedGoalId,
       effectiveSelectedWorkId,
       workGroupBy,
-      selectedSpineId,
       spineFilterKey,
       selectedDecisionId,
       selectedEntityId,
@@ -462,7 +457,6 @@ export function MapView({
             null,
             null,
             workGroupBy,
-            null,
             spineFilterKey,
             targetDid,
             null,
@@ -512,7 +506,6 @@ export function MapView({
             targetGid,
             null,
             workGroupBy,
-            null,
             spineFilterKey,
             null,
             null,
@@ -577,7 +570,6 @@ export function MapView({
           null,
           null,
           workGroupBy,
-          null,
           spineFilterKey,
           null,
           null,
@@ -847,7 +839,6 @@ export function MapView({
     selectedGoalId,
     selectedWorkId,
     workGroupBy,
-    selectedSpineId,
     spineFilterKey,
     spineFilters.q,
     spineFilters.stage,
@@ -878,7 +869,6 @@ export function MapView({
       selectedGoalId,
       selectedWorkId,
       workGroupBy,
-      selectedSpineId,
       spineFilterKey,
       selectedDecisionId,
       selectedEntityId,
@@ -910,7 +900,6 @@ export function MapView({
     selectedGoalId,
     selectedWorkId,
     workGroupBy,
-    selectedSpineId,
     spineFilterKey,
     selectedDecisionId,
     selectedEntityId,
@@ -1029,9 +1018,12 @@ export function MapView({
       product: null,
       segment: null,
       owner: null,
+      drawer: null,
     }
+    dismissUndoToast()
     setGraphId(nextGraphId)
     setRouteQuery(clearedQuery)
+    setSpineFilters({ q: '', stage: null, contestedOnly: false })
     setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
@@ -1585,12 +1577,28 @@ export function MapView({
     [api, runWrite, dismissUndoToast, historyState.data?.entity?.id],
   )
 
+  const handleCloseHistory = useCallback(() => {
+    setHistoryState({ data: null, loading: false, error: '' })
+    if (routeQuery.drawer) {
+      const nextQuery = { ...routeQuery, drawer: null }
+      setRouteQuery(nextQuery)
+      const { activeKind, activeId } = activeRouteDescriptor()
+      syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
+    }
+  }, [routeQuery, activeRouteDescriptor, syncRoute, resolvedGraphId])
+
   // Deep-link `?drawer=supersession`: open the Inspector / History supersession
   // panel directly on the target item across Spine, Goals, Work, Decisions, Entity.
   const supersessionDrawerOpenedRef = useRef(null)
+  const prevDrawerRef = useRef(routeQuery.drawer)
   useEffect(() => {
+    const prevDrawer = prevDrawerRef.current
+    prevDrawerRef.current = routeQuery.drawer
     if (routeQuery.drawer !== 'supersession') {
       supersessionDrawerOpenedRef.current = null
+      if (prevDrawer === 'supersession') {
+        setHistoryState({ data: null, loading: false, error: '' })
+      }
       return
     }
     const targetId =
@@ -1744,7 +1752,7 @@ export function MapView({
           onApproveSupersession={handleApproveSupersession}
           onRejectSupersession={handleRejectSupersession}
           onRestoreSupersession={handleRestoreSupersession}
-          onClose={() => setHistoryState({ data: null, loading: false, error: '' })}
+          onClose={handleCloseHistory}
         />
       )
     }
@@ -1769,6 +1777,7 @@ export function MapView({
     handleApproveSupersession,
     handleRejectSupersession,
     handleRestoreSupersession,
+    handleCloseHistory,
   ])
 
   const selectedGoalObj = goals.find((g) => g.id === selectedGoalId) || null
@@ -2125,7 +2134,13 @@ export function MapView({
           }}
           onSelectCard={(cid) => {
             setSelectedSpineId(cid)
-            syncRoute('spine', cid)
+            if (routeQuery.drawer) {
+              const nextQuery = { ...routeQuery, drawer: null }
+              setRouteQuery(nextQuery)
+              syncRoute('spine', cid, resolvedGraphId, nextQuery)
+            } else {
+              syncRoute('spine', cid)
+            }
           }}
           onOpenHistory={handleOpenHistory}
           onOpenEntity={handleOpenEntity}
@@ -2303,7 +2318,7 @@ export function MapView({
           onApproveSupersession={handleApproveSupersession}
           onRejectSupersession={handleRejectSupersession}
           onRestoreSupersession={handleRestoreSupersession}
-          onClose={() => setHistoryState({ data: null, loading: false, error: '' })}
+          onClose={handleCloseHistory}
         />
       )}
 

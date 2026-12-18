@@ -5994,16 +5994,12 @@ def _classify_spine_bucket(
     return "products_features", None
 
 
-def _format_grounding_payload(
-    proj: Any,
-    node_id: str,
+def _format_grounding_dict(
+    raw_grounding: Mapping[str, Any],
     *,
-    visibility: ReadVisibilityPolicy | None = None,
+    locked_in: bool,
 ) -> dict[str, Any]:
-    """Compute plain-English 'How well-established' grounding payload (zero raw T0-T4/LLR/Staging)."""
-    from .probabilistic_supersession import fetch_node_grounding
-
-    raw_grounding, locked_in = fetch_node_grounding(proj, node_id, visibility=visibility)
+    """Format a computed structural grounding dict into the plain-English UI payload."""
     raw_stage = str(raw_grounding.get("stage") or "emerging").strip().lower()
     stage = "established" if raw_stage == "established" else "emerging"
     stage_label = "Established" if stage == "established" else "Emerging"
@@ -6056,6 +6052,133 @@ def _format_grounding_payload(
         "locked_in": bool(locked_in),
         "how_established_summary": how_summary,
     }
+
+
+def _format_grounding_payload(
+    proj: Any,
+    node_id: str,
+    *,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, Any]:
+    """Compute plain-English 'How well-established' grounding payload (zero raw T0-T4/LLR/Staging)."""
+    from .probabilistic_supersession import fetch_node_grounding
+
+    raw_grounding, locked_in = fetch_node_grounding(proj, node_id, visibility=visibility)
+    return _format_grounding_dict(raw_grounding, locked_in=locked_in)
+
+
+def _batch_compute_spine_grounding(
+    g: Any,
+    candidates: list[dict[str, Any]],
+    *,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, tuple[dict[str, Any], bool]]:
+    """Compute structural grounding for all candidate Spine IDs in O(1) fixed Cypher queries."""
+    from .ranking import compute_structural_grounding
+
+    if not candidates:
+        return {}
+
+    cand_ids = [c["id"] for c in candidates]
+    sources_by_id: dict[str, list[dict[str, Any]]] = {cid: [] for cid in cand_ids}
+    seen_sids_by_id: dict[str, set[str]] = {cid: set() for cid in cand_ids}
+
+    # 1. Direct :Source provenance (both directions, matching fetch_node_sources)
+    direct_src_rows = g.ro_query(
+        "MATCH (n)-[:references|extractedFrom]->(s:Source) "
+        "WHERE n.id IN $ids "
+        "RETURN DISTINCT n.id AS nid, coalesce(s.id, s.url) AS sid, properties(s) AS sp "
+        "UNION "
+        "MATCH (s:Source)-[:references]->(n) "
+        "WHERE n.id IN $ids "
+        "RETURN DISTINCT n.id AS nid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
+        params={"ids": cand_ids},
+    ).result_set
+    for nid, sid, sp in direct_src_rows:
+        snid = str(nid or "")
+        ssid = str(sid or "")
+        if snid not in sources_by_id or not ssid or ssid in seen_sids_by_id[snid]:
+            continue
+        if not _admit_node(visibility, ssid):
+            continue
+        seen_sids_by_id[snid].add(ssid)
+        props = dict(sp or {})
+        props.setdefault("id", ssid)
+        sources_by_id[snid].append(props)
+
+    # 2. Inbound claim :Source provenance
+    claim_src_rows = g.ro_query(
+        "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
+        "WHERE n.id IN $ids "
+        "MATCH (p)-[:references|extractedFrom]->(s:Source) "
+        "RETURN DISTINCT n.id AS nid, p.id AS pid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
+        params={"ids": cand_ids},
+    ).result_set
+    for nid, pid, sid, sp in claim_src_rows:
+        snid = str(nid or "")
+        spid = str(pid or "")
+        ssid = str(sid or "")
+        if snid not in sources_by_id or not ssid or ssid in seen_sids_by_id[snid]:
+            continue
+        if not _admit_node(visibility, spid) or not _admit_node(visibility, ssid):
+            continue
+        seen_sids_by_id[snid].add(ssid)
+        props = dict(sp or {})
+        props.setdefault("id", ssid)
+        sources_by_id[snid].append(props)
+
+    # 3. Cross-spine neighbor diversity (decisions, goals, distinct neighbor kinds)
+    decision_links: dict[str, int] = {cid: 0 for cid in cand_ids}
+    goal_links: dict[str, int] = {cid: 0 for cid in cand_ids}
+    neighbor_kinds: dict[str, set[str]] = {cid: set() for cid in cand_ids}
+    seen_nbrs: dict[str, set[str]] = {cid: set() for cid in cand_ids}
+
+    nbr_rows = g.ro_query(
+        "MATCH (n)-[r]-(m) "
+        "WHERE n.id IN $ids AND m.id IS NOT NULL AND m.id <> n.id "
+        "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
+        "RETURN DISTINCT n.id AS nid, m.id, labels(m), m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
+        params={"ids": cand_ids},
+    ).result_set
+    for nid, mid, lbls, okind, skind, pkind, ekind in nbr_rows:
+        snid = str(nid or "")
+        smid = str(mid or "")
+        if snid not in seen_nbrs or not smid or smid in seen_nbrs[snid]:
+            continue
+        if not _admit_node(visibility, smid):
+            continue
+        seen_nbrs[snid].add(smid)
+        lbl_set = set(lbls or ())
+        kind_raw = str(okind or skind or pkind or ekind or "").strip().lower()
+        if "Event" in lbl_set and (
+            kind_raw in ("decision", "core:decision", "decision_event")
+            or "decision" in kind_raw
+        ):
+            decision_links[snid] += 1
+        if kind_raw in ("goal", "core:goal") or kind_raw.endswith(":goal"):
+            goal_links[snid] += 1
+        if kind_raw:
+            neighbor_kinds[snid].add(kind_raw)
+        elif lbl_set:
+            neighbor_kinds[snid].add(sorted(lbl_set)[0])
+
+    out: dict[str, tuple[dict[str, Any], bool]] = {}
+    for cand in candidates:
+        cid = cand["id"]
+        raw_props = cand["raw_props"]
+        created = raw_props.get("createdAt")
+        updated = raw_props.get("updatedAt")
+        last_active = str(updated or created) if (updated or created) else None
+        locked_in = bool(raw_props.get("supersessionLockedIn"))
+        raw_grounding = compute_structural_grounding(
+            sources=sources_by_id[cid],
+            decision_links=decision_links[cid],
+            goal_links=goal_links[cid],
+            distinct_neighbor_kinds=len(neighbor_kinds[cid]),
+            last_active_at=last_active,
+        )
+        out[cid] = (raw_grounding, locked_in)
+    return out
 
 
 def business_spine_projection(
@@ -6113,16 +6236,38 @@ def business_spine_projection(
             goal_scope_ids = set()
         else:
             goal_scope_ids = {clean_goal_id}
-            g_rows = g.ro_query(
-                f"MATCH (g)-[r*1..2]-(m) WHERE g.id = $gid AND m.id IS NOT NULL "
+            g_rows_1 = g.ro_query(
+                f"MATCH (g)-[r]-(m) WHERE g.id = $gid AND m.id IS NOT NULL "
+                f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                 f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'm.')} "
                 f"AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:Source "
                 f"RETURN DISTINCT m.id",
                 params={"gid": clean_goal_id},
             ).result_set
-            for (mid,) in g_rows:
-                if mid and _admit_node(visibility, str(mid)):
-                    goal_scope_ids.add(str(mid))
+            for (m_id,) in g_rows_1:
+                if m_id and _admit_node(visibility, str(m_id)):
+                    goal_scope_ids.add(str(m_id))
+
+            g_rows_2 = g.ro_query(
+                f"MATCH (g)-[r1]-(mid)-[r2]-(m) "
+                f"WHERE g.id = $gid AND mid.id IS NOT NULL AND m.id IS NOT NULL AND m.id <> $gid "
+                f"AND NOT type(r1) IN [{_SKOS_REL_CYPHER}] "
+                f"AND NOT type(r2) IN [{_SKOS_REL_CYPHER}] "
+                f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'mid.')} "
+                f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'm.')} "
+                f"AND NOT mid:Concept AND NOT mid:ConceptScheme AND NOT mid:Tag AND NOT mid:Source "
+                f"AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:Source "
+                f"RETURN DISTINCT mid.id, m.id",
+                params={"gid": clean_goal_id},
+            ).result_set
+            for mid_id, m_id in g_rows_2:
+                if (
+                    mid_id
+                    and m_id
+                    and _admit_node(visibility, str(mid_id))
+                    and _admit_node(visibility, str(m_id))
+                ):
+                    goal_scope_ids.add(str(m_id))
 
     # Query candidate live/draft entities across Object & Subject (plus Document for brandGuide)
     rows = g.ro_query(
@@ -6139,7 +6284,7 @@ def business_spine_projection(
     if stage_filter not in ("emerging", "established"):
         stage_filter = ""
 
-    raw_cards: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
     for lbls, raw_props in rows:
@@ -6194,31 +6339,41 @@ def business_spine_projection(
             if needle not in haystack:
                 continue
 
-        grounding = _format_grounding_payload(proj, eid, visibility=visibility)
+        candidates.append({
+            "id": eid,
+            "raw_props": raw_props,
+            "layer": layer,
+            "raw_kind": raw_kind,
+            "kind_label": kind_label,
+            "name": name,
+            "description": description,
+            "status_norm": status_norm,
+        })
+
+    # Batch grounding signal collection in O(1) fixed Cypher queries (zero N+1 per-node queries).
+    groundings_by_id = _batch_compute_spine_grounding(g, candidates, visibility=visibility)
+
+    raw_cards: list[dict[str, Any]] = []
+    for cand in candidates:
+        eid = cand["id"]
+        raw_props = cand["raw_props"]
+        raw_grounding, locked_in = groundings_by_id[eid]
+        grounding = _format_grounding_dict(raw_grounding, locked_in=locked_in)
         if stage_filter and grounding["stage"] != stage_filter:
             continue
 
         supersession = read_visible_supersession_state(
-            proj, raw_props, visibility=visibility
+            proj,
+            raw_props,
+            visibility=visibility,
+            precomputed_grounding=(raw_grounding, locked_in),
         )
-        if supersession and supersession.get("new_id"):
-            cand_res = _ro_resolve_entity(g, str(supersession["new_id"]))
-            if cand_res is not None:
-                _clbls, cprops = cand_res
-                supersession = {
-                    **supersession,
-                    "new_title": str(
-                        cprops.get("name")
-                        or cprops.get("title")
-                        or cprops.get("content")
-                        or supersession["new_id"]
-                    ),
-                }
-
         if contested_only and (not supersession or supersession.get("band") == "settled"):
             continue
 
-        column_id, strip_id = _classify_spine_bucket(raw_kind, kind_label, layer)
+        column_id, strip_id = _classify_spine_bucket(
+            cand["raw_kind"], cand["kind_label"], cand["layer"]
+        )
         item_caps = resolve_item_capabilities(
             eid,
             can_write=can_write,
@@ -6228,14 +6383,14 @@ def business_spine_projection(
 
         raw_cards.append({
             "id": eid,
-            "name": name,
-            "title": name,
-            "description": description,
-            "layer": layer,
-            "kind_label": kind_label,
+            "name": cand["name"],
+            "title": cand["name"],
+            "description": cand["description"],
+            "layer": cand["layer"],
+            "kind_label": cand["kind_label"],
             "altitude": "spine",
-            "status": status_norm or "live",
-            "is_draft": status_norm == "draft",
+            "status": cand["status_norm"] or "live",
+            "is_draft": cand["status_norm"] == "draft",
             "column": column_id,
             "strip": strip_id,
             "grounding": grounding,
@@ -6266,6 +6421,30 @@ def business_spine_projection(
 
     page_cards = raw_cards[off : off + cap]
     truncated = (off + len(page_cards)) < total_count
+
+    # Batch supersession candidate title lookup in a single IN $cand_ids query.
+    sup_cand_ids = sorted({
+        str(c["supersession"]["new_id"])
+        for c in page_cards
+        if isinstance(c.get("supersession"), Mapping) and c["supersession"].get("new_id")
+    })
+    if sup_cand_ids:
+        cand_title_rows = g.ro_query(
+            "MATCH (c) WHERE c.id IN $cand_ids "
+            "RETURN c.id, c.name, c.title, c.content",
+            params={"cand_ids": sup_cand_ids},
+        ).result_set
+        cand_titles: dict[str, str] = {}
+        for cid, cname, ctitle, ccontent in cand_title_rows:
+            scid = str(cid or "")
+            if scid:
+                cand_titles[scid] = str(cname or ctitle or ccontent or scid)
+        for card in page_cards:
+            sup = card.get("supersession")
+            if isinstance(sup, Mapping) and sup.get("new_id"):
+                new_id = str(sup["new_id"])
+                if new_id in cand_titles:
+                    card["supersession"] = {**sup, "new_title": cand_titles[new_id]}
 
     # Populate cross-column Spine neighbors in a single batched ro_query (zero hairball at rest;
     # frontend uses `neighbors` for hover/click-to-trace).

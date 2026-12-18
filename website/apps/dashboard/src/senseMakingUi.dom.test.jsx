@@ -11,6 +11,7 @@ import {
   GoalCascadeCard,
   EntitySummaryCard,
 } from './sense-making-ui/index.js'
+import { MapView } from './MapView.jsx'
 
 afterEach(() => {
   cleanup()
@@ -1079,5 +1080,155 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(restoreBtn.disabled).toBe(false)
     fireEvent.click(restoreBtn)
     expect(onRestore).toHaveBeenCalledWith('prod-1', expect.objectContaining({ id: 'prod-1' }))
+  })
+
+  test('renders column and strip pagination totals (col.total / strip.total) when total > items.length', () => {
+    const paginated = makeSpineFixture({ canPromote: true })
+    paginated.columns[0].total = 17
+    paginated.strips[0].total = 9
+    const { container } = render(<BusinessSpineView spineData={paginated} />)
+    const colBadge = container.querySelector('[data-spine-column="markets_segments"] .sm-spine-column-header .sm-pill')
+    const stripBadge = container.querySelector('[data-spine-strip="marketing_positioning"] .sm-spine-strip-toggle .sm-pill')
+    expect(colBadge?.textContent).toBe('17')
+    expect(stripBadge?.textContent).toBe('9')
+  })
+
+  test('MapView clears sticky ?drawer=supersession on close/Back/graph-switch and avoids Spine refetch on card click', async () => {
+    const spineFixture = makeSpineFixture({ canPromote: true })
+    const historyPayload = {
+      entity: { id: 'archived-1', title: 'Archived Positioning', kind_label: 'Product', status: 'superseded' },
+      capabilities: { can_write: true, can_promote: true, can_writeback: false },
+      grounding: {
+        stage: 'established',
+        stage_label: 'Established',
+        distinct_sources: 3,
+        decision_links: 1,
+        goal_links: 1,
+        freshness_label: 'Active recently',
+        how_established_summary: 'Backed by 3 independent sources, 1 decision, and 1 goal',
+      },
+      supersession: {
+        transition_id: 'sup:archived-1->prod-1',
+        old_id: 'archived-1',
+        new_id: 'prod-1',
+        new_title: 'Living Operating Model',
+        band: 'settled',
+        band_label: 'Settled',
+        locked_in: true,
+      },
+      sources: [],
+      revisions: [],
+      readings: [],
+      confidence_history: [],
+    }
+
+    let spineFetchCount = 0
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      const jsonResp = (body, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      if (init.method === 'POST' && s.includes('/supersessions/') && s.includes('/approve')) {
+        return jsonResp({ status: 'approved', locked_in: true })
+      }
+      if (s.includes('/sense-making/spine')) {
+        spineFetchCount += 1
+        return jsonResp(spineFixture)
+      }
+      if (s.includes('/sense-making/entities/archived-1/history')) {
+        return jsonResp(historyPayload)
+      }
+      if (s.includes('/sense-making/goals')) {
+        return jsonResp({ goals: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions')) {
+        return jsonResp({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds')) {
+        return jsonResp({ connected: [], catalog: [] })
+      }
+      return jsonResp({}, 200)
+    })
+
+    const graphs = [
+      { graph_id: 'default', name: 'Default', is_default: true },
+      { graph_id: 'eng', name: 'Engineering' },
+    ]
+
+    const onNavigateHash = vi.fn((h) => {
+      window.location.hash = h
+    })
+    window.location.hash = '#/map/spine/archived-1?drawer=supersession'
+    const { rerender, container } = render(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'archived-1', graphId: 'default', drawer: 'supersession' }}
+      />,
+    )
+
+    // 1. Deep-link ?drawer=supersession on archived item opens HistoryDrawer
+    await waitFor(() => expect(screen.getByRole('button', { name: /Restore as active/i })).toBeTruthy())
+    const initialSpineFetches = spineFetchCount
+
+    // 2. Closing HistoryDrawer clears ?drawer=supersession from URL hash
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull())
+    expect(window.location.hash).not.toContain('drawer=supersession')
+
+    // 3. Clicking a Spine card to inspect/trace does NOT trigger a /v1/sense-making/spine refetch
+    const prodBtn = container.querySelector('[data-spine-id="prod-1"]')
+    expect(prodBtn).toBeTruthy()
+    fireEvent.click(prodBtn)
+    await waitFor(() => expect(screen.getByRole('button', { name: /Approve & Lock In/i })).toBeTruthy())
+    expect(spineFetchCount).toBe(initialSpineFetches)
+
+    // 4. Approve & Lock In shows undo toast; switching graphs dismisses undo toast & clears drawer/filters
+    fireEvent.click(screen.getByRole('button', { name: /Approve & Lock In/i }))
+    await waitFor(() => expect(screen.getByText(/Update locked in for/i)).toBeTruthy())
+
+    // Sync parent route to prod-1 (mirroring main.jsx updating initialRoute from onNavigateHash),
+    // then navigate to ?drawer=supersession on archived-1 and simulate browser Back button.
+    rerender(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'prod-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    rerender(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'archived-1', graphId: 'default', drawer: 'supersession' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: /Restore as active/i })).toBeTruthy())
+
+    // Simulate browser Back button removing ?drawer=supersession
+    rerender(
+      <MapView
+        orgId="org-w3a"
+        graphs={graphs}
+        fetchImpl={fetchMock}
+        onNavigateHash={onNavigateHash}
+        initialRoute={{ kind: 'spine', id: 'archived-1', graphId: 'default', drawer: null }}
+      />,
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull())
+
+    // Switch graph via graph selector: undo toast must be dismissed and URL must not keep drawer=supersession
+    const graphSelect = screen.getByLabelText(/Active graph/i)
+    fireEvent.change(graphSelect, { target: { value: 'eng' } })
+    await waitFor(() => expect(screen.queryByText(/Update locked in for/i)).toBeNull())
+    expect(window.location.hash).not.toContain('drawer=supersession')
   })
 })

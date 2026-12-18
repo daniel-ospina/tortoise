@@ -268,7 +268,7 @@ export function BusinessSpineView({
                   >
                     <header className="sm-spine-column-header">
                       <h3 className="sm-spine-column-title">{col.label}</h3>
-                      <span className="sm-pill sm-pill-xs dim">{colItems.length}</span>
+                      <span className="sm-pill sm-pill-xs dim">{col.total ?? colItems.length}</span>
                     </header>
                     <div className="sm-spine-column-cards">
                       {colItems.length === 0 ? (
@@ -320,7 +320,7 @@ export function BusinessSpineView({
                       <span className="sm-spine-strip-title">
                         {isOpen ? '▾' : '▸'} {strip.label}
                       </span>
-                      <span className="sm-pill sm-pill-xs dim">{stripItems.length}</span>
+                      <span className="sm-pill sm-pill-xs dim">{strip.total ?? stripItems.length}</span>
                     </button>
                     {isOpen && (
                       <div className="sm-spine-strip-cards">

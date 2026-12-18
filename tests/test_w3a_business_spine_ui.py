@@ -269,3 +269,47 @@ def test_spine_canonical_url_and_history_grounding_parity(tmp_path: Path, monkey
         assert hist["entity"]["grounding"]["stage"] == "established"
     finally:
         sdk.close()
+
+
+def test_spine_goal_filter_non_interference_hides_two_hop_via_restricted_intermediate(
+    tmp_path: Path,
+) -> None:
+    """#16596 / perm-d7 non-interference: a Spine node reachable from a Goal ONLY
+    through a hidden intermediate node MUST NOT be admitted when visibility excludes
+    the intermediate node."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3a_goal_scope.db"), namespace="w3a_goal_scope")
+    try:
+        goal_id = sdk.create_entity("object", "Expand Enterprise ARR", objectKind="core:goal")[
+            "node"
+        ]["id"]
+        direct_prod = sdk.create_entity(
+            "object", "Direct Spine Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        hidden_mid = sdk.create_entity(
+            "object", "Restricted Initiative", objectKind="core:Project"
+        )["node"]["id"]
+        two_hop_prod = sdk.create_entity(
+            "object", "Two-Hop Spine Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+
+        sdk.link_entities("addresses", direct_prod, goal_id)
+        sdk.link_entities("addresses", hidden_mid, goal_id)
+        sdk.link_entities("related", hidden_mid, two_hop_prod)
+
+        # Full visibility: both direct and 2-hop products are in goal scope.
+        full_vis = _StaticVisibility(frozenset({goal_id, direct_prod, hidden_mid, two_hop_prod}))
+        full_res = business_spine_projection(sdk, goal_id=goal_id, visibility=full_vis)
+        full_ids = {c["id"] for c in full_res["items"]}
+        assert direct_prod in full_ids
+        assert two_hop_prod in full_ids
+
+        # Restricted visibility excluding `hidden_mid`: `two_hop_prod` MUST NOT be admitted!
+        restricted_vis = _StaticVisibility(frozenset({goal_id, direct_prod, two_hop_prod}))
+        restricted_res = business_spine_projection(
+            sdk, goal_id=goal_id, visibility=restricted_vis
+        )
+        restricted_ids = {c["id"] for c in restricted_res["items"]}
+        assert direct_prod in restricted_ids
+        assert two_hop_prod not in restricted_ids
+    finally:
+        sdk.close()
