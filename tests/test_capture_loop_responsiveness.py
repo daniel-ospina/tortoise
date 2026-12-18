@@ -2984,11 +2984,12 @@ class _SessionAliveAnswered:
     def __init__(self, alive: bool):
         self.result_set = [[1 if alive else 0]]
 
-#: The thread-name prefix `_run_off_loop(_CAPTURE_EXECUTOR, …)` gives its
-#: workers. The tail must be observed ON one of these, not merely off
-#: `MainThread`: the shared default executor (`asyncio_N`) is the #3060
-#: starvation the dedicated pool exists to prevent.
-_CAPTURE_POOL_PREFIX = "capture-extract"
+#: The thread-name prefixes the dedicated capture pools give their workers
+#: (`_CAPTURE_EXECUTOR` and, for record-phase writes, `_CAPTURE_WRITE_EXECUTOR`).
+#: The tail must be observed ON one of these, not merely off `MainThread`: the
+#: shared default executor (`asyncio_N`) is the #3060 starvation the dedicated
+#: pool exists to prevent.
+_CAPTURE_POOL_PREFIXES = ("capture-extract", "tortoise-capture-write")
 
 #: Statements the fixture must issue MORE THAN ONCE, matched by EXACT equality
 #: on the whitespace-normalised cypher.
@@ -3100,19 +3101,19 @@ def test_the_capture_post_write_tail_never_runs_on_the_event_loop(
     mispooled = [
         f"{label}: ran on {name!r}"
         for name, c, _d in records
-        if not str(name).startswith(_CAPTURE_POOL_PREFIX)
+        if not str(name).startswith(_CAPTURE_POOL_PREFIXES)
         for needle, label in _CAPTURE_TAIL_STATEMENTS.items()
         if needle in c
     ]
     mispooled += [
         f"session-alive probe: ran on {name!r}"
         for name, c, _d in records
-        if not str(name).startswith(_CAPTURE_POOL_PREFIX) and c == _SESSION_ALIVE
+        if not str(name).startswith(_CAPTURE_POOL_PREFIXES) and c == _SESSION_ALIVE
     ]
     assert not mispooled, (
         "the capture's post-write tail ran off the event loop but NOT on the "
         f"capture pool (expected every tail statement on a "
-        f"`{_CAPTURE_POOL_PREFIX}*` thread). The shared default executor's "
+        f"`{_CAPTURE_POOL_PREFIXES}*` thread). The shared default executor's "
         "workers are what every other `to_thread` caller waits behind, so a long "
         "or stalled tail there starves them — `_run_off_loop(_CAPTURE_EXECUTOR, "
         "…)` is the seam (#3060):\n  " + "\n  ".join(mispooled))
@@ -3257,14 +3258,14 @@ def _assert_the_sweep_never_runs_on_the_loop(records, *, arm: str,
     mispooled = [
         f"{label}: ran on {name!r}"
         for name, c, _d in records
-        if not str(name).startswith(_CAPTURE_POOL_PREFIX)
+        if not str(name).startswith(_CAPTURE_POOL_PREFIXES)
         for needle, label in _SWEEP_STATEMENTS.items()
         if needle in c
     ]
     assert not mispooled, (
         f"the capture's delete-race orphan sweep ({arm} arm) ran off the "
         "event loop but NOT on the capture pool (expected a "
-        f"`{_CAPTURE_POOL_PREFIX}*` thread):\n  " + "\n  ".join(mispooled))
+        f"`{_CAPTURE_POOL_PREFIXES}*` thread):\n  " + "\n  ".join(mispooled))
 
 
 def test_the_delete_race_sweep_never_runs_on_the_event_loop(
@@ -3991,7 +3992,8 @@ def test_the_receipt_write_runs_on_the_capture_pool(client, monkeypatch):
     assert seen, (
         "the receipt write never ran — this row watches a leg that did not "
         "execute, so it would prove nothing (the capture path changed?)")
-    on_loop = [name for name in seen if not str(name).startswith(_CAPTURE_POOL_PREFIX)]
+    on_loop = [name for name in seen
+               if not str(name).startswith(_CAPTURE_POOL_PREFIXES)]
     assert not on_loop, (
         "the capture receipt write ran on "
         f"{on_loop} — it is a registry/jsonb CAS and parks the single "
