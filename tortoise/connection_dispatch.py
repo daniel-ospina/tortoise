@@ -1434,6 +1434,40 @@ _POSSESSIVE_PART_HEADS: frozenset[str] = frozenset({
     "platform",
 })
 
+#: Adjectives allowed between a possessive and its head noun ("Harbor's own
+#: features", "Harbor's core capabilities").
+_POSSESSIVE_MODIFIERS: frozenset[str] = frozenset({
+    "own", "core", "key", "main", "primary", "secondary", "new", "full",
+    "entire", "complete", "basic", "standard", "existing", "current",
+    "latest", "major", "minor", "critical", "important", "various",
+    "multiple", "other", "public", "internal", "shared", "common",
+})
+
+#: Function words/adverbs allowed between a verb cue's subject and the cue
+#: ("Harbor also contains", "Harbor has long contained" would over-allow; only
+#: neutral fillers here). Anything else between anchor and cue is a different
+#: subject ("Harbor documentation states the platform includes …").
+_SUBJECT_FILLER: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "has", "have",
+    "had", "do", "does", "did", "will", "would", "can", "could", "may",
+    "might", "must", "shall", "should", "also", "clearly", "usually",
+    "often", "actually", "directly", "still", "now", "then", "only",
+    "always", "never", "not", "no", "just", "already", "generally",
+    "typically", "simply", "currently", "commonly", "largely", "mostly",
+    "the", "a", "an",
+})
+
+#: Prepositions/participles that place the container inside a modifying NP,
+#: not as the clause subject ("the alternative to Harbor contains …", "the
+#: teams using Harbor include …").
+_PREP_BEFORE_CONTAINER: frozenset[str] = frozenset({
+    "to", "using", "behind", "of", "in", "with", "for", "from", "at",
+    "on", "by", "about", "against", "inside", "within", "into",
+    "including", "across", "over", "under", "near", "via", "through",
+    "during", "after", "before", "along", "around", "beyond", "between",
+    "among", "per", "as",
+})
+
 
 _ANTECEDENT_SKIP: frozenset[str] = frozenset({
     "a", "an", "the", "of", "to", "in", "on", "for", "with", "by",
@@ -1469,8 +1503,10 @@ def _crosses_relative(tokens: Sequence[str], a: int, b: int,
                 p -= 1
             if p >= 0 and _anchor_matches(tokens[p], anchor_tokens):
                 continue
-            if (p >= 1 and tokens[p - 1] in {
-                    "a", "an", "the", "is", "are", "was", "were"}):
+            if p >= 1 and tokens[p - 1] in {"is", "are", "was", "were"}:
+                continue
+            if (p >= 2 and tokens[p - 1] in {"a", "an", "the"}
+                    and tokens[p - 2] in {"is", "are", "was", "were"}):
                 continue
             return True
         if (len(token) > 4 and token.endswith("ing")
@@ -1497,11 +1533,14 @@ def _anchors_at(tokens: Sequence[str],
     part/collection head ("Harbor's features", not "Harbor's competitors")."""
     out: list[int] = []
     for i, token in enumerate(tokens):
-        if token in wanted or (
-                token.endswith("'s") and token[:-2] in wanted
-                and i + 1 < len(tokens)
-                and tokens[i + 1] in _POSSESSIVE_PART_HEADS):
+        if token in wanted:
             out.append(i)
+        elif token.endswith("'s") and token[:-2] in wanted:
+            k = i + 1
+            while k < len(tokens) and tokens[k] in _POSSESSIVE_MODIFIERS:
+                k += 1
+            if k < len(tokens) and tokens[k] in _POSSESSIVE_PART_HEADS:
+                out.append(i)
     return out
 
 
@@ -1509,6 +1548,18 @@ def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
     out = set(tokens)
     out.update(t[:-2] for t in tokens if t.endswith("'s"))
     return out
+
+
+def _subject_span_ok(tokens: Sequence[str], index: int, j: int,
+                     container_tokens: frozenset[str]) -> bool:
+    """Is the container at ``j`` the verb cue's grammatical SUBJECT?"""
+    if j > 0 and tokens[j - 1] in _PREP_BEFORE_CONTAINER:
+        return False
+    between = tokens[j + 1:index]
+    if any(t in _RELATIVE_MARKERS for t in between):
+        return not _crosses_relative(tokens, j, index, container_tokens)
+    allowed = _SUBJECT_FILLER | _POSSESSIVE_PART_HEADS | _POSSESSIVE_MODIFIERS
+    return all(t in allowed for t in between)
 
 
 def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
@@ -1666,9 +1717,32 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     container_before = any(
                         0 <= index - j <= 8
                         and not _contrast_before(tokens, j)
-                        and not _crosses_relative(tokens, j, index,
-                                                  container_tokens)
+                        and _subject_span_ok(tokens, index, j,
+                                             container_tokens)
                         for j in container_at)
+                    # Passive locative fronting ("In Harbor, Quickstart is
+                    # included"): container inside the locative PP before the
+                    # part, with a passive auxiliary between part and cue.
+                    passive_fronted = (
+                        token in {"included", "contained", "comprised"}
+                        and any(
+                            0 <= index - j <= 8
+                            and j > 0
+                            and tokens[j - 1] in {
+                                "in", "inside", "within", "on", "at"}
+                            and not _contrast_before(tokens, j)
+                            and any(
+                                j < p < index
+                                and all(
+                                    t in {"is", "are", "was", "were", "be",
+                                          "been", "being"}
+                                    for t in tokens[p + 1:index])
+                                for p in part_at)
+                            for j in container_at))
+                    subject_it = (
+                        own_item and index > 0
+                        and tokens[index - 1] in {"it", "itself"}
+                        and container_present)
                     part_after_at = [j for j in part_at
                                      if 0 < j - index <= 8
                                      and not _contrast_between(tokens, index, j)
@@ -1680,7 +1754,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     # Quickstart include it" / "Harbor, like Quickstart,
                     # includes it" are not Harbor containing Quickstart.
                     anaphor_ok = anaphor and not (part_present and not part_after)
-                    if container_before and (part_after or anaphor_ok):
+                    if (container_before or passive_fronted or subject_it) \
+                            and (part_after or anaphor_ok or passive_fronted):
                         return token
                 else:
                     # Prepositional cues take the container as their IMMEDIATE
@@ -2133,16 +2208,24 @@ _CONDITIONAL_STARTERS: frozenset[str] = frozenset({
 def _looks_like_verb(token: str, tokens: Sequence[str], i: int) -> bool:
     """Broad finite-verb signal for a conjunct follower: known auxiliaries /
     cues plus ordinary 3rd-person, past and participial endings ("provides",
-    "handles", "generated"). A final `-s` word, or one after a preposition /
-    determiner, is a plural noun ("for teams", "in all tiers")."""
+    "handles", "generated"). A final `-s` word, one after a preposition /
+    determiner, or a part/collection head ("Quickstart features designed") is
+    a noun, not a finite verb."""
     if token in _CLAUSE_VERB_HINTS or token in _CONTAINMENT_VERB_CUES:
         return True
-    if len(token) >= 4 and token.endswith(("ed", "ing")):
-        return True
-    return (len(token) >= 4 and token.endswith("s")
-            and not token.endswith(("ss", "'s"))
-            and i + 1 < len(tokens)
-            and (i == 0 or tokens[i - 1] not in _BEFORE_NOUN_S))
+    if token in _POSSESSIVE_PART_HEADS:
+        return False
+    nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+    if len(token) >= 4 and token.endswith("ed"):
+        return nxt not in {"for", "by", "in", "of", "with", "to", "from",
+                           "at", "on", "that", "which"}
+    if len(token) >= 4 and token.endswith("ing"):
+        return nxt not in _POSSESSIVE_PART_HEADS
+    return bool(len(token) >= 4 and token.endswith("s")
+                and not token.endswith(("ss", "'s"))
+                and nxt is not None
+                and (i == 0 or (tokens[i - 1] not in _BEFORE_NOUN_S
+                                and not tokens[i - 1].endswith("s"))))
 
 
 #: Tokens that open a leading subordinate / adjunct phrase closed by a comma
@@ -2186,7 +2269,8 @@ def _split_clauses(chunk: str) -> list[str]:
                 left_tokens & (CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED))
         elif bare == ",":
             left = _raw_token_seq(clauses[-1])
-            if not left:
+            if not left or (left[0] in {"in", "inside", "within"}
+                            and len(left) <= 2):
                 split = False
             elif left[0] in _CONDITIONAL_STARTERS:
                 # A reduced adjunct ("Once installed", "When configured") is
