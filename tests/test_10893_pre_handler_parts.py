@@ -810,7 +810,7 @@ def authenticated_mcp(tmp_path, monkeypatch):
 def _json_response_mounted_mcp(tmp_path, monkeypatch):
     """The mounted authenticated app in FastMCP's one-response JSON mode.
 
-    The locked FastMCP 4.2.7 transport factory reads
+    The locked FastMCP 4.2.9 transport factory reads
     ``fastmcp.settings.json_response`` when ``http_app`` is given no explicit
     option, so the process setting is selected BEFORE the app is constructed
     and restored on every exit — normal or error.
