@@ -989,6 +989,13 @@ def collector_file_measurements(logs_dir: Path) -> dict[str, dict]:
     Deriving the label from `source` is also the rule this whole module is about:
     an artifact that is PRESENT is not an artifact that was READ (the
     `--allow-window-only` refusal one level up makes the same distinction).
+
+    …and `census_covered` (#10035): whether a JUnit census covered the FILE AT
+    ALL — an independent question from `source`, which names the reading that
+    won. A file the census read at 5.43 s whose window total was 7.02 s has
+    `source == top-15` and `census_covered == True`; `main` builds `uncorroborated`
+    from this field (never from `source`), and `render_refreshed_manifest` refuses
+    a window-only reading as a weight.
     """
     out: dict[str, dict] = {}
     for log_path in sorted(Path(logs_dir).rglob("*.log")):
@@ -1082,10 +1089,13 @@ def collector_file_measurements(logs_dir: Path) -> dict[str, dict]:
               file=sys.stderr)
     elif out and len(junit_covered) < len(out):
         # The remainder is NOT all window-derived: a key the sweep never sampled is
-        # CARRIED FORWARD by the bridge, so name the three sources, not two.
+        # CARRIED FORWARD by the bridge, so name the three sources, not two. The
+        # window-only readings among them are REFUSED as weights by the renderer
+        # (`uncorroborated`, #10035) — the row keeps its prior value.
         print(f"::notice::junit census supplied {len(junit_covered)} of "
               f"{len(out)} measured files; the rest came from the "
-              "--durations window or were carried forward from the committed map",
+              "--durations window (refused as a weight, the row keeps its prior "
+              "value) or were carried forward from the committed map",
               file=sys.stderr)
     return out
 
@@ -3075,6 +3085,19 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
     # file with no duration yet is added below instead of refusing the whole
     # refresh (#4364).
     resolved = _resolve_to_manifest_keys(weights, classified_keys)
+    # The coverage witness is keyed by MEASURED path (that is what the collector
+    # supplies), and the rows are keyed by MANIFEST key — so it is put through the
+    # SAME resolution, which is what makes it impossible for a witness to describe
+    # one file while the weight it guards came from another (the #6092 F3 shape).
+    # Resolution is EXACT-PATH identity (`_resolve_to_manifest_keys` never picks a
+    # key by basename), so a measured path that resolves IS its own manifest key.
+    # Running it here is not decoration: it holds the witness to the same
+    # fail-closed registration rule as the weights, instead of quietly guarding a
+    # row the weights did not resolve to.
+    coverage_by_key: dict[str, tuple[int, int]] = {}
+    if coverage:
+        _resolve_to_manifest_keys({path: 0.0 for path in coverage}, classified_keys)
+        coverage_by_key = dict(coverage)
     # #10035: the same resolution the coverage witness goes through — a
     # corroboration set keyed differently from the rows would guard a file while
     # the weight came from another. Computed BEFORE the pin loop below, because
@@ -3106,25 +3129,25 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
         # through the pin. The pair now carries a corroborated weight on both
         # rows, so the corroboration hold no longer applies to either. One-sided
         # propagation when only ONE side is measured stays #12979.
-        candidate = max(
-            ([resolved[pinned]] if pinned_ok else [])
-            + ([resolved[sibling]] if sibling_ok else []))
+        candidates = ([(resolved[pinned], pinned)] if pinned_ok else []) \
+            + ([(resolved[sibling], sibling)] if sibling_ok else [])
+        candidate, source_key = max(candidates)
         resolved[pinned] = resolved[sibling] = candidate
         uncorroborated_by_key.discard(pinned)
         uncorroborated_by_key.discard(sibling)
-    # The coverage witness is keyed by MEASURED path (that is what the collector
-    # supplies), and the rows are keyed by MANIFEST key — so it is put through the
-    # SAME resolution, which is what makes it impossible for a witness to describe
-    # one file while the weight it guards came from another (the #6092 F3 shape).
-    # Resolution is EXACT-PATH identity (`_resolve_to_manifest_keys` never picks a
-    # key by basename), so a measured path that resolves IS its own manifest key.
-    # Running it here is not decoration: it holds the witness to the same
-    # fail-closed registration rule as the weights, instead of quietly guarding a
-    # row the weights did not resolve to.
-    coverage_by_key: dict[str, tuple[int, int]] = {}
-    if coverage:
-        _resolve_to_manifest_keys({path: 0.0 for path in coverage}, classified_keys)
-        coverage_by_key = dict(coverage)
+        # The pair carries ONE reading — the candidate's — so BOTH rows are
+        # judged against ITS coverage witness. Leaving each row on its own
+        # witness let one side hold while the other adopted candidate, emitting
+        # a SPLIT pair the new gate refuses and turning a valid sweep into a
+        # refusal (#10035 review, P2).
+        if coverage is not None:
+            witness = coverage_by_key.get(source_key)
+            if witness is None:
+                coverage_by_key.pop(pinned, None)
+                coverage_by_key.pop(sibling, None)
+            else:
+                coverage_by_key[pinned] = witness
+                coverage_by_key[sibling] = witness
     floors = _declared_floors(manifest_text)
     kept_as_lower_bound = 0
     kept_at_declared_cap = 0
@@ -3291,6 +3314,12 @@ def render_refreshed_manifest(manifest_text: str, weights: dict[str, float],
             # (`…; was 42.4`) is the surviving value's provenance and stays
             # (#9134 review, P2).
             tail = _strip_prior_held_basis(tail)
+            if uncorroborated is not None and key in uncorroborated_by_key:
+                # #10035 review: a NEW key registered at the flat default carries
+                # the standalone `no junit census reading covers this file` note;
+                # this sweep's basis re-states that reason, so the standalone
+                # sentence would duplicate it inside the same note.
+                tail = _strip_corroboration_claim(tail)
             if at_declared_cap:
                 # A CAP states the same rule whichever direction was refused, so the
                 # sentence is chosen by the DECLARATION. It also keeps the committed
@@ -3670,12 +3699,14 @@ def _manifest_of(manifest_text: str) -> dict:
 def validate_refreshed_manifest(manifest_text: str) -> list[str]:
     """The DURATION subset of `--integrity`'s checks over the NEW text.
 
-    Runs `cs.duration_issues` + `cs.duration_coverage_issues` — this is where
-    the 0.90 coverage floor lives, on the RESULTING manifest rather than on the
-    partial collector projection. PURE and repo-independent, so a synthetic
-    fixture manifest can use it; it is deliberately NOT the whole gate, and a
-    caller that trusts it alone would accept a refresh that tilts the pack
-    (see :func:`integrity_problems`, which `refresh_durations` also runs).
+    Runs `cs.duration_issues` + `cs.duration_coverage_issues` + the two #10035
+    PROSE invariants (`cs.flat_default_claim_issues`, `cs.held_equal_pin_issues`)
+    — this is where the 0.90 coverage floor lives, on the RESULTING manifest
+    rather than on the partial collector projection. PURE and repo-independent,
+    so a synthetic fixture manifest can use it; it is deliberately NOT the whole
+    gate, and a caller that trusts it alone would accept a refresh that tilts
+    the pack (see :func:`integrity_problems`, which `refresh_durations` also
+    runs).
     """
     import ci_selection as cs
 

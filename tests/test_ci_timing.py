@@ -7182,6 +7182,33 @@ def test_refresh_refuses_a_map_whose_held_equal_pin_the_render_split(
     assert mm_rows["test_pinned.py"] == mm_rows["test_measured.py"] == 25.0, mm_rows
     assert ci_timing.validate_refreshed_manifest(mirror_mixed) == []
 
+    # A pair re-basing to a LOWER candidate is judged against the CANDIDATE's
+    # coverage witness on BOTH rows: a per-row witness held one side and the gate
+    # refused the resulting SPLIT pair (#10035 review, P2).
+    pinned_manifest = _HELD_EQUAL_PIN_MANIFEST.replace("10.0", "100.0")
+    pair_adopt, _ = ci_timing.render_refreshed_manifest(
+        pinned_manifest, {"test_measured.py": 25.0, "test_pinned.py": 8.0},
+        "2026-10-26T00:00:00Z",
+        coverage={"test_pinned.py": (10, 10), "test_measured.py": (15, 40)},
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    pair_adopt_rows = yaml.safe_load(pair_adopt)["durations"]
+    assert pair_adopt_rows["test_pinned.py"] == pair_adopt_rows["test_measured.py"] == 8.0, (
+        pair_adopt_rows)
+    assert ci_timing.validate_refreshed_manifest(pair_adopt) == []
+    # …and when the WINNING reading is not provable, BOTH sides keep their prior
+    # value — never one adopting and the other holding.
+    pair_hold, _ = ci_timing.render_refreshed_manifest(
+        pinned_manifest, {"test_measured.py": 25.0, "test_pinned.py": 8.0},
+        "2026-10-26T00:00:00Z",
+        coverage={"test_pinned.py": (5, 10), "test_measured.py": (15, 40)},
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    pair_hold_rows = yaml.safe_load(pair_hold)["durations"]
+    assert pair_hold_rows["test_pinned.py"] == pair_hold_rows["test_measured.py"] == 100.0, (
+        pair_hold_rows)
+    assert ci_timing.validate_refreshed_manifest(pair_hold) == []
+
 
 _STALE_FLAT_DEFAULT_CLAIM_MANIFEST = """\
 surfaces:
@@ -7479,6 +7506,12 @@ def test_an_uncorroborated_row_states_one_basis_and_a_later_census_cuts_it(
     assert "2026-10-26" not in held_row, held_row  # prior held basis pruned
     assert yaml.safe_load(second)["durations"]["test_held.py"] == 9.0
     assert yaml.safe_load(second)["durations"]["test_new.py"] == 2.0
+    # the newly-registered row's standalone corroboration note is not duplicated
+    # by the held basis this sweep appends (#10035 review, P2).
+    new_row = next(ln for ln in second.splitlines()
+                   if ln.strip().startswith("test_new.py:"))
+    assert new_row.lower().count("no junit census reading cover") == 1, new_row
+    assert new_row.count("kept 2.0") == 1, new_row
 
     # A census-backed sweep later happens: the rows are ADOPTED and neither
     # corroboration sentence survives beside the new basis.
