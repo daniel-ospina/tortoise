@@ -1198,7 +1198,7 @@ def _default_connect(dsn: str, *,
 #: IDLENESS, never on connections — a cache miss opens a fresh connection and a
 #: write is never delayed or refused for want of a pooled one, so a burst is
 #: slower (it connects) instead of failing.
-RECORD_POOL_MAX_CONNECTIONS = 2
+RECORD_POOL_MAX_CONNECTIONS = 12
 
 #: How many DSN BUCKETS may hold idle handles at once. `RECORD_POOL_MAX_CONNECTIONS`
 #: is per bucket, so without this a process that re-arms the DSN (a rotating
@@ -2236,6 +2236,8 @@ class RecordWriter:
         allocate: bool = False,
         carried_positions: bool = False,
         defer_seed_mark: bool = True,
+        statement_timeout_ms: int | None = None,
+        lock_timeout_ms: int | None = None,
     ) -> RecordWrite:
         """Apply `records` to the record, on a transaction the CALLER owns.
 
@@ -2318,6 +2320,26 @@ class RecordWriter:
                 "allocate=True and position=False are contradictory: the "
                 "allocated number is carried by the journal_event row")
 
+        # #16804: derive embeddings BEFORE borrowing/opening the Postgres
+        # connection so synchronous embedding work never holds a pooled DB
+        # handle (or an open transaction) idle across CPU/model latency.
+        derived: dict[int, Mapping[str, Any]] = {}
+        try:
+            for index, record in enumerate(records):
+                won = derived_embedding_columns(record)
+                if won.columns:
+                    derived[index] = won.columns
+                elif won.skipped:
+                    _logger.debug(
+                        "record embedding not derived (%s): %s",
+                        won.skipped, record.get("type"))
+        except Exception as exc:
+            raise RecordWriteError(
+                f"the record write failed after {len(records)} journal "
+                f"record(s) were materialized from position {first_seq} "
+                f"({type(exc).__name__}: {_bounded_cause(exc)})"
+            ) from exc
+
         opened: Any | None = None
         target = conn
         if target is None:
@@ -2337,35 +2359,12 @@ class RecordWriter:
             opened = target
 
         try:
-            # #13220 — the values the RECORD computes and the JOURNAL does not
-            # carry (`object`/`subject` fingerprints, an event's composed vector, a
-            # document's `_build_search_text` vector, a plain `:Source`'s `_searchText`).
-            # Computed HERE, at the write seam,
-            # and not in the plan builder: the derivation needs the embedder, and
-            # `record_projection`'s statement set is pinned DB-FREE and
-            # deterministically (`tests/test_11075_record_declared_type_contract.py`
-            # closes over every declared column, so a column bound only where a
-            # model happened to load would turn those pins environment-dependent).
-            #
-            # Threaded into the plan as a per-record-index map and NOT stamped into
-            # the records, because `_journal_row` writes this same record into
-            # `public.journal_event.payload` — the record's copy of the JOURNAL
-            # line. A derived value in it would make a record-sourced rebuild carry
-            # a vector a JSONL rebuild has to derive, i.e. two rebuild routes that
-            # can disagree after an embedder rotation.
-            derived: dict[int, Mapping[str, Any]] = {}
-            for index, record in enumerate(records):
-                won = derived_embedding_columns(record)
-                if won.columns:
-                    derived[index] = won.columns
-                elif won.skipped:
-                    # The `skipped` field's ONE consumer — without this line it was
-                    # dead and its own docstring was a false claim (review, P2):
-                    # "no vector" and "this label carries no vector" are different
-                    # facts, and only the reason tells them apart.
-                    _logger.debug(
-                        "record embedding not derived (%s): %s",
-                        won.skipped, record.get("type"))
+            if statement_timeout_ms is not None or lock_timeout_ms is not None:
+                _bound_live_transaction(
+                    target,
+                    statement_timeout_ms=statement_timeout_ms,
+                    lock_timeout_ms=lock_timeout_ms,
+                )
             seeded_cache_key = ""
             # Seeding shares the record transaction (#15783), but is isolated
             # in a PostgreSQL SAVEPOINT (`tortoise_skos_seed`) so a best-effort
@@ -2697,6 +2696,8 @@ def write_records(
     writer: RecordWriter | None = None,
     carried_positions: bool = False,
     defer_seed_mark: bool = True,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
 ) -> RecordWrite:
     """One-call form of :meth:`RecordWriter.write` — the chokepoint's entry point.
 
@@ -2716,6 +2717,8 @@ def write_records(
         conn=conn, position=position, allocate=allocate,
         carried_positions=carried_positions,
         defer_seed_mark=defer_seed_mark,
+        statement_timeout_ms=statement_timeout_ms,
+        lock_timeout_ms=lock_timeout_ms,
     )
 
 
@@ -3146,6 +3149,11 @@ def record_owns_position(*, tenant: tuple[str, str] | None = None,
         if dsn is None:
             return False
         connection = _default_connect(dsn)
+        _bound_live_transaction(
+            connection,
+            statement_timeout_ms=RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS,
+            lock_timeout_ms=RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS,
+        )
         row = ra.read_cursor(connection, org_id=resolved[0],
                              graph_id=resolved[1])
     except Exception as exc:  # noqa: BLE001, RUF100
@@ -4325,6 +4333,46 @@ LIVE_WRITE_MAX_ATTEMPTS = 3
 #: ``exhausted`` rather than silently waiting longer.
 LIVE_WRITE_RETRY_BACKOFF_SECONDS = 0.05
 
+#: #16804: transaction-local bounds for the LIVE single-record write path and
+#: pre-append cursor check. Deliberately scoped via ``set_config(..., true)``
+#: (never session-level ``SET`` and never on backfill/replay) so multi-minute
+#: backfills remain unbounded while a live interactive/capture write cannot
+#: wedge for 3–11 minutes behind a contended ``record_cursor`` row lock or
+#: stalled Postgres backend.
+LIVE_WRITE_LOCK_TIMEOUT_MS = 2500
+LIVE_WRITE_STATEMENT_TIMEOUT_MS = 5000
+RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS = 1000
+RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS = 2000
+SQLSTATE_LOCK_NOT_AVAILABLE = "55P03"
+
+
+def _bound_live_transaction(
+    connection: Any,
+    *,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
+) -> None:
+    """Apply transaction-local lock/statement bounds on a live Postgres handle (#16804).
+
+    Guarded by ``_seed_savepoint_supported`` (real driver identity + non-autocommit)
+    so pure unit-test doubles with pinned statement lists are untouched and
+    pooled handles never leak a timeout into subsequent backfill/replay calls.
+    """
+    if not _seed_savepoint_supported(connection):
+        return
+    if lock_timeout_ms is not None and lock_timeout_ms > 0:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('lock_timeout', %s, true)",
+                (str(int(lock_timeout_ms)),),
+            )
+    if statement_timeout_ms is not None and statement_timeout_ms > 0:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('statement_timeout', %s, true)",
+                (str(int(statement_timeout_ms)),),
+            )
+
 
 def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
     """``ClassName[/SQLSTATE]`` for the failure COUNTER to keep (#12822).
@@ -4425,6 +4473,8 @@ def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
         named = ra.classify(exc)
         if named is not None:
             return named[1]
+        if getattr(exc, "pgcode", None) == SQLSTATE_LOCK_NOT_AVAILABLE:
+            return "lock_timeout"
         if isinstance(exc, ra.RetryableAllocationFailure):
             # Belt and braces: `classify` answers from the SQLSTATE the class
             # carries, so this arm fires only for a subclass that lost it.
@@ -4491,6 +4541,8 @@ def _write_records_with_retry(
             write = write_records(
                 [record], org_id=org_id, graph_id=graph_id,
                 defer_seed_mark=defer_seed_mark,
+                statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
+                lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
                 position=position, first_seq=first_seq, allocate=allocate)
         except Exception as exc:
             reason = _retryable_cause(exc)

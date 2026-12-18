@@ -4366,6 +4366,15 @@ def _timed_write_stage(stage: str, *, op: str | None = None):
     return _decorate
 
 
+def _org_row_memo():
+    """Best-effort per-call ``org_row_read_memo`` context manager (#16804)."""
+    try:
+        from tortoise.supabase_control import org_row_read_memo
+        return org_row_read_memo()
+    except Exception:  # noqa: BLE001, RUF100 — memo is an optimisation only
+        return contextlib.nullcontext()
+
+
 def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                  truth_carried: bool = False):
     """Wrap a bound SDK method with a pre-write quota check + metering.
@@ -15761,7 +15770,10 @@ async def _dispatch_with_ui_enrichment(
         else:
             _vis_cm = bind_request_ep_visibility(_mcp_vis_ctx)
 
-    with _vis_cm:
+    # #16804: activate one org_row_read_memo across the whole MCP tool dispatch
+    # (quota gate + post-write onboarding observation + UI enrichment) so all
+    # org-row reads in one tool call share a single primary-key lookup.
+    with _vis_cm, _org_row_memo():
         return await _dispatch_with_ui_enrichment_inner(
             name, arguments, version=version,
         )
