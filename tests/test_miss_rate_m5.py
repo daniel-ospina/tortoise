@@ -929,7 +929,7 @@ def _t_bars(art, header):
 def _t_sensitivity(art, header):
     """TWO mass columns and TWO flattening columns.
 
-    `zipf_masses` normalises by population size, so the same exponent over 826
+    `zipf_masses` normalises by population size, so the same exponent over 772
     `:Point` nodes and 1000 `:Object` nodes is NOT the same curve — the record
     printed `:Point`'s column under a sentence claiming it covered both. The
     flattening column can also differ per label for the same reason, so each
@@ -1245,13 +1245,12 @@ def test_no_record_percentage_is_outside_the_artifact():
                 f"the doc and the evidence have drifted")
 
 
-#: The one `pp` figure no run of this instrument's artifact can hold: a run-to-run
-#: reproducibility band. It is EMPTY at the 2026-12-06 re-cut, because those two
-#: runs are byte-identical outside `generated_at` and `params.graph_prefix`, so
-#: the record states equality rather than a band (README §10/§13). The allowlist
-#: stays because a future cut whose arms DO move needs somewhere to name the band,
-#: and an empty set is the honest state for a cut that measured none.
-_CROSS_RUN_FIGURES: set[str] = set()
+#: `pp` figures that are a run-to-run reproducibility band rather than a value of
+#: the committed artifact. The 2026-12-06 cut was byte-identical across its two
+#: runs (empty set). On the 2026-12-18 cut the corpus was appended to between the
+#: two runs, so the second run's policy delta at F≈0.5 (`46.8`) is quoted in the
+#: record's reproducibility paragraph beside the committed run's `47.2`.
+_CROSS_RUN_FIGURES: set[str] = {"46.8"}
 
 
 def _provenance_cells() -> dict[str, str]:
@@ -1689,24 +1688,25 @@ def test_coverage_for_miss_reports_the_smallest_covering_grid_point():
 # ── the pins that guard the PROSE claims a cell pin cannot reach ──────────────
 
 def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
-    """The `10.7 – 12.1 pp per doubling` range is scoped to AFTER the first step.
+    """The `9.4 – 14.0 pp per doubling` range is scoped to AFTER the first step.
 
-    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `13.1` cell, so
+    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `14.3` cell, so
     reverting §3's scoping to "at every size" left every other pin green (measured: 71/71 on
     `d5bc1df8`). The claim is mechanically checkable — the artifact holds the first doubling's
     gain and it lies OUTSIDE the printed range — so a sentence that prints the range without
     excluding that step is a sentence the artifact refutes.
 
     ⚠️ **A re-cut must RE-DERIVE `lo`/`hi`, not leave them.** They were `10.4, 12.0`, then
-    `10.2, 12.2` until the 2026-12-18 re-cut moved the gains; left alone, the loop below
-    matched no paragraph and the pin went inert while the suite stayed green — a false PASS in
-    the one pin written for this sentence. The premise assert catches only a MOVED ARTIFACT,
-    never a stale bound, which is why the values are named in the docstring as well as the code.
+    `10.2, 12.2`, then `10.7, 12.1` until the 2026-12-18 second re-cut moved the gains; left
+    alone, the loop below matched no paragraph and the pin went inert while the suite stayed
+    green — a false PASS in the one pin written for this sentence. The premise assert catches
+    only a MOVED ARTIFACT, never a stale bound, which is why the values are named in the
+    docstring as well as the code AND the loop now asserts it matched at least one paragraph.
     """
     art = _artifact()
     first = next(g for g in art["labels"]["object"]["flattening"]["scale_free"]["gains"]
                  if round(g["from_coverage"], 4) == 0.05 and round(g["to_coverage"], 4) == 0.1)
-    lo, hi = 10.7, 12.1
+    lo, hi = 9.4, 14.0
     assert not (lo <= first["pp_removed"] <= hi), (
         "the premise moved: the first doubling no longer sits outside the range, so this pin "
         f"has lost its subject ({first['pp_removed']} pp vs {lo}–{hi})")

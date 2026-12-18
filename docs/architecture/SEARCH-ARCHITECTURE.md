@@ -1046,45 +1046,45 @@ path emits one (§5's Q2), and the labelling remains a separate obligation from 
 
 **The curve is the complement of the population's Lorenz curve**, because §7's residency is scored by
 usage (`#13989` criterion 1) rather than by creation: at coverage `F`, `fault_in_rate(F) = 1 − (the
-share of QUERY MASS in the hottest F of nodes)`. Measured on the real capture corpus (45 files, 801
+share of QUERY MASS in the hottest F of nodes)`. Measured on the real capture corpus (50 files, 761
 lines), with the shipped windows read from `product/pricing.json` (`S` = the tenant's graph in MB,
 `F = min(1, W/S)`):
 
 | tenant graph `S` | solo (77 MB) | pro (102 MB) | team (615 MB) |
 |---|---|---|---|
-| **150 MB** (§8's reference estimate) | 10.3 % `:Object` / 5.8 % `:Point` | 5.8 % / 1.6 % | **0 %** / 0 % |
-| 300 MB | 21.9 % / 28.3 % | 17.2 % / 17.9 % | 0 % / 0 % |
-| 600 MB | 34.2 % / 53.2 % | 29.1 % / 44.2 % | 0 % / 0 % |
+| **150 MB** (§8's reference estimate) | 9.1 % `:Object` / 5.4 % `:Point` | 5.2 % / 1.3 % | **0 %** / 0 % |
+| 300 MB | 19.1 % / 27.0 % | 15.0 % / 16.8 % | 0 % / 0 % |
+| 600 MB | 32.5 % / 53.1 % | 26.6 % / 43.5 % | 0 % / 0 % |
 
 ⚠️ **Every `0 %` above is a FULLY-RESIDENT graph** — the absence of a window rather than a good miss
 rate. A team tenant below 615 MB evicts nothing, so that cell says nothing about the window's quality.
 
 **Where it flattens, in the form an allowance needs** — the largest tenant a tier's window still holds
-at a 10 % miss bar: **solo ≈147 MB (`:Object`) / ≈179 MB (`:Point`); team ≈1.17 GB / ≈1.43 GB.** Stated
+at a 10 % miss bar: **solo ≈160 MB (`:Object`) / ≈184 MB (`:Point`); team ≈1.27 GB / ≈1.47 GB.** Stated
 as a size rather than a rate because the owner's criterion (`#13989`) is *"an amount that's good enough
 the system works"* — a tenant size, not a percentage.
 
 **The marginal megabyte, and the reason it is the WINDOW that sets it.** §11 of the record reads the
-same curve in pp per MB: at solo's 77 MB the next MB removes **0.196** pp of `:Object` fault-in on a
-150 MB tenant and **0.218** pp on a 1200 MB one, while at team's 615 MB it removes **0.025** pp. An 8×
-change in tenant size moves the marginal by ~11–20 %; the **8×** change in WINDOW (77 → 615 MB) moves it
-by **8.7–9.6×**, because with `F = W/S` the `S` cancels out of `d(fault_in)/dW`. So the megabyte loses
+same curve in pp per MB: at solo's 77 MB the next MB removes **0.174** pp of `:Object` fault-in on a
+150 MB tenant and **0.239** pp on a 1200 MB one, while at team's 615 MB it removes **0.022** pp. An 8×
+change in tenant size moves the marginal by ~14–37 %; the **8×** change in WINDOW (77 → 615 MB) moves it
+by **9.2–10.9×**, because with `F = W/S` the `S` cancels out of `d(fault_in)/dW`. So the megabyte loses
 value because the window grows, not because the tenant does — and **a team tenant is either fully
 resident (marginal 0 by construction) or large enough that its window sits on the flat tail**.
 
 **And the tier price buys scale, not miss rate.** §12 states the relationship from measurement rather
 than estimation: MB per USD is flat to within 2 % across the three tiers, the curve is concave in MB,
-and the covered tenant held at the 10 % bar per USD/month is 7.73 / 7.78 / 7.87 MB of `:Object`
-(9.42 / 9.48 / 9.59 `:Point`). **Paying more buys the same miss rate at a larger size — never a lower
+and the covered tenant held at the 10 % bar per USD/month is 8.40 / 8.46 / 8.56 MB of `:Object`
+(9.67 / 9.74 / 9.85 `:Point`). **Paying more buys the same miss rate at a larger size — never a lower
 miss rate at the same size** — which is the measured form of the owner's *"not nudging them to pay
 more and more and more"*. ⛔ It sets no price: the price is `product/pricing.json`'s and the windows are
 asserted equal to it.
 
 ⛔ **Neither label's curve has a knee, and that is the finding rather than a gap in it.** Under "a
-doubling of the window removes < 2 pp", `:Object` gives a near-constant **10.7 – 12.1 pp per doubling
-after the first** (its first step, `0.05→0.10`, removes 13.1 pp and is excluded for that reason) and `:Point` decays
-faster — from its peak doubling (**26.4 pp** at
-`0.15→0.30`; **26.2 pp** at `0.20→0.40`) down to **6.2 pp** at `0.50→1.00` — without ever reaching the
+doubling of the window removes < 2 pp", `:Object` gives a slowly declining **9.4 – 14.0 pp per doubling
+after the first** (its first step, `0.05→0.10`, removes 14.3 pp and is excluded for that reason) and `:Point` decays
+faster — from its peak doubling (**27.1 pp** at
+`0.15→0.30`; **26.0 pp** at `0.20→0.40`) down to **5.8 pp** at `0.50→1.00` — without ever reaching the
 bar. So **"good enough" has to be a DECLARED bar, not a discovered knee** —
 which is why the record publishes the covered-tenant size at five bars (1/2/5/10/20 %) rather than one.
 
@@ -1093,8 +1093,8 @@ laws** (`#13989`: per label, never aggregate). `:Object` is near-log-linear; `:P
 decays by a factor of four over the same range.
 
 **And the larger lever is the policy, not the tariff:** at `F ≈ 0.5` — the coverage the shipped windows
-use on a 150 MB tenant — ordering residency by usage instead of at random removes **47.2 – 48.0 pp** of
-miss rate, against **10.7 pp** (`:Object`) / **6.2 pp** (`:Point`) from a doubling. That is the
+use on a 150 MB tenant — ordering residency by usage instead of at random removes **37.2 – 47.2 pp** of
+miss rate, against **9.4 pp** (`:Object`) / **5.8 pp** (`:Point`) from a doubling. That is the
 measurement that makes `#13989`
 criterion 1 load-bearing rather than a refinement, and it is also why the shipped windows look adequate
 above: they are adequate BECAUSE residency is usage-ordered, not regardless of it.
@@ -1102,12 +1102,12 @@ above: they are adequate BECAUSE residency is usage-ordered, not regardless of i
 ✅ **Both operands are from commensurable surfaces since `#14196`.** The policy deltas are arm readings;
 the doubling figure is read off the modelled curve; and the query sampler draws **with replacement** ∝
 mass, so an arm estimates the mass distribution it claims to (at `F = 0.5` `:Object` 8.8 % arm vs
-10.7 % curve; `:Point` 5.6 % vs 6.2 %, within sampling noise at 250 draws).
+9.4 % curve; `:Point` 8.4 % vs 5.8 %, within sampling noise at 250 draws).
 
 ⚠️ **What M5 does not settle.** Its query mass is a **recurrence proxy** from the capture corpus, not an
 observed read ledger (`§17.4.6` forbids the tenant-wide ledger as a product input, which is `#14011`'s
 subject); the sensitivity sweep brackets that assumption rather than removing it. It says nothing about
-the fused read (`retrieval.mode = keyword_only`), and its `:Point` floor (42.0 % of resident queries
+the fused read (`retrieval.mode = keyword_only`), and its `:Point` floor (34.4 % of resident queries
 still unreturnable at depth 50) is a **lower bound on the production ceiling**, not an estimate of it —
 more documents compete for those 50 ranks at production scale. And it **changes no window and no price**:
 the values are read from `product/pricing.json` and asserted equal to it. §11 still holds — this
