@@ -411,6 +411,42 @@ def _fold_lifecycle_nodes(cur: Any, *, org_id: str, graph_id: str, label: str,
     return [folded_by_key.get(node.key, node) for node in nodes]
 
 
+def _read_seed_row(cur: Any, *, org_id: str, graph_id: str, table: str,
+                   key: str) -> dict[str, Any] | None:
+    """Read the anchored seed row under the #10017 graph-tier predicate.
+
+    Mirrors `cache_projection.read_record_view` (`#10017 R2`): a
+    `cache_tier = 'record_only'` row is deliberately outside the graph cache,
+    so promoting it here would re-create episodic turn nodes the journal
+    rebuild correctly skips. The predicate is spelled `= 'graph'` so the
+    query can use the partial index `idx_point_graph_tier`; the Python check
+    below is defense-in-depth for a cursor that ignores the SQL filter.
+    """
+    from .cache_projection import _rows
+    from .record_projection import GRAPH_TIER
+    from .record_serve import NODE_KEY_COLUMN, AnchorDidNotBind
+
+    tier = " AND cache_tier = 'graph'" if table == "point" else ""
+    rows = _rows(
+        cur,
+        f"SELECT * FROM public.{table} "
+        f"WHERE org_id = %s AND graph_id = %s AND {NODE_KEY_COLUMN} = %s"
+        f"{tier} LIMIT 2",
+        (org_id, graph_id, key),
+    )
+    if len(rows) > 1:
+        raise AnchorDidNotBind(
+            f"{table}: the coordinate {key!r} matched more than one row — the "
+            "anchor did not restrict")
+    if not rows:
+        return None
+    row = rows[0]
+    if (table == "point" and "cache_tier" in row
+            and row["cache_tier"] != GRAPH_TIER):
+        return None
+    return dict(row)
+
+
 def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
                           label: str, keys: Iterable[str],
                           apply_folds: bool = True) -> list[Any]:
@@ -421,6 +457,7 @@ def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
         _rows,
         node_from_row,
     )
+    from .record_projection import GRAPH_TIER
     from .record_serve import NODE_KEY_COLUMN, AnchorDidNotBind
 
     unique = sorted({k for k in keys if isinstance(k, str) and k})
@@ -429,10 +466,13 @@ def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
     table = NODE_TABLES.get(label)
     if table is None:
         return []
+    # #10017 R2: only graph-tier point rows belong in the cache; the predicate
+    # also lets PostgreSQL serve the partial index `idx_point_graph_tier`.
+    tier = " AND cache_tier = 'graph'" if table == "point" else ""
     rows = _rows(
         cur,
         f"SELECT * FROM public.{table} "
-        "WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s)",
+        f"WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s){tier}",
         (org_id, graph_id, unique),
     )
     built = []
@@ -447,6 +487,11 @@ def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
                     f"{table}: the coordinate {raw_norm!r} matched more than "
                     "one row — the anchor did not restrict")
             seen_raw.add(raw_norm)
+        # Defense-in-depth: never materialise a record_only point even if the
+        # cursor ignored the SQL tier filter.
+        if (table == "point" and "cache_tier" in row
+                and row["cache_tier"] != GRAPH_TIER):
+            continue
         try:
             node = node_from_row(label, row)
         except UnprojectableRecord as exc:
@@ -470,15 +515,32 @@ def _fetch_nodes_by_label(cur: Any, *, org_id: str, graph_id: str,
 
 def _read_incident_relations(cur: Any, *, org_id: str, graph_id: str,
                              label: str, key: str, limit: int) -> list[dict[str, Any]]:
-    """Incident relation rows for `(label, key)`, bounded to `limit`."""
+    """Incident relation rows for `(label, key)`, bounded to `limit`.
+
+    Excludes `Concept` endpoints and `record_only` Point endpoints BEFORE
+    `LIMIT %s` (#10017 R2), so episodic turn relations neither enter the
+    cache nor exhaust `max_neighbors` / trigger a false truncation. The
+    `EXISTS` subqueries are PK-indexed on `point` rather than scanning it.
+    """
     from .cache_projection import RELATION_TABLE, _rows
 
     return _rows(
         cur,
-        f"SELECT * FROM public.{RELATION_TABLE} "
-        "WHERE org_id = %s AND graph_id = %s AND "
-        "((src_label = %s AND src_key = %s) OR "
-        " (tgt_label = %s AND tgt_key = %s)) "
+        f"SELECT r.* FROM public.{RELATION_TABLE} r "
+        "WHERE r.org_id = %s AND r.graph_id = %s "
+        "AND ((r.src_label = %s AND r.src_key = %s) OR "
+        "     (r.tgt_label = %s AND r.tgt_key = %s)) "
+        "AND r.src_label <> 'Concept' AND r.tgt_label <> 'Concept' "
+        "AND NOT (r.src_label = 'Point' AND EXISTS ("
+        "  SELECT 1 FROM public.point p "
+        "  WHERE p.org_id = r.org_id AND p.graph_id = r.graph_id "
+        "    AND p.node_key = r.src_key AND p.cache_tier <> 'graph'"
+        ")) "
+        "AND NOT (r.tgt_label = 'Point' AND EXISTS ("
+        "  SELECT 1 FROM public.point p "
+        "  WHERE p.org_id = r.org_id AND p.graph_id = r.graph_id "
+        "    AND p.node_key = r.tgt_key AND p.cache_tier <> 'graph'"
+        ")) "
         "LIMIT %s",
         (org_id, graph_id, label, key, label, key, int(limit)),
     )
@@ -557,7 +619,6 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     deadline = _monotonic() + timeout_seconds_value
 
     from .record_projection import scope_connection
-    from .record_serve import NODE_KEY_COLUMN, _read_row
 
     owns_conn = False
     nodes_by_coord: dict[tuple[str, str], Any] = {}
@@ -575,8 +636,11 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         # Install the RLS tenant scope (same ONE door `_scoped_read_cursor` /
         # `read_nodes_batch` use) and reuse this cursor for the closure reads.
         cur = scope_connection(conn, org_id)
-        row = _read_row(conn, org_id=org_id, graph_id=graph_id, table=table,
-                        key_column=NODE_KEY_COLUMN, key=key)
+        if not _tighten_statement_timeout(cur, deadline, timeout_ms):
+            _count("errors")
+            return RehydrateResult(False, reason="timeout")
+        row = _read_seed_row(cur, org_id=org_id, graph_id=graph_id,
+                             table=table, key=key)
         if row is None:
             _count("not_found")
             return RehydrateResult(False, reason="not_found")

@@ -69,22 +69,45 @@ class _FakeCursor:
             matched = [r for r in self._record.relations
                        if (r["src_label"], r["src_key"]) == (sl, sk)
                        or (r["tgt_label"], r["tgt_key"]) == (tl, tk)]
+            if "cache_tier <> 'graph'" in text:
+                matched = [r for r in matched
+                           if self._relation_endpoints_are_graph(r)]
             self._rows = matched[:limit]
         elif "FROM public." in text and "node_key = ANY(%s)" in text:
             table = text.split("FROM public.", 1)[1].split()[0]
             _org, _graph, keys = ps
             label = _LABEL_BY_TABLE[table]
             key_set = set(keys)
-            self._rows = [row for (lbl, k), row in self._record.rows.items()
-                          if lbl == label and k in key_set]
+            rows = [row for (lbl, k), row in self._record.rows.items()
+                    if lbl == label and k in key_set]
+            if table == "point" and "cache_tier = 'graph'" in text:
+                rows = [row for row in rows
+                        if row.get("cache_tier", "graph") == "graph"]
+            self._rows = rows
         elif "FROM public." in text and "node_key = %s" in text:
             table = text.split("FROM public.", 1)[1].split()[0]
             _org, _graph, key = ps
             label = _LABEL_BY_TABLE[table]
             row = self._record.rows.get((label, key))
+            if (table == "point" and row is not None
+                    and "cache_tier = 'graph'" in text
+                    and row.get("cache_tier", "graph") != "graph"):
+                row = None
             self._rows = [row] if row else []
         else:
             self._rows = []
+
+    def _relation_endpoints_are_graph(self, rel):
+        if "Concept" in (rel.get("src_label"), rel.get("tgt_label")):
+            return False
+        for side in ("src", "tgt"):
+            if rel.get(f"{side}_label") == "Point":
+                row = self._record.rows.get(
+                    ("Point", rel.get(f"{side}_key")))
+                if (row is not None
+                        and row.get("cache_tier", "graph") != "graph"):
+                    return False
+        return True
 
     def fetchall(self):
         return list(self._rows)
@@ -111,7 +134,7 @@ class _FakeConn:
 
 def _point_row(key, content, **extra):
     return {"id": key, "content": content, "point_kind": "statement",
-            "props": {}, **extra}
+            "cache_tier": "graph", "props": {}, **extra}
 
 
 def _object_row(key, name):
@@ -1042,3 +1065,171 @@ def test_fetch_nodes_by_label_raises_anchor_did_not_bind_on_duplicate_key():
     finally:
         sdk.close()
 
+
+
+# ── 8. #10017 R2: record_only points never enter the graph cache ───────────
+
+
+def test_record_only_points_are_never_hydrated_as_seed_or_neighbor(monkeypatch):
+    """A `cache_tier='record_only'` point stays out of FalkorDB on every door."""
+    from tortoise.sdk import _fault_in_missing
+
+    sdk = _fresh_sdk()
+    try:
+        key = "p-record-only-16698"
+        record = _FakeRecord(
+            rows={("Point", key): _point_row(
+                key, "episodic turn", cache_tier="record_only")})
+        _install_record(monkeypatch, record)
+        _arm_partial_residency(sdk, monkeypatch)
+        monkeypatch.setenv(record_serve.RECORD_SERVE_ENV,
+                           record_serve.MODE_RECORD)
+        monkeypatch.setenv("TORTOISE_CACHE_REHYDRATE", "1")
+        monkeypatch.setenv(cache_rehydrate.REHYDRATE_COOLDOWN_S_ENV, "0")
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+
+        def _wait_pending():
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if cache_rehydrate._PENDING == 0:
+                    return
+                time.sleep(0.05)
+            pytest.fail("background rehydration did not drain")
+
+        with record_writer.use_record_tenant("org1", "g1"):
+            # Door 1: graph-walk seed.
+            res = sdk._recall_subgraph(key, depth=1, completeness="full")
+            assert res["stats"]["residency"] == "faulted-in"
+            # Door 2: fault-in of a missing search hit (2 touches to admit).
+            first = _fault_in_missing(sdk, "point", [key])
+            second = _fault_in_missing(sdk, "point", [key])
+            assert first[key]["content"] == "episodic turn"
+            assert first[key]["residency"] == "faulted-in"
+            assert second[key]["residency"] == "faulted-in"
+            # Door 3: record-serve point door (2 caller-facing touches).
+            assert sdk._get_point(key, served_out={})["id"] == key
+            assert sdk._get_point(key, served_out={})["id"] == key
+
+        _wait_pending()
+        assert cache_rehydrate.rehydrate_counts()["hydrated"] == 0
+        assert sdk._get_proj().g._query(
+            "MATCH (n:Point) RETURN n.id").result_set == []
+    finally:
+        sdk.close()
+
+
+def test_record_only_neighbor_never_consumes_max_neighbors_or_truncates(
+        monkeypatch):
+    """A record_only edge is excluded BEFORE LIMIT so a graph nbr still lands."""
+    sdk = _fresh_sdk()
+    try:
+        seed_key = "p-tier-seed-16698"
+        ro_key = "p-tier-ro-16698"
+        graph_key = "p-tier-graph-16698"
+        record = _FakeRecord(
+            rows={
+                ("Point", seed_key): _point_row(seed_key, "seed claim"),
+                ("Point", ro_key): _point_row(
+                    ro_key, "turn claim", cache_tier="record_only"),
+                ("Point", graph_key): _point_row(graph_key, "graph claim"),
+            },
+            relations=[
+                _relation("Point", seed_key, "Point", ro_key),
+                _relation("Point", seed_key, "Point", graph_key),
+            ],
+        )
+        _install_record(monkeypatch, record)
+
+        res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Point", key=seed_key, max_neighbors=1)
+
+        assert res.hydrated is True
+        assert res.truncated is False
+        g = sdk._get_proj().g
+        node_ids = {row[0] for row in g._query(
+            "MATCH (n:Point) RETURN n.id").result_set}
+        assert node_ids == {seed_key, graph_key}, node_ids
+        edge_ids = {row[0] for row in g._query(
+            "MATCH (a)-[r]->(b) RETURN b.id").result_set}
+        assert ro_key not in edge_ids, edge_ids
+    finally:
+        sdk.close()
+
+
+def test_tier_filter_python_defense_in_depth_refuses_record_only_rows():
+    """Even a cursor ignoring the SQL tier predicate cannot hydrate record_only."""
+    sdk = _fresh_sdk()
+    try:
+        seed_key = "p-dd-seed-16698"
+        ro_key = "p-dd-ro-16698"
+        seed_row = _point_row(seed_key, "seed claim")
+        ro_row = _point_row(ro_key, "turn claim", cache_tier="record_only")
+
+        class _TierIgnoringCursor:
+            description = None
+
+            def __init__(self, mode):
+                self._mode = mode
+                self._rows = []
+
+            def execute(self, sql, params=None):
+                text = sql or ""
+                ps = tuple(params or ())
+                if "current_setting('app.current_org_id'" in text:
+                    self._rows = [{"tenant": "org1", "bypassing": False}]
+                elif "set_config('statement_timeout'" in text:
+                    self._rows = [{"set_config": ps[0] if ps else None}]
+                elif "set_config(" in text or "record_lifecycle_events_for_batch" in text:
+                    self._rows = []
+                elif "FROM public.relation" in text:
+                    if self._mode == "neighbour":
+                        limit = ps[6] if len(ps) > 6 else len(ps)
+                        self._rows = [_relation(
+                            "Point", seed_key, "Point", ro_key)][:limit]
+                    else:
+                        self._rows = []
+                elif "FROM public.point" in text and "node_key = ANY" in text:
+                    self._rows = ([dict(ro_row)]
+                                  if self._mode == "neighbour" else [])
+                elif "FROM public.point" in text and "node_key = %s" in text:
+                    self._rows = [dict(ro_row)
+                                  if self._mode == "seed" else dict(seed_row)]
+                else:
+                    self._rows = []
+
+            def fetchall(self):
+                return list(self._rows)
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+            def close(self):
+                pass
+
+        class _TierIgnoringConn:
+            def __init__(self, mode):
+                self._mode = mode
+                self.closed = False
+
+            def cursor(self, *args, **kwargs):
+                return _TierIgnoringCursor(self._mode)
+
+            def close(self):
+                self.closed = True
+
+        seed_res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Point", key=ro_key, conn=_TierIgnoringConn("seed"))
+        assert seed_res.hydrated is False
+        assert seed_res.reason == "not_found"
+
+        nbr_res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Point", key=seed_key, conn=_TierIgnoringConn("neighbour"))
+        assert nbr_res.hydrated is True
+        node_ids = {row[0] for row in sdk._get_proj().g._query(
+            "MATCH (n:Point) RETURN n.id").result_set}
+        assert node_ids == {seed_key}, node_ids
+    finally:
+        sdk.close()

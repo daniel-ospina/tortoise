@@ -66080,7 +66080,7 @@ class TortoiseSDK:
                                         self, label=faulted["label"],
                                         key=faulted["key"])
                                     seeds, exact = self._resolve_subgraph_seed(
-                                        seed, exact_only=True)
+                                        seed.strip(), exact_only=True)
                                     if exact and seeds:
                                         hydrated_meta = _hres
                 except Exception:  # noqa: BLE001, RUF100
