@@ -1014,6 +1014,18 @@ _ONBOARDING_BLOCKING_HELPERS = frozenset({
     # routed off-loop by ``_demand_store_rows_off_loop``; this entry makes the
     # NEXT inline call site fail the #4625 guard instead of stalling the loop.
     "_demand_store_rows",
+    # #13722 Part B: long-tail sync control-plane / GoTrue / GitHub / Stripe
+    # helpers reached from async routes — each must be called through its
+    # off-loop wrapper, never inline.
+    "_github_credentials",
+    "_store_github_org",
+    "_identity_admin_user",
+    "_supabase_admin_create_user",
+    "_gotrue_admin_get_user",
+    "_gotrue_admin_mint_session",
+    "_org_id_for_stripe_customer",
+    "_org_is_anon",
+    "_adoption_signal",
 })
 
 #: The off-loop wrappers that ARE the seam for those helpers — a call through
@@ -1063,42 +1075,11 @@ _ONBOARDING_OFFLOAD_BOUNDARIES = OFFLOAD_BOUNDARY_CALLEES | frozenset({
 #: remains listed for its other reads and the WRITE path — not for leg 72, whose
 #: ``count_org_usage`` callee is no longer called on the loop. Burn down under #4625.
 _KNOWN_ONBOARDING_INLINE_RESIDUAL = frozenset({
-    # capture path — remaining reads + the WRITE path (the receipt writer and
-    # the onboarding jsonb read-modify-write); #4625 writes only.
-    # `_record_capture_last_error` is offloaded now (#13722), so its body runs
-    # on the capture-write pool and is no longer reachable on the loop.
-    "_capture_session_impl",
-    "_reconcile_capture_receipts",  # reached inline from delete_session
-    "_get_onboarding_state", "_update_onboarding_state",
-    # #8686: their sync registry legs. `_update_onboarding_state` and
-    # `_get_onboarding_state` are declared above; these two are the legs they
-    # call, and the self-hosted branch added for #8686 reaches `_org_proj` from
-    # them, so the guard sees them as on-loop sites in their own right. Same
-    # construction, same envelope, same remediation — offload with the paths
-    # above, not separately. Declared (not silently allowed) so the on-loop cost
-    # stays visible.
-    "_read_onboarding_state_and_version", "_write_onboarding_state",
-    "_get_onboarding_projection", "_maybe_apply_completion",
-    # the onboarding REST routes — every remaining entry is a WRITE path (a
-    # bounded wait_for abandons a worker mid-write, CPython #87185 / #2863).
-    # The GET route (``get_onboarding_state``) is NOT here: its read legs are
-    # offloaded (#4625 review F3) and it is pinned by
-    # ``test_onboarding_read_route_offloads_both_legs``.
-    "patch_onboarding_state", "onboarding_checkpoint",
-    "set_session_recording", "create_onboarding_org",
-    "_create_onboarding_org_lane", "public_demo", "github_callback",
-    # #4946: the GitHub disconnect route — like github_callback a jsonb WRITE
-    # path ("github_connected": False) reached inline, so the same bounded-
-    # mutation caveat applies.
-    "github_disconnect",
-    # indexing lanes (write-side onboarding mirrors). `session_install_probe`
-    # is offloaded now (#13722) and removed from this residual.
-    "_run_indexing", "_run_docs_indexing",
-    # sync seed helpers reached ON-LOOP from their async routes.
-    "_run_onboarding_seed", "_run_starter_seed",
-    # invitee member-progress arm (graph/onboarding write) — reached inline
-    # from the invite-accept / register routes.
-    "_arm_invitee_member_progress",
+    # #13722 Part B: the long-tail offload burned this set to EMPTY. Every
+    # async route/helper now reaches its blocking seam through an off-loop
+    # wrapper (`_graph_offload` / `_cp_offload` / `_oauth_offload` /
+    # `_run_off_loop`), and the AST guard below fails on the next inline call.
+    # Keep this set empty — re-introducing an entry requires a #4625 note.
 })
 
 
@@ -1195,6 +1176,68 @@ def _onboarding_inline_calls() -> list[tuple[str, str, int, str]]:
             if callee in _ONBOARDING_BLOCKING_HELPERS:
                 hits.append((MCP_SERVER.name, name, call.lineno, callee))
     return sorted(hits)
+
+
+#: Synchronous module-level httpx methods (the async client path uses
+#: ``httpx.AsyncClient`` and is NOT this class).
+_SYNC_HTTPX_METHODS = frozenset({
+    "get", "post", "put", "patch", "delete", "head", "request",
+})
+
+
+def _sync_httpx_inline_calls() -> list[tuple[str, int, str]]:
+    """On-loop calls to sync ``httpx.<method>`` / ``_httpx.<method>``.
+
+    #13722 Part B: the remaining GoTrue/OAuth/identity handlers used direct
+    sync ``_httpx.delete`` / ``_httpx.post`` calls; those now live behind
+    module-level sync helpers handed to an offload boundary, and a new inline
+    call fails this guard.
+    """
+    tree = ast.parse(HOSTED_API.read_text())
+    aliases = _module_aliases(tree)
+    hits: list[tuple[str, int, str]] = []
+    for name, node in _reachable_on_loop_functions(tree).items():
+        for _callee, call in _unoffloaded_calls(
+                node, aliases, boundaries=_ONBOARDING_OFFLOAD_BOUNDARIES,
+                descend_nested=_on_loop_nested_names(node)):
+            func = call.func
+            if (isinstance(func, ast.Attribute)
+                    and func.attr in _SYNC_HTTPX_METHODS
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in ("httpx", "_httpx")):
+                hits.append((name, call.lineno, f"{func.value.id}.{func.attr}"))
+    return sorted(hits)
+
+
+def test_async_routes_do_not_call_sync_httpx_inline():
+    """#13722 Part B: no async route may call sync ``_httpx.*`` inline."""
+    offenders = _sync_httpx_inline_calls()
+    assert not offenders, (
+        "on-loop sync httpx call(s) (function, line, call): "
+        f"{offenders} — route them through an off-loop boundary "
+        "(`_cp_offload` / `_oauth_offload` + `confine_context`)"
+    )
+
+
+def test_tail_blocking_seams_are_offloaded_or_declared():
+    """#13722 Part B guard: the long-tail blocking seams must go through an
+    off-loop wrapper from every reachable async body."""
+    offenders = [
+        hit for hit in _onboarding_inline_calls()
+        if hit[3] in {
+            "_github_credentials", "_store_github_org",
+            "_identity_admin_user", "_supabase_admin_create_user",
+            "_gotrue_admin_get_user", "_gotrue_admin_mint_session",
+            "_org_id_for_stripe_customer", "_org_is_anon",
+            "_adoption_signal",
+        }
+        and not (hit[0] == HOSTED_API.name
+                 and hit[1] in _KNOWN_ONBOARDING_INLINE_RESIDUAL)
+    ]
+    assert not offenders, (
+        "on-loop call(s) to a long-tail sync seam (source, function, line, "
+        f"callee): {offenders} — route them through an off-loop wrapper"
+    )
 
 
 def test_onboarding_blocking_helpers_are_offloaded_or_declared():

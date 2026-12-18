@@ -16150,7 +16150,8 @@ class TestHostedErrorBoundary16026:
         import tortoise.crypto as crypto
         import tortoise.quota as quota
 
-        monkeypatch.setattr(_ha_mod, "_github_token_enc", lambda org_id: "enc")
+        monkeypatch.setattr(_ha_mod, "_github_credentials",
+                            lambda org_id: ("enc", "acme"))
         monkeypatch.setattr(crypto, "decrypt_token", lambda enc: "tok")
         monkeypatch.setattr(_ha_mod, "_cp_offload", self._offload_now)
         monkeypatch.setattr(_ha_mod, "_run_off_loop", self._off_loop_now)

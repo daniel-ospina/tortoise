@@ -21929,7 +21929,7 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
             "retrieval_leg_structural", 0),
         # #1082 (PR1): anon flag drives the dashboard claim card — the shared
         # is_anon_org predicate (Supabase mode only; registry = False).
-        anon=_org_is_anon(org["org_id"]),
+        anon=await _org_is_anon_off_loop(org["org_id"]),
         # #1148: dashboard key-login acceptance (flag on the orgs row).
         # Coerce None → True (legacy/registry dicts may omit it; a falsy None
         # would fail the Pydantic bool and 500 every /v1/team call).
@@ -22142,7 +22142,7 @@ async def _session_login_exchange(
     # P1: an unhandled httpx exception surfaced as a 500, which the client
     # maps to the misleading "Invalid API key").
     try:
-        gotrue = _gotrue_admin_get_user(target)
+        gotrue = await _gotrue_admin_get_user_off_loop(target)
     except RuntimeError:
         raise HTTPException(status_code=502, detail="Auth service unavailable")  # noqa: B904
     if gotrue is None:
@@ -22163,7 +22163,7 @@ async def _session_login_exchange(
     # Mint — retryable consumed/expired token → 503 (NOT the lockout bucket);
     # transport/5xx → 502. A non-RuntimeError must never escape (defensive).
     try:
-        session = _gotrue_admin_mint_session(email)
+        session = await _gotrue_admin_mint_session_off_loop(email)
     except RuntimeError as exc:
         msg = str(exc).lower()
         if "expired" in msg or "consumed" in msg:
@@ -23696,6 +23696,19 @@ def _org_is_anon(org_id: str) -> bool:
         return False
 
 
+async def _org_is_anon_off_loop(org_id: str) -> bool:
+    """#13722: resolve the anon-org flag off the event loop (fail-closed)."""
+    try:
+        result = await _cp_offload(
+            confine_context(functools.partial(_org_is_anon, org_id)),
+            op="org_is_anon", best_effort=True)
+    except Exception:
+        return False
+    if result is OFFLOAD_REFUSED or result is None:
+        return False
+    return bool(result)
+
+
 #: Episode-feed depth the acknowledgement route resolves against (#10156).
 #: Larger than the dashboard's render limit on purpose: the owner may be
 #: acknowledging an episode that `limit=20` does not render, and "we did not
@@ -24543,6 +24556,70 @@ def _gotrue_admin_mint_session(email: str) -> dict:
     return session
 
 
+async def _supabase_admin_create_user_off_loop(
+        email: str, password: str) -> tuple[int, dict]:
+    """#13722: create the GoTrue auth user off the event loop.
+
+    MUTATING call (POST /admin/users) -> NO wait bound (#2863): a bound
+    cancels only the await, never the running worker (CPython #87185), so it
+    would abandon a create MID-WRITE and a retry would meet 409 "already
+    registered" for an account this request actually made. The call's own
+    httpx timeout remains its bound.
+    """
+    return await _cp_offload(
+        confine_context(functools.partial(
+            _supabase_admin_create_user, email, password)),
+        op="supabase_admin_create_user",
+        timeout=float("inf"),
+        unavailable=lambda: RuntimeError("auth-service transport failure"))
+
+
+async def _gotrue_admin_get_user_off_loop(
+        user_id: str) -> tuple[int, dict] | None:
+    """#13722: fetch the GoTrue admin user off the event loop."""
+    return await _cp_offload(
+        confine_context(functools.partial(
+            _gotrue_admin_get_user, user_id)),
+        op="gotrue_admin_get_user",
+        unavailable=lambda: RuntimeError("auth-service transport failure"))
+
+
+async def _gotrue_admin_mint_session_off_loop(email: str) -> dict:
+    """#13722: mint a GoTrue session off the event loop.
+
+    MUTATING call (admin generate_link + single-use /verify) -> NO wait bound
+    (#2863/#87185), like the OAuth mutating grants: abandoning the await
+    would leave the worker mid-write/consuming the one-time token.
+    """
+    return await _cp_offload(
+        confine_context(functools.partial(
+            _gotrue_admin_mint_session, email)),
+        op="gotrue_admin_mint_session",
+        timeout=float("inf"),
+        unavailable=lambda: RuntimeError("auth-service transport failure"))
+
+
+def _gotrue_user_identity_delete(url: str, headers: dict) -> tuple[int, str]:
+    """#13722: DELETE a GoTrue identity row (sync helper, runs off loop)."""
+    import httpx
+    try:
+        resp = httpx.delete(url, headers=headers, timeout=15.0)
+    except (httpx.HTTPError, httpx.TimeoutException):
+        raise RuntimeError("auth-service transport failure") from None
+    return resp.status_code, resp.text
+
+
+def _gotrue_resend_confirmation(url: str, payload: dict,
+                                headers: dict) -> int:
+    """#13722: POST GoTrue resend-confirmation (sync helper, runs off loop)."""
+    import httpx
+    try:
+        resp = httpx.post(url, json=payload, headers=headers, timeout=15.0)
+    except (httpx.HTTPError, httpx.TimeoutException):
+        raise RuntimeError("auth-service transport failure") from None
+    return resp.status_code
+
+
 @app.post("/v1/signup/email", response_model=EmailSignupResponse)
 async def email_signup(request: Request):
     """Server-side email signup — the #801 over_email_send_rate_limit fix.
@@ -24619,7 +24696,8 @@ async def email_signup(request: Request):
         )
 
     try:
-        status, gb = _supabase_admin_create_user(req.email, req.password)
+        status, gb = await _supabase_admin_create_user_off_loop(
+            req.email, req.password)
     except Exception:
         raise HTTPException(  # noqa: B904
             status_code=502,
@@ -42041,8 +42119,8 @@ async def accept_invite(body: dict, request: Request,
                     op="invitation_accept")
             # #2003 (W7): arm the invitee's member slot (fail-soft; never
             # masks the accept response).
-            _arm_invitee_member_progress(res.get("org_id") or "",
-                                          user["user_id"])
+            await _arm_invitee_member_progress_off_loop(
+                res.get("org_id") or "", user["user_id"])
             _forget_invite_accept(request, token)
             return res
         except InvitationError as e:
@@ -42202,7 +42280,8 @@ async def accept_invite(body: dict, request: Request,
     _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
     # #2003 (W7): arm the invitee's member slot (fail-soft; never masks the
     # accept response).
-    _arm_invitee_member_progress(invite["org_id"], user["user_id"])
+    await _arm_invitee_member_progress_off_loop(
+        invite["org_id"], user["user_id"])
     _forget_invite_accept(request, token)
     return {"org_id": invite["org_id"], "role": invite["role"]}
 
@@ -42559,6 +42638,20 @@ def _arm_invitee_member_progress(org_id: str, user_id: str) -> None:
             user_id, org_id, exc_info=True)
 
 
+async def _arm_invitee_member_progress_off_loop(org_id: str,
+                                               user_id: str) -> None:
+    """#13722: run the fail-soft member-progress arming off the event loop.
+
+    FAIL-OPEN on a dispatch failure (#14086): the arming is documented never to
+    mask a committed accept, and `_run_off_loop` introduces a dispatch-only
+    failure mode (shut-down/broken pool) that the sync helper's own try cannot
+    catch.
+    """
+    await _run_off_loop_fail_open(
+        _arm_invitee_member_progress, org_id, user_id,
+        executor=_CAPTURE_WRITE_EXECUTOR)
+
+
 async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
                                        path: str, code: str) -> dict:
     """Registry-lane mismatch-override accept (W7 v2) — OTP-gated: the
@@ -42753,7 +42846,8 @@ async def _accept_mismatch_v2(body: dict, request: Request, user: dict,
                     "error_code": "invite_otp_invalid",
                     "message": msg}) from None
             raise HTTPException(status_code=e.status, detail=msg)  # noqa: B904
-        _arm_invitee_member_progress(res["org_id"], user["user_id"])
+        await _arm_invitee_member_progress_off_loop(
+            res["org_id"], user["user_id"])
         _forget_invite_accept(request, token)
         return {**res, "mismatch": {"invited_email": invite["email"],
                                      "recorded": True}}
@@ -42762,7 +42856,8 @@ async def _accept_mismatch_v2(body: dict, request: Request, user: dict,
     # (non-consuming) and consumes it atomically at the accept commit.
     sdk = _make_sdk(namespace="registry")
     res = await _registry_mismatch_accept_v2(sdk, invite, user, path, otp_code)
-    _arm_invitee_member_progress(res["org_id"], user["user_id"])
+    await _arm_invitee_member_progress_off_loop(
+        res["org_id"], user["user_id"])
     _forget_invite_accept(request, token)
     return {**res, "accepted_via": path,
             "mismatch": {"invited_email": invite["email"], "recorded": True}}
@@ -43241,13 +43336,14 @@ async def accept_invite_by_id(invitation_id: str,
         except InvitationError as e:
             raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
         # #2003 (W7): arm the invitee's member slot (fail-soft).
-        _arm_invitee_member_progress(res.get("org_id") or "",
-                                      user["user_id"])
+        await _arm_invitee_member_progress_off_loop(
+            res.get("org_id") or "", user["user_id"])
         return res
     sdk = _make_sdk(namespace="registry")
     res = await _registry_accept_by_id(sdk, invitation_id, user)
     # #2003 (W7): arm the invitee's member slot (fail-soft).
-    _arm_invitee_member_progress(res.get("org_id") or "", user["user_id"])
+    await _arm_invitee_member_progress_off_loop(
+        res.get("org_id") or "", user["user_id"])
     return res
 
 
@@ -48181,7 +48277,8 @@ async def claim_email(request: Request, body: ClaimEmailRequest):
 
     # 2. create the Supabase auth user (admin API, #801)
     try:
-        status, user_body = _supabase_admin_create_user(email, password)
+        status, user_body = await _supabase_admin_create_user_off_loop(
+            email, password)
     except RuntimeError:
         # #1737: GoTrue transport failure (control-plane outage) → uniform
         # 503 control_plane_unavailable, never a raw 500.
@@ -48350,6 +48447,19 @@ def _identity_admin_user(user_id: str) -> dict | None:
     return body if status == 200 else None
 
 
+async def _identity_admin_user_off_loop(user_id: str) -> dict | None:
+    """#13722: fetch the GoTrue admin user off the event loop."""
+    try:
+        return await _cp_offload(
+            confine_context(functools.partial(
+                _identity_admin_user, user_id)),
+            op="identity_admin_user",
+            unavailable=lambda: RuntimeError(
+                "auth-service transport failure"))
+    except Exception:
+        return None
+
+
 def _last_signin_fresh(last_sign_in_at) -> bool:
     """Re-auth gate: now() - last_sign_in_at <= REAUTH_WINDOW. Fail-closed on
     NULL (a user who never signed in cannot be re-auth-fresh) — the gate is
@@ -48421,7 +48531,7 @@ async def get_user_identity(request: Request, user: dict = Depends(get_current_u
             op="user_identity_inventory")
     except Exception:
         raise HTTPException(status_code=502, detail="Identity service unavailable")  # noqa: B904
-    admin = _identity_admin_user(user["user_id"])
+    admin = await _identity_admin_user_off_loop(user["user_id"])
     if admin is None:
         raise HTTPException(status_code=502, detail="Identity service unavailable")
     return {
@@ -48462,7 +48572,7 @@ async def create_link_intent(request: Request, body: LinkIntentRequest,
     if provider not in ("github", "google"):
         raise HTTPException(status_code=422, detail="provider must be github or google")
     _identity_rate_limit(user["user_id"], f"link:{user['user_id']}", _LINK_RATE_LIMIT)
-    admin = _identity_admin_user(user["user_id"])
+    admin = await _identity_admin_user_off_loop(user["user_id"])
     if admin is None or not _last_signin_fresh(admin.get("last_sign_in_at")):
         raise HTTPException(status_code=403,
                             detail="Sign in again to continue (REAUTH_REQUIRED)")
@@ -48547,7 +48657,7 @@ async def commit_link_intent(request: Request, body: LinkCommitRequest,
         expired = True
 
     cp = get_control_plane()
-    admin = _identity_admin_user(intent_user)
+    admin = await _identity_admin_user_off_loop(intent_user)
     if admin is None:
         raise HTTPException(status_code=502, detail="Identity service unavailable")
     identities = admin.get("identities") or []
@@ -48595,7 +48705,15 @@ async def commit_link_intent(request: Request, body: LinkCommitRequest,
         raise HTTPException(status_code=403,
                             detail="Confirm your email before adding a login method")
     new_email = (fresh[0].get("identity_data") or {}).get("email") if isinstance(fresh[0].get("identity_data"), dict) else None
-    adoption = _adoption_signal(new_email or admin.get("email"))
+    try:
+        adoption_raw = await _cp_offload(
+            confine_context(functools.partial(
+                _adoption_signal, new_email or admin.get("email"))),
+            op="adoption_signal", best_effort=True)
+    except Exception:
+        adoption_raw = False
+    adoption = (False if adoption_raw in (None, OFFLOAD_REFUSED)
+                else bool(adoption_raw))
     await _async_audit(request, "", "identity_link", resource_type="identity",
                        resource_id=provider, actor_user_id=intent_user,
                        detail={"provider": provider,
@@ -48664,7 +48782,7 @@ async def unlink_identity(request: Request, body: UnlinkRequest,
     if not is_supabase_enabled():
         return {"unsupported": True}
     _identity_rate_limit(user["user_id"], f"unlink:{user['user_id']}", _UNLINK_RATE_LIMIT)
-    admin = _identity_admin_user(user["user_id"])
+    admin = await _identity_admin_user_off_loop(user["user_id"])
     if admin is None or not _last_signin_fresh(admin.get("last_sign_in_at")):
         raise HTTPException(status_code=403,
                             detail="Sign in again to continue (REAUTH_REQUIRED)")
@@ -48691,7 +48809,6 @@ async def unlink_identity(request: Request, body: UnlinkRequest,
             # sweep TTL covers a stuck permit
             consume_unlink_permit(cp, user_id=user["user_id"], consumed_at=_now_iso())
 
-    import httpx as _httpx
     auth = request.headers.get("Authorization", "")
     # BFF forward: the user's OWN session token — never log headers, never
     # add httpx event hooks or set an httpx DEBUG logger (headers would
@@ -48700,13 +48817,15 @@ async def unlink_identity(request: Request, body: UnlinkRequest,
     url = (os.environ.get("SUPABASE_URL", "").rstrip("/")
            + f"/auth/v1/user/identities/{identity_id}")
     try:
-        resp = _httpx.delete(
-            url,
-            headers={"Authorization": auth,
-                     "apikey": os.environ.get("SUPABASE_ANON_KEY", "")},
-            timeout=15.0,
-        )
-    except (_httpx.HTTPError, _httpx.TimeoutException):
+        resp_status, resp_text = await _cp_offload(
+            confine_context(functools.partial(
+                _gotrue_user_identity_delete, url,
+                {"Authorization": auth,
+                 "apikey": os.environ.get("SUPABASE_ANON_KEY", "")})),
+            op="gotrue_user_identity_delete",
+            timeout=float("inf"),
+            unavailable=lambda: RuntimeError("auth-service transport failure"))
+    except Exception:
         # #4350: the offload seam's own saturation error must not REPLACE the
         # status this compensation path is about to return. A rollback that
         # changes the response is the failure mode `_compensate` exists to
@@ -48716,17 +48835,17 @@ async def unlink_identity(request: Request, body: UnlinkRequest,
             await _cp_offload(lambda: _compensate(), op="consume_unlink_permit")
         raise HTTPException(status_code=502, detail="Identity service unavailable")  # noqa: B904
 
-    if resp.status_code == 404:
+    if resp_status == 404:
         with contextlib.suppress(Exception):
             await _cp_offload(lambda: _compensate(), op="consume_unlink_permit")
         await _async_audit(request, "", "identity_unlink", resource_type="identity",
                            resource_id=identity_id, actor_user_id=user["user_id"],
                            detail={"status": "already_unlinked"})
         return {"unlinked": True, "already": True}
-    if resp.status_code in (401, 422):
+    if resp_status in (401, 422):
         with contextlib.suppress(Exception):
             await _cp_offload(lambda: _compensate(), op="consume_unlink_permit")
-        msg = resp.text
+        msg = resp_text
         if "single_identity_not_deletable" in msg:
             # #1765 review: GoTrue's floor counts IDENTITY ROWS (not password
             # capability) — the copy must say so, or users see a wrong reason
@@ -48736,11 +48855,11 @@ async def unlink_identity(request: Request, body: UnlinkRequest,
         if "reauthentication_not_valid" in msg or "reauthentication_needed" in msg:
             raise HTTPException(status_code=403,
                                 detail="Sign in again to continue (REAUTH_REQUIRED)")
-        if resp.status_code == 401:
+        if resp_status == 401:
             raise HTTPException(status_code=403,
                                 detail="Sign in again to continue (REAUTH_REQUIRED)")
         raise HTTPException(status_code=422, detail="Unable to remove this login method")
-    if resp.status_code not in (200, 204):
+    if resp_status not in (200, 204):
         with contextlib.suppress(Exception):
             await _cp_offload(lambda: _compensate(), op="consume_unlink_permit")
         raise HTTPException(status_code=502, detail="Identity service unavailable")
@@ -48784,26 +48903,27 @@ async def resend_confirmation(request: Request, user: dict = Depends(get_current
     if not is_supabase_enabled():
         return {"unsupported": True}
     _identity_rate_limit(user["user_id"], f"resend:{user['user_id']}", _RESEND_RATE_LIMIT)
-    admin = _identity_admin_user(user["user_id"])
+    admin = await _identity_admin_user_off_loop(user["user_id"])
     if admin is None:
         raise HTTPException(status_code=502, detail="Identity service unavailable")
     if admin.get("email_confirmed_at"):
         return {"already_confirmed": True, "sent": False}
-    import httpx as _httpx
     auth = request.headers.get("Authorization", "")
     # same no-log discipline as the unlink BFF forward (see above)
     url = (os.environ.get("SUPABASE_URL", "").rstrip("/") + "/auth/v1/resend")
     try:
-        resp = _httpx.post(
-            url,
-            json={"type": "signup", "email": admin.get("email")},
-            headers={"Authorization": auth,
-                     "apikey": os.environ.get("SUPABASE_ANON_KEY", "")},
-            timeout=15.0,
-        )
-    except (_httpx.HTTPError, _httpx.TimeoutException):
+        resp_status = await _cp_offload(
+            confine_context(functools.partial(
+                _gotrue_resend_confirmation, url,
+                {"type": "signup", "email": admin.get("email")},
+                {"Authorization": auth,
+                 "apikey": os.environ.get("SUPABASE_ANON_KEY", "")})),
+            op="gotrue_resend_confirmation",
+            timeout=float("inf"),
+            unavailable=lambda: RuntimeError("auth-service transport failure"))
+    except Exception:
         raise HTTPException(status_code=502, detail="Identity service unavailable")  # noqa: B904
-    if resp.status_code not in (200, 201, 204):
+    if resp_status not in (200, 201, 204):
         raise HTTPException(status_code=502, detail="Unable to resend confirmation")
     await _async_audit(request, "", "identity_confirm_resend", resource_type="identity",
                        resource_id=user["user_id"], actor_user_id=user["user_id"])
@@ -52119,6 +52239,83 @@ async def _get_onboarding_projection_off_loop(org_id: str) -> dict:
         timeout=_monitoring.CONTROL_PLANE_OFFLOAD_TIMEOUT_S)
 
 
+async def _get_onboarding_state_off_loop(org_id: str) -> dict:
+    """#13722: read onboarding_state off the event loop (mode-aware lane)."""
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return await _cp_offload(
+            confine_context(functools.partial(
+                _get_onboarding_state, org_id)),
+            op="get_onboarding_state")
+    return await _graph_offload(
+        functools.partial(_get_onboarding_state, org_id),
+        op="get_onboarding_state")
+
+
+async def _update_onboarding_state_off_loop(
+        org_id: str, **fields) -> dict:
+    """#13722: run ONE onboarding-state write unit off the event loop.
+
+    The whole router (jsonb CAS + graph FLOW writes + optional echo) is one
+    pooled sync unit on the dedicated capture-WRITE lane with NO wait bound:
+    a bound cancels only the await, never the running worker (CPython #87185),
+    so it would abandon a worker MID-WRITE (#2863/#3834). Keyword arguments
+    are forwarded verbatim (no implicit `_echo` is injected, so a caller's
+    recorded kwargs match the sync router's).
+    """
+    return await _run_off_loop(
+        _CAPTURE_WRITE_EXECUTOR, _update_onboarding_state, org_id,
+        **fields)
+
+
+async def _graph_available_off_loop(org_id: str) -> bool:
+    """#13722: `_graph_available` off the loop; False on a seam failure."""
+    try:
+        return await _graph_offload(
+            functools.partial(_graph_available, org_id),
+            op="graph_available")
+    except Exception:
+        return False
+
+
+async def _org_email_off_loop(org_id: str) -> str | None:
+    """#13722: org email read off the event loop (mode-aware lane)."""
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return await _cp_offload(
+            confine_context(functools.partial(_org_email, org_id)),
+            op="org_email")
+    return await _graph_offload(
+        functools.partial(_org_email, org_id), op="org_email")
+
+
+async def _write_org_email_off_loop(org_id: str, email: str) -> None:
+    """#13722: org email write off the loop (unbounded mutation unit)."""
+    await _run_off_loop(
+        _CAPTURE_WRITE_EXECUTOR, _write_org_email, org_id, email)
+
+
+async def _resolve_org_limits_off_loop(org_id: str) -> dict:
+    """#13722: resolve an org's quota limits off the event loop.
+
+    Mode-aware pool (#3718): Supabase resolves from the control plane, registry
+    resolves the Org node through the graph connection — routing the registry
+    arm through the auth pool would return the sign-in 503 copy on a bound miss.
+    """
+    from tortoise.quota import resolve_org_limits
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return await _cp_offload(
+            confine_context(functools.partial(resolve_org_limits, org_id)),
+            op="resolve_org_limits")
+    return await _graph_offload(
+        functools.partial(resolve_org_limits, org_id),
+        op="resolve_org_limits")
+
+
 # #1727 (Slice 2, Task 11): PATCH-field → state-key translation for the
 # per-harness capture keys. Pydantic field names cannot carry hyphens, but
 # the STATE keys are hyphenated per Literal member (session_capture_receipt_
@@ -52523,32 +52720,23 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
             and await asyncio.to_thread(
                 _graph_has_org_namespace, org["org_id"])):
         try:
-            # review (#1997): the SDK is explicitly closed (the projection
-            # handle leaks a connection per PATCH otherwise — the writers'
-            # _org_proj leak is pre-existing, but this block is on the hot
-            # PATCH path and must not add to it).
-            # Open the name the guard verified — a legacy `team_{org_id}` org
-            # would otherwise be read on a minted, absent `org_{org_id}` (pin
-            # 4). None (probe failed / not listed) → the inline construction,
-            # unchanged. Closed in the finally below either way.
-            _node_sdk = (_open_org_graph_sdk(org["org_id"])
-                         or _org_sdk_for_credential(org))
-            # The WORKER owns the close: it runs in the worker's own
-            # ``finally``, so the SDK is closed exactly once there whether the
-            # read succeeds, raises, or the request is cancelled (the worker
-            # keeps running — CPython #87185). A loop-side ``finally: close()``
-            # after the await would instead tear the projection down under a
-            # worker still inside the read on cancellation, and gating that
-            # close on a completion flag would leak the connection on the
-            # cancel path (both regression shapes caught in #3718 review).
+            # #13722: the OPEN + read + close is ONE off-loop unit. The worker
+            # runs under `confine_context`, which stamps the CURRENT test stem
+            # for the invocation (#7500), so the store path resolved here is
+            # the caller's. The WORKER owns the close, so a cancellation can
+            # never tear the projection down under a still-running read
+            # (CPython #87185).
             def _read_node():
+                _node_sdk = (_open_org_graph_sdk(org["org_id"])
+                             or _org_sdk_for_credential(org))
                 try:
                     return _os.read_onboarding_node(
                         _node_sdk._get_proj(), org["org_id"])
                 finally:
                     _node_sdk.close()
 
-            _node = await asyncio.to_thread(_read_node)
+            _node = await _run_off_loop(
+                _CAPTURE_WRITE_EXECUTOR, _read_node)
         except Exception:
             _node = None
         if _node is not None:
@@ -52575,7 +52763,7 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
             detail={"message": "unknown_step_on_patch", "keys": _sent_steps},
         )
     catalog = updates.pop("catalog_presented", None)
-    if catalog is True and not _graph_available(org["org_id"]):
+    if catalog is True and not await _graph_available_off_loop(org["org_id"]):
         # FLOW-bearing write: fail-loud when the graph is down (503 BEFORE
         # any write — retry-safe).
         raise HTTPException(
@@ -52630,11 +52818,14 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
                     reg_sdk.close()
             await asyncio.to_thread(_write_registry_auto_inject)
     if updates:
-        state = _update_onboarding_state(org["org_id"], **updates)
+        state = await _update_onboarding_state_off_loop(
+            org["org_id"], **updates)
     else:
         state = await _get_onboarding_projection_off_loop(org["org_id"])
     if catalog is True:
-        try:
+        # #13722: the legacy-mirror read, the step write and the post-write
+        # gate eval are ONE graph mutation unit, off the event loop.
+        def _apply_catalog_patch_sync() -> None:
             # grandfathered no-re-onboarding: seed the create-on-write node's
             # status from the legacy jsonb flag (PATCH catalog is a FLOW
             # write and can be a grandfathered org's first one).
@@ -52644,12 +52835,15 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
                 _org_proj(org["org_id"]), org["org_id"],
                 "catalog-presented", status_from_mirror=legacy_mirror)
             _maybe_apply_completion(org["org_id"])
+        try:
+            await _run_off_loop(
+                _CAPTURE_WRITE_EXECUTOR, _apply_catalog_patch_sync)
         except Exception:
             raise HTTPException(
                 status_code=500,
                 detail="Onboarding update failed — retry-safe") from None
         # echo the POST-write projection (the router's echo was pre-write)
-        state = _get_onboarding_projection(org["org_id"])
+        state = await _get_onboarding_projection_off_loop(org["org_id"])
     # onboarding_complete stays a LEGACY jsonb key through the carve-out
     # (accept-and-drop activates post-W1, #1997) — the grandfathered-window
     # guard keeps wizard-completed orgs complete in the meantime.
@@ -52658,10 +52852,10 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
     # flow), never teams.email; only the KEY-authed (welcome beacon)
     # path keeps the sanctioned CONTACT-field write.
     if email is not None and not org.get("session_user_id"):
-        _write_org_email(org["org_id"], email)
+        await _write_org_email_off_loop(org["org_id"], email)
     return {
         "onboarding": state,
-        "email": _org_email(org["org_id"]),
+        "email": await _org_email_off_loop(org["org_id"]),
     }
 
 
@@ -52795,13 +52989,16 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
             status_code=403,
             detail={"message": "agent_credential_required",
                     "step": body.step})
-    if not _graph_available(org_id):
+    if not await _graph_available_off_loop(org_id):
         raise HTTPException(status_code=503,
                             detail="Onboarding graph unavailable — retry later")
-    proj = _org_proj(org_id)
     created_steps: list[str] = []
     noop_steps: list[str] = []
-    try:
+
+    # #13722: one pooled sync unit — the graph/onboarding writes and the
+    # post-write gate eval are uninterleaved inside the worker, off the loop.
+    def _checkpoint_write_sync() -> None:
+        proj = _org_proj(org_id)
         # grandfathered no-re-onboarding (pin 12): the legacy jsonb
         # onboarding_complete flag seeds the create-on-write node's status
         # so a legacy-wizard-completed org's FIRST FLOW write never flips
@@ -52906,6 +53103,8 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
         # progress and its gate is unsatisfiable-by-design until answered)
         if body.step is not None or body.fork is not None or body.compact is not None:
             _maybe_apply_completion(org_id)
+    try:
+        await _run_off_loop(_CAPTURE_WRITE_EXECUTOR, _checkpoint_write_sync)
     except HTTPException:
         raise
     except Exception:
@@ -52933,7 +53132,7 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
     return {
         "created_steps": created_steps,
         "noop_steps": noop_steps,
-        "onboarding": _get_onboarding_projection(org_id),
+        "onboarding": await _get_onboarding_projection_off_loop(org_id),
     }
 
 
@@ -53232,8 +53431,9 @@ async def onboarding_seed(body: OnboardingSeedRequest,
     if person_user_id in (None, "api") or "@" in str(person_user_id):
         person_user_id = None
     try:
-        return _run_onboarding_seed(
-            org_id, org_name=body.org_name, person_name=body.person_name,
+        return await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, _run_onboarding_seed, org_id,
+            org_name=body.org_name, person_name=body.person_name,
             person_user_id=person_user_id,
             person_email=org.get("email"))
     except HTTPException:
@@ -53399,8 +53599,8 @@ async def starter_seed(request: Request):
     if not org_id:
         raise HTTPException(status_code=400, detail="Missing org_id")
     try:
-        return _run_starter_seed(
-            org_id,
+        return await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, _run_starter_seed, org_id,
             org_name=(body.get("org_name") or None),
             person_name=(body.get("person_name") or None),
             person_user_id=(body.get("person_user_id") or None),
@@ -53438,9 +53638,8 @@ async def set_session_recording(body: dict, org: dict = Depends(get_current_org_
     enabled = body.get("enabled")
     if not isinstance(enabled, bool):
         raise HTTPException(status_code=400, detail="'enabled' must be a boolean")
-    state = _update_onboarding_state(org["org_id"],
-                                     session_recording=enabled,
-                                     capture_revised=True)
+    state = await _update_onboarding_state_off_loop(
+        org["org_id"], session_recording=enabled, capture_revised=True)
     # #1927 semantic drift: the off-switch fires question_answered for
     # continuity with existing analytics — toggle-off is NOT a consent
     # answer (the consent/re-ask machinery was removed).
@@ -53500,7 +53699,8 @@ async def create_onboarding_org(body: dict,
     # count-402 → dup-name → mint, all under the per-user lock. The lane
     # re-checks the marker (belt) but never the count (single source: here).
     async with _org_create_lock(owner_user_id):
-        onboarding_state = _get_onboarding_state(org["org_id"])
+        onboarding_state = await _get_onboarding_state_off_loop(
+            org["org_id"])
         if onboarding_state.get("org_created"):
             raise HTTPException(status_code=409, detail="Sub-team already created")
         # #2323/#2789: mode-aware OWNERSHIP helper (supabase
@@ -53542,7 +53742,7 @@ async def _create_onboarding_org_lane(org: dict, name: str,
     # keeps the one-shot marker as the anti-re-entry guard only. (The old
     # "sanctioned second org for Q5" carve-out is closed: /v1/onboarding/team
     # reached the entitlement parity of POST /v1/organizations; see #2323.)
-    onboarding_state = _get_onboarding_state(org["org_id"])
+    onboarding_state = await _get_onboarding_state_off_loop(org["org_id"])
     if onboarding_state.get("org_created"):
         raise HTTPException(status_code=409, detail="Sub-team already created")
     from tortoise.supabase_control import (
@@ -53602,7 +53802,8 @@ async def _create_onboarding_org_lane(org: dict, name: str,
                 status_code=400,
                 detail=(f"Team create failed ({ref}). Quote the reference if "
                         "you report this.")) from None
-        _update_onboarding_state(org["org_id"], org_created=True)
+        await _update_onboarding_state_off_loop(
+            org["org_id"], org_created=True)
         await _track_onboarding_event(org, "question_answered",
                                       question_id="create_team", answer="yes")
         return {"org_id": org_id, "name": name, "graph_name": graph_name}
@@ -53613,13 +53814,18 @@ async def _create_onboarding_org_lane(org: dict, name: str,
     # registry_control_plane, so the sub-org's Org + Membership nodes were
     # invisible to them (orphan at the graph level, on top of the missing
     # membership).
-    sdk = _make_sdk(namespace="registry")
+    def _create_registry_sub_org():
+        reg_sdk = _make_sdk(namespace="registry")
+        return reg_sdk._org_create(
+            name, mint_key=False, owner_user_id=owner_user_id)
+
     try:
         # #1716 keyless parity + #1748 owner Membership for the session
         # user (org_create now creates it — without it the keyless
-        # sub-org is an unmintable orphan).
-        result = sdk._org_create(name, mint_key=False,
-                                 owner_user_id=owner_user_id)
+        # sub-org is an unmintable orphan). #13722: the registry graph write
+        # (construction + query) runs in ONE off-loop worker unit.
+        result = await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, _create_registry_sub_org)
     except Exception as e:
         # The SAME duplicate-name contract as the Supabase lane above (409 is
         # the closer status — the sibling registry route keeps a dedicated arm
@@ -53647,7 +53853,7 @@ async def _create_onboarding_org_lane(org: dict, name: str,
             status_code=400,
             detail=(f"Team create failed ({ref}). Quote the reference if you "
                     "report this.")) from None
-    _update_onboarding_state(org["org_id"], org_created=True)
+    await _update_onboarding_state_off_loop(org["org_id"], org_created=True)
     await _track_onboarding_event(org, "question_answered",
                                   question_id="create_team", answer="yes")
     return {"org_id": result.get("id"), "name": name,
@@ -56052,12 +56258,17 @@ async def github_callback(code: str | None = None, state: str | None = None,
                     get_control_plane(), org_id, token_enc=encrypted, org=org),
                 op="store_github_credentials")
     else:
-        sdk = _make_sdk(namespace="registry")
-        sdk._get_registry().query(
-            "MATCH (t:Team {id: $id}) SET t.github_token_enc = $tok, t.github_org = $org",
-            params={"id": org_id, "tok": encrypted, "org": org},
-        )
-    _update_onboarding_state(org_id, github_connected=True)
+        def _store_github_callback_registry():
+            reg_sdk = _make_sdk(namespace="registry")
+            reg_sdk._get_registry().query(
+                "MATCH (t:Team {id: $id}) "
+                "SET t.github_token_enc = $tok, t.github_org = $org",
+                params={"id": org_id, "tok": encrypted, "org": org},
+            )
+        await _run_off_loop(
+            _CAPTURE_WRITE_EXECUTOR, _store_github_callback_registry)
+    await _update_onboarding_state_off_loop(
+        org_id, github_connected=True)
     # Auto-index after connect (Task 5, amend 11): background first-run
     # (ONE repo — bounded, P2-4). The job is created under the org's
     # single-flight guard; an indexing failure surfaces honestly via the
@@ -56108,7 +56319,7 @@ async def github_disconnect(org: dict = Depends(get_current_org_session_ungated)
     # must never tear down the org's GitHub connection.
     _reject_graph_bound_org_surface(org, "github disconnect")
     org_id = org["org_id"]
-    encrypted, _gh_org = _github_credentials(org_id)
+    encrypted, _gh_org = await _github_credentials_off_loop(org_id)
     revoked = False
     revoke_reason = "not_connected"
     if encrypted:
@@ -56130,8 +56341,8 @@ async def github_disconnect(org: dict = Depends(get_current_org_session_ungated)
     # Always clear locally, then flip the connection flag — a disconnect
     # that leaves the ciphertext (or the flag) behind is the cosmetic
     # behaviour this endpoint replaces.
-    _clear_github_credentials(org_id)
-    _update_onboarding_state(org_id, github_connected=False)
+    await _clear_github_credentials_off_loop(org_id)
+    await _update_onboarding_state_off_loop(org_id, github_connected=False)
     return {"connected": False, "revoked": revoked,
             "revoke_reason": revoke_reason}
 
@@ -56174,7 +56385,7 @@ async def _heal_github_org(org_id: str, encrypted: str,
         # plane blip during the one-time patch falls back to the resolver's
         # /user/repos fallback on the next call — the login is returned
         # either way.
-        _store_github_org(org_id, encrypted, login)
+        await _store_github_org_off_loop(org_id, encrypted, login)
     return login
 
 
@@ -56223,6 +56434,34 @@ def _clear_github_credentials(org_id: str) -> None:
         "SET t.github_token_enc = null, t.github_org = null",
         params={"id": org_id},
     )
+
+
+async def _github_credentials_off_loop(
+        org_id: str) -> tuple[str | None, str | None]:
+    """#13722: read GitHub credentials off the event loop (mode-aware lane)."""
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return await _cp_offload(
+            confine_context(functools.partial(
+                _github_credentials, org_id)),
+            op="github_credentials")
+    return await _graph_offload(
+        functools.partial(_github_credentials, org_id),
+        op="github_credentials")
+
+
+async def _store_github_org_off_loop(org_id: str, encrypted: str,
+                                     org: str) -> None:
+    """#13722: heal-write the stored GitHub org off the loop (write unit)."""
+    await _run_off_loop(
+        _CAPTURE_WRITE_EXECUTOR, _store_github_org, org_id, encrypted, org)
+
+
+async def _clear_github_credentials_off_loop(org_id: str) -> None:
+    """#13722: clear stored GitHub credentials off the loop (write unit)."""
+    await _run_off_loop(
+        _CAPTURE_WRITE_EXECUTOR, _clear_github_credentials, org_id)
 
 
 # ── Connector CRUD (#2636, epic #2632) ────────────────────────────────────
@@ -56977,7 +57216,7 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
     # never observe the org's GitHub org.
     _reject_graph_bound_org_surface(org, "github status")
     _org_id = org["org_id"]
-    encrypted, gh_org = _github_credentials(_org_id)
+    encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
         return {"connected": False, "org": None, "repos_count": None}
     from tortoise.crypto import decrypt_token
@@ -57026,7 +57265,7 @@ async def github_repos(org: dict = Depends(get_current_org_session_ungated)):  #
     # per-graph key must never enumerate the org's GitHub org repos.
     _reject_graph_bound_org_surface(org, "github repos")
     _org_id = org["org_id"]
-    encrypted, gh_org = _github_credentials(_org_id)
+    encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
         return {"connected": False, "org": None, "repos": []}
     from tortoise.crypto import decrypt_token
@@ -57081,7 +57320,7 @@ async def github_branches(repo: str,
     # GitHub branches).
     _reject_graph_bound_org_surface(org, "github branches")
     _org_id = org["org_id"]
-    encrypted, gh_org = _github_credentials(_org_id)
+    encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
         return {"connected": False, "org": None, "repo": repo,
                 "branches": [], "default_branch": None}
@@ -57499,7 +57738,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             _heartbeat_index_job(job_id, owner)
 
     try:
-        encrypted = _github_token_enc(org_id)
+        encrypted, _gh_org = await _github_credentials_off_loop(org_id)
     except Exception:
         # Fail-closed: a control-plane outage must not leave the job stuck at
         # "started" — mark it failed so the poller reports a real error.
@@ -57516,8 +57755,15 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         return
     # State + cursors loaded BEFORE the walk try: the shared tail persists
     # them back, so a pre-walk failure (resolve_repos 404, pre-walk raise) must
-    # never WIPE previously-persisted cursors (P2, PR #1792).
-    state = _get_onboarding_state(org_id)
+    # never WIPE previously-persisted cursors (P2, PR #1792). The bounded
+    # offload seam adds pool-refusal / bound-miss failures, so map them to a
+    # terminal failed job here — an escaped raise would leave `started` until
+    # the liveness eviction (same contract as the credentials read above).
+    try:
+        state = await _get_onboarding_state_off_loop(org_id)
+    except Exception:
+        _job(status="failed", error="Control plane unavailable")
+        return
     cursors: dict[str, dict] = state.get("github_index_cursor") or {}
     totals = {"points_created": 0, "statements_superseded": 0,
               "events_minted": 0, "issues_beyond_window": 0,
@@ -58272,7 +58518,7 @@ async def index_github(body: GitHubIndexRequest, org: dict = Depends(get_current
         raise HTTPException(status_code=400, detail="org is required")
     # Verify GitHub connected first (seam-aware read — Supabase orgs in
     # Supabase mode, registry for selfhost)
-    encrypted = _github_token_enc(org["org_id"])
+    encrypted, _gh_org = await _github_credentials_off_loop(org["org_id"])
     if not encrypted:
         raise HTTPException(status_code=400, detail="GitHub not connected. Run connect first.")
     job_id, is_new = _start_index_job(org["org_id"])
@@ -58307,7 +58553,7 @@ async def github_reindex(body: GitHubRepollRequest | None = None,
     _require_scope(org, "graphs:write", "github reindex")
     _reject_graph_bound_org_surface(org, "github reindex")
     _org_id = org["org_id"]
-    encrypted, gh_org = _github_credentials(_org_id)
+    encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
         raise HTTPException(status_code=400, detail="GitHub not connected. Run connect first.")
     gh_org = await _heal_github_org(_org_id, encrypted, gh_org)
@@ -58436,7 +58682,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
          blobs_skipped_oversized=0, repos_processed=0, repos_total=0)
 
     try:
-        encrypted = _github_token_enc(org_id)
+        encrypted, _gh_org = await _github_credentials_off_loop(org_id)
     except Exception:
         _job(status="failed", error="Control plane unavailable")
         return
@@ -58496,11 +58742,14 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         # "failed" status), never silently overshooting max_documents. ──
         from tortoise.quota import (  # noqa: I001
             QuotaCheckError, QuotaExceededError, enforce_org_limit,
-            resolve_org_limits,
         )
-        limits = resolve_org_limits(org_id)
+        # #13722: `resolve_org_limits` is a sync control-plane/graph read —
+        # off the loop on the lane its mode actually uses.
+        limits = await _resolve_org_limits_off_loop(org_id)
         try:
-            enforce_org_limit(limits, "documents", sdk=org_sdk)
+            await _run_off_loop(
+                _DOCS_EXECUTOR, enforce_org_limit, limits, "documents",
+                sdk=org_sdk)
         except QuotaExceededError as e:
             _job(status="failed", error=str(e))
             return
@@ -59193,7 +59442,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             # (sees the running count after prior repos' ingests — bounds the
             # overshoot to ONE repo's docs, not the whole org).
             try:
-                _docs_quota_check()
+                await _docs_off_loop(_docs_quota_check)
             except QuotaExceededError as e:
                 totals["quota_hit"] = True
                 totals["errors"].append(str(e))
@@ -59264,7 +59513,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             # quota-partial docs run with >=1 repo processed counts as "made
             # progress").
             updates["github_docs_indexed_at"] = datetime.now(UTC).isoformat()
-        _update_onboarding_state(org_id, **updates)
+        await _update_onboarding_state_off_loop(org_id, **updates)
         # Evict after an hour (T1-P14: eviction-expired polls render
         # honestly).
         import asyncio as _asyncio
@@ -59319,7 +59568,7 @@ async def index_docs(body: DocsIndexRequest | None = None,
     # org server-side (review P2-3: the client must not pick the org — a
     # malicious org would index any accessible repo into this org's
     # quota/corpus).
-    encrypted, stored_org = _github_credentials(org["org_id"])
+    encrypted, stored_org = await _github_credentials_off_loop(org["org_id"])
     if not encrypted:
         raise HTTPException(status_code=400, detail="GitHub not connected. Run connect first.")
     _org_id = org["org_id"]
@@ -62460,6 +62709,32 @@ def _org_id_for_stripe_customer(customer_id: str) -> str | None:
         return None
 
 
+async def _org_id_for_stripe_customer_off_loop(
+        customer_id: str) -> str | None:
+    """#13722: resolve a Stripe customer's org off the event loop.
+
+    Mode-aware pool (#3718): Supabase -> control-plane auth lane; registry ->
+    graph lane. A seam failure (pool refusal / bound miss) PROPAGATES as the
+    lane's 503 so `webhooks_stripe` answers 5xx and Stripe RETRIES the
+    delivery; collapsing it to "no team binding" would ack 200 and drop a
+    subscription/cancellation/payment-failed event permanently. Only the sync
+    helper's own `None` (no row / its swallowed lookup fault) is the ack path.
+    """
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        result = await _cp_offload(
+            confine_context(functools.partial(
+                _org_id_for_stripe_customer, customer_id)),
+            op="org_id_for_stripe_customer")
+    else:
+        result = await _graph_offload(
+            functools.partial(
+                _org_id_for_stripe_customer, customer_id),
+            op="org_id_for_stripe_customer")
+    return str(result) if result is not None else None
+
+
 # #2789: per-org serialization of the paid-new-org provision. Stripe can
 # deliver the same (or a racing) event twice concurrently, and the webhook's
 # apply runs in a worker thread (asyncio.to_thread) — so this is a threading
@@ -62952,7 +63227,7 @@ async def webhooks_stripe(request: Request):
                                  "invoice.payment_failed"):
         cust = data.get("customer")
         if cust:
-            org_id = _org_id_for_stripe_customer(cust)
+            org_id = await _org_id_for_stripe_customer_off_loop(cust)
     if not org_id:
         # No org binding — ack so Stripe stops retrying.
         return JSONResponse(status_code=200, content={"detail": "no team binding"})
@@ -64037,18 +64312,23 @@ async def oauth_consent_preview(request: Request):
         except Exception as exc:        # last-resort: never a bare 500 detail (#3026)
             return _oauth_unconverted_failure(exc, where="oauth/consent/preview token")
         try:
-            return _preview_response(consent_preview(
-                cp, assertion["sub"], _oauth_base(request),
-                request.query_params.get("resource") or None))
+            return _preview_response(await _oauth_offload(
+                confine_context(functools.partial(
+                    consent_preview, cp, assertion["sub"],
+                    _oauth_base(request),
+                    request.query_params.get("resource") or None)),
+                op="oauth_consent_preview"))
         except OAuthError as exc:
             return _oauth_error_response(exc)
         except Exception as exc:        # last-resort: never a bare 500 detail (#3026)
             return _oauth_unconverted_failure(exc, where="oauth/consent/preview")
     user = await verify_session_jwt(request)
     try:
-        return _preview_response(consent_preview(
-            cp, user["user_id"], _oauth_base(request),
-            request.query_params.get("resource") or None))
+        return _preview_response(await _oauth_offload(
+            confine_context(functools.partial(
+                consent_preview, cp, user["user_id"], _oauth_base(request),
+                request.query_params.get("resource") or None)),
+            op="oauth_consent_preview"))
     except OAuthError as exc:
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
@@ -64251,15 +64531,19 @@ async def oauth_consent(request: Request):
             "state": bound["state"],
         }
     try:
-        code, _org_id = issue_auth_code(
-            cp, client_id=mint["client_id"], user_id=mint["user_id"],
-            base=_oauth_base(request),
-            redirect_uri=mint["redirect_uri"],
-            code_challenge=mint["code_challenge"],
-            state=mint["state"],
-            scope=resolve_authorize_scope(body.get("scope"), client),
-            resource=body.get("resource") or None,
-        )
+        # #13722: the code insert is a mutating write — off the loop with
+        # no wait bound (a bound would abandon a worker mid-insert, #2863).
+        code, _org_id = await _oauth_offload(
+            confine_context(functools.partial(
+                issue_auth_code,
+                cp, client_id=mint["client_id"], user_id=mint["user_id"],
+                base=_oauth_base(request),
+                redirect_uri=mint["redirect_uri"],
+                code_challenge=mint["code_challenge"],
+                state=mint["state"],
+                scope=resolve_authorize_scope(body.get("scope"), client),
+                resource=body.get("resource") or None)),
+            op="oauth_issue_auth_code", no_wait_bound=True)
     except OAuthError as exc:
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
@@ -64353,7 +64637,9 @@ async def oauth_revoke(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid form body")  # noqa: B904
     try:
-        revoke_token(cp, body)
+        await _oauth_offload(
+            confine_context(functools.partial(revoke_token, cp, body)),
+            op="oauth_revoke", no_wait_bound=True)
     except OAuthError as exc:
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
@@ -64387,7 +64673,9 @@ async def oauth_dcr_register(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON body")  # noqa: B904
     try:
-        reg = register_client(cp, body)
+        reg = await _oauth_offload(
+            confine_context(functools.partial(register_client, cp, body)),
+            op="oauth_register", no_wait_bound=True)
     except OAuthError as exc:
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
