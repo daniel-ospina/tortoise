@@ -1452,7 +1452,10 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     (a declared endpoint with no `kindDef` never reaches the catalog brief — the
     narrow-prompt gap recorded in `docs/EXPANSION_PACKS.md` — so no closure can
     offer it), and the residual set is pinned by
-    `TestCompactReferenceClosure::test_declared_endpoints_absent_from_the_brief_are_known`.
+    `TestCompactReferenceClosure::test_declared_endpoints_absent_from_the_brief_are_known`
+    (after #16667 it is `dev:api`, `dev:database`, `dev:software`: `marketing:keyword`
+    left it once its `behavior.altitude` declaration gave it a `kindDef`, and
+    `dev:software` joined it as a new Bridge-4 endpoint with no `kindDef`).
     A relation is half-offered when exactly one of its two namespaced endpoints is
     in the list, i.e. exactly the unspellable state this fix exists to remove;
     `TestCompactReferenceClosure::test_no_relation_is_left_half_offered` pins the

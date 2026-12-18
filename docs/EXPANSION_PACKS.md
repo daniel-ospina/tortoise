@@ -207,6 +207,7 @@ Add operational rules inside a concept's `behavior:` block:
 | `folds` | `core:objectTypes` | Event-to-stage transitions mapping pack event kinds onto pipeline stages. |
 | `values` | Any `kind` | Structured numeric value fields carried by entities of this kind. |
 | `credibilityTier` | `core:sourceTypes` | Source evidence tier (`T0`–`T4`) inherited by claims extracted from this source kind. |
+| `altitude` | Any `kind` | Abstraction tier (`spine`, `execution`, `ops`), inherited along SKOS `BROADER` paths; conflicting multi-parent altitudes fail closed (`BehaviorConflictError`). |
 
 ### Stage pipelines and folds (`behavior.pipeline`, `behavior.folds`)
 

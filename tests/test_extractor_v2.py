@@ -4319,6 +4319,25 @@ def _hand_built_master() -> dict:
             # section (pack vocabulary is typed by the classify-later stage).
             "dev:issue": "A unit of tracked work",
         },
+        # #10061 / #16667: core kinds' SKOS Concept.behavior.altitude tiers, in
+        # the same order the registry resolves them (core objects, subjects,
+        # events) so the core-only render is platform-independent.
+        "altitude_groups": {
+            "spine": [
+                "core:user", "core:skill", "core:tool", "core:workflow",
+                "core:agreement", "core:standard", "core:strategy", "core:plan",
+                "core:goal", "core:target", "core:indicator", "core:outcome",
+                "core:rule", "core:organization", "core:team", "core:role",
+                "core:legalPerson", "core:naturalPerson", "core:agent",
+                "core:decision",
+            ],
+            "execution": ["core:Project", "core:experiment"],
+            "ops": [
+                "core:WorkItem", "core:Problem", "core:occurrence",
+                "core:deployment", "core:review", "core:meeting",
+                "core:friction",
+            ],
+        },
         "chains": {
             "epicToCode": {"path": ["epic", "issue", "code"],
                             "note": "Work decomposition"},
@@ -8565,13 +8584,11 @@ class TestCompactReferenceClosure:
         def half_offered(sel):
             return sum(1 for a, b in pairs if (a in sel) != (b in sel))
 
-        # `must_discriminate` is False where the namespace's pairings are ALL
-        # intra-namespace (`marketing`: campaign→content→channel, all
-        # `marketing:*`): a namespace that selects on its own trigger words
-        # selects its every kind, so no relation can be half-offered and the
-        # pre-fix side is trivially zero. That is a property of the catalog, not
-        # a hole — the discriminating namespaces are the ones with a FOREIGN
-        # pairing, and there the pre-fix list must be visibly broken.
+        # `must_discriminate` is True where the namespace has a FOREIGN pairing:
+        # the trigger words alone then leave relations half-offered. Every
+        # shipped namespace has one now — the #16667 Business Spine bridges
+        # gave marketing foreign pairings to product-strategy, so it is no
+        # longer intra-namespace-only.
         stories = {
             "deploy the hotfix and fix the CI test failure": ("dev", True),
             "the board reviewed the investment mandate last week":
@@ -8579,7 +8596,7 @@ class TestCompactReferenceClosure:
             "our product feature addresses a customer segment":
                 ("product-strategy", True),
             "the campaign ran on a new channel for the audience":
-                ("marketing", False),
+                ("marketing", True),
         }
         regressed = {}
         for story, (ns, must_discriminate) in stories.items():
@@ -8629,13 +8646,21 @@ class TestCompactReferenceClosure:
         spelled in the brief, so it cannot be the missing half). The
         asymmetry itself is unchanged — `agent-ops:rationale` is still a
         declared `pointKind` with no `kindDef` — see the docs note.
+
+        #16667 MOVED it both ways, named rather than re-pinned: `marketing:keyword`
+        LEFT (declaring its `behavior.altitude` promoted it into `kindDefs`, so
+        the catalog brief now carries it), while `dev:software` ENTERED (the new
+        Bridge-4 relation names it as an endpoint, and the catalog manifest
+        declares no definition/behavior for it, so it has no `kindDef`). The
+        "zero half-offered relations AMONG THE ENDPOINTS THE BRIEF CARRIES" claim
+        is unchanged; the residual is still pinned so it cannot grow silently.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
         residual = {e for _, a, b in _declared_pack_relations()
                     for e in (a, b) if e not in pack_kinds}
         assert residual == {
-            "dev:api", "dev:database", "marketing:keyword",
+            "dev:api", "dev:database", "dev:software",
         }, (
             "the declared-but-brief-less endpoint set moved. If it GREW, the "
             "\"zero half-offered relations\" claim (extractor_v2 docstring, "
@@ -8732,9 +8757,14 @@ class TestCompactReferenceClosure:
         stale — `dev: [product-strategy, pm]`, `marketing: [product-strategy]`,
         `product-strategy: [dev]` and `portfolio: [venture]` all declare one,
         and `dev` ↔ `product-strategy` is a CYCLE. Transitive namespace
-        closure would therefore collapse the narrowing compact mode exists for:
-        every `dev:` story would pull dev+product-strategy+pm (29), and a
-        `marketing:` story would pull 33 of the 46 shipped kinds.
+        closure would therefore collapse the narrowing compact mode exists for.
+
+        #16667 note: the new Business Spine bridges make a `dev:` story pull
+        `product-strategy` AND `marketing` kinds — but through declared
+        REFERENCES (dev → product-strategy → marketing), which is exactly the
+        closure this function takes. `pm` is in `dev`'s `depends_on` list and
+        stays unpulled, so the namespace closure is still deliberately not
+        taken.
 
         Pinned so a later "generalise it" change is visible rather than silent:
         these kinds are referenced by NO selected pack's endpoint, so their
@@ -8748,4 +8778,6 @@ class TestCompactReferenceClosure:
             m["pack_kinds"], m["pack_refs"])
         assert "dev:issue" in hit
         assert not [k for k in hit if k.startswith("pm:")], list(hit)
-        assert not [k for k in hit if k.startswith("marketing:")], list(hit)
+        assert not [k for k in hit if k.startswith("venture:")], list(hit)
+        assert not [k for k in hit if k.startswith("portfolio:")], list(hit)
+        assert set(hit) != set(m["pack_kinds"]), "all-packs fallback"
