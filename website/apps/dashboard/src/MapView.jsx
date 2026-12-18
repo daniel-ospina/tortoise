@@ -1691,8 +1691,20 @@ export function MapView({
       setClarifyError('')
       setClarifyNotice('')
       try {
-        await runWrite(() => api.batchAcceptClarify({ itemIds: [item.id], minConfidence: 0 }))
-        setClarifyNotice('Accepted suggestion and updated the map.')
+        const res = await runWrite(() =>
+          api.batchAcceptClarify({ itemIds: [item.id], minConfidence: 0 }),
+        )
+        const acceptedCount =
+          typeof res?.count === 'number'
+            ? res.count
+            : Array.isArray(res?.accepted_ids)
+              ? res.accepted_ids.length
+              : 1
+        setClarifyNotice(
+          acceptedCount > 0
+            ? 'Accepted suggestion and updated the map.'
+            : 'This suggestion was already resolved.',
+        )
       } catch (err) {
         setClarifyError(err?.message || 'Could not accept suggestion.')
       } finally {
@@ -1789,16 +1801,6 @@ export function MapView({
     setDriftDrawerEntityId(null)
     setDriftNotice('')
     setDriftError('')
-    setClarifyQueue(null)
-    setClarifyDrawerOpen(false)
-    setClarifyBusy(false)
-    setClarifyNotice('')
-    setClarifyError('')
-    if (undoTimerRef.current) {
-      clearTimeout(undoTimerRef.current)
-      undoTimerRef.current = null
-    }
-    setUndoToast(null)
     dismissUndoToast()
     clearDrawerQuery()
   }, [dismissUndoToast, clearDrawerQuery])

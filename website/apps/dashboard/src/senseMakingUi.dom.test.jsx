@@ -2082,12 +2082,18 @@ describe('Wave 4B Low-Fatigue Clarify Queue UI (#15903)', () => {
       />,
     )
 
-    // 1. Header badge shows open count and opens ClarifyDrawer with ?drawer=clarify
+    // 1. Header badge shows open count; opening & closing DriftDrawer must NOT wipe clarifyQueue or badge
     const clarifyBadge = await waitFor(() => {
       const btn = container.querySelector('[data-map-clarify-badge="true"]')
       expect(btn?.textContent).toBe('Clarify · 2')
       return btn
     })
+    fireEvent.click(container.querySelector('[data-map-drift-badge="true"]'))
+    await waitFor(() => expect(screen.getByLabelText('Canonical Drift Comparison')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    await waitFor(() => expect(screen.queryByLabelText('Canonical Drift Comparison')).toBeNull())
+    expect(container.querySelector('[data-map-clarify-badge="true"]')?.textContent).toBe('Clarify · 2')
+
     fireEvent.click(clarifyBadge)
     await waitFor(() => expect(screen.getByLabelText('Clarify queue')).toBeTruthy())
     expect(window.location.hash).toContain('drawer=clarify')
