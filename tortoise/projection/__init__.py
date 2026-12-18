@@ -23636,11 +23636,20 @@ class FalkorProjection(
         # no longer does: since #9209 it is refused on a journal-backed
         # projection outside a declared scope, and L2 is applied inside one —
         # see the KNOWN GAPS note in the module comment.
-        self._assert_test_graph(
+        confirmed_production = self._assert_test_graph(
             f"REFUSING to run bulk DETACH DELETE on non-test graph "
             f"({operation})",
             allow_production_graph=allow_production_graph,
         )
+        if confirmed_production:
+            # Log the operator-confirmed parameter, NOT the URI-derived graph
+            # name (equal by the exact-match check in `_assert_test_graph`):
+            # it does not carry the credential-adjacent value CodeQL flags as
+            # a password leak. One line per wipe, at the wipe site.
+            logger.warning(
+                "Graph guard: operator-CONFIRMED production graph %r via "
+                "exact name match (%s) — allowing destructive bulk operation",
+                allow_production_graph, operation)
         # #9124: the third door (§17.1's write handle) refuses a mutating
         # statement at `proj.g` unless a sanctioned lane declares it. THIS is a
         # sanctioned lane, and it is the one the replay engines own: the wipe
@@ -23663,14 +23672,16 @@ class FalkorProjection(
 
     def _assert_test_graph(self, reason: str = "", *,
                            graph_name: str | None = None,
-                           allow_production_graph: str | None = None) -> None:
+                           allow_production_graph: str | None = None) -> bool:
         """L2 of the destructive-op guard: refuse bulk wipe on a non-test graph.
 
         Test graphs must start with 'test_' or 'tortoise_test'. A production
         graph name is refused unless ``allow_production_graph`` is an EXACT
         string match for the resolved graph name (no wildcards, prefixes,
-        booleans or whitespace tricks); the bypass is logged at WARNING before
-        any wipe executes.
+        booleans or whitespace tricks). Returns ``True`` only when the
+        production-name confirmation was used, so the wipe site
+        (:meth:`_wipe_all_nodes`) logs exactly one audit WARNING before the
+        wipe executes.
 
         ``graph_name`` judges an EXPLICIT name instead of this projection's
         (``#9209`` review): the write handle can be built over a graph that is
@@ -23699,7 +23710,7 @@ class FalkorProjection(
         of whether any L1-authorized operation was in flight.
         """
         if getattr(self, "_is_embedded", False):
-            return
+            return False
         if allow_production_graph is None:
             allow_production_graph = _PRODUCTION_WIPE_CONFIRMATION.get()
         name = self._graph_name if graph_name is None else graph_name
@@ -23716,15 +23727,7 @@ class FalkorProjection(
                     and isinstance(allow_production_graph, str)
                     and bool(allow_production_graph.strip())
                     and allow_production_graph == name):
-                # Log the operator-confirmed parameter, NOT the URI-derived
-                # `name` (equal by the exact-match check above): it is the
-                # same string for the audit trail and does not carry the
-                # credential-adjacent value CodeQL flags as a password leak.
-                logger.warning(
-                    "Graph guard: operator-CONFIRMED production graph %r via "
-                    "exact name match (%s) — allowing destructive bulk "
-                    "operation", allow_production_graph, reason)
-                return
+                return True
             msg = (
                 f"Graph guard: operation blocked on non-test graph "
                 f"'{name}'. "
@@ -23732,6 +23735,7 @@ class FalkorProjection(
                 f"with 'test_' or 'tortoise_test'."
             ).rstrip()
             raise RuntimeError(msg)
+        return False
 
     def _falkordb_version_cache_key(self):
         """Process-lifetime cache key for version detection.
