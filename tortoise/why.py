@@ -78,6 +78,9 @@ Contract invariants (plan §3.1.1/§3.1.3/§3.1.4/§6.1 + #2101):
 The W4 flag (``TORTOISE_W4_ENRICHMENT``) is honored on every enriched
 surface — a surface that emits the keys with the flag OFF, or drops them
 with the flag ON, is flag drift (E2E-1).
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 

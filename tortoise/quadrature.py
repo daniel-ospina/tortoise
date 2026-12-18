@@ -19,6 +19,9 @@ scipy.special.roots_jacobi uses weight (1-x)^a * (1+x)^b on [-1,1].
 For Beta(α,β) weight x^(α-1)*(1-x)^(β-1) on [0,1]:
   Transform: x_01 = (x_jac + 1) / 2, w_01 = w_jac / 2
   Mapping: scipy a = β-1, scipy b = α-1 (swapped convention)
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 import math
 from functools import lru_cache

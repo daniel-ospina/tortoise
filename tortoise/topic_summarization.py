@@ -17,6 +17,9 @@ Classification thresholds (documented, testable):
       (destabilized posterior -> actively disputed)
 - disputed pair: NAND-connected pair where BOTH have variance > 0.02
       (competing evidence destabilizing both sides)
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations  # noqa: I001
 

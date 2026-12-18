@@ -63,6 +63,9 @@ TWO CARRIERS OF COMPOSITION, both writable on today's surface:
 inputs carry no whole/part direction, so reading one would mean guessing which
 endpoint is the whole — and the operator writer is retired from the approved
 surface (`create_operator` → `link_entities`).
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 

@@ -121,6 +121,7 @@
     .callout p { margin: 0.25rem 0; font-size: 0.92rem; }
 
     .open { border-left-color: var(--gold); }
+    .footnote { font-size: 0.85rem; color: var(--text-dim); margin-top: 1rem; padding-top: 0.65rem; border-top: 1px solid var(--border); font-style: italic; }
 
     footer {
       margin-top: 3.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border);
@@ -252,6 +253,7 @@
       <p>It is how the belief score is actually computed, and the reason a score can change after the claim was written. Support and contradiction propagate along the relationships connecting a claim, and its score settles at whatever the surrounding evidence supports.</p>
       <p>Unlike a system that assigns each claim a number once, the score here is a distribution that is updated as evidence accumulates around it.</p>
       <p>It also means a contradiction is a first-class force rather than a missing record. Silently replacing a contradicted claim looks identical to never having recorded the contradiction — until you need to know why the belief changed. For the mechanism itself, <a href="/tortoise/docs">the docs page</a> has the full account.</p>
+      <p class="footnote">Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism are patent pending (patent application filed).</p>
 
       <h3 id="missed">What happens if extraction misses something?</h3>
       <p>If a relationship is missed when it is observable, no later search recovers it, because the relationship was never inside either document — which is why extraction quality is what the write path spends its effort on, and why the captured source text is kept as the authoritative record.</p>

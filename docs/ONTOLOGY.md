@@ -1031,7 +1031,7 @@ The retained model is the validated `0.95^years` modulation, T0-exempt, keyed on
 
 ---
 
-## §10.5 Cascading Invalidation (Claims 6–7 of the patent)
+## §10.5 Cascading Invalidation (Claims 6–7 of the pending patent application)
 
 When an evidence source's confidence changes, downstream propositions that depend on it through operator chains are **re-evaluated, not stored-flagged**. Invalidation is a *derived* cascade — consistent with the ontology's "`Object.status` is a cache of the event stream, never authoritative" doctrine (§2, §11):
 
@@ -1090,3 +1090,7 @@ subject -[:performs]-> events → outcome operators (Event→Point IMPL/NAND)
 | **Bi-temporal (Graphiti/Zep)** | Two orthogonal axes — **valid time** (`validFrom`/`validTo`) and **transaction time** (`createdAt`/`expiredAt`) — plus supersession as a third, separate fact (`supersededAt` on Object and Subject; `status='superseded'` on Point). Window contiguity on supersession is the Graphiti intent, conditional: `validTo` = the successor's `validFrom` when it carries one, else its `createdAt`, else `now`; invalidation stamps `validTo = now` (no successor ⇒ no contiguity) (§4.7). |
 | **W3C SKOS** | `ConceptScheme` → `skos:ConceptScheme`, `Concept` → `skos:Concept` (`prefLabel`, `altLabels`, `definition`, `scopeNote`), `BROADER` → `skos:broader`, `RELATED` → `skos:related`, `EXACT_MATCH` → `skos:exactMatch`, `HAS_KIND`/`TAGGED` → entity-to-concept classification and subject indexing (`schemeRole`: `kind` \| `topic`), strictly EP-inert (§4.9, §6, §7). |
 | **RDF-star** | Operators are reified edges with metadata (label + confidence) — RDF-star-like reification for epistemic edges. |
+
+---
+
+*Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism are patent pending (patent application filed).*

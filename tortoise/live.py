@@ -38,6 +38,9 @@ is the factor-extraction family that must agree on ``include_draft``, so
 - ``_select_subgraph`` (sdk.py)
 - ``compute_operator_weight`` (weights.py — the ONE dampener read, #9962: a
   withdrawn or draft mitigation must not price an operator either)
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 
 from __future__ import annotations

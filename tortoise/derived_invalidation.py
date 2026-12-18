@@ -110,6 +110,9 @@ is preserved and reported. Gating on the REASON instead fails in both directions
 and is what a review measured: a goal retired by its ``status`` kept ``met``
 forever (the ``goal-retired`` arm reconciled nothing), while a ``blocked`` goal
 lost its word to a ``target-revised`` retirement that cleared the cache under it.
+
+Note: Tortoise's epistemic layer and Expectation Propagation (EP) mechanism
+are patent pending (patent application filed).
 """
 from __future__ import annotations
 
