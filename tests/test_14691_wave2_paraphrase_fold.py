@@ -146,6 +146,12 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         ("we ship as our build passes", "we ship or our build passes"),
         ("we use the data as our model predicts",
          "we use the data and our model predicts"),
+        ("the deploy failed urgently while the build passed",
+         "the release failed while the build passed"),
+        ("the cache is not the bottleneck for 5 reads",
+         "the database is really not the bottleneck for 5 reads"),
+        ("we ship 5 widgets to Europe",
+         "we ship 5 gadgets and tools to Europe"),
         ("our rollout plan is approved", "my approved rollout plan"),
         ("we did not ship 1,000 units",
          "we did not ship 1,000 crates and boxes"),
@@ -194,6 +200,10 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         {"content": goal_cand},
         [{"id": "pt", "content": goal_prior}]).decision == "NOOP"
     assert svc.canonical_fold(goal_prior, goal_cand)[0] is True
+    before = v2.vocabulary_gap_snapshot()["fold_decisions"]
+    v2.classify_consolidation(
+        {"content": goal_cand}, [{"id": "pt", "content": goal_prior}])
+    assert v2.vocabulary_gap_snapshot()["fold_decisions"] > before
     wider = v2.classify_consolidation(
         {"content": goal_cand, "about_entities": ["A", "B"]},
         [{"id": "pt", "content": goal_prior, "about_entities": ["A"]}])
@@ -214,6 +224,9 @@ def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:
     assert decision.prior_id == "pt_70db"
     assert dedup_classify.rephrase_hit([("pt_70db", prior)], candidate) \
         is not None
+    assert v2.classify_consolidation(
+        {"content": candidate},
+        [{"id": "pt_70db", "content": prior}]).decision == "NOOP"
 
     query = v2._candidate_query_text("point", candidate)
     assert len(query) <= v2._QUERY_TEXT_WIDTH["point"]
@@ -318,7 +331,9 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "may parker jones", "if insurance group", "Sales Dept.",
                    "Order No.", "Acme Bros.", "Berlin Mfg.",
                    "the will call fee policy", "no can opener policy",
-                   "the can recycling program"):
+                   "the can recycling program", "Can Opener Set",
+                   "Will Call Set", "No Left Turn", "No Frills Clothing Set",
+                   "No Frills Made"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved",
                        "No Capital Spend Approved This Quarter",

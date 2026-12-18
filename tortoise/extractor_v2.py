@@ -12213,6 +12213,41 @@ def _marker_operand_substituted(a: str, b: str) -> bool:
         if _is_subsequence(xa, xb) or _is_subsequence(xb, xa):
             continue
         return True
+    # Also compare the clause PREFIX before each marker: a subject/verb
+    # substitution before a condition/negation marker (`the deploy failed
+    # urgently while the build passed` / `the release failed while …`) is not
+    # a marker-attachment change but is still a substitution. A pure one-sided
+    # insertion is the documented broadening.
+    return _marker_prefix_substituted(a, b)
+
+
+def _marker_prefix_substituted(a: str, b: str) -> bool:
+    def _prefixes(content: str) -> list[list[str]]:
+        out: list[list[str]] = []
+        for clause in _split_marker_clauses(
+                _norm(_canonicalise_clocks(content))):
+            seq = _guard_token_seq(_flat_words(clause))
+            i = 0
+            while i < len(seq):
+                span, _is_cond = _marker_span_at(seq, i)
+                if not span:
+                    i += 1
+                    continue
+                out.append([
+                    _apostrophe_free(_deaccent(w)) for w in seq[:i]
+                    if w not in _CONTENT_STOPWORDS])
+                i += span
+        return out
+
+    pa, pb = _prefixes(a), _prefixes(b)
+    if len(pa) != len(pb):
+        return False
+    for xa, xb in zip(pa, pb, strict=True):
+        if not xa or not xb:
+            continue
+        if _is_subsequence(xa, xb) or _is_subsequence(xb, xa):
+            continue
+        return True
     return False
 
 
@@ -12951,8 +12986,15 @@ def value_anchored_paraphrase(a: str, b: str) -> str | None:
         return None
     if hard_never_across_difference(a, b) is not None:
         return None
+    if _noop_multi_site_substitution(a, b):
+        return None
     if not (_content_tokens(a) & _content_tokens(b)):
         return None
+    # #14691 review: the run-scoped #5329/#10626 census is fed by every fold
+    # path, including the value-anchored arm.
+    absorbed = sorted(_content_tokens(a) ^ _content_tokens(b))
+    if absorbed:
+        _record_vocabulary_gap(absorbed)
     return "value_anchored"
 
 
@@ -13290,7 +13332,7 @@ def _noop_multi_site_substitution(a: str, b: str) -> bool:
     if len(blocks) >= 2 and any(min(ra, rb) == 1 and max(ra, rb) >= 2
                                for ra, rb, _ta, _tb in blocks):
         return True
-    if len(blocks) == 1:
+    if len(blocks) == 1 and not inserted and not deleted:
         ra, rb, ta, tb = blocks[0]
         if set(ta) & set(tb):
             return False
@@ -13298,7 +13340,7 @@ def _noop_multi_site_substitution(a: str, b: str) -> bool:
             return True
         # A candidate-side expansion (`red` → `blue and green`) with no other
         # change: the candidate adds distinguishing material a fold would drop.
-        if not inserted and not deleted and ra == 1 and rb >= 2:
+        if ra == 1 and rb >= 2:
             return True
     return False
 
@@ -13543,6 +13585,11 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # not the conservative UPDATE boundary. `_boundary`/`identity` still
         # decide UPDATE (supersede semantics, #5080 pins unchanged).
         fold_difference = _noop_fold_difference(old_content, content)
+        # The high-confidence value-anchored arm is the shared service
+        # predicate; it runs even when the lexical fold guard refuses, so the
+        # against-store classifier agrees with `canonical_fold`/`resolve_claim`.
+        _va = (value_anchored_paraphrase(old_content, content)
+               if gate and len(_fold_values(old_content)) >= 2 else None)
         # ── #15628: the NEAR-MISS trail — recorded, never decided ──
         # `classify_consolidation` scans the WHOLE prior set per candidate and
         # keeps only the winner, so on ADD every comparison it made was thrown
@@ -13576,7 +13623,7 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # 3) NOOP — paraphrase.  A fold may never cross a distinguishing
         # difference (D12/O4, #5080).  The FOLD guard is checked per prior, so
         # a refused fold falls through to ADD — both claims survive.
-        if fold_difference is not None:
+        if fold_difference is not None and _va is None:
             continue
         # #5006: the attachments half of the same ruling.  A fold emits no
         # payload point, so it would drop any entity only the candidate names;
@@ -13593,7 +13640,13 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                 if plan.merge and (best_merge is None or ov > best_merge[0]):
                     best_merge = (ov, p, plan)
             continue
-        if sig_equal and (tier_a or bool(mentions)) and gate:
+        if _va is not None:
+            # The service's high-confidence value-anchored arm is the same
+            # fold predicate `resolve_claim`/`canonical_fold` use, so the
+            # against-store classifier agrees with the in-capture seam.
+            if best_noop is None or ov > best_noop[0]:
+                best_noop = (ov, p, "value_anchored")
+        elif sig_equal and (tier_a or bool(mentions)) and gate:
             # value identity — short-circuits both bands
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, "value_signature_equal")
@@ -13622,6 +13675,14 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     if best_noop is not None and (best_merge is None
                                   or best_noop[0] > best_merge[0]):
         ov, p, mode = best_noop
+        if mode != "value_anchored":
+            _ignored, _ident = _boundary(str(p.get("content") or ""),
+                                         content)
+            if _ident:
+                _absorbed = sorted(_content_tokens(
+                    str(p.get("content") or "")) ^ _content_tokens(content))
+                if _absorbed:
+                    _record_vocabulary_gap(_absorbed)
         return DecisionRecord(
             "NOOP", prior_id=str(p.get("id") or ""), overlap=round(ov, 3),
             reason="paraphrase",

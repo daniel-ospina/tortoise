@@ -719,6 +719,13 @@ _CLAIM_LEADING_BLOCK: frozenset[str] = frozenset({
 _CLAIM_CLAUSE_CONNECTIVE_RE = re.compile(
     r"\b(?:unless|because|although|though|whereas|whilst|while|"
     r"so\s+that|such\s+that|which|who|whom|whose|when|where|if|then|that)\b")
+#: Irregular participles that are ALSO ordinary nouns: a Title-Case proper
+#: name ending in one (`Can Opener Set`, `No Left Turn`, `No Frills Made`)
+#: is not a clause.
+_CLAIM_TITLE_NOUN_HOMOGRAPHS: frozenset[str] = frozenset({
+    "set", "left", "found", "lost", "run", "put", "built", "made",
+    "done", "bound", "held", "kept",
+})
 _CLAIM_REGULAR_PARTICIPLES: frozenset[str] = frozenset({
     "approved", "required", "pending", "scheduled", "validated",
     "completed", "rejected", "confirmed", "cancelled", "canceled",
@@ -915,11 +922,14 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     # participles count — a blanket suffix test demoted ordinary names
     # (`No Country for Old Men`, `No 10 Garden`).
     if len(raw_words) >= 3 and raw_words[0].lower() in _CLAIM_LEADING_BLOCK:
-        # Any declared participle after the leading word (not only the last
-        # token), so a trailing qualifier (`No Capital Spend Approved This
-        # Quarter`) does not hide the clause.
-        if any(w.lower() in _CLAIM_IRREGULAR_PARTICIPLES
-               or w.lower() in _CLAIM_REGULAR_PARTICIPLES
+        # Any DECLARED non-homograph participle after the leading word (not
+        # only the last token), so a trailing qualifier (`No Capital Spend
+        # Approved This Quarter`) does not hide the clause while ordinary
+        # names (`Can Opener Set`, `No Left Turn`, `No Frills Made`) stay
+        # admitted.
+        if any(w.lower() in _CLAIM_REGULAR_PARTICIPLES
+               or (w.lower() in _CLAIM_IRREGULAR_PARTICIPLES
+                   and w.lower() not in _CLAIM_TITLE_NOUN_HOMOGRAPHS)
                for w in raw_words[1:]):
             return True
         # Auxiliary/negator + `not` is a clause (`Do Not Ship This Widget`).
