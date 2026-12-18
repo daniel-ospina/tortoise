@@ -1713,7 +1713,8 @@ def compose_one(*, doc: dict, master: dict | None = None,
 
     def _fill(tmpl, values):
         rendered = orig_fill(tmpl, values)
-        stage = ("s2" if tmpl in (X.S2_TMPL, X.S2_TMPL_CORE_ONLY)
+        stage = ("s1" if tmpl == X.S1_TMPL
+                 else "s2" if tmpl in (X.S2_TMPL, X.S2_TMPL_CORE_ONLY)
                  else "s4" if tmpl in (X.S4_TMPL, X.S4_TMPL_CORE_ONLY,
                                        X.S4_TMPL_DELTA,
                                        X.S4_TMPL_CORE_ONLY_DELTA)
@@ -1783,8 +1784,10 @@ def compose_one(*, doc: dict, master: dict | None = None,
         if tail:
             call["regions"]["source_transcript"] = len(enc.encode(tail))
         if match is None and stage == "s1":
-            # S1 substitutes with .replace, not the fill map — its slots are
-            # the granularity block and the date anchor, captured above.
+            # Defensive fallback if an S1 render was not paired through the
+            # fill map: its slots are the granularity block and the date
+            # anchor, captured above. (run_s1 uses `_fill_template` since
+            # #10301, so the normal path pairs through `match`.)
             for slot in slots:
                 if slot["slot"] == "memory_granularity" and "emission" not in slot:
                     call["regions"]["memory_granularity"] = len(
@@ -2240,12 +2243,14 @@ def _render_regions() -> dict[str, dict[str, int]]:
 
     out: dict[str, dict[str, int]] = {}
 
-    # S1 substitutes with .replace, so its two slots are counted directly.
+    # S1 fills its template through the same one-pass `_fill_template`
+    # (#10301), so its two slots are measured from the real render.
     granularity = X._granularity_text(master)
     anchor_s1 = X._date_anchor(session_date)
-    system_s1 = (X.S1_TMPL
-                 .replace("{memory_granularity}", granularity)
-                 .replace("{date_anchor}", anchor_s1))
+    system_s1 = X._fill_template(X.S1_TMPL, {
+        "memory_granularity": granularity,
+        "date_anchor": anchor_s1,
+    })
     out["s1"] = {"memory_granularity": n(granularity),
                  "date_anchor": n(anchor_s1),
                  "template_prose": n(system_s1) - n(granularity) - n(anchor_s1)}
