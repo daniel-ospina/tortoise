@@ -1425,21 +1425,21 @@ RECORD_FAILURE_CAUSE_CAP = 8
 #: guard, which has already run its statements when it refuses, so ``{}`` beside
 #: ``write_failed`` never means "the write did not start". ⛔ "Pre-write" is not
 #: the boundary in EITHER direction: the door's ``malformed_dsn`` arm is pre-write
-#: and DOES hold one (a tracked gap, not a member), and the divergence guard holds
-#: none while sitting on the far side of the write. The family is defined by the
+#: and DOES hold one, yet its silence is deliberate below (not a member), and the
+#: divergence guard holds none while sitting on the far side of the write. The
+#: family is defined by the
 #: RULE ("holds no exception"), not by those names: do not read the list as the
 #: complete set. ``circuit_open`` is silent for a second, stronger reason too —
 #: the breaker only opens on a ``RecordConnectError`` whose own refusal is counted
 #: WITH its class, so a bucket here would report one failure as the many writes
 #: it silenced. And
 #: ``journal_collision`` states none deliberately: its REASON token already
-#: names its class. ⚠️ Two more hold an exception and still name no class: the
-#: SDK's own writer and the door's ``malformed_dsn`` arm — GAPS rather than
-#: decisions, filed as #16159, and the exception each seals adds nothing over the
-#: reason token (of the SDK's three sites only ``malformed_dsn`` holds a
-#: ``RecordWriteError``; its seam import passes an ``ImportError`` and its arming
-#: probe an inline ``RuntimeError`` — so do not name one class for all three).
-#: (``plan_refused`` is NOT one of them: it states
+#: names its class. The SDK's own writer forwards the class of the exception it
+#: caught (``TortoiseSDK._record_write_failure``), and the door's
+#: ``malformed_dsn`` arm is deliberately silent alongside ``journal_collision``
+#: (#16159): it raises a bare ``RecordWriteError`` with no SQLSTATE or chain, so
+#: its REASON token already names the whole fact and a bucket would only restate
+#: it. (``plan_refused`` is NOT one of them: it states
 #: the PROJECTOR's class — see :func:`record_write_failure_cause_counts`.) Read the
 #: map BESIDE ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
 RECORD_FAILURE_CAUSE_OTHER = "other"
@@ -2935,6 +2935,64 @@ def record_write_durability(lost: bool | None) -> str:
     return RECORD_WRITE_DURABILITY_UNSTATED
 
 
+def _record_cause_bounded(text: str, limit: int) -> str:
+    """`text`, newline-escaped and truncated — the string form of the bound.
+
+    Mirrors ``record_writer._bounded_text`` byte-for-byte so a cause token is
+    identical whichever module built it; kept local because ``monitoring``
+    must not import ``record_writer`` (a failing import there is itself a
+    refusal arm — ``seam_unimportable``).
+    """
+    flat = text.replace("\n", "\\n")
+    return flat if len(flat) <= limit else f"{flat[:limit]}…({len(text)} chars)"
+
+
+def record_write_failure_cause(exc: BaseException | None,
+                               depth: int = 6) -> str | None:
+    """``ClassName[/SQLSTATE]`` for a failure COUNTER to keep (#12822).
+
+    The ONE builder of a refusal-cause token, shared by
+    :func:`tortoise.record_writer._failure_cause` and
+    ``TortoiseSDK._record_write_failure``. ⛔ It lives here, NOT in
+    ``record_writer``, because the SDK's ``seam_unimportable`` arm runs when
+    importing ``record_writer`` FAILED — a builder that depended on that module
+    could not run on the one refusal that needs it most.
+
+    ⛔ READ FROM THE DRIVER, NOT FROM THE MESSAGE. The SQLSTATE is taken from an
+    attribute the driver sets (``pgcode``, or ``sqlstate``), never parsed out of
+    the text: a record whose PAYLOAD happens to contain a code must not be
+    classified by it. ⛔ And the INNERMOST frame carrying a SQLSTATE is the one
+    that names the fault: the door wraps a driver error in
+    ``RecordStatementError`` → ``RecordWriteError``, so the outer name describes
+    the wrap ('the record write failed') and the driver's class describes the
+    cause.
+
+    Bounded and never raising: this runs on a path that has ALREADY failed, so a
+    second failure here would replace the refusal with a traceback.
+    """
+    if exc is None:
+        return None
+    try:
+        limit = RECORD_FAILURE_CAUSE_LIMIT
+        chain: list[BaseException] = []
+        seen: set[int] = set()
+        current: BaseException | None = exc
+        while (current is not None and id(current) not in seen
+               and len(chain) <= depth):
+            seen.add(id(current))
+            chain.append(current)
+            current = current.__cause__ or current.__context__
+        for frame in reversed(chain):
+            code = (getattr(frame, "pgcode", None)
+                    or getattr(frame, "sqlstate", None))
+            if isinstance(code, str) and code:
+                return _record_cause_bounded(
+                    f"{type(frame).__name__}/{code}", limit)
+        return _record_cause_bounded(type(chain[-1]).__name__, limit)
+    except Exception:  # noqa: BLE001, RUF100 — a failing message must not mask the failure
+        return None
+
+
 def record_write_failure_cause_counts() -> dict[str, int]:
     """``{cause: count}`` — WHY the record's refused writes failed (#12822).
 
@@ -2965,18 +3023,15 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     ``position_divergence`` guard, which refuses AFTER its statements ran, so a
     ``{}`` beside ``write_failed`` never means "the write did not start". ⛔
     "Pre-write" is not the boundary in EITHER direction: the door's
-    ``malformed_dsn`` arm is pre-write and DOES hold one, so it is a tracked gap
-    (below), not a member of this family. Read the family as a RULE,
-    not a list: the set is "the arms holding no exception", and a fifth name is
-    not a defect. And ``journal_collision`` states none deliberately — its REASON
-    token already names its class. Two more hold an exception and name no class:
-    the SDK's own
-    writer and the door's ``malformed_dsn`` arm (both GAPS, not decisions, filed
-    as #16159 — the exception each seals adds nothing over the reason token, and
-    it is not one class: of the SDK's three sites only ``malformed_dsn`` holds a
-    ``RecordWriteError``, while its seam import passes an ``ImportError`` and its
-    arming probe an inline ``RuntimeError``). None of those contributes a bucket,
-    so read this BESIDE
+    ``malformed_dsn`` arm is pre-write and DOES hold one, yet its silence is
+    deliberate (below), so it is not a member of this family. Read the family as
+    a RULE, not a list: the set is "the arms holding no exception", and a fifth
+    name is not a defect. And ``journal_collision`` states none deliberately —
+    its REASON token already names its class; so does the door's
+    ``malformed_dsn`` arm (#16159), whose bare ``RecordWriteError`` carries no
+    SQLSTATE or chain to add over its REASON token. The SDK's own writer
+    forwards the class of its caught exception, so none of those contributes a
+    bucket, and read this BESIDE
     :func:`record_write_failure_counts`, which is the total. ⚠️ The
     ``plan_refused`` arm DOES state a class, but it is an OPEN set and never a
     driver one: the plan build runs before any statement and holds no
@@ -10473,10 +10528,10 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # code, with that frame's class + SQLSTATE (``AdminShutdown/57P01``; class
         # and code from the SAME frame), or ``None``-less ``{}`` when no
         # counted refusal STATED a cause. ⛔ Not "when no arm that holds an
-        # exception has fired": several do hold one and stay silent
-        # (``journal_collision``, the door's ``malformed_dsn``, the SDK's own
-        # writer), so ``{}`` beside a populated reason counter is a fired arm that
-        # named no class, never a quiet one. Beside the reason and the class,
+        # exception has fired": ``journal_collision`` and the door's
+        # ``malformed_dsn`` arm hold one and stay deliberately silent (#16159),
+        # so ``{}`` beside a populated reason counter is a fired arm that named
+        # no class, never a quiet one. Beside the reason and the class,
         # never instead of them: ``write_failed`` is one token over a connect, a
         # statement and a commit fault, whose remedies are three different things
         # and whose class used to exist only in the platform's log.
