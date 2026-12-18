@@ -80,6 +80,16 @@ _current_scopes: ContextVar[list | None] = ContextVar("_current_scopes", default
 _current_legacy_full_access: ContextVar[bool | None] = ContextVar(
     "_current_legacy_full_access", default=None)
 _transport_mode: ContextVar[str | None] = ContextVar("_transport_mode", default=None)
+# #16804: request-scoped memo of the org-scoped SDK (`_get_org_sdk`).
+# Every hosted MCP write used to construct TWO SDKs for one tool call — one for
+# the quota gate's `_count_resource` and one for the tool body — and each new
+# SDK opens its OWN FalkorProjection (connection selection + `_schema_is_current`
+# scan + index probe). One memo per dispatch means the quota gate and the write
+# share ONE handle and ONE projection. Strictly request-scoped (a dict reset by
+# its context manager), never a process cache: a reused handle across requests
+# would carry stale `_record_tenant`/journal binding (#14002).
+_current_org_sdk_memo: ContextVar[dict | None] = ContextVar(
+    "_current_org_sdk_memo", default=None)
 # Curation group for the active MCP app (#523) — set per request by the app's
 # middleware so the shared tools/list transform filters correctly even when
 # multiple apps exist in one process.
@@ -150,6 +160,26 @@ def _get_base_sdk() -> TortoiseSDK:
 
 
 # ── Org-scoped SDK (D2) ────────────────────────────────────────────────────
+@contextlib.contextmanager
+def org_sdk_memo():
+    """Bind ONE request-scoped `_get_org_sdk()` memo for this dispatch (#16804).
+
+    A nested use reuses the active memo (the outer scope owns the reset). Set
+    before the dispatch task is created or around the dispatch so the sync tool
+    body runs on a worker thread with the same dict (contextvars are copied by
+    FastMCP's thread hop).
+    """
+    if _current_org_sdk_memo.get() is not None:
+        yield _current_org_sdk_memo.get()
+        return
+    memo: dict = {}
+    token = _current_org_sdk_memo.set(memo)
+    try:
+        yield memo
+    finally:
+        _current_org_sdk_memo.reset(token)
+
+
 def _journal_path_for(namespace: str | None,
                       graph_name: str | None) -> str | None:
     """The per-graph JSONL journal path for an MCP-lane SDK (`#7951` P0).
@@ -215,6 +245,22 @@ def _get_org_sdk() -> TortoiseSDK:
     org_id = _current_org_id.get()
     if org_id is None:
         return _get_base_sdk()
+    _memo = _current_org_sdk_memo.get()
+    _memo_key = None
+    if _memo is not None:
+        _memo_key = (org_id, _current_graph_id.get(),
+                     _current_graph_namespace.get())
+        _cached = _memo.get(_memo_key)
+        if _cached is not None:
+            return _cached
+    _sdk = _get_org_sdk_uncached(org_id)
+    if _memo is not None and _memo_key is not None:
+        _memo[_memo_key] = _sdk
+    return _sdk
+
+
+def _get_org_sdk_uncached(org_id: str) -> TortoiseSDK:
+    """Build the org-scoped SDK (memo bypass) — see :func:`_get_org_sdk`."""
     if org_id == SELFHOST_ORG_ID:
         # #8497: arm the self-host deployment's default journal BEFORE the path
         # is resolved. `tortoise.selfhost` arms it for the docker daemon, but

@@ -443,6 +443,30 @@ _CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
 _ONBOARDING_WRITE_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-onboarding-write")
 
+# #16804 / #16742: interactive MCP write bodies (quota + the SDK write +
+# metering) get their OWN bounded pool. Live traffic on `api.premiselabs.co`
+# showed a single `tortoise_create_entity` passing the quota stage in ~3s and
+# then never reaching `live_append` while 16/16 capture slots were in flight and
+# CPU/FalkorDB were idle, and five concurrent `tortoise_link_entities` calls on
+# one graph all breached the 10s transport wait bound. The same #3060/#13722/
+# #16768 bulkhead discipline extended to the INTERACTIVE write path: capture
+# workers can only starve capture workers, never a user mutation.
+_INTERACTIVE_WRITE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix="tortoise-interactive-write")
+
+
+def run_interactive_write(fn, /, *args, **kwargs):
+    """Run ONE interactive write body on the dedicated interactive-write pool.
+
+    Synchronous entry point for the MCP dispatch seam
+    (``mcp_server._quota_gated``): the caller is already a worker thread, so it
+    blocks on the future while the interactive body runs on the bulkhead pool
+    with the caller's contextvars copied in (``_submit_off_loop``). Exceptions
+    propagate unchanged (``future.result()``).
+    """
+    cfut = _submit_off_loop(_INTERACTIVE_WRITE_EXECUTOR, fn, *args, **kwargs)
+    return cfut.result()
+
 
 # ── #3087 item 1: dispose the capture pool during THREADING SHUTDOWN, before
 # the executor's own teardown hook joins every worker.
@@ -473,6 +497,8 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _ONBOARDING_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -3978,6 +4004,25 @@ async def _capture_intake_park_sync(org: dict, item, error: str, *,
                 sdk.close()
 
 
+def _capture_worker_deadline_s() -> float:
+    """Per-extraction watchdog bound for a capture slot (#16804).
+
+    Read from ``TORTOISE_CAPTURE_WORKER_DEADLINE_S``; malformed or non-positive
+    values disable the watchdog (0.0) rather than crashing an import/worker.
+    Default 900s: longer than one token-scaled provider deadline (~819s) so a
+    healthy slow extraction is never clipped, shorter than a retry chain that
+    would otherwise pin the 16-slot gate indefinitely.
+    """
+    raw = os.environ.get("TORTOISE_CAPTURE_WORKER_DEADLINE_S")
+    if raw is None or not str(raw).strip():
+        return 900.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 900.0
+    return val if math.isfinite(val) and val > 0.0 else 0.0
+
+
 async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     """Run one capture extraction on the capture pool, owning ``slot``.
 
@@ -3996,7 +4041,15 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     awaits), and the marker it writes must land while the session key is still
     held (#3129).
     """
-    cfut = _submit_off_loop(_CAPTURE_EXECUTOR, fn, *args, **kwargs)
+    try:
+        cfut = _submit_off_loop(_CAPTURE_EXECUTOR, fn, *args, **kwargs)
+    except BaseException:
+        # #16804: a synchronous submit failure (shut-down / broken pool) must
+        # not leak the reserved capacity — the caller's own teardown is not
+        # guaranteed to run when the failure escapes before any await.
+        if slot is not None:
+            slot.worker_done()
+        raise
     if slot is not None:
         slot.hand_off()  # before any await: only the worker frees it now
         # #14232: the flag and the callback are set together — see
@@ -4004,6 +4057,28 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
         # to report, so its releaser must know it is the last one.
         slot.mark_worker_bound()
         cfut.add_done_callback(slot.worker_done)
+        # #16804: a stalled provider/extraction worker must not pin the
+        # capture slot forever. The worker thread cannot be cancelled, so the
+        # slot's capacity is released by a deadline on the owning loop; the
+        # future's own done callback is idempotent (`_CaptureSlot._done`), so
+        # whichever reports first wins. Bounded by
+        # `TORTOISE_CAPTURE_WORKER_DEADLINE_S` (default 900s — above one
+        # provider attempt, below a multi-retry forever-park).
+        _deadline = _capture_worker_deadline_s()
+        if _deadline > 0.0:
+            _loop = asyncio.get_running_loop()
+
+            def _expire_slot(_slot=slot, _f=cfut, _d=_deadline):
+                if _f.done():
+                    return
+                _logger.warning(
+                    "capture worker exceeded its %.1fs deadline — releasing "
+                    "the in-flight slot so capacity cannot stay pinned "
+                    "(#16804); the parked thread is still running", _d)
+                _slot.worker_done()
+
+            _handle = _loop.call_later(_deadline, _expire_slot)
+            cfut.add_done_callback(lambda _f, _h=_handle: _h.cancel())
     return await asyncio.wrap_future(cfut)
 
 
