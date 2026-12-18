@@ -250,6 +250,9 @@ def test_every_creation_door_calls_the_hook():
     DOOR, because a helper that still calls the hook proves only that the helper
     is intact.
     """
+    assert _DOORS, (
+        "the door census is empty — every arm below would pass over zero "
+        "doors, which is the vacuous pin this guard exists to avoid")
     wrong = []
     for rel, function, callee in _DOORS:
         node = _functions(rel).get(function)
@@ -278,6 +281,8 @@ def test_every_creation_door_calls_the_hook():
 
 def test_the_door_helpers_reach_the_writers_hook():
     """The door's callee must be a call to the REAL hook, not a stub."""
+    assert _HELPERS, (
+        "the helper census is empty — this loop would pass over zero helpers")
     missing = []
     for rel, helper in _HELPERS:
         node = _functions(rel).get(helper)
@@ -294,6 +299,8 @@ def test_the_doors_that_cannot_be_hooked_stay_unhooked():
     hooking them manufactures a permanent false red on `/health` for a deployment
     that has no gap (see the module docstring's F1/F3).
     """
+    assert _UNHOOKED, (
+        "the unhooked census is empty — this loop would pass over zero doors")
     hooked = []
     for rel, function in _UNHOOKED:
         node = _functions(rel).get(function)
@@ -574,6 +581,68 @@ def test_the_hook_is_taken_on_the_control_plane_arm_only():
         "row's FK (`REFERENCES public.graphs`) refuses EVERY create, so each one "
         "publishes a permanent `armed_but_uncut` + `ok: false` for a deployment "
         "that has no gap to close (#14610 review F2)")
+
+
+def test_provision_graph_offloads_the_creation_hook_off_the_event_loop(
+        monkeypatch):
+    """⛔ #14610 residual: the creation hook must NOT run on the uvicorn loop.
+
+    `_provision_graph` used to call `_provision_graph_record` synchronously from
+    the async endpoints, so a record connect (bounded at 3 s) or a slow statement
+    parked the event loop — including a co-located `/health`. The fix awaits the
+    sync hook through `asyncio.to_thread`; this leg drives the door's real offload
+    and asserts the hook executed on a DIFFERENT thread than the one driving the
+    event loop. A direct call (the pre-fix shape) satisfies every other pin in
+    this file and reds only here.
+    """
+    import asyncio
+    import threading
+
+    from tortoise import hosted_api as ha
+    from tortoise import supabase_control
+
+    loop_thread: dict[str, int] = {}
+    hook_threads: list[int] = []
+    calls: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(supabase_control, "get_control_plane", lambda: object())
+    monkeypatch.setattr(supabase_control, "insert_graph", lambda cp, row: None)
+    monkeypatch.setattr(ha, "_make_sdk", lambda **_kw: object())
+    monkeypatch.setattr(
+        ha, "_org_limits_from_node",
+        lambda org: {"org_id": org["id"], "tier": "pro", "max_graphs": None})
+    monkeypatch.setattr(
+        ha, "_mint_graph_key",
+        lambda *a, **kw: {
+            "id": "key-14582",
+            "graph_id": "g_14582",
+            "scopes": ["graphs:read"],
+            "created_at": "2026-11-24T00:00:00Z",
+            "key_plaintext": "tt_test_placeholder",
+        })
+
+    def _hook(org_id, graph_id):
+        calls.append((org_id, graph_id))
+        hook_threads.append(threading.get_ident())
+
+    monkeypatch.setattr(ha, "_provision_graph_record", _hook)
+
+    async def _drive():
+        loop_thread["id"] = threading.get_ident()
+        return await ha._provision_graph(
+            {"id": "org-14582", "tier": "pro", "max_graphs": None},
+            "graph-14582", None, None)
+
+    returned = asyncio.run(_drive())
+
+    assert len(calls) == 1, calls
+    assert calls[0] == ("org-14582", returned["graph"]["id"]), (
+        f"the hook was called with the wrong graph: {calls!r}")
+    assert hook_threads[0] != loop_thread["id"], (
+        "the creation hook ran ON the event-loop thread — a record connect or "
+        "statement bound of 3 s would park `/health` and every other request "
+        "this worker serves")
 
 
 def test_the_hook_arms_and_does_not_only_seed():

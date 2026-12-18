@@ -38043,13 +38043,13 @@ async def _provision_preflight(org: dict) -> None:
         )
 
 
-def _provision_graph(org: dict, name: str,
-                     requested_scopes: list | None,
-                     caller_key_id: str | None,
-                     session_user_id: str | None = None,
-                     *, packs: list[dict] | None = None) -> dict:
+async def _provision_graph(org: dict, name: str,
+                           requested_scopes: list | None,
+                           caller_key_id: str | None,
+                           session_user_id: str | None = None,
+                           *, packs: list[dict] | None = None) -> dict:
     """The ONE mint flow. Caller holds the per-org lock (or this is
-    called within it). Returns the 201 envelope. On ANY post-write
+    awaited within it). Returns the 201 envelope. On ANY post-write
     failure the graph rolls back (D11 — no orphan graph/key).
 
     session_user_id (session alias only): recorded as the minted key's
@@ -38204,16 +38204,31 @@ def _provision_graph(org: dict, name: str,
         # enumeration (never assumed `0`), and `SEED_SQL`'s guard REFUSES rather
         # than seeds when the two disagree.
         #
-        # ⚠️ THIS FUNCTION IS SYNC AND CALLED FROM `async` ENDPOINTS, so the hook's
-        # connect blocks the loop exactly as the control-plane calls above it
-        # already do. What the hook adds is a DEPENDENCY THAT CAN TIME OUT, so its
-        # connect is bounded by `record_writer.PROVISION_CONNECT_TIMEOUT_SECONDS`
-        # (3 s, not the live door's 10) — a record outage must not cost a create
-        # endpoint the full live-path budget. Moving the whole mint off the loop is
-        # the larger fix and is NOT taken here: it would change the locking story of
-        # a 55-line flow this PR otherwise does not touch.
+        # ⚠️ THE HOOK IS OFF-LOADED, AND THE LOCK DOES NOT MOVE WITH IT (#14610
+        # residual). `_PROVISION_LOCKS` is an `asyncio.Lock` owned by the event
+        # loop and the endpoints keep holding it across this await; only the SYNC
+        # `_provision_graph_record` call runs in a worker thread
+        # (`asyncio.to_thread`). Its connect and statement bounds
+        # (`record_writer.PROVISION_CONNECT_TIMEOUT_SECONDS` /
+        # `PROVISION_STATEMENT_TIMEOUT_MS`, 3 s each) may therefore spend a
+        # worker slot, never the loop — a slow record cannot stall `/health` or
+        # every other request this worker serves. `asyncio.to_thread` is this
+        # module's house pattern for short record calls; `_graph_offload` is the
+        # FalkorDB lane and `_cp_offload` the PostgREST control-plane lane, so
+        # neither is this substrate. The hook is best-effort by contract, and
+        # the `except` below keeps an OFFLOAD failure (e.g. executor shutdown)
+        # from turning a created graph into a failed request or a rollback.
         if control_plane_arm:
-            _provision_graph_record(org["id"], graph["id"])
+            try:
+                await asyncio.to_thread(
+                    lambda: _provision_graph_record(org["id"], graph["id"]))
+            except Exception:
+                _logger.error(
+                    "graph %s (%s) was created but the record-cursor hook could "
+                    "NOT be offloaded to a worker thread — its record stays "
+                    "UNCUT until its row is ARMED: %s",
+                    graph["id"], org["id"], uncut_graph_remedy(org["id"]),
+                    exc_info=True)
         result = {
             "graph": {
                 "id": graph["id"], "name": graph["name"],
@@ -38609,8 +38624,8 @@ async def create_org_graph(org_id: str, body: dict,
                for g in existing):
             raise HTTPException(status_code=409, detail="Graph name already exists")
         await _graph_quota_gate(org)
-        provisioned = _provision_graph(org, name, body.get("scopes"),
-                                       key_ctx.get("key_id"))
+        provisioned = await _provision_graph(org, name, body.get("scopes"),
+                                             key_ctx.get("key_id"))
         # #528 analytics (plan Task 4 Step 6) — success-only, fire-and-
         # forget; key-driven mints fall back to the org id as distinct_id
         # (created_by is "api" there by convention). Never gates the mint.
@@ -38687,9 +38702,10 @@ async def create_graph(body: dict, request: Request,
         await _graph_quota_gate(org)
         # Session-alias mint: record WHO minted (#1511 attribution parity
         # with create_api_key — session mints carry the user UUID, not "api").
-        provisioned = _provision_graph(org, name, body.get("scopes"), None,
-                                       session_user_id=user["user_id"],
-                                       packs=packs)
+        provisioned = await _provision_graph(org, name, body.get("scopes"),
+                                             None,
+                                             session_user_id=user["user_id"],
+                                             packs=packs)
         # #528 analytics (plan Task 4 Step 6) — success-only; the session
         # user is the distinct_id.
         await asyncio.to_thread(

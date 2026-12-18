@@ -9053,8 +9053,10 @@ _HISTORICAL_LETTERS_RE = re.compile(
 #: census figure lives OUTSIDE it.
 _HISTORICAL_POOL_CENSUS_RE = re.compile(
     r"\u26d4 HISTORICAL-POOL-CENSUS-BEGIN.*?\u26d4 HISTORICAL-POOL-CENSUS-END", re.DOTALL)
-#: A pool census stated as a LIVE claim: a bare `fast_pool()` followed by a size word
-#: (`holds`/`held`/`carries`/`carried`) and `N files|entries`. ⛔ The phrase alone is NOT enough —
+#: A pool census stated as a LIVE claim: the backticked literal `` `fast_pool()` ``
+#: immediately followed by a size word (`holds`/`held`/`carries`/`carried`) and
+#: `N files|entries` (the pattern requires BOTH the literal token and the size word,
+#: not the size word alone). ⛔ The phrase alone is NOT enough —
 #: the block mentions `fast_pool()` many times to state RULES ("`fast_pool()` drops every carve-out
 #: member"), so the size word and unit are what tell a census from a rule statement; a pattern that
 #: flagged those would red on the block's own reasoning and get narrowed into silence, which is the
