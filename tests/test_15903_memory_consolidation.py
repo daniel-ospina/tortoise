@@ -292,9 +292,10 @@ def test_clarify_targeting_and_monthly_spend_persistence(consolidation_env):
     _client, _org_state, seed_sdk = consolidation_env
     sdk = seed_sdk()
     try:
-        # Certain duplicate (identical name, high-value Spine) -> not queued.
+        # Certain duplicate (distinct exact names with identical name tokens -> sim == 1.0) -> not queued.
         p1 = sdk.create_entity("object", "Identical Widget", objectKind="product")["node"]["id"]
-        p2 = sdk.create_entity("object", "Identical Widget", objectKind="product")["node"]["id"]
+        p2 = sdk.create_entity("object", "Widget Identical", objectKind="product")["node"]["id"]
+        assert p1 != p2
         # Low-value pair (non-Spine, not established) -> not queued.
         sdk.create_entity("object", "Loose Note Alpha One", objectKind="note")
         sdk.create_entity("object", "Loose Note Alpha One v2", objectKind="note")
