@@ -226,30 +226,125 @@ def altitude_booster_for(altitude: Any) -> float:
     return float(ALTITUDE_BOOSTER[cleaned])
 
 
-def _altitude_for_kind(raw_kind: Any, registry: Any) -> str | None:
-    """Resolve a graph kind property to its inherited SKOS altitude.
-
-    Uses the registry's `concept_cache` (`PackRegistry.effective_altitude` /
-    `ConceptCache.resolve_altitude`) and fails closed to ``None`` on an unknown
-    kind or resolver fault: altitude is a soft retention hint, never a reason to
-    block eviction.
-    """
-    if (not isinstance(raw_kind, str) or not raw_kind.strip()
-            or registry is None):
+def _label_kind_scheme(label: str | None) -> str | None:
+    """The Core Type Scheme a label's own kind slug belongs to, if any."""
+    try:
+        from .skos_kind_resolver import (
+            CORE_EVENT_TYPES_SCHEME,
+            CORE_OBJECT_TYPES_SCHEME,
+            CORE_POINT_TYPES_SCHEME,
+            CORE_SOURCE_TYPES_SCHEME,
+            CORE_SUBJECT_TYPES_SCHEME,
+        )
+    except Exception:
         return None
-    # Prefer `resolve_altitude` when present: it accepts a kind slug/label, whereas
-    # `ConceptCache.effective_altitude` accepts only a concept ID and would turn a
-    # slug like `dev:code` into a swallowed error (fail-safe, but silently 1.0).
+    return {
+        "Object": CORE_OBJECT_TYPES_SCHEME,
+        "Subject": CORE_SUBJECT_TYPES_SCHEME,
+        "Point": CORE_POINT_TYPES_SCHEME,
+        "Event": CORE_EVENT_TYPES_SCHEME,
+        "Source": CORE_SOURCE_TYPES_SCHEME,
+    }.get(label or "")
+
+
+def _resolve_altitude_candidate(
+    value: Any, registry: Any, scheme_id: str | None,
+) -> tuple[bool, str | None]:
+    """Resolve ONE kind candidate: ``(found_a_concept, altitude_or_None)``.
+
+    Kind slugs are only unique per scheme (``decision`` is a Point kind with no
+    altitude AND a spine Event kind), so a scheme hint scopes label-specific raw
+    slugs. Canonical concept IDs win outright; a miss falls through to the next
+    candidate.
+    """
+    if not isinstance(value, str) or not value.strip() or registry is None:
+        return False, None
+    cleaned = value.strip()
+    cache = getattr(registry, "concept_cache", None)
+    if cache is None and callable(getattr(registry, "resolve_kind_or_other", None)):
+        cache = registry
+    has_cache = (
+        cache is not None
+        and callable(getattr(cache, "resolve_kind_or_other", None))
+        and callable(getattr(cache, "effective_altitude", None))
+    )
+    if has_cache:
+        try:
+            if cleaned.startswith("cpt_"):
+                if cleaned in cache._concepts:
+                    return True, _clean_altitude(cache.effective_altitude(cleaned))
+                return False, None
+            from .skos_kind_resolver import CORE_OTHER_SLUG
+
+            rec = cache.resolve_kind_or_other(
+                cleaned, scheme_id=scheme_id, include_deprecated=True)
+            if rec is not None and getattr(rec, "slug", None) != CORE_OTHER_SLUG:
+                return True, _clean_altitude(cache.effective_altitude(rec.id))
+            # A scheme-scoped slug with no colon is a miss in ITS scheme: never
+            # fall through to another scheme (`decision` would become spine).
+            if scheme_id is not None and ":" not in cleaned:
+                return False, None
+            alt = cache.resolve_altitude(cleaned)
+            return alt is not None, _clean_altitude(alt)
+        except Exception:
+            return False, None
+    # Plain/mock registry: unqualified resolver, newest API first.
     resolver = getattr(registry, "resolve_altitude", None)
     if not callable(resolver):
         resolver = getattr(registry, "effective_altitude", None)
     if not callable(resolver):
-        return None
+        return False, None
     try:
-        resolved = resolver(raw_kind.strip())
+        resolved = resolver(cleaned)
     except Exception:
+        return False, None
+    cleaned_alt = _clean_altitude(resolved)
+    return cleaned_alt is not None, cleaned_alt
+
+
+def _altitude_for_kind(
+    raw_kind: Any, registry: Any, label: str | None = None,
+) -> str | None:
+    """Resolve a node's kind candidate(s) to its inherited SKOS altitude.
+
+    ``raw_kind`` is either a legacy single value or the ordered candidate list
+    from `_scan_label`: ``(genreConceptId, documentKind, kindConceptId, raw)``.
+    The first candidate that resolves to a known concept decides the answer
+    (even when its altitude is ``None``), so an empty/stale raw string cannot
+    shadow a canonical concept pointer and a label slug cannot be read against
+    the wrong SKOS scheme. Fails closed to ``None`` on any resolver fault.
+    """
+    if registry is None or raw_kind is None:
         return None
-    return _clean_altitude(resolved)
+    label_scheme = _label_kind_scheme(label)
+    if isinstance(raw_kind, str):
+        candidates: list[tuple[Any, str | None]] = [(raw_kind, label_scheme)]
+    elif isinstance(raw_kind, (list, tuple)):
+        doc_scheme = None
+        try:
+            from .skos_kind_resolver import CORE_DOCUMENT_GENRES_SCHEME
+
+            doc_scheme = CORE_DOCUMENT_GENRES_SCHEME
+        except Exception:
+            pass
+        # A legacy single value is the label's own raw kind; the 4-tuple is
+        # `(genreConceptId, documentKind, kindConceptId, raw label kind)`.
+        schemes = (
+            {0: label_scheme}
+            if len(raw_kind) == 1
+            else {0: None, 1: doc_scheme, 2: None, 3: label_scheme}
+        )
+        candidates = [
+            (value, schemes.get(index))
+            for index, value in enumerate(raw_kind)
+        ]
+    else:
+        return None
+    for value, scheme_id in candidates:
+        found, altitude = _resolve_altitude_candidate(value, registry, scheme_id)
+        if found:
+            return altitude
+    return None
 
 
 def _default_altitude_registry() -> Any:
@@ -1239,17 +1334,20 @@ def _effective_signal_tenant(reading: Any, tenant: str | None) -> str | None:
 
 def _scan_label(
     graph: Any, label: str, limit: int, offsets: dict[str, int]
-) -> tuple[list[tuple[str, str | None]], int]:
-    """A BOUNDED read of resident keys + kind metadata for ONE graph label.
+) -> tuple[list[tuple[str, tuple[Any, ...]]], int]:
+    """A BOUNDED read of resident keys + kind candidates for ONE graph label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
     own identity property, because reading one property and deleting on another
-    is the two halves of the identity disagreeing. The kind column feeds the
-    altitude multiplier (`#16668`) — it is read from the node's own kind
-    property, never persisted as an altitude column.
+    is the two halves of the identity disagreeing. The kind candidates feed the
+    altitude multiplier (`#16668`) — read from the node's own properties, never
+    persisted as an altitude column. ALL candidates travel in one pair list so
+    a null never truncates the page, and the caller resolves them in order with
+    the label's SKOS scheme (`genreConceptId`, `documentKind`, `kindConceptId`,
+    label-specific raw kind).
 
     A fake/older reply carrying only the key column is accepted: kinds default
-    to ``None`` (altitude booster 1.0), so existing callers stay valid.
+    to ``()`` (altitude booster 1.0), so existing callers stay valid.
     """
     from .graph_key_restore import _quote_identifier
 
@@ -1264,10 +1362,9 @@ def _scan_label(
         graph,
         f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
         f"WITH n SKIP $start LIMIT $limit "
-        f"RETURN collect([n.{quoted_prop}, "
-        f"coalesce(n.objectKind, n.subjectKind, n.pointKind, n.eventKind, "
-        f"n.documentKind, n.genreConceptId, n.kindConceptId, "
-        f"n.sourceKind)])",
+        f"RETURN collect([n.{quoted_prop}, n.genreConceptId, n.documentKind, "
+        f"n.kindConceptId, coalesce(n.objectKind, n.subjectKind, n.pointKind, "
+        f"n.eventKind, n.sourceKind)])",
         {"start": start, "limit": int(limit)},
     )
     rows = getattr(result, "result_set", None) or []
@@ -1284,18 +1381,32 @@ def _scan_label(
             and len(rows[0][1]) == len(page))
         else None
     )
-    entries: list[tuple[str, str | None]] = []
+    entries: list[tuple[str, tuple[Any, ...]]] = []
+
+    def _text(raw: Any) -> str | None:
+        if isinstance(raw, (bytes, bytearray)):
+            try:
+                raw = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+        if not isinstance(raw, str):
+            return None
+        cleaned = raw.strip()
+        return cleaned or None
+
     for index, item in enumerate(page):
         if isinstance(item, (list, tuple)):
             value = item[0] if item else None
-            raw_kind = item[1] if len(item) > 1 else None
+            # Candidate list: genreConceptId, documentKind, kindConceptId, raw.
+            raw_kinds = tuple(item[1:]) if len(item) > 1 else ()
         else:
             value = item
-            raw_kind = (
+            legacy = (
                 legacy_kinds[index]
                 if legacy_kinds is not None and index < len(legacy_kinds)
                 else None
             )
+            raw_kinds = (legacy,) if legacy is not None else ()
         if value is None:
             continue
         # A node key is a string in the record's identity contract. A non-string
@@ -1308,13 +1419,8 @@ def _scan_label(
                 continue
         if not isinstance(value, str) or not value:
             continue
-        if isinstance(raw_kind, (bytes, bytearray)):
-            try:
-                raw_kind = raw_kind.decode("utf-8")
-            except UnicodeDecodeError:
-                raw_kind = None
-        kind = raw_kind.strip() if isinstance(raw_kind, str) else None
-        entries.append((value, kind or None))
+        # Preserve positions (None included): the resolver maps index to scheme.
+        entries.append((value, tuple(_text(raw) for raw in raw_kinds)))
     offsets[label] = start + len(page) if len(page) == limit else 0
     return entries, len(page)
 
@@ -1434,14 +1540,14 @@ def rank_from_usage_signal(
     altitude_registry = registry
     altitude_registry_loaded = registry is not None
 
-    def resolve_altitude(raw_kind: str | None) -> str | None:
+    def resolve_altitude(raw_kinds: tuple[Any, ...], label: str) -> str | None:
         nonlocal altitude_registry, altitude_registry_loaded
-        if not raw_kind:
+        if not raw_kinds:
             return None
         if not altitude_registry_loaded:
             altitude_registry = _default_altitude_registry()
             altitude_registry_loaded = True
-        return _altitude_for_kind(raw_kind, altitude_registry)
+        return _altitude_for_kind(raw_kinds, altitude_registry, label=label)
 
     try:
         for i, label in enumerate(EVICTABLE_LABELS):
@@ -1472,7 +1578,7 @@ def rank_from_usage_signal(
                     h = 1.0
                 else:
                     h = heat(last, now, half_life_days=half_life_days)
-                altitude = resolve_altitude(raw_kind)
+                altitude = resolve_altitude(raw_kind, graph_label(label))
                 alt_boost = altitude_booster_for(altitude)
                 scored.append(ScoredKey(
                     label=family,

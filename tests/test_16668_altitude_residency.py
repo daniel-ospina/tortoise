@@ -143,25 +143,58 @@ class _Graph:
                 start = int(params.get("start", 0))
                 limit = int(params["limit"])
                 page = self.nodes[label][start:start + limit]
-                # Emulate Cypher `coalesce(...)`: first listed property present.
-                match = re.search(r"coalesce\(([^)]*)\)", statement)
-                props = re.findall(r"n\.(\w+)", match.group(1)) if match else []
-                resolved = []
-                for key, kind in page:
+                raw_prop = {
+                    "Object": "objectKind", "Subject": "subjectKind",
+                    "Point": "pointKind", "Event": "eventKind",
+                    "Source": "sourceKind",
+                }.get(label, "kind")
+
+                def _props(kind, raw_prop=raw_prop):
                     if isinstance(kind, dict):
-                        kind = next(
-                            (kind[p] for p in props if kind.get(p) is not None),
-                            None)
-                    resolved.append([key, kind])
-                # Mimic OpenCypher `collect()`: a pair list `collect([k, kind])`
-                # is non-null even when `kind` is null, whereas a separate
-                # `collect(kind)` drops nulls unless coalesced to a non-null.
+                        return dict(kind)
+                    return {raw_prop: kind} if kind is not None else {}
+
+                def _expr_value(expr: str, props: dict):
+                    expr = expr.strip()
+                    match = re.fullmatch(r"coalesce\((.*)\)", expr, re.S)
+                    if match:
+                        for name in re.findall(r"n\.(\w+)", match.group(1)):
+                            if props.get(name) is not None:
+                                return props[name]
+                        return None
+                    name = re.fullmatch(r"n\.(\w+)", expr)
+                    return props.get(name.group(1)) if name else None
+
+                collect = re.search(
+                    r"RETURN collect\(\[(.*?)\]\)", statement, re.S)
+                rows = []
+                if collect:
+                    # split top-level commas (coalesce(...) nests commas)
+                    exprs, depth, buf = [], 0, ""
+                    for ch in collect.group(1):
+                        if ch == "," and depth == 0:
+                            exprs.append(buf)
+                            buf = ""
+                            continue
+                        if ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                        buf += ch
+                    exprs.append(buf)
+                    for key, kind in page:
+                        props = _props(kind)
+                        rows.append(
+                            [key] + [_expr_value(e, props) for e in exprs[1:]])
+                # Mimic OpenCypher `collect()`: a pair list is non-null even
+                # when an element is null, whereas parallel `collect()`s drop
+                # nulls and shift later rows.
                 if "collect([" in statement:
-                    _R.result_set = [[resolved]]
+                    _R.result_set = [[rows]]
                 else:
                     _R.result_set = [[
-                        [key for key, _kind in resolved],
-                        [kind for _key, kind in resolved if kind is not None],
+                        [key for key, _kind in page],
+                        [kind for _key, kind in page if kind is not None],
                     ]]
                 return _R()
         _R.result_set = [[[]]]
@@ -211,8 +244,8 @@ def test_equal_recency_spine_outranks_execution_and_ops(registry):
     assert order.index("code") < order.index("epic") < order.index("feat")
 
 
-def test_document_genre_altitude_beats_generic_source_kind(registry):
-    """A :Source document resolves its genre altitude, not core:document."""
+def test_kind_resolution_uses_label_scheme_and_canonical_ids(registry):
+    """:Source documents resolve their genre, and raw slugs cannot cross schemes."""
     graph = _Graph([
         ("Source", "research-doc", {
             "kindConceptId": "cpt_core_document", "documentKind": "research"}),
@@ -220,15 +253,25 @@ def test_document_genre_altitude_beats_generic_source_kind(registry):
             "kindConceptId": "cpt_core_document", "documentKind": "brief"}),
         ("Source", "diary", {
             "kindConceptId": "cpt_core_document", "documentKind": "transcript"}),
+        # `decision` is a no-altitude Point kind and a spine Event kind: the
+        # Point must not borrow the Event's altitude.
+        ("Point", "legacy-decision", {"pointKind": "decision"}),
+        ("Event", "event-milestone", {"eventKind": "milestone"}),
     ])
-    usage = _usage(*((ORG, "Source", k, 2.0)
-                      for k in ("research-doc", "brief-doc", "diary")))
+    usage = _usage(
+        *((ORG, "Source", k, 2.0)
+          for k in ("research-doc", "brief-doc", "diary")),
+        (ORG, "Point", "legacy-decision", 2.0),
+        (ORG, "Event", "event-milestone", 2.0),
+    )
     ranked = rank_from_usage_signal(
         graph, usage, tenant=ORG, now=NOW, registry=registry)
     by_key = {item.key: item for item in ranked}
     assert by_key["research-doc"].altitude == "spine"
     assert by_key["brief-doc"].altitude == "execution"
     assert by_key["diary"].altitude == "ops"
+    assert by_key["legacy-decision"].altitude is None
+    assert by_key["event-milestone"].altitude == "execution"
     assert (by_key["research-doc"].score > by_key["brief-doc"].score
             > by_key["diary"].score)
 
