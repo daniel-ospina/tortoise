@@ -1385,7 +1385,7 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                             out=None, kinds=None, kind_concept_ids=None,
-                            hit_props=None):
+                            hit_props=None, status_trace=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1541,7 +1541,8 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms, kinds=kinds,
                           kind_concept_ids=kind_concept_ids,
-                          hit_props=hit_props, nominate_resident_tiers=True)
+                          hit_props=hit_props, nominate_resident_tiers=True,
+                          status_trace=status_trace)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
             reader.residency_source = declared_by
@@ -61547,6 +61548,10 @@ class TortoiseSDK:
         # not a verdict (#15546 review). Hoisted above the call so the sink is in
         # scope where the trace entry is written, below.
         _text_route: dict = {}
+        # #14000: declared lexical-engine fallbacks (pg_search -> tsvector) are
+        # recorded by the record searcher on this request-local sink and merged
+        # into status_trace below so a fallback is named, never silent (#2952).
+        _text_status_trace: list[dict] = []
         # Request-local to this one searcher. Read only after a successful
         # record result, never when the worker timed out and may still run.
         _text_props: dict[str, dict] = {}
@@ -61554,7 +61559,7 @@ class TortoiseSDK:
             self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
             kinds=tuple(expanded_kinds or ()),
             kind_concept_ids=tuple(_filter_kcids or ()),
-            hit_props=_text_props)
+            hit_props=_text_props, status_trace=_text_status_trace)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even
@@ -61714,6 +61719,8 @@ class TortoiseSDK:
             # covers it.
             pg_text=_pg_text,
         )
+        # `run_fts_query` drains `_text_status_trace` into `status_trace`
+        # through the searcher's status_trace sink (#14000).
         # Only a completed text leg owns a stable snapshot. Other legs can
         # supply cold IDs too, even when the graph still serves the text leg.
         # The outer leg can also time out. Its late reply cannot change
