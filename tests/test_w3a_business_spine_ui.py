@@ -18,6 +18,7 @@ from tortoise.sense_making import (
     build_workspace_url,
     business_spine_projection,
     entity_history_and_sources,
+    focus_bar_options,
 )
 
 
@@ -55,12 +56,27 @@ def _seed_established_spine_graph(tmp_path: Path) -> tuple[TortoiseSDK, dict[str
         "object", "Quarterly Strategy Review", objectKind="product-strategy:userJourney"
     )["node"]["id"]
 
-    # 2 collapsible strips
+    # 3 collapsible strips: marketing, system architecture, governance/constraints
     ids["channel"] = sdk.create_entity(
         "object", "Developer Docs Portal", objectKind="marketing:channel"
     )["node"]["id"]
     ids["infra"] = sdk.create_entity(
         "object", "Graph Projection Engine", objectKind="dev:infrastructure"
+    )["node"]["id"]
+    ids["software"] = sdk.create_entity(
+        "object", "Onboarding importer service", objectKind="dev:software"
+    )["node"]["id"]
+    ids["rule"] = sdk.create_entity(
+        "object", "Data retention rule", objectKind="core:rule"
+    )["node"]["id"]
+    ids["budget"] = sdk.create_entity(
+        "object", "Q1 hiring budget", objectKind="core:budget"
+    )["node"]["id"]
+    ids["api_source"] = sdk.create_entity(
+        "document", "Onboarding API Reference", documentKind="dev:apiSpec"
+    )["node"]["id"]
+    ids["brand_source"] = sdk.create_entity(
+        "document", "Brand Voice Guide", documentKind="marketing:brandGuide"
     )["node"]["id"]
 
     # Daily Ops + Execution items (MUST NEVER leak onto Business Spine)
@@ -121,6 +137,7 @@ def test_spine_4column_and_2strip_grouping_and_zero_daily_ops_leakage(tmp_path: 
         assert list(strip_map.keys()) == [
             "marketing_positioning",
             "system_architecture",
+            "governance_constraints",
         ]
 
         assert ids["segment"] in {c["id"] for c in col_map["markets_segments"]["items"]}
@@ -129,6 +146,17 @@ def test_spine_4column_and_2strip_grouping_and_zero_daily_ops_leakage(tmp_path: 
         assert ids["journey"] in {c["id"] for c in col_map["journeys_workflows"]["items"]}
         assert ids["channel"] in {c["id"] for c in strip_map["marketing_positioning"]["items"]}
         assert ids["infra"] in {c["id"] for c in strip_map["system_architecture"]["items"]}
+        assert ids["software"] in {c["id"] for c in strip_map["system_architecture"]["items"]}
+        assert ids["api_source"] in {c["id"] for c in strip_map["system_architecture"]["items"]}
+        assert ids["brand_source"] in {c["id"] for c in strip_map["marketing_positioning"]["items"]}
+        assert ids["rule"] in {c["id"] for c in strip_map["governance_constraints"]["items"]}
+        assert ids["budget"] in {c["id"] for c in strip_map["governance_constraints"]["items"]}
+
+        # Commitment-lens owned kinds (`core:goal`, `core:decision`) belong to the
+        # Goals / Decisions lenses — NEVER `products_features` (no catch-all sink).
+        products_ids = {c["id"] for c in col_map["products_features"]["items"]}
+        assert ids["goal"] not in products_ids
+        assert ids["decision"] not in products_ids
 
         # Zero Daily Ops or Execution items on the Spine
         all_ids = {c["id"] for c in res["items"]}
@@ -245,7 +273,7 @@ def test_spine_supersession_visibility_non_interference_16596_and_authority(
         body = resp.json()
         assert body["workspace_url"].endswith("/#/map/spine")
         assert len(body["columns"]) == 4
-        assert len(body["strips"]) == 2
+        assert len(body["strips"]) == 3
         assert body["contested_count"] >= 1
     finally:
         sdk.close()
@@ -379,5 +407,29 @@ def test_spine_position_ended_cards_are_hidden_from_active_view(
                 sdk, lifecycle="completed")["items"]
         }
         assert {live_id, closed_id, slot_id} <= completed_ids
+    finally:
+        sdk.close()
+
+
+def test_focus_bar_includes_marketing_audience_and_spine_places_it_in_markets(
+    tmp_path: Path,
+) -> None:
+    """Wave 3D: `marketing:audience` is a Focus Bar segment option and lands in
+    the Markets & Segments column alongside customer segments."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3d_audience.db"), namespace="w3d_audience")
+    try:
+        seg = sdk.create_entity(
+            "object", "Enterprise", objectKind="product-strategy:customerSegment"
+        )["node"]["id"]
+        aud = sdk.create_entity(
+            "object", "Ops leaders audience", objectKind="marketing:audience"
+        )["node"]["id"]
+
+        opts = focus_bar_options(sdk)
+        assert {o["id"] for o in opts["segments"]} >= {seg, aud}
+
+        res = business_spine_projection(sdk)
+        markets = next(c for c in res["columns"] if c["id"] == "markets_segments")
+        assert {i["id"] for i in markets["items"]} >= {seg, aud}
     finally:
         sdk.close()

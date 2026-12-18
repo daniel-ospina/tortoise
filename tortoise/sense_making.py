@@ -259,6 +259,11 @@ _GOVERNANCE_CANONICAL_SLUGS = frozenset({
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _DEFAULT_STRUCTURAL_OUT_PREDS = frozenset({"hasPart", "dependsOn", "decomposesInto"})
 _DEFAULT_STRUCTURAL_IN_PREDS = frozenset({"addresses", "partOf"})
+#: Wave 3D — declared delivery-chain semantics (Goal → Feature → Capability →
+#: User Journey → Workflow → Requirement → Component) walked in both directions
+#: so a cascade never stops dead at one hop.
+_DELIVERY_CHAIN_SEMANTICS = frozenset({"realises", "serves", "produces"})
+_DEFAULT_DELIVERY_CHAIN_PREDS = frozenset({"realises", "serves", "produces"})
 
 
 class SenseMakingNotFoundError(LookupError):
@@ -1229,7 +1234,6 @@ _FALLBACK_WORK_KINDS: frozenset[str] = frozenset({
     "campaign",
     "marketing:campaign",
     "program",
-    "core:Program",
     "initiative",
     "actionItem",
     "core:actionItem",
@@ -1249,7 +1253,6 @@ _FALLBACK_PRODUCT_KINDS: frozenset[str] = frozenset({
     "product-strategy:product",
     "component",
     "product-strategy:component",
-    "dev:service",
     "dev:software",
 })
 _FALLBACK_SEGMENT_KINDS: frozenset[str] = frozenset({
@@ -1258,6 +1261,8 @@ _FALLBACK_SEGMENT_KINDS: frozenset[str] = frozenset({
     "segment",
     "market",
     "product-strategy:market",
+    "marketing:audience",
+    "audience",
 })
 _STEWARDSHIP_PREDS: frozenset[str] = frozenset({
     "ownedBy",
@@ -1475,14 +1480,14 @@ def focus_bar_options(
     product_kinds = sorted(
         _expand_filter_kinds(
             registry,
-            ("product-strategy:product", "product-strategy:component", "dev:service", "dev:software"),
+            ("product-strategy:product", "product-strategy:component", "dev:software"),
             _FALLBACK_PRODUCT_KINDS,
         )
     )
     segment_kinds = sorted(
         _expand_filter_kinds(
             registry,
-            ("product-strategy:customerSegment", "product-strategy:market"),
+            ("product-strategy:customerSegment", "product-strategy:market", "marketing:audience"),
             _FALLBACK_SEGMENT_KINDS,
         )
     )
@@ -2073,9 +2078,16 @@ def _measurement_status_for_goal(
 
 
 def _allowed_cascade_predicates(registry: Any) -> tuple[set[str], set[str]]:
-    """Return ``(structural_out_preds, structural_in_preds)`` for hierarchy walks."""
-    structural_out = set(_DEFAULT_STRUCTURAL_OUT_PREDS)
-    structural_in = set(_DEFAULT_STRUCTURAL_IN_PREDS)
+    """Return ``(structural_out_preds, structural_in_preds)`` for hierarchy walks.
+
+    Wave 3D: includes the declared delivery-chain relations ``realises``,
+    ``serves`` and ``produces`` (from the declared relation catalog) in BOTH
+    directions, so ``goal_cascade_projection`` / ``work_cascade_projection``
+    walk Goals → Features → Capabilities → User Journeys → Workflows →
+    Requirements → Components instead of stopping at one hop.
+    """
+    structural_out = set(_DEFAULT_STRUCTURAL_OUT_PREDS) | set(_DEFAULT_DELIVERY_CHAIN_PREDS)
+    structural_in = set(_DEFAULT_STRUCTURAL_IN_PREDS) | set(_DEFAULT_DELIVERY_CHAIN_PREDS)
     try:
         hier = declared_hierarchy(registry)
     except Exception:
@@ -2089,6 +2101,28 @@ def _allowed_cascade_predicates(registry: Any) -> tuple[set[str], set[str]]:
             structural_in.add(item.predicate)
         else:
             structural_out.add(item.predicate)
+    # Declared relation-catalog predicates carrying the delivery-chain semantics
+    # (a pack may declare them under another predicate spelling).
+    if registry is not None:
+        try:
+            rel_rows = list(registry.list_relations() or ())
+        except Exception:
+            rel_rows = []
+        for row in rel_rows:
+            if not isinstance(row, Mapping):
+                continue
+            pred = row.get("predicate")
+            if not isinstance(pred, str) or not pred.strip():
+                continue
+            raw_sem = row.get("semantics")
+            sem = (
+                SEMANTICS_TRANSITION.get(raw_sem, raw_sem)
+                if isinstance(raw_sem, str) and raw_sem
+                else None
+            )
+            if sem in _DELIVERY_CHAIN_SEMANTICS:
+                structural_out.add(pred)
+                structural_in.add(pred)
     return structural_out, structural_in
 
 
@@ -4274,10 +4308,13 @@ def _classify_model_edge(
     if is_containment:
         visual_role = "containment"
     elif (
-        semantics in ("ownedBy", "managedBy")
-        and eff_dir != "<-"
+        (semantics in ("ownedBy", "managedBy") or pred in _STEWARDSHIP_PREDS)
         and (to_layer == "Subject" or to_fam == "actor")
     ):
+        # Wave 3D: a stewardship edge points at the owning/accountable Subject
+        # whichever effective direction the relation declares (`ownedBy` with
+        # `eff_dir == '<-'`, e.g. `venture:investment holds Subject`, means the
+        # Subject holds the stake) — owner chips must not be dropped.
         visual_role = "stewardship"
     elif (
         semantics == "causes"
@@ -5414,7 +5451,6 @@ def _work_kinds_for_registry(registry: Any) -> set[str]:
             "pm:card",
             "dev:theme",
             "marketing:campaign",
-            "core:Program",
             "pm:sprint",
         ),
         _FALLBACK_WORK_KINDS,
@@ -6057,7 +6093,103 @@ _SPINE_COLUMNS: tuple[tuple[str, str], ...] = (
 _SPINE_STRIPS: tuple[tuple[str, str], ...] = (
     ("marketing_positioning", "Marketing & Positioning"),
     ("system_architecture", "System Architecture"),
+    ("governance_constraints", "Governance & Constraints"),
 )
+
+# ── Wave 3D: SKOS-metadata-first Spine taxonomy sets ────────────────────────
+# Slug sets are matched against the entity kind's resolved `canonical_slug`,
+# `ancestors`, and `exact_matches` (lowercased). Token sets are only used as a
+# fallback for custom/runtime kinds the SKOS catalog does not declare.
+
+#: Commitment-lens owned (`core:goal`, `core:strategy`, `core:plan`,
+#: `core:outcome`, `core:indicator`, `core:target` + subtypes). These belong to
+#: the dedicated Goals lens — never to a Spine column.
+_SPINE_GOAL_LENS_SLUGS: frozenset[str] = frozenset({
+    "core:goal",
+    "core:strategy",
+    "core:plan",
+    "core:outcome",
+    "core:indicator",
+    "core:target",
+    "core:strategydoc",
+    "core:visiondoc",
+    "core:plandoc",
+    "portfolio:allocationtarget",
+    "dev:dorametric",
+})
+#: Decisions lens owned (`core:decision` + decision document genre).
+_SPINE_DECISION_LENS_SLUGS: frozenset[str] = frozenset({
+    "core:decision",
+    "core:decisiondoc",
+})
+#: Governance & Constraints strip: rules, standards, agreements, budgets,
+#: conditions and mandates — never dumped into `products_features`.
+_SPINE_GOVERNANCE_SLUGS: frozenset[str] = frozenset({
+    "core:rule",
+    "core:standard",
+    "core:agreement",
+    "core:budget",
+    "core:spec",
+    "venture:condition",
+    "portfolio:mandate",
+})
+_SPINE_MARKET_SLUGS: frozenset[str] = frozenset({
+    "product-strategy:market",
+    "product-strategy:customersegment",
+    "product-strategy:customer",
+    "product-strategy:competitor",
+    "marketing:audience",
+    "core:user",
+    "core:organization",
+    "core:legalperson",
+    "core:naturalperson",
+    "core:team",
+    "core:role",
+    "core:agent",
+})
+_SPINE_PAIN_SLUGS: frozenset[str] = frozenset({
+    "product-strategy:customerproblem",
+    "product-strategy:jobtobedone",
+    "product-strategy:requirement",
+})
+_SPINE_JOURNEY_SLUGS: frozenset[str] = frozenset({
+    "product-strategy:userjourney",
+    "product-strategy:usecase",
+    "core:workflow",
+})
+_SPINE_PRODUCT_SLUGS: frozenset[str] = frozenset({
+    "product-strategy:product",
+    "product-strategy:feature",
+    "product-strategy:capability",
+    "product-strategy:valueproposition",
+    "product-strategy:featurespec",
+    "product-strategy:productspec",
+    "dev:theme",
+})
+_SPINE_ARCH_SLUGS: frozenset[str] = frozenset({
+    "product-strategy:component",
+    "product-strategy:interface",
+    "dev:software",
+    "dev:infrastructure",
+    "dev:database",
+    "dev:api",
+    "dev:architecturedoc",
+    "dev:apispec",
+})
+#: Spine document genres (`:Source` carrying `documentKind`) — mapped before
+#: ancestor rules so e.g. `architectureDoc` (ancestor `core:spec`) lands in
+#: system architecture, not governance.
+_SPINE_DOCUMENT_GENRE_BUCKETS: dict[str, tuple[str | None, str | None]] = {
+    "marketing:brandguide": (None, "marketing_positioning"),
+    "dev:architecturedoc": (None, "system_architecture"),
+    "dev:apispec": (None, "system_architecture"),
+    "product-strategy:featurespec": ("products_features", None),
+    "product-strategy:productspec": ("products_features", None),
+    "product-strategy:marketresearch": ("markets_segments", None),
+    "product-strategy:competitiveanalysis": ("markets_segments", None),
+    "core:spec": (None, "governance_constraints"),
+    "core:research": (None, None),
+}
 
 _SPINE_MARKETS_TOKENS: frozenset[str] = frozenset({
     "customersegment",
@@ -6097,20 +6229,10 @@ _SPINE_PRODUCTS_TOKENS: frozenset[str] = frozenset({
     "offer",
     "offering",
     "pricing",
-    "plan",
     "valueproposition",
     "theme",
     "asset",
     "companystake",
-    "goal",
-    "strategy",
-    "outcome",
-    "indicator",
-    "target",
-    "rule",
-    "standard",
-    "agreement",
-    "budget",
 })
 _SPINE_JOURNEYS_TOKENS: frozenset[str] = frozenset({
     "userjourney",
@@ -6137,6 +6259,17 @@ _SPINE_MARKETING_TOKENS: frozenset[str] = frozenset({
     "content",
     "narrative",
 })
+_SPINE_GOVERNANCE_TOKENS: frozenset[str] = frozenset({
+    "rule",
+    "standard",
+    "agreement",
+    "budget",
+    "condition",
+    "mandate",
+    "policy",
+    "governance",
+    "constraint",
+})
 _SPINE_ARCH_TOKENS: frozenset[str] = frozenset({
     "infrastructure",
     "component",
@@ -6144,6 +6277,7 @@ _SPINE_ARCH_TOKENS: frozenset[str] = frozenset({
     "service",
     "system",
     "api",
+    "software",
     "datastore",
     "database",
     "integration",
@@ -6165,22 +6299,101 @@ def _classify_spine_bucket(
     raw_kind: str | None,
     kind_label: str | None,
     layer: str,
+    meta: Mapping[str, Any] | None = None,
 ) -> tuple[str | None, str | None]:
-    """Map an ``altitude == 'spine'`` entity into ``(column_id, strip_id)``."""
-    tokens = [
-        _norm_spine_token(raw_kind),
-        _norm_spine_token(kind_label),
-    ]
+    """Map an ``altitude == 'spine'`` entity into ``(column_id, strip_id)``.
+
+    Wave 3D: classifies from resolved SKOS metadata (``canonical_slug``,
+    ``ancestors``, ``exact_matches``, ``family``) FIRST, falling back to token
+    heuristics only for custom/runtime kinds the catalog does not declare.
+    ``products_features`` is NOT a catch-all sink: an entity that matches no
+    column or strip returns ``(None, None)`` (e.g. Goals/Decisions lens items).
+    """
+    meta = meta or {}
+    canonical = str(meta.get("canonical_slug") or raw_kind or "").strip().lower()
+    ancestors = {
+        str(a).strip().lower()
+        for a in (meta.get("ancestors") or ())
+        if isinstance(a, str) and a.strip()
+    }
+    exact = {
+        str(e).strip().lower()
+        for e in (meta.get("exact_matches") or ())
+        if isinstance(e, str) and e.strip()
+    }
+    slugs = {s for s in (canonical, *ancestors, *exact) if s}
     raw_lower = str(raw_kind or "").strip().lower()
     label_lower = str(kind_label or "").strip().lower()
+    tokens = [
+        tok for tok in (
+            _norm_spine_token(canonical),
+            _norm_spine_token(raw_kind),
+            _norm_spine_token(kind_label),
+        ) if tok
+    ]
+    combined = f"{canonical} {raw_lower} {label_lower}"
 
+    # 1. Commitment-lens owned kinds (Goals / Decisions lenses) — never a Spine column.
+    if slugs & _SPINE_GOAL_LENS_SLUGS or slugs & _SPINE_DECISION_LENS_SLUGS:
+        return None, None
+
+    # 2. Spine document genres (explicit map — before ancestor rules so
+    #    `architectureDoc` (ancestor `core:spec`) is architecture, not governance).
+    if canonical in _SPINE_DOCUMENT_GENRE_BUCKETS:
+        return _SPINE_DOCUMENT_GENRE_BUCKETS[canonical]
+
+    # 3. Governance & Constraints strip — before pain/products so
+    #    `venture:condition` (ancestor `product-strategy:requirement`) lands here.
+    if canonical in _SPINE_GOVERNANCE_SLUGS or slugs & _SPINE_GOVERNANCE_SLUGS:
+        return None, "governance_constraints"
+
+    # 4. Marketing & Positioning strip; `marketing:audience` belongs to Markets.
+    if "marketing:audience" in slugs:
+        return "markets_segments", None
+    if canonical.startswith("marketing:") or any(
+        s.startswith("marketing:") for s in ancestors
+    ):
+        return None, "marketing_positioning"
+
+    # 5. Core Spine columns from resolved SKOS slugs/ancestors/exact matches.
+    if slugs & _SPINE_MARKET_SLUGS:
+        return "markets_segments", None
+    if slugs & _SPINE_ARCH_SLUGS:
+        return None, "system_architecture"
+    if slugs & _SPINE_PAIN_SLUGS:
+        return "pain_points_jobs", None
+    if slugs & _SPINE_JOURNEY_SLUGS:
+        return "journeys_workflows", None
+    if slugs & _SPINE_PRODUCT_SLUGS:
+        return "products_features", None
+
+    # 5b. Resolved SKOS kind-family fallback (metadata-first, before the raw
+    #     token heuristics). Commitment-lens kinds stay unplaced, and
+    #     `products_features` is NEVER a family sink.
+    family = str(meta.get("family") or "").strip().lower()
+    if family == "actor":
+        return "markets_segments", None
+    if family == "problem":
+        return "pain_points_jobs", None
+    if family == "governance":
+        commitment = _SPINE_GOAL_LENS_SLUGS | _SPINE_DECISION_LENS_SLUGS
+        if not (
+            slugs & commitment
+            or canonical in commitment
+            or raw_lower in commitment
+            or label_lower in commitment
+        ):
+            return None, "governance_constraints"
+
+    # 6. Token heuristics — fallback ONLY for custom/runtime kinds not named
+    #    above (a catalog kind the slug sets miss still gets a chance here).
     for tok in tokens:
-        if not tok:
-            continue
         if tok in _SPINE_MARKETING_TOKENS:
             return None, "marketing_positioning"
         if tok in _SPINE_ARCH_TOKENS:
             return None, "system_architecture"
+        if tok in _SPINE_GOVERNANCE_TOKENS:
+            return None, "governance_constraints"
         if tok in _SPINE_MARKETS_TOKENS:
             return "markets_segments", None
         if tok in _SPINE_PAIN_TOKENS:
@@ -6190,11 +6403,12 @@ def _classify_spine_bucket(
         if tok in _SPINE_PRODUCTS_TOKENS:
             return "products_features", None
 
-    combined = f"{raw_lower} {label_lower}"
     if any(k in combined for k in ("marketing", "channel", "brand", "positioning", "messaging", "keyword")):
         return None, "marketing_positioning"
-    if any(k in combined for k in ("infra", "service", "system", "api", "data store", "datastore", "integrat", "architect", "component", "interface")):
+    if any(k in combined for k in ("infra", "service", "system", "api", "data store", "datastore", "integrat", "architect", "component", "interface", "software")):
         return None, "system_architecture"
+    if any(k in combined for k in ("rule", "standard", "agreement", "budget", "mandate", "governance", "constraint", "policy")):
+        return None, "governance_constraints"
     if any(k in combined for k in ("segment", "market", "persona", "customer", "competitor", "audience")):
         return "markets_segments", None
     if any(k in combined for k in ("pain", "job", "need", "problem", "opportunit", "require")):
@@ -6203,7 +6417,7 @@ def _classify_spine_bucket(
         return "journeys_workflows", None
     if layer == "Subject":
         return "markets_segments", None
-    return "products_features", None
+    return None, None
 
 
 def _format_grounding_dict(
@@ -6427,7 +6641,7 @@ def business_spine_projection(
     promotion_policy: PromotionAuthorityPolicy | None = None,
     write_authority_policy: WriteAuthorityPolicy | None = None,
 ) -> dict[str, Any]:
-    """Wave 3A Business Spine 4-column swimlane matrix + 2 collapsible strips.
+    """Wave 3A Business Spine 4-column swimlane matrix + 3 collapsible strips.
 
     Strictly filters to ``altitude == 'spine'`` (0 Daily Ops items), computes
     derived Structural Groundedness, caller-visible probabilistic supersession
@@ -6505,7 +6719,8 @@ def business_spine_projection(
     # Query candidate live/draft entities across Object & Subject (plus Document for brandGuide)
     rows = g.ro_query(
         f"MATCH (n) "
-        f"WHERE (n:Object OR n:Subject OR n:Document) "
+        f"WHERE (n:Object OR n:Subject OR n:Document "
+        f"       OR (n:Source AND n.documentKind IS NOT NULL)) "
         f"AND coalesce(n.id, n.eventId, n.url) IS NOT NULL "
         f"AND {_NON_OPERATOR_CLAUSE} "
         f"AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
@@ -6583,6 +6798,7 @@ def business_spine_projection(
             "layer": layer,
             "raw_kind": raw_kind,
             "kind_label": kind_label,
+            "meta": meta,
             "name": name,
             "description": description,
             "status_norm": status_norm,
@@ -6615,8 +6831,13 @@ def business_spine_projection(
             continue
 
         column_id, strip_id = _classify_spine_bucket(
-            cand["raw_kind"], cand["kind_label"], cand["layer"]
+            cand["raw_kind"], cand["kind_label"], cand["layer"], meta=cand["meta"]
         )
+        # Commitment-lens owned kinds (Goals / Decisions) and other unplaced
+        # metadata return (None, None) — they belong to their own lens, never
+        # to a Spine column (and never to `products_features`).
+        if column_id is None and strip_id is None:
+            continue
         item_caps = resolve_item_capabilities(
             eid,
             can_write=can_write,

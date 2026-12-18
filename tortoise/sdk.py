@@ -30634,6 +30634,20 @@ class TortoiseSDK:
                     }
         _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
+        # Wave 3D (owner-approved 2026-12-18): linking a measurement reading
+        # Event aboutObject an Indicator that a Goal measures refreshes the
+        # Goal's derived judgement. Fail-soft, synchronous (never aborts the
+        # caller's write).
+        if rel == "aboutObject" and isinstance(_res, dict):
+            try:
+                from .goal_judgement import refresh_goal_judgements_for_reading
+
+                refresh_goal_judgements_for_reading(self, from_id)
+            except Exception as _gj_exc:
+                _logger.warning(
+                    "goal judgement auto-refresh skipped for link %s: %s",
+                    from_id, _gj_exc,
+                )
         # ── #15147 S10: the CLOSE READING, written at the close ────────────
         # The numbers the ranking saw are recorded as ordinary measurements
         # (`tortoise.decision_readings`), because a concluded decision owes its
@@ -75543,6 +75557,26 @@ class TortoiseSDK:
                     scope_denial=_scope_denial,
                     record_targets=_about_record_targets,
                 )
+            # Wave 3D (owner-approved 2026-12-18): a measurement reading recorded
+            # aboutObject an Indicator that a Goal measures refreshes that Goal's
+            # derived judgement. Fail-soft, synchronous (never aborts the
+            # caller's write) — the Event write stands regardless.
+            if eventKind == "measurement" and (
+                about_object
+                or any(
+                    isinstance(_lnk, dict) and _lnk.get("rel") == "aboutObject"
+                    for _lnk in about_links
+                )
+            ):
+                try:
+                    from .goal_judgement import refresh_goal_judgements_for_reading
+
+                    refresh_goal_judgements_for_reading(self, eid)
+                except Exception as _gj_exc:
+                    _logger.warning(
+                        "goal judgement auto-refresh skipped for event %s: %s",
+                        eid, _gj_exc,
+                    )
         elif t == "document":
             documentKind = props.pop("documentKind", None)
             if not documentKind:

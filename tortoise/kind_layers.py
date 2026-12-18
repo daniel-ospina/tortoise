@@ -210,6 +210,13 @@ def declares_subject(kind: Any) -> bool:
     case/whitespace variant, and ``None``/``""`` are False. Never invent a
     Subject from an arbitrary namespace.
 
+    Wave 3D (owner-approved C2-A4): a PACK-DECLARED ``:Subject`` subtype (e.g.
+    ``product-strategy:customer``, ``product-strategy:competitor``) is also
+    accepted when the classifier's catalog declares it in the ``subjects``
+    section — read through ``value_extractor.kind_index_sections``. An arbitrary
+    foreign namespace is unknown to the catalog and stays False (the namespace
+    is never stripped to a bare name).
+
     ⚠️ NO whitespace normalization, on purpose: ``' core:team '`` is not a
     declared key, and the fail-closed contract of the binder depends on the
     comparison being the caller's RAW string.
@@ -221,8 +228,14 @@ def declares_subject(kind: Any) -> bool:
         return True
     if ":" in kind:
         # A namespaced form is accepted only when it is a declared key itself
-        # (handled above). Never strip an arbitrary namespace to a bare name.
-        return False
+        # (handled above) or a pack-declared :Subject subtype in the catalog's
+        # `subjects` section. Never strip an arbitrary namespace to a bare name.
+        try:
+            from tortoise.value_extractor import kind_index_sections
+
+            return kind_index_sections().get(kind) == "subjects"
+        except Exception:
+            return False
     # Bare form: accepted only for a declared ``core:`` key.
     return f"core:{kind}" in declared
 
