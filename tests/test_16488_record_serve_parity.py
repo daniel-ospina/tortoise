@@ -82,3 +82,8 @@ def test_point_fault_in_keeps_validity_window_and_event_identity(monkeypatch):
     assert entry["validTo"] == 4070908800
     assert entry["expiredAt"] == "2025-01-01"
     assert entry["eventId"] == "evt-15517"
+
+    props.pop("eventId")
+    monkeypatch.setattr(record_serve, "read_node", lambda conn, **kw: dict(props))
+    assert sdk_mod._fault_in_missing(sdk, "point", ["p-window"])[
+        "p-window"]["eventId"] == ""

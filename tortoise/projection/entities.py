@@ -2444,7 +2444,10 @@ def _other_source_owns_url(g: Any, document_id: str, raw_url: str,
     document, so the document falls back to its own id as its lookup address.
     """
     rows = g.query(
-        "MATCH (s:Source) WHERE s.id <> $id "
+        # In Cypher `s.id <> $id` is NULL (not TRUE) for an id-less legacy
+        # :Source, so the IS NULL arm is load-bearing (see the same trap at
+        # `_event_plain_merge`'s survivor sweep).
+        "MATCH (s:Source) WHERE (s.id IS NULL OR s.id <> $id) "
         "AND (s.url IN [$raw, $cu] OR s.canonicalUrl IN [$raw, $cu]) "
         "RETURN s.id LIMIT 1",
         params={"id": document_id, "raw": raw_url, "cu": canonical_url},

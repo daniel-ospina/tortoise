@@ -1677,7 +1677,10 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                 "validFrom": props.get("validFrom"),
                 "validTo": props.get("validTo"),
                 "expiredAt": props.get("expiredAt"),
-                "eventId": props.get("eventId")}
+                # Keep the hit-builder contract's empty-string default: a
+                # present key carrying None would suppress downstream
+                # `pt.get("eventId", "")` and emit `eventId: null`.
+                "eventId": props.get("eventId") or ""}
 
     out: dict = {}
     if hit_props is not None:
