@@ -839,7 +839,7 @@ def test_refresh_durations_is_text_preserving_and_carries_forward(tmp_path: Path
     assert 'durations_captured_at: "2026-09-28T00:00:00Z"' in text
     assert stats == {"sampled_keys": 2, "manifest_keys": 3, "added_keys": 0,
                      "carried_forward": 1, "kept_as_lower_bound": 0,
-                     "kept_at_declared_cap": 0,
+                     "kept_at_declared_cap": 0, "kept_uncorroborated": 0,
                      "captured_at": "2026-09-28T00:00:00Z"}
     # the result is still valid YAML and still passes the manifest-side gate
     manifest = yaml.safe_load(text)
@@ -3270,7 +3270,8 @@ def test_collector_file_measurements_pairs_the_winning_reading_with_its_own_coun
     measurements = ci_timing.collector_file_measurements(logs)
     assert measurements["test_alpha.py"] == {"seconds": pytest.approx(9.0),
                                              "tests": 2, "ran": 2,
-                                             "source": "top-15"}
+                                             "source": "top-15",
+                                             "census_covered": False}
     # A CENSUS reading that wins is what makes the label say `junit-census+top-15`
     # — the label is derived from this field, never from a file listing.
     write_junit(logs.parent, "junit.xml",
@@ -3287,10 +3288,26 @@ def test_collector_file_measurements_pairs_the_winning_reading_with_its_own_coun
     # No skips in this census, so `ran == tests` here.
     assert measurements["test_alpha.py"] == {"seconds": pytest.approx(18.0),
                                              "tests": 2, "ran": 2,
-                                             "source": "census"}
+                                             "source": "census",
+                                             "census_covered": True}
     # the long-standing weights-only view is a projection of the same reading
     assert ci_timing.collector_file_weights(logs) == {
         "test_alpha.py": pytest.approx(18.0)}
+    # A WINDOW reading larger than the census one still has a censused file
+    # behind it: `source` names the winning reading (`top-15`), while
+    # `census_covered` answers the independent corroboration question (#10035).
+    write_junit(logs.parent, "junit.xml",
+                '<testsuites><testsuite name="pytest" tests="2">'
+                '<testcase classname="tests.test_alpha" name="test_one" '
+                'file="tests/test_alpha.py" line="1" time="2.5"/>'
+                '<testcase classname="tests.test_alpha" name="test_two" '
+                'file="tests/test_alpha.py" line="2" time="2.5"/>'
+                "</testsuite></testsuites>")
+    measurements = ci_timing.collector_file_measurements(logs)
+    assert measurements["test_alpha.py"] == {"seconds": pytest.approx(9.0),
+                                             "tests": 2, "ran": 2,
+                                             "source": "top-15",
+                                             "census_covered": True}
 
 
 def test_the_cli_wires_the_lower_bound_witness(
@@ -4281,7 +4298,7 @@ def test_refresh_durations_on_the_real_manifest_of_record() -> None:
     # the gate accepts.
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     new_text, stats = ci_timing.render_refreshed_manifest(
-        before, {"test_bridge_table.py": 123.4}, stamp)
+        before, {"test_fly_secret_drift.py": 33.4}, stamp)
     # `manifest_keys` and `carried_forward` are BOTH computed from the INPUT
     # parse (`before`), so on their own they cannot fail when the refresh drops
     # an entry from the OUTPUT — asserting only these two is a tautology. They
@@ -4299,7 +4316,7 @@ def test_refresh_durations_on_the_real_manifest_of_record() -> None:
     _, entries_after = ci_timing._locate_durations_block(new_text.split("\n"))
     assert set(entries_after) == set(entries_before)
     assert set(entries_after) == set(yaml.safe_load(new_text)["durations"])
-    assert "  test_bridge_table.py: 123.4" in new_text
+    assert "  test_fly_secret_drift.py: 33.4" in new_text
     assert "# #3395: per-file CI wall time" in new_text
     # The fresh stamp must actually REACH the output — without this the comment
     # above would claim a property the test does not assert (the input manifest's
@@ -4690,6 +4707,12 @@ def test_integrity_problems_mirrors_the_listed_integrity_composition(
         "leg_coverage_issues",
         "watchdog_headroom_issues",
         "duration_coverage_issues",
+        # #10035: the map's PROSE invariants — the flat-default claim on a
+        # measured row and a split declared held-equal pair — must be graded on
+        # BOTH entry points, or a sweep can persist a map the required
+        # `--integrity` check reds (the 2026-10-26 refresh did exactly that).
+        "flat_default_claim_issues",
+        "held_equal_pin_issues",
         "duplicate_entries",
         # #10726 review: the DUPLICATE-KEY walk (#5373) must run on BOTH entry
         # points. It was added to `--integrity` alone, and this tuple — whose own
@@ -4779,7 +4802,7 @@ def test_integrity_problems_promotes_a_present_but_unparseable_stamp() -> None:
     """
     before = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
     rendered, _ = ci_timing.render_refreshed_manifest(
-        before, {"test_bridge_table.py": 12.0}, "T")
+        before, {"test_fly_secret_drift.py": 12.0}, "T")
     # The DURATION subset is blind to it — which is why the full gate is what
     # must catch it, and why this test exists rather than trusting the subset.
     assert ci_timing.validate_refreshed_manifest(rendered) == []
@@ -7058,6 +7081,492 @@ def test_no_pin_means_each_row_keeps_its_own_reading() -> None:
         "2026-10-26T00:00:00Z", sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
     assert "  test_pinned.py: 2.2" in text, (
         "a row was re-based from a sibling's reading with no pin declaring it")
+
+
+# ── #10035: the writer evaluates the map's committed invariants before write ──
+#
+# The map's NUMBERS were validated and the CLAIMS beside them were not, so
+# `--refresh-durations` could exit 0 and write a map three committed guards
+# reject — the 2026-10-26 sweep (#10026) did exactly that and redded `main` for
+# the whole fleet. The gate now composes the two missing prose invariants
+# (`flat_default_claim_issues`, `held_equal_pin_issues`) into BOTH the writer's
+# pre-write gate and `--integrity`, naming the row and the guard.
+_HELD_EQUAL_PIN_MANIFEST = """\
+surfaces:
+  core:
+    - test_pinned.py
+    - test_measured.py
+    - test_other.py
+tier1: []
+slow_files: []
+carve_out: []
+push_extra: []
+durations_held_equal:
+  test_pinned.py: test_measured.py
+durations:
+  test_pinned.py: 10.0  # held equal to test_measured.py (the pin declares it)
+  test_measured.py: 10.0
+  test_other.py: 5.0
+"""
+
+
+def test_refresh_refuses_a_map_whose_held_equal_pin_the_render_split(
+        tmp_path: Path) -> None:
+    """#10035: a sweep that re-bases ONE side of a declared pin is refused.
+
+    The pin's own loop only fires when BOTH rows were measured (`pinned in
+    resolved and sibling in resolved`), so a sweep that measured the sibling
+    alone — the 2026-11-16 shape, #12979 — writes the pair split and reds the
+    required leg. Before this gate the writer exited 0 on it.
+    """
+    manifest = tmp_path / "fixture-held-equal.yml"
+    manifest.write_text(_HELD_EQUAL_PIN_MANIFEST, encoding="utf-8")
+    before = manifest.read_text()
+    new_text, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_measured.py": 40.0}, "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
+    assert "  test_measured.py: 40.0" in new_text
+    assert "  test_pinned.py: 10.0" in new_text, "the fixture must render SPLIT"
+    problems = ci_timing.validate_refreshed_manifest(new_text)
+    assert len(problems) == 1, problems
+    assert "test_pinned.py" in problems[0] and "test_measured.py" in problems[0], (
+        f"the refusal must name BOTH rows of the split pair: {problems}")
+    assert "test_duration_weight_matches_the_sibling_generator_suite" in problems[0], (
+        f"the refusal must name the guard it would red: {problems}")
+    # …and the writer refuses to persist it (exit 1, nothing written)
+    assert ci_timing.refresh_durations(
+        manifest, {"test_measured.py": 40.0}, "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)") == 1
+    assert manifest.read_text() == before
+
+    # control: with BOTH measured the pin fires and the rendered map passes.
+    both, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_measured.py": 40.0, "test_pinned.py": 2.2},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
+    assert "  test_pinned.py: 40.0" in both
+    assert ci_timing.validate_refreshed_manifest(both) == []
+
+    # …and the MIRROR direction: the PINNED row measuring higher must propagate
+    # to its sibling too, or the pair renders SPLIT and this gate refuses a valid
+    # both-measured sweep (#10035 review, P2).
+    mirrored, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_measured.py": 8.0, "test_pinned.py": 25.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
+    mirror_rows = yaml.safe_load(mirrored)["durations"]
+    assert mirror_rows["test_pinned.py"] == mirror_rows["test_measured.py"] == 25.0, (
+        mirror_rows)
+    assert ci_timing.validate_refreshed_manifest(mirrored) == []
+
+    # …and an UNCORROBORATED window reading may not become the pair's weight —
+    # neither its own nor its sibling's through the pin (#10035 review, P2).
+    # The corroborated side's reading becomes the pair's weight in BOTH cases;
+    # before the fix the window outlier leaked through the pin into the sibling
+    # and the rendered pair was SPLIT apart by the new gate.
+    mixed, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_measured.py": 50.0, "test_pinned.py": 100.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_pinned.py"})
+    mixed_rows = yaml.safe_load(mixed)["durations"]
+    assert mixed_rows["test_pinned.py"] == mixed_rows["test_measured.py"] == 50.0, (
+        mixed_rows)
+    assert ci_timing.validate_refreshed_manifest(mixed) == []
+    mirror_mixed, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_measured.py": 8.0, "test_pinned.py": 25.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    mm_rows = yaml.safe_load(mirror_mixed)["durations"]
+    assert mm_rows["test_pinned.py"] == mm_rows["test_measured.py"] == 25.0, mm_rows
+    assert ci_timing.validate_refreshed_manifest(mirror_mixed) == []
+
+    # A pair re-basing to a LOWER candidate is judged against the CANDIDATE's
+    # coverage witness on BOTH rows: a per-row witness held one side and the gate
+    # refused the resulting SPLIT pair (#10035 review, P2).
+    pinned_manifest = _HELD_EQUAL_PIN_MANIFEST.replace("10.0", "100.0")
+    pair_adopt, _ = ci_timing.render_refreshed_manifest(
+        pinned_manifest, {"test_measured.py": 25.0, "test_pinned.py": 8.0},
+        "2026-10-26T00:00:00Z",
+        coverage={"test_pinned.py": (10, 10), "test_measured.py": (15, 40)},
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    pair_adopt_rows = yaml.safe_load(pair_adopt)["durations"]
+    assert pair_adopt_rows["test_pinned.py"] == pair_adopt_rows["test_measured.py"] == 8.0, (
+        pair_adopt_rows)
+    assert ci_timing.validate_refreshed_manifest(pair_adopt) == []
+    # …and when the WINNING reading is not provable, BOTH sides keep their prior
+    # value — never one adopting and the other holding.
+    pair_hold, _ = ci_timing.render_refreshed_manifest(
+        pinned_manifest, {"test_measured.py": 25.0, "test_pinned.py": 8.0},
+        "2026-10-26T00:00:00Z",
+        coverage={"test_pinned.py": (5, 10), "test_measured.py": (15, 40)},
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    pair_hold_rows = yaml.safe_load(pair_hold)["durations"]
+    assert pair_hold_rows["test_pinned.py"] == pair_hold_rows["test_measured.py"] == 100.0, (
+        pair_hold_rows)
+    assert ci_timing.validate_refreshed_manifest(pair_hold) == []
+    # …and a parametrised source's collected denominator (#11607) backs BOTH
+    # rows too, so the sibling does not hold on an absent denominator while the
+    # source adopts the discount.
+    param_pair, _ = ci_timing.render_refreshed_manifest(
+        pinned_manifest, {"test_pinned.py": 4.0, "test_measured.py": 25.0},
+        "2026-10-26T00:00:00Z",
+        coverage={"test_pinned.py": (10, 0), "test_measured.py": (5, 0)},
+        collected={"test_pinned.py": 10},
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_measured.py"})
+    param_rows = yaml.safe_load(param_pair)["durations"]
+    assert param_rows["test_pinned.py"] == param_rows["test_measured.py"] == 4.0, (
+        param_rows)
+    assert ci_timing.validate_refreshed_manifest(param_pair) == []
+
+
+_STALE_FLAT_DEFAULT_CLAIM_MANIFEST = """\
+surfaces:
+  core:
+    - test_stale.py
+    - test_counterfactual.py
+    - test_alpha.py
+tier1: []
+slow_files: []
+carve_out: []
+push_extra: []
+durations:
+  test_stale.py: 9.0  # #4387: no CI junit measurement exists for this file yet, so it takes the #3400 flat 2.0s default.
+  test_counterfactual.py: 9.0  # without this row the file packs at the flat 2.0s default; required for the coverage half (#4348).
+  test_alpha.py: 4.0
+"""
+
+
+def test_refresh_refuses_a_flat_default_claim_the_render_could_not_repair(
+        tmp_path: Path) -> None:
+    """#10035: a row claiming the flat default at a measured value is refused.
+
+    The writer REPAIRS the stale claim on a row it re-bases (#10055), so the
+    shape that reaches the gate is the one it cannot repair — here a row the
+    sweep did not measure, whose claim survives the render verbatim. Before
+    this gate `validate_refreshed_manifest` returned [] on it and the sweep
+    wrote a map the flat-default guard reds. The legitimate COUNTERFACTUAL
+    spelling must stay silent (not a claim about the row's own weight).
+    """
+    manifest = tmp_path / "fixture-stale-claim.yml"
+    manifest.write_text(_STALE_FLAT_DEFAULT_CLAIM_MANIFEST, encoding="utf-8")
+    before = manifest.read_text()
+    new_text, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_alpha.py": 6.0}, "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
+    problems = ci_timing.validate_refreshed_manifest(new_text)
+    assert any(
+        "test_stale.py" in p
+        and "test_no_durations_row_claims_the_flat_default_at_a_measured_value" in p
+        for p in problems), f"the refusal must name the row AND the guard: {problems}"
+    assert not any("test_counterfactual.py" in p for p in problems), problems
+    assert ci_timing.refresh_durations(
+        manifest, {"test_alpha.py": 6.0}, "2026-10-26T00:00:00Z") == 1
+    assert manifest.read_text() == before
+
+    # …and when the sweep DOES measure the stale row the writer repairs the
+    # note, so the same render passes the gate it just refused.
+    repaired, _ = ci_timing.render_refreshed_manifest(
+        before, {"test_stale.py": 0.4, "test_alpha.py": 6.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
+    assert ci_timing.validate_refreshed_manifest(repaired) == []
+    # The bare spelling the cutter used to repair must still be cut on a
+    # re-base (narrowing the verb arm made the writer keep a stale claim the
+    # gate then refused — review P2).
+    bare = _STALE_FLAT_DEFAULT_CLAIM_MANIFEST.replace(
+        "so it takes the #3400 flat 2.0s default.",
+        "it takes the flat default, which this map forbids as a SHARD-LAYOUT input.")
+    repaired_bare, _ = ci_timing.render_refreshed_manifest(
+        bare, {"test_stale.py": 0.4, "test_alpha.py": 6.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)")
+    assert "SHARD-LAYOUT" not in repaired_bare, repaired_bare
+    assert ci_timing.validate_refreshed_manifest(repaired_bare) == []
+
+
+def test_the_integrity_gate_of_record_reds_a_split_pin_and_a_stale_claim(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#10035: `--integrity` (the required `manifest-integrity` leg) grades BOTH
+    prose invariants on a copy of the real manifest.
+
+    Non-vacuity: on the pre-#10035 composition both maps exited 0 here — the
+    numbers are untouched, only a declared pin's pair and one row's prose are.
+    """
+    import re
+
+    import ci_selection as cs
+
+    real = cs.MANIFEST.read_text(encoding="utf-8")
+    # DERIVED from the map, never a named row: the map is refreshed weekly and a
+    # rename, a retirement or a sweep moving a row to the flat default must not
+    # red this test (the re-pin treadmill).
+    pins = yaml.safe_load(real).get("durations_held_equal") or {}
+    declared_pins = [(k, v) for k, v in pins.items()
+                     if isinstance(k, str) and isinstance(v, str)] \
+        if isinstance(pins, dict) else []
+    assert declared_pins, "the map declares no held-equal pin to split"
+    pinned_key = declared_pins[0][0]
+    pin_row = re.search(rf"^  {re.escape(pinned_key)}: ([0-9.]+)(  #)", real, re.M)
+    assert pin_row, f"the declared pinned row {pinned_key} is missing from the map"
+    split = (real[:pin_row.start(1)]
+             + f"{float(pin_row.group(1)) + 5.0:.1f}"
+             + real[pin_row.end(1):])
+    assert split != real
+    split_path = tmp_path / "split.yml"
+    split_path.write_text(split, encoding="utf-8")
+    monkeypatch.setattr(cs, "MANIFEST", split_path)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--integrity"])
+    assert cs.main() == 1
+    assert any(
+        pinned_key in p
+        and "test_duration_weight_matches_the_sibling_generator_suite" in p
+        for p in ci_timing.integrity_problems(split)), (
+            ci_timing.integrity_problems(split))
+
+    # ANY measured row — selected programmatically, so no row identity is pinned.
+    stale_line = stale_key = None
+    for line in real.splitlines():
+        match = cs.DURATIONS_ROW_RE.match(line)
+        if match is None:
+            continue
+        value = float(match.group("value"))
+        tail = match.group("tail")
+        at = tail.find("  # ")
+        if at < 0 or abs(value - cs.DEFAULT_FAST_WEIGHT) < 1e-9:
+            continue
+        stale_key = match.group("key")
+        stale_line = (f"  {stale_key}: {match.group('value')}  # "
+                      "it takes the #3400 flat 2.0s default; "
+                      + tail[at + len("  # "):])
+        break
+    assert stale_line is not None and stale_key is not None, (
+        "no measured durations row to carry the stale claim")
+    stale = real.replace(next(ln for ln in real.splitlines()
+                              if ln.startswith(f"  {stale_key}: ")),
+                         stale_line, 1)
+    assert stale != real
+    stale_path = tmp_path / "stale.yml"
+    stale_path.write_text(stale, encoding="utf-8")
+    monkeypatch.setattr(cs, "MANIFEST", stale_path)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--integrity"])
+    assert cs.main() == 1
+    assert any(
+        stale_key in p
+        and "test_no_durations_row_claims_the_flat_default_at_a_measured_value" in p
+        for p in ci_timing.integrity_problems(stale)), (
+            ci_timing.integrity_problems(stale))
+
+
+def test_a_window_only_reading_without_census_corroboration_is_kept_not_adopted() \
+        -> None:
+    """#10035 direction 3: a `--durations` window reading with no JUnit census
+    behind it may not BECOME a weight.
+
+    The census is the whole-file reading; the window is a leg's 15 slowest rows,
+    so an outlier there (a loaded or retried case) is not the file's cost. The
+    2026-10-26 sweep adopted a 390.0s window sum for a file the census never
+    attributed, which redded the watchdog-floor guard and forced
+    `WATCHDOG_FLOOR_MIN` 15 -> 19.
+    """
+    manifest = (
+        "surfaces:\n  core:\n    - test_calibration.py\n    - test_alpha.py\n"
+        "durations:\n  test_calibration.py: 2.0\n  test_alpha.py: 5.0\n")
+    text, stats = ci_timing.render_refreshed_manifest(
+        manifest,
+        {"test_calibration.py": 390.0, "test_alpha.py": 40.0},
+        "2026-10-26T00:00:00Z",
+        coverage={"test_calibration.py": (1, 40), "test_alpha.py": (10, 10)},
+        sample_label="ci-timing top-15 2026-10-26 (run 40259128208)",
+        # the census did NOT cover test_calibration.py; it did cover test_alpha.
+        uncorroborated={"test_calibration.py"})
+    rows = yaml.safe_load(text)["durations"]
+    assert rows["test_calibration.py"] == 2.0, (
+        "a window-only reading with no census behind it became a weight")
+    held = _rendered_note(text, "test_calibration.py")
+    assert "no JUnit census reading covered this file" in held, held
+    assert "kept 2.0" in held, f"the note must state the kept-prior outcome: {held}"
+    assert stats["kept_uncorroborated"] == 1, stats
+    assert stats["kept_as_lower_bound"] == 0, stats
+    # the census-corroborated sibling IS re-based and says which produced it
+    assert rows["test_alpha.py"] == 40.0
+    adopted = _rendered_note(text, "test_alpha.py")
+    assert "census-corroborated" in adopted, adopted
+    assert ci_timing.validate_refreshed_manifest(text) == []
+
+
+def test_the_cli_tells_the_renderer_which_files_the_census_did_not_cover(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#10035: the production path wires the corroboration witness, so the rule
+    is not a library-only guard the weekly refresh never applies."""
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "config").mkdir()
+    (repo / "tests" / "test_alpha.py").write_text(
+        "\n".join(f"def test_{i}():\n    pass" for i in range(4)) + "\n",
+        encoding="utf-8")
+    manifest = repo / "config" / "ci-surfaces.yml"
+    manifest.write_text(
+        "surfaces:\n  core:\n    - test_alpha.py\ndurations:\n  test_alpha.py: 19.0\n",
+        encoding="utf-8")
+    window = """============================= slowest 1 durations =============================
+
+3.30s call     tests/test_alpha.py::test_0
+
+============================= short test summary info =============================
+"""
+    census = ('<?xml version="1.0" encoding="utf-8"?>'
+              '<testsuites><testsuite name="pytest" tests="4">'
+              + "".join(
+                  f'<testcase classname="tests.test_alpha" name="test_{i}" '
+                  f'file="tests/test_alpha.py" line="{i}" time="1.25"/>'
+                  for i in range(4))
+              + "</testsuite></testsuites>")
+    captured: dict = {}
+
+    def fake_refresh(path, weights, captured_at, **kwargs):
+        captured["path"] = path
+        captured["weights"] = weights
+        captured["kwargs"] = kwargs
+        return 0
+
+    monkeypatch.setattr(ci_timing, "refresh_durations", fake_refresh)
+    monkeypatch.setattr(ci_timing, "_is_the_repo_manifest", lambda _p: False)
+    monkeypatch.setenv("CI_TIMING_NOW", "2026-10-26T00:00:00Z")
+
+    def sweep(logs: Path, *extra: str) -> set[str]:
+        captured.clear()
+        monkeypatch.setattr(sys, "argv", [
+            "ci_timing.py", "--repo", "o/r", "--run-id", "40259128208",
+            "--logs-dir", str(logs), "--refresh-durations",
+            "--manifest", str(manifest), "--allow-non-push-run", *extra,
+        ])
+        assert ci_timing.main() == 0
+        return captured["kwargs"]["uncorroborated"]
+
+    # a window-only sweep: nothing corroborates the reading
+    window_only = tmp_path / "window-only"
+    write_log(window_only, "pytest.log", window)
+    assert sweep(window_only / "logs", "--allow-window-only") == {"test_alpha.py"}
+    # a sweep whose census read the file: it IS corroborated
+    both = tmp_path / "both"
+    write_log(both, "pytest.log", window)
+    write_junit(both, "junit.xml", census)
+    assert sweep(both / "logs") == set()
+
+
+def test_refresh_durations_persists_the_uncorroborated_hold_and_new_key_default(
+        tmp_path: Path) -> None:
+    """#10035 review: the real `refresh_durations` forwards `uncorroborated`
+    all the way to the renderer and persists BOTH outcomes — the held row and
+    the new key registered at the flat default.
+
+    The CLI test above monkeypatches `refresh_durations`, and the renderer test
+    calls `render_refreshed_manifest` directly, so neither covered the seam
+    between them (deleting the forwarding left every test green).
+    """
+    manifest = tmp_path / "fixture-uncorroborated.yml"
+    manifest.write_text(
+        "surfaces:\n  core:\n    - test_held.py\n    - test_new.py\n"
+        "tier1: []\nslow_files: []\ncarve_out: []\npush_extra: []\n"
+        "durations:\n  test_held.py: 19.0\n",
+        encoding="utf-8")
+    assert ci_timing.refresh_durations(
+        manifest, {"test_held.py": 55.0, "test_new.py": 12.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        uncorroborated={"test_held.py", "test_new.py"}) == 0
+    written = manifest.read_text()
+    rows = yaml.safe_load(written)["durations"]
+    assert rows["test_held.py"] == 19.0, rows
+    assert rows["test_new.py"] == 2.0, rows
+    assert "no JUnit census reading covered this file" in written
+    assert "no junit census reading covers this file" in written
+
+
+def test_an_uncorroborated_row_states_one_basis_and_a_later_census_cuts_it(
+        ) -> None:
+    """#10035 review: the corroboration notes are PRUNABLE in both directions.
+
+    A row held week after week must state ONE held basis, and a row a later
+    census-backed sweep ADOPTS must lose the `no junit census reading` claim —
+    leaving it behind is the stale-basis shape #10026 shipped. Non-vacuity: the
+    reason text used to carry an em dash, so `_PRIOR_BASIS_SPAN_RE`'s `[^—]*`
+    could not see the basis and every sweep appended another full copy.
+    """
+    manifest = (
+        "surfaces:\n  core:\n    - test_held.py\n    - test_new.py\n"
+        "durations:\n  test_held.py: 9.0\n")
+    first, _ = ci_timing.render_refreshed_manifest(
+        manifest, {"test_held.py": 40.0, "test_new.py": 12.0},
+        "2026-10-26T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-10-26 (run 1)",
+        coverage={"test_held.py": (1, 40), "test_new.py": (4, 4)},
+        uncorroborated={"test_held.py", "test_new.py"})
+    second, _ = ci_timing.render_refreshed_manifest(
+        first, {"test_held.py": 41.0, "test_new.py": 13.0},
+        "2026-11-02T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-11-02 (run 2)",
+        coverage={"test_held.py": (1, 40), "test_new.py": (4, 4)},
+        uncorroborated={"test_held.py", "test_new.py"})
+    held_row = next(ln for ln in second.splitlines()
+                    if ln.strip().startswith("test_held.py:"))
+    assert held_row.count("no JUnit census reading covered") == 1, held_row
+    assert held_row.count("kept 9.0") == 1, held_row
+    assert "2026-10-26" not in held_row, held_row  # prior held basis pruned
+    assert yaml.safe_load(second)["durations"]["test_held.py"] == 9.0
+    assert yaml.safe_load(second)["durations"]["test_new.py"] == 2.0
+    # the newly-registered row's standalone corroboration note is not duplicated
+    # by the held basis this sweep appends (#10035 review, P2).
+    new_row = next(ln for ln in second.splitlines()
+                   if ln.strip().startswith("test_new.py:"))
+    assert new_row.lower().count("no junit census reading cover") == 1, new_row
+    assert new_row.count("kept 2.0") == 1, new_row
+
+    # A census-backed sweep later happens: the rows are ADOPTED and neither
+    # corroboration sentence survives beside the new basis.
+    third, _ = ci_timing.render_refreshed_manifest(
+        second, {"test_held.py": 22.0, "test_new.py": 8.0},
+        "2026-11-09T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 3)",
+        coverage={"test_held.py": (40, 40), "test_new.py": (4, 4)},
+        uncorroborated=set())
+    rows = yaml.safe_load(third)["durations"]
+    assert rows["test_held.py"] == 22.0, rows
+    assert rows["test_new.py"] == 8.0, rows
+    held_after = next(ln for ln in third.splitlines()
+                      if ln.strip().startswith("test_held.py:"))
+    new_after = next(ln for ln in third.splitlines()
+                     if ln.strip().startswith("test_new.py:"))
+    assert "no JUnit census reading" not in held_after, held_after
+    assert "not census-corroborated" not in held_after, held_after
+    assert "census-corroborated" in held_after, held_after
+    assert "no junit census reading" not in new_after, new_after
+    assert "the row carries the flat default" not in new_after, new_after
+    assert ci_timing.validate_refreshed_manifest(third) == []
+
+    # The two paths that enter NO adoption branch — the value does not move, and
+    # the row is held by its own coverage witness — must still lose the
+    # corroboration note once the census covers the file (#10035 review, P2).
+    fourth, _ = ci_timing.render_refreshed_manifest(
+        second, {"test_held.py": 9.0, "test_new.py": 1.0},
+        "2026-11-16T00:00:00Z",
+        sample_label="ci-timing junit-census+top-15 2026-11-16 (run 4)",
+        coverage={"test_held.py": (40, 40), "test_new.py": (1, 4)},
+        uncorroborated=set())
+    fourth_rows = yaml.safe_load(fourth)["durations"]
+    assert fourth_rows["test_held.py"] == 9.0, fourth_rows["test_held.py"]
+    assert fourth_rows["test_new.py"] == 2.0, fourth_rows["test_new.py"]
+    for ln in fourth.splitlines():
+        if ln.strip().startswith(("test_held.py:", "test_new.py:")):
+            assert "no JUnit census reading" not in ln, ln
+            assert "no junit census reading" not in ln, ln
+            assert "not census-corroborated" not in ln, ln
+    assert ci_timing.validate_refreshed_manifest(fourth) == []
 
 
 # ── …and a cut may not leave HALF a parenthesis behind ────────────────────

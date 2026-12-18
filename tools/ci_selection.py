@@ -7717,6 +7717,115 @@ def duration_coverage_issues(manifest: dict,
     return []
 
 
+# ── the durations map's PROSE invariants (#10035) ─────────────────────────
+#
+# Two rules the map states and its suite enforces, that NO tool validated until
+# #10035: the writer could render a map both of them reject, and
+# `--refresh-durations` wrote it. The 2026-10-26 sweep (#10026) shipped exactly
+# that — `test_mcp_rename_table.py` re-based to 2.2 beside its held-equal
+# sibling's 21.2, and rows carrying a measured value keeping the note of the
+# flat default — and three committed guards reddened `main` for the whole
+# fleet. The NUMBERS were validated; the CLAIMS the rows make beside them were
+# not. Both validators live here (the manifest-text owner beside
+# `duration_issues`) and are composed into `--integrity`, the writer's
+# pre-write gate, and `ci_timing.integrity_problems`, so the writer refuses a
+# map the consumers reject instead of shipping it.
+DURATIONS_ROW_RE = re.compile(
+    r"^  (?P<key>[^\s:#]+\.py):\s+(?P<value>[0-9.]+)(?P<tail>.*)$")
+
+# The claim is recognised by its VERB, never the bare phrase, so the legitimate
+# COUNTERFACTUAL forms survive ("without this row the file packs at the flat
+# 2.0s default"). Both spellings — the VALUE (`2.0s`) and the constant's NAME
+# (`DEFAULT_FAST_WEIGHT`) — are read, and the DEMONSTRATIVE copula form too
+# (`This is `DEFAULT_FAST_WEIGHT`, stated as a placeholder`), each of which
+# shipped past an earlier arm (#10790, #11057, #11602 reviews).
+FLAT_DEFAULT_CLAIM_RE = re.compile(
+    # The verb arm is deliberately broader than the value/name spellings: the
+    # writer's cutter has always repaired any claim a claim-verb makes about
+    # `flat` ("it takes the flat default, which this map forbids as a
+    # SHARD-LAYOUT input"), and narrowing it would leave that stale clause
+    # un-repairable by the writer while the gate still expects the row clean
+    # (#10035 review). The counterfactual forms stay silent because they carry
+    # no claim verb.
+    r"\b(?:takes|carries|holds|stays|remains|keeps)\b[^.;]{0,60}?flat\b"
+    r"|\bis\s+(?:the|only|just|still)\s+(?:\S+\s+){0,2}?flat\s+"
+    r"(?:2\.0s?\s+default|`?DEFAULT_FAST_WEIGHT`?)"
+    r"|\bthis\s+is\s+`?DEFAULT_FAST_WEIGHT`?",
+    re.IGNORECASE)
+
+# The committed guards these invariants mirror, named on one line so a reader (and
+# the pin-reference scan) can grep each name and find the test that asserts it.
+FLAT_DEFAULT_GUARD = "tests/test_ci_selection.py::test_no_durations_row_claims_the_flat_default_at_a_measured_value"
+HELD_EQUAL_GUARD = "tests/test_mcp_rename_table.py::test_duration_weight_matches_the_sibling_generator_suite"
+
+
+def flat_default_claim_issues(manifest_text: str, manifest: dict) -> list[str]:
+    """Rows that claim the flat default as their OWN basis for a measured value.
+
+    The `#2818` shape: the claim and the value disagree in the same row, and the
+    claim is the half a reader trusts. A row whose value IS the flat default is
+    skipped — that row is allowed to say so.
+    """
+    durations = _durations_map(manifest)
+    if not durations:
+        return []
+    issues: list[str] = []
+    for line in manifest_text.splitlines():
+        match = DURATIONS_ROW_RE.match(line)
+        if match is None or match.group("key") not in durations:
+            continue
+        try:
+            value = float(match.group("value"))
+        except ValueError:
+            # a malformed value is `duration_issues`' to report, not a crash here
+            continue
+        if not math.isfinite(value) or abs(value - DEFAULT_FAST_WEIGHT) < 1e-9:
+            continue
+        if FLAT_DEFAULT_CLAIM_RE.search(match.group("tail")):
+            issues.append(
+                f"durations row {match.group('key')}: {value:g} claims the #3400 "
+                f"flat {DEFAULT_FAST_WEIGHT:g}s default as its basis — a measured "
+                f"value may not claim the default ({FLAT_DEFAULT_GUARD}); rewrite "
+                f"the note to the basis that produced the value, or drop the claim")
+    return issues
+
+
+def held_equal_pin_issues(manifest: dict) -> list[str]:
+    """Declared `durations_held_equal` pairs that are missing or split.
+
+    A pin declares that two rows BORROW one weight (today
+    `test_mcp_rename_table.py` = `test_bridge_table.py`), and the suite asserts
+    the equality. A sweep that re-bases one side alone — the 2026-11-16 shape
+    when the pinned row was unmeasured (#12979) — ships a map the required
+    `test (d)` leg reds, so the gate refuses a split pair by name.
+    """
+    durations = _durations_map(manifest)
+    pins = manifest.get("durations_held_equal")
+    if not durations or not isinstance(pins, dict):
+        # An ABSENT or EMPTY durations map is the documented non-failure state
+        # (`duration_coverage_issues`): a repo that has not adopted the map is
+        # not hard-failed by a pin it cannot check.
+        return []
+    issues: list[str] = []
+    for pinned, sibling in pins.items():
+        if not isinstance(pinned, str) or not isinstance(sibling, str):
+            continue
+        missing = [row for row in (pinned, sibling) if row not in durations]
+        if missing:
+            issues.append(
+                f"durations held-equal pin {pinned} = {sibling} names row(s) "
+                f"absent from `durations`: {', '.join(missing)} — a pin must hold "
+                f"two rows that exist ({HELD_EQUAL_GUARD})")
+            continue
+        if durations[pinned] != durations[sibling]:
+            issues.append(
+                f"durations held-equal pin {pinned} = {sibling} is SPLIT: "
+                f"{pinned} {durations[pinned]} != {sibling} "
+                f"{durations[sibling]} — the pair must carry ONE weight "
+                f"({HELD_EQUAL_GUARD})")
+    return issues
+
+
 # ── #2938: surface audit (report-only, non-blocking) ─────────────────────
 #
 # `config/ci-surfaces.yml` membership is hand-curated: a surface's members are
@@ -8987,6 +9096,9 @@ def main() -> int:
         # entry without a surface row (derivation would otherwise mask it).
         problems = duplicate_mapping_key_issues() + missing \
             + slow_file_issues(declared) \
+            + flat_default_claim_issues(
+                MANIFEST.read_text(encoding="utf-8"), declared) \
+            + held_equal_pin_issues(declared) \
             + _manifest_contract_issues(manifest) \
             + carve_shard_issues(manifest) \
             + slow_shard_issues(manifest) \
