@@ -106,6 +106,10 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we returned the shipment and our audit found damage"),
         ("we kept the old vendor as our costs rose",
          "we kept the old vendor and our costs rose"),
+        ("we kept the old vendor as our supplier failed",
+         "we kept the old vendor and our supplier failed"),
+        ("we paused for the day the build failed",
+         "we paused and the day the build failed"),
         ("the build passed and the tests failed",
          "the tests failed or the build passed"),
         ("the flag is on and the cache is empty",
@@ -138,6 +142,15 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
     assert v2.supersede_allowed(
         "the cache is not the problem",
         "the cache is not the problem in staging") is False
+    # A gate-refused subset pair is not promoted to NOOP by the subset band.
+    blocked_prior = {"id": "p1", "content":
+                     "our team did not ship the blue widget to the northern depot"}
+    blocked_cand = {"id": "c1",
+                    "content": "the team did not ship the blue widget",
+                    "about_entities": ["Acme"]}
+    assert v2.classify_consolidation(
+        blocked_cand, [blocked_prior], entity_mentions=["Acme"]
+    ).decision == "ADD"
 
 
 def test_t2_goal_pair_folds_and_point_query_retains_tail() -> None:

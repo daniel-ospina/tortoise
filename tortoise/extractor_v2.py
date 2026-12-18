@@ -11298,9 +11298,15 @@ _AS_ROLE_PREDICATIVE_RE = re.compile(
     r"(\b(?:" + "|".join(_AS_ROLE_VERBS) + r")\b"
     r"(?:(?![,;:!?]|\b(?:and|or|but|yet|so|then)\b)[^.;!?]){0,40}?)"
     r"\bas\s+(?=(?:" + "|".join(_AS_PREDICATIVE_DETERMINERS) + r")\s+"
-    r"(?:[a-z-]+\s+){0,2}(?:" + "|".join(_AS_ROLE_NOUNS) + r")\b)")
+    r"(?:[a-z-]+\s+){0,2}(?:" + "|".join(_AS_ROLE_NOUNS) + r")\b"
+    # The role phrase must END here: a predicate after the role noun
+    # (`as our supplier failed`) is a clause, not a predicative role.
+    r"(?=\s*(?:[,.;:!?]|$|\b(?:and|or|but)\b)))")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
-    r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b)")
+    r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b"
+    # Only a true trailing frame is neutralised: a clause head after the
+    # temporal noun (`for the day the build failed`) keeps the causal `for`.
+    r"(?=\s*(?:[,.;:!?]|$|\b(?:and|or|but|in|on|at|of|to|by|from|with|for)\b)))")
 
 
 def _clause_connectives(content: str) -> str:
@@ -13496,9 +13502,12 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             if best_noop is None or ov > best_noop[0]:
                 best_noop = (ov, p, mode)
         elif (_subset_fold_band(old_content, content)
+              and (gate or difference is None)
               and (best_noop is None or ov > best_noop[0])):
             # #14691 directional/subset band: candidate content is carried by
-            # the prior (fold guard clean, attachments preserved above).
+            # the prior (fold guard clean, attachments preserved above). Same
+            # guard as the overlap band: a gate-refused pair the OLD boundary
+            # refused is not promoted by the fold guard.
             best_noop = (ov, p, "subset_band")
 
     if best_update is not None:
