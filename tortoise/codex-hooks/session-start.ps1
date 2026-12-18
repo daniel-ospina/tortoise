@@ -55,7 +55,8 @@ try {
     $apiUrl = $apiUrl.Trim().TrimEnd('/')
 
     if ($apiKey -and $apiUrl) {
-        $body = (@{ harness = 'codex' } | ConvertTo-Json -Compress)
+        # Harness name ONLY — never any conversation content from stdin.
+        $body = '{"harness":"codex"}'
         $headers = @{
             Authorization  = "Bearer $apiKey"
             'Content-Type' = 'application/json'

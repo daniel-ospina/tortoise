@@ -520,7 +520,7 @@ _run_probe() {
 }
 
 if [ "${1:-}" = "--probe" ]; then
-  _run_probe
+  _run_probe || true
   exit 0
 fi
 
