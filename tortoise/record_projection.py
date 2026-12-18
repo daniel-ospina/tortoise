@@ -490,6 +490,14 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # jsonb RLS barrier. Contributes no COLUMN or table; listed for registry
     # closure pinned by `tests/test_9231_record_migrations_trigger.py`.
     "20261217030000_record_lifecycle_events_rls_rpc.sql",
+    # #9710 — the `:Source` stub-completion discriminator recorded as a
+    # record-only COLUMN (`public.source.stub_completion` boolean). The
+    # journal payload already carries `_stub_completion` (kept out of the
+    # `props` tail by `_RECORD_ONLY_KEYS`); the column makes the fact decidable
+    # from the ROW so `cache_projection`'s per-label ON CREATE rule can
+    # suppress the creator-only `version`/`externalId` defaults on a stub
+    # completion.
+    "20261218000000_record_source_stub_completion.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -3769,6 +3777,11 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # `cache_projection` copies back onto the node verbatim. Same class as the
     # sibling `contains_session` above.
     "_stub_completion",
+    # #9710: the record-only COLUMN spelling (and its camelCase alias), the
+    # same discriminator under its other name — a payload key must never write
+    # the column directly (`_split_properties` would map `stub_completion` into
+    # `public.source.stub_completion` because the migration column exists).
+    "stub_completion", "stubCompletion",
     # #9451: the sibling discriminator on the same record — "this record's
     # `ingestedAt` is the instant the live write STORED", which selects
     # `_upsert_source`'s ON MATCH behaviour. Same three homes as `_stub_completion`
@@ -4484,9 +4497,16 @@ def _split_properties(
     for prop, value in props.items():
         if prop in _STORED_ONLY_IF_COLUMNED and prop not in table_columns_here:
             continue
-        if prop in drop:
-            continue
         column = snake(prop)
+        if prop in drop or column in drop:
+            continue
+        # #9710 review: the stub-completion marker column is record-only and
+        # has one writer (the stated payload key handled in `_declared_mutations`).
+        # No payload/state spelling — including a case variant such as
+        # `StubCompletion`, whose `snake()` collapses to the column name — may
+        # bind it through the generic property split.
+        if column in ("stub_completion", "_stub_completion"):
+            continue
         if column in GENERATED_COLUMNS:
             # Postgres computes it; binding it RAISES (#11642). See
             # `GENERATED_COLUMNS` for why it is dropped rather than tailed.
@@ -4984,6 +5004,18 @@ def _upsert_statement(
                         "OR source.source_kind = EXCLUDED.source_kind "
                         "THEN COALESCE(source.kind_concept_id, EXCLUDED.kind_concept_id) "
                         "ELSE source.kind_concept_id END")
+            if column == "stub_completion":
+                # First stated arm wins, and an UNSTATED (NULL) legacy row
+                # KEEPS its unknown marker: a later capture record must not
+                # flip NULL -> TRUE and suppress creator-only defaults the
+                # legacy row's live node may hold (#9710 review). A creator
+                # arm (FALSE) is still adopted when the row has no statement
+                # of the fact yet; a stated TRUE/FALSE never flips.
+                return ("stub_completion = CASE "
+                        "WHEN source.stub_completion IS NOT NULL "
+                        "THEN source.stub_completion "
+                        "WHEN EXCLUDED.stub_completion IS FALSE THEN FALSE "
+                        "ELSE NULL END")
         return f"{column} = EXCLUDED.{column}"
 
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
@@ -9467,6 +9499,24 @@ def _declared_mutations(
                 col_values["document_kind"] = _SqlExpr("''")
         _inject_kind_concept_columns(node.table, col_values, columns, record)
         _bind_derived_columns(node, col_values, derived, columns)
+        # #9710 — the stub-completion discriminator rides the record's own
+        # `_stub_completion` payload key (server-managed, stripped from the
+        # props tail by `_RECORD_ONLY_KEYS`) onto a RECORD-ONLY COLUMN so the
+        # cache projection's per-label ON CREATE rule can decide the
+        # creator-only defaults without fabricating them on a node the live
+        # fold leaves bare. Written only when the payload states it, so a later
+        # record that does not re-state the flag cannot clear it.
+        col_values.pop("stub_completion", None)
+        if (record_type == "SourceCreated" and node.table == "source"
+                and isinstance(record.get("_stub_completion"), bool)
+                and "stub_completion" in columns.get("source", frozenset())):
+            # #9710: the marker arm rides the payload's own `_stub_completion`
+            # key on a `SourceCreated` record ONLY (the two stated producers:
+            # `create_source`'s CREATE arm FALSE, the capture completion TRUE).
+            # `DocumentCreated`, `SourceVersioned`, and a non-bool marker stay
+            # NULL — "unknown/other writer" — so the cache rule applies no
+            # divergent `_upsert_source` defaults for them.
+            col_values["stub_completion"] = record["_stub_completion"]
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA

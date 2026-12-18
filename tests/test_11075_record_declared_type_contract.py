@@ -343,6 +343,14 @@ def _corpus() -> list[dict[str, Any]]:
         {**RAW_SEARCH_KEYS_RECORD, "ts": stamp,
          "point": {**RAW_SEARCH_KEYS_RECORD["point"],
                    "searchKeys": list(RAW_SEARCH_KEYS)}},
+        # #9710: the capture stub-completion discriminator — a producer payload
+        # key (`sdk._materialize_session_source` emits `_stub_completion=True`)
+        # that the record now stores on the record-only
+        # `source.stub_completion` column so the cache's per-label ON CREATE
+        # rule can decide the creator-only defaults from the row.
+        {"type": "SourceCreated", "ts": stamp, "id": "src-11075",
+         "url": "session:s-11075", "sourceKind": "agentSession",
+         "_stub_completion": True},
     ]
 
 

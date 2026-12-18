@@ -5230,6 +5230,9 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # the write is attempted; `sdk.create_source` refuses it in its own
     # `**props` guard and `sdk._sanitize_props` is the direct-SDK backstop.
     "_stub_completion",
+    # #9710: the record-only COLUMN spelling of the same discriminator (the
+    # boundary matches on the SNAKE form, so this also catches `stubCompletion`).
+    "stub_completion",
     # #9451: the sibling key on the same record — `True` states that the record's
     # `ingestedAt` is the instant the live write STORED (read back off the node)
     # rather than the capture clock, which is what licenses `_upsert_source`'s ON

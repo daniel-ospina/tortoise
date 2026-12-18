@@ -650,21 +650,40 @@ def test_the_source_discriminator_is_declared_excluded_not_guessed():
 
     `_upsert_source` defaults `sourceKind` to `"document"`;
     `_mint_source_stub` defaults a `session:` ref to `"agentSession"` (its own
-    docstring: minting those as `document` was the wart #5012 removed). A loader
-    default of `"document"` would therefore FABRICATE the wrong kind on every
-    session Source — so a NULL `source_kind` row must stay silent until the
-    prefix rule (or a record column) exists (#9710). This test fails if a future
-    editor "completes" the table by adding it.
+    docstring: minting those as `document` was the wart #5012 removed). A
+    loader default of `"document"` in `FOLD_ON_CREATE_DEFAULTS` would therefore
+    FABRICATE the wrong kind on every session Source — so a NULL `source_kind`
+    row is NOT filled from the constants table; #9710 supplies it from the
+    per-label row rule (`cache_projection._ON_CREATE_ROW_RULES`) using the
+    `session:` prefix rule the stub mint uses. This test fails if a future
+    editor "completes" the constants table by adding Source there, or if the
+    prefix rule stops matching `_mint_source_stub`.
     """
     assert "Source" not in cp.FOLD_ON_CREATE_DEFAULTS, (
         "Source.sourceKind has two fold defaults ('document' / 'agentSession' "
-        "for session: refs) — a single constant here fabricates a kind; see "
-        "#9710"
+        "for session: refs) — a single constant here fabricates a kind; it is "
+        "derived by the #9710 row rule instead"
     )
-    source = _node("Source", {"url": "session:abc", "source_kind": None})
-    assert "sourceKind" not in source.props, (
-        "a session Source whose record row is silent about sourceKind was given "
-        "a kind the fold never wrote"
+    session_stub = _node(
+        "Source", {"url": "session:abc", "source_kind": None,
+                   "stub_completion": True})
+    assert session_stub.props["sourceKind"] == "agentSession", (
+        "a session stub completion whose record row is silent about "
+        "sourceKind did not get the prefix rule's agentSession (#9710)"
+    )
+    session_creator = _node(
+        "Source", {"url": "session:abc", "source_kind": None,
+                   "stub_completion": False})
+    assert session_creator.props["sourceKind"] == "document", (
+        "a creator-arm session Source got the stub-mint prefix rule; "
+        "`_upsert_source` defaults a silent kind to document (#9710)"
+    )
+    document_source = _node(
+        "Source", {"url": "https://x.test/a", "source_kind": None,
+                   "stub_completion": False})
+    assert document_source.props["sourceKind"] == "document", (
+        "a non-session Source whose record row is silent about sourceKind did "
+        "not get the fold's document default (#9710)"
     )
 
 
