@@ -11724,21 +11724,24 @@ _UNIT_WORDS = frozenset({
 
 #: Sentence/clause punctuation. `_guard_token_seq` strips it from the token
 #: edges, so the negator's scope needs the marks read from the raw text.
-_CLAUSE_BREAK_RE = re.compile(r"[.!?;:]+|\n+")
 
 
 def _clause_break_indices(seq: list[str], content: str) -> set[int]:
-    """Indices in ``seq`` where a new clause starts (negation scope bound)."""
+    """Indices in ``seq`` where a new CLAUSE starts (the negation scope bound).
+
+    Reuses the marker-clause splitter, so a comma/semicolon/dash ends a
+    negator's scope ("no change, the window is 30 days") while a separator
+    INSIDE a value ("6:30", "1,000", "3.5") does not.
+    """
     flat: list[str] = []
     breaks: set[int] = set()
-    for part in _CLAUSE_BREAK_RE.split(str(content or "")):
+    for part in _split_marker_clauses(str(content or "")):
         toks = _guard_token_seq(_canonicalise_clocks(part))
         if flat and toks:
             breaks.add(len(flat))
         flat.extend(toks)
-    # An unaligned split (intra-token punctuation the splitter cut) falls back
-    # to the whole text as ONE clause: a wider negation scope errs toward
-    # "not asserted", never toward a false assertion.
+    # An unaligned split falls back to the whole text as ONE clause: a wider
+    # negation scope errs toward "not asserted", never toward a false assertion.
     return breaks if flat == seq else set()
 
 
@@ -11857,7 +11860,7 @@ def _value_bindings(content: str, *,
             anchor = t
             # A negator scopes over the next VALUE in its clause, across the
             # modifiers that commonly sit between them ("not over 30 days",
-            # "cannot exceed 30 days"): only clause punctuation, a connective
+            # "cannot exceed 30 days"): only CLAUSE punctuation, a connective
             # or the value itself ends the scope ("never"/"none"/"cannot" are
             # content words to this tokenizer and never end their own).
         i += 1
