@@ -3984,13 +3984,44 @@ def _has_explicit_reversal(content: object) -> bool:
 
     The Python policy gate on a `replacement` verdict: an implicit contradiction
     stays competing evidence. `no longer` is two tokens and is matched as a pair.
+    A cue that is itself NEGATED ("no change", "nothing changed", "hasn't
+    moved") denies an update — it is not one.
     """
-    raw = _raw_tokens(content)
-    if raw & EXPLICIT_REVERSAL_CUES:
-        return True
     seq = _tokenise(content)
-    return any(seq[i] == "no" and seq[i + 1] == "longer"
-               for i in range(len(seq) - 1))
+    if any(seq[i] == "no" and seq[i + 1] == "longer"
+           for i in range(len(seq) - 1)):
+        return True
+    return any(tok in EXPLICIT_REVERSAL_CUES and not _cue_is_negated(seq, i)
+               for i, tok in enumerate(seq))
+
+
+#: Tokens that carry no content between a negator and the cue it negates
+#: ("nothing WAS corrected", "has NOT been updated", "is NOT now …").
+_CUE_NEGATION_FILLERS: frozenset[str] = frozenset({
+    "be", "is", "are", "was", "were", "been", "being", "am",
+    "have", "has", "had", "having", "do", "does", "did",
+    "will", "would", "can", "could", "should", "may", "might",
+    "must", "get", "got", "gotten", "ever", "any", "the", "a", "an",
+    "one", "really", "actually", "yet", "still",
+})
+
+#: The negators that flip a reversal cue to "no change".
+_CUE_NEGATORS: frozenset[str] = frozenset({
+    "no", "not", "never", "nothing", "none", "nor", "nobody",
+    "nowhere", "without", "cannot", "cant", "dont", "doesnt", "didnt",
+    "isnt", "arent", "wasnt", "werent", "wont", "wouldnt", "shouldnt",
+    "couldnt", "hasnt", "havent", "aint",
+})
+
+
+def _cue_is_negated(seq: Sequence[str], i: int) -> bool:
+    """A cue at ``seq[i]`` is negated when a negator governs it across fillers."""
+    j = i - 1
+    steps = 0
+    while j >= 0 and steps < 3 and seq[j] in _CUE_NEGATION_FILLERS:
+        j -= 1
+        steps += 1
+    return j >= 0 and seq[j] in _CUE_NEGATORS
 
 
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:

@@ -101,6 +101,39 @@ def test_explicit_same_person_reversal_supersedes(a, b):
     assert [o["op_type"] for o in out["operators"]] == []
 
 
+@pytest.mark.parametrize(
+    "b",
+    [
+        "The battery is not replaceable, and there is no change to the design.",
+        "The battery is not replaceable \u2014 nothing changed in the spec.",
+        "The battery is not replaceable; no update was made.",
+    ],
+    ids=["no-change", "nothing-changed", "no-update"],
+)
+def test_a_negated_reversal_cue_is_not_an_explicit_reversal(b):
+    """A cue the claim itself negates ("no change", "nothing changed") denies
+    an update — it does not license a supersession (Decision A)."""
+    out = dispatch_connections(
+        _batch("The battery is replaceable.", b),
+        escalate=_label("replacement"))
+    assert out["nand"][0]["verdict"] == NLI_CONTRADICTION, out["nand"][0]
+    assert out["supersede_pairs"] == []
+    assert [o["op_type"] for o in out["operators"]] == ["NAND"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The limit hasn't changed; it is 30 days.",
+        "The office is not moved.",
+        "Nothing was corrected in the spec.",
+    ],
+    ids=["hasnt-changed", "not-moved", "nothing-corrected"],
+)
+def test_a_negated_cue_is_not_an_explicit_reversal(text):
+    assert cd._has_explicit_reversal(text) is False
+
+
 def test_different_sources_never_replace_even_with_explicit_reversal():
     out = dispatch_connections(
         _batch("The office is in Lisbon.", "We moved the office to Porto.",
