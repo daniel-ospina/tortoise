@@ -683,6 +683,11 @@ async def verify_session_jwt(request: Request) -> dict:
         # app_metadata.providers ∩ {github, google} ≠ ∅ (provider-verified
         # email invariant). Additive key — existing callers read known keys.
         "app_metadata": app_metadata or {},
+        # #14895: the registry-lane claim has no GoTrue to ask whether the
+        # email is confirmed, so it reads the JWKS-verified JWT's own
+        # `email_verified` claim (rejecting an explicit False fail-closed).
+        # Additive key; absent on tokens that do not carry it.
+        "email_verified": ((claims["email_verified"] is True) if "email_verified" in claims else None),
     }
 
 

@@ -13513,6 +13513,14 @@ async def get_current_org(request: Request) -> dict:
     from tortoise.supabase_control import is_supabase_enabled
     if is_supabase_enabled():
         return await _get_current_org_supabase(request, token)
+    return await _get_current_org_registry(request, token)
+
+
+async def _get_current_org_registry(request: Request, token: str) -> dict:
+    """Registry (selfhost) API-key resolution. Extracted from
+    `get_current_org` so the claim funnel can resolve a pasted key through
+    the SAME auth path (revocation, expiry, suspension, lineage) without
+    duplicating it (#14895)."""
     from tortoise.quota import QuotaCheckError, coerce_limit
     try:
         sdk = _make_sdk(namespace="registry")
@@ -24304,7 +24312,8 @@ def _org_is_anon(org_id: str) -> bool:
 
     The shared is_anon_org predicate (active owner membership with user_id
     NULL) — the same predicate the claim RPC and the PR2 anon ceiling use.
-    Registry mode (selfhost): False — no claim path in v1.
+    Registry mode (selfhost): False for this display/ceiling seam — the
+    registry lane's claim path classifies placeholders separately (#14895).
     """
     from tortoise.supabase_control import (
         get_control_plane,
@@ -24660,6 +24669,14 @@ async def register_user(request: Request, response: Response):
         org_by_email,
         provision_org,
     )
+    session_user: dict | None = None
+    if (not is_supabase_enabled()
+            and request.headers.get("authorization") is not None):
+        # #14895: a signed-in caller on the registry lane owns the org they
+        # register. Fail-closed: a malformed/invalid/expired token MUST NOT
+        # silently fall back to the anonymous reg- placeholder.
+        session_user = await verify_session_jwt(request)
+    session_user_id = session_user["user_id"] if session_user else None
     if is_supabase_enabled():
         cp = get_control_plane()
         try:
@@ -24695,7 +24712,7 @@ async def register_user(request: Request, response: Response):
             raise HTTPException(status_code=500, detail="Registration failed")  # noqa: B904
     else:
         sdk_check = _make_sdk(namespace="registry")
-        existing = sdk_check._get_registry().query(
+        existing = sdk_check._get_registry().ro_query(
             "MATCH (t:Team) WHERE t.email = $email RETURN t.id",
             params={"email": email},
         ).result_set
@@ -24833,7 +24850,24 @@ async def register_user(request: Request, response: Response):
                 "provisioned): %s", org_id, _login_err)
             raise HTTPException(status_code=500, detail="Registration failed") from None
     else:
-        sdk = _make_sdk(namespace="registry")
+        # #1853: durable registry writes go through the keepalive anchor,
+        # never a throwaway _make_sdk that GC can close with SHUTDOWN NOSAVE.
+        sdk = _registry_anchor()
+        # #14895: a signed-in registry registration is a free-org create —
+        # serialize the entitlement read + create under the per-user lock
+        # (#1954/#2810) and enforce the one-free-org chokepoint. Anonymous
+        # registrations keep their existing deterministic reg- identity.
+        _owner_lock: asyncio.Lock | None = None
+        if session_user_id is not None:
+            if _is_placeholder_owner_id(session_user_id):
+                raise HTTPException(status_code=403, detail="Reserved owner identity")
+            _owner_lock = _org_create_lock(session_user_id)
+            await _owner_lock.acquire()
+            try:
+                await _assert_free_org_allowance(session_user_id)
+            except BaseException:
+                _owner_lock.release()
+                raise
         try:
             # Create Org node with email and default onboarding state
             sdk._get_registry().query(
@@ -24862,19 +24896,13 @@ async def register_user(request: Request, response: Response):
             # ⛔ This is PARITY with a lane that already does it, not a new
             # policy: same anchor, same role.
             #
-            # ⛔ WHAT THIS DOES **NOT** DO — do not read it as "the human who
-            # registered can now administer and close the org". On the registry
-            # lane (self-host) they cannot: `/v1/claim/email` 400s on
-            # `is_supabase_enabled()` (`:40924`); `/v1/claim` is instead refused
-            # by `_gotrue_email_confirmed` (`:40779`), which fails closed on an
-            # unreachable GoTrue — so no account is assigned `reg-<sha256(email.lower())>`. The
-            # principals that CAN hold that session are the ones that can sign
-            # with this deployment's JWKS key: an operator, or the test harness
-            # (which is what makes the #14858 teardown work on the CI lane).
-            # The remaining gap — a registry-lane registrant having no path to
-            # a human principal at all — is a product question tracked in
-            # #14895; it is NOT created or widened here (before this row
-            # existed, nobody could own such an org either).
+            # #14895 (Option 1): the registry-lane registrant now has a path
+            # to a human principal — signed-in `/v1/register` anchors the
+            # owner directly to session["user_id"] (no placeholder row), and
+            # anonymous register/agent-signup orgs are claimed through
+            # `/v1/claim` (registry lane replaces the placeholder row in
+            # place). This reg- identity remains the deterministic anchor
+            # for the anonymous register path (#14858 parity).
             #
             # ⛔ BOTH SPELLINGS, because the two readers disagree:
             # `_membership_create` writes `joinedAt` (sdk.py), while
@@ -24886,6 +24914,10 @@ async def register_user(request: Request, response: Response):
             import hashlib as _hl_owner
             _reg_identity = ("reg-" + _hl_owner.sha256(
                 email.lower().encode()).hexdigest()[:12])
+            # #14895: signed-in registrants own the org immediately (real
+            # user_id, no placeholder row); anonymous register keeps the
+            # deterministic reg- placeholder for the claim funnel.
+            _owner_identity = session_user_id or _reg_identity
             sdk._get_registry().query(
                 """
                 CREATE (m:Membership {
@@ -24895,7 +24927,7 @@ async def register_user(request: Request, response: Response):
                 })
                 """,
                 params={
-                    "mid": _short_id(), "uid": _reg_identity,
+                    "mid": _short_id(), "uid": _owner_identity,
                     "tid": org_id, "now": now,
                 },
             )
@@ -24982,6 +25014,9 @@ async def register_user(request: Request, response: Response):
             except Exception:
                 pass
             raise HTTPException(status_code=500, detail="Registration failed")  # noqa: B904
+        finally:
+            if _owner_lock is not None:
+                _owner_lock.release()
 
     if is_supabase_enabled():
         # Supabase path audit — BEST-EFFORT (review P2, PR #874): no
@@ -37521,6 +37556,20 @@ def _org_create_lock(user_id: str) -> asyncio.Lock:
     return lock
 
 
+# #14895: per-org serialization for the registry-lane claim lane so two
+# concurrent claims of the same placeholder org cannot both pass the
+# unclaimed check (first-claim-wins). Same single-process caveat as
+# _ORG_CREATE_LOCKS above.
+_ORG_CLAIM_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _claim_org_lock(org_id: str) -> asyncio.Lock:
+    lock = _ORG_CLAIM_LOCKS.get(org_id)
+    if lock is None:
+        lock = _ORG_CLAIM_LOCKS.setdefault(org_id, asyncio.Lock())
+    return lock
+
+
 async def _count_active_free_memberships(user_id: str) -> int:
     """#1877: active memberships in orgs WITHOUT an active paid subscription
     (the per-person "one free org" entitlement). Mode-aware: supabase reads
@@ -48675,6 +48724,68 @@ async def _gotrue_email_confirmed(request: Request) -> bool:
         return False
 
 
+# #14895: registry-lane placeholder owner identities written by
+# /v1/register (`reg-<sha256(email.lower())[:12]>`) and /v1/agent/signup
+# (`anon-<uuid hex12>`). An active owner membership on one of these prefixes
+# is an unclaimed registry org.
+_PLACEHOLDER_OWNER_RE = re.compile(r"^(?:reg|anon)-[0-9a-f]{12}$")
+
+
+def _is_placeholder_owner_id(user_id: object) -> bool:
+    return isinstance(user_id, str) and bool(_PLACEHOLDER_OWNER_RE.match(user_id))
+
+
+def _registry_org_is_unclaimed(rows: list[dict]) -> tuple[bool, str | None]:
+    """Classify ACTIVE membership rows as an unclaimed registry org.
+
+    Fail-closed: exactly ONE active owner must exist and it must carry a
+    placeholder identity. Any real active owner (or a malformed/duplicate
+    owner set) means the org is already claimed (#14895 first-claim-wins).
+    """
+    owners = [r for r in rows if r.get("role") == "owner"]
+    if len(owners) == 1 and _is_placeholder_owner_id(owners[0].get("user_id")):
+        return True, owners[0]["user_id"]
+    return False, None
+
+
+async def _claim_registry_org(org_id: str, user_id: str) -> None:
+    """#14895 registry-lane claim: bind *user_id* to the placeholder owner
+    membership IN PLACE (never a second owner row — max_users:1 stays clean).
+
+    Serialized on both the per-org claim lock (first-claim-wins) and the
+    per-user create lock (#2810 allowance read-then-write, #1954). The
+    409 already-claimed check precedes the 402 entitlement gate.
+    """
+    async with _claim_org_lock(org_id), _org_create_lock(user_id):
+        sdk = _registry_anchor()
+        rows = await asyncio.to_thread(_org_members_sync, org_id)
+        unclaimed, placeholder_uid = _registry_org_is_unclaimed(rows)
+        if not unclaimed or placeholder_uid is None:
+            raise HTTPException(status_code=409,
+                                detail="Team has already been claimed")
+        # #2810: the one-free-org chokepoint (409 → 402 ordering).
+        await _assert_free_org_allowance(user_id)
+        now = datetime.now(UTC).isoformat()
+        # #1853: durable registry write through the keepalive anchor. The
+        # placeholder row is REPLACED IN PLACE (never a second owner row).
+        # Off-loaded so the blocking registry write never stalls the loop
+        # (review P1 — loop-responsiveness guard).
+        updated = await _graph_offload(
+            lambda: sdk._get_registry().query(
+                "MATCH (m:Membership {org_id:$tid, status:'active', "
+                "role:'owner', user_id:$old_uid}) "
+                "SET m.user_id=$uid, m.joinedAt=$now, m.joined_at=$now "
+                "RETURN m.user_id",
+                params={"tid": org_id, "old_uid": placeholder_uid,
+                        "uid": user_id, "now": now},
+            ).result_set,
+            op="claim_registry_org",
+        )
+        if len(updated) != 1 or updated[0][0] != user_id:
+            raise HTTPException(status_code=409,
+                                detail="Team has already been claimed")
+
+
 @app.post("/v1/claim")
 async def claim_org(request: Request):
     """Attach a provider-verified identity to an anonymous org (#1082)."""
@@ -48690,6 +48801,8 @@ async def claim_org(request: Request):
     #    session may claim (the key-possession anchor + confirmed-email
     #    conjunct + first-claim-wins remain the security model). app_meta is
     #    still read for the audit detail below.
+    from tortoise.supabase_control import is_supabase_enabled
+
     app_meta = session.get("app_metadata") or {}
     providers = app_meta.get("providers") or []
     if not email:
@@ -48697,13 +48810,27 @@ async def claim_org(request: Request):
             status_code=400,
             detail="No verified email on this account — cannot claim.",
         )
-    # email_confirmed_at conjunct (AND, never OR) — fail-closed.
-    if not await _gotrue_email_confirmed(request):
-        raise HTTPException(
-            status_code=403,
-            detail=("Your email is not confirmed — cannot claim an "
-                    "anonymous organization. Confirm your email and try again."),
-        )
+    if is_supabase_enabled():
+        # email_confirmed_at conjunct (AND, never OR) — fail-closed.
+        if not await _gotrue_email_confirmed(request):
+            raise HTTPException(
+                status_code=403,
+                detail=("Your email is not confirmed — cannot claim an "
+                        "anonymous organization. Confirm your email and try again."),
+            )
+    else:
+        # #14895: registry (selfhost) has no GoTrue. The JWKS-verified
+        # session JWT is the authority; reject an explicit
+        # email_verified=False claim fail-closed (absent is accepted — not
+        # every access token carries the claim).
+        if session.get("email_verified") is False:
+            raise HTTPException(
+                status_code=403,
+                detail=("Your email is not verified — cannot claim an "
+                        "anonymous organization. Verify your email and try again."),
+            )
+        if _is_placeholder_owner_id(user_id):
+            raise HTTPException(status_code=403, detail="Reserved owner identity")
 
     # 3. pasted key — the key-possession anchor.
     try:
@@ -48721,12 +48848,15 @@ async def claim_org(request: Request):
     # 4. resolve the pasted key through the SAME auth path (revocation,
     #    expiry, suspension, abuse hooks) — 401 on invalid/revoked keys.
     try:
-        org = await _get_current_org_supabase(request, api_key)
+        if is_supabase_enabled():
+            org = await _get_current_org_supabase(request, api_key)
+        else:
+            org = await _get_current_org_registry(request, api_key)
     except HTTPException as e:
         # #1737: the claim funnel's resolve-leg shares the control-plane
-        # outage class — the ONLY 500 _get_current_org_supabase raises is
-        # its catch-all "Auth error" (control-plane outage), so map it to
-        # the uniform 503; 401/403 pass through.
+        # outage class — the ONLY 500 the resolvers raise is their catch-all
+        # "Auth error" (control-plane outage), so map it to the uniform 503;
+        # 401/403 pass through.
         if e.status_code == 500:
             raise _control_plane_unavailable() from None
         raise
@@ -48745,55 +48875,62 @@ async def claim_org(request: Request):
     #    owner row). First-claim-wins; a claimed org is a 409 even when the
     #    key still resolves (the idempotent re-claim below is scoped to the
     #    SAME user — the RPC returns idempotent success then).
-    from tortoise.supabase_control import (
-        ClaimError,
-        claim_membership,
-        get_control_plane,
-        is_anon_org,
-    )
-    cp = get_control_plane()
-    try:
-        anon = await _cp_offload(
-            lambda: is_anon_org(cp, org_id), op="is_anon_org")
-    except RuntimeError:
-        # #1719 (Task 4): the claim funnel shares the unwrapped
-        # org_memberships reads — an outage must degrade to 503, never a
-        # raw 500 (the dashboard claim card renders the error_code message).
-        raise _control_plane_unavailable() from None
-    if not anon:
-        raise HTTPException(status_code=409,
-                            detail="Team has already been claimed")
-
-    # 5b. #2810: the ownership entitlement chokepoint. Claiming binds the caller
-    #     to the org's owner row, so it is a create-org-equivalent event for the
-    #     "one free organization per person" rule — without this gate one person
-    #     could mint N anon orgs (/v1/agent/signup) and claim each in turn, and
-    #     the create lanes' cap would only block the NEXT create. Ordering
-    #     mirrors the create lanes (409 → 402): an already-claimed org is still
-    #     a 409 for a capped user. The gate read and the claim_membership write
-    #     are read-then-write (#1954), so the same per-user lock the create
-    #     lanes hold is held across BOTH — without it two concurrent claims of
-    #     two different anon orgs could each read "owns nothing" and both
-    #     commit two free orgs.
-    from tortoise.auth import lookup_hash as _lookup_hash
-    async with _org_create_lock(user_id):
-        await _assert_free_org_allowance(user_id)
-        # 6. claim_membership service-role RPC (same key, same org, memories
-        #    intact).
+    if is_supabase_enabled():
+        from tortoise.supabase_control import (
+            ClaimError,
+            claim_membership,
+            get_control_plane,
+            is_anon_org,
+        )
+        cp = get_control_plane()
         try:
-            await _cp_offload(
-                lambda: claim_membership(
-                    cp, lookup_hash=_lookup_hash(api_key),
-                    user_id=user_id, email=email),
-                op="claim_membership")
-        except ClaimError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            anon = await _cp_offload(
+                lambda: is_anon_org(cp, org_id), op="is_anon_org")
         except RuntimeError:
-            # #1737: a non-ClaimError RuntimeError from the claim RPC (control-
-            # plane outage) must degrade to 503 control_plane_unavailable,
-            # never a raw 500. (str(e) not e.message — ClaimError has no .message,
-            # #1765 latent-bug fix.)
+            # #1719 (Task 4): the claim funnel shares the unwrapped
+            # org_memberships reads — an outage must degrade to 503, never a
+            # raw 500 (the dashboard claim card renders the error_code message).
             raise _control_plane_unavailable() from None
+        if not anon:
+            raise HTTPException(status_code=409,
+                                detail="Team has already been claimed")
+
+        # 5b. #2810: the ownership entitlement chokepoint. Claiming binds the
+        #     caller to the org's owner row, so it is a create-org-equivalent
+        #     event for the "one free organization per person" rule — without
+        #     this gate one person could mint N anon orgs (/v1/agent/signup)
+        #     and claim each in turn, and the create lanes' cap would only
+        #     block the NEXT create. Ordering mirrors the create lanes
+        #     (409 → 402): an already-claimed org is still a 409 for a capped
+        #     user. The gate read and the claim_membership write are
+        #     read-then-write (#1954), so the same per-user lock the create
+        #     lanes hold is held across BOTH — without it two concurrent claims
+        #     of two different anon orgs could each read "owns nothing" and
+        #     both commit two free orgs.
+        from tortoise.auth import lookup_hash as _lookup_hash
+        async with _org_create_lock(user_id):
+            await _assert_free_org_allowance(user_id)
+            # 6. claim_membership service-role RPC (same key, same org,
+            #    memories intact).
+            try:
+                await _cp_offload(
+                    lambda: claim_membership(
+                        cp, lookup_hash=_lookup_hash(api_key),
+                        user_id=user_id, email=email),
+                    op="claim_membership")
+            except ClaimError as e:
+                raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            except RuntimeError:
+                # #1737: a non-ClaimError RuntimeError from the claim RPC
+                # (control-plane outage) must degrade to 503
+                # control_plane_unavailable, never a raw 500. (str(e) not
+                # e.message — ClaimError has no .message, #1765 latent-bug
+                # fix.)
+                raise _control_plane_unavailable() from None
+    else:
+        # #14895: registry (selfhost) claim — replace the placeholder owner
+        # membership in place (first-claim-wins, #2810 entitlement gate).
+        await _claim_registry_org(org_id, user_id)
 
     # 7. audit org_claim — provider/email/user_id in detail (0002 has no
     #    provider/email columns; 20260813000004 added detail JSONB).
@@ -48954,8 +49091,7 @@ async def claim_status(request: Request):
             anon org; the user should claim it (dashboard claim card)
         {"claimable": false, "claimed": true}  — already claimed by this
             user (idempotent re-claim is safe)
-        {"claimable": false}  — key unknown / org claimed by another /
-            registry mode (no claim path in selfhost v1)
+        {"claimable": false}  — key unknown / org claimed by another
         {"claimable": false, "need_key": true}  — no key presented
     """
     session = await verify_session_jwt(request)  # 401 on invalid
@@ -48969,9 +49105,25 @@ async def claim_status(request: Request):
         resolve_api_key,
     )
     if not is_supabase_enabled():
-        # Selfhost (registry mode): no claim path in v1 (requires Supabase
-        # JWKS + RPC) — the welcome guard is a no-op.
-        return {"claimable": False, "unsupported": True}
+        # #14895: registry (selfhost) claim support — resolve the key through
+        # the same registry auth path and classify by active owner membership.
+        try:
+            org = await _get_current_org_registry(request, api_key)
+        except Exception:
+            # Fail-closed (invalid/revoked/suspended key or outage).
+            return {"claimable": False}
+        org_id = org["org_id"]
+        try:
+            rows = await asyncio.to_thread(_org_members_sync, org_id)
+        except Exception:
+            raise _control_plane_unavailable() from None
+        unclaimed, _owner = _registry_org_is_unclaimed(rows)
+        if unclaimed:
+            return {"claimable": True, "org_id": org_id}
+        if any(r.get("user_id") == session["user_id"]
+               and r.get("role") == "owner" for r in rows):
+            return {"claimable": False, "claimed": True, "org_id": org_id}
+        return {"claimable": False}
     try:
         org = await _cp_offload(
             lambda: resolve_api_key(get_control_plane(), api_key),
