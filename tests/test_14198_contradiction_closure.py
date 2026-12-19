@@ -35,7 +35,7 @@ def _statement(content: str, *, when: str | None = "2026-02-15",
            "search_keys": ["payments"], "source_ref": source_ref}
     if when:
         row["when"] = when
-    row.update(extra)
+    row = {**row, **extra}
     return row
 
 
