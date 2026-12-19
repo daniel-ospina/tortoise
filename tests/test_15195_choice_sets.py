@@ -517,6 +517,68 @@ def test_a_decision_event_addressed_by_eventId_sources_and_reads_a_set(lane, wit
     assert "build" in out["receipt"] and "buy" in out["receipt"], out
 
 
+def test_a_legacy_eventId_only_decision_event_completes_a_set_lifecycle(lane):
+    """#16919: a decision :Event carrying only `eventId` (no `id`) completes the
+    whole lifecycle — second add expands the same set without duplicating the
+    source↔member pairs, retirement removes every pair incident to the member,
+    and the source's delete cascade empties the set."""
+    event_id = "decision-event-only"
+    lane.cypher(
+        "CREATE (e:Event {eventId: $eid, eventKind: 'decision', "
+        "status: 'live', name: 'Decision'})",
+        eid=event_id)
+    build, buy, other = lane.point("build"), lane.point("buy"), lane.point("other")
+
+    created = lane.write(operation="add", word="mutuallyExclusive",
+                         source=event_id, members=[build, buy])
+    assert created["ok"], created
+    assert _receipt(created) == (
+        "set created · 2 members · nand · mutuallyExclusive · 3 couplings added")
+    assert len(lane.operators(label="mutuallyExclusive")) == 3
+
+    extended = lane.write(operation="add", word="mutuallyExclusive",
+                          source=event_id, members=[other])
+    assert extended["ok"], extended
+    assert extended["set_id"] == created["set_id"]
+    assert _receipt(extended) == (
+        "set reused · added 1 · 3 couplings added · now 3 live")
+    assert len(lane.operators(label="mutuallyExclusive")) == 6
+
+    retired = lane.write(operation="retire", word="mutuallyExclusive",
+                         source=event_id, retire=[buy])
+    assert retired["ok"], retired
+    assert _receipt(retired) == (
+        "retired 1 · 3 couplings removed · now 2 live")
+    assert len(lane.operators(label="mutuallyExclusive")) == 3
+
+    cascade = lane.sdk._choice_set_delete_cascade(event_id)
+    assert cascade == f"3 couplings removed · deleting event:{event_id}", cascade
+    assert lane.operators(label="mutuallyExclusive") == []
+
+
+def test_create_operator_addresses_a_dual_key_event_by_its_eventId(lane):
+    """#16919: a direct `_create_operator` addressed by the `eventId` alias of a
+    dual-key `:Event` (id=X, eventId=Y, X != Y) resolves to the node and wires
+    both endpoints."""
+    node_id = "decision-node-X"
+    alias_id = "decision-alias-Y"
+    lane.cypher(
+        "CREATE (e:Event {id: $node, eventId: $alias, eventKind: 'decision', "
+        "status: 'live'})",
+        node=node_id, alias=alias_id)
+    claim = lane.point("build")
+
+    created = lane.sdk._create_operator(
+        "NAND", alias_id, [claim], label="mutuallyExclusive")
+
+    assert created and created.get("id"), created
+    edges = lane.cypher(
+        "MATCH (o:Point {id:$o})-[r:NAND]->(p) "
+        "RETURN r.idx, coalesce(p.id, p.eventId)",
+        o=created["id"])
+    assert sorted(edges) == [[0, node_id], [1, claim]], edges
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # Refusals — §9: source rules · refusals · refused write is inert
 # ══════════════════════════════════════════════════════════════════════════

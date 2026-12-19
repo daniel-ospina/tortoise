@@ -22036,28 +22036,47 @@ class TortoiseSDK:
             return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
         return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
 
-    def _probe_operator_endpoints(self, proj, inputs: list[str]) -> tuple[set[str], set[str], dict[str, set[str]]]:
-        """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385)."""
+    def _probe_operator_endpoints(self, proj, inputs: list[str]
+                                  ) -> tuple[set[str], set[str], dict[str, set[str]], dict[str, str]]:
+        """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385).
+
+        Returns ``(existing_ids, point_ids, endpoint_classes, canonical_ids)`` where
+        ``canonical_ids`` maps every requested id or ``eventId`` alias to the node's
+        canonical identity, so an operator addressed by alias writes and journals
+        the node's canonical id.
+        """
         existing_ids: set[str] = set()
         point_ids: set[str] = set()
         endpoint_classes: dict[str, set[str]] = {}
+        canonical_ids: dict[str, str] = {}
         queries = dict(zip(
             EPISTEMIC_LABELS,
             epistemic_label_queries(
                 "MATCH (n:{label}) WHERE n.id IN $ids "
-                "RETURN n.id, coalesce(n.claimClass, 'asserted')"),
+                "RETURN n.id AS canonical, coalesce(n.claimClass, 'asserted') AS cls, "
+                "n.id AS node_id, n.eventId AS event_id"),
             strict=True))
         queries["Event"] = (
             "MATCH (n:Event) WHERE (n.id IN $ids OR n.eventId IN $ids) "
-            "RETURN coalesce(n.id, n.eventId), coalesce(n.claimClass, 'asserted')")
+            "RETURN coalesce(n.id, n.eventId) AS canonical, "
+            "coalesce(n.claimClass, 'asserted') AS cls, "
+            "n.id AS node_id, n.eventId AS event_id")
         for _label, _q in queries.items():
             for _row in proj.g.ro_query(
                     _q, params={"ids": inputs}).result_set:
-                existing_ids.add(_row[0])
+                canonical = _row[0]
+                if not canonical:
+                    continue
+                existing_ids.add(canonical)
+                canonical_ids[str(canonical)] = str(canonical)
+                for alias in (_row[2], _row[3]):
+                    if alias:
+                        existing_ids.add(alias)
+                        canonical_ids[str(alias)] = str(canonical)
                 if _label == "Point":
-                    point_ids.add(_row[0])
-                    endpoint_classes.setdefault(_row[0], set()).add(_row[1])
-        return existing_ids, point_ids, endpoint_classes
+                    point_ids.add(canonical)
+                    endpoint_classes.setdefault(canonical, set()).add(_row[1])
+        return existing_ids, point_ids, endpoint_classes, canonical_ids
 
     def _probe_existing_mitigation(self, proj, op_id: str,
                                    reason: str | None = None) -> list:
@@ -38453,8 +38472,8 @@ class TortoiseSDK:
         # read widening). The probe is id-anchored, so it sweeps the labels
         # once each to keep the per-(label, property) index rather than
         # full-scanning (live.epistemic_label_queries).
-        existing_ids, point_ids, endpoint_classes = self._probe_operator_endpoints(
-            proj, inputs)
+        existing_ids, point_ids, endpoint_classes, canonical_ids = (
+            self._probe_operator_endpoints(proj, inputs))
         missing = [i for i in inputs if i not in existing_ids]
         if missing:
             # #16385: an endpoint created while the derived cache was over cap
@@ -38462,6 +38481,8 @@ class TortoiseSDK:
             for _rid, (_rlabel, _rprops) in self._lookup_nodes_in_record(
                     missing, labels=tuple(EPISTEMIC_LABELS)).items():
                 existing_ids.add(_rid)
+                _canon = str(_rprops.get("id") or _rid) if _rlabel == "Event" else str(_rid)
+                canonical_ids.setdefault(str(_rid), _canon)
                 if _rlabel == "Point":
                     point_ids.add(_rid)
                     endpoint_classes.setdefault(_rid, set()).add(
@@ -38469,6 +38490,9 @@ class TortoiseSDK:
             missing = [i for i in inputs if i not in existing_ids]
         if missing:
             raise ValueError(f"Cannot create operator: Points {missing} do not exist")
+        inputs = [canonical_ids.get(i, i) for i in inputs]
+        source_id = inputs[0]
+        target_ids = inputs[1:]
 
         # ── CLOSED SET, refused at the door (#12067, ONTOLOGY §8) ────────────
         # “Every epistemic relation between two beliefs is exactly one of three
@@ -38695,7 +38719,8 @@ class TortoiseSDK:
                 self._graph_write_with_retry(
                     lambda i=i, inp_id=inp_id: proj.g.query(
                         f"MATCH (o:Point {{id:$oid}}), (s) "
-                        f"WHERE {epistemic_disjunction('s')} AND s.id = $sid "
+                        f"WHERE {epistemic_disjunction('s')} "
+                        "AND (s.id = $sid OR s.eventId = $sid) "
                         f"CREATE (o)-[:{edge_type} {{idx:$i}}]->(s) "
                         f"CREATE (s)-[:INPUT {{idx:$i}}]->(o)",
                         params={"oid": pid, "sid": inp_id, "i": i},

@@ -1999,7 +1999,7 @@ class _EdgeHandlers:
                     continue
                 exists = self.g.query(
                     "MATCH (s) WHERE " + _epi_s + " "
-                    "AND s.id = $sid RETURN count(s) > 0",
+                    "AND (s.id = $sid OR s.eventId = $sid) RETURN count(s) > 0",
                     params={"sid": src}
                 ).result_set[0][0]
                 if not exists:
@@ -2027,7 +2027,7 @@ class _EdgeHandlers:
                 # in the MERGE below; warn instead of dropping the input.
                 exists = self.g.query(
                     "MATCH (s) WHERE " + _epi_s + " "
-                    "AND s.id = $sid RETURN count(s) > 0",
+                    "AND (s.id = $sid OR s.eventId = $sid) RETURN count(s) > 0",
                     params={"sid": src},
                 ).result_set[0][0]
                 if not exists:
@@ -2042,7 +2042,7 @@ class _EdgeHandlers:
                 # Known op_type → typed edge + reverse INPUT
                 self.g.query(
                     f"MATCH (o:Point {{id:$oid}}), (s) "
-                    f"WHERE {_epi_s} AND s.id = $sid "
+                    f"WHERE {_epi_s} AND (s.id = $sid OR s.eventId = $sid) "
                     f"MERGE (o)-[:{rel_type} {{idx:$idx}}]->(s) "
                     f"MERGE (s)-[:INPUT {{idx:$idx}}]->(o)",
                     params={"oid": p["id"], "sid": src, "idx": idx},
@@ -2106,7 +2106,7 @@ class _EdgeHandlers:
                         and has_usable_mitigation_strength(p)):
                     self.g.query(
                         "MATCH (o:Point {id:$oid}), (s) "
-                        "WHERE " + _epi_s + " AND s.id = $sid "
+                        "WHERE " + _epi_s + " AND (s.id = $sid OR s.eventId = $sid) "
                         "MERGE (s)-[:mitigated_by]->(o)",
                         params={"oid": p["id"], "sid": src},
                     )
@@ -2114,7 +2114,7 @@ class _EdgeHandlers:
                 # Unknown op_type → INPUT edge only (convention: source → operator)
                 self.g.query(
                     "MATCH (o:Point {id:$oid}), (s) "
-                    "WHERE " + _epi_s + " AND s.id = $sid "
+                    "WHERE " + _epi_s + " AND (s.id = $sid OR s.eventId = $sid) "
                     "MERGE (s)-[:INPUT {idx:$idx}]->(o)",
                     params={"oid": p["id"], "sid": src, "idx": idx},
                 )

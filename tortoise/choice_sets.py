@@ -916,7 +916,8 @@ def _priced_pairs_of_operator(proj, op_ids: Iterable[str]) -> dict[str, list[tup
     rows = _ro(
         "MATCH (o:Point) WHERE o.id IN $ids AND o.op_type IS NOT NULL "
         "OPTIONAL MATCH (o)-[r:IMPL|NAND]->(p) "
-        "RETURN o.id, o.op_type, o.direction, collect(p.id), collect(r.idx)",
+        "RETURN o.id, o.op_type, o.direction, "
+        "collect(coalesce(p.id, p.eventId)), collect(r.idx)",
         params={"ids": wanted},
     ).result_set
     for op_id, op_type, direction, endpoints, idxs in rows or []:
