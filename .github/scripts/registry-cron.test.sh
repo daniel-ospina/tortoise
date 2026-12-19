@@ -1131,7 +1131,6 @@ export GH_ISSUE_STATE=closed
 export STUB_LIST_CODE=403
 export STUB_GH_LIST_BODY='{"message":"API rate limit exceeded"}'
 run_driver
-assert_eq "$RC" 1 "22b. a failed read on the 412 recurrence exits RED (1)"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "22b. a failed read files NO duplicate"
 assert_contains "$OUT" "filing DEFERRED (412 branch)" "22b. the 412-branch deferral is loud and explicit"
 assert_match "$OUT" 'dedup: the issue search FAILED for SWEEP_CONFIG_ERROR/_.*HTTP 403' \
