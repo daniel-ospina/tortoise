@@ -2726,6 +2726,7 @@ surfaces:
   - test_rest_surface_inventory.py
   - test_cimd_ssrf.py  # #2847: CIMD SSRF control set (URL/host validation, DNS-rebinding pin, redirects, caps, cache, rate limit)
   - test_claim_endpoints.py
+  - test_14895_registry_register_claim_owner.py
   - test_user_identity_authority.py
   - test_user_identity_inventory.py
   - test_claim_lifecycle.py
@@ -16433,6 +16434,7 @@ durations:
   test_runtime_urls_are_canonical.py: 0.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
   test_battery_retrieval_preflight.py: 5.0  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.1
   test_claim_endpoints.py: 2.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 7.3
+  test_14895_registry_register_claim_owner.py: 0.1
   test_de2e3_content_dedup.py: 15.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.5
   test_ranking.py: 7.9  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.0
   test_2952_write_path_determinism.py: 11.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 7.6

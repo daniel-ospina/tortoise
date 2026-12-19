@@ -599,7 +599,7 @@ def test_registry_lane_seeds_the_owner_membership():
     # mentions memberships (`provision_org`, `membership_by_identity`), so a
     # check over the whole function would stay green with the registry fix
     # deleted — a pin that grades nothing.
-    reg_lane = body[body.index('sdk = _make_sdk(namespace="registry")'):]
+    reg_lane = body[body.index('sdk = _registry_anchor()'):]
     assert "_reg_identity" in reg_lane and "role: 'owner'" in reg_lane, (
         "the registry register lane no longer seeds the owner membership — "
         "a register-created org becomes undeletable again (#14858)")
