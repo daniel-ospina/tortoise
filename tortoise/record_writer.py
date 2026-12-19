@@ -546,6 +546,10 @@ class RecordWrite:
     written_bytes: int = 0
     written_rows: int = 0
     seed_cache_key: str = field(default="", repr=False)
+    #: #16154: True when the tenant's SKOS vocabulary seeded on this write but
+    #: the historical HAS_KIND/HAS_GENRE backfill was deferred to the bounded
+    #: non-live lane (see ``_schedule_deferred_skos_backfill``).
+    seed_backfill_deferred: bool = field(default=False, repr=False)
     #: WHY an ARMED call did not write — one of the tokens
     #: ``monitoring.metrics()["record_write_failures"]`` / ``["record_non_journal_skips"]``
     #: is counted under (``malformed_dsn``, ``no_durable_journal``, ``no_tenant``,
@@ -2390,6 +2394,7 @@ class RecordWriter:
                     lock_timeout_ms=lock_timeout_ms,
                 )
             seeded_cache_key = ""
+            seeded_backfill_deferred = False
             # Seeding shares the record transaction (#15783), but is isolated
             # in a PostgreSQL SAVEPOINT (`tortoise_skos_seed`) so a best-effort
             # seed SQL failure cannot abort the enclosing transaction and lose
@@ -2528,6 +2533,13 @@ class RecordWriter:
                                 target, rollback=False,
                                 org_id=org_id, graph_id=graph_id):
                             seeded_cache_key = seed_cache_key
+                            if use_seed_cooldown:
+                                from .skos_type_seeder import (
+                                    record_type_schemes_backfill_done as _bf_done,
+                                )
+                                seeded_backfill_deferred = not _bf_done(
+                                    org_id=org_id, graph_id=graph_id,
+                                    cache_key=seed_cache_key)
                 finally:
                     # #13722 Fix 5.5: publish the seed stage's latency on the
                     # write-path metrics (`/health.write_stages`), best-effort.
@@ -2546,12 +2558,20 @@ class RecordWriter:
                 derived=derived or None,
             )
             if mark_on_success and seeded_cache_key:
-                from .skos_type_seeder import mark_record_type_schemes_seeded
+                from .skos_type_seeder import (
+                    mark_record_type_schemes_backfill_done,
+                    mark_record_type_schemes_seeded,
+                )
 
                 mark_record_type_schemes_seeded(
                     org_id=org_id, graph_id=graph_id,
                     cache_key=seeded_cache_key,
                 )
+                if not seeded_backfill_deferred:
+                    mark_record_type_schemes_backfill_done(
+                        org_id=org_id, graph_id=graph_id,
+                        cache_key=seeded_cache_key,
+                    )
         except Exception as exc:
             # Totality (an undeclared/refused record type raises before the
             # first statement) and execution failures share one catchable class
@@ -2653,6 +2673,7 @@ class RecordWriter:
             written_bytes=written.row_bytes if written is not None else 0,
             written_rows=written.rows if written is not None else 0,
             seed_cache_key=seeded_cache_key,
+            seed_backfill_deferred=seeded_backfill_deferred,
         )
 
 
@@ -4683,6 +4704,89 @@ def _write_records_with_retry(
         _RETRY_DERIVED_EMBEDDING_CACHE.reset(embed_token)
 
 
+#: #16154: bounded statement budget for the deferred non-live SKOS backfill.
+#: The live write's 5 s budget is why the six-table historical backfill was
+#: deferred off the request thread; the metering lane runs it under its own
+#: bound so a stuck pass cannot park the worker forever.
+DEFERRED_SKOS_BACKFILL_STATEMENT_TIMEOUT_MS = 60_000
+_DEFERRED_SKOS_BACKFILL_IN_FLIGHT: set[tuple[str, str, str]] = set()
+_DEFERRED_SKOS_BACKFILL_LOCK = threading.Lock()
+
+
+def _run_deferred_skos_backfill(cache_key: str, org_id: str, graph_id: str,
+                                connect) -> None:
+    """Metering-lane job: run the deferred historical HAS_KIND/HAS_GENRE backfill."""
+    key = (cache_key, org_id, graph_id)
+    try:
+        from .skos_type_seeder import (
+            backfill_record_kind_concept_relations,
+            record_backfill_pending,
+        )
+
+        if not record_backfill_pending(
+                org_id=org_id, graph_id=graph_id, cache_key=cache_key):
+            return
+        from .skos_type_seeder import (
+            mark_record_type_schemes_backfill_done,
+        )
+
+        conn = connect(cache_key)
+        try:
+            try:
+                _bound_live_transaction(
+                    conn,
+                    statement_timeout_ms=DEFERRED_SKOS_BACKFILL_STATEMENT_TIMEOUT_MS,
+                )
+                backfill_record_kind_concept_relations(
+                    conn, org_id=org_id, graph_id=graph_id)
+                conn.commit()
+            except Exception:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+                raise
+            mark_record_type_schemes_backfill_done(
+                org_id=org_id, graph_id=graph_id, cache_key=cache_key)
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
+    except Exception:  # noqa: BLE001, RUF100 — best-effort; pending stays queued
+        pass
+    finally:
+        with _DEFERRED_SKOS_BACKFILL_LOCK:
+            _DEFERRED_SKOS_BACKFILL_IN_FLIGHT.discard(key)
+
+
+def _schedule_deferred_skos_backfill(cache_key: str, org_id: str,
+                                     graph_id: str, *, connect) -> bool:
+    """Queue the deferred SKOS backfill on the bounded metering lane (#16154)."""
+    key = (cache_key, org_id, graph_id)
+    with _DEFERRED_SKOS_BACKFILL_LOCK:
+        if key in _DEFERRED_SKOS_BACKFILL_IN_FLIGHT:
+            return False
+        _DEFERRED_SKOS_BACKFILL_IN_FLIGHT.add(key)
+
+    def _on_refused(_exc) -> None:
+        with _DEFERRED_SKOS_BACKFILL_LOCK:
+            _DEFERRED_SKOS_BACKFILL_IN_FLIGHT.discard(key)
+
+    try:
+        from . import monitoring
+
+        accepted = monitoring.submit_control_plane_best_effort(
+            lambda: _run_deferred_skos_backfill(
+                cache_key, org_id, graph_id, connect),
+            pool="metering",
+            op="record.skos_backfill",
+            on_refused=_on_refused,
+        )
+    except Exception:  # noqa: BLE001, RUF100
+        accepted = False
+    if not accepted:
+        with _DEFERRED_SKOS_BACKFILL_LOCK:
+            _DEFERRED_SKOS_BACKFILL_IN_FLIGHT.discard(key)
+    return accepted
+
+
 def write_live_record(record: Mapping[str, Any], *,
                       durable: bool = True,
                       seq: int | None = None,
@@ -5300,11 +5404,28 @@ def write_live_record(record: Mapping[str, Any], *,
         if connection is not None:
             connection.commit()
             if getattr(write, "seed_cache_key", ""):
-                from .skos_type_seeder import mark_record_type_schemes_seeded
+                from .skos_type_seeder import (
+                    mark_record_backfill_pending,
+                    mark_record_type_schemes_seeded,
+                    record_backfill_pending,
+                )
 
                 mark_record_type_schemes_seeded(
                     org_id=org_id, graph_id=graph_id, cache_key=write.seed_cache_key,
                 )
+                if getattr(write, "seed_backfill_deferred", False):
+                    mark_record_backfill_pending(
+                        org_id=org_id, graph_id=graph_id,
+                        cache_key=write.seed_cache_key,
+                    )
+                if record_backfill_pending(
+                    org_id=org_id, graph_id=graph_id,
+                    cache_key=write.seed_cache_key,
+                ):
+                    _schedule_deferred_skos_backfill(
+                        write.seed_cache_key, org_id, graph_id,
+                        connect=_default_connect,
+                    )
             # AFTER the commit, and only when the seam's OWN connection
             # committed: this is the record's positive channel (#9548). Every
             # other record counter is a failure/decline channel, so without

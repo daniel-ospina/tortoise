@@ -1537,6 +1537,13 @@ _RECORD_SEED_LOCK = threading.Lock()
 #: registry cannot grow without bound.
 _SEED_KEY_LOCKS: dict[tuple[str, str, str], list[Any]] = {}
 _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
+#: #16154: tenants whose historical ``HAS_KIND``/``HAS_GENRE`` backfill was
+#: deferred out of a live write, and those whose backfill has completed in
+#: this process. Keyed like ``_SEEDED_RECORD_TENANTS``. The deferred backfill
+#: runs on the bounded metering lane (``record_writer``) and marks the key
+#: done only after its own transaction commits, so a failed pass stays queued.
+_BACKFILL_DONE_RECORD_TENANTS: set[tuple[str, str, str]] = set()
+_BACKFILL_PENDING_RECORD_TENANTS: set[tuple[str, str, str]] = set()
 #: #16839: bounded per-tenant failure cooldown for best-effort live-write SKOS
 #: seeding. When a savepointed probe/seed fails (e.g. `QueryCanceled/57014`),
 #: immediate subsequent live writes skip seeding until the deadline expires
@@ -2382,6 +2389,80 @@ def mark_record_type_schemes_seeded(
         _RECORD_SEED_FAILURE_STREAK.pop(key, None)
 
 
+def record_type_schemes_backfill_done(
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> bool:
+    """Whether the historical HAS_KIND/HAS_GENRE backfill completed in-process."""
+    if not cache_key:
+        return False
+    with _RECORD_SEED_LOCK:
+        return (cache_key, org_id, graph_id) in _BACKFILL_DONE_RECORD_TENANTS
+
+
+def mark_record_type_schemes_backfill_done(
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> None:
+    """Record that the historical backfill committed for this tenant."""
+    if not cache_key:
+        return
+    key = (cache_key, org_id, graph_id)
+    with _RECORD_SEED_LOCK:
+        _BACKFILL_DONE_RECORD_TENANTS.add(key)
+        _BACKFILL_PENDING_RECORD_TENANTS.discard(key)
+
+
+def mark_record_backfill_pending(
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> None:
+    """Queue the historical backfill for the deferred non-live pass (#16154)."""
+    if not cache_key:
+        return
+    with _RECORD_SEED_LOCK:
+        _BACKFILL_PENDING_RECORD_TENANTS.add((cache_key, org_id, graph_id))
+
+
+def record_backfill_pending(
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> bool:
+    """Whether the historical backfill is still queued for this tenant."""
+    if not cache_key:
+        return False
+    with _RECORD_SEED_LOCK:
+        return (cache_key, org_id, graph_id) in _BACKFILL_PENDING_RECORD_TENANTS
+
+
+def backfill_record_kind_concept_relations(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+) -> int:
+    """Run the idempotent historical HAS_KIND/HAS_GENRE backfill on a non-live lane.
+
+    Scopes the connection to ``org_id`` first (RLS), then marks the tenant's
+    backfill done only after the caller's transaction commits. Used by the
+    deferred metering-lane job and the quiet/repair paths.
+    """
+    from tortoise.record_projection import scope_connection
+
+    with scope_connection(record_conn, org_id):
+        pass
+    return backfill_kind_concept_relations(
+        record_conn, org_id=org_id, graph_id=graph_id)
+
+
 def record_type_schemes_seeded(
     record_conn: Any,
     *,
@@ -2450,6 +2531,9 @@ def ensure_record_type_schemes_seeded(
                 backfill_relations=backfill_relations,
                 already_scoped=already_scoped,
             )
+            if backfill_relations and not defer_mark:
+                mark_record_type_schemes_backfill_done(
+                    org_id=org_id, graph_id=graph_id, cache_key=cache_key)
         except _SeedConnectionUnsupported:
             raise
         except Exception:

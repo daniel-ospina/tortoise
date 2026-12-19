@@ -122,7 +122,7 @@ class _TxnConn:
 def _install_writer_mocks(monkeypatch, conn, *, seed_sql: str,
                           replay_calls: list[tuple[str, str]],
                           seed_calls: list[tuple[str, str]] | None = None):
-    def _seed(target, *, org_id="", graph_id="", cache_key="", defer_mark=False):
+    def _seed(target, *, org_id="", graph_id="", cache_key="", defer_mark=False, backfill_relations=True):
         if seed_calls is not None:
             seed_calls.append((org_id, graph_id))
         with target.cursor() as cur:
@@ -258,7 +258,7 @@ def test_real_postgres_seed_failure_does_not_abort_record_transaction(
     monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
 
     def _failing_seed(conn, *, org_id="", graph_id="", cache_key="",
-                      defer_mark=False):
+                      defer_mark=False, backfill_relations=True):
         with conn.cursor() as cur:
             cur.execute("SELECT * FROM public.table_missing_for_15094")
 

@@ -170,7 +170,7 @@ def test_custom_manifest_seeds_both_stores_shipped_links_and_locks(
     core_seeded: list[tuple[str, str]] = []
 
     def _fake_ensure_core(conn, *, org_id="", graph_id="", cache_key="",
-                          defer_mark=False):
+                          defer_mark=False, backfill_relations=True):
         core_seeded.append((org_id, graph_id))
         return {"applied": 1}
 

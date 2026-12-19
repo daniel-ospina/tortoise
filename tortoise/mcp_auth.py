@@ -786,14 +786,12 @@ def record_tenant_for_graph(plan: dict | None) -> tuple[str, str] | None:
       with an auth-time self-heal) and every credential resolver stamps that
       row's id — `resolve_api_key` since #10025, `hosted_api._session_user_org`
       and :func:`tortoise.oauth.resolve_oauth_access_token` since #10046.
-    * a ``kind='default'`` PLAN — which ``graph="default"`` never produces:
-      :func:`plan_graph_target` answers that ref with ``None``, and refuses it
-      whenever ``_current_graph_id`` is set, because its default-ref branch
-      compares the bound id against the ``"default"`` SENTINEL
-      (`_DEFAULT_GRAPH_ID`, the module constant) while a resolved credential
-      carries a real ``public.graphs`` id. A bound credential is therefore
-      REFUSED there rather than resolved, INCLUDING one bound to the default
-      graph's own row (pinned by ``test_9340_graph_tool_argument.py``::
+    * a ``kind='default'`` PLAN — which ``graph="default"`` answers with
+      ``None`` (not a plan) for an unbound credential and for a credential
+      bound to the default graph's OWN row (#16890, matched by
+      ``_row_matches_bound_graph`` across graph_id/stable_id/namespace). A
+      credential bound to a DIFFERENT graph is still REFUSED there rather
+      than resolved (pinned by ``test_9340_graph_tool_argument.py``::
       ``test_a_bound_credential_cannot_ask_for_the_default_graph``). So the
       ``kind='default'`` row handled below reaches this function only for a
       credential bound to that very row, or for one with no binding at all —

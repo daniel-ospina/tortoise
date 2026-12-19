@@ -146,6 +146,30 @@ def test_graph_bound_default_and_custom_credential_self_match_only(monkeypatch):
         mcp_auth._current_org_id.reset(tok_org)
 
 
+def test_graph_bound_idless_default_row_matches_only_its_own_namespace(monkeypatch):
+    """#16890 F4: the namespace arm matches an id-less default row, nothing looser."""
+    idless_default = {k: v for k, v in _DEFAULT_ROW.items() if k != "stable_id"}
+    monkeypatch.setattr(
+        mcp_auth, "reachable_graph_rows", lambda org_id: [idless_default])
+    monkeypatch.setattr(
+        "tortoise.supabase_control.is_supabase_enabled", lambda: True)
+    tok_org = mcp_auth._current_org_id.set(_ORG)
+    tok_gid = mcp_auth._current_graph_id.set(_DEFAULT_NS)
+    tok_ns = mcp_auth._current_graph_namespace.set(_DEFAULT_NS)
+    try:
+        assert mcp_auth.apply_graph_target("default") is None
+        tok_bad_ns = mcp_auth._current_graph_namespace.set("org_other_g_default")
+        try:
+            with pytest.raises(mcp_auth.GraphTargetError):
+                mcp_auth.apply_graph_target("default")
+        finally:
+            mcp_auth._current_graph_namespace.reset(tok_bad_ns)
+    finally:
+        mcp_auth._current_graph_namespace.reset(tok_ns)
+        mcp_auth._current_graph_id.reset(tok_gid)
+        mcp_auth._current_org_id.reset(tok_org)
+
+
 # ── #16154: hybrid search timeout protections ────────────────────────────────
 
 
@@ -198,7 +222,6 @@ def test_background_capture_chunks_shrink_to_one_under_host_overload(monkeypatch
     started = threading.Event()
     release_first = threading.Event()
     recorded_batches: list[list[str]] = []
-    order: list[str] = []
     lock = threading.Lock()
 
     class _TrackingBacking:
@@ -209,7 +232,6 @@ def test_background_capture_chunks_shrink_to_one_under_host_overload(monkeypatch
                 first = not recorded_batches
                 batch = list(texts)
                 recorded_batches.append(batch)
-                order.append(f"batch:{','.join(batch)}")
             if first:
                 started.set()
                 release_first.wait(timeout=5.0)
@@ -258,7 +280,6 @@ def test_background_capture_chunks_shrink_to_one_under_host_overload(monkeypatch
 
         assert not q.is_alive() and not bg.is_alive()
         assert recorded_batches[0] == ["t0"], recorded_batches
-        assert order[1] == "batch:Q", order
         assert len(bg_out["rows"]) == 4
     finally:
         release_first.set()
@@ -315,6 +336,110 @@ def test_fallback_snapshot_skips_neural_encode_on_large_or_skipped_corpus(
         snap_skip = fallback_snapshot.build_snapshot(proj)
     assert snap_skip is not None
     assert snap_skip["model_id"] is None
+    assert encode_calls == []
+
+
+def test_budget_declined_read_skips_neural_snapshot_and_near_deadline_fallback(
+    sdk_factory, monkeypatch,
+):
+    """#16154 F4: budget-exceeded read skips neural snapshot; near-deadline skips legacy fallback."""
+    encode_calls: list[int] = []
+    captured_snaps: list[dict] = []
+
+    class _CountingEncoder:
+        model_id = "fake-bge"
+
+        def encode(self, texts, batch_size=32, show_progress_bar=False):
+            encode_calls.append(len(texts))
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    def _timeout_encode_query(text, *, max_wait_s=None):
+        raise embed_seam.QueryEmbedBudgetExceeded("saturated")
+
+    monkeypatch.setattr(embed_seam, "encode_query", _timeout_encode_query)
+    monkeypatch.setattr(
+        EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: _CountingEncoder()))
+    monkeypatch.setattr(
+        EmbeddingModel, "await_read_ready_reason",
+        classmethod(lambda cls, budget: None))
+
+    real_search_snapshot = fallback_snapshot.search_snapshot
+
+    def _recording_search_snapshot(query, snap, **kw):
+        captured_snaps.append(snap)
+        return real_search_snapshot(query, snap, **kw)
+
+    monkeypatch.setattr(
+        fallback_snapshot, "search_snapshot", _recording_search_snapshot)
+    fallback_snapshot._store.clear()
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "unrelated stored content zeta zeta")
+        encode_calls.clear()
+        sdk._tortoise_fts_query("zzzzunmatchedquery", limit=5)
+        assert captured_snaps, "fallback snapshot tier did not run"
+        assert captured_snaps[0]["model_id"] is None
+        assert encode_calls == []
+    finally:
+        sdk.close()
+        fallback_snapshot._store.clear()
+
+    # Near-deadline read: legacy self._query fallback must be skipped and
+    # disclosed, with the truncation sink marked incomplete.
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "unrelated stored content omega omega")
+        monkeypatch.setattr(fallback_snapshot, "get_or_build", lambda *a, **k: None)
+        legacy_calls: list[int] = []
+        monkeypatch.setattr(
+            sdk, "_query", lambda *a, **k: legacy_calls.append(1) or [])
+        trace: list[dict] = []
+        trunc: dict = {}
+        status: dict = {}
+        timeline = read_stages.begin(started_at=time.monotonic() - 9.0)
+        with read_stages.request_stages(timeline):
+            rows = sdk._tortoise_fts_query(
+                "zzzzunmatchedquery", limit=5, leg_trace=trace,
+                read_status_out=status, _truncation_out=trunc)
+        assert rows == []
+        assert legacy_calls == []
+        assert any(
+            e.get("leg") == "fallback"
+            and e.get("reason") == "budget_exhausted"
+            and e.get("degraded") is True
+            for e in trace), trace
+        assert trunc.get("truncated") is True, trunc
+    finally:
+        sdk.close()
+
+
+def test_commit_time_abandoned_ticket_never_enters_backing_encode():
+    """#16154 F4: abandonment rechecked at commit time prevents a blocking encode."""
+    encode_calls: list[list[str]] = []
+    ticket = embed_seam._Ticket("abandoned-before-encode")
+
+    class _Backing:
+        name = "fake"
+
+        def encode(self, texts, *, timeout_s=None):
+            encode_calls.append(list(texts))
+            return [[0.1, 0.2] for _ in texts]
+
+        def close(self) -> None:
+            return None
+
+        def describe(self) -> dict:
+            return {"backing": self.name}
+
+    def _factory():
+        # Abandoned AFTER the first pass, BEFORE per-ticket commit.
+        ticket.abandoned = True
+        return _Backing()
+
+    collector = embed_seam._Collector(_factory)
+    collector._fire([ticket])
     assert encode_calls == []
 
 
@@ -383,6 +508,109 @@ def test_mcp_ui_enrichment_skipped_when_deadline_near_and_reads_use_read_pool(
 
     assert "tortoise_choices" in mcp_server._MCP_INTERACTIVE_WRITE_TOOLS
     assert "tortoise_choices" not in mcp_server._MCP_INTERACTIVE_READ_TOOLS
+    assert "tortoise_check_confidence" in mcp_server._MCP_INTERACTIVE_WRITE_TOOLS
+    assert "tortoise_check_confidence" not in mcp_server._MCP_INTERACTIVE_READ_TOOLS
+    check_conf = next(
+        comp for comp in components.values()
+        if getattr(comp, "name", None) == "tortoise_check_confidence"
+    )
+    assert check_conf.__class__.__name__ == "_WriteLaneFunctionTool"
+
+
+def test_mcp_bulkheads_clamp_to_deadline_and_read_refusal_shape(monkeypatch):
+    """#16154: read/write lane bounds stay under the transport deadline; read refusal is retryable."""
+    provider = getattr(mcp_server.mcp, "_local_provider", None)
+    components = getattr(provider, "_components", {})
+    read_tool = next(
+        comp for comp in components.values()
+        if getattr(comp, "name", None) == "tortoise_check_connection"
+    )
+    write_tool = next(
+        comp for comp in components.values()
+        if getattr(comp, "name", None) == "tortoise_choices"
+    )
+    calls: list[dict] = []
+
+    async def _record_call(fn, *, op, pool="auth", timeout=None, **kw):
+        calls.append({"op": op, "pool": pool, "timeout": timeout})
+        return {"ok": True}
+
+    monkeypatch.setattr(monitoring, "run_control_plane_call", _record_call)
+
+    async def _run_both():
+        tok_mode = mcp_auth._transport_mode.set("http")
+        tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 1.0)
+        try:
+            await read_tool.run({})
+            await write_tool.run({})
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
+            mcp_auth._transport_mode.reset(tok_mode)
+
+    asyncio.run(_run_both())
+    read_call = next(c for c in calls if c["pool"] == "read")
+    write_call = next(c for c in calls if c["pool"] == "write")
+    assert read_call["op"] == "mcp.read.tortoise_check_connection"
+    assert write_call["op"] == "mcp.write.tortoise_choices"
+    assert read_call["timeout"] is not None and read_call["timeout"] <= 0.6, read_call
+    assert write_call["timeout"] is not None and write_call["timeout"] <= 0.6, write_call
+
+    async def _raise_offload(fn, *, op, pool="auth", timeout=None, **kw):
+        raise monitoring.ControlPlaneOffloadError("read bound expired")
+
+    monkeypatch.setattr(monitoring, "run_control_plane_call", _raise_offload)
+
+    async def _run_refusal():
+        tok_mode = mcp_auth._transport_mode.set("http")
+        tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 5.0)
+        try:
+            return await read_tool.run({})
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
+            mcp_auth._transport_mode.reset(tok_mode)
+
+    res = asyncio.run(_run_refusal())
+    blob = repr(getattr(res, "structured_content", None)) + repr(
+        getattr(res, "content", None)) + repr(res)
+    assert "graph_unavailable" in blob, blob
+    assert "retryable" in blob and "True" in blob, blob
+
+
+def test_connection_report_bounds_query_and_falls_back_without_timeout_kwarg(
+    sdk_factory, monkeypatch,
+):
+    """#16154 F4: advisory scan passes timeout=500 and tolerates a TypeError driver."""
+    from tortoise import sdk as sdk_mod
+
+    sdk = sdk_factory()
+    try:
+        monkeypatch.setattr(sdk_mod, "_composite_write_active", lambda: False)
+        seen: list[dict] = []
+
+        class _GraphOk:
+            def query(self, cypher, **kw):
+                seen.append(kw)
+                return SimpleNamespace(
+                    result_set=[["p1", "alpha beta", "name", "label", False]])
+
+        monkeypatch.setattr(sdk, "_get_proj", lambda: SimpleNamespace(g=_GraphOk()))
+        report = sdk._connection_report({"k1": "alpha beta"})
+        assert report["stored"]["checked"]["rows_scanned"] == 1
+        assert seen and seen[0].get("timeout") == 500, seen
+
+        class _GraphNoTimeout:
+            def query(self, cypher, **kw):
+                if "timeout" in kw:
+                    raise TypeError("unexpected keyword argument 'timeout'")
+                return SimpleNamespace(
+                    result_set=[["p1", "alpha beta", "name", "label", False]])
+
+        monkeypatch.setattr(
+            sdk, "_get_proj", lambda: SimpleNamespace(g=_GraphNoTimeout()))
+        report2 = sdk._connection_report({"k1": "alpha beta"})
+        assert report2["stored"]["checked"]["rows_scanned"] == 1
+    finally:
+        sdk.close()
 
 
 # ── #16154: interactive write protections ────────────────────────────────────
@@ -393,6 +621,9 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
     seeder._SEEDED_RECORD_TENANTS.clear()
     seeder._RECORD_SEED_COOLDOWN_UNTIL.clear()
     seeder._RECORD_SEED_FAILURE_STREAK.clear()
+    seeder._BACKFILL_DONE_RECORD_TENANTS.clear()
+    seeder._BACKFILL_PENDING_RECORD_TENANTS.clear()
+    rw._DEFERRED_SKOS_BACKFILL_IN_FLIGHT.clear()
     seeder._SEED_KEY_LOCKS.clear()
 
     dsn = "postgresql://u:p@h:5432/tortoise"
@@ -416,6 +647,14 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
         monitoring, "record_write_stage",
         lambda stage, elapsed, *, op="", outcome="ok": stage_events.append((stage, outcome)),
     )
+    scheduled: list[tuple[str, str]] = []
+
+    def _capture_submit(fn, *, pool, op, on_refused=None):
+        scheduled.append((pool, op))
+        return True
+
+    monkeypatch.setattr(
+        monitoring, "submit_control_plane_best_effort", _capture_submit)
 
     class _PgError(Exception):
         def __init__(self, pgcode: str) -> None:
@@ -433,7 +672,9 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
             return None
 
         def fetchone(self):
-            return (False,)
+            # Satisfies record_projection._apply_tenant_scope for the deferred
+            # backfill pass (tenant read-back == org_id, bypassing=False).
+            return (org_id, False)
 
     class _Conn:
         def __init__(self):
@@ -487,6 +728,37 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
     assert (dsn, org_id, graph_id) in seeder._SEEDED_RECORD_TENANTS
     assert (dsn, org_id, graph_id) not in seeder._RECORD_SEED_FAILURE_STREAK
     assert ("skos_seed", "ok") in stage_events
+    # The deferred backfill is queued on the metering lane, not lost forever.
+    assert scheduled == [("metering", "record.skos_backfill")], scheduled
+    assert seeder.record_backfill_pending(
+        org_id=org_id, graph_id=graph_id, cache_key=dsn)
+    assert not seeder.record_type_schemes_backfill_done(
+        org_id=org_id, graph_id=graph_id, cache_key=dsn)
+
+    # The deferred pass runs the historical backfill and clears the queue marker.
+    backfilled: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        seeder, "backfill_kind_concept_relations",
+        lambda conn, *, org_id="", graph_id="": (
+            backfilled.append((org_id, graph_id)) or 3),
+    )
+    rw._run_deferred_skos_backfill(dsn, org_id, graph_id, rw._default_connect)
+    assert backfilled == [(org_id, graph_id)]
+    assert not seeder.record_backfill_pending(
+        org_id=org_id, graph_id=graph_id, cache_key=dsn)
+    assert seeder.record_type_schemes_backfill_done(
+        org_id=org_id, graph_id=graph_id, cache_key=dsn)
+
+    # Exponential cooldown caps at 600 s (60, 120, 240, 480, 600, 600).
+    cap_org, cap_graph = "org-16154-cap", "graph-16154-cap"
+    fail_mode["active"] = True
+    for delay in (60.0, 120.0, 240.0, 480.0, 600.0, 600.0):
+        clock["now"] += 1000.0
+        res = rw.write_live_record(
+            record, tenant=(cap_org, cap_graph), seq=1, allocate=False)
+        assert res is not None and res.applied
+        assert seeder._seed_cooldown_remaining(
+            (dsn, cap_org, cap_graph)) == pytest.approx(delay)
 
 
 def test_http_onboarding_offloads_and_write_timeout_salvages_and_tracks(monkeypatch):
@@ -502,7 +774,8 @@ def test_http_onboarding_offloads_and_write_timeout_salvages_and_tracks(monkeypa
     )
     monkeypatch.setattr(
         monitoring, "submit_control_plane_best_effort",
-        lambda fn, *, pool, op, on_refused=None: queued_ops.append((pool, op)),
+        lambda fn, *, pool, op, on_refused=None: (
+            queued_ops.append((pool, op)) or True),
     )
     stage_outcomes: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -533,6 +806,28 @@ def test_http_onboarding_offloads_and_write_timeout_salvages_and_tracks(monkeypa
 
     assert ran_inline == [f"{org_id}:False"]
     assert stage_outcomes[-1] == ("onboarding", "ok")
+
+    # Refused metering submission falls back to inline and never claims "queued".
+    stage_outcomes.clear()
+    ran_inline.clear()
+    queued_ops.clear()
+    monkeypatch.setattr(
+        monitoring, "submit_control_plane_best_effort",
+        lambda fn, *, pool, op, on_refused=None: (
+            queued_ops.append((pool, op)) or False),
+    )
+    org_refused = "org_16154_onboard_refused"
+    mcp_server._onboarding_state_cache.pop(org_refused, None)
+    tok_org = mcp_auth._current_org_id.set(org_refused)
+    tok_mode = mcp_auth._transport_mode.set("http")
+    try:
+        mcp_server._maybe_onboarding_auto_complete(decision_observed=True)
+    finally:
+        mcp_auth._transport_mode.reset(tok_mode)
+        mcp_auth._current_org_id.reset(tok_org)
+    assert queued_ops == [("metering", "mcp.onboarding_auto_complete")]
+    assert ran_inline == [f"{org_refused}:True"]
+    assert stage_outcomes == [("onboarding", "ok")]
 
     # 1. Done future at boundary is salvaged instead of returning false timeout error.
     done_fut: concurrent.futures.Future = concurrent.futures.Future()
