@@ -356,16 +356,58 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
     proj = FalkorProjection(str(tmp_path / "retire.db"), graph_name="test")
     try:
         obj_scheme = "core:objectTypes"
+        scheme_id = SCHEME_IDS[obj_scheme]
         old_id = deterministic_concept_id(obj_scheme, "dev:risk")
         new_id = deterministic_concept_id(obj_scheme, "core:risk")
-        proj.apply({
-            "type": "ConceptSchemeUpserted",
-            "id": SCHEME_IDS[obj_scheme], "slug": obj_scheme,
-            "role": "kind", "governance_mode": "governed",
-        })
+        budget_id = deterministic_concept_id(obj_scheme, "core:budget")
+
+        # Full seed first: the graph probe must become idempotent.
+        assert ensure_graph_type_schemes_seeded(proj) > 0
+        assert ensure_graph_type_schemes_seeded(proj) == 0
+
+        # Additive seeding never deletes edges, so an extra RELATED edge
+        # between shipped concepts must not force repeated re-seeding.
+        proj._exec_skos_cypher(
+            proj.g,
+            "MATCH (a:Concept {id:$a}), (b:Concept {id:$b}) "
+            "MERGE (a)-[:RELATED]->(b)",
+            {"a": new_id, "b": budget_id},
+        )
+        assert ensure_graph_type_schemes_seeded(proj) == 0
+
+        # A stale non-null value where the expectation is None cannot be
+        # cleared by ON MATCH coalesce, so the probe must ignore it.
+        doc_id = next(
+            ev["id"] for ev in build_type_scheme_seed_events()
+            if ev.get("type") == "ConceptCreated" and ev.get("slug") == "core:Document"
+        )
+        proj._exec_skos_cypher(
+            proj.g,
+            "MATCH (c:Concept {id:$id}) SET c.definition = 'stale', "
+            "c.scopeNote = 'stale'",
+            {"id": doc_id},
+        )
+        assert ensure_graph_type_schemes_seeded(proj) == 0
+
+        # A stale scheme field is detected and repaired by one re-seed.
+        proj._exec_skos_cypher(
+            proj.g,
+            "MATCH (cs:ConceptScheme {id:$id}) SET cs.title = 'stale'",
+            {"id": scheme_id},
+        )
+        assert ensure_graph_type_schemes_seeded(proj) > 0
+        assert ensure_graph_type_schemes_seeded(proj) == 0
+        title_rows = proj.g.ro_query(
+            "MATCH (cs:ConceptScheme {id:$id}) RETURN cs.title",
+            params={"id": scheme_id},
+        ).result_set
+        assert title_rows and title_rows[0][0] == "Object Types"
+
+        # An upgraded graph still carrying a live dev:risk is re-seeded once
+        # and the retired Concept ends superseded by core:risk.
         proj.apply({
             "type": "ConceptCreated", "id": old_id,
-            "scheme_id": SCHEME_IDS[obj_scheme], "scheme_role": "kind",
+            "scheme_id": scheme_id, "scheme_role": "kind",
             "scheme_slug": obj_scheme, "slug": "dev:risk",
             "pref_label": "Risk", "status": "live", "origin": "pack",
         })
@@ -374,7 +416,8 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
         cache = ConceptCache.load_from_graph(proj.g)
         old_rec = cache.get_concept(old_id)
         assert old_rec is not None and old_rec.status == "superseded"
-        hits = cache.resolve_by_label("risk", scheme_id=SCHEME_IDS[obj_scheme])
+        assert old_rec.superseded_by == new_id
+        hits = cache.resolve_by_label("risk", scheme_id=scheme_id)
         assert hits and hits[0].id == new_id, [h.slug for h in hits]
     finally:
         proj.close()
