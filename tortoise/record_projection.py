@@ -772,22 +772,30 @@ _LABEL_TABLES: dict[str, str] = {
     label: table for table, (label, _key_column) in NODE_TABLES.items()
 }
 
-#: The columns an `EntityMutated` record's identity (`payload["id"]`) is matched
-#: against, per node table. The graph fold matches the label's OR-set identity
-#: (`_ENTITY_ID_PROP` + `_CANONICAL_ENTITY_SECONDARY_ID_PROPS`), and the record
-#: matches the identity it STORES.
+#: The columns an `EntityMutated`/`EntityLinked` record's identity
+#: (`payload["id"]`) is matched against, per node table. The graph fold matches
+#: the label's OR-set identity (`_ENTITY_ID_PROP` +
+#: `_CANONICAL_ENTITY_SECONDARY_ID_PROPS`), and the record matches the identity
+#: it STORES.
 #:
-#: ⚠️ `object`/`subject` still match on `id` alone, and the #9881 key move did
-#: not change that — it made the match and the KEY agree. Before the move the
-#: resolve found the row by `id` and then wrote the row's `node_key` (which was
-#: its NAME) into the edge: `relation.src_key`/`tgt_key` are an FK into
-#: `node_identity`, so the endpoint is filed by whatever key that label holds.
-#: The key is the `id` now, so an `aboutObject`/`ownedBy` endpoint carrying the
-#: journal id lands the id — and the two rebuild routes agree instead of one
-#: filing by name and the other resolving by id.
+#: Every table matches `node_key`, the leading column of its
+#: `(org_id, graph_id, node_key)` primary key. Each node table's CHECK
+#: constraint pins `node_key = id` — `point`/`session`/`event` from the original
+#: record schema (Event re-pinned by #15734), `object`/`subject` since #9881
+#: (`chk_*_node_key_is_contract_key`, migration `20261027000001`), `source`
+#: since #15735 (`chk_source_node_key_is_contract_key`, migration
+#: `20261212000001`) — so `node_key = %s` is the SAME identity predicate as
+#: `id = %s`, answered by an Index Scan/Index Only Scan on the primary key.
+#: Matching `id` is NOT interchangeable: `id` has no index of its own, and
+#: PostgreSQL cannot rewrite `id = %s` through the CHECK constraint, so on
+#: `public.object` (147 MB live) every resolve becomes a full Seq Scan (#16860).
 #:
-#: `source` keeps both: a Source's key is `url` while its record identity is
-#: usually `id` (`add_document` emits `id` and no `url`).
+#: ⛔ Do not add `id` back, or widen `object`/`subject` to `("id", "name")`:
+#: `EntityMutated` and `EntityLinked` payloads ARE ids, and an unranked
+#: `id = %s OR name = %s` is a UNION with no precedence — it can pick a
+#: different row than the fold's `MATCH {id:$id}` and fan an edge out over two
+#: carriers. `_endpoint_resolution`'s `prefer=` lever exists for that ordering
+#: problem; this table is not where it belongs.
 #:
 #: ⛔ NOT EVERY EDGE ENDPOINT IS ADDRESSED THIS WAY, and #9972 is what happens
 #: when one silently is. A STRUCTURAL `DirectEdgeRepoint` descriptor (pass-2b)
@@ -795,24 +803,17 @@ _LABEL_TABLES: dict[str, str] = {
 #: (`projection/edges.py`) emits a `name` for
 #: `aboutSubject`/`aboutObject`/`aboutEvent`/`aboutPoint` and a `url` for
 #: `aboutDocument`/`extractedFrom` — because the GRAPH resolves it that way
-#: (`resolve_structural_target`). Resolving it through THIS table matched
-#: `object.id = 'Acme Corp'`, which is a successful 0-row statement: the
+#: (`resolve_structural_target`). Resolving it through THIS table matched a
+#: node property against `node_key`, which is a successful 0-row statement: the
 #: successor's edge was never written, in silence. That family has its own
 #: resolver (`_structural_target_resolution`) instead.
-#:
-#: ⛔ AND THE TEMPTING FIX IS WRONG: widening `object`/`subject` to
-#: `("id", "name")` here would also loosen `EntityMutated` and `EntityLinked`,
-#: whose payloads ARE ids — an unranked `id = %s OR name = %s` is a UNION with no
-#: precedence, so it can pick a different row than the fold's `MATCH {id:$id}`
-#: (and fan an edge out over two carriers). `_endpoint_resolution`'s `prefer=`
-#: lever exists for that ordering problem; this table is not where it belongs.
 _ENTITY_MATCH_COLUMNS: dict[str, tuple[str, ...]] = {
     "point": ("node_key",),
     "session": ("node_key",),
     "event": ("node_key",),
-    "object": ("id",),
-    "subject": ("id",),
-    "source": ("id", "node_key"),
+    "object": ("node_key",),
+    "subject": ("node_key",),
+    "source": ("node_key",),
 }
 
 #: The ONE declaration of the `_emit_event` ENVELOPE keys (`sdk._JOURNAL_ENVELOPE_KEYS`
@@ -1732,10 +1733,11 @@ class NodesDelete:
 
     ``match`` is the identity the graph fold deletes by, and it is stated per
     declaration for the same reason :data:`_ENTITY_MATCH_COLUMNS` exists: the
-    record's ``node_key`` column IS the journal id for Point/Session/Event, and
-    Object/Subject/Source key on their ``id`` (since #9881 and #15735 — Source's
-    key moved off the mutable ``url``), so a ``node_key`` predicate against a
-    journal id silently touches 0 rows.
+    record's ``node_key`` column IS the journal id for every node table —
+    ``object``/``subject`` since #9881 and ``source`` since #15735 pin
+    ``node_key = id`` — so a ``node_key`` predicate matches the journal id on
+    the indexed primary key. A declaration whose key is not the node's key
+    (a URL-named companion) states the column its key names instead.
     """
 
     node: Node
@@ -5928,13 +5930,13 @@ def _identity_delete_statement(
     it had removed, while the graph's `MATCH … DETACH DELETE n` (the fold's
     `_delete_entity_by_id`) dropped the node AND its edges.
 
-    An Object/Subject delete matches on the `id` column — which since #9881 IS
-    that label's canonical key — but the match column and the key column are not
-    the same column for every label (`session` keys `id` but matches `node_key`;
-    a `:Source` is reachable by its `url` LOOKUP property while its key is the
-    `id`, since #15735), so the
-    identity row's key is resolved from the node row — which still exists at
-    this point, because this statement MUST run before `_delete_statement`. The
+    Every node table pins `node_key = id` (#9881 for `Object`/`Subject`, #15735
+    for `Source`), so a delete matches the journal id on the indexed `node_key`.
+    The match column is still resolved through the table (rather than assumed)
+    because a declaration may name another column (the `SessionDeleted`
+    companion matches by `url`), so the identity row's key is resolved from the
+    node row — which still exists at this point, because this statement MUST
+    run before `_delete_statement`. The
     subquery reads the node table, so the cascade then removes that row and
     every incident relation.
     """
@@ -6082,17 +6084,18 @@ def _endpoint_resolution(
     `projection/entities.py::_fold_entity_linked_reason` — and that is what the
     producers emit (`sdk.py::link_entity` passes `o.id`;
     `subject_binding._resolve_target` returns `n.id`). But the RECORD's
-    canonical key is `Point`/`Session`→`id`, `Event`→`id` (since #15734;
-    migration `20261210000005`, with `event_id` mirrored as a read alias),
-    `Source`→`url`, `Object`/`Subject`→`id` (since #9881 — `name` is a mutable
-    natural key, so it is the LOOKUP and never the identity;
-    `node_identity.key_property`, re-declared by migration `20261027000001`), and
-    `relation.src_key`/`tgt_key` are composite FKs into `node_identity`.
+    canonical key is each table's `node_key`, which the schema pins to `id`
+    for `Object`/`Subject` (#9881; `name` is a mutable natural key and never
+    the identity), `Source` (#15735; key moved off the mutable `url`), and
+    `Point`/`Session`/`Event` (#15734 re-pinned `Event`; `event_id` remains a
+    mirrored read alias). `relation.src_key`/`tgt_key` are composite FKs into
+    `node_identity`.
 
-    Writing the raw journal id straight through therefore attached the edge to
-    a PHANTOM identity (`Object/o1` where the row is keyed `release-1.0`), which
-    the hard-delete cascade could never reach — the record kept an edge to a
-    node it had removed. This resolves `node_key` from the projection's own node
+    Writing the raw journal id straight through could therefore attach the edge
+    to a PHANTOM identity (e.g. pre-#9881, when an Object was keyed by its
+    `name` rather than `id`), which the hard-delete cascade could never reach —
+    the record kept an edge to a node it had removed. This resolves `node_key`
+    from the projection's own node
     row, matching the journal id with the SAME predicate the hard-delete
     cascade uses (:data:`_ENTITY_MATCH_COLUMNS`), and the caller joins on the
     result: an endpoint with no row produces **no relation at all**, which is
@@ -6491,15 +6494,16 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: (`target_label`, which the live emitter fills with the label it observed) and
 #: is validated against this map before it reaches SQL.
 #:
-#: ⛔ `Source` IS A MEMBER, keyed by `url` (#9836 review P1). It is NOT an
-#: epistemic label and it is deliberately not in
-#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` — that set answers a DIFFERENT question
-#: (which labels pass-2b's `DirectEdgeCreated` sweep can probe by `id`) — but a
-#: `:Source` IS addressable on this route: `public.source.node_key` is its `url`
-#: (`chk_source_node_key_is_contract_key`), which is exactly the property the
-#: graph's replay arm matches. Reading the id sweep's boundary as this family's
-#: boundary is what made the earlier revision decline the descriptor and leave
-#: the row behind while live moved the edge.
+#: ⛔ `Source` IS A MEMBER, addressed by its `id` (#15702 slice 2 / #15735).
+#: It is NOT an epistemic label and it is deliberately not in
+#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` — that set answers a DIFFERENT
+#: question (which labels pass-2b's `DirectEdgeCreated` sweep can probe by
+#: `id`) — but a `:Source` IS addressable on this route: `public.source.node_key`
+#: is its `id` (`chk_source_node_key_is_contract_key`), which is the property
+#: the graph's replay arm matches (a pre-#15735 descriptor carrying a `url`
+#: still resolves when that url IS the row's id). Reading the id sweep's
+#: boundary as this family's boundary is what made the earlier revision decline
+#: the descriptor and leave the row behind while live moved the edge.
 _ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset(
     {"aboutAction", "wasDerivedFrom"})
 _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
@@ -6793,10 +6797,10 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
     the rel fixes no label, so the label arrives on the DESCRIPTOR and the key is
     either the node's OWN `id` — the resolution is then `_endpoint_resolution`,
     the same one every other edge endpoint in this module uses — or, for a
-    `:Source` target, its `url` (matched on `node_key` alone: a Source's
-    `node_key` IS its url, and the `id` disjunct of the Source's default match
-    would let one Source's `id` resolve to a different Source's url row). The arms
-    below are the NAME/url-by-REL family and stay untouched.
+    `:Source` target, its `id` (matched on `node_key` alone since #15735; a
+    pre-#15735 descriptor's `url` still resolves when that url IS the row's id,
+    and no union can resolve a url onto a different Source's id). The arms below
+    are the NAME/url-by-REL family and stay untouched.
 
     Per label (each verified against the fold's own arm):
 
@@ -6806,11 +6810,13 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
       {name:$key})` — a Point property, which the record stores in the props
       tail. Without this arm an `aboutPoint` descriptor would fall back to an
       id match against a NAME and land 0 rows (or worse, an unrelated point).
-    * `Source` + `aboutDocument` → `url` AND `document_kind IS NOT NULL`, the
-      kind test `resolve_structural_target` states is LOAD-BEARING on the
-      descriptor route (a descriptor keyed on `url` alone cannot tell a document
-      from a provenance `:Source`; refusing skips the descriptor instead of
-      mis-pointing it). Resolve-only, as there: never invented.
+    * `Source` + `aboutDocument` → `node_key` (= the Source's `id` since #15735;
+      a pre-#15735 `url` still resolves when it IS the row's id) AND
+      `document_kind IS NOT NULL`, the kind test `resolve_structural_target`
+      states is LOAD-BEARING on the descriptor route (a descriptor keyed on
+      `node_key` alone cannot tell a document from a provenance `:Source`;
+      refusing skips the descriptor instead of mis-pointing it). Resolve-only,
+      as there: never invented.
     * `Source` + `extractedFrom` uses the same unique endpoint as a Point
       write, including stable IDs and legacy addresses.
 
@@ -6832,15 +6838,14 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         # resolution EVERY other edge endpoint in this module uses (the
         # `DirectEdgeCreated` arm and both legs of the 2a-DIRECT descriptor).
         # `relation.src_key`/`tgt_key` are composite FKs into `node_identity`, so
-        # the endpoint must be filed by the label's CANONICAL key —
-        # `Point`/`Session`/`Event` → `node_key`, `Object`/`Subject` → `id`
-        # (`_ENTITY_MATCH_COLUMNS`) — and that is exactly what this call produces,
-        # from the record's own rows, without minting.
+        # the endpoint must be filed by the label's CANONICAL key — for every
+        # node table that is `node_key`, which the schema pins to `id`
+        # (`_ENTITY_MATCH_COLUMNS`) — and that is exactly what this call
+        # produces, from the record's own rows, without minting.
         #
-        # ⛔ A `:Source` target is matched on `node_key` (`id` since #15735)
-        # via the `by_id` arm or labelled pre-#15735 `url` fallback in
-        # `_endpoint_resolution` — never letting an unbound `url` string
-        # match an arbitrary Source `id` column. The graph's twin arm
+        # ⛔ A `:Source` target is matched on `node_key` alone (`id` since
+        # #15735) — never letting an unbound `url` string match an arbitrary
+        # Source column. The graph's twin arm
         # (`resolve_structural_target(by_url=...)`) resolves identically, so one
         # descriptor cannot land two different rows.
         #
@@ -6868,11 +6873,8 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         if scheme == "url" or label == "Source":
             # ⛔ `node_key` ALONE, for a `:Source` (#15702 slice 2). `node_key`
             # IS the `id` (`chk_source_node_key_is_contract_key`), so this is an
-            # exact identity match — and the label's DEFAULT predicate is the
-            # `id` OR `node_key` union (`_ENTITY_MATCH_COLUMNS`), which for a
-            # descriptor carrying a PRE-#15735 url would also be satisfiable by
-            # some row's `id`. One property, no union: a descriptor must not be
-            # able to land two different rows.
+            # exact identity match on the primary key. One property, no union:
+            # a descriptor must not be able to land two different rows.
             return _endpoint_resolution(org_id, graph_id, label, key, alias,
                                         match=("node_key",))
         return _endpoint_resolution(org_id, graph_id, label, key, alias)
@@ -7185,11 +7187,12 @@ def _op_dispatch_statements(
             _state["_aliasText"] = _derived_text
     state = _state
     # The record's identity is the journal `id` — the SAME key the graph fold
-    # matches (`_ENTITY_ID_PROP`). Since #9881 that is also the table's `node_key`
-    # for every label this dispatch reaches; `state.name`/`state.url` remain a
-    # defensive fallback for a LEGACY state record that carries no id (a Source
-    # keys `node_key` on `url`, an Object/Subject row written before the key move
-    # still resolves through its `name` column).
+    # matches (`_ENTITY_ID_PROP`). Since #9881 (`Object`/`Subject`) and #15735
+    # (`Source`) every label this dispatch reaches pins `node_key = id`, so
+    # `_ENTITY_MATCH_COLUMNS` matches the journal id on the indexed `node_key`;
+    # `state.name`/`state.url` remain a defensive fallback for a LEGACY state
+    # record that carries no id (a pre-key-move spelling; a row that no longer
+    # holds that key simply matches 0 rows, a no-op).
     key = (payload.get("id") or payload.get("key")
            or state.get("name") or state.get("url"))
     if not isinstance(key, str) or not key:
@@ -7412,7 +7415,7 @@ def _nested_node_carrier(record: Mapping[str, Any],
 #:     projection one;
 #:   * a `:Source`-anchored `references` (`link_source_to_entity`): the replay
 #:     fold addresses endpoints by sweeping `EPISTEMIC_LABELS` on `p.id`, and a
-#:     `:Source` is url-keyed and outside it. The lane therefore DECLINES to
+#:     `:Source` is not an epistemic label and is outside it. The lane therefore DECLINES to
 #:     journal such a write and WARNs once, with the reason, rather than filing a
 #:     record the journal route cannot replay (`projection/edges.py`,
 #:     `RECORD_ADDRESSABLE_EDGE_LABELS`).
@@ -8235,24 +8238,22 @@ def _epistemic_endpoint(
 
     The probe is the fold's, `s.id = $sid`, over the four tables; first label in
     :data:`_EPISTEMIC_LABELS` order wins. The KEY is each label's canonical one,
-    read from :data:`NODE_TABLES` (`Point`/`Subject`/`Object` → `id`, `Event` →
-    `event_id`), because `relation.src_key`/`tgt_key` are composite FKs into
-    `node_identity` — writing the raw journal id for a Subject would address a
-    phantom identity the hard-delete cascade can never reach (the same defect
-    `_endpoint_resolution` exists to prevent).
+    read from :data:`NODE_TABLES` (`id` for every label — the schema pins
+    `node_key = id`), because `relation.src_key`/`tgt_key` are composite FKs
+    into `node_identity` — writing the raw journal id for a Subject would
+    address a phantom identity the hard-delete cascade can never reach (the
+    same defect `_endpoint_resolution` exists to prevent).
 
-    ⛔ WHICH COLUMN carries `s.id` is per label, and it is NOT always the
-    table's `id` column — :data:`_ENTITY_MATCH_COLUMNS` is the one answer, and
-    this resolver DERIVES from it rather than restating it (a second spelling is
-    how this family drifted onto `event.id` in the first place). Every label here
-    agrees with it (`Point` → `node_key`, `Subject`/`Object` → `id`, `Event` →
-    `node_key`). `Event` is the label where the two DISAGREE and
-    where assuming `id` cost the record the edge: the schema pins
-    `event.node_key = event_id` ``NOT NULL`` (`chk_event_node_key_is_contract_key`)
-    while `event.id` is a plain nullable column, and the dominant
+    ⛔ WHICH COLUMN carries `s.id` is per label — :data:`_ENTITY_MATCH_COLUMNS`
+    is the one answer, and this resolver DERIVES from it rather than restating
+    it (a second spelling is how this family drifted onto `event.id` in the
+    first place). Every label here resolves on `node_key`, the indexed primary
+    key column the schema pins to `id` (`chk_*_node_key_is_contract_key`;
+    `Event` re-pinned by #15734 with `event_id` as a mirrored alias). `Event`
+    is where assuming a non-key column cost the record the edge: the dominant
     `EventRecorded` producers — `mining._make_event` (nested `{eventId: …}`, no
     `id`) and `github_map.issue_to_event`/`pr_to_event` (`eventId` only) — never
-    fill it. The graph still keys such a node `id == eventId`
+    fill the top-level `id`. The graph still keys such a node `id == eventId`
     (`_upsert_event`'s unconditional `props["id"] = eid`, `eid = inner.get("id")
     or inner.get("eventId")`), so the fold's `s.id = $sid` probe matched and
     wrote both edges while an `id`-matching record write filed no `relation` row
@@ -9276,11 +9277,15 @@ def _skos_mutation_statements(
         if table == "source":
             return _source_edit_statements(org_id, graph_id, entity_id, record, col_values, {}, source_position)
         elif table in ("object", "subject"):
-            where_sql = "WHERE org_id = %s AND graph_id = %s AND id = %s"
+            # `node_key` is the indexed primary-key column and the schema pins
+            # `node_key = id` (chk_*_node_key_is_contract_key), so matching the
+            # journal id here uses the index instead of a full Seq Scan on the
+            # unindexed `id` column (#16860).
+            where_sql = "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             where_params = (org_id, graph_id, entity_id)
             src_key_select = (
                 f"SELECT node_key FROM public.{table} "
-                "WHERE org_id = %s AND graph_id = %s AND id = %s"
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             )
             src_params = (org_id, graph_id, entity_id)
         else:
@@ -10680,8 +10685,9 @@ def _identity_evidence(attempted: Any, stored: Any) -> tuple[str, str | None]:
     agreeing coarse key cannot suppress a disagreeing finer one.
 
     Values are BOUNDED (`_ATTRIBUTION_VALUE_LIMIT`): an `id` is caller-chosen
-    (`add_object(..., id=…)`, a source keyed by its URL), and this detail lands
-    on the same log line whose `_record_identity` half bounds the same datum.
+    (`add_object(..., id=…)`, a Source addressed by its URL lookup), and this
+    detail lands on the same log line whose `_record_identity` half bounds the
+    same datum.
     """
     ours, theirs = _identity_pairs(attempted), _identity_pairs(stored)
     if not ours and not theirs:

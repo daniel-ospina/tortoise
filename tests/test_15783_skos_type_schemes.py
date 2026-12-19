@@ -1778,8 +1778,8 @@ def test_p2_resolver_strict_scheme_pref_only_and_seeding_degradation(
 def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """Track B: negative-miss cache avoids repeated graph loads; EntityKindSet keys on id;
-    _apply_one PointRevised resolves pointKind directly."""
+    """Track B: negative-miss cache avoids repeated graph loads; EntityKindSet keys on indexed
+    `node_key` (= id); _apply_one PointRevised resolves pointKind directly."""
     from tortoise.concept_cache import ConceptCache
     from tortoise.projection import FalkorProjection, _apply_one, _live_write_scope
 
@@ -1838,7 +1838,7 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
     finally:
         proj.close()
 
-    # 2. EntityKindSet matches Object/Subject on `id` (distinct from `node_key`) and writes relation
+    # 2. EntityKindSet matches Object/Subject on indexed `node_key` (= id) and writes relation
     kcid = _cid("core:objectTypes", "core:budget")
     obj_eks = rp.mutations_for(
         {
@@ -1851,14 +1851,14 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
         graph_id="g1",
     )
     assert any(
-        "UPDATE public.object SET kind_concept_id = %s WHERE org_id = %s AND graph_id = %s AND id = %s"
+        "UPDATE public.object SET kind_concept_id = %s WHERE org_id = %s AND graph_id = %s AND node_key = %s"
         in s.sql
         and s.params == (kcid, "o1", "g1", "obj_stable_id_1")
         for s in obj_eks
     )
     assert any(
         "INSERT INTO public.relation" in s.sql
-        and "FROM (SELECT node_key FROM public.object WHERE org_id = %s AND graph_id = %s AND id = %s) src"
+        and "FROM (SELECT node_key FROM public.object WHERE org_id = %s AND graph_id = %s AND node_key = %s) src"
         in s.sql
         and "obj_stable_id_1" in s.params
         for s in obj_eks
