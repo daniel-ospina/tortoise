@@ -2086,12 +2086,8 @@ class EmbeddingModel:
             texts, batch_size=batch_size, show_progress_bar=show_progress_bar)
 
 
-#: The ONE word budget every write-side embedder composes within
-#: (:func:`compute_embedding` / :func:`compute_embeddings` default to it, and
-#: ``embed_compose.EMBED_WORD_BUDGET`` imports it rather than restating 512).
-#: #11739 review round 4: a second literal let the composition budget drift above
-#: the encode cap, which would have made the head-kept cut silently discard a
-#: names line the composition had carefully reserved room for.
+#: The ONE word budget every write-side embedder truncates within
+#: (:func:`compute_embedding` / :func:`compute_embeddings` default to it).
 EMBED_WORD_BUDGET = 512
 
 

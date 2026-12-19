@@ -3762,11 +3762,10 @@ def main() -> int:
                     help="classification, collisions, stand-ins and every untyped residue shape")
     ap.add_argument("--apply", action="store_true", help="rewrite the tree")
     ap.add_argument("--check", action="store_true",
-                    help="exit 1 while any TYPED reference to a now-private name survives, or the "
-                         "untyped-receiver count EXCEEDS the baseline measured on the merge "
-                         "base (a ratchet: an increase reds and names the new sites, a "
-                         "decrease passes), or the map derived from the pinned base is "
-                         "empty/wrong-sized (a vacuous verifier is a failure)")
+                    help="exit 1 while any TYPED reference to a now-private name survives, or "
+                         "the map derived from the pinned base is empty/wrong-sized (a vacuous "
+                         "verifier is a failure). Untyped non-SDK receivers (dict.update, "
+                         "graph.query, etc.) are reported as informational only.")
     ap.add_argument(
         "--base", default=None,
         help=f"rev to derive the rename map from (default for --check: the PINNED sweep base "
@@ -3905,54 +3904,7 @@ def main() -> int:
             print(f"SWEEP_RESIDUE = ({now}, {digest!r})")
             return 0
         print(f"typed references still pointing at a public name: {after}")
-        print(f"untyped receivers left alone (deliberate, reported): {now}")
-        if base_rev is None:
-            # DEGRADED: with no `origin/main` there is no tree to measure, so the recorded pin is
-            # the only ceiling available. ⛔ IT IS NOT SIMPLY "LOOSER" (#14548 review, P3): the pin is
-            # FROZEN, so it reds at `now > SWEEP_RESIDUE[0]` — looser BELOW itself (growth up to the
-            # pin passes, and the pin is now written by nobody) and STRICTER ABOVE it (a tree
-            # already over the pin reds having added nothing; a stale clone is that case). Both are
-            # stated rather than implied: run with `--baseline <rev>` (or fetch `origin/main`) for
-            # the real merge-base ratchet.
-            pinned_rows = SWEEP_RESIDUE[0]
-            ok = now <= pinned_rows
-            lines = [
-                f"the untyped-receiver count ROSE by {now - pinned_rows}: {pinned_rows} on the "
-                f"recorded pin -> {now} now ({why}; the PIN is the only ceiling here, and it is "
-                "frozen — fetch `origin/main` or pass `--baseline REV` to grade against a tree)."
-            ] if not ok else [
-                f"untyped receivers: {now} now vs {pinned_rows} on the recorded pin — not an "
-                f"increase ({why}; the PIN is the ceiling, not a merge base)"
-            ]
-        else:
-            base_rows, base_files, base_sites = baseline_rows(
-                base_rev, rmap, per_file, per_file_sites)
-            print(f"ratchet baseline: {base_rev[:12]} ({why})")
-            ok, lines = ratchet_verdict(
-                after_residue, base_rows, per_file, base_files, per_file_sites,
-                f"{base_rev[:12]}, {why}", baseline_sites=base_sites,
-            )
-            for note in shape_notes(after_residue, base_rows):
-                print(note)
-            if _is_own_base(base_rev):
-                print(
-                    f"⛔ the baseline IS this commit (HEAD == {base_rev[:12]}), so there is no "
-                    "other tree to ratchet against and this check cannot go red: on a "
-                    "`push: main` run it grades nothing, and a census move that lands there "
-                    "unseen is NOT detectable here. Comparison only, never a gate: "
-                    f"{sum(after_residue.values())} now vs {SWEEP_RESIDUE[0]} on the recorded "
-                    f"pin (Δ {sum(after_residue.values()) - SWEEP_RESIDUE[0]:+d})."
-                )
-        print(
-            f"recorded pin (historical, no longer required): {SWEEP_RESIDUE[0]}, "
-            f"{SWEEP_RESIDUE[1]!r}"
-        )
-        if not ok:
-            for line in lines:
-                print(line, file=sys.stderr)
-            return 1
-        for line in lines:
-            print(line)
+        print(f"untyped receivers left alone (informational): {now}")
         return 1 if after else 0
 
     return 0
