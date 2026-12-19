@@ -308,7 +308,13 @@ class TestCapWarnings:
 
         assert rows == []
         # The probe deliberately asks for one row over the cap.
-        assert graph.calls[0][1] == {"cap": 2}
+        from tortoise.projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+
+        assert graph.calls[0][1] == {
+            "cap": 2,
+            # #16965 / #3998: the Point BM25 corpus is graded by labels(n).
+            "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS),
+        }
         messages = [r.getMessage() for r in caplog.records
                     if r.name == "tortoise.search_engine"
                     and "corpus_cap" in r.getMessage()]
