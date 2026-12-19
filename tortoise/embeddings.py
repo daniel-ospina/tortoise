@@ -3025,9 +3025,15 @@ def search_points(
 
     sims = doc_vecs_n @ query_vec_n.T
 
+    # #16914: which raw arm produced ``similarity`` — the dense embedder
+    # cosine (``vector``) or the sklearn TF-IDF cosine (``fts``). Fallback
+    # tiers label and floor a hit by the arm that actually scored it.
+    score_arm = "vector" if model is not None else "fts"
     results = []
     for i, sim in enumerate(sims):
-        if sim < threshold:
+        # #16914/#15555: a zero-similarity row is not a match — prune it before
+        # the limit cut so non-matches never pad a page.
+        if sim <= 0.0 or sim < threshold:
             continue
         content = texts[i]
         results.append({
@@ -3035,6 +3041,7 @@ def search_points(
             "content": content,
             "similarity": float(sim),
             "snippet": content[:200] if len(content) > 200 else content,
+            "score_arm": score_arm,
         })
 
     results.sort(key=lambda r: r["similarity"], reverse=True)

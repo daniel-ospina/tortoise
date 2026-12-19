@@ -1693,8 +1693,9 @@ class TestTheMarkerSiteRegisterIsComplete:
         added or moved. The same alias NAME can legitimately appear in two
         modules, so the key is `(module, name)`.
 
-        ⚠️ The bare-name count in `hosted_api.py` is THREE: `list_points`
-        (pre-existing), plus `_paged` and `get_entity_relations` from #14592.
+        ⚠️ The bare-name count in `hosted_api.py` is FOUR: `list_points` has
+        two call sites (its early visibility-return marker and its final
+        page marker), plus `_paged` and `get_entity_relations` from #14592.
         That pair shipped unregistered, and this test is what caught it.
         """
         from collections import Counter
@@ -1702,8 +1703,9 @@ class TestTheMarkerSiteRegisterIsComplete:
         seen = Counter((module, name)
                        for module, _lineno, name, _owner in self._scan())
         assert seen == Counter({
-            # list_points, _paged, get_entity_relations
-            ("tortoise/hosted_api.py", "mark_truncation"): 3,
+            # list_points (early empty-visibility return + final page),
+            # _paged, get_entity_relations
+            ("tortoise/hosted_api.py", "mark_truncation"): 4,
             ("tortoise/hosted_api.py", "_lost_mark"): 1,   # search, outage arm
             ("tortoise/sdk.py", "_mark_truncation"): 2,
             ("tortoise/sdk.py", "_seed_mark"): 1,     # as _seed_mark
