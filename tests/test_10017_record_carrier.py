@@ -635,12 +635,10 @@ def test_an_enriched_capture_journals_no_UNDECLARED_snapshot_key(sdk):
         # snapshot (its text is attested, so the identity stamps ride with it).
         _assert_snapshot_contract(snap, optional={"embeddingText"},
                                  context="an ENRICHED capture")
-        # ⛔ AND THE ENRICHMENT REALLY HAPPENED (#10523 review round 4, P2). A
-        # fixture whose rewrite RAISES is swallowed by the fail-soft arm, which
-        # journals the RAW text under the same key — so "embeddingText is
-        # present" alone passes on an enrichment that never worked, which is the
-        # one failure this leg is positioned to notice.
+        # ⛔ AND THE ENRICHMENT REALLY HAPPENED. `embeddingText` present alone
+        # would pass on a stub that echoed the raw text, so assert the fixture's
+        # distinct prefix actually reached the snapshot.
         assert snap["embeddingText"] != snap["content"], (
-            "the fixture's rewrite degraded to the raw text (the fail-soft arm "
-            "swallowed it), so this leg asserts nothing about enrichment")
+            "the enrich_fn stub degraded to the raw text, so this leg asserts "
+            "nothing about enrichment")
         assert snap["embeddingText"].startswith("ENRICHED "), snap

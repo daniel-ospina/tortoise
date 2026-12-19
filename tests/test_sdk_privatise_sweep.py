@@ -400,11 +400,11 @@ def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
 def test_the_residue_pin_is_a_reading_of_the_whole_set():
     """F6: the residue is still pinned as `(rows, digest)`, a READING of the whole SET.
 
-    ⛔ The COUNT is the gate (the ratchet) and a shape change is REPORTED, not graded — gating on
-    the digest would rebuild the re-pin treadmill, since renaming an innocent receiver moves it
-    without adding a call. What this arm still grades is that the reading exists and that the
-    digest is a function of the SET, so `shape_notes` can name what appeared or vanished: two
-    different shapes with the same number of rows are the case a count cannot see.
+    ⛔ The COUNT is no longer gated (untyped receivers are informational) and a shape change is
+    REPORTED, not graded — gating on the digest would rebuild the re-pin treadmill, since renaming
+    an innocent receiver moves it without adding a call. What this arm still grades is that the
+    reading exists and that the digest is a function of the SET: two different shapes with the
+    same number of rows are the case a count cannot see.
     """
     rows, digest = privatise.SWEEP_RESIDUE
     assert rows > 0, "an unpinned (0, …) residue means the drift arm is a no-op"
