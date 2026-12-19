@@ -3981,18 +3981,22 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
 
 _CLAUSE_SPLIT_PUNCT_RE = re.compile(r"[.;,:!?()\u2014]+|--")
 
+#: Conjunctions that open a NEW clause (so the negator on one side does not
+#: govern the cue on the other). ``and`` is here for the coordinated-clause
+#: shape ("we have NO issues AND SWITCHED to Adyen"); ``nor``/``or`` are NOT
+#: — splitting them would drop the negator the phrase itself carries.
 _CLAUSE_SPLIT_CONJUNCTIONS: frozenset[str] = frozenset({
-    "but", "however", "though", "although", "whereas", "so", "then",
+    "and", "but", "however", "though", "although", "whereas", "so", "then",
     "because", "since", "while", "until", "unless",
 })
 
-#: Auxiliaries/copulas/adverbs that may sit between a cue and post-cue negation
-#: ("the change was not made", "this update has never happened").
-_POST_NEG_AUX: frozenset[str] = frozenset({
-    "be", "is", "are", "was", "were", "been", "being", "am",
-    "have", "has", "had", "having", "do", "does", "did",
-    "will", "would", "can", "could", "should", "may", "might",
-    "must", "still", "yet", "really", "actually",
+#: Determiners that make a cue its clause's SUBJECT — the shape a post-cue
+#: negator needs ("THE CHANGE was not made"). Without one the cue is a verb or
+#: adverb ("we NOW have NO issue") and a following negator is about something
+#: else.
+_CUE_SUBJECT_DETERMINERS: frozenset[str] = frozenset({
+    "the", "a", "an", "this", "that", "these", "those", "any",
+    "his", "her", "its", "their", "our", "my", "your",
 })
 
 #: The negators that flip a reversal cue to "no change".
@@ -4034,16 +4038,26 @@ def _is_active_cue_negator(seq: Sequence[str], k: int) -> bool:
 
 
 def _cue_is_negated(seq: Sequence[str], i: int) -> bool:
-    """A cue at ``seq[i]`` is negated by a same-clause pre- or post-cue negator."""
-    for k in range(max(0, i - 6), i):
-        if _is_active_cue_negator(seq, k):
-            return True
-    j = i + 1
-    steps = 0
-    while j < len(seq) and steps < 3 and seq[j] in _POST_NEG_AUX:
-        j += 1
-        steps += 1
-    return j < len(seq) and _is_active_cue_negator(seq, j)
+    """A cue at ``seq[i]`` is negated within its OWN clause.
+
+    * BEFORE the cue: any negator in the clause ("no major change", "do not
+      expect there to be any meaningful change") — clause-wide, because the
+      modifier between negator and cue is unbounded.
+    * AFTER the cue: only when the cue is the clause's subject (a determiner
+      before it) and a negator follows within three tokens ("the change was
+      not made", "the change was completely not made", "this update never
+      happened").
+
+    Deliberately over-refuses rather than under-refuses: a refused reversal
+    leaves the pair as competing evidence; a missed negation retires a live
+    claim, and there is no un-supersede API (Decision A, #14198).
+    """
+    if any(_is_active_cue_negator(seq, k) for k in range(i)):
+        return True
+    if i == 0 or seq[i - 1] not in _CUE_SUBJECT_DETERMINERS:
+        return False
+    return any(_is_active_cue_negator(seq, k)
+               for k in range(i + 1, min(len(seq), i + 4)))
 
 
 def _has_explicit_reversal(content: object) -> bool:
