@@ -1428,14 +1428,15 @@ def provision_test_user():
         # global control-plane diff, which cannot see a raise before the :Graph
         # row is written and could misattribute a concurrent peer's graph
         # (#14858 review 5 / #16812 review 2).
-        import tortoise.sdk as _sdk_mod
+        from unittest.mock import patch as _mock_patch
+
+        from tortoise.sdk import ulid as _real_ulid
 
         _org_name = f"e2e-{os.urandom(4).hex()}"
         record = {"sdk": sdk, "org_id": None, "namespace": _ns,
                   "graph_name": None, "uri_backed": _uri_backed}
         created.append(record)
 
-        _real_ulid = _sdk_mod.ulid
         _minted_ids: list[str] = []
 
         def _record_ulid() -> str:
@@ -1443,15 +1444,13 @@ def provision_test_user():
             _minted_ids.append(val)
             return val
 
-        _sdk_mod.ulid = _record_ulid
-        try:
-            team = sdk._org_create(_org_name)
-        except BaseException:
-            if _minted_ids:
-                record["graph_name"] = f"org_{_minted_ids[-1]}"
-            raise
-        finally:
-            _sdk_mod.ulid = _real_ulid
+        with _mock_patch("tortoise.sdk.ulid", _record_ulid):
+            try:
+                team = sdk._org_create(_org_name)
+            except BaseException:
+                if _minted_ids:
+                    record["graph_name"] = f"org_{_minted_ids[-1]}"
+                raise
         # The org exists now, so the record can name it — the teardown can then
         # use the product's own cascade instead of only dropping graphs.
         record["org_id"] = team["id"]

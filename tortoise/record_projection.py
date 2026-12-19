@@ -150,6 +150,7 @@ import logging
 import math
 import re
 import threading
+import weakref
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -498,6 +499,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # suppress the creator-only `version`/`externalId` defaults on a stub
     # completion.
     "20261218000000_record_source_stub_completion.sql",
+    # #14712 — the capture intake queue's record home: `public.capture_intake`
+    # carries the accepted-but-unprocessed capture INDEX (staged-body pointer +
+    # fingerprint, never turn text) in Postgres so a graph rebuild/replay cannot
+    # drop an accepted turn. Contributes the table's columns; listed for the
+    # registry closure pinned by `tests/test_9231_record_migrations_trigger.py`.
+    "20261218000100_record_capture_intake.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -599,6 +606,75 @@ TENANT_SCOPE_SQL = (
     " WHERE r.rolname = current_user"
 )
 
+#: The GUC read-back ALONE — the warm-connection verify (#13722 Fix 5.1). The
+#: role posture is a property of the CONNECTION'S ROLE and does not change
+#: between transactions on the same pooled handle, so once a real driver
+#: connection has been verified non-bypassing the posture query is skipped.
+#: The GUC set + read-back STILL run on EVERY transaction so an autocommit
+#: connection or a pooler that dropped the transaction-local setting is
+#: refused exactly as before. Returns ``(tenant,)``.
+TENANT_SCOPE_VERIFY_SQL = (
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant"
+)
+
+#: Per-CONNECTION role posture cache (#13722 Fix 5.1): raw driver connection →
+#: ``bypassing`` boolean. Weak-keyed so a closed connection's entry disappears
+#: with it, and explicitly invalidated when the pool discards/resets a handle
+#: (`record_projection.invalidate_role_posture`). Only real driver connections
+#: are cached — a unit-test double's posture is answered by its own fake and is
+#: never memoized across tests (which would let one test's fake posture leak
+#: into the next replay pin that expects the full TENANT_SCOPE_SQL statement).
+_ROLE_POSTURE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+_ROLE_POSTURE_CACHE_LOCK = threading.Lock()
+
+
+def _raw_connection(conn: Any) -> Any:
+    """Unwrap the pool/proxy layer to the driver's own connection object."""
+    seen: set[int] = set()
+    current = conn
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        inner = None
+        for attr in ("_raw", "_conn", "connection"):
+            candidate = getattr(current, attr, None)
+            if (candidate is not None and candidate is not current
+                    and not isinstance(candidate, (str, bytes))):
+                inner = candidate
+                break
+        if inner is None:
+            break
+        current = inner
+    return current
+
+
+def _posture_cache_eligible(raw: Any) -> bool:
+    """Only a REAL driver connection's posture is cached.
+
+    A unit-test double is not a session whose role can be memoized safely — its
+    fake cursor answers `TENANT_SCOPE_SQL` and its tests pin that statement's
+    presence per replay. Checking the type's module needs no driver import (the
+    PGlite drill and every DB-free pin stay stdlib-only).
+    """
+    module = type(raw).__module__ or ""
+    return module.startswith(("psycopg2", "psycopg"))
+
+
+def invalidate_role_posture(conn: Any) -> None:
+    """Drop a connection's cached role posture (on pool discard/reset).
+
+    Best-effort and never raises: the pool's close/reset paths must never fail
+    because a cache entry could not be evicted.
+    """
+    try:
+        raw = _raw_connection(conn)
+        if raw is None:
+            return
+        with _ROLE_POSTURE_CACHE_LOCK:
+            _ROLE_POSTURE_CACHE.pop(raw, None)
+    except Exception:
+        pass
+
+
 #: Where the schema lives when this module is INSTALLED rather than checked out.
 #: `supabase/migrations` is mapped into the wheel as the `tortoise.
 #: record_migrations` package (`pyproject.toml` `package-dir`), so a wheel has
@@ -647,6 +723,11 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation tables.
     "concept_scheme",
     "concept",
+    # #14712 — the capture intake queue's durable record table. NOT a node
+    # table: it holds the queue row (staged-body pointer + fingerprint) for one
+    # accepted-but-unprocessed capture. Listed here so the dump/restore, the RLS
+    # posture read, the pre-backup counts and `table_columns()` all know it.
+    "capture_intake",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
@@ -8524,6 +8605,283 @@ def mutations_for(
     ]
 
 
+def _skos_scheme_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[str, str, str, str, str, str, str, Any]:
+    """Validate a ``ConceptSchemeUpserted`` record and return its INSERT row.
+
+    Shared by the single-record projection and the batched seed path (#13722)
+    so the two cannot drift on validation or on the bound values.
+    """
+    from tortoise.concept_cache import VALID_GOVERNANCE_MODES, VALID_SCHEME_ROLES
+    from tortoise.ids import deterministic_scheme_id
+
+    slug = record.get("slug")
+    if not isinstance(slug, str) or not slug.strip():
+        raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'slug'")
+    sid = record.get("id") or deterministic_scheme_id(slug)
+    if not isinstance(sid, str) or not sid.strip():
+        raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'id'")
+    role = record.get("role") or "topic"
+    if role not in VALID_SCHEME_ROLES:
+        raise RecordProjectionError(f"ConceptSchemeUpserted invalid role {role!r}")
+    gov = record.get("governance_mode") or record.get("governanceMode") or "open"
+    if gov not in VALID_GOVERNANCE_MODES:
+        raise RecordProjectionError(
+            f"ConceptSchemeUpserted invalid governance_mode {gov!r}"
+        )
+    title = record.get("title") or slug
+    desc = record.get("description")
+    return (org_id, graph_id, sid, slug, role, gov, str(title), desc)
+
+
+def _skos_concept_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[tuple[str, str, str], tuple[Any, ...]]:
+    """Validate a ``ConceptCreated`` record and return both INSERT rows.
+
+    Returns ``(node_identity_params, concept_params)`` — the same two tuples
+    :func:`_skos_mutation_statements` binds, shared with the batched seed path
+    (#13722).
+    """
+    from tortoise.concept_cache import VALID_CONCEPT_ORIGINS, VALID_CONCEPT_STATUSES
+    from tortoise.ids import concept_id_for_origin
+
+    scheme_id = record.get("scheme_id") or record.get("schemeId")
+    slug = record.get("slug")
+    origin = record.get("origin") or "runtime"
+    scheme_slug = record.get("scheme_slug") or record.get("schemeSlug") or ""
+    if not isinstance(scheme_id, str) or not scheme_id.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'scheme_id'")
+    if not isinstance(slug, str) or not slug.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'slug'")
+    if origin not in VALID_CONCEPT_ORIGINS:
+        raise RecordProjectionError(f"ConceptCreated invalid origin {origin!r}")
+    cid = record.get("id")
+    if not cid and isinstance(scheme_slug, str) and scheme_slug.strip():
+        cid = concept_id_for_origin(origin, scheme_slug, slug)
+    if not isinstance(cid, str) or not cid.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'id'")
+    pref_label = record.get("pref_label") or record.get("prefLabel") or slug
+    if not isinstance(pref_label, str) or not pref_label.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'pref_label'")
+    status = record.get("status") or "live"
+    if status not in VALID_CONCEPT_STATUSES:
+        raise RecordProjectionError(f"ConceptCreated invalid status {status!r}")
+    raw_alts = record.get("alt_labels", record.get("altLabels", []))
+    if isinstance(raw_alts, str):
+        alts = [raw_alts.strip()] if raw_alts.strip() else []
+    elif isinstance(raw_alts, Sequence):
+        alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
+    else:
+        alts = []
+    definition = record.get("definition")
+    pack_id = record.get("pack_id") or record.get("packId")
+    raw_beh = record.get("behavior")
+    beh = raw_beh if isinstance(raw_beh, Mapping) else {}
+    emb = record.get("embedding")
+    emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
+    scope_note = record.get("scope_note", record.get("scopeNote"))
+    sup_by = record.get("superseded_by") or record.get("supersededBy")
+    sup_at = record.get("superseded_at") or record.get("supersededAt")
+    known_keys = {
+        "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+        "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
+        "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
+        "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
+        "status", "origin", "pack_id", "packId", "behavior", "embedding",
+        "superseded_by", "supersededBy", "superseded_at", "supersededAt",
+    }
+    tail = {k: v for k, v in record.items() if k not in known_keys}
+    if isinstance(scope_note, str):
+        tail["scope_note"] = scope_note
+    behavior_json = json.dumps(dict(beh))
+    return (
+        (org_id, graph_id, cid),
+        (
+            org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
+            json.dumps(alts), definition, status, origin, pack_id,
+            behavior_json, emb_json, sup_by, sup_at,
+            json.dumps(tail),
+        ),
+    )
+
+
+def _skos_link_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[str, str, str, str]:
+    """Validate a ``ConceptLinked`` record and return its relation row.
+
+    Returns ``(rel_type, props_json, src_id, tgt_id)`` — shared with the
+    batched seed path (#13722).
+    """
+    from tortoise.concept_cache import SKOS_REL_TYPES
+
+    src_id = record.get("src_id") or record.get("srcId") or record.get("src")
+    tgt_id = record.get("tgt_id") or record.get("tgtId") or record.get("tgt")
+    rel_type = record.get("rel_type") or record.get("edge_type") or record.get("relType")
+    if not isinstance(src_id, str) or not src_id.strip():
+        raise RecordProjectionError("ConceptLinked requires non-empty 'src_id'")
+    if not isinstance(tgt_id, str) or not tgt_id.strip():
+        raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
+    if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
+        raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
+    known = _RECORD_ONLY_KEYS | set(JOURNAL_ENVELOPE_KEYS) | {
+        "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+        "rel_type", "edge_type", "relType", "props",
+        "actor_user_id", "embedding",
+    }
+    tail: dict[str, Any] = {}
+    raw_props = record.get("props")
+    if isinstance(raw_props, Mapping):
+        for k, v in raw_props.items():
+            if isinstance(k, str) and k not in known and v is not None:
+                tail[k] = v
+    for k, v in record.items():
+        if isinstance(k, str) and k not in known and v is not None:
+            tail[k] = v
+    return (rel_type, json.dumps(tail), src_id, tgt_id)
+
+
+#: Max rows per batched SKOS seed relation INSERT (#13722). Kept small so the
+#: ``prevent_broader_cycle`` trigger's per-row recursive ancestor walk stays well
+#: under ``PROVISION_STATEMENT_TIMEOUT_MS`` (3000 ms) even on a cold cache.
+SKOS_SEED_LINK_CHUNK = 32
+
+_SKOS_SEED_EVENT_TYPES = frozenset({
+    "ConceptSchemeUpserted",
+    "ConceptCreated",
+    "ConceptLinked",
+})
+
+
+def skos_seed_statements(
+    events: Sequence[Mapping[str, Any]], *, org_id: str, graph_id: str,
+) -> list[Statement] | None:
+    """Batched per-table ``unnest(...)`` statements for a SKOS seed event list.
+
+    Returns ``None`` when *events* contains any type this batched path does not
+    own, so the caller falls back to the per-event :func:`replay` path and the
+    exact ordering/semantics of arbitrary SKOS mutation streams are unchanged.
+
+    The row validation and parameter building are the SAME helpers the single
+    record path uses (:func:`_skos_scheme_row`, :func:`_skos_concept_row`,
+    :func:`_skos_link_row`), so a batched seed and a per-event replay cannot
+    drift. ``ConceptLinked`` rows are chunked at :data:`SKOS_SEED_LINK_CHUNK`
+    per statement; the inner joins on ``public.concept`` preserve the
+    missing-endpoint-no-row semantics of the single-row statement.
+    """
+    if not events or any(ev.get("type") not in _SKOS_SEED_EVENT_TYPES
+                         for ev in events):
+        return None
+
+    scheme_rows: list[tuple[Any, ...]] = []
+    concept_node_rows: list[tuple[str, str, str]] = []
+    concept_rows: list[tuple[Any, ...]] = []
+    link_rows: list[tuple[str, str, str, str]] = []
+    for ev in events:
+        ev_type = ev.get("type")
+        if ev_type == "ConceptSchemeUpserted":
+            scheme_rows.append(_skos_scheme_row(org_id, graph_id, ev))
+        elif ev_type == "ConceptCreated":
+            node_params, concept_params = _skos_concept_row(org_id, graph_id, ev)
+            concept_node_rows.append(node_params)
+            concept_rows.append(concept_params)
+        else:
+            link_rows.append(_skos_link_row(org_id, graph_id, ev))
+
+    statements: list[Statement] = []
+    if scheme_rows:
+        cols = list(zip(*scheme_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.concept_scheme "
+            "(org_id, graph_id, id, slug, role, governance_mode, title, description) "
+            "SELECT t.org_id, t.graph_id, t.id, t.slug, t.role, "
+            "t.governance_mode, t.title, t.description "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, id, slug, role, governance_mode, title, description) "
+            "ON CONFLICT (org_id, graph_id, id) DO UPDATE SET "
+            "slug = EXCLUDED.slug, role = EXCLUDED.role, "
+            "governance_mode = EXCLUDED.governance_mode, "
+            "title = EXCLUDED.title, "
+            "description = COALESCE(EXCLUDED.description, public.concept_scheme.description), "
+            "updated_at = now()",
+            tuple(list(col) for col in cols),
+        ))
+
+    if concept_node_rows:
+        node_cols = list(zip(*concept_node_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.node_identity "
+            "(org_id, graph_id, node_label, node_key) "
+            "SELECT t.org_id, t.graph_id, 'Concept', t.node_key "
+            "FROM unnest(%s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, node_key) "
+            "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
+            tuple(list(col) for col in node_cols),
+        ))
+
+    if concept_rows:
+        concept_cols = list(zip(*concept_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.concept "
+            "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label, "
+            "alt_labels, definition, status, origin, pack_id, behavior, "
+            "embedding, superseded_by, superseded_at, props) "
+            "SELECT t.org_id, t.graph_id, t.node_key, t.id, t.scheme_id, "
+            "t.slug, t.pref_label, t.alt_labels::jsonb, t.definition, "
+            "t.status, t.origin, t.pack_id, t.behavior::jsonb, "
+            "t.embedding::jsonb, t.superseded_by, "
+            "t.superseded_at::timestamptz, t.props::jsonb "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, node_key, id, scheme_id, slug, "
+            "pref_label, alt_labels, definition, status, origin, pack_id, "
+            "behavior, embedding, superseded_by, superseded_at, props) "
+            "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
+            "scheme_id = EXCLUDED.scheme_id, slug = EXCLUDED.slug, "
+            "pref_label = EXCLUDED.pref_label, alt_labels = EXCLUDED.alt_labels, "
+            "status = EXCLUDED.status, origin = EXCLUDED.origin, "
+            "behavior = CASE WHEN EXCLUDED.behavior = '{}'::jsonb "
+            "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
+            "definition = COALESCE(EXCLUDED.definition, public.concept.definition), "
+            "pack_id = COALESCE(EXCLUDED.pack_id, public.concept.pack_id), "
+            "embedding = COALESCE(EXCLUDED.embedding, public.concept.embedding), "
+            "superseded_by = COALESCE(EXCLUDED.superseded_by, public.concept.superseded_by), "
+            "superseded_at = COALESCE(EXCLUDED.superseded_at, public.concept.superseded_at), "
+            "props = public.concept.props || EXCLUDED.props, updated_at = now()",
+            tuple(list(col) for col in concept_cols),
+        ))
+
+    for start in range(0, len(link_rows), SKOS_SEED_LINK_CHUNK):
+        chunk = link_rows[start:start + SKOS_SEED_LINK_CHUNK]
+        rel_types, props, src_ids, tgt_ids = zip(*chunk, strict=True)
+        statements.append(Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT %s, %s, t.rel_type, 'Concept', src.node_key, 'Concept', "
+            "tgt.node_key, 0, t.props::jsonb "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) "
+            "AS t(rel_type, props, src_id, tgt_id) "
+            "JOIN public.concept src "
+            "  ON src.org_id = %s AND src.graph_id = %s AND src.node_key = t.src_id "
+            "JOIN public.concept tgt "
+            "  ON tgt.org_id = %s AND tgt.graph_id = %s AND tgt.node_key = t.tgt_id "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
+            (
+                org_id, graph_id,
+                list(rel_types), list(props), list(src_ids), list(tgt_ids),
+                org_id, graph_id, org_id, graph_id,
+            ),
+        ))
+
+    return statements
+
+
 def _skos_mutation_statements(
     org_id: str,
     graph_id: str,
@@ -8534,32 +8892,11 @@ def _skos_mutation_statements(
 ) -> list[Statement]:
     """Emit SQL statements for a SKOS ConceptScheme / Concept / ConceptLinked / TAGGED event."""
     from tortoise.concept_cache import (
-        SKOS_REL_TYPES,
         TOPIC_ENTITY_LABELS,
-        VALID_CONCEPT_ORIGINS,
         VALID_CONCEPT_STATUSES,
-        VALID_GOVERNANCE_MODES,
-        VALID_SCHEME_ROLES,
     )
-    from tortoise.ids import concept_id_for_origin, deterministic_scheme_id
 
     if action == "upsert_scheme":
-        slug = record.get("slug")
-        if not isinstance(slug, str) or not slug.strip():
-            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'slug'")
-        sid = record.get("id") or deterministic_scheme_id(slug)
-        if not isinstance(sid, str) or not sid.strip():
-            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'id'")
-        role = record.get("role") or "topic"
-        if role not in VALID_SCHEME_ROLES:
-            raise RecordProjectionError(f"ConceptSchemeUpserted invalid role {role!r}")
-        gov = record.get("governance_mode") or record.get("governanceMode") or "open"
-        if gov not in VALID_GOVERNANCE_MODES:
-            raise RecordProjectionError(
-                f"ConceptSchemeUpserted invalid governance_mode {gov!r}"
-            )
-        title = record.get("title") or slug
-        desc = record.get("description")
         return [Statement(
             "INSERT INTO public.concept_scheme "
             "(org_id, graph_id, id, slug, role, governance_mode, title, description) "
@@ -8570,58 +8907,11 @@ def _skos_mutation_statements(
             "title = EXCLUDED.title, "
             "description = COALESCE(EXCLUDED.description, public.concept_scheme.description), "
             "updated_at = now()",
-            (org_id, graph_id, sid, slug, role, gov, str(title), desc),
+            _skos_scheme_row(org_id, graph_id, record),
         )]
 
     if action == "upsert_concept":
-        scheme_id = record.get("scheme_id") or record.get("schemeId")
-        slug = record.get("slug")
-        origin = record.get("origin") or "runtime"
-        scheme_slug = record.get("scheme_slug") or record.get("schemeSlug") or ""
-        if not isinstance(scheme_id, str) or not scheme_id.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'scheme_id'")
-        if not isinstance(slug, str) or not slug.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'slug'")
-        if origin not in VALID_CONCEPT_ORIGINS:
-            raise RecordProjectionError(f"ConceptCreated invalid origin {origin!r}")
-        cid = record.get("id")
-        if not cid and isinstance(scheme_slug, str) and scheme_slug.strip():
-            cid = concept_id_for_origin(origin, scheme_slug, slug)
-        if not isinstance(cid, str) or not cid.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'id'")
-        pref_label = record.get("pref_label") or record.get("prefLabel") or slug
-        if not isinstance(pref_label, str) or not pref_label.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'pref_label'")
-        status = record.get("status") or "live"
-        if status not in VALID_CONCEPT_STATUSES:
-            raise RecordProjectionError(f"ConceptCreated invalid status {status!r}")
-        raw_alts = record.get("alt_labels", record.get("altLabels", []))
-        if isinstance(raw_alts, str):
-            alts = [raw_alts.strip()] if raw_alts.strip() else []
-        elif isinstance(raw_alts, Sequence):
-            alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
-        else:
-            alts = []
-        definition = record.get("definition")
-        pack_id = record.get("pack_id") or record.get("packId")
-        raw_beh = record.get("behavior")
-        beh = raw_beh if isinstance(raw_beh, Mapping) else {}
-        emb = record.get("embedding")
-        emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
-        scope_note = record.get("scope_note", record.get("scopeNote"))
-        sup_by = record.get("superseded_by") or record.get("supersededBy")
-        sup_at = record.get("superseded_at") or record.get("supersededAt")
-        known_keys = {
-            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
-            "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
-            "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
-            "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
-            "status", "origin", "pack_id", "packId", "behavior", "embedding",
-            "superseded_by", "supersededBy", "superseded_at", "supersededAt",
-        }
-        tail = {k: v for k, v in record.items() if k not in known_keys}
-        if isinstance(scope_note, str):
-            tail["scope_note"] = scope_note
+        node_params, concept_params = _skos_concept_row(org_id, graph_id, record)
         _coalesce_assigns = ", ".join(
             f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
             for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
@@ -8642,13 +8932,12 @@ def _skos_mutation_statements(
         # exactly what the INSERT binds in the omission case; it also removes the
         # inverse divergence the same review measured (an explicit `{}` clearing the
         # column while the graph kept its value — now neither store clears).
-        behavior_json = json.dumps(dict(beh))
         return [
             Statement(
                 "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
                 "VALUES (%s, %s, 'Concept', %s) "
                 "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
-                (org_id, graph_id, cid),
+                node_params,
             ),
             Statement(
                 "INSERT INTO public.concept "
@@ -8664,12 +8953,7 @@ def _skos_mutation_statements(
                 "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
                 f"{_coalesce_assigns}, "
                 "props = public.concept.props || EXCLUDED.props, updated_at = now()",
-                (
-                    org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
-                    json.dumps(alts), definition, status, origin, pack_id,
-                    behavior_json, emb_json, sup_by, sup_at,
-                    json.dumps(tail),
-                ),
+                concept_params,
             ),
         ]
 
@@ -8886,29 +9170,7 @@ def _skos_mutation_statements(
         return stmts
 
     if action == "link_concept":
-        src_id = record.get("src_id") or record.get("srcId") or record.get("src")
-        tgt_id = record.get("tgt_id") or record.get("tgtId") or record.get("tgt")
-        rel_type = record.get("rel_type") or record.get("edge_type") or record.get("relType")
-        if not isinstance(src_id, str) or not src_id.strip():
-            raise RecordProjectionError("ConceptLinked requires non-empty 'src_id'")
-        if not isinstance(tgt_id, str) or not tgt_id.strip():
-            raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
-        if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
-            raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
-        known = _RECORD_ONLY_KEYS | set(JOURNAL_ENVELOPE_KEYS) | {
-            "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
-            "rel_type", "edge_type", "relType", "props",
-            "actor_user_id", "embedding",
-        }
-        tail: dict[str, Any] = {}
-        raw_props = record.get("props")
-        if isinstance(raw_props, Mapping):
-            for k, v in raw_props.items():
-                if isinstance(k, str) and k not in known and v is not None:
-                    tail[k] = v
-        for k, v in record.items():
-            if isinstance(k, str) and k not in known and v is not None:
-                tail[k] = v
+        rel_type, props_json, src_id, tgt_id = _skos_link_row(org_id, graph_id, record)
         return [Statement(
             "INSERT INTO public.relation "
             "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
@@ -8920,7 +9182,7 @@ def _skos_mutation_statements(
             "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
             "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
             (
-                org_id, graph_id, rel_type, json.dumps(tail),
+                org_id, graph_id, rel_type, props_json,
                 org_id, graph_id, src_id,
                 org_id, graph_id, tgt_id,
             ),
@@ -10793,7 +11055,10 @@ class ReplayReport:
                 f"record mutations ({len(self.no_effects)} declared no-op)")
 
 
-def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
+_ROLE_POSTURE_MISSING = object()
+
+
+def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[str, Any]:
     """Set the tenant GUC transaction-locally, then VERIFY the whole scope.
 
     Two properties, one place, because a caller that had to remember either
@@ -10807,31 +11072,64 @@ def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
       review cycle 2): a bypassing DSN satisfies every other check and
       evaluated no tenancy predicate at all.
 
+    Returns ``{tenant, bypassing}``. On a REAL driver connection whose
+    non-bypassing role posture was verified before, the role posture query is
+    skipped (Fix 5.1) — but the GUC is STILL set and read back on every
+    transaction, so an autocommit/pooler-dropped setting is refused exactly as
+    before.
+
     Raises :class:`RecordProjectionError` on either, BEFORE a single plan
     statement — or, on the read path, a single row — is touched. A failure here
     is a misconfiguration to refuse, not a degraded mode to continue in.
     """
     cursor.execute(TENANT_GUC_SQL, (org_id,))
-    # One round trip for both halves: the GUC read-back and the role posture.
-    cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
-    row = cursor.fetchone()
-    if not row:
-        raise RecordProjectionError(
-            "the record's scope could not be verified — the read-back returned "
-            "no row, so neither the tenant GUC nor the connecting role's "
-            "posture could be read. An unverifiable role is not a verified "
-            "one: refusing rather than assuming the connection is "
-            "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
-            "#7879, and #9600 review cycle 2)")
-    # The row is positional on a plain cursor and mapping-shaped on a
-    # `RealDict` one — `read_record_view` advertises both shapes (its `_rows()`
-    # handles `Mapping`), so unpacking this by index alone would raise
-    # `KeyError: 0` on the read door before its first SELECT. Both columns are
-    # aliased (`tenant`, `bypassing`) so the mapping form is readable.
-    if isinstance(row, Mapping):
-        applied, bypassing = row["tenant"], row["bypassing"]
+    raw = _raw_connection(conn) if conn is not None else None
+    cacheable = raw is not None and _posture_cache_eligible(raw)
+    cached: Any = _ROLE_POSTURE_MISSING
+    if cacheable:
+        with _ROLE_POSTURE_CACHE_LOCK:
+            cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
+    if cached is not _ROLE_POSTURE_MISSING:
+        # Warm real connection: verify the GUC, reuse posture.
+        cursor.execute(TENANT_SCOPE_VERIFY_SQL)
+        row = cursor.fetchone()
+        if not row:
+            raise RecordProjectionError(
+                "the record's scope could not be verified — the read-back returned "
+                "no row, so the tenant GUC could not be read. Refusing rather "
+                "than assuming the connection is scoped (RLS is the record's "
+                "tenancy boundary, R6 / epic #7879, #9600 review cycle 1)")
+        if isinstance(row, Mapping):
+            applied = row.get("tenant")
+        else:
+            applied = row[0] if len(row) > 0 else None
+        bypassing = cached
     else:
-        applied, bypassing = row[0], row[1]
+        # Cold/unknown connection: one round trip for GUC read-back and role
+        # posture together.
+        cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+        row = cursor.fetchone()
+        if not row:
+            raise RecordProjectionError(
+                "the record's scope could not be verified — the read-back returned "
+                "no row, so neither the tenant GUC nor the connecting role's "
+                "posture could be read. An unverifiable role is not a verified "
+                "one: refusing rather than assuming the connection is "
+                "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
+                "#7879, and #9600 review cycle 2)")
+        # The row is positional on a plain cursor and mapping-shaped on a
+        # `RealDict` one — `read_record_view` advertises both shapes (its `_rows()`
+        # handles `Mapping`), so unpacking this by index alone would raise
+        # `KeyError: 0` on the read door before its first SELECT. Both columns are
+        # aliased (`tenant`, `bypassing`) so the mapping form is readable.
+        if isinstance(row, Mapping):
+            applied, bypassing = row["tenant"], row["bypassing"]
+        else:
+            applied = row[0]
+            bypassing = row[1] if len(row) > 1 else None
+        if bypassing is False and cacheable:
+            with _ROLE_POSTURE_CACHE_LOCK:
+                _ROLE_POSTURE_CACHE[raw] = False
     if str(applied) != str(org_id):
         raise RecordProjectionError(
             f"the tenant GUC {TENANT_GUC!r} is {applied!r} after setting it to "
@@ -10857,6 +11155,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
             '(docs/infra-runbook.md -> "The record\'s connecting role"); '
             "refusing rather than applying a replay that cannot be scoped "
             "(#9600 review cycle 2)")
+    return {"tenant": applied, "bypassing": bypassing}
 
 
 def scope_connection(conn: Any, org_id: str) -> Any:
@@ -10877,7 +11176,7 @@ def scope_connection(conn: Any, org_id: str) -> Any:
     Returns the cursor it used, so a caller continues on the same handle.
     """
     cursor = conn.cursor()
-    _apply_tenant_scope(cursor, org_id)
+    _apply_tenant_scope(cursor, org_id, conn=conn)
     return cursor
 
 
@@ -11908,18 +12207,19 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                                 JournalPositionCollision)):
             setattr(exc, PLAN_BUILD_PHASE_ATTR, True)
         raise
-    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, before any
-    # statement: the allocator's "allocation order = commit order" is a READ
-    # COMMITTED property, and under REPEATABLE READ/SERIALIZABLE the counter's
-    # blocked UPDATE raises 40001 with no retry on this path. Reading
-    # `transaction_isolation` anywhere else would answer about a DIFFERENT
-    # transaction than the one about to allocate.
+    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, BEFORE the
+    # tenant scope (the order is pinned: an isolation refusal must not first
+    # execute set_config/pg_roles), and before any PLAN statement: the
+    # allocator's "allocation order = commit order" is a READ COMMITTED
+    # property, and under REPEATABLE READ/SERIALIZABLE the counter's blocked
+    # UPDATE raises 40001 with no retry on this path.
     if allocate:
         ra.require_read_committed(conn)
     # The tenant, before anything it scopes. NOT part of `plan`: the plan stays
     # the pure journal→record declaration, and this statement is the session
     # context the plan is applied in — plus the role gate that decides whether
-    # the context can mean anything at all.
+    # the context can mean anything at all. Installed through the one public
+    # `scope_connection` seam so both record doors share it (#9600).
     cursor = scope_connection(conn, org_id)
     # ⛔ AN ENUMERATED REPLAY ASKS FIRST WHETHER THE COUNTER HAS ALREADY ISSUED
     # THIS GRAPH'S POSITIONS (#9190). `position=False` writes no position row and
@@ -12077,6 +12377,52 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         session.persisted = True
                         break
     return report
+
+
+def apply_skos_seed_events(
+    events: Sequence[Mapping[str, Any]], conn: Any, *,
+    org_id: str = "", graph_id: str = "",
+) -> int:
+    """Apply a SKOS seed event list, batched per table (#13722).
+
+    The seed path emits hundreds of deterministic scheme/concept/link events in
+    one transaction; replaying them as one statement per event cost ~500 round
+    trips and held the write path's lock for ~29 s p50 under an RPC convoy. The
+    three seed event types are instead emitted as per-table ``unnest(...)``
+    ``INSERT ... ON CONFLICT DO UPDATE`` statements (:func:`skos_seed_statements`),
+    which preserves the single-record semantics while collapsing the round trips.
+
+    Any event list containing another type falls back to the per-event
+    :func:`replay` unchanged, so arbitrary SKOS mutation streams keep their exact
+    ordering and semantics. This function neither commits nor rolls back — the
+    caller owns the transaction, exactly like :func:`replay`.
+    """
+    event_list = list(events)
+    if not event_list:
+        return 0
+    statements = skos_seed_statements(
+        event_list, org_id=org_id, graph_id=graph_id)
+    if statements is None:
+        replay(event_list, conn, org_id=org_id, graph_id=graph_id, position=False)
+        return len(event_list)
+    cursor = scope_connection(conn, org_id)
+    try:
+        total = len(statements)
+        for index, statement in enumerate(statements, start=1):
+            try:
+                cursor.execute(statement.sql, statement.params)
+            except Exception as exc:
+                raise RecordStatementError(
+                    _failure_line(
+                        _statement_attribution(statement, index, total),
+                        _driver_fault(exc),
+                    )
+                ) from exc
+    finally:
+        close = getattr(cursor, "close", None)
+        if callable(close):
+            close()
+    return len(event_list)
 
 
 #: Distinguishes the journal-position write from the record's own mutations,

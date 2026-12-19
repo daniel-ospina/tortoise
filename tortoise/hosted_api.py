@@ -2636,6 +2636,9 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     IntakeStoreUnavailable as _IntakeStoreUnavailable,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    RecordIntakeStore as _RecordIntakeStore,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     StagedBodyUnavailable as _StagedBodyUnavailable,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
@@ -2852,9 +2855,57 @@ def _graph_query_seam(proj):
     return proj.g.query
 
 
+def _capture_intake_record_dsn() -> str | None:
+    """The armed record DSN for the intake store, or None when unarmed.
+
+    Resolution is the record's own (`record_writer.record_dsn`): unset/blank ⇒
+    unarmed ⇒ the graph store keeps serving graph-only deployments unchanged.
+    A configured-but-malformed DSN is a misconfiguration, not "unarmed" — it is
+    normalised to `IntakeStoreUnavailable` so the door fails closed instead of
+    silently writing accepted turns to the cache a rebuild drops (#14712).
+    """
+    from tortoise import record_writer
+
+    try:
+        return record_writer.record_dsn()
+    except Exception as exc:  # noqa: BLE001, RUF100 - ONE fault class for callers
+        raise _IntakeStoreUnavailable(
+            f"capture intake record DSN is unusable: {type(exc).__name__}"
+        ) from exc
+
+
+def _capture_intake_record_armed() -> bool:
+    """True when the Postgres record is armed for the intake queue."""
+    return _capture_intake_record_dsn() is not None
+
+
+def _capture_intake_store_for_proj(proj):
+    """The intake store for this projection: RECORD when armed, else GRAPH.
+
+    `RecordIntakeStore` is selected only on an armed record deployment and
+    requires the projection's bound `(org_id, graph_id)` tenant (RLS scope).
+    An unarmed deployment keeps `GraphIntakeStore` byte-for-byte (#14712).
+    """
+    dsn = _capture_intake_record_dsn()
+    if dsn is None:
+        return _GraphIntakeStore(_graph_query_seam(proj))
+    from tortoise import record_writer
+
+    tenant = getattr(proj, "_record_tenant", None)
+    if not record_writer.is_usable_tenant(tenant):
+        tenant = record_writer.record_tenant_effective(tenant)
+    if not record_writer.is_usable_tenant(tenant):
+        raise _IntakeStoreUnavailable(
+            "capture intake record store unavailable: the record is armed but "
+            "no (org_id, graph_id) record tenant is bound to this projection"
+        )
+    return _RecordIntakeStore(org_id=str(tenant[0]), graph_id=str(tenant[1]),
+                              dsn=dsn)
+
+
 def _capture_intake_for_proj(proj) -> _CaptureIntakeQueue:
     """A queue over THIS tenant's index. Cheap: the store holds no handle."""
-    return _CaptureIntakeQueue(store=_GraphIntakeStore(_graph_query_seam(proj)),
+    return _CaptureIntakeQueue(store=_capture_intake_store_for_proj(proj),
                               counters=_CAPTURE_INTAKE_COUNTERS,
                               stage_root=_capture_intake_stage_root)
 
@@ -2882,16 +2933,31 @@ def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     """
     name = org.get(_INTAKE_GRAPH_NAME_KEY)
     if name:
+        # Resolve the arming probe BEFORE constructing the SDK: a malformed
+        # TORTOISE_RECORD_DSN raises IntakeStoreUnavailable here, and a probe
+        # after `_make_sdk` would leak the handle the caller never receives.
+        armed = _capture_intake_record_armed()
         sdk = _make_sdk(graph_name=str(name))
-        # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1).
-        # `_make_sdk` alone leaves the SDK with NO record tenant, so on an armed
-        # hosted box every write a drain makes is refused `no_tenant`: the turn
-        # lands in FalkorDB and never in the Postgres system of record — the
-        # half-write STORAGE-ARCHITECTURE §2.0 forbids. The ids it binds from are
-        # the ACCEPTING REQUEST's own resolution, carried in the envelope
-        # (`graph_id`, `default_graph_id`) — never a credential, and never a
-        # second resolver running without one.
-        _bind_record_tenant(sdk, org)
+        # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1,
+        # #14712). `_make_sdk` alone leaves the SDK with NO record tenant, so on
+        # an armed hosted box every write a drain makes is refused `no_tenant`:
+        # the turn lands in FalkorDB and never in the Postgres system of record
+        # — the half-write STORAGE-ARCHITECTURE §2.0 forbids. The ids it binds
+        # from are the ACCEPTING REQUEST's own resolution, carried in the
+        # envelope (`graph_id`, `default_graph_id`) — never a credential, and
+        # never a second resolver running without one.
+        #
+        # ⛔ ONLY WHEN THE RECORD IS ARMED. An unarmed graph-only deployment must
+        # stay byte-identical: binding `_record_tenant` there would change SDK
+        # state (and read-tenant attribution) on a deployment that has no record
+        # at all.
+        if armed:
+            try:
+                _bind_record_tenant(sdk, org)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    sdk.close()
+                raise
         return sdk
     return _data_sdk(org)
 
@@ -3057,6 +3123,17 @@ def _capture_intake_note_tenant(org: dict, graph: str | None, *,
     """
     key = f"{org.get('org_id')}:{graph}"
     if keep_existing and key in _CAPTURE_INTAKE_TENANTS:
+        existing_org, _existing_graph = _CAPTURE_INTAKE_TENANTS[key]
+        # A SYNTHESISED recovered entry that lacked graph ids may be upgraded
+        # when a later pass resolves them; a REQUEST-born dict is never replaced
+        # (it carries the credential-derived tenancy). `_INTAKE_GRAPH_NAME_KEY`
+        # is set only on synthesised dicts.
+        incoming_ids = bool(org.get("graph_id") or org.get("default_graph_id"))
+        existing_ids = bool(existing_org.get("graph_id")
+                            or existing_org.get("default_graph_id"))
+        if (_INTAKE_GRAPH_NAME_KEY in existing_org
+                and not existing_ids and incoming_ids):
+            _CAPTURE_INTAKE_TENANTS[key] = (org, graph)
         _CAPTURE_INTAKE_GENERATION[key] = (
             _CAPTURE_INTAKE_GENERATION.get(key, 0) + 1)
         return key
@@ -3124,8 +3201,8 @@ def _capture_intake_status_sync(org: dict, session_id: str) -> dict | None:
     sdk = None
     try:
         sdk = _data_sdk(org)
-        item = _GraphIntakeStore(
-            _graph_query_seam(sdk._get_proj())).session_item(session_id)
+        item = _capture_intake_store_for_proj(
+            sdk._get_proj()).session_item(session_id)
         if item is None:
             return None
         return {
@@ -3324,6 +3401,90 @@ async def _capture_intake_sweep(interval: float) -> None:
                 _logger.exception("capture intake sweep: kick failed for %s", key)
 
 
+_CAPTURE_INTAKE_LEGACY_TENANT_CACHE: dict[
+    tuple[str, str | None], tuple[float, dict[str, str]]] = {}
+_CAPTURE_INTAKE_LEGACY_TENANT_TTL_S = 300.0
+
+
+def _capture_intake_legacy_graph_ids(
+        org_id: str, graph: str | None) -> dict[str, str]:
+    """Resolve a legacy envelope's record tenant from the control plane.
+
+    A pre-graph-id staged body carries `org_id` and the graph NAME but neither
+    `graph_id` nor `default_graph_id`. Without an id the armed record store
+    cannot name a tenant, so such a body was skipped on every pass forever — a
+    silent loss of accepted work. Read the id from `public.graphs` by
+    `(org_id, namespace=graph)` (never derive it from the name); when the
+    envelope carries no graph name, use the org's active default row.
+
+    The namespace lookup requires EXACTLY ONE active row (`status='active'`,
+    `count_exact` total == 1): a tombstoned/duplicate same-named graph must not
+    bind the accepted turn to a dead or wrong record tenant while the SDK opens
+    the namespace's live graph.
+
+    Fail-soft `{}`: an unreadable control plane leaves the tenant unnamed and
+    the next sweep retries; the record write path still fails closed. Successful
+    resolutions are cached for `_CAPTURE_INTAKE_LEGACY_TENANT_TTL_S` so a legacy
+    body still on disk does not make one control-plane call per sweep.
+    """
+    from tortoise.supabase_control import (
+        default_graph_row_for,
+        get_control_plane,
+        is_supabase_enabled,
+    )
+
+    if not org_id or not is_supabase_enabled():
+        return {}
+    cache_key = (org_id, graph)
+    now = time.monotonic()
+    cached = _CAPTURE_INTAKE_LEGACY_TENANT_CACHE.get(cache_key)
+    if (cached is not None
+            and now - cached[0] < _CAPTURE_INTAKE_LEGACY_TENANT_TTL_S):
+        return dict(cached[1])
+    resolved: dict[str, str] = {}
+    try:
+        cp = get_control_plane()
+        if graph:
+            filters = [("org_id", "eq", org_id),
+                       ("namespace", "eq", graph),
+                       ("status", "eq", "active")]
+            query_with_total = getattr(cp, "query_with_total", None)
+            if callable(query_with_total):
+                rows, total = query_with_total(
+                    "graphs", select=["id", "namespace", "status"],
+                    filters=filters, count_exact=True, limit=2)
+                if type(total) is not int or total != 1 or len(rows) != 1:
+                    rows = []
+            else:
+                rows = cp.query(
+                    "graphs", select=["id", "namespace", "status"],
+                    filters=filters)
+                if len(rows) != 1:
+                    rows = []
+            if rows:
+                row = rows[0]
+                graph_id = row.get("id")
+                if (graph_id and row.get("status") in (None, "active")):
+                    resolved = {"graph_id": str(graph_id)}
+        else:
+            row = default_graph_row_for(cp, org_id)
+            if row and row.get("id"):
+                resolved = {"default_graph_id": str(row["id"])}
+                # Preserve the default row's NAMESPACE so a promoted default
+                # (#10180) opens the graph its record tenant names, not the
+                # demoted one.
+                if row.get("namespace"):
+                    resolved["graph_namespace"] = str(row["namespace"])
+    except Exception as exc:  # fail-closed, retried next pass
+        _logger.warning(
+            "capture intake legacy tenant lookup failed for %s (graph %r): "
+            "%s", org_id, graph, type(exc).__name__)
+        return {}
+    if resolved:
+        _CAPTURE_INTAKE_LEGACY_TENANT_CACHE[cache_key] = (now, dict(resolved))
+    return resolved
+
+
 def _capture_intake_recovered_org(org_id: str, graph: str | None,
                                   tenancy: dict) -> dict:
     """The tenant dict a background drain runs with when NO request is resident.
@@ -3351,6 +3512,8 @@ def _capture_intake_recovered_org(org_id: str, graph: str | None,
     recovered: dict = {"org_id": org_id, _INTAKE_GRAPH_NAME_KEY: graph}
     if graph:
         recovered["graph_namespace"] = graph
+    elif tenancy.get("graph_namespace"):
+        recovered["graph_namespace"] = str(tenancy["graph_namespace"])
     for field in ("graph_id", "default_graph_id"):
         value = tenancy.get(field)
         if value:
@@ -3418,6 +3581,13 @@ def _capture_intake_enrol_sync() -> int:
 
     known_cache: dict[tuple[str, str | None], set[str] | None] = {}
 
+    # ⛔ `enrol_staged_bodies` calls `seen` for EVERY eligible body before any
+    # `existing_ids` read (two-phase walk), so `tenancy` is populated for the
+    # whole pass before the first index read. A legacy body (no graph ids) that
+    # is OLDER than the body naming the tenant therefore resolves the tenant
+    # too; if no body names one, `_known_ids` resolves it once from the control
+    # plane (never per body, and cached across passes).
+
     def _known_ids(org_id: str, graph: str | None) -> set[str] | None:
         """The item ids this tenant's index already holds, or None if unreadable.
 
@@ -3428,12 +3598,15 @@ def _capture_intake_enrol_sync() -> int:
         key = (org_id, graph)
         if key in known_cache:
             return known_cache[key]
+        box = tenancy.setdefault((org_id, graph), {})
+        if not (box.get("graph_id") or box.get("default_graph_id")):
+            box.update(_capture_intake_legacy_graph_ids(org_id, graph))
         sdk = None
         ids: set[str] | None
+        recovered = _capture_intake_recovered_org(org_id, graph, box)
         try:
-            sdk = (_make_sdk(graph_name=graph) if graph
-                   else _data_sdk({"org_id": org_id}))
-            ids = _GraphIntakeStore(_graph_query_seam(sdk._get_proj())).item_ids()
+            sdk = _capture_intake_open_sdk(recovered)
+            ids = _capture_intake_for_proj(sdk._get_proj()).store.item_ids()
         except Exception:  # noqa: BLE001, RUF100 - retried on the next pass
             _logger.exception(
                 "capture intake enrolment: could not read the index for %s "
@@ -3443,6 +3616,9 @@ def _capture_intake_enrol_sync() -> int:
             if sdk is not None:
                 with contextlib.suppress(Exception):
                     sdk.close()
+        # `tenancy` already carries every eligible body's tenant (two-phase
+        # walk), so a `None` here is a verdict for the whole pass — cache it
+        # (one read per tenant per pass, never one retry per body).
         known_cache[key] = ids
         return ids
 
@@ -3459,9 +3635,10 @@ def _capture_intake_enrol_sync() -> int:
     for (org_id, graph), rows in grouped.items():
         sdk = None
         try:
-            sdk = (_make_sdk(graph_name=graph) if graph
-                   else _data_sdk({"org_id": org_id}))
-            store = _GraphIntakeStore(_graph_query_seam(sdk._get_proj()))
+            recovered = _capture_intake_recovered_org(
+                org_id, graph, tenancy.get((org_id, graph), {}))
+            sdk = _capture_intake_open_sdk(recovered)
+            store = _capture_intake_for_proj(sdk._get_proj()).store
             for row in rows:
                 store.put_row(row)
                 total += 1
@@ -3488,6 +3665,8 @@ def _capture_intake_enrol_sync() -> int:
     # sweep exists to close. A body on disk is outstanding work (a terminal row
     # unlinks it in `finish()`), so its tenant belongs in the registry.
     for (org_id, graph), box in tenancy.items():
+        if not (box.get("graph_id") or box.get("default_graph_id")):
+            box.update(_capture_intake_legacy_graph_ids(org_id, graph))
         _capture_intake_note_tenant(
             _capture_intake_recovered_org(org_id, graph, box),
             graph, keep_existing=True)

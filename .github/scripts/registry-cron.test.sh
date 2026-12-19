@@ -296,9 +296,17 @@ assert_not_match() { # <haystack> <regex> <label>
   if grep -qE -- "$2" <<<"$1"; then bad "$3 (unexpected match: $2)"; else ok "$3"; fi
 }
 assert_filed() { # <log> <KIND> <label> — a create POST whose body carries KIND
-  # NB: matching a bare KIND against the log is confounded by the GitHub SEARCH
-  # URL (which carries the kind). Assert on the create POST instead.
   if grep -qE "GH POST .*/issues .*${2}" <<<"$1"; then ok "$3"; else bad "$3 (no incident POST for ${2})"; fi
+}
+# Extract named bash function definitions from the shipping driver into a file
+# (so the harness runs the real code — deleting a function from the driver must
+# break the case, not pass vacuously).
+extract_driver_funcs() { # <out-file> <name>...
+  local out="$1" name; shift
+  : > "$out"
+  for name in "$@"; do
+    awk -v fn="$name" '$0 ~ "^" fn "\\(\\) \\{" { p=1 } p { print } p && /^}$/ { p=0 }' "$DRIVER" >> "$out"
+  done
 }
 
 FIX="$(mktemp -d)"
@@ -499,39 +507,42 @@ case "$url" in
   *api.github.com*)
     gh_log
     case "$url" in
-      */search/issues*)
-        # #3029/#3032 knobs: a transport failure, an error body (403 rate-limit),
-        # a hand-written result set, or an unrelated issue whose title merely
-        # mentions the kind (the #2844 adoption shape). `emit` carries the HTTP
-        # status: the merged `gh_find_open` reads it through gh_search_items, so
-        # a stub that printed a body raw would be read as a code-less failure.
-        if [ "${STUB_GH_SEARCH_FAIL:-0}" = "1" ]; then
+      */issues\?*)
+        # #15132: the driver reads open `dr:backup` issues through the plain
+        # REST list endpoint (ONE per-run snapshot), not /search/issues.
+        # Knobs: a transport failure (STUB_GH_LIST_FAIL), an error body / a
+        # hand-written page-1 snapshot (STUB_GH_LIST_BODY + STUB_LIST_CODE),
+        # or the GH_ISSUE_<KIND> fixtures rendered as the open-issue array.
+        # `emit` carries the HTTP status: the driver reads it through _gh_curl,
+        # so a stub that printed a body raw would be read as a code-less failure.
+        if [ "${STUB_GH_LIST_FAIL:-0}" = "1" ]; then
           exit 1
-        elif [ -n "${STUB_GH_SEARCH_BODY:-}" ]; then
-          emit "$STUB_GH_SEARCH_BODY" "${STUB_SEARCH_CODE:-200}"
+        elif [ -n "${STUB_GH_LIST_BODY:-}" ]; then
+          emit "$STUB_GH_LIST_BODY" "${STUB_LIST_CODE:-200}"
         else
-          items="[]"
-          for kind in SWEEP_CONFIG_ERROR SWEEP_OFF_STALE SWEEP_NO_COVERAGE WATCHER_DOWN APP_DOWN R2_DOWN R2_UNLISTABLE POOL_STALE STALE PURGE_FAILED RECONCILE_FAILED; do
-            var="GH_ISSUE_$kind"
-            val="${!var:-}"
-            if [ -n "$val" ] && grep -q "$kind" <<<"$url"; then
-              items="[{\"number\":$val,\"title\":\"${GH_ISSUE_TITLE:-[DR] $kind}\"}]"
-              break
-            fi
-          done
-          # GH_SEARCH_FILLER=1: page 1 is a FULL page of 100 machine-authored
+          # GH_LIST_FILLER=1: page 1 is a FULL page of 100 machine-authored
           # look-alikes, so the exact match can only be found on page 2 — a
-          # single-page read files a duplicate. NB the match must be `&page=1`:
-          # `page=1` is also a substring of `per_page=100`.
-          if [ "${GH_SEARCH_FILLER:-0}" = "1" ]; then
+          # truncated single-page read files a duplicate. NB the match must be
+          # `&page=1`: `page=1` is also a substring of `per_page=100`.
+          if [ "${GH_LIST_FILLER:-0}" = "1" ]; then
             case "$url" in
               *'&page=1')
                 filler="$(python3 -c 'import json;print(",".join(json.dumps({"number":1000+i,"title":"[DR] OTHER — filler %d" % i}) for i in range(100)))')"
-                emit "{\"items\":[$filler]}" "${STUB_SEARCH_CODE:-200}"
+                emit "[$filler]" "${STUB_LIST_CODE:-200}"
                 exit 0 ;;
             esac
           fi
-          emit "{\"items\":$items}" "${STUB_SEARCH_CODE:-200}"
+          items=""
+          for kind in SWEEP_CONFIG_ERROR SWEEP_OFF_STALE SWEEP_NO_COVERAGE WATCHER_DOWN APP_DOWN R2_DOWN R2_UNLISTABLE POOL_STALE STALE PURGE_FAILED RECONCILE_FAILED; do
+            var="GH_ISSUE_$kind"
+            val="${!var:-}"
+            [ -n "$val" ] || continue
+            title="${GH_ISSUE_TITLE:-[DR] $kind}"
+            # jq -Rs encodes the title safely (em dashes / quotes in fixtures)
+            entry="$(printf '{"number":%s,"title":%s}' "$val" "$(printf '%s' "$title" | jq -Rs .)")"
+            items="${items:+$items,}$entry"
+          done
+          emit "[$items]" "${STUB_LIST_CODE:-200}"
         fi ;;
       */issues/*/comments*)
         # #3907: occurrence counting GETs the issue's comments; the comment
@@ -637,13 +648,13 @@ reset_case() {
   : > "$LOG"
   unset STUB_STATUS_BODY STUB_SWEEP_BODY STUB_SWEEP_RC STUB_PURGE_BODY STUB_PURGE_CODE \
         STUB_PURGE_RC STUB_RECONCILE_CODE STUB_RECONCILE_RC STUB_412 STUB_APP_DOWN STUB_R2_DOWN STUB_GET_BODY \
-        SIMULATE_APP_DOWN STUB_GH_SEARCH_FAIL STUB_GH_SEARCH_BODY \
+        SIMULATE_APP_DOWN STUB_GH_LIST_FAIL STUB_GH_LIST_BODY \
         STUB_NO_IFNONEMATCH STUB_HEAD_EXISTS STUB_PUT_FAIL STUB_PUT_412_SUBSTRING \
         STUB_GET_ONLY_CANONICAL STUB_GET_READ_FAIL STUB_GET_BODY_ALIAS \
         STUB_GH_CLOSE_CODE \
         STUB_LIST_FAIL STUB_LIST_FAIL_TEAM STUB_FLAT_FAIL STUB_INDEX_FAIL GH_ISSUE_STATE STUB_ISSUE_CODE \
         STUB_TOP_NOT_JSON \
-        STUB_SEARCH_CODE STUB_CREATE_CODE STUB_CLOSE_CODE GH_SEARCH_FILLER \
+        STUB_LIST_CODE STUB_CREATE_CODE STUB_CLOSE_CODE GH_LIST_FILLER \
         GH_ISSUE_TITLE STUB_COMMENTS_CODE \
         GH_SEARCH_JSON GH_NEW_ISSUE R2_TEAMS R2_DEFAULT_LIST R2_FLAT_LIST \
         R2_DEFAULT_LIST_Z R2_DEFAULT_LIST_A \
@@ -1105,6 +1116,26 @@ run_driver
 assert_eq "$RC" 1 "22. closed-issue recurrence exits RED (1)"
 assert_match "$(cat "$LOG")" "GH POST .*/issues \{" "22. a closed issue RE-FILES (not swallowed)"
 assert_match "$(cat "$LOG")" "AWS put-object body=\{\"kind\":\"SWEEP_CONFIG_ERROR\",\"issue_number\":[0-9]" "22. the re-filed issue number is backfilled (body proven)"
+
+# ── 22b. #15132: a 412 recurrence whose open-issue read FAILS defers, LOUD ──
+# The 412 branch's failed-read refusal is the sibling of the create-once branch
+# (case 64): a failed read must never become a duplicate issue, and the log
+# line names the HTTP status.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
+export STUB_412=1
+export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","issue_number":42}'
+export GH_ISSUE_STATE=closed
+export STUB_LIST_CODE=403
+export STUB_GH_LIST_BODY='{"message":"API rate limit exceeded"}'
+run_driver
+assert_eq "$RC" 1 "22b. a failed read on the 412 recurrence exits RED (1)"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "22b. a failed read files NO duplicate"
+assert_contains "$OUT" "filing DEFERRED (412 branch)" "22b. the 412-branch deferral is loud and explicit"
+assert_match "$OUT" 'dedup: the issue search FAILED for SWEEP_CONFIG_ERROR/_.*HTTP 403' \
+  "22b. the deferral line names the HTTP status"
 
 # ── 23. WATCHER_DOWN self-heals on watcher EVIDENCE even on no_work (R3) ────
 reset_case
@@ -1977,32 +2008,34 @@ run_driver
 assert_eq "$RC" 1 "63. a failed top-level listing exits RED (1)"
 assert_contains "$OUT" "AccessDenied" "63. the top-level CLI stderr is captured, not discarded"
 
-# ── 64. #3029: a FAILED search is not "no incident" — defer, never duplicate ─
-# The alerter's dedup authority is the create-once object; the search is the
-# fallback that decides whether an issue already exists. When the search does
-# not run, treating it as empty files a DUPLICATE — so filing is deferred (the
+# ── 64. #3029: a FAILED open-issue read is not "no incident" — defer, never duplicate ─
+# The alerter's dedup authority is the create-once object; the open-issue read
+# (the per-run REST list snapshot since #15132; the Search API before) is the
+# fallback that decides whether an issue already exists. When the read does not
+# run, treating it as empty files a DUPLICATE — so filing is deferred (the
 # placeholder object keeps issue_number:null, so the next run's 412 branch
 # retries) and the run goes RED rather than silent.
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
-export STUB_GH_SEARCH_FAIL=1
+export STUB_GH_LIST_FAIL=1
 run_driver
 assert_eq "$RC" 1 "64. a failed search exits RED (1)"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "64. a failed search never files a duplicate"
 assert_contains "$OUT" "filing DEFERRED" "64. the deferral is loud and explicit"
 assert_match "$(cat "$LOG")" "AWS put-object key=ops/alerts/SWEEP_CONFIG_ERROR" "64. the dedup object is still created (the next run retries)"
 
-# ── 65. #3029: an ERROR BODY (403 rate-limit) is not an empty result ─────────
-# GitHub answers a rate-limited search with HTTP 200-ish JSON that carries no
-# `items`, and curl exits 0 — the pre-#3029 `.items[0] // empty` read that as
-# "no open incident".
+# ── 65. #3029: a non-array ERROR BODY is not an empty result ────────────────
+# GitHub answers a rate-limited call with a JSON error object (no issue array)
+# and curl exits 0 — the pre-#3029 `.items[0] // empty` read that as "no open
+# incident". The list reader requires a JSON array, so a non-array body fails
+# closed.
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
-export STUB_GH_SEARCH_BODY='{"message":"API rate limit exceeded"}'
+export STUB_GH_LIST_BODY='{"message":"API rate limit exceeded"}'
 run_driver
 assert_eq "$RC" 1 "65. a rate-limit body exits RED (1)"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "65. a rate-limit body is not read as 'no incident'"
@@ -2016,7 +2049,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
-export STUB_GH_SEARCH_BODY='{"items":[{"number":2844,"title":"bug(dr): R2_DOWN is deduped under two different R2 keys by the driver and the app watcher"},{"number":2845,"title":"bug(dr): SWEEP_CONFIG_ERROR mentions this kind in prose"}]}'
+export STUB_GH_LIST_BODY='[{"number":2844,"title":"bug(dr): R2_DOWN is deduped under two different R2 keys by the driver and the app watcher"},{"number":2845,"title":"bug(dr): SWEEP_CONFIG_ERROR mentions this kind in prose"}]'
 run_driver
 assert_eq "$RC" 1 "66. a prose mention does not suppress filing (still RED)"
 assert_filed "$(cat "$LOG")" "SWEEP_CONFIG_ERROR" "66. the driver files its OWN issue instead of adopting #2844"
@@ -2029,7 +2062,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
-export STUB_GH_SEARCH_BODY='{"items":[{"number":777,"title":"[DR] SWEEP_CONFIG_ERROR_EXTRA — a different kind"},{"number":778,"title":"[DR] SWEEP_CONFIG_ERRORish"}]}'
+export STUB_GH_LIST_BODY='[{"number":777,"title":"[DR] SWEEP_CONFIG_ERROR_EXTRA — a different kind"},{"number":778,"title":"[DR] SWEEP_CONFIG_ERRORish"}]'
 run_driver
 assert_filed "$(cat "$LOG")" "SWEEP_CONFIG_ERROR" "67. a kind-prefix collision is not adopted"
 assert_not_match "$(cat "$LOG")" "issues/777" "67. the colliding kind's issue is untouched"
@@ -2050,20 +2083,33 @@ assert_not_match "$(cat "$LOG")" "issues/777" "67. the colliding kind's issue is
 # from the SHIPPING script, never a copy, so deleting the check fails here.
 reset_case
 FIND_EXT="$(mktemp)"
-sed -n '/^GH_SEARCH_FAILED_SENTINEL=/p; /^gh_find_open()/,/^}/p' "$DRIVER" > "$FIND_EXT"
-run_find() { # kind id items-json — the real gh_find_open, search stubbed
+extract_driver_funcs "$FIND_EXT" \
+  gh_find_open gh_open_dr_snapshot gh_list_open_dr_issues \
+  gh_error_snippet gh_open_failure_note gh_search_failure_detail \
+  gh_snapshot_add_issue gh_snapshot_remove_issue \
+  redact redact_truncate
+run_find() { # kind id open-issues-json — the real gh_find_open + list snapshot, HTTP stubbed
   # NB: the fixture variable must NOT be named `items` — bash scopes dynamically,
   # so a `$items` read inside the stub would resolve to gh_find_open's OWN local
   # `items` (unbound at call time) and raise under `set -u`.
-  local kind="$1" id="$2" FIND_ITEMS="$3"
+  local kind="$1" id="$2" FIND_ITEMS="$3" cache detail
+  cache="$(mktemp)"; rm -f "$cache"
+  detail="$(mktemp)"; rm -f "$detail"
   (
     GH_TOKEN=test-token
     REPO=daniel-ospina/tortoise
-    gh_search_items() { printf '%s' "$FIND_ITEMS"; }
+    GH_SEARCH_FAILED_SENTINEL=__gh_search_failed__
+    GH_OPEN_LIST_PAGE_CAP=50
+    GH_OPEN_SNAPSHOT_FILE="$cache"
+    GH_OPEN_SNAPSHOT_DETAIL="$detail"
+    # `_gh_curl` is the driver's ONE GitHub primitive; stub it to serve the
+    # fixture as a 200 list page (the driver requires a real 2xx).
+    _gh_curl() { local out="$1"; printf '%s' "$FIND_ITEMS" > "$out"; printf '200'; }
     # shellcheck disable=SC1090
     . "$FIND_EXT"
     gh_find_open "$kind" "$id"
   ) 2>/dev/null || true
+  rm -f "$cache" "$detail"
 }
 assert_eq "$(run_find STALE teamA '[{"number":555,"title":"[DR] STALE — teamA:g_x — last backup 3h"}]')" "" \
   "68. a per-graph subject does not satisfy the team subject"
@@ -2089,7 +2135,219 @@ assert_eq "$(run_find STALE '' '[{"number":558,"title":"[DR] STALE — global �
   "68. …nor with a prose segment after it"
 assert_eq "$(run_find STALE global '[{"number":559,"title":"[DR] STALE — global"}]')" "559" \
   "68. the SUBJECT-scoped read still matches that title exactly"
+# #15132: the issues list endpoint returns PULL REQUESTS as issues too — an
+# entry carrying `.pull_request` must never be adopted (and later closed).
+assert_eq "$(run_find R2_DOWN '' '[{"number":1,"title":"[DR] R2_DOWN","pull_request":{"url":"https://api.github.com/repos/o/r/pulls/1"}},{"number":2,"title":"[DR] R2_DOWN"}]')" "2" \
+  "68. a PR object in the issues list is ignored; the real issue is adopted"
+assert_eq "$(run_find R2_DOWN '' '[{"number":3,"title":"[DR] R2_DOWN","pull_request":{"url":"https://api.github.com/repos/o/r/pulls/3"}}]')" "" \
+  "68. a PR-only title match adopts nothing"
 rm -f "$FIND_EXT"
+
+# ── 68b. #15132: ONE REST list snapshot per run for 8 incident kinds ────────
+# The pre-fix driver made one /search/issues call per kind — 8 calls in a few
+# seconds against the Search API's 30 req/min, so every resolve leg 403'd.
+# The snapshot is fetched once (plain REST list, core 5,000/h), read by every
+# later lookup — including across command-substitution subshells — and kept
+# accurate by create/close mutations.
+reset_case
+SNAP_EXT="$(mktemp)"
+extract_driver_funcs "$SNAP_EXT" \
+  gh_find_open gh_open_dr_snapshot gh_list_open_dr_issues \
+  gh_error_snippet gh_open_failure_note gh_search_failure_detail \
+  gh_snapshot_add_issue gh_snapshot_remove_issue \
+  gh_create_issue gh_request gh_close \
+  redact redact_truncate
+SNAP_DIR="$(mktemp -d)"
+SNAP_CACHE="$SNAP_DIR/snapshot.json"
+SNAP_DETAIL="$SNAP_DIR/detail"
+SNAP_COUNT="$SNAP_DIR/list_calls"
+SNAP_PATHS="$SNAP_DIR/list_paths"
+SNAP_CREATE_BODY="$SNAP_DIR/created.json"
+: > "$SNAP_COUNT"; : > "$SNAP_PATHS"; : > "$SNAP_DETAIL"
+SNAP_BODY='[{"number":101,"title":"[DR] SWEEP_CONFIG_ERROR"},{"number":102,"title":"[DR] SWEEP_OFF_STALE — pool stale"},{"number":103,"title":"[DR] SWEEP_NO_COVERAGE"},{"number":104,"title":"[DR] WATCHER_DOWN"},{"number":105,"title":"[DR] APP_DOWN"},{"number":106,"title":"[DR] R2_UNLISTABLE"},{"number":107,"title":"[DR] POOL_STALE — 2 teams"},{"number":108,"title":"[DR] PURGE_FAILED"},{"number":201,"title":"[DR] RECONCILE_FAILED","pull_request":{"url":"https://api.github.com/repos/o/r/pulls/201"}}]'
+SNAP_LIST_BODY=""; SNAP_LIST_CODE="200"
+snap_run() { # <shell snippet> — snapshot env + a stubbed _gh_curl (list + create)
+  (
+    set +e
+    GH_TOKEN=test-token
+    REPO=daniel-ospina/tortoise
+    GH_SEARCH_FAILED_SENTINEL=__gh_search_failed__
+    GH_OPEN_LIST_PAGE_CAP="${SNAP_PAGE_CAP:-50}"
+    GH_OPEN_SNAPSHOT_FILE="$SNAP_CACHE"
+    GH_OPEN_SNAPSHOT_DETAIL="$SNAP_DETAIL"
+    _gh_curl() {
+      local out="$1" method="$2" path="$3"; shift 3
+      case "$path" in
+        */issues\?*)
+          printf 'list\n' >> "$SNAP_COUNT"
+          printf '%s\n' "$path" >> "$SNAP_PATHS"
+          if [ -n "$SNAP_LIST_BODY" ]; then
+            printf '%s' "$SNAP_LIST_BODY" > "$out"
+          else
+            printf '%s' "$SNAP_BODY" > "$out"
+          fi
+          printf '%s' "$SNAP_LIST_CODE" ;;
+        */issues)
+          local d="" a
+          while [ $# -gt 0 ]; do
+            case "$1" in -d) shift; d="${1:-}" ;; esac
+            shift || true
+          done
+          printf '%s' "$d" > "$SNAP_CREATE_BODY"
+          printf '{"number":900}' > "$out"
+          printf '201' ;;
+        *) printf '{}' > "$out"; printf '200' ;;
+      esac
+    }
+    # shellcheck disable=SC1090
+    . "$SNAP_EXT"
+    eval "$1"
+  )
+}
+for _k in SWEEP_CONFIG_ERROR SWEEP_OFF_STALE SWEEP_NO_COVERAGE WATCHER_DOWN APP_DOWN R2_UNLISTABLE POOL_STALE PURGE_FAILED; do
+  assert_eq "$(snap_run "gh_find_open $_k ''")" "$(case "$_k" in SWEEP_CONFIG_ERROR) echo 101;; SWEEP_OFF_STALE) echo 102;; SWEEP_NO_COVERAGE) echo 103;; WATCHER_DOWN) echo 104;; APP_DOWN) echo 105;; R2_UNLISTABLE) echo 106;; POOL_STALE) echo 107;; PURGE_FAILED) echo 108;; esac)" \
+    "15132a. $_k resolves from the per-run open-issue snapshot"
+done
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132a. 8 consecutive gh_find_open calls make ONE REST list request"
+# Assert the ENDPOINT and required parameters, not a literal parameter order:
+# adding e.g. `sort=created` to stabilise pagination is a legitimate improvement
+# and must not red this test.
+SNAP_PATH1="$(cat "$SNAP_PATHS")"
+assert_match "$SNAP_PATH1" '^/repos/daniel-ospina/tortoise/issues\?' \
+  "15132a. the read uses the REST issues list endpoint"
+assert_not_match "$SNAP_PATH1" 'search/issues' \
+  "15132a. ... never /search/issues"
+assert_contains "$SNAP_PATH1" 'labels=dr' "15132a. ... filtered to the dr:backup label"
+assert_contains "$SNAP_PATH1" 'state=open' "15132a. ... to open issues"
+assert_match "$SNAP_PATH1" '[?&]page=1(&|$)' "15132a. ... starting at page 1"
+assert_eq "$(snap_run "gh_find_open RECONCILE_FAILED ''")" "" \
+  "15132a. a PR-only match in the list is ignored"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132a. the lookup read the snapshot, issuing no extra list request"
+# Filing: a successful CREATE publishes the new open issue into the snapshot,
+# so a later lookup in the same run finds it without a refetch.
+created="$(snap_run 'gh_create_issue "[DR] RECONCILE_FAILED — created now" "body"')"
+assert_eq "$created" "900" "15132a. the CREATE returned the new issue number"
+assert_eq "$(snap_run "gh_find_open RECONCILE_FAILED ''")" "900" \
+  "15132a. a CREATE updates the snapshot so the new issue is found"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132a. ... without a second REST list request"
+# Closing: a confirmed close removes the issue from the snapshot (the real
+# gh_close drives the stub curl binary in $BIN), so a later lookup cannot adopt
+# the issue this run just closed.
+snap_close() {
+  (
+    set +e
+    GH_TOKEN=test-token
+    REPO=daniel-ospina/tortoise
+    GH_SEARCH_FAILED_SENTINEL=__gh_search_failed__
+    GH_OPEN_LIST_PAGE_CAP=50
+    GH_OPEN_SNAPSHOT_FILE="$SNAP_CACHE"
+    GH_OPEN_SNAPSHOT_DETAIL="$SNAP_DETAIL"
+    _gh_curl() { local out="$1"; printf '{}' > "$out"; printf '200'; }
+    log() { :; }
+    fail() { printf 'FAIL %s\n' "$*" >&2; }
+    LOUD=0
+    # shellcheck disable=SC1090
+    . "$SNAP_EXT"
+    gh_close 104 "Resolved — test" "" ""
+  )
+}
+snap_close >/dev/null 2>&1 || true
+assert_eq "$(snap_run "gh_find_open WATCHER_DOWN ''")" "" \
+  "15132a. a confirmed close removes the issue from the snapshot"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132a. ... without a refetch after the close"
+# Failure shapes STILL fail closed (#3029): the sentinel is returned and the
+# failure detail names the HTTP status (403 rate-limit vs 5xx vs transport 000)
+# so the operator can tell them apart in the log line.
+snap_fail() { # <http-code> <body> -> prints "<sentinel>|<detail>"
+  : > "$SNAP_CACHE"
+  : > "$SNAP_COUNT"
+  SNAP_LIST_CODE="$1"; SNAP_LIST_BODY="$2"
+  local got detail
+  got="$(snap_run "gh_find_open R2_UNLISTABLE ''")"
+  detail="$(snap_run 'gh_search_failure_detail')"
+  printf '%s|%s' "$got" "$detail"
+}
+SNAP_SENTINEL="__gh_search_failed__"
+assert_contains "$(snap_fail 403 '{"message":"API rate limit exceeded"}')" "$SNAP_SENTINEL" \
+  "15132b. HTTP 403 still returns GH_SEARCH_FAILED_SENTINEL (#3029 fail-closed)"
+assert_contains "$(snap_fail 403 '{"message":"API rate limit exceeded"}')" "HTTP 403" \
+  "15132b. a 403 failure detail names HTTP 403"
+assert_contains "$(snap_fail 403 '{"message":"API rate limit exceeded"}')" "API rate limit exceeded" \
+  "15132b. ... and carries the non-secret GitHub error message"
+assert_contains "$(snap_fail 500 '{"message":"Server Error"}')" "$SNAP_SENTINEL" \
+  "15132b. HTTP 500 still returns the sentinel"
+assert_contains "$(snap_fail 500 '{"message":"Server Error"}')" "HTTP 500" \
+  "15132b. a 500 failure detail names HTTP 500"
+assert_contains "$(snap_fail 200 'not json at all')" "$SNAP_SENTINEL" \
+  "15132b. a malformed 200 body still returns the sentinel"
+assert_contains "$(snap_fail 200 'not json at all')" "HTTP 200" \
+  "15132b. a malformed body detail names the HTTP status"
+assert_contains "$(snap_fail 200 'not json at all')" "malformed" \
+  "15132b. ... and that the response was malformed"
+assert_not_contains "$(snap_fail 403 '{"message":"connect postgres://u:hunter2@db.internal failed, api_key=abc123xyz"}')" "hunter2" \
+  "15132b. a credential in an error body is redacted from the failure detail"
+assert_not_contains "$(snap_fail 403 '{"message":"connect postgres://u:hunter2@db.internal failed, api_key=abc123xyz"}')" "abc123xyz" \
+  "15132b. ... and the key value is redacted too"
+assert_contains "$(snap_fail 200 '{"message":"API rate limit exceeded"}')" "$SNAP_SENTINEL" \
+  "15132b. a non-array JSON error body (no items array) returns the sentinel"
+assert_contains "$(snap_fail 000 '')" "$SNAP_SENTINEL" \
+  "15132b. a transport failure (HTTP 000) still returns the sentinel"
+assert_contains "$(snap_fail 000 '')" "HTTP 000" \
+  "15132b. a transport failure detail names HTTP 000"
+# ── 15132c. the page cap, cache-failure and knob-validation fail-closed paths ─
+# A full page at the cap must REFUSE (a silent truncation would miss an exact
+# match and file a duplicate); a failed fetch must NOT be cached (a cached []
+# reads as "no incident" for the rest of the run); a corrupt cache must be
+# discarded, not trusted; and an invalid GH_OPEN_LIST_PAGE_CAP must fail closed
+# (a non-numeric/0/negative cap made the walk perform zero requests and return
+# [] with exit 0 — the #3029 fail-open class).
+: > "$SNAP_CACHE"; : > "$SNAP_COUNT"
+SNAP_LIST_CODE=403; SNAP_LIST_BODY='{"message":"API rate limit exceeded"}'
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a failed list fetch returns the sentinel"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132c. ... after one list request"
+SNAP_LIST_CODE=200; SNAP_LIST_BODY=""
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "108" \
+  "15132c. the next lookup RETRIES (the failure was not cached) and adopts"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "2" \
+  "15132c. ... issuing a second list request"
+printf 'not json at all' > "$SNAP_CACHE"; : > "$SNAP_COUNT"
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "108" \
+  "15132c. a corrupt/unreadable cache is discarded and refetched"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "1" \
+  "15132c. ... with one list request"
+: > "$SNAP_CACHE"; : > "$SNAP_COUNT"
+SNAP_PAGE_CAP=1
+SNAP_LIST_BODY="$(python3 -c 'import json;print(json.dumps([{"number":2000+i,"title":"[DR] OTHER — filler %d" % i} for i in range(100)]))')"
+SNAP_LIST_CODE=200
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a full page at the page cap fails closed (no truncated snapshot)"
+assert_match "$(snap_run 'gh_search_failure_detail')" 'exceeded 1 pages?' \
+  "15132c. ... and the detail names the page cap"
+: > "$SNAP_CACHE"; : > "$SNAP_COUNT"; SNAP_LIST_BODY=""
+SNAP_PAGE_CAP=abc
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a non-numeric GH_OPEN_LIST_PAGE_CAP fails closed (never a silent empty snapshot)"
+assert_contains "$(snap_run 'gh_search_failure_detail')" "GH_OPEN_LIST_PAGE_CAP" \
+  "15132c. ... and names the bad knob"
+assert_contains "$(snap_run 'gh_search_failure_detail')" "abc" \
+  "15132c. ... quoting the offending value"
+assert_eq "$(wc -l < "$SNAP_COUNT" | tr -d ' ')" "0" \
+  "15132c. ... with zero list requests (no partial walk)"
+SNAP_PAGE_CAP=0
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. GH_OPEN_LIST_PAGE_CAP=0 fails closed"
+SNAP_PAGE_CAP=-3
+assert_eq "$(snap_run "gh_find_open PURGE_FAILED ''")" "$SNAP_SENTINEL" \
+  "15132c. a negative GH_OPEN_LIST_PAGE_CAP fails closed"
+SNAP_PAGE_CAP=50
+SNAP_LIST_BODY=""; SNAP_LIST_CODE="200"
+rm -rf "$SNAP_DIR" "$SNAP_EXT"
 
 # ── 69. #3032: unsupported IfNoneMatch + ambiguous HEAD → LOUD, never a blind put
 # The Python twin RAISES in this case (`hosted_backup.create_if_not_exists`:
@@ -2443,44 +2701,66 @@ assert_eq "$RC" 1 "72. the repeat is still RED (1)"
 assert_match "$(cat "$LOG")" "GH POST .*/issues/42/comments .*Recurrence #2" "72. an outsider marker does NOT inflate the counter (1 legit → #2)"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues/42/comments .*Recurrence #5" "72. the P2 over-count direction is closed (incl. a foreign bot)"
 
-# ── 73. a FAILED dedupe search refuses to file (P1) ───────────────────────
-# The search API has a separate, LOWER rate limit. A 403/429 answered with
-# curl exit 0 previously made `jq -r '.items[0].number // empty'` yield empty,
-# which read as "no open issue" → a DUPLICATE (the #2706 direction) inside the
-# very guard #3907 exists for. The primitive requires a real 2xx, and the file
-# path REFUSES on __ERR__ ("no incident" and "cannot see incidents" are
-# different facts).
+# ── 73. a FAILED open-issue read refuses to file (P1) ────────────────────
+# A 403/429 answered with curl exit 0 previously made
+# `jq -r '.items[0].number // empty'` yield empty, which read as "no open
+# issue" → a DUPLICATE (the #2706 direction) inside the very guard #3907 exists
+# for. The primitive requires a real 2xx, and the file path REFUSES on
+# __ERR__ ("no incident" and "cannot see incidents" are different facts).
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
-export STUB_SEARCH_CODE=403
+export STUB_LIST_CODE=403
 run_driver
 assert_eq "$RC" 1 "73. a 403 search exits RED (1)"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "73. a failed search files NO duplicate"
 assert_contains "$OUT" "refusing to file a possible duplicate" "73. the refusal says why"
+assert_match "$OUT" 'dedup: the issue search FAILED for SWEEP_CONFIG_ERROR/_.*HTTP 403' \
+  "73. the failed read logs the HTTP status on the file_alert line"
 assert_match "$(cat "$LOG")" "AWS put-object key=ops/alerts/SWEEP_CONFIG_ERROR/_.json" "73. the create-once sentinel is kept for the next run"
 
-# ── 74. the dedupe search PAGES to an exact match beyond page 1 (P1) ──────
-# GitHub's search ranking is relevance-based, NOT equality-first: a key query
-# can fill page 1 with other subjects and leave the EXACT subject on page 2.
-# The pre-fix single-page `per_page=20` search returned "none" and filed a
-# duplicate; page 2 is only reachable when the walk pages.
+# ── 74. the open-issue list PAGES to an exact match beyond page 1 (P1) ─────
+# The REST list returns at most 100 issues per page, and the open `dr:backup`
+# set can exceed one page: a truncated single-page read misses the exact match
+# and files a duplicate. GH_LIST_FILLER makes page 1 a full page of look-alikes
+# so the exact subject can only be found on page 2 — reachable only because the
+# walk pages until a page carries fewer than 100 raw entries.
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$(python3 -c "import datetime;print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(minutes=500)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
 export STUB_STATUS_BODY="$(status_body true null null)"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
-export GH_SEARCH_FILLER=1
+export GH_LIST_FILLER=1
 export GH_ISSUE_POOL_STALE=42
 export GH_ISSUE_TITLE='[DR] POOL_STALE — 1 team default archive(s) older than 90m'
 export GH_ISSUE_STATE=open
 export STUB_COMMENTS_JSON='[]'
 run_driver
 assert_eq "$RC" 1 "74. a page-2 exact match exits RED (1)"
-assert_match "$(cat "$LOG")" "GH GET .*search/issues.*page=2" "74. the search walk reached page 2"
+assert_match "$(cat "$LOG")" 'GH GET [^ ]*/issues\?[^ ]*[?&]page=2(&|$)' "74. the list walk reached page 2"
+assert_not_match "$(cat "$LOG")" "search/issues" "74. the driver never calls the Search API"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "74. the page-2 exact match files NO duplicate"
 assert_match "$(cat "$LOG")" 'AWS put-object body=\{"kind":"POOL_STALE","issue_number":42' "74. the page-2 issue number is adopted (only the walk could see it)"
+
+# ── 74b. #15132: a failed resolve names the HTTP status in the log line ──────
+# Operators must tell a 403 rate-limit from a 5xx or a transport 000. The
+# failure stays LOUD and the kind stays OPEN (never a guessed close).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_WATCHER_DOWN=77
+export STUB_LIST_CODE=403
+export STUB_GH_LIST_BODY='{"message":"API rate limit exceeded"}'
+run_driver
+assert_eq "$RC" 1 "74b. a failed open-issue read reds the resolve leg"
+assert_contains "$OUT" "GitHub search failed for WATCHER_DOWN" "74b. resolve reports the failed read"
+assert_contains "$OUT" "HTTP 403" "74b. the log line names the HTTP status (403 rate-limit)"
+assert_contains "$OUT" "API rate limit exceeded" "74b. the log line carries the non-secret error message"
+assert_not_match "$(cat "$LOG")" "search/issues" "74b. no Search API call is made on the resolve path"
+assert_not_match "$(cat "$LOG")" "GH PATCH " "74b. the unverifiable target is never closed (no close attempted at all)"
 
 # ── 75. a FAILED issue CREATE files nothing and claims no filing (P2) ─────
 # The pre-fix create was a bare curl whose `.number // empty` conflated an HTTP
@@ -3426,7 +3706,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY="$(analytics_status_body true true true 120 10000)"
 run_driver
 assert_eq "$RC" 0 "95. a fresh heartbeat stays green"
@@ -3516,7 +3796,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY="$(analytics_status_body true true true null 5)"
 run_driver
 assert_eq "$RC" 0 "101. a cold start with an open incident stays green"
@@ -3534,7 +3814,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY='{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"'"$TS_RECENT"'","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"analytics":{"intended":true,"configured":true,"silent_threshold_s":900}}'
 run_driver
 assert_eq "$RC" 0 "102. an unmeasurable heartbeat stays green"
@@ -3554,7 +3834,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY="$(analytics_status_body true true true 1.2e16 10000)"
 run_driver
 assert_eq "$RC" 0 "103. an exponent-notation age changes nothing"
@@ -3579,7 +3859,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY="$(analytics_status_body true true true 12000000000000000000000000 10000)"
 run_driver
 assert_eq "$RC" 0 "104. an int64-overflowing age changes nothing"
@@ -3596,7 +3876,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY="$(analytics_status_body true true true 900 10000 "" 900)"
 run_driver
 assert_eq "$RC" 0 "105. age == threshold is treated as healthy"
@@ -3614,7 +3894,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY="$(analytics_status_body true true true -0 10000)"
 run_driver
 assert_eq "$RC" 0 "106. a negative age does not red the run"
@@ -3651,7 +3931,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY='{"items":[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]}'
+export STUB_GH_LIST_BODY='[{"number":321,"title":"[DR] ANALYTICS_SINK_DEGRADED — no analytics write delivered"}]'
 export STUB_STATUS_BODY="$(analytics_status_body true true true 1000000000000000000 10000)"
 run_driver
 assert_eq "$RC" 0 "108. a 19-digit int64-fitting age changes nothing"
@@ -5546,7 +5826,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
 run_driver
@@ -5565,7 +5845,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
 run_driver
@@ -5585,7 +5865,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export ALERT_DEFERRED_WINDOW_MIN=08
 # The app publishes NO usable window, so the driver's own knob is the fallback.
@@ -5612,7 +5892,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 # Seed the incident AND a streak one short of the window, so a resolve reached
 # from here would close 321 on THIS poll — that PATCH is the discriminating
 # evidence. ⛔ Never assert a `GH … ALERTER_DOWN` pattern here: a resolve logs
@@ -5639,7 +5919,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800)"
 run_driver
 assert_eq "$RC" 0 "143b. a null age (no deferral since boot) stays healthy"
@@ -5687,7 +5967,7 @@ export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
 # Same seeding as 143b: an open incident one healthy reading short of the close,
 # so "no file, no resolve" is decided by a PATCH that WOULD otherwise happen.
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800)"
 run_driver
@@ -5712,7 +5992,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 # One healthy reading short of the close, so a WRONG resolve is a visible PATCH.
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true 2400 1800)"
@@ -5731,7 +6011,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true 6000 1800)"
 run_driver
@@ -5752,7 +6032,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 9999)"
 run_driver
@@ -5776,7 +6056,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 7200)"
 run_driver
@@ -5793,7 +6073,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 120)"
 run_driver
@@ -5813,7 +6093,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0.0 7200)"
 run_driver
@@ -5844,7 +6124,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800 0 7200)"
 run_driver
@@ -5865,7 +6145,7 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
-export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GH_LIST_BODY="[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 # The app-shaped block with the `age_s` key REMOVED (every other field present).
 export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 7200 | jq -c 'del(.alert_deferred.age_s)')"

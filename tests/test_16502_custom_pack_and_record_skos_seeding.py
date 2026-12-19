@@ -655,7 +655,7 @@ def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
     monkeypatch.setenv(rw.RECORD_DSN_ENV, "postgresql://record.test/db")
     result = rw.provision_graph_record(org_id=ORG, graph_id=GRAPH)
     assert result["provisioned"] is True
-    assert quiet_calls == [{"org_id": ORG}]
+    assert quiet_calls == [{"org_id": ORG, "graph_id": GRAPH}]
     assert provision_conn.commits == 2
     # Quiet-seeded pairs are marked seeded only after the second commit.
     assert (

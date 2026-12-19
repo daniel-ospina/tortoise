@@ -122,6 +122,7 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
         "node_identity": [],
         "source_edit_binding": [],
         "session_delivery_binding": [],
+        "capture_intake": [],
         "concept_scheme": [
             {
                 "id": scheme_id,

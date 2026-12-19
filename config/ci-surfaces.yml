@@ -11393,6 +11393,9 @@ surfaces:
   # `tortoise/` fallback and would otherwise run neither suite that pins it.
   - test_14219_batch_ingest.py
   - test_14219_batches_api.py
+  # #14431: batch-ingested documents stamped needs_extraction=true on
+  # DocumentCreated so _discover_pending_documents selects them.
+  - test_14431_batch_doc_needs_extraction.py
   # #6151: the weight mechanisms live in `tortoise/weights.py`, which matches no
   # SOURCE_PATTERNS entry — so a weights.py change selects `core` via the
   # `tortoise/` fallback and, until now, ran NONE of the three tests that guard
@@ -17687,6 +17690,7 @@ durations:
   test_5089_operator_status_parity.py: 2.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.8
   test_5097_capture_source_replay.py: 7.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.6
   test_5140_pending_extraction.py: 7.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.1
+  test_14431_batch_doc_needs_extraction.py: 0.1  # new in #14431; flat default until the first post-merge timing sweep
   # #10853: new in that PR, so the refresher (which samples push-to-main junit)
   # could not measure it at first — the flat `DEFAULT_FAST_WEIGHT` was then the
   # only honest row. The 2026-11-16 sweep has since measured it; the value below
