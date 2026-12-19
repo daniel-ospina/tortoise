@@ -1723,6 +1723,22 @@ def test_recovered_tenant_drain_resolves_current_limits_and_passes_gate(
     assert recovered["graph_namespace"] == "g_1"
     assert seen[-1]["tier"] == "free" and seen[-1]["max_points"] == 10000
 
+    # A present-None max_points is the tier's EXPLICIT unlimited (#683), not an
+    # unreadable value: the fill must accept it and preserve the None so the
+    # capture door sees the same unlimited contract.
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(4), None, _org()))
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+    team_unlimited = {**paid, "tier": "team", "max_points": None}
+    monkeypatch.setattr(ha, "_resolve_org_limits_off_loop",
+                        lambda org_id: _resolved(org_id, team_unlimited,
+                                                 resolved_calls))
+    asyncio.run(ha._capture_intake_drain(recovered, None, "org_1:None"))
+    assert resolved_calls == ["org_1", "org_1", "org_1", "org_1"]
+    assert seen[-1]["tier"] == "team" and seen[-1]["max_points"] is None
+    assert "max_points" in recovered and recovered["max_points"] is None, (
+        "present-None is explicit unlimited and must survive the fill as None")
+
 
 async def _resolved(org_id, limits, calls):
     calls.append(org_id)
@@ -1733,6 +1749,7 @@ async def _resolved(org_id, limits, calls):
     "org_not_found",
     "resolver_fault",
     "missing_max_points",
+    "unreadable_max_points",
     "non_dict_answer",
     "no_org_id",
 ])
@@ -1757,6 +1774,10 @@ def test_recovered_tenant_drain_fails_closed_when_limits_unresolvable(
             raise RuntimeError("control-plane read failed")
         if exc == "missing_max_points":
             return {"org_id": org_id, "tier": "free"}
+        if exc == "unreadable_max_points":
+            # present but not a number: the door's own validator would 500 on
+            # it, so the fill must refuse BEFORE claiming (no attempt charged).
+            return {"org_id": org_id, "tier": "pro", "max_points": "abc"}
         if exc == "non_dict_answer":
             # carries the key but is NOT a dict: exercises the isinstance arm
             return ["max_points", "tier"]
