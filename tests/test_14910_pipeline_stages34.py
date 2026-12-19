@@ -654,20 +654,22 @@ def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demot
     """P2 (#16924): the pre-admission containment gate's store-kind read must
     not be blinded by a container-kind entity that admission later demotes.
 
-    The batch holds `Tortoise` (product), absent from the source and therefore
-    demoted by admission; `Harbor` is a store-only product. The filtered
-    pre-admission read sees `product` in `present_kinds` and skips the read,
-    while the post-admission re-read returns `Harbor` for the writer. The gate
-    must still resolve `Harbor` from the store so the ungrounded `dependsOn`
-    proposal over `product -> feature` is refused instead of being
-    re-predicated to `hasPart` by the writer."""
+    The batch holds `The Harbor` (product), absent from the source and
+    therefore demoted by admission; `Harbor` is a store-only product. Both
+    in-batch suppressions of the filtered pre-admission read engage on it: its
+    `product` kind is in `present_kinds` (skipping the read) and its normalized
+    name is in `batch_folds` (excluding the stored `Harbor` row); the
+    post-admission re-read returns `Harbor` for the writer. The gate must still
+    resolve `Harbor` from the store so the ungrounded `dependsOn` proposal over
+    `product -> feature` is refused instead of being re-predicated to `hasPart`
+    by the writer."""
     sdk.create_entity("object", "Harbor",
                       objectKind="product-strategy:product")
     embed = {
         "entities": [
             {"name": "Quickstart", "kind": "product-strategy:feature"},
             # Container-kind entity absent from the source -> admission demotes it.
-            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "The Harbor", "kind": "product-strategy:product"},
         ],
         "events": [],
         "points": [
@@ -685,11 +687,11 @@ def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demot
         ],
     }
     res = _capture_with(sdk, monkeypatch, embed,
-                        [{"role": "user", "content": MENTION_ONLY_TEXT}])
+                        [{"role": "user", "content": "Quickstart does fast start."}])
     assert res.get("errors") == [], res.get("errors")
     demoted = {e["name"] for e in res["admission"]["demoted"]
                if e.get("section") == "entities"}
-    assert "Tortoise" in demoted, res["admission"]["demoted"]
+    assert "The Harbor" in demoted, res["admission"]["demoted"]
     assert _containment_edges(sdk) == set()
     rg = res["relation_grounding"]
     assert rg["applied"] is True, rg
