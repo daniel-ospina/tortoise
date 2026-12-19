@@ -358,11 +358,24 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
         obj_scheme = "core:objectTypes"
         old_id = deterministic_concept_id(obj_scheme, "dev:risk")
         new_id = deterministic_concept_id(obj_scheme, "core:risk")
-        proj.apply({
-            "type": "ConceptSchemeUpserted",
-            "id": SCHEME_IDS[obj_scheme], "slug": obj_scheme,
-            "role": "kind", "governance_mode": "governed",
-        })
+        obj_id = deterministic_concept_id(obj_scheme, "core:Object")
+        # Seed the FULL shipped vocabulary first, then prove the probe is
+        # idempotent, tolerates an extra edge the additive seed cannot remove,
+        # and still catches the retired concept left live (the arm this test
+        # exists for).
+        assert ensure_graph_type_schemes_seeded(proj) > 0
+        assert ensure_graph_type_schemes_seeded(proj) == 0
+
+        proj._write_taxonomy(
+            proj.g,
+            "MATCH (a:Concept {id:$a}), (b:Concept {id:$b}) "
+            "MERGE (a)-[:RELATED]->(b)",
+            {"a": new_id, "b": obj_id},
+        )
+        assert ensure_graph_type_schemes_seeded(proj) == 0, (
+            "an extra edge is not repairable by the additive seed and must "
+            "not force a re-seed")
+
         proj.apply({
             "type": "ConceptCreated", "id": old_id,
             "scheme_id": SCHEME_IDS[obj_scheme], "scheme_role": "kind",
@@ -374,6 +387,7 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
         cache = ConceptCache.load_from_graph(proj.g)
         old_rec = cache.get_concept(old_id)
         assert old_rec is not None and old_rec.status == "superseded"
+        assert old_rec.superseded_by == new_id
         hits = cache.resolve_by_label("risk", scheme_id=SCHEME_IDS[obj_scheme])
         assert hits and hits[0].id == new_id, [h.slug for h in hits]
     finally:

@@ -2142,26 +2142,31 @@ def seed_quiet_record_tenants(
 
 @lru_cache(maxsize=1)
 def _shipped_graph_expectations() -> tuple[
-        frozenset[str], dict[str, tuple[Any, ...]], frozenset[tuple[str, str, str]]]:
+        dict[str, tuple[Any, ...]], dict[str, tuple[Any, ...]],
+        frozenset[tuple[str, str, str]]]:
     """Expected shipped schemes/concepts/links for the graph content probe."""
-    schemes: set[str] = set()
+    schemes: dict[str, tuple[Any, ...]] = {}
     concepts: dict[str, tuple[Any, ...]] = {}
     links: set[tuple[str, str, str]] = set()
     for ev in _default_type_scheme_seed_events():
         t = ev.get("type")
         if t == "ConceptSchemeUpserted":
-            schemes.add(str(ev.get("id")))
+            schemes[str(ev.get("id"))] = (
+                ev.get("slug"), ev.get("role") or "topic",
+                ev.get("governance_mode") or ev.get("governanceMode") or "open",
+                ev.get("title") or ev.get("slug"), ev.get("description"),
+            )
         elif t == "ConceptCreated":
             concepts[str(ev.get("id"))] = (
                 ev.get("scheme_id"),
                 ev.get("slug"),
-                ev.get("pref_label"),
+                ev.get("pref_label") or ev.get("prefLabel") or ev.get("slug"),
                 tuple(str(a) for a in (ev.get("alt_labels") or ())),
                 ev.get("status") or "live",
-                ev.get("origin"),
+                ev.get("origin") or "runtime",
                 ev.get("pack_id"),
                 ev.get("definition"),
-                ev.get("scope_note"),
+                ev.get("scope_note") or ev.get("scopeNote"),
             )
         elif t == "ConceptLinked":
             links.add((
@@ -2169,16 +2174,20 @@ def _shipped_graph_expectations() -> tuple[
                 str(ev.get("rel_type")),
                 str(ev.get("tgt_id")),
             ))
-    return frozenset(schemes), concepts, frozenset(links)
+    return schemes, concepts, frozenset(links)
 
 
 def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
     """Is *graph* already carrying the current shipped SKOS vocabulary?
 
-    A content probe over the shipped ids/links plus the retired-concept status
-    (the graph counterpart of `_record_vocabulary_present`), so an upgraded
-    graph is re-seeded when core:risk / the new packs are missing or the
-    retired dev:risk Concept is still live (#16871).
+    A content probe matching what the additive seed upserts can actually
+    REPAIR (the graph counterpart of `_record_vocabulary_present`): expected
+    concepts/links must be present with expected values, extra edges are not
+    a reason to re-seed (the seed only MERGEs edges and cannot remove them),
+    and nullable coalesce fields are only compared when the expected value is
+    non-null. Also checks the retired-concept status, so an upgraded graph is
+    re-seeded when core:risk / the new packs are missing or the retired
+    dev:risk Concept is still live (#16871).
     """
     exec_fn = getattr(projection, "_exec_skos_cypher", None)
 
@@ -2193,10 +2202,20 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
     concept_ids = sorted(exp_concepts)
     try:
         scheme_rows = _run(
-            "MATCH (cs:ConceptScheme) WHERE cs.id IN $ids RETURN cs.id",
+            "MATCH (cs:ConceptScheme) WHERE cs.id IN $ids RETURN cs.id, "
+            "cs.slug, cs.role, cs.governanceMode, cs.title, cs.description",
             {"ids": sorted(exp_schemes)},
         )
-        if {str(r[0]) for r in scheme_rows} != exp_schemes:
+        seen_schemes: set[str] = set()
+        for r in scheme_rows:
+            sid = str(r[0])
+            seen_schemes.add(sid)
+            expected = exp_schemes.get(sid)
+            if expected is None:
+                continue
+            if (r[1], r[2], r[3], r[4], r[5]) != expected:
+                return False
+        if seen_schemes != set(exp_schemes):
             return False
         concept_rows = _run(
             "MATCH (c:Concept) WHERE c.id IN $ids RETURN c.id, c.schemeId, "
@@ -2211,12 +2230,22 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
             expected = exp_concepts.get(cid)
             if expected is None:
                 continue
-            actual = (
+            actual_core = (
                 r[1], r[2], r[3],
                 tuple(str(a) for a in (r[4] or ())),
-                r[5], r[6], r[7], r[8], r[9],
+                r[5], r[6],
             )
-            if actual != expected:
+            if actual_core != expected[:6]:
+                return False
+            # Nullable fields use coalesce() in the upsert ON MATCH arm, so a
+            # null expectation cannot clear an existing value and must not
+            # keep the probe permanently unsatisfied.
+            exp_pack, exp_def, exp_scope = expected[6], expected[7], expected[8]
+            if exp_pack is not None and r[7] != exp_pack:
+                return False
+            if exp_def is not None and r[8] != exp_def:
+                return False
+            if exp_scope is not None and r[9] != exp_scope:
                 return False
         if seen != set(concept_ids):
             return False
@@ -2227,7 +2256,10 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
             "RETURN a.id, type(r), b.id",
             {"ids": concept_ids},
         )
-        if {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows} != set(exp_links):
+        actual_links = {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows}
+        # Expected links are a SUBSET: the additive merge cannot remove an
+        # extra edge, so an extra edge must not force an endless re-seed.
+        if not set(exp_links).issubset(actual_links):
             return False
         retired = retired_shipped_concept_events()
         if retired:
