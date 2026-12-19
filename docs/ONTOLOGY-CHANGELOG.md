@@ -33,6 +33,18 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.49 (2026-12-18 — Track C ontology spec: governance `enforcement` + feasibility gate, planning horizons, and lean Core + composable Domain Packs — #16869, #16870, #16871):**
+>
+> **Owner approval of the exact changes:** **Pending owner approval of the exact diff** (Draft PR for Daniel Ospina sign-off; not yet approved).
+>
+> **What the model now says (three concluded live-v4 Track C decisions):**
+>
+> 1. **Track C1 — Hard constraints vs. soft preferences (`#16869`, live decision `1a28c37ca46-c0db31937437`, 80.8%).** Adds the orthogonal instance property `enforcement: "hard" | "soft"` (default `"soft"`) on existing governance kinds `core:rule`, `core:standard`, `core:agreement`, and `product-strategy:requirement` — zero new Core entity kind. Documents the deterministic pre-ranking feasibility gate in `tortoise_rank_options` (SDK `_rank_options`): hard constraints disqualify violating candidates before probabilistic belief ranking, and disqualified candidates are surfaced transparently under `infeasible` / `violated_constraints` with links to blocking constraint nodes and reversible waivers (`decision` + `approvedBy`). Aligned with OMG BMM, SBVR Enforcement Levels, W3C ODRL (`Prohibition`/`Duty`), LegalRuleML, Palantir Foundry Submission Criteria, SHACL, and ASPIC+ (§5, §12).
+> 2. **Track C2-A3 — Planning horizons (`#16870`, live decision `1a28c4255dc-ad77433cea97`, 82.6%).** Core retains canonical valid-time intervals (`validFrom`/`validTo`, §4.7); institutional planning containers (`product-strategy:planningCycle`, mirroring `pm:sprint`) live in Domain Packs. Entities linked to a `PlanningCycle` inherit its `[validFrom, validTo]` by default unless explicitly overridden; out-of-bounds overrides emit a non-blocking temporal drift advisory. Boundary semantics remain owned by `#7818`. Aligned with OWL-Time `ProperInterval`, DOLCE DnS `Plan`/`Situation`, `gist:TimeInterval`, and BFO temporal regions (§4.7, §12).
+> 3. **Track C #3/#4 — Lean Core + composable Domain Packs (`#16871`, live decision `1a28c82bc21-7db02a0aa44d`, 82.6%).** Preserves `core:budget` in Core (`core:objectTypes`); promotes `core:risk` directly under `core:Object` with `dev:risk` as a backward-compatible read alias (`altLabels`), mirroring `core:rule`/`agent-ops:rule`; documents composable Domain Pack placement via Core SKOS `broader` interfaces — `finance:revenueStream` (`broader: core:Object`, wired `measuredBy -> core:indicator` and `hasTarget -> core:target`), `gtm:deal` (`broader: core:agreement`, Relator binding Customer + Organization + Product + Commitments), and `gtm:icp` (`broader: product-strategy:customerSegment`); and marks `core:user` deprecated in favor of explicit `core:role` / `product-strategy:customer` actors while preserving `uses` → `access(read)`. Aligned with Semantic Arts `gist`, Palantir Interfaces, ArchiMate, and OntoUML Relators (§5, §6, §12).
+
+---
+
 > **Changelog v3.48 (2026-12-16 — Compact Layer-2 Semantics: promote `authoredBy` & `participatesIn`, align `memberOf`/`hasMember` onto `hasPart`, and record `#15664` kind-identity rule — `#14936`, `#15664`):**
 >
 > **Owner approval of the exact changes:** Decision 1 (Option A — compact core `SEMANTICS_VALUES`) was approved by Daniel Ospina on **2026-12-16** and relayed onto `#14936` (`comment-7787853059`). The kind-identity rule was ruled by Daniel Ospina on **2026-12-09** and recorded on `#15664`.
