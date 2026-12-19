@@ -2467,6 +2467,7 @@ class RecordWriter:
                     )
             if not seed_skipped:
                 _seed_started = time.perf_counter()
+                seed_outcome = "ok"
                 try:
                     try:
                         cooldown_cm = (
@@ -2487,12 +2488,14 @@ class RecordWriter:
                                 defer_mark=True,
                             )
                     except _SeedCooldownActive:
+                        seed_outcome = "cooldown_skipped"
                         if savepoint_open:
                             _close_skos_seed_savepoint(
                                 target, rollback=False,
                                 org_id=org_id, graph_id=graph_id,
                             )
                     except _SeedConnectionUnsupported as seed_exc:
+                        seed_outcome = "unsupported_skipped"
                         if savepoint_open:
                             _close_skos_seed_savepoint(
                                 target, rollback=False,
@@ -2512,6 +2515,7 @@ class RecordWriter:
                             _bounded_cause(seed_exc),
                         )
                     except Exception as seed_exc:
+                        seed_outcome = "error"
                         if savepoint_open:
                             _close_skos_seed_savepoint(
                                 target, rollback=True,
@@ -2544,7 +2548,7 @@ class RecordWriter:
 
                         monitoring.record_write_stage(
                             "skos_seed", time.perf_counter() - _seed_started,
-                            op="live_write.write")
+                            op="live_write.write", outcome=seed_outcome)
                     except Exception:
                         pass
             report = record_projection.replay(

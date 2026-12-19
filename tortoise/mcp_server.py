@@ -2991,9 +2991,13 @@ def _graph_disclosure(graph_ref: str | None,
     implication that one could have been named (review P3).
 
     ⛔ `graph="default"` takes the OMITTED arm, not the named one. It is the
-    resolver's own no-op — `plan_graph_target` short-circuits it BEFORE any lane
-    check (`mcp_auth.py:515-540`) — so it resolves to exactly what omission
-    resolves to, and the sibling sentence in
+    resolver's own no-op — `plan_graph_target` short-circuits it ahead of the
+    no-workspace and reachability refusals (`mcp_auth.py`, the
+    `_is_default_graph_ref(ref)` branch). It is NOT lookup-free for a
+    graph-BOUND credential on a hosted org: that branch reads the workspace's
+    reachable rows to confirm the bound graph IS the default (#16890), which
+    `_resolve_graph_argument` offloads and bounds — so it still resolves to
+    exactly what omission resolves to, and the sibling sentence in
     `GRAPH_ARGUMENT_DESCRIPTION` says so ("An explicit `graph=\"default\"`
     targets the same graph as omitting it"). Echoing the caller's spelling as the
     TARGET would name a graph id that does not exist on the no-workspace lanes
@@ -11632,6 +11636,10 @@ _ONBOARDING_TOOL_NAMES: frozenset[str] = frozenset({
 # surface cosmetics and already fails open.
 _onboarding_state_cache: dict[str, tuple[float, bool]] = {}
 _ONBOARDING_STATE_TTL = 60.0
+# One in-flight metering job per org: bursts of writes must not queue duplicate
+# onboarding jobs ahead of the per-write `_bill_write_op` increments.
+_onboarding_jobs_inflight: dict[str, dict[str, Any]] = {}
+_onboarding_jobs_lock = threading.Lock()
 
 # #3916: the two documented decide protocols file the SAME node (the option
 # set) under two different labels, so the `decide-completed` observation must
@@ -12561,7 +12569,83 @@ def tortoise_onboarding_github_status() -> dict:
 # step the write does not evidence records a fact the user never produced,
 # and the Setup guide then reports complete for work that did not happen.
 
-@_timed_write_stage("onboarding", op="onboarding_auto_complete")
+def _run_onboarding_auto_complete_sync(org_id: str,
+                                       decision_observed: bool) -> None:
+    """Execute hosted onboarding step recording + completion check (#16154)."""
+    now = _time.time()
+    try:
+        from tortoise.hosted_api import (
+            _emit_onboarding_step_events,
+            _get_onboarding_projection,
+            _get_onboarding_state,
+            _maybe_apply_completion,
+            _onboarding_distinct_id,
+            _org_proj,
+        )
+        from tortoise.onboarding.state import (
+            write_completed_step as _os_write_step,
+        )
+        proj = _org_proj(org_id)
+        projection = _get_onboarding_projection(org_id)
+        prog = projection.get("onboarding_complete")
+        if isinstance(prog, bool) and prog:
+            _onboarding_state_cache[org_id] = (now, True)
+            return  # already complete
+        # File ONLY the steps this write observed (#3784). Idempotent FWW
+        # edges — a replay is a no-op.
+        observed = ["harness-connected", "first-points-filed"]
+        if decision_observed:
+            observed.append("decide-completed")
+        legacy_mirror = bool(
+            _get_onboarding_state(org_id).get("onboarding_complete"))
+        # #2006 (W11): emit IMMEDIATELY after each creating write, so a later
+        # step's failure cannot discard an edge creation this call already
+        # observed. Fail-safe (capture never raises, and the helper guards each
+        # emit), so this can never block the agent's write.
+        for step in observed:
+            res = _os_write_step(proj, org_id, step,
+                                 status_from_mirror=legacy_mirror)
+            if res.get("created"):
+                _emit_onboarding_step_events(
+                    [step],
+                    distinct_id=_onboarding_distinct_id(org_id),
+                    org_id=org_id, source="mcp_auto")
+        # Server-owned status → the canonical fork-aware gate decides, never
+        # this function (monotonic; a no-op if already complete).
+        if _maybe_apply_completion(org_id):
+            # The helper returned a real TRANSITION to complete — cache the
+            # tools/list verdict. An already-complete org never reaches here
+            # (the projection short-circuit above cached it), and caching
+            # True for an incomplete org would retire the onboarding tools
+            # from tools/list — a second false "you're all set".
+            _onboarding_state_cache[org_id] = (now, True)
+    except Exception:
+        # Fail-open: a transient graph/control-plane error must NOT block
+        # the agent's write. Next write re-triggers this check.
+        return
+
+
+def _run_queued_onboarding_job(org_id: str, decision_observed: bool,
+                               state: dict[str, Any]) -> None:
+    """Run one deduplicated onboarding job, coalescing decision observations."""
+    try:
+        while True:
+            _run_onboarding_auto_complete_sync(org_id, decision_observed)
+            with _onboarding_jobs_lock:
+                if (not decision_observed
+                        and state.get("pending_decision")):
+                    decision_observed = True
+                    state["pending_decision"] = False
+                    continue
+                if _onboarding_jobs_inflight.get(org_id) is state:
+                    _onboarding_jobs_inflight.pop(org_id, None)
+                return
+    finally:
+        with _onboarding_jobs_lock:
+            if _onboarding_jobs_inflight.get(org_id) is state:
+                _onboarding_jobs_inflight.pop(org_id, None)
+
+
 def _maybe_onboarding_auto_complete(*,
                                     decision_observed: bool = False) -> None:
     """After a successful agent write, record the onboarding facts that
@@ -12629,56 +12713,65 @@ def _maybe_onboarding_auto_complete(*,
     cached = _onboarding_state_cache.get(org_id)
     if cached is not None and now - cached[0] < _ONBOARDING_STATE_TTL and cached[1]:
         return  # already known complete
+    _o0 = _time.perf_counter()
+    if _mcp_post_write_offload_active(org_id):
+        # #16154: post-commit onboarding is advisory bookkeeping — offload it
+        # on hosted HTTP MCP (matching metering/abuse in #16700) so a slow
+        # control plane never pushes an already-committed write past the 10s
+        # transport wait bound. Coalesce concurrent writes per tenant onto one
+        # in-flight job so a burst cannot queue duplicates ahead of metering
+        # increments. If the bounded lane REFUSES the submission, fall through
+        # to the inline path instead of dropping the observed onboarding facts
+        # while the stage metric claims they were queued.
+        with _onboarding_jobs_lock:
+            state = _onboarding_jobs_inflight.get(org_id)
+            if state is not None:
+                if decision_observed:
+                    state["pending_decision"] = True
+                deduped = True
+            else:
+                state = {"pending_decision": False}
+                _onboarding_jobs_inflight[org_id] = state
+                deduped = False
+        if deduped:
+            # ⚠️ This sample enters the same `onboarding` stage reservoir the
+            # p50/p95 are computed from (monitoring._WRITE_STAGES[stage]["samples"],
+            # cap _WRITE_STAGE_SAMPLE_CAP), so a
+            # write burst drags the published onboarding p50 toward zero. Kept
+            # deliberately: `record_write_stage` only counts
+            # error/refused/timeout as errors, so the label is metrics-only and
+            # removing the sample would hide how often coalescing fires.
+            monitoring.record_write_stage(
+                "onboarding", _time.perf_counter() - _o0,
+                op="onboarding_auto_complete", outcome="deduped")
+            return
+        _submitted = monitoring.submit_control_plane_best_effort(
+            lambda: _run_queued_onboarding_job(
+                org_id, decision_observed, state),
+            pool="metering",
+            op="mcp.onboarding_auto_complete",
+        )
+        if _submitted:
+            monitoring.record_write_stage(
+                "onboarding", _time.perf_counter() - _o0,
+                op="onboarding_auto_complete", outcome="queued")
+            return
+        with _onboarding_jobs_lock:
+            if _onboarding_jobs_inflight.get(org_id) is state:
+                _onboarding_jobs_inflight.pop(org_id, None)
+            decision_observed = (
+                decision_observed or bool(state.get("pending_decision")))
+            state["pending_decision"] = False
+    _outcome = "ok"
     try:
-        from tortoise.hosted_api import (
-            _emit_onboarding_step_events,
-            _get_onboarding_projection,
-            _get_onboarding_state,
-            _maybe_apply_completion,
-            _onboarding_distinct_id,
-            _org_proj,
-        )
-        from tortoise.onboarding.state import (
-            write_completed_step as _os_write_step,
-        )
-        proj = _org_proj(org_id)
-        projection = _get_onboarding_projection(org_id)
-        prog = projection.get("onboarding_complete")
-        if isinstance(prog, bool) and prog:
-            _onboarding_state_cache[org_id] = (now, True)
-            return  # already complete
-        # File ONLY the steps this write observed (#3784). Idempotent FWW
-        # edges — a replay is a no-op.
-        observed = ["harness-connected", "first-points-filed"]
-        if decision_observed:
-            observed.append("decide-completed")
-        legacy_mirror = bool(
-            _get_onboarding_state(org_id).get("onboarding_complete"))
-        # #2006 (W11): emit IMMEDIATELY after each creating write, so a later
-        # step's failure cannot discard an edge creation this call already
-        # observed. Fail-safe (capture never raises, and the helper guards each
-        # emit), so this can never block the agent's write.
-        for step in observed:
-            res = _os_write_step(proj, org_id, step,
-                                 status_from_mirror=legacy_mirror)
-            if res.get("created"):
-                _emit_onboarding_step_events(
-                    [step],
-                    distinct_id=_onboarding_distinct_id(org_id),
-                    org_id=org_id, source="mcp_auto")
-        # Server-owned status → the canonical fork-aware gate decides, never
-        # this function (monotonic; a no-op if already complete).
-        if _maybe_apply_completion(org_id):
-            # The helper returned a real TRANSITION to complete — cache the
-            # tools/list verdict. An already-complete org never reaches here
-            # (the projection short-circuit above cached it), and caching
-            # True for an incomplete org would retire the onboarding tools
-            # from tools/list — a second false "you're all set".
-            _onboarding_state_cache[org_id] = (now, True)
-    except Exception:
-        # Fail-open: a transient graph/control-plane error must NOT block
-        # the agent's write. Next write re-triggers this check.
-        return
+        _run_onboarding_auto_complete_sync(org_id, decision_observed)
+    except BaseException:
+        _outcome = "error"
+        raise
+    finally:
+        monitoring.record_write_stage(
+            "onboarding", _time.perf_counter() - _o0,
+            op="onboarding_auto_complete", outcome=_outcome)
 
 
 # ── #1727 Slice 2 (Task 13): tortoise_session_capture — the T3 filing tool ──
@@ -15833,6 +15926,14 @@ async def _dispatch_with_ui_enrichment_inner(
     if name == "tortoise_get_entity" and "result" in payload and isinstance(payload["result"], list):
         return res
 
+    _enrich_timeout = 2.0
+    _enrich_deadline = _WAIT_BOUND_DEADLINE.get()
+    if _enrich_deadline is not None:
+        _enrich_rem = _enrich_deadline - _time.monotonic()
+        if _enrich_rem <= 0.5:
+            return res
+        _enrich_timeout = min(2.0, max(0.2, _enrich_rem - 0.3))
+
     try:
         from tortoise import monitoring as _mon
 
@@ -15842,7 +15943,7 @@ async def _dispatch_with_ui_enrichment_inner(
             ),
             op=f"mcp.ui_enrich.{name}",
             pool="read",
-            timeout=2.0,
+            timeout=_enrich_timeout,
         )
     except Exception:
         _log.debug("MCP UI enrichment failed for %s", name, exc_info=True)
@@ -15898,6 +15999,8 @@ async def _dispatch_with_ui_enrichment_inner(
 _MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
     "tortoise_adjust_relationship",
     "tortoise_approve_merge",
+    "tortoise_check_confidence",
+    "tortoise_choices",
     "tortoise_create_entity",
     "tortoise_delete_knowledge",
     "tortoise_graph_set_recording",
@@ -15912,9 +16015,50 @@ _MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
     "tortoise_write_question",
 })
 
+# #16154: Dedicated interactive read-lane bulkhead for sync MCP read tools so
+# slow capture/mining/other calls sharing anyio's default 40-thread limiter
+# cannot starve interactive reads into 504 Gateway Timeouts.
+_MCP_INTERACTIVE_READ_TOOLS: frozenset[str] = frozenset({
+    "tortoise_check_connection",
+    "tortoise_explore_connections",
+    "tortoise_get_entity",
+    "tortoise_graph_overview",
+    "tortoise_list_knowledge",
+    "tortoise_poll_events",
+    "tortoise_rank_options",
+    "tortoise_search_knowledge",
+})
+
+
+def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str) -> tuple[bool, Any]:
+    """Salvage a write that finished at the boundary, or track its outcome (#16154)."""
+    if in_flight is not None and in_flight.done() and not in_flight.cancelled():
+        exc_done = in_flight.exception()
+        if exc_done is None:
+            return True, in_flight.result()
+        raise exc_done from exc_done.__cause__
+    if in_flight is not None and not in_flight.done():
+        def _record_outcome(fut: Any) -> None:
+            try:
+                from tortoise import monitoring as _mon
+
+                if fut.cancelled():
+                    outcome = "cancelled"
+                elif fut.exception() is not None or isinstance(fut.result(), _SafeError):
+                    outcome = "failed"
+                else:
+                    outcome = "landed"
+                _mon.record_wait_bound_outcome(
+                    _mon.WAIT_BOUND_SURFACE_MCP, outcome, tool=tool_name)
+            except Exception:  # noqa: BLE001, RUF100
+                pass
+
+        in_flight.add_done_callback(_record_outcome)
+    return False, None
+
 
 def _install_mcp_write_lane_bulkhead() -> None:
-    """Route registered interactive sync MCP write tools onto the ``write`` pool."""
+    """Route registered interactive sync MCP write/read tools onto dedicated pools."""
     try:
         from fastmcp.tools.function_tool import FunctionTool
     except Exception:  # noqa: BLE001, RUF100
@@ -15944,11 +16088,14 @@ def _install_mcp_write_lane_bulkhead() -> None:
 
             from tortoise import monitoring as _mon
 
-            bound = (
-                _mon.write_offload_timeout_s()
-                if _transport_mode.get() == "http"
-                else 300.0
-            )
+            if _transport_mode.get() == "http":
+                bound = _mon.write_offload_timeout_s()
+                _deadline = _WAIT_BOUND_DEADLINE.get()
+                if _deadline is not None:
+                    _rem = _deadline - time.monotonic()
+                    bound = min(bound, max(0.5, _rem - 0.5))
+            else:
+                bound = 300.0
             try:
                 from tortoise.embeddings import current_load_owner
             except Exception:  # noqa: BLE001, RUF100
@@ -15985,6 +16132,11 @@ def _install_mcp_write_lane_bulkhead() -> None:
                         or exc.in_flight is None
                         or not _mcp_auth._cold_setup_ran_during(reference, owner)
                     ):
+                        salvaged, salvaged_res = _salvage_or_track_write_timeout(
+                            exc.in_flight, self.name)
+                        if salvaged:
+                            result = salvaged_res
+                            break
                         _log.warning(
                             "MCP write lane refusal/timeout for %s: %s",
                             self.name, exc,
@@ -16010,6 +16162,11 @@ def _install_mcp_write_lane_bulkhead() -> None:
                         )
                         break
                     except _mon.ControlPlaneOffloadError as again:
+                        salvaged, salvaged_res = _salvage_or_track_write_timeout(
+                            again.in_flight, self.name)
+                        if salvaged:
+                            result = salvaged_res
+                            break
                         _log.warning(
                             "MCP write lane refusal/timeout after cold setup for %s: %s",
                             self.name, again,
@@ -16031,13 +16188,83 @@ def _install_mcp_write_lane_bulkhead() -> None:
             except PydanticValidationError as e:
                 raise _ToolBodyError(str(e)) from e
 
+    class _ReadLaneFunctionTool(FunctionTool):
+        async def _execute(
+            self,
+            type_adapter,
+            exec_is_async: bool,
+            arguments: dict[str, Any],
+            *,
+            strict: bool | None = None,
+        ) -> Any:
+            if (exec_is_async or not self.run_in_thread
+                    or _transport_mode.get() != "http"):
+                return await super()._execute(
+                    type_adapter, exec_is_async, arguments, strict=strict,
+                )
+            import inspect
+            import time
+
+            from fastmcp.tools.function_tool import (
+                _ToolBodyError,
+                _validate_input,
+            )
+            from pydantic import ValidationError as PydanticValidationError
+
+            from tortoise import monitoring as _mon
+
+            _deadline = _WAIT_BOUND_DEADLINE.get()
+            if _deadline is not None:
+                _rem = _deadline - time.monotonic()
+                read_bound = min(
+                    _mon.read_offload_timeout_s(),
+                    max(0.5, _rem - 0.5),
+                )
+            else:
+                read_bound = _mon.read_offload_timeout_s()
+            submitted = _mon.confine_context(
+                lambda: _validate_input(type_adapter, arguments, strict=strict)
+            )
+            try:
+                result = await _mon.run_control_plane_call(
+                    submitted,
+                    op=f"mcp.read.{self.name}",
+                    pool="read",
+                    timeout=read_bound,
+                )
+            except _mon.ControlPlaneOffloadError as exc:
+                _log.warning(
+                    "MCP read lane refusal/timeout for %s: %s",
+                    self.name, exc,
+                )
+                return _SafeError({
+                    "error": (
+                        "Read lane temporarily saturated — retry shortly"
+                        if exc.refused
+                        else "Read exceeded the interactive wait bound — retry shortly"
+                    ),
+                    "code": "graph_unavailable",
+                    "retryable": True,
+                })
+            try:
+                if inspect.isawaitable(result):
+                    result = await result
+                return await self._materialize_generator(result)
+            except PydanticValidationError as e:
+                raise _ToolBodyError(str(e)) from e
+
     provider = getattr(mcp, "_local_provider", None)
     components = getattr(provider, "_components", None)
     if not isinstance(components, dict):
         return
     for comp in components.values():
-        if isinstance(comp, FunctionTool) and getattr(comp, "name", None) in _MCP_INTERACTIVE_WRITE_TOOLS:
+        if not isinstance(comp, FunctionTool):
+            continue
+        comp_name = getattr(comp, "name", None)
+        if comp_name in _MCP_INTERACTIVE_WRITE_TOOLS:
             comp.__class__ = _WriteLaneFunctionTool
+        elif comp_name in _MCP_INTERACTIVE_READ_TOOLS:
+            comp.__class__ = _ReadLaneFunctionTool
 
 
 _install_mcp_write_lane_bulkhead()

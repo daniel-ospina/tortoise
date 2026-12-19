@@ -28,6 +28,8 @@ protection) and the legacy path runs unchanged.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import math
 import os
@@ -37,7 +39,22 @@ import time
 logger = logging.getLogger(__name__)
 
 MAX_CORPUS_POINTS = 50_000
+MAX_NEURAL_SNAPSHOT_POINTS = 500
 SNAPSHOT_TTL_SECONDS = 60.0
+_SNAPSHOT_QUERY_TIMEOUT_MS = 1500
+_SKIP_NEURAL_SNAPSHOT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tortoise_skip_neural_snapshot", default=False
+)
+
+
+@contextlib.contextmanager
+def skip_neural_snapshot(active: bool = True):
+    """Skip synchronous neural corpus encoding during ``build_snapshot`` (#16154)."""
+    token = _SKIP_NEURAL_SNAPSHOT.set(bool(active))
+    try:
+        yield
+    finally:
+        _SKIP_NEURAL_SNAPSHOT.reset(token)
 
 # Bound the process-global cache. With per-backend keys the store is no longer
 # bounded by the number of (graph_name, namespace) pairs a process holds, so a
@@ -586,7 +603,9 @@ def get_or_build(proj, key: tuple, *, store: FallbackSnapshotStore | None = None
         # STALENESS above). The compare and the insert are ONE hold of the store
         # lock, so a write landing between them cannot be undone by this put
         # (review round 2); the comparison is PER-KEY (review round 4, P1).
-        if built is not None:
+        # A snapshot built under skip_neural_snapshot(True) is TF-IDF only;
+        # never publish it into the shared cache healthy readers use.
+        if built is not None and not _SKIP_NEURAL_SNAPSHOT.get():
             store.put_if_generation(key, built, generation)
         return built
 
@@ -761,8 +780,24 @@ def build_snapshot(proj) -> dict | None:
     call is a whole-corpus fetch, and N concurrent callers are N fetches (#10602).
     """
     g = proj.g
+    bounded_timeout_ms: int | None = None
     try:
-        count = g.query(
+        from tortoise import read_stages
+        if read_stages.current_stages() is not None:
+            bounded_timeout_ms = _SNAPSHOT_QUERY_TIMEOUT_MS
+    except Exception:  # noqa: BLE001, RUF100
+        bounded_timeout_ms = None
+
+    def _run_snapshot_query(cypher: str):
+        if bounded_timeout_ms is not None:
+            try:
+                return g.query(cypher, timeout=bounded_timeout_ms)
+            except TypeError:
+                pass
+        return g.query(cypher)
+
+    try:
+        count = _run_snapshot_query(
             "MATCH (n:Point) "
             "WHERE (n.is_operator = false OR n.is_operator IS NULL) "
             "RETURN count(n)",
@@ -773,7 +808,7 @@ def build_snapshot(proj) -> dict | None:
                 int(count), MAX_CORPUS_POINTS,
             )
             return None
-        rows = g.query(_SNAPSHOT_QUERY).result_set
+        rows = _run_snapshot_query(_SNAPSHOT_QUERY).result_set
         points = [
             {"id": r[0], "content": r[1] or "", "pointKind": r[2] or "",
              "status": r[3] or "", "outdated": bool(r[4]),
@@ -806,17 +841,23 @@ def build_snapshot(proj) -> dict | None:
     # quote). A point with no quote contributes nothing; unchanged.
     from tortoise.sparse import point_index_text
     texts = [point_index_text(p) for p in points]
-    try:
-        from tortoise.embeddings import EmbeddingModel
-        model = EmbeddingModel.get()
-        if model is not None:
-            import numpy as np
-            doc_vecs = np.asarray(
-                model.encode(texts, show_progress_bar=False), dtype=np.float64,
-            )
-            model_id = getattr(model, "model_id", "embedding-model")
-    except Exception as e:  # noqa: BLE001, RUF100
-        logger.info("Fallback snapshot model encoding unavailable: %s", e)
+    if len(points) <= MAX_NEURAL_SNAPSHOT_POINTS and not _SKIP_NEURAL_SNAPSHOT.get():
+        try:
+            from tortoise.embeddings import EmbeddingModel
+            model = EmbeddingModel.get()
+            if model is not None:
+                import numpy as np
+                doc_vecs = np.asarray(
+                    model.encode(texts, show_progress_bar=False), dtype=np.float64,
+                )
+                model_id = getattr(model, "model_id", "embedding-model")
+        except Exception as e:  # noqa: BLE001, RUF100
+            logger.info("Fallback snapshot model encoding unavailable: %s", e)
+    else:
+        logger.info(
+            "Fallback snapshot neural encode skipped (points=%d, cap=%d, skip=%s) — using sparse TF-IDF",
+            len(points), MAX_NEURAL_SNAPSHOT_POINTS, _SKIP_NEURAL_SNAPSHOT.get(),
+        )
 
     if doc_vecs is None:
         try:
@@ -841,8 +882,15 @@ def build_snapshot(proj) -> dict | None:
 
 
 def _encode_query(query: str, snap: dict):
-    """Encode the query the way the corpus was encoded (model or sklearn)."""
-    if snap.get("model_id"):
+    """Encode the query the way the corpus was encoded (model or sklearn).
+
+    ⛔ Under ``skip_neural_snapshot(True)`` the neural encode is skipped even
+    for a snapshot that carries ``model_id`` (a CACHED neural snapshot): the
+    skip context must prevent an off-budget synchronous ``model.encode()`` on
+    the request thread, not just an uncached build. Returning ``None`` sends
+    ``search_snapshot`` to its sparse in-memory scorer (#16908 review P2).
+    """
+    if snap.get("model_id") and not _SKIP_NEURAL_SNAPSHOT.get():
         from tortoise.embeddings import EmbeddingModel
         model = EmbeddingModel.get()
         if model is not None:
@@ -966,7 +1014,14 @@ def search_snapshot(
             {**p, "content": point_index_text(p)}
             for p in points
         ]
-        scored = search_points(query, indexed, threshold=threshold, limit=limit)
+        # #16908 review P2: the sparse scorer resolves the EmbeddingModel and
+        # runs `model.encode([query] + texts)` unless `force_sparse=True` — so
+        # under the skip-neural context the sparse fallback must PIN the
+        # sklearn TF-IDF leg (no embedder resolution at all), or the neural
+        # encode would simply move one call down the same request thread.
+        scored = search_points(
+            query, indexed, threshold=threshold, limit=limit,
+            force_sparse=_SKIP_NEURAL_SNAPSHOT.get())
         scored = [
             r for r in scored
             if float(r.get("similarity") or 0.0) > 0.0

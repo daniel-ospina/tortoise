@@ -1499,7 +1499,7 @@ def test_f2_rolled_back_or_refused_write_retries_seeding_on_next_write(
 
     calls: list[tuple[str, str, bool]] = []
 
-    def fake_seed(conn, *, org_id="", graph_id="", cache_key="", defer_mark=False):
+    def fake_seed(conn, *, org_id="", graph_id="", cache_key="", defer_mark=False, backfill_relations=True):
         calls.append((org_id, graph_id, defer_mark))
         return {"applied": 1}
 
