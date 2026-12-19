@@ -26,19 +26,30 @@ ROOT = Path(__file__).resolve().parent.parent
 MIGRATION = "20261219000000_record_journal_session_lifecycle_index.sql"
 EVENT_TYPES_IN = "event_type IN ('SessionRecorded', 'SessionDeleted')"
 INDEXES = (
-    "idx_journal_event_session_lifecycle",
-    "idx_journal_event_session_lifecycle_seq",
+    (
+        "idx_journal_event_session_lifecycle",
+        "(org_id, graph_id, event_type, recorded_at, seq)",
+    ),
+    (
+        "idx_journal_event_session_lifecycle_seq",
+        "(org_id, graph_id, seq)",
+    ),
 )
 
 _CASES = (
     # (record, position, dated)
+    # Unpositioned: anonymous undated, anonymous dated, identified undated, identified dated
     ({"type": "SessionRecorded", "id": "s1", "turn_count": 1}, None, False),
     ({"type": "SessionDeleted", "id": "s1"}, None, False),
+    ({"type": "SessionRecorded", "id": "s1", "ts": "2026-12-14T00:00:00Z"}, None, True),
+    ({"type": "SessionRecorded", "id": "s1", "event_id": "e1"}, None, False),
     ({"type": "SessionRecorded", "id": "s1", "ts": "2026-12-14T00:00:00Z",
       "event_id": "e1"}, None, True),
+    # Numbered: anonymous undated, anonymous dated, identified undated, identified dated
     ({"type": "SessionRecorded", "id": "s1", "turn_count": 1}, 1, False),
     ({"type": "SessionDeleted", "id": "s1"}, 1, False),
     ({"type": "SessionRecorded", "id": "s1", "ts": "2026-12-14T00:00:00Z"}, 1, True),
+    ({"type": "SessionRecorded", "id": "s1", "event_id": "e1"}, 1, False),
     ({"type": "SessionRecorded", "id": "s1", "ts": "2026-12-14T00:00:00Z",
       "event_id": "e1"}, 1, True),
 )
@@ -48,7 +59,7 @@ def test_migration_adds_leakproof_partial_session_indexes():
     assert MIGRATION in rp.RECORD_MIGRATIONS
     sql = (ROOT / "supabase" / "migrations" / MIGRATION).read_text(encoding="utf-8")
     sql = re.sub(r"--[^\n]*", "", sql)
-    for name in INDEXES:
+    for name, columns in INDEXES:
         match = re.search(
             rf"CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+{name}\b(.*?);",
             sql,
@@ -56,6 +67,7 @@ def test_migration_adds_leakproof_partial_session_indexes():
         )
         assert match, f"missing partial index {name}"
         definition = re.sub(r"\s+", " ", match.group(1)).strip()
+        assert f"ON public.journal_event {columns}" in definition, definition
         assert EVENT_TYPES_IN in definition, definition
         # An index key or predicate touching jsonb is non-LEAKPROOF and
         # unreachable under tortoise_record_app's RLS barrier.
@@ -87,5 +99,7 @@ def test_session_journal_probes_carry_the_partial_index_predicate(
         assert len(re.findall(r"%s", expr.sql)) == len(expr.params)
         if kind == "allow":
             assert (direct in expr.sql) is dated
+            if isinstance(position, int):
+                assert ("k.recorded_at = j.recorded_at" in expr.sql) is dated
         else:
             assert ("k.recorded_at = j.recorded_at" in expr.sql) is dated

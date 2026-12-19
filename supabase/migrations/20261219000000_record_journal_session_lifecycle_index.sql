@@ -30,7 +30,7 @@
 -- Re-apply safe (`CREATE INDEX IF NOT EXISTS` + ANALYZE).
 -- ============================================================================
 SET LOCAL lock_timeout = '2s';
-SET LOCAL statement_timeout = '60s';
+SET LOCAL statement_timeout = '120s';
 
 CREATE INDEX IF NOT EXISTS idx_journal_event_session_lifecycle
   ON public.journal_event (org_id, graph_id, event_type, recorded_at, seq)
