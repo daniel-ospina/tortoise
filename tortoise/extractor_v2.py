@@ -10753,12 +10753,30 @@ def _value_context_unit(content: str, value: str) -> str | None:
     return None
 
 
+def _canon_value_spelling(value: str) -> str:
+    """One bound value's canonical identity spelling.
+
+    Unit SPELLING and numeral FORM are form — `30 days`, `30 day` and `30 d`
+    are one quantity (`_value_core`'s unit table) — so a restatement that
+    differs only in the unit's spelling is not read as a new value.
+    """
+    v = str(value or "")
+    if not v or v.startswith(("clock", "meridiem")):
+        return v
+    core = _value_core(v)
+    if not core:
+        return v
+    sign, num, unit = core
+    return f"{sign}{num}{unit or ''}"
+
+
 def _repeats_prior_value(candidate: object, prior: object) -> bool:
     """True when the candidate repeats the prior's own value in its slot.
 
     Decision A (#14198): a repeat is not a reversal. A restatement of the same
-    value (including a numeric spelling such as "twenty-four" / "24") must not
-    retire the claim it repeats; only a value that actually changes can.
+    value (including a numeric spelling such as "twenty-four" / "24", or a
+    unit spelling such as "30 days" / "30 day") must not retire the claim it
+    repeats; only a value that actually changes can.
     """
     cand = str(candidate or "")
     old = str(prior or "")
@@ -10766,7 +10784,8 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
         return False
     if _norm(cand) == _norm(old):
         return True
-    prior_bindings = set(_value_bindings(old))
+    prior_bindings = {(a, _canon_value_spelling(v))
+                      for a, v in _value_bindings(old)}
     if not prior_bindings:
         return False
     # A change of the claim's OTHER content is a change, not a restatement of
@@ -10774,13 +10793,25 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
     # prior's number while asserting something different. The boundary's
     # identity read already owns this judgement; negation/scope is left to the
     # polarity comparison below ("14 days, not 7 days" is a restatement).
-    if _identity_differences(cand, old) - {"negation", "scope"}:
-        return False
+    identity = _identity_differences(cand, old) - {"negation", "scope"}
+    if identity:
+        # A unit SPELLING variant ("30 days" / "30 day", "24 hrs" / "24
+        # hours") is not a content substitution — the unit table reads both
+        # spellings as ONE quantity, which the value comparison below requires.
+        swapped = (_content_tokens(cand) - _content_tokens(old)) \
+            | (_content_tokens(old) - _content_tokens(cand))
+        if identity != {"substituted_content"} or not swapped \
+                or not all(w in _UNIT_WORDS or w in _UNIT_EQUIV
+                           for w in swapped):
+            return False
     # Negated values are not assertions: "7 days, not 14 days" asserts 7, and
     # "14 days, not 7 days" restates 14 rather than introducing a new value.
-    prior_asserted = set(_value_bindings(old, asserted_only=True))
-    plain_cand = set(_value_bindings(cand))
-    cand_bindings = set(_value_bindings(cand, asserted_only=True))
+    prior_asserted = {(a, _canon_value_spelling(v))
+                      for a, v in _value_bindings(old, asserted_only=True)}
+    plain_cand = {(a, _canon_value_spelling(v))
+                  for a, v in _value_bindings(cand)}
+    cand_bindings = {(a, _canon_value_spelling(v))
+                     for a, v in _value_bindings(cand, asserted_only=True)}
     prior_values = {value for _, value in prior_bindings}
     plain_cand_values = {value for _, value in plain_cand}
     cand_values = {value for _, value in cand_bindings}

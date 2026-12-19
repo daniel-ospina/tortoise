@@ -316,6 +316,21 @@ def test_a_unit_bearing_restatement_is_a_repeat_whatever_its_anchor():
         "The travel booking window is 14 days.") is True
 
 
+def test_a_unit_spelling_restatement_is_a_repeat():
+    """A restatement whose only difference is the unit's spelling ("14 day"
+    for "14 days", "24 hrs" for "24 hours") repeats the same quantity; a
+    different unit is still a change."""
+    assert v2._repeats_prior_value(
+        "The travel booking window is 14 day.",
+        "The travel booking window is 14 days.") is True
+    assert v2._repeats_prior_value(
+        "Support responds in 24 hrs.",
+        "Support responds in 24 hours.") is True
+    assert v2._repeats_prior_value(
+        "The travel booking window is 14 weeks.",
+        "The travel booking window is 14 days.") is False
+
+
 def test_consolidation_update_refuses_a_cross_source_candidate():
     """#14924/Decision A: the candidate's stated source rides into the
     consolidation decision, so a different-source UPDATE is refused."""
