@@ -610,6 +610,32 @@ def resolve_graph_target(org_id: str, ref: str, *,
         f"Reachable graphs: {names}.")
 
 
+def _row_matches_bound_graph(
+    row: dict,
+    bound_graph_id: str,
+    bound_namespace: str | None,
+) -> bool:
+    """True when *row* is the same graph this credential is bound to (#16890).
+
+    A graph-bound credential may hold a row's ``stable_id`` while
+    ``graph_metadata()`` publishes the ``"default"`` sentinel in ``graph_id``
+    for the workspace default row. Matching ``graph_id``, ``stable_id``, and
+    (only for an id-less default row) ``namespace`` lets a credential restate
+    its own bound graph as a no-op without widening reachability.
+    """
+    if row.get("graph_id") == bound_graph_id:
+        return True
+    stable_id = row.get("stable_id")
+    if stable_id and stable_id == bound_graph_id:
+        return True
+    return bool(
+        (row.get("kind") or "") == _DEFAULT_GRAPH_ID
+        and not stable_id
+        and bound_namespace
+        and row.get("namespace") == bound_namespace
+    )
+
+
 def plan_graph_target(ref: Any) -> dict | None:
     """Resolve + authorise a `graph` argument — and DO the I/O, changing nothing.
 
@@ -653,6 +679,19 @@ def plan_graph_target(ref: Any) -> dict | None:
         # exists to prevent.
         bound = _current_graph_id.get()
         if bound and bound != _DEFAULT_GRAPH_ID:
+            org_id = _current_org_id.get()
+            if org_id and org_id != SELFHOST_ORG_ID:
+                bound_ns = _current_graph_namespace.get()
+                try:
+                    rows = reachable_graph_rows(org_id)
+                except Exception:
+                    rows = []
+                if any(
+                    (r.get("kind") or "") == _DEFAULT_GRAPH_ID
+                    and _row_matches_bound_graph(r, bound, bound_ns)
+                    for r in rows
+                ):
+                    return None
             raise _retarget_refusal("the workspace default graph")
         return None
     org_id = _current_org_id.get()
@@ -667,7 +706,9 @@ def plan_graph_target(ref: Any) -> dict | None:
             "default graph.")
     row = resolve_graph_target(org_id, ref)
     bound = _current_graph_id.get()
-    if bound and bound != row.get("graph_id"):
+    if bound and not _row_matches_bound_graph(
+        row, bound, _current_graph_namespace.get()
+    ):
         # A graph-bound API key is ALREADY narrowed to one graph. Honouring a
         # `graph` argument here would widen a credential past its mint — and
         # this check comes BEFORE the default-graph early return, because

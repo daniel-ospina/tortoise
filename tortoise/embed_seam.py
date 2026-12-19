@@ -3032,6 +3032,10 @@ class _Collector:
         # mapping stays fixed.
         participants: list[_Ticket] = []
         for ticket in live:
+            if ticket.abandoned:
+                # #16154 / #16684: recheck abandonment at commit time so a
+                # timed-out query waiter never enters a blocking model call.
+                continue
             if ticket.choice.commit():
                 participants.append(ticket)
             else:
@@ -3919,8 +3923,17 @@ def encode_texts(texts: Sequence[str], *,
         if effective_max_wait is not None else None
     )
     rows: list[list[float]] = []
-    for offset in range(0, len(incoming), chunk_size):
-        chunk = incoming[offset:offset + chunk_size]
+    overload_eligible = (
+        write_lane == PRIORITY_LANE_BACKGROUND
+        and resolve_write_host_backpressure()
+    )
+    offset = 0
+    while offset < len(incoming):
+        effective_chunk = (
+            1 if (overload_eligible and _write_host_overloaded()) else chunk_size
+        )
+        chunk = incoming[offset:offset + effective_chunk]
+        offset += len(chunk)
         chunk_max_wait = (
             max(0.0, deadline - time.monotonic())
             if deadline is not None else None
