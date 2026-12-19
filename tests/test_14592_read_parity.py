@@ -3049,3 +3049,123 @@ def test_the_CALLEE_point_arm_withholds_when_the_label_read_finds_no_row(
     assert secret not in repr(chain), (
         "the point arm published a stored body from a node whose label set it "
         "could not read — an absent label read must fail CLOSED (#14630)")
+
+
+def test_rest_list_points_withholds_a_hybrid_points_source_payload(
+        tmp_path, monkeypatch):
+    """#16922: `GET /v1/points` grades each row's WHOLE label set (#3998).
+
+    The list query used to return only `properties(n)`, so a hybrid
+    ``(:Point:Source)`` published its stored ``text``/``content`` (and
+    ``content_hash``) on the list door while the by-id doors withheld it. The
+    row is redacted, not dropped, and a plain ``(:Point)`` keeps its content.
+    """
+    from tortoise import record_serve as rs
+
+    monkeypatch.delenv(rs.RECORD_SERVE_ENV, raising=False)
+    secret = "SECRET-LIST-SOURCE-BODY-16922"
+    url = "https://example.test/list-points-16922"
+    hybrid_id = "hybrid-list-points-16922"
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
+        plain = client.post("/v1/points", json={
+            "content": "a plain list point body", "kind": "statement"}).json()
+        sdk = _sdk(ha)
+        try:
+            sdk._get_proj().g._query(
+                "CREATE (n:Point:Source {id:$i, url:$u, name:'HYBRID', "
+                "content:$c, text:$t, content_hash:$h, "
+                "pointKind:'statement', status:'live', is_operator:false, "
+                "createdAt:'2026-12-19T00:00:00Z'})",
+                params={"i": hybrid_id, "u": url, "c": secret, "t": secret,
+                        "h": "stored-hash-16922"},
+                read_only=False)
+        finally:
+            sdk.close()
+        resp = client.get("/v1/points")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    by_id = {p.get("id"): p for p in body["points"]}
+    assert hybrid_id in by_id, body
+    hybrid = by_id[hybrid_id]
+    assert hybrid.get("id") == hybrid_id, hybrid
+    assert "text" not in hybrid and "content" not in hybrid, hybrid
+    assert "content_hash" not in hybrid, hybrid
+    assert secret not in repr(hybrid), hybrid
+    assert by_id[plain["id"]].get("content") == "a plain list point body", body
+
+
+def test_rest_list_points_fails_closed_on_unknown_or_malformed_labels(
+        monkeypatch):
+    """#16922: an unknown/malformed label column fails CLOSED on GET /v1/points.
+
+    One-column rows (pre-fix mocks/older drivers), empty sets, `None`,
+    non-iterables, a bare string, a dict, and mixed non-`str` labels must never
+    be coerced into a publishable `Point` label; each row's payload is withheld.
+    """
+    import asyncio
+
+    from tortoise import hosted_api
+
+    secret = "SECRET-LIST-UNKNOWN-LABEL-16922"
+    _MISSING = object()
+    malformed = [
+        _MISSING, [], None, True, 123, "Point", {"Point": 1},
+        ["Point", b"Source"], ["Point", ""],
+    ]
+
+    def _row(rid, content):
+        return {"id": rid, "content": content, "text": content,
+                "content_hash": "stored-hash-16922",
+                "pointKind": "statement", "status": "live"}
+
+    result_rows = []
+    plain_id = "plain-label-list-16922"
+    result_rows.append([_row(plain_id, "plain list body"), ["Point"]])
+    hybrid_id = "hybrid-label-list-16922"
+    result_rows.append([_row(hybrid_id, secret), ["Point", "Source"]])
+    for i, raw in enumerate(malformed):
+        row = [_row(f"bad-label-list-{i}-16922", secret)]
+        if raw is not _MISSING:
+            row.append(raw)
+        result_rows.append(row)
+
+    class _Graph:
+        def query(self, *_a, **_k):
+            class _R:
+                pass
+
+            r = _R()
+            r.result_set = result_rows
+            return r
+
+    class _Proj:
+        g = _Graph()
+
+    class _Sdk:
+        def _get_proj(self):
+            return _Proj()
+
+    async def _sdk(_org, **_kw):
+        return _Sdk()
+
+    async def _inline(fn, **_kw):
+        return fn()
+
+    monkeypatch.delenv("TORTOISE_RECORD_SERVE", raising=False)
+    monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _sdk)
+    monkeypatch.setattr(hosted_api, "_read_offload", _inline)
+    monkeypatch.setattr(hosted_api, "_require_scope", lambda *_a, **_k: None)
+    body = asyncio.run(hosted_api.list_points(
+        kind=None, tag=None, limit=50, org={"legacy_full_access": True}))
+
+    by_id = {p.get("id"): p for p in body["points"]}
+    assert by_id[plain_id].get("content") == "plain list body", body
+    withheld = [hybrid_id] + [
+        f"bad-label-list-{i}-16922" for i in range(len(malformed))
+    ]
+    for rid in withheld:
+        row = by_id[rid]
+        assert "content" not in row and "text" not in row, (rid, row)
+        assert "content_hash" not in row, (rid, row)
+        assert secret not in repr(row), (rid, row)
