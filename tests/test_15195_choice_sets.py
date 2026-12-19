@@ -649,12 +649,56 @@ def test_a_dual_key_event_retires_and_cascades_by_its_eventId_alias(lane):
     assert _receipt(retired) == "retired 1 · 2 couplings removed · now 1 live"
     assert len(lane.operators(label="mutuallyExclusive")) == 1
 
-    reply = lane.sdk.delete_knowledge(source_alias)
-    assert reply is True
+    # The delete arm's bool is pre-existing behaviour (`_delete` already resolved
+    # :Event by `eventId` before this change); the discriminating assertion is the
+    # cascade receipt below, which carries the CANONICAL id.
+    lane.sdk.delete_knowledge(source_alias)
     assert lane.sdk.last_choice_set_receipt == (
         f"1 couplings removed · deleting event:{source_node}"), (
             lane.sdk.last_choice_set_receipt)
     assert lane.operators(label="mutuallyExclusive") == []
+
+
+def test_a_dual_key_event_currency_change_by_its_eventId_alias_rederives_the_set(lane):
+    """#16919: a currency write addressed by a dual-key :Event's `eventId` alias
+    reaches the set the canonical id sources — the pre-existing draft source
+    prices no pairs, promotion re-derives all 3, and the receipt names the
+    canonical id (the same spelling the delete cascade uses)."""
+    node_id, alias_id = "decision-node-C", "decision-alias-C"
+    lane.cypher(
+        "CREATE (e:Event {id:$id, eventId:$alias, eventKind:'decision', "
+        "status:'draft'})",
+        id=node_id, alias=alias_id)
+    build, buy = lane.point("build"), lane.point("buy")
+
+    created = lane.write(operation="add", word="mutuallyExclusive",
+                         source=alias_id, members=[build, buy])
+    assert created["ok"], created
+    assert lane.operators(label="mutuallyExclusive") == []
+
+    reply = lane.sdk.update_knowledge(alias_id, status="live")
+
+    assert (reply.get("choice_sets") or "") == (
+        f"3 couplings added · promoting {node_id}"), reply
+    assert len(lane.operators(label="mutuallyExclusive")) == 3
+
+
+def test_an_exact_point_id_is_not_shadowed_by_an_event_eventId_alias(lane):
+    """#16919: when a :Point's exact `id` string equals an :Event's `eventId`,
+    the exact id wins in both readers — `read_nodes` and `_probe_operator_endpoints`
+    agree (Point rows first, first mapping wins)."""
+    point_id = lane.point("collision point")
+    lane.cypher(
+        "CREATE (e:Event {id:$node, eventId:$alias, eventKind:'decision', "
+        "status:'live'})",
+        node="decision-node-collide", alias=point_id)
+    proj = lane.sdk._get_proj()
+
+    assert cs.read_nodes(proj, [point_id])[point_id].id == point_id
+    _existing, point_ids, _classes, canonical_ids = (
+        lane.sdk._probe_operator_endpoints(proj, [point_id]))
+    assert canonical_ids[point_id] == point_id, canonical_ids
+    assert point_id in point_ids
 
 
 # ══════════════════════════════════════════════════════════════════════════

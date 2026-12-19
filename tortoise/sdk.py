@@ -22096,11 +22096,14 @@ class TortoiseSDK:
                 if not canonical:
                     continue
                 existing_ids.add(canonical)
-                canonical_ids[str(canonical)] = str(canonical)
+                # First writer wins (Point rows run first): an exact ``id`` mapping
+                # is never overwritten by a later label's ``eventId`` alias, the
+                # same precedence ``choice_sets.read_nodes`` uses (setdefault).
+                canonical_ids.setdefault(str(canonical), str(canonical))
                 for alias in (_row[2], _row[3]):
                     if alias:
                         existing_ids.add(alias)
-                        canonical_ids[str(alias)] = str(canonical)
+                        canonical_ids.setdefault(str(alias), str(canonical))
                 if _label == "Point":
                     point_ids.add(canonical)
                     endpoint_classes.setdefault(canonical, set()).add(_row[1])

@@ -456,6 +456,12 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     whole package follows). An ``:Event`` is addressable by ``eventId`` as well
     as ``id`` (#16919, matching ``sdk._rank_options``) and returns its canonical
     ``coalesce(id, eventId)`` identity.
+
+    ⛔ KEYED BY ADDRESS, NOT BY NODE: a dual-key ``:Event`` appears under its
+    canonical id and under the requested ``eventId`` alias (both pointing at the
+    same ``NodeInfo``), so ``len()``/``.values()`` count ADDRESSES, not nodes —
+    index by key. An exact ``id`` key wins over another node's ``eventId`` alias
+    (``setdefault``, Point rows first).
     """
     from .live import EPISTEMIC_LABELS, epistemic_label_queries
 
@@ -747,8 +753,10 @@ def _op_label(verb: str, node_id: str) -> str:
     """``<participle> <entity>`` where the entity is the id prefixed by its label.
 
     §6.3's examples use a bare display for a set write (``promoting
-    product:zep`` names an ID). The id is what the caller sent and what a retry
-    must re-send, so the label carries it verbatim.
+    product:zep`` names an ID). The id is the CANONICAL identity the lifecycle
+    doors act on (a caller's ``eventId`` alias is canonicalized first, #16919),
+    so the currency, merge and delete receipts all name the same entity by the
+    same id.
     """
     return f"{verb} {node_id}"
 
@@ -2266,7 +2274,6 @@ def rederive_for_currency(sdk, node_id: str,
     from .projection import _cache_write_authorized
 
     proj = sdk._get_proj()
-    label_id = node_id
     node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
     sets = fold_journal(read_journal(proj))
     members_of = [s for s in sets.values() if node_id in s.live]
@@ -2312,7 +2319,7 @@ def rederive_for_currency(sdk, node_id: str,
         return None
     return _receipt(couplings_added=added, removed=removed,
                     mitigations=len(lost), skipped=skipped,
-                    label=_op_label(verb, label_id))
+                    label=_op_label(verb, node_id))
 
 
 def _current_member_ids(proj, state: SetState) -> list[str]:
