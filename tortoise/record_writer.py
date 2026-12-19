@@ -3971,6 +3971,8 @@ def _run_skos_relation_backfill(
     live_conn: Any = None,
     batch_size: int = 500,
     pending_token: object = None,
+    _drain_retries: int = 2,
+    _drain_retry_delay_s: float = 1.0,
 ) -> None:
     """Background worker body for bounded SKOS HAS_KIND/HAS_GENRE repair (#16892)."""
     key = (org_id, graph_id)
@@ -3989,14 +3991,36 @@ def _run_skos_relation_backfill(
 
         if not _has_driver_identity(bg_conn):
             return
-        backfill_record_kind_relations(
-            bg_conn,
-            org_id=org_id,
-            graph_id=graph_id,
-            batch_size=batch_size,
-        )
-        with _SKOS_BACKFILL_LOCK:
-            _SKOS_BACKFILL_DONE.add(done_key)
+        remaining = max(0, int(_drain_retries))
+        while True:
+            summary = backfill_record_kind_relations(
+                bg_conn,
+                org_id=org_id,
+                graph_id=graph_id,
+                batch_size=batch_size,
+            )
+            drain_acquired = (
+                summary.get("drain_probe_acquired")
+                if isinstance(summary, Mapping)
+                else None
+            )
+            if drain_acquired is not False or remaining <= 0:
+                break
+            remaining -= 1
+            if _drain_retry_delay_s > 0:
+                time.sleep(_drain_retry_delay_s)
+        if isinstance(summary, Mapping) and summary.get("drain_probe_acquired") is False:
+            _logger.warning(
+                "background SKOS HAS_KIND/HAS_GENRE backfill for %s/%s could not "
+                "acquire the drain probe lock after %d retries — an active writer "
+                "held SHARE during the drain probes; run "
+                "backfill_record_kind_relations(conn, org_id=%r, graph_id=%r) "
+                "to repair out of band if needed",
+                org_id, graph_id, int(_drain_retries), org_id, graph_id,
+            )
+        else:
+            with _SKOS_BACKFILL_LOCK:
+                _SKOS_BACKFILL_DONE.add(done_key)
     except Exception as exc:
         if close_bg and bg_conn is not None:
             with contextlib.suppress(Exception):

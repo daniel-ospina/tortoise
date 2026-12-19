@@ -1956,10 +1956,13 @@ def backfill_kind_concept_relations(
             "SELECT e.org_id, e.graph_id, %s AS rel_type, %s AS src_label, "
             f"e.node_key AS src_key, 'Concept' AS tgt_label, e.{col} AS tgt_key, "
             "0 AS idx, '{}'::jsonb AS props "
-            f"FROM public.{table} e "
+            "FROM public.node_identity ni "
+            f"JOIN public.{table} e "
+            "  ON e.org_id = ni.org_id AND e.graph_id = ni.graph_id AND e.node_key = ni.node_key "
             "JOIN public.concept c "
             f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
-            f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+            f"WHERE ni.org_id = %s AND ni.graph_id = %s AND ni.node_label = %s "
+            f"AND e.{col} IS NOT NULL "
             "AND NOT EXISTS ("
             "  SELECT 1 FROM public.relation r "
             "  WHERE r.org_id = e.org_id "
@@ -1971,10 +1974,10 @@ def backfill_kind_concept_relations(
             f"    AND r.tgt_key = e.{col} "
             "    AND r.idx = 0"
             ") "
-            # A custom Concept outside this seed can be deleted while
-            # its node_identity survives. Hold the target until commit.
-            f"{limit_clause}"
-            "FOR KEY SHARE OF c"
+            f"ORDER BY ni.node_key {limit_clause}"
+            # Match the DELETE FROM public.node_identity lock order and hold the
+            # node_identity row and target Concept until commit.
+            "FOR KEY SHARE OF ni FOR SHARE OF e FOR KEY SHARE OF c"
             "), ins AS ("
             "INSERT INTO public.relation "
             "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
@@ -1987,7 +1990,7 @@ def backfill_kind_concept_relations(
             "(SELECT count(*) FROM ins) AS ins_count"
         )
         params = (
-            rel_type, entity_label, org_id, graph_id,
+            rel_type, entity_label, org_id, graph_id, entity_label,
             rel_type, entity_label, batch_size,
         )
         while True:
@@ -2325,12 +2328,15 @@ def backfill_record_kind_relations(
     if batch_size <= 0:
         raise ValueError("batch_size must be a positive integer")
 
+    probed_orgs: set[str] = set()
+    probe_results: list[bool] = []
     summary: dict[str, Any] = {
         "org_id": org_id,
         "graphs": 0,
         "chunks": 0,
         "backfilled_relations": 0,
         "backfilled": [],
+        "drain_probe_acquired": None,
     }
     commit_fn = getattr(conn, "commit", None)
     can_commit = callable(commit_fn)
@@ -2368,12 +2374,28 @@ def backfill_record_kind_relations(
         ]
 
     for row_org, row_graph in targets:
-        # One non-blocking drain probe before the chunk loop: never enter
-        # Postgres's lock wait queue. Commit immediately so any acquired lock
-        # is held for < 1 ms with zero queries inside the transaction.
-        with scope_connection(conn, row_org) as probe_cur:
-            probe_cur.execute(_RECORD_SKOS_ADVISORY_TRY_LOCK_SQL, (row_org,))
-        if can_commit:
+        # One non-blocking drain probe per org before the chunk loop: never
+        # enter Postgres's lock wait queue. Under autocommit there is no xact
+        # lock; skip and let the result stay None. Commit immediately after
+        # the cursor closes so any acquired lock is held for < 1 ms with zero
+        # queries inside the transaction.
+        if (
+            can_commit
+            and not getattr(conn, "autocommit", False)
+            and row_org not in probed_orgs
+        ):
+            with scope_connection(conn, row_org) as probe_cur:
+                probe_cur.execute(_RECORD_SKOS_ADVISORY_TRY_LOCK_SQL, (row_org,))
+                fetchone = getattr(probe_cur, "fetchone", None)
+                row = fetchone() if callable(fetchone) else None
+                if isinstance(row, Mapping):
+                    acquired = next(iter(row.values()), False)
+                elif isinstance(row, (tuple, list)):
+                    acquired = row[0] if row else False
+                else:
+                    acquired = row or False
+                probe_results.append(bool(acquired))
+                probed_orgs.add(row_org)
             commit_fn()
 
         def _before_chunk(_org: str = row_org) -> None:
@@ -2396,6 +2418,9 @@ def backfill_record_kind_relations(
         summary["graphs"] += 1
         summary["backfilled_relations"] += graph_inserted
         summary["backfilled"].append((row_org, row_graph))
+    summary["drain_probe_acquired"] = (
+        all(probe_results) if probe_results else None
+    )
     return summary
 
 
