@@ -1452,33 +1452,64 @@ def evaluate_hard_constraint_feasibility(
                 continue
             for t in hit_targets:
                 if any(
-                    other != t and is_live_waiver_node(ov_nodes.get(other))
+                    other != t
+                    and not bool((ov_nodes.get(other) or {}).get("is_operator"))
+                    and is_live_waiver_node(ov_nodes.get(other))
                     for other in tgts
                 ):
                     waived_targets.add(t)
 
-        # 2. Direct approvedBy/waivedBy edges (and any op_id-targeted waivers)
-        #    from the truth store, reusing the active snapshot scope.
+        # 2. Direct approvedBy/waivedBy edges (and any snapshot-only operator
+        #    waivers not hydrated into the scenario overlay), reusing the active
+        #    snapshot scope.
         remaining = sorted(target_ids - waived_targets)
         if remaining and record_source is not None:
             src_kind, src_scope = record_source
             if src_kind == "jsonl":
                 snap = sdk._journal_truth_snapshot()
                 snap_nodes = snap.get("nodes") or {}
-                for edge in snap.get("edges") or []:
+                snap_edges = snap.get("edges") or []
+                op_targets: dict[str, list[str]] = {}
+                for edge in snap_edges:
                     if not isinstance(edge, dict):
                         continue
                     rel = edge.get("rel")
-                    elab = edge.get("label")
-                    if rel not in WAIVER_LABELS and elab not in WAIVER_LABELS:
-                        continue
                     s, t = edge.get("src"), edge.get("tgt")
                     if not isinstance(s, str) or not isinstance(t, str) or s == t:
                         continue
-                    if s in target_ids and is_live_waiver_node(snap_nodes.get(t)):
+                    s_node = snap_nodes.get(s) or {}
+                    t_node = snap_nodes.get(t) or {}
+                    if rel == "IMPL" and bool(s_node.get("is_operator")):
+                        op_targets.setdefault(s, []).append(t)
+                        continue
+                    # Direct approvedBy/waivedBy edges (never match operator
+                    # Point edges here; those are resolved via their approving
+                    # sibling endpoint below).
+                    if rel not in WAIVER_LABELS:
+                        continue
+                    if s in target_ids and not bool(t_node.get("is_operator")) and is_live_waiver_node(t_node):
                         waived_targets.add(s)
-                    if t in target_ids and is_live_waiver_node(snap_nodes.get(s)):
+                    if t in target_ids and not bool(s_node.get("is_operator")) and is_live_waiver_node(s_node):
                         waived_targets.add(t)
+                for wop_id, tgts in op_targets.items():
+                    wprops = snap_nodes.get(wop_id) or {}
+                    if wprops.get("op_type") != "IMPL":
+                        continue
+                    if wprops.get("label") not in WAIVER_LABELS:
+                        continue
+                    if not is_live_waiver_node(wprops):
+                        continue
+                    hit_targets = [t for t in tgts if t in target_ids]
+                    if not hit_targets:
+                        continue
+                    for t in hit_targets:
+                        if any(
+                            other != t
+                            and not bool((snap_nodes.get(other) or {}).get("is_operator"))
+                            and is_live_waiver_node(snap_nodes.get(other))
+                            for other in tgts
+                        ):
+                            waived_targets.add(t)
             elif src_kind == "pg":
                 from collections.abc import Mapping
 
@@ -1546,10 +1577,11 @@ def evaluate_hard_constraint_feasibility(
             # Operator-based IMPL waivers (approvedBy / waivedBy).
             for row in proj.g.ro_query(
                 f"MATCH (t:{lbl}) WHERE t.id IN $ids "
-                "WITH * "
+                "WITH t "
                 "MATCH (wop:Point {is_operator:true})-[:IMPL]->(t) "
                 "WHERE wop.label IN ['approvedBy', 'waivedBy'] "
                 "  AND coalesce(wop.outdated, false) = false "
+                "WITH wop, t "
                 "MATCH (wop)-[:IMPL]->(w) "
                 "WHERE coalesce(w.is_operator, false) = false "
                 "  AND coalesce(w.id, w.eventId) <> t.id "

@@ -323,5 +323,34 @@ def test_graph_served_and_record_served_overlay_paths_agree(
         assert record_waived["infeasible"] == []
         assert graph_waived["options"][0]["option_id"] == opt_a
         assert record_waived["options"][0]["option_id"] == opt_a
+
+        # Revoking (deprecating) the waiver decision must restore the hard
+        # constraint on BOTH graph-served and JSONL record-served paths.
+        sdk.update_knowledge(
+            waiver_dec, status="deprecated", endedAt="2026-12-19T00:00:00Z"
+        )
+        graph_revoked = sdk._rank_options(dec_id)
+
+        # Open a second SDK with a brand-new EMPTY FalkorDB paired to the same
+        # JSONL journal (exact cache-evicted record-only scenario): proves
+        # record-served feasibility reads the overlay/record and NEVER silently
+        # falls back to FalkorDB (kills scenario_overlay=None mutants).
+        sdk_record_only = TortoiseSDK(
+            db_path=str(tmp_path / "c1_empty_cache.db"),
+            event_log_path=str(tmp_path / "c1_parity.jsonl"),
+        )
+        try:
+            monkeypatch.setattr(
+                sdk_record_only, "_truth_store_source", lambda: ("jsonl", None)
+            )
+            record_revoked = sdk_record_only._rank_options(dec_id)
+        finally:
+            sdk_record_only.close()
+
+        assert graph_revoked["options"][0]["option_id"] == opt_b
+        assert record_revoked["options"][0]["option_id"] == opt_b
+        assert len(graph_revoked["infeasible"]) == 1
+        assert len(record_revoked["infeasible"]) == 1
+        assert record_revoked["infeasible"][0]["option_id"] == opt_a
     finally:
         sdk.close()

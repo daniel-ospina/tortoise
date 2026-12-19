@@ -48839,9 +48839,16 @@ class TortoiseSDK:
                 ``pointKind: decision`` Point is the retired shape and is refused by
                 name, not silently ranked.
 
-        Returns ``{decision_id, selected, options, menu, basis, boundary, scope,
-        non_participating, unresolved}`` where each row in ``options`` is
-        ``{option_id, rank, confidence, role, basis}``:
+        Returns ``{decision_id, selected, options, infeasible, menu, basis,
+        boundary, scope, non_participating, unresolved}`` where each row in
+        ``options`` is ``{option_id, rank, confidence, role, basis, feasible,
+        violated_constraints}``:
+
+          * ``feasible`` is ``False`` and ``rank`` is ``None`` when one or more
+            unwaived live ``enforcement='hard'`` constraints contradict the
+            option; feasible options always sort strictly ahead of infeasible
+            options, and ``infeasible`` surfaces disqualified options with their
+            blocking ``violated_constraints`` transparently (#16869);
 
           * ``confidence`` is ``None`` for an option the scenario could not compute
             (an id it could not resolve, or a claim ENDED on either axis) — it is
