@@ -96,7 +96,7 @@ def legacy_alias_concept_ids(raw_kind: str, *, table: str | None = None) -> list
     legacy: set[str] = set()
     for current, aliases in LEGACY_KIND_ALIASES.items():
         if raw_kind == current or raw_kind in aliases:
-            legacy.update(aliases)
+            legacy |= set(aliases)
     if not legacy:
         return []
     return sorted({_cid(scheme, s) for s in legacy})

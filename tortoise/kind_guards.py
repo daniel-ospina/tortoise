@@ -499,7 +499,7 @@ def core_kind_names() -> frozenset[str]:
     for k in CORE_OBJECT_KEYS:
         names.update(kind_forms(k))
     for k in sorted(CORE_ADDITIONAL_OBJECT_KINDS):
-        names.update(kind_forms(f"core:{k}"))
+        names |= kind_forms(f"core:{k}")
     for k in SUBJECTS:
         names.update(kind_forms(k))
     for k in POINTS:

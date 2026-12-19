@@ -444,9 +444,9 @@ def kind_equivalents(kind: str) -> list[str]:
     equivalents = set(legacy_equivalence_spellings(kind))
     namespace, sep, bare = kind.partition(":")
     if not sep:
-        equivalents.update((kind, f"core:{kind}"))
+        equivalents |= {kind, f"core:{kind}"}
     elif namespace == "core":
-        equivalents.update((kind, bare))
+        equivalents |= {kind, bare}
     return sorted(equivalents)
 
 
