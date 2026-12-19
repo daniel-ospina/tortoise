@@ -331,15 +331,24 @@ def test_graph_served_and_record_served_overlay_paths_agree(
         )
         graph_revoked = sdk._rank_options(dec_id)
 
-        # Open a second SDK with a brand-new EMPTY FalkorDB paired to the same
-        # JSONL journal (exact cache-evicted record-only scenario): proves
+        # Open a second SDK with a genuinely EMPTY FalkorDB in an isolated
+        # subdirectory (no adjacent *.jsonl so embedded auto-recovery cannot
+        # populate the graph) paired to the same JSONL journal. Proves
         # record-served feasibility reads the overlay/record and NEVER silently
         # falls back to FalkorDB (kills scenario_overlay=None mutants).
+        evicted_dir = tmp_path / "evicted_cache"
+        evicted_dir.mkdir()
         sdk_record_only = TortoiseSDK(
-            db_path=str(tmp_path / "c1_empty_cache.db"),
+            db_path=str(evicted_dir / "c1_empty_cache.db"),
             event_log_path=str(tmp_path / "c1_parity.jsonl"),
         )
         try:
+            # Assert the FalkorDB cache genuinely does NOT hold hard_req.
+            cache_rows = sdk_record_only._get_proj().g.ro_query(
+                "MATCH (n:Object {id: $id}) RETURN count(n)",
+                params={"id": hard_req},
+            ).result_set
+            assert cache_rows[0][0] == 0, "FalkorDB cache must be empty for record-only test"
             monkeypatch.setattr(
                 sdk_record_only, "_truth_store_source", lambda: ("jsonl", None)
             )

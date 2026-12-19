@@ -1477,19 +1477,29 @@ def evaluate_hard_constraint_feasibility(
                     s, t = edge.get("src"), edge.get("tgt")
                     if not isinstance(s, str) or not isinstance(t, str) or s == t:
                         continue
-                    s_node = snap_nodes.get(s) or {}
-                    t_node = snap_nodes.get(t) or {}
-                    if rel == "IMPL" and bool(s_node.get("is_operator")):
+                    s_node = snap_nodes.get(s)
+                    t_node = snap_nodes.get(t)
+                    if rel == "IMPL" and isinstance(s_node, dict) and bool(s_node.get("is_operator")):
                         op_targets.setdefault(s, []).append(t)
                         continue
                     # Direct approvedBy/waivedBy edges (never match operator
                     # Point edges here; those are resolved via their approving
-                    # sibling endpoint below).
+                    # sibling endpoint below). Missing nodes fail closed (None -> False).
                     if rel not in WAIVER_LABELS:
                         continue
-                    if s in target_ids and not bool(t_node.get("is_operator")) and is_live_waiver_node(t_node):
+                    if (
+                        s in target_ids
+                        and isinstance(t_node, dict)
+                        and not bool(t_node.get("is_operator"))
+                        and is_live_waiver_node(t_node)
+                    ):
                         waived_targets.add(s)
-                    if t in target_ids and not bool(s_node.get("is_operator")) and is_live_waiver_node(s_node):
+                    if (
+                        t in target_ids
+                        and isinstance(s_node, dict)
+                        and not bool(s_node.get("is_operator"))
+                        and is_live_waiver_node(s_node)
+                    ):
                         waived_targets.add(t)
                 for wop_id, tgts in op_targets.items():
                     wprops = snap_nodes.get(wop_id) or {}
