@@ -580,10 +580,13 @@ def live_sentry_client(monkeypatch: pytest.MonkeyPatch):
             threading.Thread.start = stamp_before
             importlib.reload(tsentry)
             raise
+    # No filename filter: sentry_sdk's own `deprecation_warning()` calls
+    # `warnings.warn(..., stacklevel=3)` (sentry_sdk/utils.py), so a deprecation
+    # emitted when OUR code calls a deprecated SDK entry point is attributed to
+    # `tortoise/sentry.py`, not to `sentry_sdk`. Filtering on the filename kept
+    # only SDK-internal callers and turned this guard into a false green.
     transport.deprecations.extend(  # type: ignore[attr-defined]
-        w for w in caught
-        if issubclass(w.category, DeprecationWarning)
-        and "sentry_sdk" in (w.filename or "")
+        w for w in caught if issubclass(w.category, DeprecationWarning)
     )
     try:
         yield transport
@@ -873,11 +876,14 @@ def test_real_sdk_3x_privacy_logging_and_deprecation_contract(
             tsentry.capture_exception(exc, tags={"probe": "1"})
         tsentry.capture_message("probe-message")
         sdk.get_client().flush(timeout=2.0)
+    # No filename filter: `deprecation_warning()` uses stacklevel=3, so a
+    # deprecation raised by an SDK entry point our code calls is attributed to
+    # `tortoise/sentry.py` — filtering on "sentry_sdk" in the filename would
+    # miss exactly the removals this assertion exists to catch.
     deprecations = [
         str(w.message)
         for w in caught
         if issubclass(w.category, DeprecationWarning)
-        and "sentry_sdk" in (w.filename or "")
     ]
     assert deprecations == [], f"sentry_sdk emitted deprecations: {deprecations}"
     assert getattr(transport, "deprecations", []) == [], (
