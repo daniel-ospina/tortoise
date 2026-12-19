@@ -3665,8 +3665,15 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
     # RetrievalMeteringMiddleware around /mcp; bind the resolved org at the
     # single tool-dispatch point so EVERY hosted MCP read (including tools that
     # bypass the write-only _quota_gated gate) attributes its work at flush.
-    # Self-host placeholder and unset (stdio) orgs stay unbound.
-    if org_id and org_id != SELFHOST_ORG_ID:
+    # The selfhost HTTP transport stamps the placeholder org and sets
+    # ``_selfhost_transport``; that TRANSPORT flag is the authoritative
+    # exemption (the org VALUE is never the sole key — a hosted org whose raw
+    # id is "selfhost" is legal and is bound by OrgResolutionMiddleware). The
+    # placeholder-value arm is retained only for callers/tests that set
+    # ``_current_org_id`` without the flag; unset (stdio) orgs stay unbound too.
+    from tortoise.transport import _selfhost_transport
+    if (org_id and org_id != SELFHOST_ORG_ID
+            and not _selfhost_transport.get()):
         from tortoise import retrieval_metering as _retrieval_metering
         _retrieval_metering.bind_org(org_id)
     # #2050: budget BEFORE the scope gate — the REST twin charges before its

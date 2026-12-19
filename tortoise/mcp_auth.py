@@ -2453,9 +2453,12 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # finally flush reads the tally's bound org because this ASGI layer
         # never publishes scope["state"]["org_id"]. Without this every hosted
         # MCP read is dropped as an UNMETERED INCREMENT (#3981, lane=retrieval).
-        # Lazy import keeps mcp_auth's documented import contract (and the
-        # selfhost TransportModeMiddleware lane never reaches this line).
-        if org["org_id"] and org["org_id"] != SELFHOST_ORG_ID:
+        # Lazy import keeps mcp_auth's documented import contract. Every org
+        # reaching this line is hosted: TransportModeMiddleware (the selfhost
+        # lane) never enters OrgResolutionMiddleware, and a tenant-mode org
+        # whose raw id happens to be "selfhost" is legal and must bind (see
+        # tortoise/transport.py — the VALUE is never the exemption key).
+        if org["org_id"]:
             from tortoise import retrieval_metering as _retrieval_metering
             _retrieval_metering.bind_org(org["org_id"])
         _current_org_limits.set(limits)

@@ -32,9 +32,11 @@ writes it once through ``metering.record_retrieval_usage``:
 
 * :class:`RetrievalMeteringMiddleware` — every HTTP request on the hosted app,
   REST and the mounted MCP app alike. The org is resolved AT FLUSH TIME from
-  ``scope["state"]["org_id"]`` (the same dict the auth dependencies write into,
-  and the dict ``ComputeAttributionMiddleware`` reads for #4490), never from a
-  client-supplied header or query param.
+  the tally's ``pending.org_id`` — bound via :func:`bind_org` for mounted
+  ``/mcp`` requests (#16894), whose org lives in the MCP auth ContextVar — or
+  from ``scope["state"]["org_id"]`` (the same dict the auth dependencies write
+  into, and the dict ``ComputeAttributionMiddleware`` reads for #4490), never
+  from a client-supplied header or query param.
 
 WHY A TALLY RATHER THAN A WRITE PER QUERY. The ledger write is a blocking RPC.
 One per query would put a network round-trip on every read — and on the MCP lane
