@@ -53,6 +53,55 @@ def _cid(scheme_slug: str, concept_slug: str) -> str:
     return deterministic_concept_id(scheme_slug, concept_slug)
 
 
+def legacy_equivalence_spellings(raw_kind: str) -> set[str]:
+    """Every spelling in the READ-path equivalence class of *raw_kind* from
+    ``pack_registry.LEGACY_KIND_ALIASES`` (#6146, #16871).
+
+    Lazily imports the registry so this module stays stdlib-only; if it cannot
+    be imported the answer is just ``{raw_kind}`` (no alias widening).
+    """
+    out = {raw_kind}
+    try:
+        from tortoise.pack_registry import LEGACY_KIND_ALIASES
+    except Exception:  # pragma: no cover — stdlib-only standalone import
+        return out
+    changed = True
+    while changed:
+        changed = False
+        for current, aliases in LEGACY_KIND_ALIASES.items():
+            if current in out or any(a in out for a in aliases):
+                for spelling in (current, *aliases):
+                    if spelling not in out:
+                        out.add(spelling)
+                        changed = True
+    return out
+
+
+def legacy_alias_concept_ids(raw_kind: str, *, table: str | None = None) -> list[str]:
+    """Deterministic Concept IDs a RETIRED spelling of *raw_kind* was stored under.
+
+    A promoted kind's old rows keep their pre-promotion ``kind_concept_id`` (for
+    example old ``dev:risk`` objects hold the retired `dev:risk` Concept id).
+    The read path must still match them without rewriting history (#6146); the
+    live Concept's id is *not* returned here — that comes from
+    ``resolve_kind_concept_id``.
+    """
+    scheme = _TABLE_DEFAULT_SCHEME.get(table or "")
+    if not scheme or not isinstance(raw_kind, str) or not raw_kind.strip():
+        return []
+    try:
+        from tortoise.pack_registry import LEGACY_KIND_ALIASES
+    except Exception:  # pragma: no cover — stdlib-only standalone import
+        return []
+    legacy: set[str] = set()
+    for current, aliases in LEGACY_KIND_ALIASES.items():
+        if raw_kind == current or raw_kind in aliases:
+            legacy.update(aliases)
+    if not legacy:
+        return []
+    return sorted({_cid(scheme, s) for s in legacy})
+
+
 # Per-table canonical + legacy alias maps -> deterministic cpt_<sha256[:16]>.
 # Every key listed here MUST match supabase/migrations/20261214022242_record_skos_columns.sql.
 

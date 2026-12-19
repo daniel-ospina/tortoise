@@ -1373,11 +1373,13 @@ _PACK_TRIGGERS = {
     # story, and `quota` matched "quotation" — each selected finance/gtm ALONE
     # and suppressed the all-packs fallback, dropping every other pack's kinds.
     "finance:": ("finance", "financial", "revenue", "revenue stream", "invoice",
-                 "pricing", "gross margin", "profit margin", "operating margin",
-                 "cash flow", "forecast"),
-    "gtm:": ("go-to-market", "go to market", "gtm", "sales", "sales deal",
-              "sales pipeline", "win rate", "sales quota",
-              "ideal customer profile", "commercial deal"),
+                 "gross margin", "profit margin", "operating margin",
+                 "cash flow", "revenue forecast", "financial forecast",
+                 "cash flow forecast", "pricing strategy", "pricing model"),
+    "gtm:": ("go-to-market", "go to market", "gtm", "sales deal",
+              "sales pipeline", "sales quota", "sales team", "sales call",
+              "win rate", "ideal customer profile", "commercial deal",
+              "deal stage", "deal size"),
     "agent-ops:": ("standard operating", "protocol", "token acknowledgement",
                     "destructive action", "policy", "standing rule"),
     # NOTE (#2031): the legacy "epistemic-team:" entry was removed — it
@@ -14853,8 +14855,13 @@ def _object_kind_forms(master: dict) -> set[str]:
     # core:documentGenres rather than core:objectTypes). #16871 promoted
     # `core:risk` the same way, with `dev:risk` as its backward-compatible read
     # alias, so both spellings are writable alongside core:budget.
-    forms |= {"budget", "core:budget", "risk", "core:risk", "dev:risk"}
+    forms |= {"budget", "core:budget", "risk", "core:risk"}
     gate = _installed_pack_ns(master)
+    # `dev:risk` is a RETIRED pack spelling; only admit it where the dev pack
+    # is installed (or the gate is ungated), else the S5 write gate would admit
+    # a `dev:` form on a graph whose gate excludes `dev:` (#5163 scope).
+    if gate is None or "dev:" in gate:
+        forms.add("dev:risk")
     pack_forms = _PACK_OBJECT_FORMS.get(gate)
     if pack_forms is None:
         pack_forms = set()

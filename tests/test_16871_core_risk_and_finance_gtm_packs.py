@@ -195,10 +195,13 @@ def test_promoted_core_risk_is_offered_and_trigger_rows_do_not_steal_other_stori
         "A marginal improvement in latency after the sprint deploy",
         "The ideal solution is to refactor and test the fix",
         "The quotation listed a unit price; deploy the change",
+        "Deploy the pricing page copy rewrite",
+        "Fix the test after the weather forecast",
     ):
         hit = v2._select_pack_kinds(story, pack_kinds)
         assert "dev:issue" in hit, (story, list(hit))  # another pack genuinely matched
         assert not [k for k in hit if k.startswith(("finance:", "gtm:"))], (story, list(hit))
+
 
 def test_compact_render_selects_granularity_by_the_matched_namespace():
     """A finance/gtm story gets its own granularity row (and not every pack's)."""
@@ -216,3 +219,35 @@ def test_compact_render_selects_granularity_by_the_matched_namespace():
     assert "- gtm — Durable:" in gtm_rendered
     assert "- finance — Durable:" not in gtm_rendered
 
+
+def test_promoted_kind_keeps_legacy_rows_readable_and_extractor_vocab_wide():
+    """Existing `dev:risk` rows stay readable (spelling + retired Concept id)
+    and the legacy extractor admits the promoted core kinds (#16871 review)."""
+    from tortoise import extractor
+    from tortoise import extractor_v2 as v2
+    from tortoise.entity_reads import kind_equivalents
+    from tortoise.ids import deterministic_concept_id
+    from tortoise.skos_kind_resolver import legacy_alias_concept_ids
+
+    for requested in ("core:risk", "risk", "dev:risk"):
+        eq = set(kind_equivalents(requested))
+        assert {"core:risk", "risk", "dev:risk"} <= eq, (requested, eq)
+
+    # Pre-promotion rows hold the retired `dev:risk` Concept id.
+    old_cid = deterministic_concept_id("core:objectTypes", "dev:risk")
+    for requested in ("core:risk", "risk", "dev:risk"):
+        assert old_cid in legacy_alias_concept_ids(requested, table="object"), requested
+
+    # The legacy Phase-2 extractor subset admits the promoted core Object kinds.
+    assert {"risk", "budget"} <= extractor._OBJECT_KIND_VOCAB
+
+    # `dev:risk` stays writable only when the dev pack is installed/ungated.
+    from tortoise.extractor_v2 import _build_master_from_brief
+
+    gated_forms = v2._object_kind_forms(
+        _build_master_from_brief({}, installed_namespaces=frozenset({"dev:"})))
+    assert "dev:risk" in gated_forms
+    other_gate = v2._object_kind_forms(
+        _build_master_from_brief({}, installed_namespaces=frozenset({"marketing:"})))
+    assert "dev:risk" not in other_gate
+    assert "core:risk" in other_gate
