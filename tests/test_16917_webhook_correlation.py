@@ -54,10 +54,16 @@ def _envelope(payload: dict) -> dict:
     return json.loads(wd._delivery_body(_SUB, event))
 
 
-def _graph_events(proj) -> list[dict]:
-    rows = proj.g.query(
-        "MATCH (e:GraphEvent) RETURN properties(e) ORDER BY e.seq").result_set
-    return [r[0] for r in rows]
+def _event_payloads(sdk, type_: str | None = None) -> list[dict]:
+    events = sdk.poll_events()["events"]
+    if type_ is not None:
+        events = [e for e in events if e.get("type") == type_]
+    out = []
+    for ev in events:
+        payload = ev.get("payload")
+        out.append(json.loads(payload) if isinstance(payload, str)
+                   else (payload or {}))
+    return out
 
 
 def test_delivery_envelope_echoes_batch_and_operation_ids():
@@ -95,12 +101,10 @@ def test_bundle_write_events_carry_the_batch_id(
     sdk = sdk_factory(tmp_path)
     try:
         sdk.write_knowledge_batch(bundle)
-        rows = [e for e in _graph_events(sdk._get_proj())
-                if e.get("type") == "PointAdded"]
+        payloads = _event_payloads(sdk, "PointAdded")
     finally:
         sdk.close()
-    assert rows
-    payloads = [json.loads(r["payload"]) for r in rows]
+    assert payloads
     assert all(p.get("batch_id") == expected for p in payloads)
     assert all(p.get("operation_id") == expected for p in payloads)
     assert current_ids() == (None, None)
@@ -133,24 +137,23 @@ def hosted_commit_client():
     os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
     from tests._http_fixtures import patched_tortoise_sdk
     from tests._verdict import verdict_client
-    import tortoise.hosted_api as ha_mod
     from tortoise.hosted_api import app, get_current_org
 
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "test.db")
         app.dependency_overrides[get_current_org] = lambda: dict(_TEAM)
-        with patched_tortoise_sdk(db_path):
-            ha_mod._make_sdk(namespace="registry")._get_registry().query(
-                "MERGE (t:Team {id:$id})", params={"id": _TEAM_ORG_ID})
-            with verdict_client(app) as tc:
+        try:
+            with patched_tortoise_sdk(db_path), verdict_client(app) as tc:
                 yield tc
+        finally:
+            app.dependency_overrides.pop(get_current_org, None)
 
 
 def test_hosted_commit_events_carry_the_operation_id(
         hosted_commit_client, force_embedder_on):
+    import tortoise.hosted_api as ha_mod
     from tortoise.commit_schema import compute_client_commit_id
     from tortoise.file_indexer import hash_text
-    import tortoise.hosted_api as ha_mod
 
     raw = {
         "schema_version": "1",
@@ -190,9 +193,10 @@ def test_hosted_commit_events_carry_the_operation_id(
     resp = hosted_commit_client.post("/v1/sessions/commit", json=raw)
     assert resp.status_code == 200, resp.text
     sdk = ha_mod._make_sdk(namespace=_TEAM_ORG_ID)
-    rows = [e for e in _graph_events(sdk._get_proj())
-            if e.get("type") == "PointAdded"]
-    assert rows
-    payloads = [json.loads(r["payload"]) for r in rows]
+    try:
+        payloads = _event_payloads(sdk, "PointAdded")
+    finally:
+        sdk.close()
+    assert payloads
     assert all(p.get("operation_id") == raw["client_commit_id"]
                for p in payloads)
