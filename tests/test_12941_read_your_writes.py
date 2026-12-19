@@ -65,7 +65,7 @@ class _FakeG:
         if ":Meta" in sql:
             rows = ([[self.coverage, self.hot_keys]] if self.coverage else [])
         else:
-            rows = ([[dict(self.props)]] if self.props is not None else [])
+            rows = ([[dict(self.props), ["Point"]]] if self.props is not None else [])
 
         class _R:
             result_set: ClassVar[list] = rows

@@ -18,6 +18,7 @@ import hmac
 import logging
 import os
 import threading
+from collections.abc import Mapping
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -296,6 +297,15 @@ def _normalize_labels(raw) -> tuple[str, ...]:
     return ()
 
 
+def _hit_dict(r) -> dict:
+    """Normalize an FTS hit (dict or SearchResult-like) to a plain dict."""
+    if isinstance(r, Mapping):
+        return dict(r)
+    if hasattr(r, "to_dict"):
+        return dict(r.to_dict())
+    return dict(r)
+
+
 def _point_out(result: dict) -> dict:
     # Handles raw-property dicts (pointKind/createdAt), registry REST models
     # (kind/created_at), and FTS SearchResult.to_dict() (point_kind — code-review
@@ -507,9 +517,24 @@ async def list_points(
 @router.get("/points/{point_id}", response_model=PointResponse, dependencies=[Depends(_require_key)])
 async def get_point(point_id: str):
     """Get a single Point by id."""
+    from tortoise.cache_projection import CacheProjectionError
+    from tortoise.record_projection import RecordProjectionError
+    from tortoise.record_serve import RecordServeError, RecordUnavailable
+    from tortoise.residency import RESIDENCY_FIELD
+
     sdk = _sdk()
-    result = sdk._get_point(point_id)
-    if not result:  # get_point returns {} for a missing id (code-review P2)
+    served_out: dict = {}
+    try:
+        result = sdk._get_point(point_id, served_out=served_out)
+    except RecordUnavailable as exc:
+        _logger.exception("selfhost get_point record unavailable")
+        raise HTTPException(status_code=503, detail="Record unavailable") from exc
+    except (RecordServeError, CacheProjectionError, RecordProjectionError) as exc:
+        _logger.exception("selfhost get_point failed")
+        raise HTTPException(status_code=500, detail="Internal error") from exc
+    # get_point returns {} for a missing id (code-review P2), and a cache miss
+    # carrying only the residency marker is an absence too — never an empty 200.
+    if not result or not any(k != RESIDENCY_FIELD for k in result):
         raise HTTPException(status_code=404, detail="Point not found")
     return _point_out(result)
 
@@ -523,19 +548,64 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100)):
         # FTS/vector/RRF with an in-memory TF-IDF degradation path — works on
         # remote FalkorDB AND embedded eval (code-review P1, #525).
         results = sdk._tortoise_fts_query(query=q, limit=limit)
-        return [_point_out(r) if isinstance(r, dict) else r for r in results]
+        hits = [_hit_dict(r) for r in results]
+        if not hits:
+            return []
+        from tortoise.projection.entities import label_set_publishable
+
+        ids = [hit["id"] for hit in hits if isinstance(hit.get("id"), str)]
+        if not ids:
+            return []
+        proj = sdk._get_proj()
+        rows = proj.g.ro_query(
+            "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, labels(n)",
+            params={"ids": ids},
+        ).result_set
+        labels_by_id: dict[str, list[tuple[str, ...]]] = {}
+        for row in rows:
+            if row and isinstance(row[0], str):
+                labels_by_id.setdefault(row[0], []).append(
+                    _normalize_labels(row[1] if len(row) > 1 else None))
+        out = []
+        for hit in hits:
+            hit_id = hit.get("id")
+            if not isinstance(hit_id, str):
+                continue
+            row_label_sets = labels_by_id.get(hit_id)
+            if row_label_sets and all(
+                label_set_publishable(labels) for labels in row_label_sets
+            ):
+                out.append(_point_out(hit))
+        return out
     except Exception as e:  # noqa: BLE001, F841, RUF100
         _logger.exception("selfhost search failed")
         # Defensive CONTAINS fallback (FTS genuinely unavailable).
         try:
+            from tortoise.projection.entities import (
+                PUBLISHABLE_PAYLOAD_LABELS,
+                publishable_payload,
+            )
+
             proj = sdk._get_proj()
             query = (
                 "MATCH (n:Point) WHERE n.is_operator = false "
+                "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
                 "AND toLower(n.content) CONTAINS toLower($q) "
-                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+                "RETURN properties(n), labels(n) "
+                "ORDER BY n.createdAt DESC LIMIT $limit"
             )
-            rows = proj.g.query(query, params={"q": q, "limit": limit}).result_set
-            return [_point_out(dict(r[0])) for r in rows]
+            rows = proj.g.query(query, params={
+                "q": q,
+                "limit": limit,
+                "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS),
+            }).result_set
+            return [
+                _point_out(publishable_payload(
+                    dict(r[0]),
+                    _normalize_labels(r[1] if len(r) > 1 else None),
+                ))
+                for r in rows
+            ]
         except Exception as e2:  # noqa: BLE001, RUF100
             _logger.exception("selfhost search fallback failed")
             raise HTTPException(status_code=500, detail="Internal error") from e2

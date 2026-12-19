@@ -39729,10 +39729,9 @@ class TortoiseSDK:
             withholds its undeclared ``:Source`` payload through this door too,
             exactly as ``_get_entity`` does. The label set is the WHOLE
             ``labels(n)``, never a single branch label. A one-column handle (an
-            older/fake graph that returns ``properties(n)`` alone) falls back to
-            the ``Point`` label the MATCH is anchored on — the same compatibility
-            rule ``_resolve_entity`` applies to its pre-#14593 column set — while
-            a present-but-empty label column fails CLOSED with ``()``.
+            older/fake graph that returns ``properties(n)`` alone) fails CLOSED
+            with ``()`` rather than assuming the publishable ``Point`` label;
+            missing, empty, or malformed label sets all fail closed.
             """
             rows = _cache_handle().g.query(
                 "MATCH (n:Point {id:$id}) RETURN properties(n), labels(n)",
@@ -39746,13 +39745,17 @@ class TortoiseSDK:
             elif len(row) >= 2 and isinstance(row[1], dict):
                 props, raw_labels = row[1], row[0]
             elif row and isinstance(row[0], dict):
-                props, raw_labels = row[0], ["Point"]
+                props, raw_labels = row[0], None
             else:
                 return None, ()
-            labels = tuple(
-                str(lbl) for lbl in (raw_labels or ())
-                if isinstance(lbl, str) and lbl
-            )
+            if (
+                isinstance(raw_labels, (list, tuple, set, frozenset))
+                and raw_labels
+                and all(isinstance(lbl, str) and lbl for lbl in raw_labels)
+            ):
+                labels = tuple(raw_labels)
+            else:
+                labels = ()
             return dict(props), labels
 
         def _cache_answer() -> dict | None:

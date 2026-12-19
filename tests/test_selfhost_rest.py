@@ -207,6 +207,364 @@ class TestSearch:
             assert hits[0]["kind"] == "decision"
 
 
+class TestGetPointSourceWithholding:
+    def test_hybrid_point_source_withheld_and_missing_or_marker_only_404(
+            self, monkeypatch, tmp_path):
+        """#16945 / #3998: get_point grades labels(n) via publishable_payload."""
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            from tortoise import selfhost_api as _sha
+
+            sdk = _sha._sdk()
+            try:
+                sdk._get_proj().g._query(
+                    "CREATE (h:Point:Source {id:'hyb-pt-16945', is_operator:false, "
+                    "content:$c, text:$t, pointKind:'statement', "
+                    "content_hash:'SECRET-HASH-16945', "
+                    "url:'https://example.test/hyb-pt-16945'}), "
+                    "(p:Point {id:'plain-pt-16945', is_operator:false, "
+                    "content:'plain body 16945', pointKind:'statement'})",
+                    params={"c": "SECRET-SOURCE-16945", "t": "SECRET-SOURCE-16945"},
+                    read_only=False,
+                )
+            finally:
+                sdk.close()
+
+            withheld = tc.get("/v1/points/hyb-pt-16945")
+            assert withheld.status_code == 200, withheld.text
+            assert withheld.json()["id"] == "hyb-pt-16945"
+            assert withheld.json()["content"] == ""
+            assert withheld.json()["kind"] == ""
+            assert "SECRET-SOURCE-16945" not in withheld.text
+            assert "SECRET-HASH-16945" not in withheld.text
+
+            plain = tc.get("/v1/points/plain-pt-16945")
+            assert plain.status_code == 200, plain.text
+            assert plain.json()["content"] == "plain body 16945"
+            assert plain.json()["kind"] == "statement"
+
+            assert tc.get("/v1/points/nonexistent-id").status_code == 404
+
+            class _MarkerOnlySDK:
+                def _get_point(self, point_id, *, served_out=None):
+                    assert isinstance(served_out, dict)
+                    return {"residency": "not-hot"}
+
+            monkeypatch.setattr(_sha, "_sdk", lambda: _MarkerOnlySDK())
+            assert tc.get("/v1/points/hyb-pt-16945").status_code == 404
+
+    def test_get_point_fails_closed_on_malformed_label_rows(
+            self, monkeypatch, tmp_path):
+        """Strict label normalization: malformed/1-column label sets fail closed."""
+        from tortoise import record_serve as rs
+        from tortoise import selfhost_api as _sha
+        from tortoise.sdk import TortoiseSDK
+
+        monkeypatch.delenv(rs.RECORD_SERVE_ENV, raising=False)
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            secret_props = {
+                "id": "bad-pt-16945",
+                "content": "SECRET-BAD-16945",
+                "text": "SECRET-BAD-16945",
+                "content_hash": "SECRET-HASH-16945",
+                "pointKind": "statement",
+                "url": "https://example.test/bad-pt-16945",
+            }
+
+            def _stub_sdk(row):
+                class _G:
+                    def query(self, q, params=None, **_kwargs):
+                        class _Res:
+                            def __init__(self):
+                                self.result_set = [row]
+
+                        return _Res()
+
+                class _P:
+                    g = _G()
+
+                class _StubSDK:
+                    def _get_proj(self):
+                        return _P()
+
+                    def _get_point(self, point_id, *, served_out=None):
+                        return TortoiseSDK._get_point(
+                            self, point_id, served_out=served_out)
+
+                return _StubSDK()
+
+            malformed = [
+                (secret_props, ["Point", b"Source"]),
+                (secret_props, ["Point", ""]),
+                (secret_props, {"Point": 1}),
+                (secret_props,),
+                (secret_props, True),
+            ]
+            for row in malformed:
+                monkeypatch.setattr(
+                    _sha, "_sdk", lambda row=row: _stub_sdk(row))
+                out = tc.get("/v1/points/bad-pt-16945")
+                assert out.status_code == 200, out.text
+                body = out.json()
+                assert body["content"] == "", (row, body)
+                assert body["kind"] == "", (row, body)
+                assert "SECRET-BAD-16945" not in out.text
+                assert "SECRET-HASH-16945" not in out.text
+
+    def test_get_point_translates_record_and_projection_errors(
+            self, monkeypatch, tmp_path):
+        """Record unavailability is 503, record/projection faults are 500."""
+        from tortoise import record_serve as rs
+        from tortoise import selfhost_api as _sha
+        from tortoise.cache_projection import CacheProjectionError
+        from tortoise.record_projection import RecordProjectionError
+
+        class _BoomSDK:
+            def __init__(self, exc):
+                self.exc = exc
+
+            def _get_point(self, point_id, *, served_out=None):
+                raise self.exc
+
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            cases = [
+                (rs.MODE_PREFER, rs.RecordUnavailable("record down"), 503),
+                (rs.MODE_PREFER, rs.RecordServeError("record error"), 500),
+                (rs.MODE_RECORD, rs.RecordUnavailable("record down"), 503),
+                (rs.MODE_RECORD, rs.RecordServeError("record error"), 500),
+                (rs.MODE_PREFER, CacheProjectionError("bad cache"), 500),
+                (rs.MODE_RECORD, RecordProjectionError("bad record"), 500),
+            ]
+            for mode, exc, expected in cases:
+                monkeypatch.setenv(rs.RECORD_SERVE_ENV, mode)
+                monkeypatch.setattr(
+                    _sha, "_sdk", lambda exc=exc: _BoomSDK(exc))
+                r = tc.get("/v1/points/boom-pt-16945")
+                assert r.status_code == expected, (mode, exc, r.text)
+                assert r.json()["detail"] == (
+                    "Record unavailable" if expected == 503
+                    else "Internal error")
+
+
+class TestSearchSourceWithholding:
+    def test_primary_search_grades_hits_through_labels(
+            self, monkeypatch, tmp_path):
+        """Unmocked primary GET /v1/search excludes non-publishable hits."""
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            from tortoise import selfhost_api as _sha
+
+            sdk = _sha._sdk()
+            try:
+                sdk._get_proj().g._query(
+                    "CREATE (s:Point:Source {id:'hyb-prim-16945', is_operator:false, "
+                    "content:'SECRET-PRIMARY-16945 source', pointKind:'statement'}), "
+                    "(c:Point:CustomPrivate {id:'priv-prim-16945', is_operator:false, "
+                    "content:'SECRET-PRIMARY-16945 private', pointKind:'statement'}), "
+                    "(ds:Point:Source {id:'dup-prim-16945', is_operator:false, "
+                    "content:'SECRET-PRIMARY-16945 dup secret', pointKind:'statement'}), "
+                    "(d:Point {id:'dup-prim-16945', is_operator:false, "
+                    "content:'SECRET-PRIMARY-16945 dup plain', pointKind:'statement'}), "
+                    "(p:Point {id:'plain-prim-16945', is_operator:false, "
+                    "content:'SECRET-PRIMARY-16945 plain', pointKind:'decision'})",
+                    read_only=False,
+                )
+            finally:
+                sdk.close()
+
+            hits = tc.get("/v1/search", params={"q": "SECRET-PRIMARY-16945"})
+            assert hits.status_code == 200, hits.text
+            body = hits.json()
+            assert [p["id"] for p in body] == ["plain-prim-16945"], body
+            assert body[0]["content"] == "SECRET-PRIMARY-16945 plain"
+            assert body[0]["kind"] == "decision"
+            assert "SECRET-PRIMARY-16945 source" not in hits.text
+            assert "SECRET-PRIMARY-16945 private" not in hits.text
+            assert "SECRET-PRIMARY-16945 dup" not in hits.text
+
+    def test_primary_label_lookup_fails_closed_and_guards_empty_ids(
+            self, monkeypatch, tmp_path):
+        """#16945 P3: label lookup is a public read, malformed duplicate rows
+        fail the id closed, lookup errors never leak ungraded hits, and no
+        string ids means no graph query at all."""
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            from tortoise import selfhost_api as _sha
+
+            class _Res:
+                def __init__(self, result_set):
+                    self.result_set = result_set
+
+            class _Graph:
+                def __init__(self, rows=None, fail=False):
+                    self.rows = rows or []
+                    self.fail = fail
+                    self.ro_queries = 0
+
+                def ro_query(self, q, params=None):
+                    self.ro_queries += 1
+                    if self.fail:
+                        raise RuntimeError("ro_query unavailable")
+                    return _Res(self.rows)
+
+                def query(self, q, params=None):
+                    return _Res([])
+
+            class _Proj:
+                def __init__(self, graph):
+                    self.g = graph
+
+            class _SDK:
+                def __init__(self, hits, graph):
+                    self._hits = hits
+                    self._proj = _Proj(graph)
+
+                def _tortoise_fts_query(self, *args, **kwargs):
+                    return self._hits
+
+                def _get_proj(self):
+                    return self._proj
+
+            def _hit(hit_id):
+                return {
+                    "id": hit_id,
+                    "content": f"content-{hit_id}",
+                    "pointKind": "statement",
+                }
+
+            # A malformed 1-column sibling row fails the duplicate id closed
+            # even alongside a publishable row for the same id.
+            graph = _Graph(rows=[
+                ("dup-1", ["Point"]),
+                ("dup-1",),
+                ("ok-1", ["Point"]),
+            ])
+            monkeypatch.setattr(
+                _sha, "_sdk", lambda: _SDK([_hit("dup-1"), _hit("ok-1")], graph))
+            r = tc.get("/v1/search", params={"q": "anything"})
+            assert r.status_code == 200, r.text
+            assert [p["id"] for p in r.json()] == ["ok-1"]
+            assert graph.ro_queries == 1
+
+            # A label-lookup error must not return ungraded FTS hits: the
+            # route falls into its graded fallback (empty here), not a leak.
+            graph = _Graph(fail=True)
+            monkeypatch.setattr(
+                _sha, "_sdk", lambda: _SDK([_hit("secret-1")], graph))
+            r = tc.get("/v1/search", params={"q": "anything"})
+            assert r.status_code == 200, r.text
+            assert r.json() == []
+
+            # No string ids → [] without ever querying the graph.
+            graph = _Graph()
+            monkeypatch.setattr(
+                _sha, "_sdk",
+                lambda: _SDK([{"content": "no id"}], graph))
+            r = tc.get("/v1/search", params={"q": "anything"})
+            assert r.status_code == 200, r.text
+            assert r.json() == []
+            assert graph.ro_queries == 0
+
+
+class TestSearchFallbackSourceWithholding:
+    def test_fallback_withholds_source_and_fails_closed_on_malformed_rows(
+            self, monkeypatch, tmp_path):
+        """#16945 / #3998: search fallback excludes :Source and grades labels."""
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            from tortoise import selfhost_api as _sha
+            from tortoise.sdk import TortoiseSDK
+
+            sdk = _sha._sdk()
+            try:
+                sdk._get_proj().g._query(
+                    "CREATE (h:Point:Source {id:'hyb-srch-16945', is_operator:false, "
+                    "content:'SECRET-SEARCH-16945', pointKind:'statement', "
+                    "content_hash:'SECRET-HASH-16945', "
+                    "url:'https://example.test/hyb-srch-16945'}), "
+                    "(c:Point:CustomPrivate {id:'priv-srch-16945', is_operator:false, "
+                    "content:'SECRET-SEARCH-16945 private', pointKind:'statement'}), "
+                    "(p:Point {id:'plain-srch-16945', is_operator:false, "
+                    "content:'plain searchable 16945', pointKind:'decision'})",
+                    read_only=False,
+                )
+            finally:
+                sdk.close()
+
+            def _fts_down(self, *args, **kwargs):
+                raise RuntimeError("fts unavailable")
+
+            monkeypatch.setattr(TortoiseSDK, "_tortoise_fts_query", _fts_down)
+
+            secret = tc.get("/v1/search", params={"q": "SECRET-SEARCH-16945"})
+            assert secret.status_code == 200, secret.text
+            assert secret.json() == []
+
+            plain = tc.get("/v1/search", params={"q": "plain searchable 16945"})
+            assert plain.status_code == 200, plain.text
+            assert len(plain.json()) == 1
+            assert plain.json()[0]["id"] == "plain-srch-16945"
+            assert plain.json()[0]["content"] == "plain searchable 16945"
+            assert plain.json()[0]["kind"] == "decision"
+
+            secret_props = {
+                "content": "SECRET-SEARCH-16945",
+                "text": "SECRET-SEARCH-16945",
+                "content_hash": "SECRET-HASH-16945",
+                "pointKind": "statement",
+            }
+
+            class _FakeProj:
+                def __init__(self):
+                    self.g = self
+
+                def query(self, q, params=None):
+                    from tortoise.projection.entities import (
+                        PUBLISHABLE_PAYLOAD_LABELS,
+                    )
+
+                    assert "ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels)" in q
+                    assert "NOT n:Source" not in q
+                    assert "labels(n)" in q
+                    assert params["publishable_labels"] == sorted(
+                        PUBLISHABLE_PAYLOAD_LABELS)
+                    rows = [
+                        ({"id": "empty-str-lbl", **secret_props}, ["Point", ""]),
+                        ({"id": "mixed-lbl", **secret_props}, ["Point", b"Source"]),
+                        ({"id": "dict-lbl", **secret_props}, {"Point": 1}),
+                        ({"id": "none-lbl", **secret_props}, None),
+                        ({"id": "bool-lbl", **secret_props}, True),
+                        ({"id": "one-col", **secret_props},),
+                    ]
+
+                    class _Res:
+                        result_set = rows
+
+                    return _Res()
+
+            class _FakeSDK:
+                def _get_proj(self):
+                    return _FakeProj()
+
+                def _tortoise_fts_query(self, *args, **kwargs):
+                    raise RuntimeError("fts unavailable")
+
+            monkeypatch.setattr(_sha, "_sdk", lambda: _FakeSDK())
+            out = tc.get("/v1/search", params={"q": "SECRET-SEARCH-16945"})
+            assert out.status_code == 200, out.text
+            body = out.json()
+            assert len(body) == 6
+            for row in body:
+                assert row["content"] == "", row
+                assert row["kind"] == "", row
+                assert "text" not in row, row
+                assert "content_hash" not in row, row
+            assert "SECRET-SEARCH-16945" not in out.text
+            assert "SECRET-HASH-16945" not in out.text
+
+
 class TestStaticAuth:
     def test_no_key_401(self, monkeypatch, tmp_path):
         tc = _client_for_env(monkeypatch, tmp_path, TORTOISE_API_KEY="rest-secret")
