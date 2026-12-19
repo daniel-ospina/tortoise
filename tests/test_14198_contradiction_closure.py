@@ -439,3 +439,26 @@ def test_a_negator_scopes_across_the_modifier_to_its_value(candidate, prior):
     """The negator's scope reaches the value across the words between them in
     the same clause, so the polar flip is a change, not a repeat."""
     assert v2._repeats_prior_value(candidate, prior) is False
+
+
+@pytest.mark.parametrize(
+    ("candidate", "prior"),
+    [
+        ("The limit is 14 days, no wait, 30 days.",
+         "The limit is 14 days."),
+        ("The limit is 14 days, no cap, 30 days.", "The limit is 14 days."),
+    ],
+    ids=["no-wait", "no-cap"],
+)
+def test_a_clause_break_ends_the_negation_scope(candidate, prior):
+    """A negator in one clause does not swallow the next clause's value, so
+    the explicit correction to 30 days is a change, not a repeat."""
+    assert v2._repeats_prior_value(candidate, prior) is False
+
+
+def test_a_negator_in_another_clause_leaves_the_value_asserted():
+    """"There is no change, the window is 30 days." restates 30 days — the
+    `no` belongs to the other clause, not to the value."""
+    assert v2._repeats_prior_value(
+        "There is no change, the window is 30 days.",
+        "The window is 30 days.") is True
