@@ -244,7 +244,8 @@ def _run_installed_hook(hook: Path, *, home: Path, path: str,
         "TORTOISE_IMPORT_RECEIPT_DIR": str(home / "state" / "import-receipts"),
     }
     if extra_env:
-        env.update(extra_env)
+        for key, value in extra_env.items():
+            env[key] = value
     return subprocess.run(
         ["/bin/bash", str(hook)], input="", capture_output=True, text=True,
         env=env, timeout=60)
