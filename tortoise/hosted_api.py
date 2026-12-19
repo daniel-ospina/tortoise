@@ -48758,7 +48758,7 @@ async def _claim_registry_org(org_id: str, user_id: str) -> None:
     """
     async with _claim_org_lock(org_id), _org_create_lock(user_id):
         sdk = _registry_anchor()
-        rows = _org_members_sync(org_id)
+        rows = await asyncio.to_thread(_org_members_sync, org_id)
         unclaimed, placeholder_uid = _registry_org_is_unclaimed(rows)
         if not unclaimed or placeholder_uid is None:
             raise HTTPException(status_code=409,
@@ -48768,14 +48768,19 @@ async def _claim_registry_org(org_id: str, user_id: str) -> None:
         now = datetime.now(UTC).isoformat()
         # #1853: durable registry write through the keepalive anchor. The
         # placeholder row is REPLACED IN PLACE (never a second owner row).
-        updated = sdk._get_registry().query(
-            "MATCH (m:Membership {org_id:$tid, status:'active', "
-            "role:'owner', user_id:$old_uid}) "
-            "SET m.user_id=$uid, m.joinedAt=$now, m.joined_at=$now "
-            "RETURN m.user_id",
-            params={"tid": org_id, "old_uid": placeholder_uid,
-                    "uid": user_id, "now": now},
-        ).result_set
+        # Off-loaded so the blocking registry write never stalls the loop
+        # (review P1 — loop-responsiveness guard).
+        updated = await _graph_offload(
+            lambda: sdk._get_registry().query(
+                "MATCH (m:Membership {org_id:$tid, status:'active', "
+                "role:'owner', user_id:$old_uid}) "
+                "SET m.user_id=$uid, m.joinedAt=$now, m.joined_at=$now "
+                "RETURN m.user_id",
+                params={"tid": org_id, "old_uid": placeholder_uid,
+                        "uid": user_id, "now": now},
+            ).result_set,
+            op="claim_registry_org",
+        )
         if len(updated) != 1 or updated[0][0] != user_id:
             raise HTTPException(status_code=409,
                                 detail="Team has already been claimed")
@@ -49109,7 +49114,7 @@ async def claim_status(request: Request):
             return {"claimable": False}
         org_id = org["org_id"]
         try:
-            rows = _org_members_sync(org_id)
+            rows = await asyncio.to_thread(_org_members_sync, org_id)
         except Exception:
             raise _control_plane_unavailable() from None
         unclaimed, _owner = _registry_org_is_unclaimed(rows)
