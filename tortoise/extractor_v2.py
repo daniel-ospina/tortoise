@@ -4572,8 +4572,9 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
             if _val:
                 _ids.append(_val)
-        # A document-mode capture stamps `session:doc:<hash16>` from the
-        # Source's contentHash (sdk.py:83944), so the same document compares as
+        # A document-mode capture stamps `source_url` (falling back to
+        # `session:doc:<hash16>` from the Source's contentHash when omitted,
+        # sdk.py:83944), so the same document compares as
         # ONE party across the two strings. A session Source's contentHash is
         # its TRANSCRIPT hash — no capture stamps that — so the `agentSession`
         # kind is the one excluded; every other kind (a spreadsheet ingest too)
