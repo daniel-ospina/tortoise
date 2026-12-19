@@ -718,8 +718,7 @@ def test_both_fixtures_still_call_their_teardown():
     # #16812: the opaque org_{tid} name is captured at its source (the module
     # `ulid`) — a refactor dropping the wrapper would leak the default graph on
     # a URI-backed setup error with every test green.
-    assert "import tortoise.sdk as _sdk_mod" in body and (
-        "_sdk_mod.ulid = _record_ulid" in body), (
+    assert '_mock_patch("tortoise.sdk.ulid", _record_ulid)' in body, (
         "the setup-failure provisional record no longer captures the minted ulid")
     assert 'f"org_{_minted_ids[-1]}"' in body, (
         "the provisional record no longer derives graph_name from the minted id")
