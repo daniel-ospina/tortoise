@@ -478,6 +478,12 @@ _MOVED_TO_SUBJECT_AXIS = frozenset({"agent"})
 _warned_moved_kinds: set[str] = set()
 
 
+def _deprecated_object_kind_names() -> frozenset[str]:
+    """Bare names of core Object kinds retired from active extraction menus (#16895)."""
+    from tortoise.skos_type_seeder import deprecated_core_object_slugs
+    return frozenset(slug.split(":", 1)[-1] for slug in deprecated_core_object_slugs())
+
+
 def _normalize_object_kind(kind: str) -> str:
     """DE2E-N7: unknown objectKind values fall back to 'other'.
 
@@ -488,6 +494,8 @@ def _normalize_object_kind(kind: str) -> str:
     in the log instead of indistinguishable from a model inventing a kind.
     """
     k = str(kind or "other").strip().lower()
+    if k in _deprecated_object_kind_names():
+        return "other"
     if k in _OBJECT_KIND_VOCAB:
         return k
     if k in _MOVED_TO_SUBJECT_AXIS and k not in _warned_moved_kinds:
@@ -524,14 +532,16 @@ def _intersect_object_kinds(kinds: list[str] | None) -> list[str]:
     specific kinds" while 26 of 38 prompt kinds are dropped). Intersect the
     resolved vocab (domain_loader known_kinds/domain_kinds) with
     _OBJECT_KIND_VOCAB so the model only sees kinds that survive."""
+    deprecated = _deprecated_object_kind_names()
+    active = [k for k in sorted(_OBJECT_KIND_VOCAB) if k not in deprecated]
     if not kinds:
-        return sorted(_OBJECT_KIND_VOCAB)
+        return active
     merged: list[str] = []
     for k in kinds:
         ks = str(k).strip().lower()
-        if ks in _OBJECT_KIND_VOCAB and ks not in merged:
+        if ks in _OBJECT_KIND_VOCAB and ks not in deprecated and ks not in merged:
             merged.append(ks)
-    return merged or sorted(_OBJECT_KIND_VOCAB)
+    return merged or active
 
 
 def _canonical_name(name: str) -> str:
@@ -1020,12 +1030,17 @@ class _SemanticStage:
         # is a `:Source`, not an object kind. (This legacy default list also
         # carries non-canonical pack kinds — product/customer/competitor — and
         # this fallback path does not normalize the model's objectKind output.)
-        self.object_kinds = object_kinds or ["product", "customer",
-                                             "competitor", "user", "skill",
-                                             "workflow", "tool", "indicator",
-                                             "database", "api", "code", "software",
-                                             "infrastructure", "agreement", "standard",
-                                             "epic", "project", "task", "other"]
+        deprecated = _deprecated_object_kind_names()
+        default_object_kinds = [
+            "product", "customer", "competitor", "skill", "workflow",
+            "tool", "indicator", "database", "api", "code", "software",
+            "infrastructure", "agreement", "standard", "epic", "project",
+            "task", "other",
+        ]
+        self.object_kinds = [
+            k for k in (object_kinds or default_object_kinds)
+            if str(k).strip().lower() not in deprecated
+        ]
 
     def run(self, title: str, body: str, llm_context: str) -> dict:
         system = _SEMANTIC_SYS.format(
@@ -1046,6 +1061,19 @@ class _SemanticStage:
         # `'other'` default ON CREATE; a fabricated value here reached
         # `ON MATCH … =coalesce($sk, s.subjectKind)` as a real kind and reset a
         # stored `team` to `other` merely because a document mentioned it.
+        deprecated = _deprecated_object_kind_names()
+        objects = []
+        for o in raw.get("objects", []):
+            if not isinstance(o, dict) or not o.get("name"):
+                continue
+            kind_value = o.get("objectKind")
+            if (kind_value is not None
+                    and str(kind_value).strip().lower() in deprecated):
+                kind_value = "other"
+            objects.append({
+                "name": str(o.get("name", "")),
+                **_named_kind("objectKind", kind_value),
+            })
         return {
             "subjects": [
                 {"name": str(s.get("name", "")),
@@ -1053,12 +1081,7 @@ class _SemanticStage:
                 for s in raw.get("subjects", [])
                 if isinstance(s, dict) and s.get("name")
             ],
-            "objects": [
-                {"name": str(o.get("name", "")),
-                 **_named_kind("objectKind", o.get("objectKind"))}
-                for o in raw.get("objects", [])
-                if isinstance(o, dict) and o.get("name")
-            ],
+            "objects": objects,
             "aboutEntities": list(raw.get("aboutEntities", [])),
         }
 
@@ -1067,7 +1090,7 @@ _ENTITY_CONV_SYS = (
     "TASK: extract_conversation_entities\n"
     "Extract named OBJECT entities from the conversation transcript: tools, "
     "products, documents, projects, work items (issues/PRs), skills, "
-    "workflows, agreements, standards, tags, users, etc. Do NOT extract "
+    "workflows, agreements, standards, etc. Do NOT extract "
     "speakers/subjects as entities — only the things they act on or "
     "reference. ⛔ An `agent` (or the harness/model that DID the acting) is a "
     "§5 SUBJECT since #15707 — an actor identity, not a mechanism — so it has "
@@ -1101,7 +1124,7 @@ class EntityStage(_SemanticStage):
     def __init__(self, model, *, object_kinds: list[str] | None = None):
         super().__init__(model, object_kinds=_intersect_object_kinds(
             object_kinds or [
-                "project", "workitem", "problem", "document", "tag", "user",
+                "project", "workitem", "problem", "document",
                 "skill", "tool", "workflow", "agreement",
                 "standard", "other",
             ],

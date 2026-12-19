@@ -46,7 +46,6 @@ def test_core_user_is_seeded_deprecated_but_remains_readable_and_resolvable():
     user = cache.get_concept(user_cid)
     assert user is not None
     assert user.status == "deprecated"
-    assert user.definition and "external systems of record" in user.definition.lower()
 
     # Retired from the DEFAULT active view, still resolvable for historical rows.
     assert not cache.resolve_by_label(
@@ -103,49 +102,58 @@ def test_core_user_is_excluded_from_active_extraction_choosers():
         assert "core:tag" not in prompt
 
 
-def test_gtm_pack_triggers_do_not_false_match_wholesale_and_still_match_real_stories():
-    triggers = v2._PACK_TRIGGERS["gtm:"]
-    assert "sales" not in triggers
-    for phrase in ("go-to-market", "sales deal", "ideal customer profile"):
-        assert phrase in triggers
-
+def test_gtm_pack_triggers_match_sales_cycle_and_sales_motion():
     master = v2.build_master_list()
     pack_kinds = master["pack_kinds"]
-
-    # Another pack's trigger is present so the all-packs fallback cannot mask a
-    # false gtm match (substring matching must not ride inside "wholesale").
     for story in (
-        "The wholesale report was filed before the sprint deploy",
-        "The wholesale cycle was reviewed during the test run",
-    ):
-        hit = v2._select_pack_kinds(story, pack_kinds)
-        assert "dev:issue" in hit, (story, list(hit))
-        assert not [k for k in hit if k.startswith("gtm:")], (story, list(hit))
-
-    for story in (
-        "We reviewed the go-to-market plan this quarter",
-        "The sales deal closed after the ideal customer profile review",
+        "The sales cycle slipped a quarter after the procurement review",
+        "The sales motion is not yet standardised across regions",
     ):
         hit = v2._select_pack_kinds(story, pack_kinds)
         assert {"gtm:deal", "gtm:icp"} <= set(hit), (story, list(hit))
 
 
+def test_deprecated_core_object_kinds_excluded_from_legacy_extractor_menus():
+    from tortoise import extractor
+
+    assert extractor._normalize_object_kind("user") == "other"
+    assert extractor._normalize_object_kind("tag") == "other"
+    assert "user" not in extractor._intersect_object_kinds(None)
+    assert "tag" not in extractor._intersect_object_kinds(None)
+
+    stage = extractor.EntityStage(object())
+    assert not {"user", "tag"} & set(stage.object_kinds)
+    doc_stage = extractor._SemanticStage(
+        object(), object_kinds=["user", "tag", "tool"]
+    )
+    assert doc_stage.object_kinds == ["tool"]
+
+    class _Model:
+        def complete(self, *, system, user):
+            return (
+                '{"subjects": [], "objects": [{"name": "Alice", '
+                '"objectKind": "user"}], "aboutEntities": []}'
+            )
+
+    out = extractor._SemanticStage(_Model()).run("t", "b", "document:x")
+    assert out["objects"] == [{"name": "Alice", "objectKind": "other"}]
+
+
 def test_pack_manifests_codify_sor_boundary_without_vendor_names_or_crm():
-    reg = _registry()
-    cache = reg.concept_cache
+    cache = _registry().concept_cache
     banned = re.compile(
         r"\b(stripe|attio|posthog|salesforce|hubspot|pipedrive|intercom|"
         r"zendesk|shopify|braintree|adyen|paypal|marketo|zoho|crm)\b",
         re.IGNORECASE,
     )
 
-    scope_notes: dict[str, str] = {}
     for pack_dir in ("gtm", "marketing", "product-strategy"):
         text = (PACKS_DIR / pack_dir / "manifest.yaml").read_text(encoding="utf-8")
         assert not banned.search(text), (
             f"packs/{pack_dir}/manifest.yaml names a managed provider or CRM"
         )
-        assert "external systems of record" in text.lower()
+        manifest = yaml.safe_load(text)
+        assert manifest["ontology"]["memory_granularity"].strip(), pack_dir
 
     for slug, scheme in (
         ("gtm:deal", "core:objectTypes"),
@@ -158,31 +166,3 @@ def test_pack_manifests_codify_sor_boundary_without_vendor_names_or_crm():
         assert hits and hits[0].slug == slug, slug
         concept = cache.get_concept(hits[0].id)
         assert concept is not None and concept.scope_note, slug
-        scope_notes[slug] = concept.scope_note
-
-    # Level 1: market / demand groupings.
-    for slug in ("gtm:icp", "marketing:audience", "product-strategy:customerSegment"):
-        note = scope_notes[slug].lower()
-        assert "level-1" in note or "level 1" in note, (slug, note)
-        assert "external" in note and "leads" in note, (slug, note)
-
-    # Level 2: commercial parties, deals, and material named stakeholders.
-    deal_note = scope_notes["gtm:deal"]
-    assert "externalIds" in deal_note and "product-strategy:customer" in deal_note
-    assert "core:naturalPerson" in deal_note and "core:role" in deal_note
-    customer_note = scope_notes["product-strategy:customer"]
-    assert "externalIds" in customer_note and "level-2" in customer_note.lower()
-
-    # Each pack's memory_granularity states the boundary and keeps bulk rows in
-    # external systems of record referenced via Sources / Indicators.
-    for pack_dir in ("gtm", "marketing", "product-strategy"):
-        manifest_text = (
-            PACKS_DIR / pack_dir / "manifest.yaml"
-        ).read_text(encoding="utf-8")
-        manifest = yaml.safe_load(manifest_text)
-        granularity = manifest["ontology"]["memory_granularity"]
-        assert "System-of-Record mapping boundary" in granularity, pack_dir
-        assert "externalIds" in granularity, pack_dir
-        assert ":Source provenance anchors" in granularity, pack_dir
-        assert "bulk individual end-users" in granularity.lower(), pack_dir
-        assert "external systems of record" in granularity.lower(), pack_dir

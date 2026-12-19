@@ -1388,8 +1388,8 @@ _PACK_TRIGGERS = {
                  "gross margin", "profit margin", "operating margin",
                  "cash flow", "revenue forecast", "financial forecast",
                  "cash flow forecast", "pricing strategy", "pricing model"),
-    # #16895: keep `gtm:` trigger phrases specific — never a bare `sales` (it
-    # substring-matches "wholesale" and vendor names), mirroring #16871.
+    # #16895: keep `gtm:` trigger phrases specific — never a bare `sales`;
+    # adds "sales cycle" / "sales motion" (mirroring #16871).
     "gtm:": ("go-to-market", "go to market", "gtm", "sales deal",
               "sales pipeline", "sales quota", "sales team", "sales call",
               "sales cycle", "sales motion", "win rate",
