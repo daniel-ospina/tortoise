@@ -1406,6 +1406,7 @@ def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
 def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
                      keys: Any, cur: Any = None,
                      lifecycle_events: Any = None,
+                     fold_lifecycle: bool = True,
                      ) -> dict[str, dict[str, Any]]:
     """BATCHED form of :func:`read_node` — one query for a whole key set (#16461).
 
@@ -1469,7 +1470,7 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
         seen.add(str(node.key))
         keyed.append((key, node))
     nodes = [node for _key, node in keyed]
-    if label in EVENT_STREAM_FOLDS:
+    if fold_lifecycle and label in EVENT_STREAM_FOLDS:
         events = lifecycle_events
         if events is None:
             # #16472: narrow the read to THIS batch's coordinates (the names
