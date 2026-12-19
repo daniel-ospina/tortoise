@@ -277,6 +277,7 @@ class TestCaller2SdkV2GateOutage:
         resolves the gate — so a future wrapper around it cannot re-hide the
         raise."""
         import tortoise.extractor_v2 as ex_mod
+        import tortoise.pack_manifest_store  # noqa: F401 — bind BEFORE the patch
         import tortoise.pack_state as ps_mod
 
         payload = self._payload()
@@ -757,3 +758,143 @@ class TestGateMemoIsBoundedAndThreadSafe:
             t.join()
         assert not errors, f"GateMemo raised under concurrency: {errors[:3]}"
         assert len(m) <= 4
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 4. The SDK v2 capture/commit doors — extraction master gating (#14910)
+# ══════════════════════════════════════════════════════════════════════════
+
+class TestCaller4SdkCaptureMaster:
+    """#14910/#5163 — the SDK conversation-capture doors must compile the
+    graph's GATED master, so the extractor is never offered kinds the graph's
+    write gate will refuse.
+
+    Measured on origin/main before this fix: a graph with an explicit empty
+    pack set (`set_graph_packs(packs=[])`) still received the catalog-union S2
+    prompt (``product-strategy:*``, ``gtm:*`` …), the model emitted
+    ``product-strategy:customer``, and the write gate refused it with
+    ``UnapprovedKindNamespace`` — losing the entity. The same defect hit the
+    configured product-strategy profile (``gtm:deal`` refused).
+
+    FAIL-ON (pre-fix): the prompt carries unapproved pack kinds and the
+    prompt-reading mock emits one that the write gate refuses, so no Object is
+    created and no prompt lacks the unapproved namespace.
+    REACHABLE: the mock emits the kind ONLY when the prompt offers it, and the
+    configured graph really has a narrowing selection, so both directions are
+    observed on a non-empty capture.
+    """
+
+    @staticmethod
+    def _mock(monkeypatch):
+        """A prompt-reading v2 mock: emits the unapproved pack kind if the
+        prompt offers it, else the core kind. Records every system prompt."""
+        import json
+
+        import tortoise.sdk as sdk_mod
+
+        systems: list[str] = []
+
+        class _PromptReadingMock:
+            def complete(self, *, system: str, user: str,
+                         max_tokens: int | None = None) -> str:
+                systems.append(system)
+                if "STORY SUMMARIZER" in system:
+                    return "Acme is the launch customer."
+                kind = ("product-strategy:customer"
+                        if "product-strategy:customer" in system
+                        else "core:organization")
+                return json.dumps({
+                    "entities": [{"name": "Acme", "kind": kind,
+                                  "lifecycle": "created", "supersedes": None,
+                                  "note": None}],
+                    "events": [], "points": [], "operators": [],
+                    "chain_notes": [], "link_before_create": [],
+                })
+
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        monkeypatch.setattr(sdk_mod, "_V2SessionMock", _PromptReadingMock)
+        return systems
+
+    @staticmethod
+    def _sdk(tmp_path):
+        from tortoise.sdk import TortoiseSDK
+        return TortoiseSDK(db_path=str(tmp_path / "g14910.db"),
+                           namespace="test_g14910_master")
+
+    @staticmethod
+    def _entity_kinds(sdk):
+        rows = sdk._get_proj().g.query(
+            "MATCH (n:Object) RETURN n.objectKind AS k "
+            "UNION MATCH (n:Subject) RETURN n.subjectKind AS k").result_set
+        return [r[0] for r in rows if r and r[0]]
+
+    def test_core_only_graph_capture_prompt_excludes_pack_kinds(
+            self, tmp_path, monkeypatch):
+        from tortoise.pack_state import set_graph_packs
+        systems = self._mock(monkeypatch)
+        sdk = self._sdk(tmp_path)
+        set_graph_packs(sdk, packs=[], updated_by="test")
+        sdk._capture_session([{"role": "user",
+                               "content": "Acme is the launch customer."}])
+        joined = "\n".join(systems)
+        assert "product-strategy:customer" not in joined, \
+            "a core-only graph must not offer a pack kind in the capture prompt"
+        assert "gtm:deal" not in joined
+        assert "core:Project" in joined, \
+            "the core vocabulary must still reach the prompt"
+        assert "core:organization" in self._entity_kinds(sdk), \
+            "the entity emitted from the gated prompt must survive the write gate"
+
+    def test_product_strategy_graph_capture_prompt_is_narrowed_to_it(
+            self, tmp_path, monkeypatch):
+        from tortoise.pack_state import set_graph_packs
+        systems = self._mock(monkeypatch)
+        sdk = self._sdk(tmp_path)
+        set_graph_packs(
+            sdk,
+            packs=[{"namespace": "product-strategy", "status": "active"}],
+            updated_by="test")
+        sdk._capture_session([{"role": "user",
+                               "content": "Acme is the launch customer."}])
+        joined = "\n".join(systems)
+        assert "product-strategy:customer" in joined, \
+            "the installed pack's kinds must reach the prompt"
+        assert "gtm:icp" not in joined, \
+            "an uninstalled pack's kind must not reach the prompt"
+        assert "product-strategy:customer" in self._entity_kinds(sdk), \
+            "the installed pack's entity must be written, not refused"
+
+    def test_unconfigured_graph_keeps_the_union_fallback(
+            self, tmp_path, monkeypatch):
+        """#2714 indicator 3: no :PackInstall records and no selection marker
+        still means the catalog union (byte-compatible with pre-#2714)."""
+        systems = self._mock(monkeypatch)
+        sdk = self._sdk(tmp_path)
+        sdk._capture_session([{"role": "user",
+                               "content": "Acme is the launch customer."}])
+        assert "product-strategy:customer" in "\n".join(systems)
+
+    def test_commit_v2_passes_the_gated_master(self, tmp_path, monkeypatch):
+        """The sibling v2 commit door must thread the same gated master."""
+        import tortoise.extractor_v2 as ex_mod
+        from tortoise.pack_state import set_graph_packs
+
+        seen: list[dict | None] = []
+
+        def _fake_extract(model, conversation, **kw):
+            seen.append(kw.get("master"))
+            return {"payload": None, "errors": ["stop-before-post"],
+                    "warnings": [], "stats": {}}
+
+        monkeypatch.setattr(ex_mod, "extract_session_v2", _fake_extract)
+        sdk = self._sdk(tmp_path)
+        set_graph_packs(sdk, packs=[], updated_by="test")
+        out = sdk._commit_session_v2(
+            [{"role": "user", "content": "hi"}], "s14910", None, 50,
+            "http://unused", "k")
+        assert out["ok"] is False and seen
+        master = seen[0]
+        assert master is not None, "the commit door must pass a master"
+        assert "product-strategy:customer" not in master.get("pack_kinds", {}), \
+            "a core-only graph's commit prompt must not carry pack kinds"
+        assert master.get("objects"), "the core vocabulary must survive"
