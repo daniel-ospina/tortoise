@@ -19,6 +19,7 @@ OBJECTS (core)
 - core:indicator — An indicator definition — what is measured (unit, source, cadence, owner); carries no pass/fail
 - core:outcome — An outcome — the REALISED end state: what actually changed and why, as distinct from the goal it was intended to reach and the indicator that measures it. An outcome may match a goal or diverge widely from it (it can be positive or negative). When a pre-stated goal is reached, update its status (goalState: met) AND record the outcome as the realised result, linked to the goal or Event that brought it about when applicable — a goal's status alone is not a substitute for an outcome. Output is the direct thing produced (carried by the `produces` edge), distinct from the realised outcome
 - core:rule — An atomic, durable operational directive or invariant governing how people, teams, or systems act (distinct from core:standard)
+- core:risk — An identified hazard or exposure that has not yet become an incident (distinct from core:Problem, a realised deviation)
 
 SUBJECTS (core)
 - core:organization — An organization — a company, agency, or other collective entity
@@ -44,7 +45,7 @@ EVENTS
 ALTITUDE TIERS (SKOS Concept.behavior.altitude)
 - SPINE — BUSINESS SPINE (durable model — goals, segments, pains, products/features, journeys, channels, components/interfaces, actors, decisions): core:user, core:skill, core:tool, core:workflow, core:agreement, core:standard, core:strategy, core:plan, core:goal, core:target, core:indicator, core:outcome, core:rule, core:organization, core:team, core:role, core:legalPerson, core:naturalPerson, core:agent, core:decision
 - EXECUTION — EXECUTION (initiatives — projects, epics, campaigns, programs, sprints, milestones; link upward to Spine): core:Project, core:experiment, core:milestone
-- OPS — DAILY OPS (work & runtime — issues, PRs, code, bugs, incidents, routine events; NEVER promote Daily Ops chatter into Spine kinds): core:WorkItem, core:Problem, core:occurrence, core:deployment, core:review, core:meeting, core:friction
+- OPS — DAILY OPS (work & runtime — issues, PRs, code, bugs, incidents, routine events; NEVER promote Daily Ops chatter into Spine kinds): core:WorkItem, core:Problem, core:risk, core:occurrence, core:deployment, core:review, core:meeting, core:friction
 
 USER-PERSONAL-STATE VOCABULARY (Tier-A classification hint — the VALUE is the fact, retain verbatim; these are NOT kinds: do NOT emit them as entity/event/point kinds)
 - personal_best: A personal record/achievement VALUE — times, distances, scores, quantities ('my personal best 5K time is 27:12'). The VALUE is the fact; retain it verbatim.

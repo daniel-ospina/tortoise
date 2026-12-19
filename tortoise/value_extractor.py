@@ -678,6 +678,15 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:rule": "An atomic, durable operational directive or invariant "
                      "governing how people, teams, or systems act (distinct from "
                      "core:standard)",
+        # #16871: `risk` was promoted out of the dev pack into core:objectTypes
+        # (with dev:risk as a read alias). Without this row the promotion removed
+        # the only risk kind the flag-off S2 prompt offered — the classifier
+        # index carried core:risk but the extraction master carried no risk kind
+        # at all. The gloss keeps the contrast with core:Problem (a REALISED
+        # deviation) that the retired dev:risk nearMisses carried.
+        "core:risk": "An identified hazard or exposure that has not yet become "
+                     "an incident (distinct from core:Problem, a realised "
+                     "deviation)",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order

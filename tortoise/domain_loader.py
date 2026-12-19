@@ -110,6 +110,9 @@ _BUCKET_ATTRS: dict[str, str | None] = {
 # additions are visible immediately without taking an import-time snapshot.
 _CORE_KINDS_BY_BUCKET: dict[str, frozenset[str]] = {
     "pointKind": CANONICAL_POINT_KINDS,
+    # Additional core:objectTypes SKOS concepts (core:budget, core:risk) are
+    # core-owned Object kinds too (#16871): without them the bucket is narrower
+    # than the write gate and a hosted layer read refuses ?kind=core:risk.
     "objectKind": CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS,
     "eventKind": CANONICAL_EVENT_KINDS,
     "documentKind": CANONICAL_DOCUMENT_KINDS,

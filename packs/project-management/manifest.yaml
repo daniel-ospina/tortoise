@@ -37,6 +37,7 @@ ontology:
     scheme: core:objectTypes
     schemeRole: kind
     prefLabel: Kanban Board
+    definition: A board that visualises work items moving through a workflow
     broader:
     - core:Object
     behavior:

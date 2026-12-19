@@ -167,3 +167,35 @@ def test_core_risk_and_budget_owned_in_domain_loader_owner_axes_and_retype():
     retype_obj = retype.kind_vocab()["Object"]
     assert "risk" in retype_obj
     assert "budget" in retype_obj
+
+
+def test_promoted_core_risk_is_offered_and_trigger_rows_do_not_steal_other_stories():
+    """The promotion must not remove risk from the extractor vocabulary, and the
+    new finance/gtm trigger rows must not match ordinary prose (substring match
+    suppresses the all-packs fallback and drops every other pack's kinds)."""
+    from tortoise import extractor_v2 as v2
+    from tortoise.domain_loader import kind_is_known
+    from tortoise.value_extractor import compile_kind_index_spec
+
+    # The core:objectTypes write-gate / read-layer bucket carries the promoted kind.
+    assert kind_is_known("core:risk", "objectKind") is True
+    assert kind_is_known("budget", "objectKind") is True
+
+    # The flag-off S2 master (not only the classifier index) offers core:risk.
+    master = v2.build_master_list()
+    assert "core:risk" in master["objects"], list(master["objects"])
+    assert "core:risk" in v2.render_s2_prompt(master, core_only=False)
+    _clear_kind_spec_cache()
+    assert "core:risk" in compile_kind_index_spec(PACKS_DIR)
+
+    pack_kinds = master["pack_kinds"]
+    # Ordinary stories that match another pack must not be captured by finance/gtm.
+    for story in (
+        "The CI pipeline failed overnight — deploy the fix",
+        "A marginal improvement in latency after the sprint deploy",
+        "The ideal solution is to refactor and test the fix",
+        "The quotation listed a unit price; deploy the change",
+    ):
+        hit = v2._select_pack_kinds(story, pack_kinds)
+        assert "dev:issue" in hit, (story, list(hit))  # another pack genuinely matched
+        assert not [k for k in hit if k.startswith(("finance:", "gtm:"))], (story, list(hit))

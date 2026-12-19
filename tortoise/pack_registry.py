@@ -254,7 +254,9 @@ CORE_ENTITY_TYPES = VALID_ENTITY_TYPES
 #: `core:budget` is preserved in Core by the Track C #3/#4 decision; `core:risk`
 #: is promoted from the dev pack (#16871) with `dev:risk` as a read alias. They
 #: are core-owned kinds for pack-reference resolution and read expansion even
-#: though the §5 fenced object block does not list them.
+#: though the §5 fenced object block does not list them. `docs/ONTOLOGY.md` is
+#: owner-gated and still names only `core:budget` there / describes `dev:risk` as
+#: live; the doc update is tracked in #16881.
 CORE_ADDITIONAL_OBJECT_KINDS = frozenset({"budget", "risk"})
 
 # Everything a bare kind reference may resolve to without a namespace.

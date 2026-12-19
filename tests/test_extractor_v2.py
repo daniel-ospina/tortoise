@@ -4285,6 +4285,12 @@ def _hand_built_master() -> dict:
             "core:rule": "An atomic, durable operational directive or invariant "
                          "governing how people, teams, or systems act (distinct "
                          "from core:standard)",
+            # #16871: core:risk is an additional core:objectTypes concept
+            # (promoted from dev:risk, which stays a read alias), mirrored here
+            # because the production brief now carries it in the core master.
+            "core:risk": "An identified hazard or exposure that has not yet "
+                         "become an incident (distinct from core:Problem, a "
+                         "realised deviation)",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "
@@ -4351,9 +4357,9 @@ def _hand_built_master() -> dict:
                       "core:team", "core:role", "core:legalPerson",
                       "core:naturalPerson", "core:agent", "core:decision"],
             "execution": ["core:Project", "core:experiment", "core:milestone"],
-            "ops": ["core:WorkItem", "core:Problem", "core:occurrence",
-                    "core:deployment", "core:review", "core:meeting",
-                    "core:friction"],
+            "ops": ["core:WorkItem", "core:Problem", "core:risk",
+                    "core:occurrence", "core:deployment", "core:review",
+                    "core:meeting", "core:friction"],
         },
         "pack_kinds": {
             # Representative only — the core-only render drops the whole

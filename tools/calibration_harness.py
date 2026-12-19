@@ -26,7 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import probe_extractor as pe  # noqa: E402, RUF100
 
-from tortoise.pack_registry import CANONICAL_OBJECT_KINDS
+from tortoise.pack_registry import (
+    CANONICAL_OBJECT_KINDS,
+    CORE_ADDITIONAL_OBJECT_KINDS,
+)
 
 TANDEM_APPEND = """
 REMINDER - EXTRACTION AND RELATIONS IN TANDEM (the most important rule):
@@ -202,7 +205,9 @@ EVK = {"decision", "occurrence", "deployment", "review", "extraction",
 # was scored as in-vocabulary. Guarded by
 # `tests/test_kind_vocabulary_consistency.py`
 # ::test_calibration_harness_core_vocabulary_is_the_canonical_set.
-CORE_VOCAB = {f"core:{k}" for k in CANONICAL_OBJECT_KINDS}
+CORE_VOCAB = {
+    f"core:{k}" for k in CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+}
 # The pack half is hand-typed, and the same false green applies one axis over (#15643):
 # `product-strategy:architecture` was retired by the owner ruling while this set still carried it
 # and neither replacement — so an extractor correctly emitting `component`/`interface` (the two

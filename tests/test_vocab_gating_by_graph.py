@@ -560,7 +560,10 @@ class TestPackKindDerivationFromBrief:
         a SET equality, so an addition and a removal each red it.
         """
         core_keys = {k for k in compile_value_brief() if k.startswith("core:")}
-        assert core_keys == set(CORE_OBJECT_KEYS), \
+        # #16871: core:risk is an additional core:objectTypes concept (like
+        # core:budget) — it belongs to the brief's core vocabulary even though it
+        # is not one of §5's canonical CORE_OBJECT_KEYS.
+        assert core_keys == set(CORE_OBJECT_KEYS) | {"core:risk"}, \
             "the brief's core keys and the canonical object kinds drifted"
 
 

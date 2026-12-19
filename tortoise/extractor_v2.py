@@ -1367,10 +1367,17 @@ _PACK_TRIGGERS = {
     # #16871: the composable finance and gtm packs carry trigger entries so
     # compact-mode story selection gates them like every other shipped pack
     # instead of injecting them whole into every prompt (the fail-open fallback).
-    "finance:": ("finance", "revenue", "revenue stream", "invoice",
-                 "pricing", "margin", "cash flow", "forecast"),
-    "gtm:": ("go-to-market", "go to market", "gtm", "deal", "sales",
-              "pipeline", "win rate", "quota", "ideal customer profile"),
+    # These are matched as SUBSTRINGS (`t in story`), so the same invariant the
+    # `portfolio:` row documents holds here: no bare generic word. `margin`
+    # matched "marginal", `deal` matched "ideal", `pipeline` matched every CI/CD
+    # story, and `quota` matched "quotation" — each selected finance/gtm ALONE
+    # and suppressed the all-packs fallback, dropping every other pack's kinds.
+    "finance:": ("finance", "financial", "revenue", "revenue stream", "invoice",
+                 "pricing", "gross margin", "profit margin", "operating margin",
+                 "cash flow", "forecast"),
+    "gtm:": ("go-to-market", "go to market", "gtm", "sales", "sales deal",
+              "sales pipeline", "win rate", "sales quota",
+              "ideal customer profile", "commercial deal"),
     "agent-ops:": ("standard operating", "protocol", "token acknowledgement",
                     "destructive action", "policy", "standing rule"),
     # NOTE (#2031): the legacy "epistemic-team:" entry was removed — it

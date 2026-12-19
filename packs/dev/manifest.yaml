@@ -76,6 +76,7 @@ ontology:
     scheme: core:objectTypes
     schemeRole: kind
     prefLabel: Infrastructure
+    definition: Compute, network, and storage infrastructure supporting deployed software
     broader:
     - core:Object
     behavior:
