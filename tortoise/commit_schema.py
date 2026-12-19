@@ -84,7 +84,7 @@ __all__ = [  # noqa: RUF022
     "compile_vocab", "get_vocab", "refresh_vocab",
     # models
     "ProvenanceRef", "Source", "Entity", "Point", "Mention", "OperatorTarget",
-    "Operator", "ExtractorInfo", "TelemetryExtractor", "TelemetryModel",
+    "Operator", "ConflictRecord", "ExtractorInfo", "TelemetryExtractor", "TelemetryModel",
     "TelemetryCounts", "Telemetry", "CommitPayload",
     # Layer-1
     "Layer1Result", "Layer1Error", "missing_required_fields", "shape_errors",
@@ -1121,6 +1121,33 @@ class SupersessionRecord(BaseModel):
     evidence: str = Field(default="", max_length=200)
 
 
+class ConflictRecord(BaseModel):
+    """A cross-capture competing-evidence conflict (#14198 / Decision A).
+
+    ``src`` is an emitted point id of this commit (``pt_<sha>``); ``dst`` is
+    an existing prior graph point id (``pt_<sha>``). Kept separate from
+    ``operators[]`` so Layer-1 preserves endpoint closure on ``operators[]``
+    while allowing both write doors to materialize the NAND edge. Additive-
+    optional so older payloads remain valid and hash-identical.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    src: str = Field(min_length=1)
+    dst: str = Field(min_length=1)
+    direction: Literal["unidirectional", "mutual"] = "unidirectional"
+    label: str | None = Field(default=None, max_length=200)
+
+    @field_validator("src", "dst")
+    @classmethod
+    def _point_id_form(cls, v: str) -> str:
+        if not v.startswith("pt_"):
+            raise ValueError(
+                "conflict endpoint must use the pt_<sha> point id form"
+            )
+        return v
+
+
 class CommitPayload(BaseModel):
     """The full POST /v1/sessions/commit request body (§6.1)."""
 
@@ -1140,6 +1167,7 @@ class CommitPayload(BaseModel):
     events: list[CommitEvent] = Field(default_factory=list)  # #1013: Event nodes
     operators: list[Operator] = Field(default_factory=list)
     supersessions: list[SupersessionRecord] = Field(default_factory=list)  # #1350
+    conflicts: list[ConflictRecord] = Field(default_factory=list)  # #14198
     telemetry: Telemetry
 
     @field_validator("session_id")
@@ -1316,6 +1344,8 @@ def declared_commit_write_count(payload) -> int:
     total += _COMMIT_POINT_ENTRY_NODES * len(getattr(payload, "points", None) or ())
     total += _COMMIT_SUPERSESSION_ENTRY_NODES * len(
         getattr(payload, "supersessions", None) or ())
+    total += _COMMIT_OPERATOR_ENTRY_NODES * len(
+        getattr(payload, "conflicts", None) or ())
     for op in getattr(payload, "operators", None) or ():
         total += (_COMMIT_MITIGATES_ENTRY_NODES
                   if _operator_op_type(op) == "MITIGATES"
@@ -1598,6 +1628,10 @@ def validate_layer1(
         add("supersessions", f"supersession count "
             f"{len(payload.supersessions)} exceeds MAX_OPERATORS "
             f"({MAX_OPERATORS})")
+    if len(payload.conflicts) > MAX_OPERATORS:
+        add("conflicts", f"conflict count "
+            f"{len(payload.conflicts)} exceeds MAX_OPERATORS "
+            f"({MAX_OPERATORS})")
     # #4051 (§3.3): the collections the per-type caps above missed — they grow
     # stored data ONE ENTRY at a time (a node per ``events[]``/``sources[]``
     # entry; for ``provenance_refs[]`` a longer stored ``provenance_spans``
@@ -1726,12 +1760,21 @@ def validate_layer1(
                     "strength is REQUIRED on MITIGATES ([0.10, 0.50] — "
                     "extractor bias)")
 
+    for i, c in enumerate(payload.conflicts):
+        if c.src not in emitted_point_ids:
+            add(f"conflicts[{i}].src",
+                f"src {c.src!r} is not an emitted point id")
+        if c.dst == c.src:
+            add(f"conflicts[{i}].dst",
+                f"dst {c.dst!r} must not equal src")
+
     # client_commit_id recomputed and matched — the id is NOT opaque (§6.1).
     expected = compute_client_commit_id(
         payload.session_id, payload.points, payload.entities,
         payload.operators, payload.summary, payload.story_arc,
         payload.events,   # #1013: events are part of the canonical
         payload.supersessions,  # #1350: supersessions are too (replay-safe)
+        payload.conflicts,  # #14198: conflicts included only when non-empty
     )
     if payload.client_commit_id != expected:
         add("client_commit_id",
@@ -1994,6 +2037,7 @@ def canonical_payload(
     story_arc: str,
     events: Iterable[Any] = (),
     supersessions: Iterable[Any] = (),
+    conflicts: Iterable[Any] = (),
 ) -> str:
     """Deterministic canonical JSON over the §6.1 commitment fields.
 
@@ -2047,6 +2091,24 @@ def canonical_payload(
                             key=lambda x: (_f(x, "superseded"),
                                             _f(x, "supersedes_by")))
         ]
+    if conflicts:
+        canonical["conflicts"] = [
+            {
+                "src": _f(c, "src"),
+                "dst": _f(c, "dst"),
+                "direction": _f(c, "direction", "unidirectional") or "unidirectional",
+                **({"label": _f(c, "label")} if _f(c, "label") else {}),
+            }
+            for c in sorted(
+                conflicts,
+                key=lambda x: (
+                    _f(x, "src"),
+                    _f(x, "dst"),
+                    _f(x, "direction", "unidirectional") or "unidirectional",
+                    _f(x, "label") or "",
+                ),
+            )
+        ]
     return json.dumps(_round3(canonical), sort_keys=True, separators=(",", ":"))
 
 
@@ -2059,6 +2121,7 @@ def compute_client_commit_id(
     story_arc: str,
     events: Iterable[Any] = (),
     supersessions: Iterable[Any] = (),
+    conflicts: Iterable[Any] = (),
 ) -> str:
     """SHA-256 over the canonical payload (ids.content_hash — the existing
     idempotency-key primitive, plan §6.1). Events are part of the canonical
@@ -2067,7 +2130,8 @@ def compute_client_commit_id(
     the id — the Object status fold is replay-safe on the same id."""
     return content_hash(
         canonical_payload(session_id, points, entities, operators,
-                          summary, story_arc, events, supersessions)
+                          summary, story_arc, events, supersessions,
+                          conflicts)
     )
 
 

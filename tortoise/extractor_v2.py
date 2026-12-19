@@ -18159,7 +18159,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                     _held_operators.append(dict(_held_op))
 
     payload_operators: list[dict] = []
+    payload_conflicts: list[dict] = []
     emitted_edges: set[tuple[str, str, str]] = set()
+    emitted_conflicts: set[tuple[str, str]] = set()
     mitigates_pending: list[dict] = []
     # #10997: the run's OWN operators first, then the edges the drain above
     # restored — deduplicated on the EDGE's identity (src, dst, op_type, plus a
@@ -18239,12 +18241,19 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 _new_id = src or dst
                 if (_prior_id and _prior_id != _new_id
                         and _prior_id in _prior_graph_ids
-                        and _new_id in _written_point_ids):
-                    if (_new_id, _prior_id, "NAND") not in emitted_edges:
-                        payload_operators.append({
-                            "src": _new_id, "dst": _prior_id,
-                            "op_type": "NAND", "direction": "unidirectional"})
-                        emitted_edges.add((_new_id, _prior_id, "NAND"))
+                        and _new_id in _written_point_ids
+                        and _prior_id.startswith("pt_")
+                        and _new_id.startswith("pt_")):
+                    if (_new_id, _prior_id) not in emitted_conflicts:
+                        _conflict = {
+                            "src": _new_id,
+                            "dst": _prior_id,
+                            "direction": "unidirectional",
+                        }
+                        if o.get("label"):
+                            _conflict["label"] = str(o["label"])[:200]
+                        payload_conflicts.append(_conflict)
+                        emitted_conflicts.add((_new_id, _prior_id))
                     warnings.append(
                         "operator endpoint is a PRIOR-CAPTURE claim (#14198): "
                         f"NAND {prior_side} {prior_ref[:60]!r} resolved to "
@@ -18257,6 +18266,25 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             continue
         if op_type in ("IMPL", "NAND", "COHERENCE"):
             if op_type == "NAND":
+                _src_emitted = src in _written_point_ids
+                _dst_emitted = dst in _written_point_ids
+                if _src_emitted != _dst_emitted:
+                    _new_id = src if _src_emitted else dst
+                    _prior_id = dst if _src_emitted else src
+                    if (_prior_id in _prior_graph_ids
+                            and _prior_id.startswith("pt_")
+                            and _new_id.startswith("pt_")):
+                        if (_new_id, _prior_id) not in emitted_conflicts:
+                            _conflict = {
+                                "src": _new_id,
+                                "dst": _prior_id,
+                                "direction": "unidirectional",
+                            }
+                            if o.get("label"):
+                                _conflict["label"] = str(o["label"])[:200]
+                            payload_conflicts.append(_conflict)
+                            emitted_conflicts.add((_new_id, _prior_id))
+                        continue
                 # #2552 (op_02): canonicalize the NAND direction so the
                 # newer counter-claim is src (new-claim-attacks-existing,
                 # #909) — an inverted emission (older claim listed first)
@@ -18371,12 +18399,22 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
 
     # ── refused cross-source supersessions stay as competing evidence ──────
     for _new_id, _old_id in _refused_supersede_conflicts:
-        if (_new_id and _old_id and _new_id != _old_id
-                and (_new_id, _old_id, "NAND") not in emitted_edges):
-            payload_operators.append({
+        if not (_new_id and _old_id and _new_id != _old_id):
+            continue
+        if _new_id in _written_point_ids and _old_id in _written_point_ids:
+            if (_new_id, _old_id, "NAND") not in emitted_edges:
+                payload_operators.append({
+                    "src": _new_id, "dst": _old_id,
+                    "op_type": "NAND", "direction": "unidirectional"})
+                emitted_edges.add((_new_id, _old_id, "NAND"))
+        elif (_new_id in _written_point_ids
+              and _new_id.startswith("pt_")
+              and _old_id.startswith("pt_")
+              and (_new_id, _old_id) not in emitted_conflicts):
+            payload_conflicts.append({
                 "src": _new_id, "dst": _old_id,
-                "op_type": "NAND", "direction": "unidirectional"})
-            emitted_edges.add((_new_id, _old_id, "NAND"))
+                "direction": "unidirectional"})
+            emitted_conflicts.add((_new_id, _old_id))
 
     # ── minted-endpoint prune (#2552 code-review P2) ──────────────────────
     # A mint happens BEFORE the operator is known to survive, so an operator
@@ -18394,6 +18432,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             if isinstance(_tgt, dict):
                 referenced.add(str(_tgt.get("src") or ""))
                 referenced.add(str(_tgt.get("dst") or ""))
+        for _pc in payload_conflicts:
+            referenced.add(str(_pc.get("src") or ""))
+            referenced.add(str(_pc.get("dst") or ""))
         orphans = [pid for pid in minted_endpoints if pid not in referenced]
         if orphans:
             orphan_set = set(orphans)
@@ -18462,6 +18503,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             if isinstance(_tgt, dict):
                 _wired.add(str(_tgt.get("src") or ""))
                 _wired.add(str(_tgt.get("dst") or ""))
+        for _pc in payload_conflicts:
+            _wired.add(str(_pc.get("src") or ""))
+            _wired.add(str(_pc.get("dst") or ""))
         for _key, _pid, _where in _pending_confirm:
             _entry = next((e for e in held_drained if e["key"] == _key), None)
             if _pid in _surviving or _pid in _wired:
@@ -18550,6 +18594,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         "entities": payload_entities, "points": payload_points,
         "events": payload_events, "operators": payload_operators,
         "supersessions": supersessions,
+        "conflicts": payload_conflicts,
         "telemetry": {
             "extractor": {"version": extractor_version, "mode": "byok",
                           "calibration_version": "v2"},
@@ -18572,7 +18617,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     payload["client_commit_id"] = compute_client_commit_id(
         payload["session_id"], payload["points"], payload["entities"],
         payload["operators"], payload["summary"], payload["story_arc"],
-        payload.get("events", []), payload.get("supersessions", []))
+        payload.get("events", []), payload.get("supersessions", []),
+        payload.get("conflicts", []))
 
     # ── #11021: do the mention records still resolve? ─────────────────────
     # A claim can be folded away AFTER the selection: an intra-batch duplicate,

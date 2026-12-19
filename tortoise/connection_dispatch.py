@@ -3979,30 +3979,20 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     return not scope.get("multi_source")
 
 
-def _has_explicit_reversal(content: object) -> bool:
-    """Whether a claim carries an explicit reversal/update cue (Decision A).
+_CLAUSE_SPLIT_PUNCT_RE = re.compile(r"[.;,:!?()\u2014]+|--")
 
-    The Python policy gate on a `replacement` verdict: an implicit contradiction
-    stays competing evidence. `no longer` is two tokens and is matched as a pair.
-    A cue that is itself NEGATED ("no change", "nothing changed", "hasn't
-    moved") denies an update — it is not one.
-    """
-    seq = _tokenise(content)
-    if any(seq[i] == "no" and seq[i + 1] == "longer"
-           for i in range(len(seq) - 1)):
-        return True
-    return any(tok in EXPLICIT_REVERSAL_CUES and not _cue_is_negated(seq, i)
-               for i, tok in enumerate(seq))
+_CLAUSE_SPLIT_CONJUNCTIONS: frozenset[str] = frozenset({
+    "but", "however", "though", "although", "whereas", "so", "then",
+    "because", "since", "while", "until", "unless",
+})
 
-
-#: Tokens that carry no content between a negator and the cue it negates
-#: ("nothing WAS corrected", "has NOT been updated", "is NOT now …").
-_CUE_NEGATION_FILLERS: frozenset[str] = frozenset({
+#: Auxiliaries/copulas/adverbs that may sit between a cue and post-cue negation
+#: ("the change was not made", "this update has never happened").
+_POST_NEG_AUX: frozenset[str] = frozenset({
     "be", "is", "are", "was", "were", "been", "being", "am",
     "have", "has", "had", "having", "do", "does", "did",
     "will", "would", "can", "could", "should", "may", "might",
-    "must", "get", "got", "gotten", "ever", "any", "the", "a", "an",
-    "one", "really", "actually", "yet", "still",
+    "must", "still", "yet", "really", "actually",
 })
 
 #: The negators that flip a reversal cue to "no change".
@@ -4014,14 +4004,70 @@ _CUE_NEGATORS: frozenset[str] = frozenset({
 })
 
 
+def _split_reversal_clauses(content: object) -> list[list[str]]:
+    """Split raw content into clause token lists via the single ``_tokenise`` producer."""
+    clauses: list[list[str]] = []
+    for seg in _CLAUSE_SPLIT_PUNCT_RE.split(str(content or "")):
+        toks = _tokenise(seg)
+        if not toks:
+            continue
+        cur: list[str] = []
+        for tok in toks:
+            if tok in _CLAUSE_SPLIT_CONJUNCTIONS:
+                if cur:
+                    clauses.append(cur)
+                    cur = []
+                continue
+            cur.append(tok)
+        if cur:
+            clauses.append(cur)
+    return clauses
+
+
+def _is_active_cue_negator(seq: Sequence[str], k: int) -> bool:
+    tok = seq[k]
+    if tok not in _CUE_NEGATORS:
+        return False
+    if tok == "not" and k + 1 < len(seq) and seq[k + 1] == "only":
+        return False
+    return not (tok == "no" and k + 1 < len(seq) and seq[k + 1] == "longer")
+
+
 def _cue_is_negated(seq: Sequence[str], i: int) -> bool:
-    """A cue at ``seq[i]`` is negated when a negator governs it across fillers."""
-    j = i - 1
+    """A cue at ``seq[i]`` is negated by a same-clause pre- or post-cue negator."""
+    for k in range(max(0, i - 6), i):
+        if _is_active_cue_negator(seq, k):
+            return True
+    j = i + 1
     steps = 0
-    while j >= 0 and steps < 3 and seq[j] in _CUE_NEGATION_FILLERS:
-        j -= 1
+    while j < len(seq) and steps < 3 and seq[j] in _POST_NEG_AUX:
+        j += 1
         steps += 1
-    return j >= 0 and seq[j] in _CUE_NEGATORS
+    return j < len(seq) and _is_active_cue_negator(seq, j)
+
+
+def _has_explicit_reversal(content: object) -> bool:
+    """Whether a claim carries an explicit reversal/update cue (Decision A).
+
+    The Python policy gate on a `replacement` verdict: an implicit contradiction
+    stays competing evidence. `no longer` is two tokens and is matched as a pair.
+    A cue that is itself NEGATED within its clause ("there has not been any real
+    change", "the change was not made", "nothing changed") denies an update.
+    """
+    for cseq in _split_reversal_clauses(content):
+        if any(
+            cseq[i] == "no"
+            and cseq[i + 1] == "longer"
+            and not (i > 0 and cseq[i - 1] == "not")
+            for i in range(len(cseq) - 1)
+        ):
+            return True
+        if any(
+            tok in EXPLICIT_REVERSAL_CUES and not _cue_is_negated(cseq, i)
+            for i, tok in enumerate(cseq)
+        ):
+            return True
+    return False
 
 
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
