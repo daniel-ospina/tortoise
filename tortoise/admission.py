@@ -734,35 +734,11 @@ _CLAIM_NAME_HOMOGRAPH_PHRASES: frozenset[str] = frozenset({
     "can opener set",
     "no frills made",
 })
-#: Temporal/adverbial complements after a short participle make the predicate
-#: reading (`delivery scheduled tomorrow`, `order approved last week`,
-#: `delivery completed successfully`) rather than a pre-nominal modifier
-#: (`vendor approved list`, `pre-approved vendor`).
-_CLAIM_ADVERBIAL_COMPLEMENTS: frozenset[str] = frozenset({
-    "today", "tomorrow", "yesterday", "tonight", "now", "soon", "later",
-    "already", "yet", "still", "daily", "weekly", "monthly",
-    "quarterly", "yearly", "annually", "hourly", "immediately",
-    "early", "late", "ago", "q1", "q2", "q3", "q4",
-})
-#: Prepositional complements that read as a predicate frame rather than a
-#: pre-nominal noun modifier (`invoice approved via email`).
-_CLAIM_COMPLEMENT_PREPOSITIONS: frozenset[str] = frozenset({
-    "via", "per", "within", "without", "through", "throughout", "using",
-    "upon", "against", "across", "since", "until", "till", "during",
-    "toward", "towards", "despite", "except", "inside", "outside",
-    "regarding", "concerning", "around", "behind", "beside", "beyond",
-})
-_CLAIM_TIME_COMPLEMENTS: frozenset[str] = frozenset({
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
-    "sunday", "mon", "tue", "wed", "thu", "fri", "sat", "sun",
-    "january", "february", "march", "april", "may", "june", "july",
-    "august", "september", "october", "november", "december",
-    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
-    "sept", "oct", "nov", "dec",
-})
-_CLAIM_LY_NOUNS: frozenset[str] = frozenset({
-    "family", "supply", "assembly", "reply", "ally", "jelly", "belly",
-    "lily", "rally", "bully",
+#: Declared pre-nominal participle modifier names (#16846): a participle
+#: inside one of these phrases is a modifier, not a clause predicate.
+_CLAIM_PARTICIPLE_MODIFIER_PHRASES: frozenset[str] = frozenset({
+    "vendor approved list",
+    "pre approved vendor",
 })
 _CLAIM_REGULAR_PARTICIPLES: frozenset[str] = frozenset({
     "approved", "required", "pending", "scheduled", "validated",
@@ -994,44 +970,19 @@ def is_claim_shaped_entity_name(name: object) -> bool:
     # A short participial predicate after a subject (`delivery scheduled for
     # tomorrow`) is a clause; a participle as modifier (`validated cold-chain
     # certificate`, `vendor approved list`, `pre-approved vendor`) is not. The
-    # predicate reading needs a frame/prepositional complement or end-of-name
-    # after the participle.
-    if len(content_tokens) >= 3:
+    # declared modifier phrases are the only exemptions — anything else with a
+    # declared participle after a subject is a clause predicate, the pre-#16846
+    # conservative default.
+    if len(content_tokens) >= 3 and (
+            " ".join(tokens) not in _CLAIM_PARTICIPLE_MODIFIER_PHRASES):
         for i, t in enumerate(tokens):
             if i == 0:
                 continue
             if tokens[i - 1] in {"a", "an", "the"}:
                 continue
-            if not (t in _CLAIM_REGULAR_PARTICIPLES
+            if (t in _CLAIM_REGULAR_PARTICIPLES
                     or (t in _CLAIM_IRREGULAR_PARTICIPLES
                         and t not in _CLAIM_TITLE_NOUN_HOMOGRAPHS)):
-                continue
-            if i == len(tokens) - 1:
-                return True
-            nxt = tokens[i + 1]
-            if (nxt in _STOPWORDS
-                    or nxt in _CLAIM_ADVERBIAL_COMPLEMENTS
-                    or nxt in _CLAIM_TIME_COMPLEMENTS
-                    or nxt in _CLAIM_COMPLEMENT_PREPOSITIONS
-                    or nxt in _CLAIM_REGULAR_PARTICIPLES
-                    or nxt in _CLAIM_IRREGULAR_PARTICIPLES
-                    or nxt.isdigit()
-                    or nxt in _NUMBER_WORDS
-                    or (nxt.endswith("ly") and len(nxt) > 4
-                        and nxt not in _CLAIM_LY_NOUNS)):
-                return True
-            if (nxt in {"last", "next", "this", "past"}
-                    and i + 2 < len(tokens)
-                    and (tokens[i + 2] in _PHRASE_QUANTITY_WORDS
-                         or tokens[i + 2] in _CLAIM_TIME_COMPLEMENTS
-                         or tokens[i + 2].isdigit()
-                         or tokens[i + 2] in _NUMBER_WORDS)):
-                return True
-            # More material after the following noun is a clause frame
-            # (`order approved last night`, `delivery scheduled week after
-            # next`); a lone following noun is a pre-nominal modifier
-            # (`vendor approved list`).
-            if i + 2 < len(tokens):
                 return True
     # A capitalised subject followed by a lowercase lexical predicate
     # (`Marta Reyes owns delivery scheduling`) or a third-person-singular verb
