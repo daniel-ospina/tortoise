@@ -1660,10 +1660,11 @@ class TestCurrentIssueIdentity:
 
         With both imports present the current record wins once regardless of
         which format was inserted first. Similar repositories ending in digits or
-        dashes never bleed, independent graphs stay separate, and a current
-        writer whose lifecycle status was LOST (manual Object first) is read at
-        its ACTUAL persisted status — never inferred from the display name or
-        from the retained revision.
+        dashes never bleed, independent graphs stay separate, a closed issue
+        beside a same-named manual Object persists its terminal/closed lifecycle
+        (#16224), and a genuine imported Object with no terminal/closed state is
+        read at its ACTUAL persisted open state — never inferred from the display
+        name or from the retained revision.
         """
         # Reverse insertion order: current CLOSED + older OPEN -> 1 prior, 0 open.
         _legacy_observation(
@@ -1714,11 +1715,11 @@ class TestCurrentIssueIdentity:
             "repo": "acme/widget", "prior_issues": 1, "open": 0}, (
             "a second graph's history must not change this graph's answer")
 
-        # Writer-lost status: a manual Object created FIRST makes the lifecycle
-        # event unable to pick one `acme/lost-status#7` holder, so the genuine
-        # current Object's persisted row is LIVE (no terminal position/status).
-        # The reader must report that persisted state, not infer "closed" from
-        # the display name or from the closed upstream feed item.
+        # Same-named manual Object FIRST: the stable-id lifecycle fold (#16224,
+        # #16486) targets the imported Object by its canonical id, so the
+        # closed GitHub issue now persists its terminal/closed state even
+        # though a manual `pm:issue` shares its display name. The reader must
+        # report that persisted closed state and leave the manual Object alone.
         repo = "acme/lost-status"
         manual = _manual_issue_lookalike(sdk, repo, 7, name=f"{repo}#7")
         _import_issues(sdk, repo, [
@@ -1731,13 +1732,47 @@ class TestCurrentIssueIdentity:
             params={"ids": [manual["id"], current_id]}).result_set
         assert len(rows) == 2, "both the manual and import Objects must exist"
         current = next(row for row in rows if row[0] == current_id)
+        assert current[2] == "terminal" and current[3] is True, (
+            "the closed GitHub issue must persist its terminal/closed state "
+            f"even beside a same-named manual Object — persisted state was "
+            f"{current!r}")
+        assert _repo_stats(sdk, repo) == {
+            "repo": repo, "prior_issues": 1, "open": 0}, (
+            "the reader must report the imported issue's persisted closed state "
+            "without being confused by the same-named manual Object")
+        manual_row = next(row for row in rows if row[0] == manual["id"])
+        assert manual_row[1] == f"{repo}#7", (
+            "the manual Object must be preserved")
+        assert manual_row[2] is None and manual_row[3] is None, (
+            "the manual Object's lifecycle must stay untouched by the imported "
+            f"issue's close — persisted state was {manual_row!r}")
+
+        # Persisted-truth invariant without the retired writer bug: a genuine
+        # import Object whose persisted row has NO terminal/closed state sits
+        # beside a same-named manual lookalike and a closed retained upstream
+        # observation for the same number. The reader must report the persisted
+        # open state truthfully — never infer closed from the display name or
+        # from the closed upstream row.
+        repo = "acme/persisted-open"
+        manual = _manual_issue_lookalike(sdk, repo, 7, name=f"{repo}#7")
+        _object_with_id(sdk, repo, 7, f"github-issue-{repo}-7",
+                        name=f"{repo}#7", state="open")
+        _legacy_observation(sdk, repo, 7, state=LEGACY_STATE_CLOSED,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        current_id = f"github-issue-{repo}-7"
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.id IN $ids RETURN o.id, o.name, "
+            "o.pipelineSlot, o.isClosed, o.status ORDER BY o.id",
+            params={"ids": [manual["id"], current_id]}).result_set
+        assert len(rows) == 2, "both the manual and import Objects must exist"
+        current = next(row for row in rows if row[0] == current_id)
         assert current[2] is None and current[3] is None and current[4] is None, (
-            "precondition: the writer lost the closed status on this row — "
+            "precondition: the seeded import row has no terminal/closed state — "
             f"persisted state was {current!r}")
         assert _repo_stats(sdk, repo) == {
             "repo": repo, "prior_issues": 1, "open": 1}, (
             "the reader must follow the ACTUAL persisted open state, not infer "
-            "closed from the matching display name or the upstream event")
+            "closed from the matching display name or the closed upstream row")
         assert any(row[0] == manual["id"] and row[1] == f"{repo}#7"
                    for row in rows), "the manual Object must be preserved"
 
