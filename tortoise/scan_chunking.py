@@ -24,7 +24,6 @@ import json
 import math
 import os
 import re
-import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -129,7 +128,17 @@ class Split:
 SPLIT_PROMPT = """Below is the outline of an AI agent's work session: one line per turn (id, role, size, opening). Split it into consecutive pieces of work. A piece of work is one task the agent took on, from the request through every attempt to its verdict or feedback and the agent's reflection on it: a piece never ends before the turn that judges its outcome. Return the turn id where each piece starts. Do not merge separate tasks; do not split one task.
 
 OUTLINE ({n} turns):
-{outline}"""
+{outline_block}"""
+
+
+def _render_outline_block(outline_text: str) -> str:
+    """Frame the outline as untrusted DATA (#10301/#10311).
+
+    Reuses the house clause + nonce boundary; lazily imported so this opt-in
+    module stays importable without loading extractor_v2.
+    """
+    from tortoise.extractor_v2 import _render_untrusted_block
+    return _render_untrusted_block("WORK SESSION OUTLINE", outline_text)
 
 
 @dataclass(frozen=True)
@@ -156,8 +165,8 @@ class ScanPlan:
 
 
 # Token estimation matches the conservative estimator proposed in #16916
-# (PR #16928). If that helper is already loaded, delegate to it so the two
-# chunkers cannot drift once the PR lands.
+# (PR #16928). Delegate to it when present so the two chunkers cannot drift
+# once the PR lands.
 _ASCII_PUNCT_RE = re.compile(r"[!-/:-@\[-`{-~]")
 
 
@@ -172,14 +181,18 @@ def _local_token_estimate(text: str) -> int:
 
 
 def estimate_tokens(text: str) -> int:
-    """Conservative offline token estimate (aligned with #16916)."""
+    """Conservative offline token estimate (aligned with #16916).
+
+    Delegation is an explicit lazy import so the estimate does not depend on
+    whether extractor_v2 happened to be imported earlier in the process.
+    """
     if not text:
         return 0
-    v2 = sys.modules.get("tortoise.extractor_v2")
-    shared = getattr(v2, "_chunk_token_estimate", None) if v2 is not None else None
-    if callable(shared):
-        return int(shared(text))
-    return _local_token_estimate(text)
+    try:
+        from tortoise.extractor_v2 import _chunk_token_estimate
+    except ImportError:
+        return _local_token_estimate(text)
+    return int(_chunk_token_estimate(text))
 
 
 def render_edus(edus: Sequence[Mapping[str, Any]]) -> str:
@@ -392,7 +405,8 @@ def plan_scan_chunks(
             outline_text = _render_outline_turns(
                 window, first_id=offset, head_chars=cfg.outline_head_chars)
             reply = ask(SPLIT_PROMPT.format(
-                n=len(window), outline=outline_text))
+                n=len(window),
+                outline_block=_render_outline_block(outline_text)))
             split = split_from_value(reply)
             outline_calls += 1
             starts.append(offset)  # a window edge always starts a piece
