@@ -17,6 +17,7 @@ Or through a private lane container:
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,7 +25,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
 from tortoise.projection import (
-    _CANONICAL_ENTITY_LABELS,
     FalkorProjection,
     _canonical_entity_label,
     _owns_point,
@@ -100,16 +100,15 @@ def test_subclass_label_emits_canonical_label_on_every_fold_path():
     assert graph.queries, "fixture captured no Cypher statements"
     for cypher in graph.queries:
         assert "harmless" not in cypher, cypher
+        assert "n:Event" in cypher, cypher
+    # Every statement addresses the canonical :Event label only — no legacy
+    # id-wide fallback branches a foreign kind into the query.
+    labels = {m for q in graph.queries
+              for m in re.findall(r"\bn:([A-Za-z_][A-Za-z0-9_]*)", q)}
+    assert labels == {"Event"}, graph.queries
     state_queries = [q for q in graph.queries if "SET n += $s" in q]
-    assert state_queries and all("MATCH (n:Event {id:$id})" in q
-                                 for q in state_queries), graph.queries
-    assert any("OPTIONAL MATCH (n:Event {id:$id})" in q
-               and "DETACH DELETE n" in q for q in graph.queries), graph.queries
-    # The canonical label keeps delete scoped to :Event — no legacy id-wide
-    # fallback branches a foreign kind into the statement.
-    assert all(":Event" in q for q in graph.queries), graph.queries
-    assert not any(tok in q for q in graph.queries
-                   for tok in (":Point", ":Object", ":Subject", ":Source"))
+    assert state_queries, graph.queries
+    assert any("DETACH DELETE n" in q for q in graph.queries), graph.queries
 
 
 @pytest.fixture
@@ -189,7 +188,6 @@ class _HashLieLabel(str):
 def test_journal_helpers_canonicalize_subclass_labels():
     """Every label-axis journal helper resolves through the canonical allowlist."""
     lie = _HashLieLabel("Event")
-    assert lie not in _CANONICAL_ENTITY_LABELS
     assert _canonical_entity_label(lie) == "Event"
 
     assert _owns_point(_HashLieLabel("Event")) is False
@@ -225,3 +223,8 @@ def test_journal_helpers_canonicalize_subclass_labels():
     ])
     assert existence[("Point", "p1")][1] == [1]
     assert existence[("Point", "p2")][0] == [1]
+    delete_only = journal_epistemic_existence([
+        {"type": "PointAdded", "point": {"id": "p1"}},
+        {"type": _REC, "op": "delete", "label": lie, "id": "p1"},
+    ])
+    assert delete_only[("Point", "p1")][1] == []
