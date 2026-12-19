@@ -19985,6 +19985,21 @@ async def list_points(
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
     """Query Points in the org's graph. Optional kind and tag filters."""
+    from tortoise.projection.entities import publishable_payload
+
+    def _normalize_labels(raw) -> tuple[str, ...]:
+        """Strict fail-closed label set for the #3998 payload grading.
+
+        Only a non-empty sequence/set of non-empty strings is a known label set;
+        a missing column, empty set, dict, bare string, non-iterable or mixed
+        non-``str`` element all fail CLOSED to ``()`` (unpublishable).
+        """
+        if (isinstance(raw, (list, tuple, set, frozenset))
+                and raw
+                and all(isinstance(lbl, str) and lbl for lbl in raw)):
+            return tuple(raw)
+        return ()
+
     if kind:
         from tortoise.domain_loader import known_kinds
         allowed = known_kinds()
@@ -20039,7 +20054,7 @@ async def list_points(
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
 
-    raw_rows: list[dict] | None = None
+    raw_rows: list[tuple[dict, object]] | None = None
     fallback_reason: str | None = None
     sdk = None
 
@@ -20130,12 +20145,19 @@ async def list_points(
                         conn.close()
 
             try:
-                raw_rows = await _read_offload(
+                record_rows = await _read_offload(
                     _fetch_record_rows,
                     op="list_points.record",
                     unavailable=_record_refusal,
                     timeout=record_read_timeout_s(),
                 )
+                # The record row is the `public.point` row: the label set the
+                # record can state is `Point` (same contract as #16902's
+                # `serve_point`). It is still graded through the shared rule.
+                raw_rows = [
+                    (row, ("Point",)) if isinstance(row, dict) else (row, None)
+                    for row in record_rows
+                ]
             except record_serve.CacheAnswerRequired as needed:
                 fallback_reason = needed.reason
             except (record_serve.RecordUnavailable, record_serve.RecordReadBoundMiss) as e:
@@ -20236,7 +20258,8 @@ async def list_points(
             query = (
                 f"MATCH (n:Point){tag_clause} WHERE "
                 + " AND ".join(q_conditions)
-                + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+                + " RETURN DISTINCT properties(n), labels(n) "
+                  "ORDER BY n.createdAt DESC LIMIT $limit"
             )
             return proj.g.query(query, params=q_params).result_set
 
@@ -20247,7 +20270,16 @@ async def list_points(
         rows = await _read_offload(_fetch_rows, op="list_points")
         if fallback_reason is not None:
             record_serve.note_fallback(fallback_reason)
-        raw_rows = [r[0] for r in rows]
+        raw_rows = []
+        for r in rows:
+            if isinstance(r, dict):
+                raw_props, raw_labels = r, None
+            elif isinstance(r, (list, tuple)) and r:
+                raw_props = r[0]
+                raw_labels = r[1] if len(r) > 1 else None
+            else:
+                raw_props, raw_labels = None, None
+            raw_rows.append((raw_props, raw_labels))
 
     # The candidate set AS THE PROBE CAN SEE IT — capped at ``limit+1``, so the
     # population is BOUNDED, while the VERDICT (``candidates > returned``) is
@@ -20258,20 +20290,35 @@ async def list_points(
     # total's clothes (``truncation.py``). Do NOT pass ``exact=True`` here.
     if _vis is not None:
         raw_rows = [
-            raw for raw in raw_rows
-            if _is_id_visible(raw.get("id") if isinstance(raw, dict) else None, _vis)
+            (raw, raw_labels) for raw, raw_labels in raw_rows
+            if _is_id_visible(
+                raw.get("id") if isinstance(raw, dict) else None, _vis)
         ]
-        raw_rows = await _filter_visible_operator_rows_off_loop(
-            org, sdk, raw_rows, _vis, surface="list_points",
+        _visible_rows = await _filter_visible_operator_rows_off_loop(
+            org, sdk, [raw for raw, _ in raw_rows], _vis,
+            surface="list_points",
         )
+        _visible_ids = {id(raw) for raw in _visible_rows}
+        raw_rows = [
+            (raw, raw_labels) for raw, raw_labels in raw_rows
+            if id(raw) in _visible_ids
+        ]
     candidates = len(raw_rows)
     results = []
-    for raw in raw_rows[:limit]:
+    for raw, raw_labels in raw_rows[:limit]:
+        # #3998/#16922: grade the WHOLE label set through the shared
+        # disclosure rule BEFORE stripping internal EP props and renaming —
+        # a hybrid (:Point:Source) must withhold its stored :Source payload.
+        # An unknown or malformed label column fails CLOSED to ().
+        d = publishable_payload(
+            raw if isinstance(raw, dict) else {},
+            _normalize_labels(raw_labels),
+        )
         # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
         # a :Point row carries its stored vector whenever the embedder was
         # armed. Project through the same rule as the search door (#15429)
         # so an embedding (and its bookkeeping) never leaves this list route.
-        d = _drop_vector_props(raw, visible_ids=_vis)
+        d = _drop_vector_props(d, visible_ids=_vis)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)

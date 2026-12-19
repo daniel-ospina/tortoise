@@ -52,7 +52,7 @@ class _Graph:
             def __init__(self, result_set):
                 self.result_set = result_set
 
-        return _Result([[dict(r)] for r in self._rows])
+        return _Result([[dict(r), ["Point"]] for r in self._rows])
 
 
 class _Proj:
