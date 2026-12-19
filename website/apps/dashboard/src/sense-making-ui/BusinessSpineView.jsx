@@ -311,7 +311,13 @@ export function BusinessSpineView({
                     </header>
                     <div className="sm-spine-column-cards">
                       {colItems.length === 0 ? (
-                        <p className="sm-dim sm-spine-empty-col">No items in this column yet.</p>
+                        Number(col.total || 0) > 0 ? (
+                          <p className="sm-dim sm-spine-empty-col">
+                            {`${Number(col.total)} ${Number(col.total) === 1 ? 'item' : 'items'} outside current view — narrow filters or search to inspect.`}
+                          </p>
+                        ) : (
+                          <p className="sm-dim sm-spine-empty-col">No items in this column yet.</p>
+                        )
                       ) : (
                         colItems.map((card) => {
                           const isSelected = card.id === selectedId
@@ -366,7 +372,13 @@ export function BusinessSpineView({
                     {isOpen && (
                       <div className="sm-spine-strip-cards">
                         {stripItems.length === 0 ? (
-                          <p className="sm-dim sm-spine-empty-col">No items in {strip.label} yet.</p>
+                          Number(strip.total || 0) > 0 ? (
+                            <p className="sm-dim sm-spine-empty-col">
+                              {`${Number(strip.total)} ${Number(strip.total) === 1 ? 'item' : 'items'} outside current view — narrow filters or search to inspect.`}
+                            </p>
+                          ) : (
+                            <p className="sm-dim sm-spine-empty-col">No items in {strip.label} yet.</p>
+                          )
                         ) : (
                           stripItems.map((card) => {
                             const isSelected = card.id === selectedId

@@ -218,6 +218,27 @@ test('computeInitialViewport enforces READABLE_ZOOM floor on large canvases', ()
   assert.ok(vp.k >= READABLE_ZOOM, `expected zoom >= ${READABLE_ZOOM}, got ${vp.k}`)
 })
 
+test('computeInitialViewport anchors un-focused oversized pyramid layouts on the top populated band', () => {
+  const top1 = { id: 'top-1', x: 1600, y: 32, w: 220, h: 110 }
+  const layout = {
+    width: 4000,
+    height: 1600,
+    nodes: [
+      top1,
+      { id: 'top-2', x: 1860, y: 32, w: 220, h: 110 },
+      { id: 'low-left', x: 32, y: 700, w: 220, h: 110 },
+      { id: 'low-right', x: 3700, y: 700, w: 220, h: 110 },
+    ],
+    focalIds: [],
+  }
+  const vp = computeInitialViewport({ layout, roomWidth: 900, roomHeight: 520 })
+  assert.equal(vp.k, READABLE_ZOOM)
+  const sx = vp.x + top1.x * vp.k
+  const sy = vp.y + top1.y * vp.k
+  assert.ok(sx >= 0 && sx + top1.w * vp.k <= 900, `top-1 x out of view: sx=${sx}, right=${sx + top1.w * vp.k}`)
+  assert.ok(sy >= 0 && sy + top1.h * vp.k <= 520, `top-1 y out of view: sy=${sy}, bottom=${sy + top1.h * vp.k}`)
+})
+
 test('layoutGoalsOverview arranges connected hierarchy above standalone rows with zero edge occlusions', () => {
   const empty = layoutGoalsOverview({ goals: [] })
   assert.deepEqual(empty.nodes, [])

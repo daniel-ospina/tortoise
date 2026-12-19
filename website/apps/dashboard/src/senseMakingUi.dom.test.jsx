@@ -1117,6 +1117,27 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(stripBadge?.textContent).toBe('9')
   })
 
+  test('renders outside-current-view copy when a column or strip has total > 0 and zero visible items', () => {
+    const filtered = makeSpineFixture({ canPromote: true })
+    filtered.columns[1] = { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 28 }
+    filtered.columns[3] = { id: 'journeys_workflows', label: 'Journeys & Workflows', items: [], total: 0 }
+    filtered.strips[1] = { id: 'system_architecture', label: 'System Architecture', items: [], total: 5 }
+
+    const { container } = render(<BusinessSpineView spineData={filtered} />)
+
+    const painCol = container.querySelector('[data-spine-column="pain_points_jobs"]')
+    expect(painCol?.textContent).toContain('28 items outside current view — narrow filters or search to inspect.')
+    expect(painCol?.textContent).not.toContain('No items in this column yet.')
+
+    const journeyCol = container.querySelector('[data-spine-column="journeys_workflows"]')
+    expect(journeyCol?.textContent).toContain('No items in this column yet.')
+
+    fireEvent.click(screen.getByRole('button', { name: /System Architecture/i }))
+    const archStrip = container.querySelector('[data-spine-strip="system_architecture"]')
+    expect(archStrip?.textContent).toContain('5 items outside current view — narrow filters or search to inspect.')
+    expect(archStrip?.textContent).not.toContain('No items in System Architecture yet.')
+  })
+
   test('MapView clears sticky ?drawer=supersession on close/Back/graph-switch and avoids Spine refetch on card click', async () => {
     const spineFixture = makeSpineFixture({ canPromote: true })
     const historyPayload = {

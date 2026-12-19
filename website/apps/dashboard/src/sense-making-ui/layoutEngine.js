@@ -1691,6 +1691,22 @@ export function computeInitialViewport({
   const bx1 = Math.max(...refNodes.map((n) => n.x + n.w)) + PAD / 2
   const by1 = Math.max(...refNodes.map((n) => n.y + n.h)) + PAD / 2
 
+  if (focalNodes.length === 0 && ((bx1 - bx0) * k > rw || (by1 - by0) * k > rh)) {
+    const topY = Math.min(...refNodes.map((n) => n.y))
+    const topBand = refNodes.filter((n) => n.y <= topY + 260)
+    const ax = Math.min(...topBand.map((n) => n.x)) - PAD / 2
+    const ay = topY - PAD / 2
+    const placeAnchored = (margin, roomLen, totalLen, anchor) => {
+      if (totalLen * k <= roomLen) return margin + (roomLen - totalLen * k) / 2
+      return margin - clamp(anchor * k, 0, Math.max(0, totalLen * k - roomLen))
+    }
+    return {
+      k,
+      x: Math.round(placeAnchored(marginX, rw, layout.width, ax)),
+      y: Math.round(placeAnchored(marginTop, rh, layout.height, ay)),
+    }
+  }
+
   const placeAxis = (margin, roomLen, totalLen, a0, a1) => {
     if (totalLen * k <= roomLen) return margin + (roomLen - totalLen * k) / 2
     const centerShift = ((a0 + a1) * k - roomLen) / 2
