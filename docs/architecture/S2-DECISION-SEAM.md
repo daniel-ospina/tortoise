@@ -561,3 +561,100 @@ that file.
   `#5087`'s other half) is untouched.
 - **No production arm is armed by this change**, so no rate effect is measurable
   yet — arming it is an operator's act with its own measurement.
+
+## 10. Multi-provider decision seam (#16913)
+
+The seam now speaks five decision-model providers through one adapter. **The
+hosted default is unchanged** — `typesafe` / `jev-latest` / `api.typesafe.ai`,
+by the 2026-10-27 owner ruling (`agent-infra#2915`) — and the Jev request body
+is byte-identical to §7's measurement (the default 40-item batch stays one
+chunk, so the §7 cost rows remain a measurement of this head). Other providers
+are selected per call (`provider=…`) or through `TORTOISE_DECISION_PROVIDER`.
+
+| provider | default model | wire | endpoint | per-request limit |
+|---|---|---|---|---|
+| `typesafe` (default) | `jev-latest` | System One | `https://api.typesafe.ai/v1/systemone` | 700 questions, 64k-token split budget |
+| `hindsight` (self-hosted) | `hs-decide-1-flash` | System One | `http://localhost:8000/v1/systemone` (or `TORTOISE_DECISION_BASE_URL`) | 700 questions, 54k-token split budget |
+| `gemini` | `gemini-decision-1` | Gemini Decisions API | `https://generativelanguage.googleapis.com/v1beta/decisions`, `x-goog-api-key` | 700 questions, 220k-token split budget |
+| `openai` | `gpt-6-luna` | OpenAI Decisions API | `https://api.openai.com/v1/decisions` | 700 questions, 26k-token split budget |
+| `cloudflare` | `clef-flash` | System One lifted from `{"result": …}` | `<base>/@cf/cloudflare/clef-flash` | **64 questions**, 26k-token split budget |
+
+Model-name aliases (`jev-latest`, `hs-decide-1-flash`, `gemini-decision-1`,
+`gpt-6-luna`, `clef-flash`) resolve to their provider. `TORTOISE_DECISION_MODEL`
+and `TORTOISE_DECISION_BASE_URL` override the model/base; per-provider keys are
+`HS_DECIDE_API_KEY` (or `HINDSIGHT_DECISION_API_KEY`), `GEMINI_API_KEY` (or
+`GOOGLE_API_KEY`), `OPENAI_API_KEY`, `CLOUDFLARE_API_KEY` (or `CF_API_TOKEN`),
+with `TYPESAFE_API_KEY` → `JEV_API_KEY` and the 0600 store unchanged for the
+default. The `hindsight` provider needs **no third-party key** — its local
+default is `hs-decide-local`, matching the compose server — so a self-hoster
+can arm the seam with zero API keys.
+
+**One canonical answer shape.** Each provider's response is normalized into the
+System One `{name: {type, …}}` map before the existing parsers validate it:
+OpenAI's list-shaped answers (`predicate` → `noul`) are converted, Gemini
+answers without an echoed `type` inherit it from the question sent (a WRONG
+echoed type is preserved and rejected), and Cloudflare's `{"result": …}`
+envelope is unwrapped. A provider refusal (OpenAI `refusal`, Gemini
+`prompt_feedback.block_reason`) is `Unavailable` — no answer, no verdict.
+
+**The hs-decide-1-flash plugin-header guard is loud.** Every response from the
+`hindsight` provider must carry the serving plugin's
+`x-hindsight-decision-model` header. A plain `vllm serve` answers
+`/v1/systemone` with vLLM's own route and omits the header, so the seam raises
+`NotServedByPluginError` (a subclass of `Unavailable`) instead of parsing an
+answer the model was not trained to give; 5xx/401/403/429 keep the ordinary
+degrade path since vLLM can emit them before the plugin sees the request.
+
+**Batch splitting and `_within_window` halving.** Chunks are bounded by
+`BATCH_MAX`, the provider's question cap (two questions per VET item, one per
+classify/NLI item) and the provider's token budget, so a Cloudflare VET batch
+of 40 items becomes 32 + 8 rather than an 80-question 400. The first request
+for a chunk is always sent **uncut**; only an HTTP 400/422 whose body names a
+context-window overflow (`max_tokens_exceeded`, `context limit`, …) rebuilds
+the state at a smaller token budget, halving from `MAX_QUESTION_TOKENS` (26k,
+or `max_request_tokens // 2`) down to `MIN_QUESTION_TOKENS` (3k), then raises
+`Unavailable`. Any other failure degrades immediately — no retry ladder.
+
+**`provider` on the receipt (#15958).** Every stats dict now carries
+`provider` (canonical provider name) beside `model`, `model_served`, `calls`,
+`cost_usd` and `input_tokens`. `KindClassifier`'s seam fold carries it into
+`stats["seam"]["provider"]`, and `dispatch_decider`'s merged stats carry it
+into `connection_dispatch._majority_choice` and `_jev_totals`, so
+`stats["jev"]["provider"]` names the route that served the rung.
+
+**Listwise Choice + ordered Score cut.** `rank_candidates(query, docs, …)`
+(module-internal — not a `tool_registry` tool, no `TortoiseSDK` method) ranks
+with one listwise `choice` over the candidate options (a tournament over
+groups of at most 250 options, finals over group winners) and, with
+`prune=True`, cuts with a **second, ordered `score`** question over the
+shortlist (`CUT_LEVELS` / `CUT_DEPTHS`). There is deliberately **no "none of
+these"** option or level: adding one measured 17.5% false abstentions in
+Hindsight's LoCoMo run, so at least one candidate always survives the cut.
+`None` on unavailable/rejected answers lets the caller keep its own order.
+
+**Wave 4A refresh gate.** `could_change(topic, page, memory)` is a binary
+`choice` (`yes` / `no`), worded so doubt answers `yes` (there is no split
+`yes` vocabulary to dilute positive mass). Any unavailable endpoint, schema
+violation or unknown provider is **fail-open**: it returns `(True, stats)`
+with `degraded_reason` set, so the gate can only skip a refresh it is sure
+cannot change the page.
+
+**Compose profile and benchmark.** `docker compose --profile hs-decide up -d`
+starts the optional self-hosted `hs-decide-1-flash` service (GPU host
+required; plain `vllm serve` is not supported). `tools/benchmark_decision_seam.py`
+runs a paired fixture (`evals/decision-seam/paired_cases.json` by default)
+through the four surfaces (VET, classify, NLI, `could_change`) and reports
+accuracy, receipts and paired disagreement counts; it has no keys and makes no
+calls in CI. Live paired results on the fixture are still an operator run (no
+provider keys existed in this lane); the harness is the measurement instrument.
+**Eval-only note:** `hs-decide-1-flash` is also a candidate GPU reranker on
+LongMemEval (`tortoise/rerank.py`), evaluated strictly as eval evidence before
+any read-time inference policy reopen — that is not this seam and is not
+measured by the harness.
+
+**Tests:** `tests/test_16913_decision_seam_providers.py` pins provider
+selection (default stays `jev-latest`), every provider's wire normalization,
+the plugin-header refusal, provider-cap/token-budget splitting, the uncut-first
+`_within_window` halving, the `provider` receipt into `stats["jev"]`, the
+listwise rank + ordered cut (no "none"), the binary fail-open `could_change`
+gate, and the benchmark harness's scoring/pairing.

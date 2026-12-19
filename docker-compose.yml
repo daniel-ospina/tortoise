@@ -183,6 +183,18 @@ services:
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       VENICE_API_KEY: "${VENICE_API_KEY:-}"
       OLLAMA_HOST: "${OLLAMA_HOST:-}"
+      # ── #16913: the decision seam (all empty/off by default) — forwarded so
+      # `.env` reaches the container; the hosted default stays jev-latest. For
+      # the optional self-hosted hs-decide profile set
+      # TORTOISE_DECISION_PROVIDER=hindsight and
+      # TORTOISE_DECISION_BASE_URL=http://hs-decide:8000 in `.env`, with
+      # TORTOISE_S2_DECISION_SEAM=1. A host-side caller reaches the profile
+      # service at http://localhost:8001 (the tortoise daemon owns 8000).
+      TORTOISE_S2_DECISION_SEAM: "${TORTOISE_S2_DECISION_SEAM:-}"
+      TORTOISE_DECISION_PROVIDER: "${TORTOISE_DECISION_PROVIDER:-}"
+      TORTOISE_DECISION_MODEL: "${TORTOISE_DECISION_MODEL:-}"
+      TORTOISE_DECISION_BASE_URL: "${TORTOISE_DECISION_BASE_URL:-}"
+      HS_DECIDE_API_KEY: "${HS_DECIDE_API_KEY:-}"
       # ── #8543: the off-box backup target — DECLARE or DECLINE, never silent ──
       # Durability = the store's persistence PLUS an off-box copy. AOF on the
       # sidecar covers a crash; it does NOT cover a lost volume or host. Pick
@@ -334,6 +346,47 @@ services:
       - "127.0.0.1:11434:11434"
     volumes:
       - ollama-data:/root/.ollama
+    restart: unless-stopped
+
+  hs-decide:
+    # #16913: OPTIONAL self-hosted hs-decide-1-flash (Apache-2.0,
+    # Qwen/Qwen3.5-0.8B, 131k context, native POST /v1/systemone) — run
+    # `docker compose --profile hs-decide up -d`. Lets a self-hoster arm the
+    # S2.2/S2.3 decision seam with ZERO third-party API keys:
+    #   TORTOISE_S2_DECISION_SEAM=1
+    #   TORTOISE_DECISION_PROVIDER=hindsight
+    #   TORTOISE_DECISION_BASE_URL=http://hs-decide:8000   # inside the tortoise container
+    #   (host-side callers: http://localhost:8001 — the tortoise daemon owns
+    #    host port 8000, so this service must not bind it)
+    # The seam refuses any /v1/systemone answer without the plugin's
+    # `x-hindsight-decision-model` response header — do not replace the image
+    # with plain `vllm serve`, whose own /v1/systemone has incompatible limits
+    # and is not the prompt the model was trained on.
+    # Needs an NVIDIA GPU on the host (driver + NVIDIA Container Toolkit);
+    # without one, use the hosted providers. Model tag floats deliberately —
+    # the served model identity is on the response header, not a version pin.
+    image: images.hindsight.ai/hs-decide-1-flash:${HS_DECIDE_VERSION:-1127}
+    profiles: ["hs-decide"]
+    container_name: tortoise-hs-decide-model
+    command: ["--api-key", "${HS_DECIDE_API_KEY:-hs-decide-local}"]
+    # vLLM workers share tensors through /dev/shm; Docker caps it at 64 MB.
+    ipc: host
+    ports:
+      # 8000 on the host is the tortoise daemon; publish this one on 8001.
+      - "127.0.0.1:8001:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     restart: unless-stopped
 
 volumes:

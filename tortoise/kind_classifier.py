@@ -770,6 +770,11 @@ class KindClassifier:
                 # never a version. Dropped here it would leave the classify
                 # artifact unable to say what was asked for.
                 seam["model"] = model
+            provider = seam_stats.get("provider")
+            if isinstance(provider, str) and provider:
+                # #15958: the route that served the call, so the spend row can be
+                # priced/attributed instead of resolving to `unknown/<model>`.
+                seam["provider"] = provider
             served = seam_stats.get("model_served")
             if isinstance(served, (str, list)) and served:
                 # The concrete version the response ECHOED — the receipt that makes

@@ -11071,6 +11071,14 @@ surfaces:
   # entry), so this membership is what makes `--integrity` able to classify the
   # file at all. Graph-free and DB-free (stub transport, stub encoder).
   - test_s2_decision_seam_5087.py
+  # #16913: the MULTI-PROVIDER decision seam (`tortoise/s2_decision_seam.py` — provider
+  # wire adapters for typesafe/hindsight/gemini/openai/cloudflare, the hs-decide-1-flash
+  # plugin-header guard, provider question-cap/token-budget splitting, `_within_window`
+  # halving, `provider` on receipts, listwise Choice + ordered Score cut, the fail-open
+  # `could_change` gate, and `tools/benchmark_decision_seam.py`) plus its
+  # `evals/decision-seam/paired_cases.json` fixture. Registered beside its S2.2/S2.3
+  # sibling above; graph-free, DB-free, key-free and network-free (stub transports).
+  - test_16913_decision_seam_providers.py
   # #10072 review round 17 (two P2s, both record-level): this guard's ONLY subject is a DOC
   # (`docs/architecture/S2-DECISION-SEAM.md`) — §8's tables must actually BE tables (a blank
   # line between two rows ends a GFM table, and `markdownlint-cli2` cannot fire on a block with
@@ -17501,6 +17509,7 @@ durations:
   test_validity_window_contract_5374.py: 2.0  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.3
   test_value_gate_4899.py: 1.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.3
   test_vet_gate_5005.py: 3.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.5
+  test_16913_decision_seam_providers.py: 2.0  # new in #16913, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_s2_decision_seam_5087.py: 6.1  # new in #5087 (PR #10072): the #3400/#4348 trap; The local measurement is recorded here only so the exclusion is a stated fact rather than an assumption: 13 cases WHEN MEASURED (`testcase/@time` sum 127.67 s; the untrusted-framing case added by the #10117 pass — `test_every_question_frames_state_as_untrusted_data`, a file read + payload build of ~0.1 s — is inside that weight, so the 2.0 weight WAS unchanged then; the 2026-11-16 census re-based this row to 4.6, and the 2026-11-23 census to `0.1` the count is deliberately not restated, per the sibling row's note and `S2-DECISION-SEAM.md` §8), of which 124.78 s is `test_the_arming_flag_reaches_the_PRODUCTION_call_sites` constructing the PRODUCTION `KindClassifier` — a `sentence_transformers` load blocked in `huggingface_hub`'s HTTP backoff on a box with no HF egress, which is the same once-per-process session cost the `test_9362_sweep_mirror_order.py` and `test_8501_capture_path_anchor.py` rows above disclose. The other 12 measured-at-the-time cases total ~3 s, and the same call measured 7.4 s outside pytest, so the raw number models THIS host, not the file. What the weight covers: DB-free, graph-free and network-free (stub transports, stub encoders) apart from that one eager classifier build. The row must EXIST, not merely default — this file enters `fast_pool()` through the `core` surface entry above, and an unweighted fast file moves `--integrity`'s `duration_coverage_issues` ratio against the pool's own size (`[]` at this head, both ways; `tools/ci_selection.py --integrity` is the authority). `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
   test_vocab_gating_by_graph.py: 18.9  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 17.5
   test_bounded_raw_clients_3065.py: 34.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 27.2
