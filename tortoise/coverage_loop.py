@@ -69,6 +69,19 @@ logger = logging.getLogger(__name__)
 #: beyond the one-shot pass (§7 iteration-cost-creep guard; §8 census).
 LOOP_MAX_EXTRA_PASSES = 1
 
+#: Product-path opt-in gate (#14344). Fail-safe OFF until measured.
+COVERAGE_LOOP_ENV = "TORTOISE_COVERAGE_LOOP"
+
+
+def coverage_loop_enabled(flag: bool | None = None) -> bool:
+    """Resolve the product coverage-loop gate (#14344), fail-safe OFF."""
+    if flag is not None:
+        return bool(flag)
+    import os
+
+    from tortoise.env_truthy import is_truthy
+    return is_truthy(os.environ.get(COVERAGE_LOOP_ENV))
+
 #: The top-k guard window the loop protects (the all-or-nothing recall
 #: window the official binary grades; the eval's ``ks`` starts at 5).
 DEFAULT_LOOP_GUARD_WINDOW = 5
@@ -363,8 +376,12 @@ def facet_census(proj: Any, query: str, *,
         rows = proj.g.query(
             "MATCH (o:Object) WHERE o.id IN $ids "
             "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
+            "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(p) "
             "RETURN o.id, o.name, "
-            "       collect(DISTINCT coalesce(p.session_id, '')), "
+            "       collect(DISTINCT CASE "
+            "         WHEN p.sessionId IS NOT NULL AND p.sessionId <> '' THEN p.sessionId "
+            "         WHEN p.session_id IS NOT NULL AND p.session_id <> '' THEN p.session_id "
+            "         ELSE coalesce(sess.id, '') END), "
             "       collect(coalesce(p.search_keys, ''))",
             params={"ids": anchor_ids},
         ).result_set

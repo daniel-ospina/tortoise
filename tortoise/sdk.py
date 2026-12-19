@@ -59868,6 +59868,11 @@ class TortoiseSDK:
         # (the wall-clock date for §5e) and is the byte-identical path.
         query_date: str | None = None,
         time_aware: bool = False,
+        # #14344: opt-in product wiring for the two already-built retrieval
+        # levers (coverage_loop.py + temporal_leg.py). None resolves from
+        # TORTOISE_COVERAGE_LOOP / TORTOISE_TEMPORAL_LEG (both default OFF).
+        coverage_loop: bool | None = None,
+        temporal_leg: bool | None = None,
         # #8447: PRIVATE — the TRUNCATION marker's caller-owned sink, the same
         # pattern ``read_status_out`` uses (and ``_record_reads`` /
         # ``_residency_key`` for the other private read switches). The read
@@ -63703,6 +63708,221 @@ class TortoiseSDK:
 
         # Keep the bounded ranked pool until current residents and cold
         # candidates have been checked against the same lifecycle rules.
+        #
+        # #14344: opt-in product wiring for coverage_loop.py (multi-session
+        # completeness pass) and temporal_leg.py (date-window / comparison
+        # ordering leg). Both default OFF (env fail-safe) and fail open.
+        _cl_on = False
+        _tl_on = False
+        if (entity_type == "point" and query and query.strip()
+                and order_by == "relevance" and not is_full_scan and result_ids):
+            if coverage_loop is not None:
+                _cl_on = bool(coverage_loop)
+            elif os.environ.get("TORTOISE_COVERAGE_LOOP"):
+                from .coverage_loop import coverage_loop_enabled as _cl_enabled
+                _cl_on = _cl_enabled()
+            if temporal_leg is not None:
+                _tl_on = bool(temporal_leg)
+            elif os.environ.get("TORTOISE_TEMPORAL_LEG"):
+                from .temporal_leg import temporal_leg_enabled as _tl_enabled
+                _tl_on = _tl_enabled()
+        if _cl_on or _tl_on:
+            _exp_width = max(limit, 40, min(len(result_ids), str_limit))
+            _head_ids = result_ids[:_exp_width]
+            _tail_ids = result_ids[_exp_width:]
+
+            def _fetch_session_meta(ids: list[str]) -> dict[str, dict]:
+                if not ids:
+                    return {}
+                _meta: dict[str, dict] = {}
+                _rows = graph.ro_query(
+                    "MATCH (p:Point) WHERE p.id IN $ids "
+                    "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(p) "
+                    "RETURN p.id, p.content, "
+                    "       CASE WHEN p.sessionId IS NOT NULL AND p.sessionId <> '' THEN p.sessionId "
+                    "            WHEN p.session_id IS NOT NULL AND p.session_id <> '' THEN p.session_id "
+                    "            ELSE coalesce(sess.id, '') END, "
+                    "       CASE WHEN p.validFrom IS NOT NULL AND p.validFrom <> '' THEN p.validFrom "
+                    "            WHEN p.createdAt IS NOT NULL AND p.createdAt <> '' THEN p.createdAt "
+                    "            ELSE coalesce(sess.created_at, '') END",
+                    params={"ids": ids}, timeout=_leg_budget_ms,
+                ).result_set
+                for _r in _rows or ():
+                    if not _r or not _r[0]:
+                        continue
+                    _pid = str(_r[0])
+                    _sid = str(_r[2] or "")
+                    _sdate = str(_r[3] or "")
+                    _prev = _meta.get(_pid)
+                    if _prev is None or (_sid and (not _prev["session_id"] or _sid < _prev["session_id"])):
+                        _meta[_pid] = {
+                            "id": _pid,
+                            "content": str(_r[1] or ""),
+                            "session_id": _sid,
+                            "session_date": _sdate,
+                        }
+                return _meta
+
+            _meta_ok = False
+            _pool_meta: dict[str, dict] = {}
+            _pool_hits: list[dict] = []
+            _session_dates: dict[str, str] | None = None
+            try:
+                _pool_meta = _fetch_session_meta(_head_ids)
+                _pool_hits = [
+                    _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "", "session_date": ""})
+                    for pid in _head_ids
+                ]
+                _session_dates = {
+                    h["session_id"]: h["session_date"]
+                    for h in _pool_hits
+                    if h.get("session_id") and h.get("session_date")
+                } or None
+                _meta_ok = True
+            except Exception:
+                _logger.warning(
+                    "#14344 session metadata fetch failed — pass-through (fail-open)",
+                    exc_info=True)
+                if status_trace is not None:
+                    if _cl_on:
+                        status_trace.append(_trace_entry(
+                            "coverage_loop", ran=False, degraded=False,
+                            reason="failed", count=0))
+                    if _tl_on:
+                        status_trace.append(_trace_entry(
+                            "temporal_leg", ran=False, degraded=False,
+                            reason="failed", count=0))
+
+            if _meta_ok and _cl_on:
+                try:
+                    _cl_filters_ok = (
+                        threshold <= 0
+                        and not relationship_filter
+                        and not traversal_path
+                        and min_confidence <= 0
+                        and claim_class is None
+                    )
+                    if not _cl_filters_ok:
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "coverage_loop", ran=False, degraded=False,
+                                reason="skipped_filtered_query", count=0))
+                    else:
+                        from . import coverage_loop as _cl
+                        _facets = _cl.facet_census(
+                            self._get_proj(), query,
+                            session_dates=_session_dates,
+                            keep_numeric=keep_numeric,
+                        )
+                        _cl_win = min(max(limit, 1), _cl.DEFAULT_LOOP_GUARD_WINDOW)
+                        _missing = _cl.coverage_gap(_facets, _pool_hits, window=_cl_win)
+                        if not _facets:
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "coverage_loop", ran=True, degraded=False,
+                                    reason="no_facets", count=0))
+                        elif not _missing:
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "coverage_loop", ran=True, degraded=False,
+                                    reason="no_gap", count=0))
+                        else:
+                            _exp = _cl.loop_expansion_pass(
+                                self._get_proj(), query, _missing,
+                                limit=str_limit,
+                                keep_numeric=keep_numeric,
+                                excluded_statuses=() if include_terminal else None,
+                            )
+                            _exp_ids = [
+                                pid for pid in (_exp.get("expanded_ids") or [])
+                                if _vis_ids is None or _is_id_visible(pid, _vis_ids)
+                            ]
+                            _pool_set = {h["id"] for h in _pool_hits}
+                            _new_ids = [pid for pid in _exp_ids if pid not in _pool_set]
+                            _added_hits: list[dict] = []
+                            if _new_ids:
+                                _new_meta = _fetch_session_meta(_new_ids)
+                                _added_hits = [
+                                    _new_meta.get(pid, {"id": pid, "content": "", "session_id": "", "session_date": ""})
+                                    for pid in _new_ids
+                                ]
+                            _promoted: list[str] = []
+                            if _exp_ids:
+                                _prev_top = _head_ids[:limit]
+                                _merged = _cl.merge_expansion_order(_pool_hits, _added_hits, _exp_ids)
+                                _cl_cap = 1 if _cl_win <= 2 else _cl.DEFAULT_LOOP_SESSION_CAP
+                                _pool_hits = _cl.session_diverse_order(
+                                    _merged, window=_cl_win, per_session_cap=_cl_cap,
+                                )
+                                _head_ids = [h["id"] for h in _pool_hits]
+                                _promoted = [pid for pid in _head_ids[:limit] if pid not in set(_prev_top)]
+                                _merged_set = set(_head_ids)
+                                _tail_ids = [pid for pid in _tail_ids if pid not in _merged_set]
+                                result_ids = _head_ids + _tail_ids
+                                _session_dates = {
+                                    h["session_id"]: h["session_date"]
+                                    for h in _pool_hits
+                                    if h.get("session_id") and h.get("session_date")
+                                } or _session_dates
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "coverage_loop", ran=True, degraded=False,
+                                    reason="ok" if (_new_ids or _promoted) else "no_new_hits",
+                                    count=len(_new_ids) or len(_promoted)))
+                except Exception:
+                    _logger.warning(
+                        "#14344 coverage_loop failed — pass-through (fail-open)",
+                        exc_info=True)
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "coverage_loop", ran=False, degraded=False,
+                            reason="failed", count=0))
+
+            if _meta_ok and _tl_on and _pool_hits:
+                try:
+                    from . import coverage_loop as _cl
+                    from . import temporal_leg as _tl
+                    _dk, _ds, _de = _cl.facet_date_constraint(query)
+                    _date_window = _cl.facet_window_bounds(
+                        _dk, _ds, _de, _session_dates,
+                        anchor=query_date if query_date else None,
+                    )
+                    _anchors = _tl.extract_ordering_anchors(query)
+                    if not _date_window and not _anchors:
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "temporal_leg", ran=True, degraded=False,
+                                reason="no_temporal_target", count=0))
+                    else:
+                        _tl_guard: dict[str, Any] = {}
+                        _tl_order, _tl_picks = _tl.temporal_leg_fusion_order(
+                            _pool_hits,
+                            anchors=_anchors,
+                            window=max(limit, 1),
+                            date_window=_date_window,
+                            non_eviction=True,
+                            max_chunks_per_session=None,
+                            guard_trace=_tl_guard,
+                        )
+                        if _tl_picks:
+                            _head_ids = _tl_order
+                            _head_set = set(_head_ids)
+                            _tail_ids = [pid for pid in _tail_ids if pid not in _head_set]
+                            result_ids = _head_ids + _tail_ids
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "temporal_leg", ran=True, degraded=False,
+                                reason="ok" if _tl_picks else str(_tl_guard.get("targeting") or "no_picks"),
+                                count=len(_tl_picks)))
+                except Exception:
+                    _logger.warning(
+                        "#14344 temporal_leg failed — pass-through (fail-open)",
+                        exc_info=True)
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "temporal_leg", ran=False, degraded=False,
+                            reason="failed", count=0))
+
         _record_events = _record_entities and entity_type == "event"
         if not (_record_points or _record_events):
             result_ids = ranked_page(result_ids)

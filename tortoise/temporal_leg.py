@@ -64,6 +64,60 @@ from .search_engine import rrf_fusion
 
 # ── defaults (documented, knob-exposed by the caller) ────────────────────────
 
+#: Product-path opt-in gate (#14344). Fail-safe OFF until measured.
+TEMPORAL_LEG_ENV = "TORTOISE_TEMPORAL_LEG"
+
+
+def temporal_leg_enabled(flag: bool | None = None) -> bool:
+    """Resolve the product temporal-leg gate (#14344), fail-safe OFF."""
+    if flag is not None:
+        return bool(flag)
+    import os
+
+    from .env_truthy import is_truthy
+    return is_truthy(os.environ.get(TEMPORAL_LEG_ENV))
+
+
+_ANCHOR_OR_RE = re.compile(r"[,:]\s*(.{3,120}?)\s+or\s+(.{3,120}?)\s*[?.]?$")
+_ANCHOR_BETWEEN_RE = re.compile(
+    r"\bbetween\s+(?:the\s+)?(.{3,120}?)\s+and\s+(?:the\s+)?"
+    r"(.{3,120}?)\s*[?.]?$"
+)
+_ANCHOR_BEFORE_RE = re.compile(
+    r"\bbefore\s+(?:the\s+)?(.{3,80}?)(?:\s+(?:did|when|do|does)\b|[?.]|$)"
+)
+
+
+def extract_ordering_anchors(text: str | None) -> tuple[str, ...]:
+    """Extract bounded event-comparison phrases for the product temporal leg.
+
+    Mirrors ``tools/longmem_eval/retrieve.py::_extract_anchors`` without
+    importing eval tooling into ``tortoise/``.
+    """
+    t = " ".join((text or "").lower().split())
+    if not t:
+        return ()
+
+    def _clean(s: str) -> str:
+        if not content_tokens(s):
+            return ""
+        return " ".join(s.strip(" .,:;'\"").split())
+
+    for pat, two in ((_ANCHOR_OR_RE, True), (_ANCHOR_BETWEEN_RE, True), (_ANCHOR_BEFORE_RE, False)):
+        m = pat.search(t)
+        if not m:
+            continue
+        if two:
+            a, b = _clean(m.group(1)), _clean(m.group(2))
+            if a and b:
+                return (a, b)
+        else:
+            a = _clean(m.group(1))
+            if a:
+                return (a,)
+    return ()
+
+
 #: Promotion BUDGET: how many temporal picks are fused. Two is the
 #: principled size of the target class — an ordering/comparison question
 #: needs exactly the TWO compared instances co-present (research §1/§2),
