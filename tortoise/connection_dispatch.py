@@ -2507,7 +2507,7 @@ _POSSESSIVE_TAIL_ALLOWED: frozenset[str] = (
 )
 
 
-def _possessive_as_part_head(tokens: "list[str] | tuple[str, ...]",
+def _possessive_as_part_head(tokens: list[str] | tuple[str, ...],
                              k: int) -> bool:
     """Is the tail starting at ``k`` an explicit containment restatement?
 
