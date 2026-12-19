@@ -31200,6 +31200,11 @@ class TortoiseSDK:
                 f"update_point: id must be a str, got {type(id).__name__}")
         proj = self._get_proj()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        if "enforcement" in props and props["enforcement"] is not None:
+            from .decide_wiring import normalize_enforcement
+            props["enforcement"] = normalize_enforcement(
+                props["enforcement"], door="update_point"
+            )
         # ⛔ #13829 (review P2, PR #13835) — ASK BEFORE THIS DOOR TOUCHES THE
         # CACHE. Consumed ONCE, here, at the top of the method, so every exit of
         # this verb — the absent/no-op returns included — leaves no verdict
@@ -48858,9 +48863,16 @@ class TortoiseSDK:
                 ``pointKind: decision`` Point is the retired shape and is refused by
                 name, not silently ranked.
 
-        Returns ``{decision_id, selected, options, menu, basis, boundary, scope,
-        non_participating, unresolved}`` where each row in ``options`` is
-        ``{option_id, rank, confidence, role, basis}``:
+        Returns ``{decision_id, selected, options, infeasible, menu, basis,
+        boundary, scope, non_participating, unresolved}`` where each row in
+        ``options`` is ``{option_id, rank, confidence, role, basis, feasible,
+        violated_constraints}``:
+
+          * ``feasible`` is ``False`` and ``rank`` is ``None`` when one or more
+            unwaived live ``enforcement='hard'`` constraints contradict the
+            option; feasible options always sort strictly ahead of infeasible
+            options, and ``infeasible`` surfaces disqualified options with their
+            blocking ``violated_constraints`` transparently (#16869);
 
           * ``confidence`` is ``None`` for an option the scenario could not compute
             (an id it could not resolve, or a claim ENDED on either axis) — it is
@@ -48967,9 +48979,11 @@ class TortoiseSDK:
             base_interior = list(dict.fromkeys(menu))
             interior = list(base_interior)
             _menu_overlay = None
+            _source = None
             _resident_menu_meta: dict[str, dict] = {}
             _resident_menu_lbl: dict[str, str] = {}
             _menu_present_labels: list[str] = []
+            _graph_nand_links: list[dict] = []
             if menu:
                 from .live import EPISTEMIC_LABELS as _EPISTEMIC_LABELS
                 # #16586: resolve menu labels + metadata once via index-anchored
@@ -49013,11 +49027,50 @@ class TortoiseSDK:
                         "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
                         "MATCH (op)-[:IMPL|NAND]->(c) "
                         "WHERE coalesce(c.is_operator, false) = false "
-                        "RETURN DISTINCT c.id",
+                        "RETURN DISTINCT c.id, x.id, op.id, op.op_type, op.label, "
+                        "       op.status, coalesce(op.outdated, false), "
+                        "       coalesce(op.waived, false), "
+                        "       c.name, c.content, c.enforcement, c.objectKind, "
+                        "       c.subjectKind, c.eventKind, c.pointKind, c.status, "
+                        "       coalesce(c.outdated, false), coalesce(c.isClosed, false), "
+                        "       c.pipelineSlot, coalesce(c.waived, false), labels(c)",
                         params={"ids": menu},
                     ).result_set:
                         if row[0] and _admitted(row[0]) and row[0] not in interior:
                             interior.append(row[0])
+                        if (
+                            row[0] and row[1] and row[0] != row[1]
+                            and row[3] == "NAND" and row[10] is not None
+                        ):
+                            _clbls = row[20] or []
+                            _graph_nand_links.append({
+                                "option_id": row[1],
+                                "constraint_id": row[0],
+                                "op_id": row[2],
+                                "relation": row[4] or "NAND",
+                                "op_props": {
+                                    "status": row[5],
+                                    "outdated": bool(row[6]),
+                                    "waived": bool(row[7]),
+                                },
+                                "constraint_props": {
+                                    "name": row[8],
+                                    "content": row[9],
+                                    "enforcement": row[10],
+                                    "objectKind": row[11],
+                                    "subjectKind": row[12],
+                                    "eventKind": row[13],
+                                    "pointKind": row[14],
+                                    "status": row[15],
+                                    "outdated": bool(row[16]),
+                                    "isClosed": bool(row[17]),
+                                    "pipelineSlot": row[18],
+                                    "waived": bool(row[19]),
+                                },
+                                "constraint_label": (
+                                    str(_clbls[0]) if _clbls else None
+                                ),
+                            })
                 # #16673: direct (operator-less) IMPL/NAND neighbours are EP
                 # factors too (`ep._affected_factors` Batch 3). Include them in
                 # the scenario scope so ranking covers the same factors the
@@ -49034,7 +49087,12 @@ class TortoiseSDK:
                         "AND (y.is_operator IS NULL OR y.is_operator = false) "
                         "AND y.op_type IS NULL "
                         "AND NOT y:Concept AND NOT y:ConceptScheme AND NOT y:Tag "
-                        "RETURN DISTINCT coalesce(y.id, y.eventId, y.url) "
+                        "RETURN DISTINCT coalesce(y.id, y.eventId, y.url), x.id, "
+                        "       type(r), r.label, y.name, y.content, y.enforcement, "
+                        "       y.objectKind, y.subjectKind, y.eventKind, y.pointKind, "
+                        "       y.status, coalesce(y.outdated, false), "
+                        "       coalesce(y.isClosed, false), y.pipelineSlot, "
+                        "       coalesce(y.waived, false), labels(y) "
                         "UNION "
                         f"MATCH (x:{_lbl}) WHERE x.id IN $ids "
                         "WITH * "
@@ -49044,12 +49102,46 @@ class TortoiseSDK:
                         "AND (y.is_operator IS NULL OR y.is_operator = false) "
                         "AND y.op_type IS NULL "
                         "AND NOT y:Concept AND NOT y:ConceptScheme AND NOT y:Tag "
-                        "RETURN DISTINCT coalesce(y.id, y.eventId, y.url)",
+                        "RETURN DISTINCT coalesce(y.id, y.eventId, y.url), x.id, "
+                        "       type(r), r.label, y.name, y.content, y.enforcement, "
+                        "       y.objectKind, y.subjectKind, y.eventKind, y.pointKind, "
+                        "       y.status, coalesce(y.outdated, false), "
+                        "       coalesce(y.isClosed, false), y.pipelineSlot, "
+                        "       coalesce(y.waived, false), labels(y)",
                         params={"ids": menu},
                     ).result_set
                     for row in _direct_rows:
                         if row[0] and _admitted(row[0]) and row[0] not in interior:
                             interior.append(row[0])
+                        if (
+                            row[0] and row[1] and row[0] != row[1]
+                            and row[2] in ("NAND", "refutes") and row[6] is not None
+                        ):
+                            _ylbls = row[16] or []
+                            _graph_nand_links.append({
+                                "option_id": row[1],
+                                "constraint_id": row[0],
+                                "op_id": None,
+                                "relation": row[3] or row[2] or "NAND",
+                                "op_props": None,
+                                "constraint_props": {
+                                    "name": row[4],
+                                    "content": row[5],
+                                    "enforcement": row[6],
+                                    "objectKind": row[7],
+                                    "subjectKind": row[8],
+                                    "eventKind": row[9],
+                                    "pointKind": row[10],
+                                    "status": row[11],
+                                    "outdated": bool(row[12]),
+                                    "isClosed": bool(row[13]),
+                                    "pipelineSlot": row[14],
+                                    "waived": bool(row[15]),
+                                },
+                                "constraint_label": (
+                                    str(_ylbls[0]) if _ylbls else None
+                                ),
+                            })
                 # #16472: on Postgres the 1-hop is a lightweight indexed walk
                 # (no overlay hydration), so the overlay is hydrated for the
                 # FULL interior exactly once below — never once per menu +
@@ -49072,6 +49164,21 @@ class TortoiseSDK:
                 _scenario_overlay = _menu_overlay
             else:
                 _scenario_overlay = self._record_scenario_overlay(interior)
+            # #16869 (Track C1): deterministic pre-ranking feasibility gate.
+            # Evaluate against the real record overlay (before any virtual
+            # draft choice-set projection creates a synthetic overlay dict) or
+            # the FalkorDB 1-hop links when graph-served.
+            from .decide_wiring import evaluate_hard_constraint_feasibility
+            _violations_by_opt = evaluate_hard_constraint_feasibility(
+                self,
+                proj,
+                menu,
+                admitted_fn=_admitted,
+                scenario_overlay=_scenario_overlay,
+                record_source=_source,
+                resident_menu_lbl=_resident_menu_lbl,
+                graph_nand_links=_graph_nand_links,
+            )
             # #16506 / ONTOLOGY v3.47 §8 (P15): project draft choice-set
             # mutuallyExclusive competition into the read-only scenario overlay
             # without mutating the committed graph (drafts stay inert in live EP).
@@ -49232,11 +49339,15 @@ class TortoiseSDK:
         for option_id in menu:
             node = nodes.get(option_id)
             computed = isinstance(node, dict)
-            options.append({
+            violated = _violations_by_opt.get(option_id) or []
+            feasible = len(violated) == 0
+            row_entry = {
                 "option_id": option_id,
                 "rank": None,
                 "confidence": node.get("confidence") if computed else None,
                 "role": roles_result["roles"].get(option_id),
+                "feasible": feasible,
+                "violated_constraints": violated,
                 # ⛔ MANDATORY, never optional: a number with no marker is a number
                 # a caller may read as stored belief. `basis.kind` says it came from
                 # a scenario, `basis.node` says which state the per-node number
@@ -49246,22 +49357,37 @@ class TortoiseSDK:
                     "node": node.get("basis") if computed else "not-computed",
                     "ep_version": ep_version,
                 },
-            })
+            }
+            options.append(row_entry)
 
-        # Highest number first; ties broken by id so the order is reproducible from
-        # the record. An option the scenario could not compute sorts last and keeps
-        # `rank: None` — ordering it would assert a comparison that was not made.
+        # Feasible options ALWAYS rank ahead of infeasible options (#16869);
+        # within each tier, highest confidence first, ties broken by id so the
+        # order is reproducible from the record. An option the scenario could
+        # not compute (or that is disqualified by a hard constraint) keeps
+        # `rank: None`.
         options.sort(key=lambda row: (
+            not row["feasible"],
             row["confidence"] is None,
             -(row["confidence"] or 0.0),
             row["option_id"],
         ))
         rank = 0
         for row in options:
-            if row["confidence"] is None:
+            if not row["feasible"] or row["confidence"] is None:
                 continue
             rank += 1
             row["rank"] = rank
+
+        infeasible = [
+            {
+                "option_id": row["option_id"],
+                "confidence": row["confidence"],
+                "role": row["role"],
+                "violated_constraints": row["violated_constraints"],
+            }
+            for row in options
+            if not row["feasible"]
+        ]
 
         def _filter_id_list(values):
             if (visibility is None and _vis is None) or not isinstance(values, list):
@@ -49283,6 +49409,7 @@ class TortoiseSDK:
             # all of them. The old single ``outcome`` string could not.
             "selected": [oid for oid in roles_result["selected"] if _admitted(oid)],
             "options": options,
+            "infeasible": infeasible,
             "menu": {
                 "size": len(menu),
                 "selected_not_in_menu": _filter_id_list(roles_result["selected_not_in_menu"]),
@@ -75084,6 +75211,11 @@ class TortoiseSDK:
         """
         _scope_denial = _published_cache_fold_denial()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        if "enforcement" in props and props["enforcement"] is not None:
+            from .decide_wiring import normalize_enforcement
+            props["enforcement"] = normalize_enforcement(
+                props["enforcement"], door="create_entity"
+            )
         # #8171 (review P1/P2): the ref must be shape-checked BEFORE any write
         # — the one home is `_validate_extracted_from`, shared with
         # `create_document` so the two doors cannot disagree. See its docstring
@@ -82130,6 +82262,11 @@ class TortoiseSDK:
         INTERNAL rather than inlined: the door's own contract does not include
         that intake, and a caller reaching the door directly would skip it."""
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        if "enforcement" in props and props["enforcement"] is not None:
+            from .decide_wiring import normalize_enforcement
+            props["enforcement"] = normalize_enforcement(
+                props["enforcement"], door="update_knowledge"
+            )
         # #2296 review: strip the `_emit_event`-owned names BEFORE the relay.
         # `_update_entity`'s first parameter is `self`, so a `self` key (reachable
         # through the nested props= convention just flattened) raised `TypeError`
