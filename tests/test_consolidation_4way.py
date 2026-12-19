@@ -1145,6 +1145,28 @@ class TestS3BatchEnrichment:
         finally:
             sdk.close()
 
+    def test_enrichment_session_prior_carries_only_stateable_identities(self, tmp_path):
+        """A session-captured prior exports no party identity a capture cannot
+        state (the opaque `src_` id, or the transcript contentHash as `doc:`),
+        so its own explicit reversal is not refused as cross-source."""
+        from tortoise.sdk import TortoiseSDK
+        db = os.path.join(tmp_path, "s3.db")
+        sdk = TortoiseSDK(db)
+        try:
+            sdk._materialize_session_source(
+                "s1", None, "2026-01-01T00:00:00Z",
+                conversation=[{"role": "user", "content": "gym at 6pm"}])
+            sdk._create_point("statement", "gym at 6pm", id="pt1",
+                              status="draft", extractedFrom="session:s1")
+            pts = [{"id": "pt1", "content": "gym at 6pm",
+                    "kind": "statement"}]
+            v2._enrich_point_priors(sdk, pts)
+            assert not v2._party_source_identities(pts[0]), pts[0]
+            assert v2._same_origin_source(
+                {"source_ref": "session:s2"}, pts[0]) is True
+        finally:
+            sdk.close()
+
     def test_enrichment_without_projection_is_noop(self):
         class NoProjection:
             pass

@@ -4248,9 +4248,9 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             "RETURN p.id, collect(DISTINCT o.name), p.when, p.createdAt, "
             "collect(DISTINCT o.id), collect(DISTINCT s.id), "
             "collect(DISTINCT s.name), p.extractedFrom, p.provenanceSource, "
-            "collect(DISTINCT src.id), collect(DISTINCT src.url), "
+            "collect(DISTINCT src.url), "
             "collect(DISTINCT src.urlAliases), "
-            "collect(DISTINCT src.contentHash)",
+            "collect(DISTINCT [src.sourceKind, src.contentHash])",
             params={"ids": ids}).result_set
     except Exception as e:  # noqa: BLE001, RUF100 — enrichment is best-effort
         return f"{type(e).__name__}: {e}"
@@ -4295,15 +4295,17 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         # `_fts_rows` carries `{id, content, kind}` only — without this read
         # `_extract_source_identity(prior)` was always `""` and the policy
         # checks in `execute_embed`/`classify_consolidation` were inert on the
-        # shipped path. `source_identities` is the Source's alias set (id, url,
-        # urlAliases) plus the point's own scalar refs, so a document's id and
-        # url compare as ONE party; `source_ref` is the readable first one.
+        # shipped path. `source_identities` is what a candidate can actually
+        # state (Source url/urlAliases plus the point's own scalar refs), so a
+        # document's url and aliases compare as ONE party; `source_ref` is the
+        # readable first one. The opaque `src_…` id is NOT exported: no capture
+        # stamps it, so a session-captured prior carrying it would refuse its
+        # own explicit reversal as cross-source.
         _ids: list[str] = []
-        for _col in (10, 9):
-            if len(row) > _col and row[_col]:
-                _ids.extend(str(u) for u in row[_col] if u)
-        if len(row) > 11 and row[11]:
-            for _aliases in row[11]:
+        if len(row) > 9 and row[9]:
+            _ids.extend(str(u) for u in row[9] if u)
+        if len(row) > 10 and row[10]:
+            for _aliases in row[10]:
                 if isinstance(_aliases, (list, tuple)):
                     _ids.extend(str(a) for a in _aliases if a)
                 elif _aliases:
@@ -4314,11 +4316,16 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
                 _ids.append(_val)
         # The document Source's contentHash is the `doc:<hash16>` identity a
         # document-mode capture stamps as `session:doc:<hash16>` (sdk.py:83944),
-        # so the same document compares as ONE party across the two strings.
-        if len(row) > 12 and row[12]:
-            for _ch in row[12]:
-                _h = str(_ch or "").strip().casefold()
-                if _h:
+        # so the same document compares as ONE party across the two strings. A
+        # session Source's contentHash is its transcript hash, which no capture
+        # stamps, so only `document`-kind Sources export it.
+        if len(row) > 11 and row[11]:
+            for _pair in row[11]:
+                if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                    continue
+                _kind = str(_pair[0] or "").strip().casefold()
+                _h = str(_pair[1] or "").strip().casefold()
+                if _kind == "document" and _h:
                     _ids.append("doc:" + _h[:16])
         _ids = list(dict.fromkeys(_ids))
         if _ids:
