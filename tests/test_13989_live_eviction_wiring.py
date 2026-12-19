@@ -167,6 +167,17 @@ class _FakeGraph:
                 raise TimeoutError
             _R.result_set = [[removed]]
             return _R()
+        if "RETURN k, id(n)" in statement:
+            req_keys = set(params.get("keys") or [])
+            rows = []
+            for node_id, (label, key) in self._ids().items():
+                if f":{label}" in statement and key in req_keys:
+                    if label == "Event":
+                        rows.append([key, node_id, 1, key, key])
+                    else:
+                        rows.append([key, node_id, 1])
+            _R.result_set = rows
+            return _R()
         if "RETURN id(n)" in statement:
             for node_id, (label, key) in self._ids().items():
                 if f":{label}" in statement and key == params.get("key"):
@@ -2630,20 +2641,20 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
         before = measured()
         target = before / 5
         assert target > 0
-        # Abort the transaction after a successful probe. A second worker can
+        # Abort the transaction after a successful batch probe. A second worker can
         # now acquire the lock, so even the first positive result must be void.
-        read = record_serve.read_node
+        read_batch = record_serve.read_nodes_batch
         outcomes = []
 
         def fault(conn, **kw):
             if not outcomes:
-                props = read(conn, **kw)
-                if props is None:
-                    return None
+                props_map = read_batch(conn, **kw)
+                if not props_map:
+                    return {}
                 peer, close = pe._open_record_probe(org, gids[1])
-                outcomes.append((bool(props), peer is None))
+                outcomes.append((bool(props_map), peer is None))
                 close()
-                return props
+                return props_map
             try:
                 with conn.cursor() as cur:
                     cur.execute("SELECT 1/0")
@@ -2653,7 +2664,7 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
                 close()
 
         with monkeypatch.context() as patch:
-            patch.setattr(record_serve, "read_node", fault)
+            patch.setattr(record_serve, "read_nodes_batch", fault)
             assert not hook(None, org, target, target * 1.5)
         assert outcomes == [(True, True), True]
         assert all(p.g._query("MATCH (n:Point) RETURN count(n)").result_set == [[52]]
@@ -2663,22 +2674,28 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
         monkeypatch.setattr("tortoise.fallback_snapshot.invalidate_graph",
                             lambda name: invalidated.add(name) or 1)
 
-        def recycle(conn, **kw):
-            props = read(conn, **kw)
-            if kw["key"] == "cold-0-0" and kw["graph_id"] == gids[0]:
-                g = projections[0].g
-                old = g._query("MATCH (n:Point {id:'cold-0-0'}) RETURN id(n)").result_set
-                with pe._eviction_write_scope("simulate a concurrent replacement"):
-                    g._query("MATCH (n:Point {id:'cold-0-0'}) DETACH DELETE n")
-                    new = g._query("CREATE (n:Operator {id:'cold-0-0'}) RETURN id(n)").result_set
-                recycled.append(bool(old) and old == new)
-            return props
+        real_open_probe = pe._open_record_probe
+
+        def _open_probe_with_recycle(o_id, g_id, deadline=None):
+            probe, close_p = real_open_probe(o_id, g_id, deadline)
+            if probe is None or g_id != gids[0]:
+                return probe, close_p
+            orig_verify = probe.verify
+
+            def verify_with_recycle():
+                if not recycled:
+                    g = projections[0].g
+                    old = g._query("MATCH (n:Point {id:'cold-0-0'}) RETURN id(n)").result_set
+                    with pe._eviction_write_scope("simulate a concurrent replacement"):
+                        g._query("MATCH (n:Point {id:'cold-0-0'}) DETACH DELETE n")
+                        new = g._query("CREATE (n:Operator {id:'cold-0-0'}) RETURN id(n)").result_set
+                    recycled.append(bool(old) and old == new)
+                return orig_verify()
+
+            return pe._RecordProbe(probe.read, verify_with_recycle), close_p
 
         with monkeypatch.context() as patch:
-            patch.setattr(record_serve, "read_node", recycle)
-            # This pass checks every survivor across four graphs. Give the
-            # 200 real record probes time to finish on a busy runner. The
-            # expiry and lease cases above exercise the bounded stop.
+            patch.setattr(pe, "_open_record_probe", _open_probe_with_recycle)
             patch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "30")
             assert hook(None, org, target, target * 1.5)
         assert recycled == [True]
@@ -2846,4 +2863,220 @@ def test_detached_bg_pass_evicts_when_cold_measure_exceeds_sync_4s_budget(
     assert "hot" not in graph.deleted
     assert "pinned" not in graph.deleted
     assert "missing" not in graph.deleted
+
+
+def test_open_record_probe_prefetch_batches_per_label_and_honors_holds(monkeypatch):
+    """#16061: `_open_record_probe` prefetches one batch per label via
+    `read_nodes_batch(..., fold_lifecycle=False)`, never N+1 `read_node`,
+    enforces `_sourceTrustSeed` / `Event.eventId` holds, and clears on error."""
+    import contextlib
+
+    from tortoise import projection_eviction as pe
+    from tortoise import record_projection, record_serve
+    from tortoise.cache_evictor import Candidate
+
+    class _FakeCur:
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchone(self):
+            return (True, "2026-12-19T00:00:00+00:00")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    @contextlib.contextmanager
+    def _fake_scope(_conn, _org_id):
+        yield _FakeCur()
+
+    batch_calls: list[dict] = []
+
+    def _fake_read_nodes_batch(conn, *, org_id, graph_id, label, keys,
+                               cur=None, fold_lifecycle=True):
+        batch_calls.append({
+            "label": label,
+            "keys": list(keys),
+            "fold_lifecycle": fold_lifecycle,
+        })
+        if label == "Point":
+            return {"p_ok": {"id": "p_ok"}}
+        if label == "Source":
+            return {
+                "src_ok": {"id": "src_ok"},
+                "src_seed": {"id": "src_seed", "_sourceTrustSeed": True},
+            }
+        if label == "Event":
+            return {
+                "ev_ok": {"id": "ev_ok", "eventId": "ev_ok"},
+                "ev_mismatch": {"id": "ev_mismatch", "eventId": "other_ev"},
+            }
+        return {}
+
+    def _forbid_single_read(*_args, **_kwargs):
+        raise AssertionError("single-row read_node must not be called for prefetched keys")
+
+    monkeypatch.setattr(record_serve, "open_record", lambda: _FakeConn())
+    monkeypatch.setattr(record_projection, "scope_connection", _fake_scope)
+    monkeypatch.setattr(record_serve, "read_nodes_batch", _fake_read_nodes_batch)
+    monkeypatch.setattr(record_serve, "read_node", _forbid_single_read)
+
+    probe, close_probe = pe._open_record_probe(ORG, "g_16061")
+    assert probe is not None
+    try:
+        cands = [
+            Candidate(node_id=-1, key="p_ok", population="Point"),
+            Candidate(node_id=-1, key="p_missing", population="Point"),
+            Candidate(node_id=-1, key="src_ok", population="Source"),
+            Candidate(node_id=-1, key="src_seed", population="Source"),
+            Candidate(node_id=-1, key="ev_ok", population="Event"),
+            Candidate(node_id=-1, key="ev_mismatch", population="Event"),
+        ]
+        verdicts = probe.read.prefetch(cands)
+        assert len(batch_calls) == 3
+        assert all(c["fold_lifecycle"] is False for c in batch_calls)
+        assert verdicts == {
+            ("Point", "p_ok"): True,
+            ("Point", "p_missing"): False,
+            ("Source", "src_ok"): True,
+            ("Source", "src_seed"): False,
+            ("Event", "ev_ok"): True,
+            ("Event", "ev_mismatch"): False,
+        }
+        assert probe.read(cands[0]) is True
+        assert probe.read(cands[1]) is False
+        assert probe.read(cands[2]) is True
+        assert probe.read(cands[3]) is False
+        assert probe.read(cands[4]) is True
+        assert probe.read(cands[5]) is False
+
+        # SQL error inside prefetch clears cache and re-raises fail-closed.
+        monkeypatch.setattr(
+            record_serve, "read_nodes_batch",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("sql boom")),
+        )
+        with pytest.raises(RuntimeError, match="sql boom"):
+            probe.read.prefetch([cands[0]])
+        # Cache was cleared, so reading now falls through to read_node (which raises).
+        with pytest.raises(AssertionError, match="single-row read_node"):
+            probe.read(cands[0])
+    finally:
+        close_probe()
+
+
+def test_make_room_skips_held_prefix_without_resolving_and_batch_resolves_tail(
+        monkeypatch):
+    """#16061: when a held prefix (points missing from Postgres) sits ahead of
+    servable Events, `make_room` skips `_resolver` on the held batch and
+    batch-resolves the servable Events in ONE UNWIND query."""
+    from types import SimpleNamespace
+
+    from tortoise import projection_eviction as pe
+
+    held_points = [f"p_missing_{i}" for i in range(6)]
+    evictable_events = [f"ev_ok_{i}" for i in range(4)]
+    graph = _FakeGraph({"Point": held_points, "Event": evictable_events})
+
+    def _measure():
+        remaining_mb = 167.0 - len(graph.deleted) * 20.0
+        return SimpleNamespace(ok=True, total_mb=remaining_mb, error=None)
+
+    ranked = (
+        [pe.ScoredKey(label="point", key=k, score=0.01, heat=0.0, booster=1.0,
+                      classified=True) for k in held_points]
+        + [pe.ScoredKey(label="event", key=k, score=0.02, heat=0.0, booster=1.5,
+                        classified=True) for k in evictable_events]
+    )
+
+    prefetched_batches: list[int] = []
+
+    def _probe(cand):
+        return cand.population == "Event"
+
+    def _prefetch(cands):
+        prefetched_batches.append(len(cands))
+        return {(c.population, c.key): (c.population == "Event") for c in cands}
+
+    _probe.prefetch = _prefetch
+
+    report = pe.make_room(
+        graph,
+        target_mb=100.0,
+        measure=_measure,
+        record_probe=_probe,
+        before_delete=lambda: None,
+        ranked=ranked,
+        batch=6,
+        max_passes=4,
+        hot_floor=pe.PRODUCTION_HOT_FLOOR,
+        dry_run=False,
+    )
+
+    assert report.removed == 4
+    assert sorted(graph.deleted) == sorted(evictable_events)
+    assert prefetched_batches == [6, 4]
+    # Zero resolver queries for the 6 held Points; exactly ONE batched UNWIND
+    # resolver query for all 4 servable Events.
+    resolver_queries = [s for s in graph.statements if "RETURN k, id(n)" in s or "RETURN id(n)" in s]
+    assert len(resolver_queries) == 1
+    assert "UNWIND $keys AS k" in resolver_queries[0]
+    assert ":Event" in resolver_queries[0]
+
+
+def test_read_nodes_batch_fold_lifecycle_false_skips_event_stream(monkeypatch):
+    """#16061: `read_nodes_batch(..., fold_lifecycle=False)` validates rows
+    through `node_from_row` without querying `journal_event` lifecycle folds."""
+    from tortoise import cache_projection, record_serve
+
+    row = {
+        "org_id": ORG,
+        "graph_id": "g_16061",
+        "node_key": "obj_1",
+        "id": "obj_1",
+        "name": "Tortoise",
+        "object_kind": "product-strategy:product",
+        "props": {},
+    }
+    monkeypatch.setattr(record_serve, "_rows", lambda *_a, **_kw: [row])
+
+    lifecycle_calls: list[int] = []
+
+    def _spy_lifecycle(*_a, **_kw):
+        lifecycle_calls.append(1)
+        return ()
+
+    monkeypatch.setattr(cache_projection, "_lifecycle_events", _spy_lifecycle)
+    monkeypatch.setattr(
+        record_serve, "carrier_population_nodes",
+        lambda *_a, nodes=(), **_kw: lifecycle_calls.append(2) or nodes,
+    )
+
+    got_no_fold = record_serve.read_nodes_batch(
+        object(), org_id=ORG, graph_id="g_16061", label="Object",
+        keys=["obj_1"], cur=object(), fold_lifecycle=False,
+    )
+    assert got_no_fold["obj_1"]["id"] == "obj_1"
+    assert got_no_fold["obj_1"]["name"] == "Tortoise"
+    assert lifecycle_calls == []
+
+    # Default fold_lifecycle=True still invokes lifecycle folds.
+    got_folded = record_serve.read_nodes_batch(
+        object(), org_id=ORG, graph_id="g_16061", label="Object",
+        keys=["obj_1"], cur=object(),
+    )
+    assert got_folded["obj_1"]["id"] == "obj_1"
+    assert lifecycle_calls == [1, 2]
+
 

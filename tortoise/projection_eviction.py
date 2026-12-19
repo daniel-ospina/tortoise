@@ -1165,12 +1165,42 @@ def make_room(
             for item in chosen:
                 by_prop.setdefault(key_prop or key_prop_for(item.label), []).append(item)
             removed_before_pass = report.removed
+            deferred = 0
             # ⛔ THE DECLARED WRITE LANE (#9124/#15822) surrounds BOTH the executor's
             # DELETEs and the `:Meta` preparation: a journal-backed graph
             # refuses an undeclared mutating statement at the handle, so a pass
             # without this scope deletes NOTHING and reports "still over target".
             with _eviction_write_scope(f"make_room pass {pass_no}"):
                 for prop, group in by_prop.items():
+                    batch_candidates = [
+                        Candidate(node_id=-1, key=c.key,
+                                  population=graph_label(c.label))
+                        for c in group
+                    ]
+                    held_prefetched = 0
+                    prefetch_fn = getattr(record_probe, "prefetch", None)
+                    if callable(prefetch_fn):
+                        if (deletion_deadline is not None
+                                and time.monotonic() >= deletion_deadline):
+                            raise TimeoutError("projection eviction deadline expired")
+                        verdicts = prefetch_fn(batch_candidates)
+                        servable_pairs = [
+                            (item, cand)
+                            for item, cand in zip(group, batch_candidates, strict=True)
+                            if verdicts.get((cand.population, cand.key)) is True
+                        ]
+                        held_prefetched = len(group) - len(servable_pairs)
+                        if not servable_pairs:
+                            report.examined += held_prefetched
+                            report.errors.append(
+                                f"pass {pass_no} [{prop}]: HELD — "
+                                f"{held_prefetched} held "
+                                "(the record cannot serve them) — "
+                                "nothing was removed"
+                            )
+                            continue
+                        group = [item for item, _ in servable_pairs]
+                        batch_candidates = [cand for _, cand in servable_pairs]
                     outcome = evict_selected(
                         raw_graph,
                         # ⛔ `population` CARRIES THE GRAPH LABEL (`Point`), NOT the
@@ -1181,8 +1211,7 @@ def make_room(
                         # population that does not exist, so a correct probe answered
                         # False for every candidate and the whole feature was a silent
                         # no-op — fail-closed, but invisible (review P2).
-                        [Candidate(node_id=-1, key=c.key,
-                                   population=graph_label(c.label)) for c in group],
+                        batch_candidates,
                         record_probe=record_probe,
                         key_prop=prop,
                         pinned=pinned,
@@ -1195,7 +1224,7 @@ def make_room(
                     removed = len(getattr(outcome, "deleted", ()) or ())
                     report.removed += removed
                     deferred = getattr(outcome, "deferred", 0)
-                    report.examined += len(group) - deferred
+                    report.examined += held_prefetched + len(group) - deferred
                     if getattr(outcome, "delete_unverified", False):
                         unverified_delete = True
                         report.delete_unverified = True
@@ -1348,6 +1377,82 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
     #: every candidate ("Object" != "object") and the whole batch came back
     #: unresolvable — fail-closed, and completely invisible.
     by_pair = {(graph_label(c.label), c.key): c for c in chosen}
+
+    if strict:
+        # #16061: resolve the whole batch in ONE UNWIND query per label instead
+        # of N+1 per-candidate FalkorDB round trips (~22 ms × 250 = 5.5 s).
+        # Uniqueness, single-label, and legacy Event dual-claimant checks are
+        # enforced in Python over all returned claimants (fail-closed on any
+        # duplicate, multi-label node, mismatched eventId, or query error).
+        resolved: dict[tuple[str, str], int | None] = {}
+        keys_by_label: dict[str, list[str]] = {}
+        for item in chosen:
+            glabel = graph_label(item.label)
+            if item.key:
+                keys_by_label.setdefault(glabel, []).append(item.key)
+        for glabel, keys in keys_by_label.items():
+            uniq_keys = list(dict.fromkeys(keys))
+            quoted_label = _quote_identifier(glabel)
+            quoted_prop = _quote_identifier(key_prop_for(glabel))
+            if glabel == "Event":
+                stmt = (
+                    f"UNWIND $keys AS k MATCH (n:{quoted_label}) "
+                    f"WHERE n.{quoted_prop} = k OR n.eventId = k "
+                    "RETURN k, id(n), size(labels(n)), n.id, n.eventId"
+                )
+            else:
+                stmt = (
+                    f"UNWIND $keys AS k MATCH (n:{quoted_label}) "
+                    f"WHERE n.{quoted_prop} = k "
+                    "RETURN k, id(n), size(labels(n))"
+                )
+            try:
+                result = _graph_query(graph, stmt, {"keys": uniq_keys})
+            except Exception:
+                _logger.warning(
+                    "projection eviction: cannot batch-resolve %s (%d keys) to node ids",
+                    glabel, len(uniq_keys), exc_info=True)
+                continue
+            rows_by_key: dict[str, list[Any]] = {}
+            for row in (getattr(result, "result_set", None) or ()):
+                if not row:
+                    continue
+                k_val = row[0]
+                if isinstance(k_val, (bytes, bytearray)):
+                    try:
+                        k_val = k_val.decode("utf-8")
+                    except UnicodeDecodeError:
+                        continue
+                if isinstance(k_val, str):
+                    rows_by_key.setdefault(k_val, []).append(row)
+            for k in uniq_keys:
+                matches = rows_by_key.get(k) or ()
+                if len(matches) != 1:
+                    resolved[(glabel, k)] = None
+                    continue
+                row = matches[0]
+                if len(row) < 3 or row[2] != 1:
+                    resolved[(glabel, k)] = None
+                    continue
+                if glabel == "Event":
+                    if len(row) < 5:
+                        resolved[(glabel, k)] = None
+                        continue
+                    row_id, row_ev_id = row[3], row[4]
+                    if row_id != k or (row_ev_id is not None and row_ev_id != k):
+                        resolved[(glabel, k)] = None
+                        continue
+                try:
+                    resolved[(glabel, k)] = int(row[1])
+                except (TypeError, ValueError):
+                    resolved[(glabel, k)] = None
+
+        def resolve_batched(candidate: Candidate) -> int | None:
+            if candidate.key is None or (candidate.population, candidate.key) not in by_pair:
+                return None
+            return resolved.get((candidate.population, candidate.key))
+
+        return resolve_batched
 
     def resolve(candidate: Candidate) -> int | None:
         item = by_pair.get((candidate.population, candidate.key or ""))
@@ -2306,13 +2411,13 @@ def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None
     Competing processes must decline without waiting. Roll back explicitly:
     close() alone returns a pooled connection with the transaction still open.
     """
+    from . import record_serve
     from .record_projection import scope_connection
-    from .record_serve import open_record, read_node
 
     if deadline is not None and time.monotonic() >= deadline:
         return None, lambda: None
 
-    conn = open_record()
+    conn = record_serve.open_record()
 
     def close() -> None:
         try:
@@ -2341,13 +2446,7 @@ def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None
             if cur.fetchone()[0] != started:
                 raise ProjectionPolicyError("record transaction changed during eviction")
 
-    def probe(candidate: Candidate) -> bool:
-        label, key = candidate.population, candidate.key
-        if label not in EVICTABLE_LABELS or not key:
-            return False
-        # A miss holds one key. An error can abort the lock transaction and
-        # must invalidate the whole pending batch, including earlier successes.
-        props = read_node(conn, org_id=org_id, graph_id=graph_id, label=label, key=key)
+    def _is_servable(label: str, key: str, props: Mapping[str, Any] | None) -> bool:
         # A trust-only insert cannot prove the earlier registration or
         # Point provenance is recoverable. Mutable fields such as title
         # are not evidence of either. A real prior row has no marker.
@@ -2356,6 +2455,54 @@ def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None
         return (props is not None and props.get(key_prop_for(label)) == key
                 and (label != "Event" or props.get("eventId") in (None, key)))
 
+    prefetched: dict[tuple[str, str], bool] = {}
+
+    def prefetch(candidates: Sequence[Candidate]) -> dict[tuple[str, str], bool]:
+        """Batch-probe ONE eviction batch via ``read_nodes_batch`` (#16061).
+
+        Replaces N+1 per-node Postgres round trips (~96 ms/node = 24 s/batch)
+        with one anchored ``= ANY(%s)`` query per label inside the same
+        advisory-locked transaction, skipping lifecycle folds that eviction
+        never reads. Always clears prior batch entries first; on any SQL
+        error clears and re-raises so an aborted transaction never commits.
+        """
+        prefetched.clear()
+        by_label: dict[str, list[str]] = {}
+        for cand in candidates:
+            lbl, key = cand.population, cand.key
+            if lbl in EVICTABLE_LABELS and key:
+                by_label.setdefault(lbl, []).append(key)
+        if not by_label:
+            return {}
+        try:
+            with scope_connection(conn, org_id) as cur:
+                for lbl, keys in by_label.items():
+                    rows = record_serve.read_nodes_batch(
+                        conn, org_id=org_id, graph_id=graph_id,
+                        label=lbl, keys=keys, cur=cur,
+                        fold_lifecycle=False,
+                    )
+                    for k in keys:
+                        prefetched[(lbl, k)] = _is_servable(lbl, k, rows.get(k))
+        except Exception:
+            prefetched.clear()
+            raise
+        return dict(prefetched)
+
+    def probe(candidate: Candidate) -> bool:
+        label, key = candidate.population, candidate.key
+        if label not in EVICTABLE_LABELS or not key:
+            return False
+        cached = prefetched.get((label, key))
+        if cached is not None:
+            return cached
+        # A miss holds one key. An error can abort the lock transaction and
+        # must invalidate the whole pending batch, including earlier successes.
+        props = record_serve.read_node(
+            conn, org_id=org_id, graph_id=graph_id, label=label, key=key)
+        return _is_servable(label, key, props)
+
+    probe.prefetch = prefetch  # type: ignore[attr-defined]
     return _RecordProbe(probe, verify), close
 
 
