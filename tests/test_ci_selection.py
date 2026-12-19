@@ -2469,7 +2469,7 @@ def test_every_conftest_module_level_tests_import_is_shared():
     `tests/conftest.py` re-exports suite-wide fixtures, so a `tests/` helper it imports at
     module level runs for EVERY surface's tests; the manifest never classifies it (it is
     not a `test_*.py` file), so unless it is in `SHARED_MODULES` a change to it selects
-    `core` only and an api/onboarding/battery break it induces never runs on the PR that
+    `core` only and an api/onboarding break it induces never runs on the PR that
     made it (the #1349/#3332/#3910 silent-under-selection class).
 
     Scope is deliberately `tests.*` only: this criterion justifies a *test helper* being
@@ -5470,16 +5470,15 @@ def test_a_linter_policy_file_at_any_depth_runs_the_full_matrix():
     # #7435 review P1 (with its round-6 correction): cli2 reads a `.markdownlint*`
     # config from ANY directory on the path to a linted file, and a more specific
     # config OVERRIDES the repo one — so `docs/.markdownlint.json` turns a rule off
-    # for every doc beneath it, and `battery/.markdownlint.json` does the same for
-    # `battery/`.
+    # for every doc beneath it, and `tools/longmem_eval/.markdownlint.json` does
+    # the same for the eval subtree.
     #
     # TWO silent routes out of the gate had to be closed, and the first fix closed
     # only one. (a) `_keep_changed` DROPPED the path — `docs/` is a
     # NON_PYTHON_PREFIXES entry and no SOURCE_PATTERNS row matches the basename —
     # so the PR selected the 31-file tier-1 smoke set. (b) Keeping the path is not
     # enough: the match loop still CLAIMED it under a surface-owned prefix
-    # (`battery/.markdownlint.json` → ['battery'], `tools/longmem_eval/...` →
-    # ['eval']), and neither of those legs runs
+    # (`tools/longmem_eval/.markdownlint.json` → ['eval']), and that leg does not run
     # `tests/test_docs_lint_baseline.py` — whose committed-policy pin is the only
     # thing that makes a config edit move the snapshot. A config-only PR also skips
     # the `docs` job's differ steps (there is no changed `.md`), so the edit landed
@@ -5493,10 +5492,9 @@ def test_a_linter_policy_file_at_any_depth_runs_the_full_matrix():
     for path in (
         "docs/.markdownlint.json",                 # dropped by the prefix fallback
         "website/.markdownlintrc",                 # dropped by the prefix fallback
-        "battery/.markdownlint.json",              # CLAIMED by a surface
-        "battery/.lycheeignore",                   # CLAIMED by a surface
-        "battery/lychee.toml",                     # CLAIMED by a surface
         "tools/longmem_eval/.markdownlint.json",   # CLAIMED as `eval`
+        "tools/longmem_eval/.lycheeignore",        # CLAIMED as `eval`
+        "tools/longmem_eval/lychee.toml",          # CLAIMED as `eval`
         ".markdownlint-cli2.jsonc",                # root: already full
         "lychee.toml",                             # root: already full
     ):
