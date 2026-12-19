@@ -495,8 +495,8 @@ async def list_points(
         d = publishable_payload(dict(r[0]), raw_labels)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
-        # A withheld payload has no content/kind/id — the response model's
-        # required fields fall back to the same empties `_point_out` uses.
+        # A withheld payload has no content/kind (and legacy URL-keyed :Source rows may lack id) —
+        # the response model's required fields fall back to the same empties `_point_out` uses.
         d.setdefault("id", "")
         d.setdefault("content", "")
         d.setdefault("kind", "")

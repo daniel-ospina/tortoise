@@ -688,6 +688,7 @@ class TestListPointsSourceWithholding:
                 sdk._get_proj().g._query(
                     "CREATE (h:Point:Source {id:'hyb-pt-16937', is_operator:false, "
                     "content:$c, text:$t, pointKind:'statement', "
+                    "content_hash:'SECRET-HASH-16937', "
                     "url:'https://example.test/hyb-pt-16937'}), "
                     "(p:Point {id:'plain-pt-16937', is_operator:false, "
                     "content:'plain body 16937', pointKind:'statement'})",
@@ -700,9 +701,12 @@ class TestListPointsSourceWithholding:
             assert r.status_code == 200, r.text
             body = r.json()
             assert "SECRET-SOURCE-16937" not in r.text
+            assert "SECRET-HASH-16937" not in r.text
             by_id = {p["id"]: p for p in body}
             assert by_id["hyb-pt-16937"]["content"] == ""
+            assert by_id["hyb-pt-16937"]["kind"] == ""
             assert by_id["plain-pt-16937"]["content"] == "plain body 16937"
+            assert by_id["plain-pt-16937"]["kind"] == "statement"
 
     def test_malformed_and_one_column_rows_fail_closed(self, monkeypatch):
         """Malformed labels / 1-column rows grade as () and withhold payload."""
@@ -717,13 +721,15 @@ class TestListPointsSourceWithholding:
             def query(self, q, params=None):
                 assert "labels(n)" in q
                 rows = [
-                    ({"id": "one-col", "content": "SECRET-16937", "text": "SECRET-16937"},),
-                    ({"id": "dict", "content": "SECRET-16937"}, {"Point": 1}),
-                    ({"id": "str", "content": "SECRET-16937"}, "Point"),
-                    ({"id": "none", "content": "SECRET-16937"}, None),
-                    ({"id": "int", "content": "SECRET-16937"}, 123),
-                    ({"id": "mixed", "content": "SECRET-16937"}, ["Point", b"Source"]),
-                    ({"id": "empty", "content": "SECRET-16937"}, []),
+                    ({"id": "one-col", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"},),
+                    ({"id": "dict", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, {"Point": 1}),
+                    ({"id": "str", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, "Point"),
+                    ({"id": "none", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, None),
+                    ({"id": "int", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, 123),
+                    ({"id": "mixed", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, ["Point", b"Source"]),
+                    ({"id": "empty", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, []),
+                    ({"id": "empty-str-lbl", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, ["Point", ""]),
+                    ({"id": "bool-lbl", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, True),
                 ]
 
                 class _Res:
@@ -737,9 +743,11 @@ class TestListPointsSourceWithholding:
 
         monkeypatch.setattr(_sha, "_sdk", lambda: _FakeSDK())
         out = asyncio.run(_sha.list_points(kind=None, tag=None, limit=50))
-        assert len(out) == 7
+        assert len(out) == 9
         for row in out:
             assert row["content"] == "", row
             assert row["kind"] == "", row
             assert "text" not in row, row
+            assert "content_hash" not in row, row
             assert "SECRET-16937" not in repr(row), row
+            assert "SECRET-HASH-16937" not in repr(row), row
