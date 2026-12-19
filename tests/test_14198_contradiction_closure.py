@@ -388,3 +388,54 @@ def test_a_one_sided_source_refuses_a_multi_source_update():
         [prior], entity_mentions=["limit"], current_date="2026-04-01",
         multi_source=True)
     assert d.decision != "UPDATE", d
+
+
+def test_a_document_capture_states_the_document_url():
+    """A document-mode capture's party is its document URL (or the
+    ``urn:tortoise:doc:<hash>`` fallback), not the per-content
+    ``session:doc:<hash>``: a revised document (same URL, new content) is the
+    same party and may supersede its own earlier claim."""
+    embed = {"points": [{"content": REVERSAL, "pointKind": "statement",
+                        "quote": REVERSAL}], "events": []}
+    edus = [{"index": 0, "role": "user", "text": REVERSAL}]
+    out = v2.stamp_batch_source_identity(
+        embed, edus, session_id="doc:2222333344445555",
+        source_url="https://docs.example/guide")
+    assert out["points"][0]["source_ref"] == "https://docs.example/guide"
+    assert v2._same_origin_source(
+        out["points"][0],
+        {"source_identities": ["src_abc", "https://docs.example/guide",
+                               "doc:1111222233334444"]})
+
+
+def test_a_revised_document_supersedes_its_own_prior():
+    """Same document URL, changed content hash: the same party's explicit
+    reversal supersedes."""
+    prior = {"id": PRIOR_ID, "content": CERT, "kind": "statement",
+             "when": "2026-01-15", "source_ref": "https://docs.example/guide",
+             "source_identities": ["src_abc", "https://docs.example/guide",
+                                   "doc:1111222233334444"]}
+    out = _run(
+        {"entities": [], "events": [],
+         "points": [_statement(REVERSAL,
+                               source_ref="https://docs.example/guide",
+                               supersedes=CERT)],
+         "operators": []},
+        search={"points": [prior], "query_coverage": RESOLVED})
+    assert len(out["supersessions"]) == 1, out["supersessions"]
+
+
+@pytest.mark.parametrize(
+    ("candidate", "prior"),
+    [
+        ("The limit is not over 30 days.", "The limit is over 30 days."),
+        ("The limit is not more than 30 days.",
+         "The limit is more than 30 days."),
+        ("The limit cannot exceed 30 days.", "The limit exceeds 30 days."),
+    ],
+    ids=["not-over", "not-more-than", "cannot-exceed"],
+)
+def test_a_negator_scopes_across_the_modifier_to_its_value(candidate, prior):
+    """The negator's scope reaches the value across the words between them in
+    the same clause, so the polar flip is a change, not a repeat."""
+    assert v2._repeats_prior_value(candidate, prior) is False
