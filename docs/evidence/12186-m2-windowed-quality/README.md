@@ -323,8 +323,11 @@ conclusion is narrower than "the policy does not matter":
   than merely displayed — passes neither `read_status_out` nor `_truncation_out`. It receives rows
   only.
 - `TORTOISE_RESIDENCY` is **unarmed**, so no response carries a residency verdict.
-- The two reason strings §7 requires (`degraded: "truncated_boundary"` /
+- At this bundle's head the two reason strings §7 requires (`degraded: "truncated_boundary"` /
   `degraded: "insufficient_graph"`) appear in no module of the tree.
+  ⚠️ **Since #16801 they DO ship** — `tortoise/residency.py` declares both and the EP confidence read
+  emits them under a partial declaration (`TORTOISE_RESIDENCY`, still off by default). That change does
+  not re-cut this measurement: the `signal` block above is this head's own reading.
 
 So the 46.9 % of demoted entity queries that came back empty under `tail@0.5` (36.4 % under
 `random@0.5`) came back empty with
@@ -394,10 +397,10 @@ a windowed graph loses retrieval quality beyond an accepted bound"* is a listed 
    `:Event`/`:Source` resident and window only what is not search-indexed. That changes what the
    window is *for* and needs its own sizing against §8's 77 MB target — this bundle does not claim it
    meets it.
-3. **Label every demoted answer and repair it from the record.** Requires the two §7 reason strings,
-   the residency marker armed, and a record-served text read (`record_serve`'s `whole-graph` entry
-   says that read does not exist). Until then, Finding 5 makes the window a silent-quality change in
-   front of customers, which §1.5 exists to prevent.
+3. **Label every demoted answer and repair it from the record.** Requires the two §7 reason strings
+   (✅ shipped since #16801), the residency marker armed, and a record-served text read
+   (`record_serve`'s `whole-graph` entry says that read does not exist). Until then, Finding 5 makes
+   the window a silent-quality change in front of customers, which §1.5 exists to prevent.
 
 **What M2 does NOT say.** It does not say the *vector* leg is bounded — it is not, once it moves
 (`record_vector.ARMING_ENV` is unarmed at this head, so this run did not exercise it at all; the

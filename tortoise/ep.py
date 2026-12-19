@@ -16,6 +16,7 @@ import math
 import random
 import re
 import time
+from dataclasses import dataclass
 
 from .concept_cache import _ro_query
 from .ep_visibility import (
@@ -35,6 +36,17 @@ from .quadrature import (
     phi_coherence,
 )
 from . import claim_class
+from .residency import (
+    COVERAGE_PARTIAL,
+    DEGRADED_INSUFFICIENT_GRAPH,
+    DEGRADED_TRUNCATED_BOUNDARY,
+    EP_BOUNDARY_REFUSAL_HOPS,
+    RESIDENCY_NOT_HOT,
+    ResidencyDeclaration,
+    ep_boundary_degradation,
+    read_declaration,
+    residency_enabled,
+)
 from .live import (
     EPISTEMIC_LABELS,
     _live_only,
@@ -140,6 +152,350 @@ def _validate_ep_rel(rel_type: str) -> str:
             "EXACT_MATCH/TAGGED are taxonomy edges, never epistemic factors"
         )
     return rel_type
+
+
+# ── EP truncation boundary (#16801, SEARCH-ARCHITECTURE §7) ──────────────
+
+
+@dataclass(frozen=True)
+class EPBoundaryInspection:
+    """Result of inspecting one claim against a partial-residency boundary.
+
+    ``degradation`` is ``None`` on a complete graph, otherwise one of
+    :data:`residency.EP_BOUNDARY_DEGRADATIONS`. ``min_truncation_hop`` is the
+    smallest hop at which a truncated/evicted/non-resident node was observed
+    (``0`` = the target claim itself; ``None`` = no truncation found inside the
+    inspected radius, which on a partial declaration is still a distant
+    boundary).
+    """
+
+    degradation: str | None
+    min_truncation_hop: int | None
+    declaration: ResidencyDeclaration
+    claim_id: str
+    claim_present: bool
+    #: True when the hop that set ``min_truncation_hop`` failed in the ENGINE
+    #: (a refused/timed-out read) rather than observing a non-resident node.
+    hop_failure: bool = False
+
+
+#: Sentinel for ``TortoiseEP.compute_confidence(_boundary_inspection=…)``:
+#: ``None`` is a legitimate value (no boundary — flag off or complete graph),
+#: so it cannot double as "not supplied".
+_BOUNDARY_INSPECTION_UNSET: object = object()
+
+
+#: Optional per-node markers a partial-residency writer may stamp on a node
+#: that is present but not usable (the authoritative signal is the ``:Meta``
+#: declaration + its enumerated ``hot_keys``; these cover stub/dangling
+#: materialisation markers without inventing a second declaration).
+#: ⚠️ No writer in this tree stamps them today (`cache_evictor` deletes with a
+#: bare ``DETACH DELETE``), so this is a CONTRACT for a stamping writer, not a
+#: signal the current eviction path produces.
+def _ep_node_boundary_marker(var: str) -> str:
+    return (
+        f"({var}.evicted = true OR {var}.truncated = true "
+        f"OR {var}.materialized = false OR {var}.residency = 'not-hot')"
+    )
+
+
+def _ep_labels_of_row(raw) -> tuple[str, ...]:
+    """Resolve the epistemic labels a ``labels(node)`` column carries.
+
+    ALL of them, in :data:`EPISTEMIC_LABELS` order — a ``:Point:Object`` node
+    is declared hot under EITHER coordinate, so keeping only the first would
+    over-refuse it (#16808 review, P3).
+    """
+    if isinstance(raw, str):
+        labels = [raw]
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        labels = [str(x) for x in raw]
+    else:
+        return ()
+    return tuple(cand for cand in EPISTEMIC_LABELS if cand in labels)
+
+
+def _ep_declared_key_hot(
+    declaration: ResidencyDeclaration,
+    labels: str | tuple[str, ...],
+    node_id: str,
+) -> bool | None:
+    """Is ``node_id`` inside the declared hot set?
+
+    ``None`` for an UNENUMERATED partial declaration (``hot_keys`` empty/absent,
+    as the eviction passes write) — it makes no per-key claim and cannot mark a
+    node non-resident on its own. ``False`` when an enumerated hot set omits the
+    node; ``True`` when it covers it (bare id, ``Label:id``, or a scoped
+    ``scope:Label:id`` coordinate) under ANY of the node's epistemic labels.
+    """
+    if not declaration.partial:
+        return True
+    keys = declaration.hot_keys
+    if not keys:
+        return None
+    if isinstance(labels, str):
+        labels = (labels,)
+    if node_id in keys:
+        return True
+    for label in labels:
+        if f"{label}:{node_id}" in keys:
+            return True
+        suffix = f":{label}:{node_id}"
+        if any(k.endswith(suffix) for k in keys):
+            return True
+    return False
+
+
+def _ep_inspect_target(
+    graph, claim_id: str,
+) -> tuple[tuple[str, ...] | None, bool]:
+    """Return ``(labels, boundary_marker)`` for the target claim, or ``(None, False)``."""
+    q = _ro_query(graph)
+    for label in EPISTEMIC_LABELS:
+        rows = q(
+            f"MATCH (n:{label} {{id:$id}}) "
+            "RETURN n.id, labels(n), " + _ep_node_boundary_marker("n"),
+            params={"id": claim_id},
+        ).result_set
+        if rows:
+            row = rows[0]
+            labels = _ep_labels_of_row(row[1]) or (label,)
+            marked = bool(row[2]) if len(row) > 2 else False
+            return labels, marked
+    return None, False
+
+
+def _ep_inspect_neighbors(
+    graph, frontier_labels: dict[str, tuple[str, ...]],
+) -> dict[str, tuple[tuple[str, ...], bool]]:
+    """One claim-hop of the EP dependency closure from ``frontier_labels``.
+
+    Mirrors ``_affected_claims`` / ``_window_closure``: operator-mediated
+    bridges are one claim-hop (operator INPUTS only, typed ``IMPL|NAND`` and
+    directed; operators are transparent bridges), plus operator-less direct
+    ``IMPL|NAND`` edges. Draft/terminal bridges are excluded by ``_live_only``,
+    and — exactly as EP's own closure does — a bridge carried by a
+    DEFINITIONAL MEASUREMENT predicate (``measuredBy`` / ``hasTarget``) is NOT
+    an EP factor and does not move confidence, so it is skipped on both arms
+    (#16808 review, P2: walking it would refuse a claim whose real EP closure
+    is intact).
+    """
+    q = _ro_query(graph)
+    found: dict[str, tuple[tuple[str, ...], bool]] = {}
+    by_label: dict[str, list[str]] = {}
+    for nid, labels in frontier_labels.items():
+        for label in labels:
+            by_label.setdefault(label, []).append(nid)
+    for label, ids in by_label.items():
+        # Operator-less direct edges between claims.
+        rows = q(
+            f"MATCH (a:{label})-[r:IMPL|NAND]-(b) "
+            "WHERE a.id IN $ids AND b.id <> a.id "
+            f"AND {epistemic_disjunction('b')} "
+            "AND (a.is_operator IS NULL OR a.is_operator = false) "
+            "AND a.op_type IS NULL "
+            "AND (b.is_operator IS NULL OR b.is_operator = false) "
+            "AND b.op_type IS NULL "
+            f"AND {_live_only('a.status')} AND {_live_only('b.status')} "
+            "RETURN DISTINCT b.id, labels(b), "
+            + _ep_node_boundary_marker("b") + ", r.label",
+            params={"ids": ids},
+        ).result_set
+        for row in rows:
+            if _is_definitional_measurement_predicate(
+                    row[3] if len(row) > 3 else None):
+                continue
+            nlabels = _ep_labels_of_row(row[1])
+            if row and nlabels:
+                found.setdefault(
+                    row[0],
+                    (nlabels, bool(row[2]) if len(row) > 2 else False))
+        # Operator-mediated bridge (one claim-hop).
+        rows = q(
+            f"MATCH (n:{label}) WHERE n.id IN $ids "
+            "WITH * "
+            "MATCH (n)<-[r:IMPL|NAND]-(op:Point)-[r2:IMPL|NAND]->(m) "
+            "WHERE m.id <> n.id "
+            f"AND {epistemic_disjunction('m')} "
+            "AND (m.is_operator IS NULL OR m.is_operator = false) "
+            "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+            f"AND {_live_only('op.status')} AND {_live_only('m.status')} "
+            "RETURN DISTINCT m.id, labels(m), "
+            + _ep_node_boundary_marker("m") + ", op.label",
+            params={"ids": ids},
+        ).result_set
+        for row in rows:
+            if _is_definitional_measurement_predicate(
+                    row[3] if len(row) > 3 else None):
+                continue
+            nlabels = _ep_labels_of_row(row[1])
+            if row and nlabels:
+                found.setdefault(
+                    row[0],
+                    (nlabels, bool(row[2]) if len(row) > 2 else False))
+    return found
+
+
+def inspect_ep_truncation_boundary(
+    graph,
+    claim_id: str,
+    *,
+    max_hops: int | None = None,
+    declaration: ResidencyDeclaration | None = None,
+) -> EPBoundaryInspection | None:
+    """Inspect ``claim_id``'s EP closure against a partial residency declaration.
+
+    Returns ``None`` on a complete (or absent/unreadable) declaration — the
+    graph holds everything, so there is no boundary and callers change nothing.
+
+    Under a ``partial`` declaration the walk starts at the claim (hop ``0``) and
+    expands at least ``EP_BOUNDARY_REFUSAL_HOPS`` (2) claim-hops (or
+    ``max_hops`` when larger) along EP dependency edges, reusing the repo's
+    traversal predicates. A truncation at hop ``<= 2`` is
+    ``insufficient_graph`` (refuse); a distant boundary (``> 2``) or an
+    unenumerated partial declaration with an intact 2-hop closure is
+    ``truncated_boundary`` (return degraded). Truncation signals, in order:
+
+    * the target claim is absent from the graph (hop ``0``);
+    * a node in the closure is absent from an enumerated declaration's
+      ``hot_keys`` (the ``Label:id`` / scoped coordinate a cache projection
+      writes);
+    * a node carries an optional per-node boundary marker (``evicted`` /
+      ``truncated`` / ``materialized=false`` / ``residency='not-hot'``);
+    * a hop query the ENGINE refused or timed out on (a ``ResponseError``) at
+      that hop. ⛔ Only that class is a boundary signal: any other exception is
+      a bug in this module or its caller and PROPAGATES rather than being
+      laundered into an ``insufficient_graph`` verdict (#16808 review, P3).
+
+    ⚠️ **Declared residual — what this walk cannot see.** `cache_evictor`
+    deletes with a bare ``DETACH DELETE`` and writes no marker, so an evicted
+    DEPENDENCY at hop 1/2 leaves no node and no edge to walk: the closure simply
+    looks intact and the read is classified ``truncated_boundary`` (a degraded
+    return), never refused. The refusal IS delivered for an evicted TARGET
+    (hop ``0``), for a closure node outside an ENUMERATED ``hot_keys`` set (the
+    `cache_projection.declaration_for` / record-projection shape), for a node a
+    stamping writer marked, and for an engine hop failure. Making a hop-1/2
+    eviction observable needs a write-path tombstone on the surviving
+    neighbours — and a way to CLEAR it on rehydration, or it would refuse that
+    claim forever; that is a separate change and is not claimed here.
+    """
+    if declaration is None:
+        # residency.py's contract: with the marker DISARMED the read path never
+        # issues the declaration query at all, so a default deployment is
+        # byte-identical and pays no query (#16808 review, P2).
+        if not residency_enabled():
+            return None
+        try:
+            declaration = read_declaration(graph)
+        except Exception:
+            return None
+    if declaration is None or declaration.coverage != COVERAGE_PARTIAL:
+        return None
+    limit = max(
+        EP_BOUNDARY_REFUSAL_HOPS,
+        max_hops if max_hops is not None else EP_BOUNDARY_REFUSAL_HOPS,
+    )
+
+    # Hop 0: the target claim itself.
+    try:
+        labels, marked = _ep_inspect_target(graph, claim_id)
+    except _ResponseError:
+        return EPBoundaryInspection(
+            degradation=ep_boundary_degradation(
+                declaration, min_truncation_hop=0),
+            min_truncation_hop=0,
+            declaration=declaration,
+            claim_id=claim_id,
+            claim_present=False,
+            hop_failure=True,
+        )
+    if labels is None:
+        return EPBoundaryInspection(
+            degradation=ep_boundary_degradation(
+                declaration, min_truncation_hop=0),
+            min_truncation_hop=0,
+            declaration=declaration,
+            claim_id=claim_id,
+            claim_present=False,
+        )
+    covered = _ep_declared_key_hot(declaration, labels, claim_id)
+    if marked or covered is False:
+        return EPBoundaryInspection(
+            degradation=ep_boundary_degradation(
+                declaration, min_truncation_hop=0),
+            min_truncation_hop=0,
+            declaration=declaration,
+            claim_id=claim_id,
+            claim_present=True,
+        )
+
+    visited: dict[str, tuple[str, ...]] = {claim_id: labels}
+    frontier: dict[str, tuple[str, ...]] = {claim_id: labels}
+    min_hop: int | None = None
+    hop_failure = False
+    for hop in range(1, limit + 1):
+        if not frontier:
+            break
+        try:
+            neighbors = _ep_inspect_neighbors(graph, frontier)
+        except _ResponseError:
+            # The engine refused/timed out on this hop: its boundary is here.
+            min_hop = hop
+            hop_failure = True
+            break
+        next_frontier: dict[str, tuple[str, ...]] = {}
+        for nid, (nlabels, nmarked) in neighbors.items():
+            if nid in visited:
+                continue
+            visited[nid] = nlabels
+            ncovered = _ep_declared_key_hot(declaration, nlabels, nid)
+            if nmarked or ncovered is False:
+                min_hop = hop
+                break
+            next_frontier[nid] = nlabels
+        if min_hop is not None:
+            break
+        frontier = next_frontier
+
+    return EPBoundaryInspection(
+        degradation=ep_boundary_degradation(
+            declaration, min_truncation_hop=min_hop),
+        min_truncation_hop=min_hop,
+        declaration=declaration,
+        claim_id=claim_id,
+        claim_present=True,
+        hop_failure=hop_failure,
+    )
+
+
+def ep_boundary_refusal(
+    claim_id: str, inspection: EPBoundaryInspection,
+) -> dict:
+    """The refused-confidence payload for a near-boundary claim (§7)."""
+    where = (
+        f"a hop read failed at hop {inspection.min_truncation_hop}"
+        if inspection.hop_failure
+        else f"min_truncation_hop={inspection.min_truncation_hop}"
+    )
+    reason = (
+        f"insufficient_graph: claim {claim_id!r} is within "
+        f"{EP_BOUNDARY_REFUSAL_HOPS} hop(s) of a truncated EP boundary "
+        f"({where}); the resident "
+        "graph cannot support this claim under a partial residency declaration"
+    )
+    return {
+        "confidence": None,
+        "mean": None,
+        "variance": None,
+        "alpha": None,
+        "beta": None,
+        "effective_n": 0,
+        "degraded": DEGRADED_INSUFFICIENT_GRAPH,
+        "residency": RESIDENCY_NOT_HOT,
+        "reason": reason,
+        "error": reason,
+    }
+
 
 # ── Degeneration-guard thresholds (#395, Phase-3 profiling pinned) ──
 # A max_hops=None closure must not expand unboundedly on the interactive
@@ -3308,7 +3664,32 @@ class TortoiseEP:
         claim_id: str,
         *,
         visible_ids: set[str] | frozenset[str] | None = None,
+        _boundary_inspection: object = _BOUNDARY_INSPECTION_UNSET,
     ) -> dict:
+        # #16801 / SEARCH-ARCHITECTURE §7: on a partial-residency declaration,
+        # refuse a claim within 2 hops of the truncation boundary; annotate a
+        # distant boundary as degraded. Complete graph (or the marker
+        # disarmed) => inspection is None, so every key below is byte-identical
+        # to the pre-#16801 answer.
+        #
+        # ``_boundary_inspection`` lets a caller that ALREADY inspected this
+        # claim (the SDK door, one per dream pass) hand its result in, so the
+        # same claim is not walked — and its declaration query not re-issued —
+        # twice (#16808 review, P2).
+        inspection = (
+            inspect_ep_truncation_boundary(self.g, claim_id)
+            if _boundary_inspection is _BOUNDARY_INSPECTION_UNSET
+            else _boundary_inspection
+        )
+        if (inspection is not None
+                and inspection.degradation == DEGRADED_INSUFFICIENT_GRAPH):
+            return ep_boundary_refusal(claim_id, inspection)
+        boundary_degraded = (
+            inspection.degradation
+            if inspection is not None
+            and inspection.degradation == DEGRADED_TRUNCATED_BOUNDARY
+            else None
+        )
         a, b = self._read_node(claim_id)
         total = a + b
         if total <= 0:
@@ -3333,7 +3714,12 @@ class TortoiseEP:
             # raw alpha, beta, variance, and effective_n to close the
             # closed-form alpha+beta = mean*(1-mean)/variance - 1 leak.
             # A target outside the visibility set is hidden by definition (F2).
-            return {"mean": result["mean"]}
+            hidden = {"mean": result["mean"]}
+            if boundary_degraded is not None:
+                hidden["degraded"] = boundary_degraded
+            return hidden
+        if boundary_degraded is not None:
+            result["degraded"] = boundary_degraded
         return result
 
     def get_contested_claims(

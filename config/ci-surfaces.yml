@@ -12432,6 +12432,8 @@ surfaces:
   - test_ep_projections.py
   - test_ep_quadrature.py
   - test_ep_selector.py
+  # #16801: EP truncation-boundary markers (partial-residency confidence reads).
+  - test_ep_truncation_boundary.py
   - test_pointsuperseded_rebuild.py
   - test_pointinvalidated_rebuild.py
   - test_lifecycle_guards.py        # #2498: shared supersede/retract/invalidate terminal+operator guard (status x transition matrix)

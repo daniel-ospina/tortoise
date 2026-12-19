@@ -367,6 +367,10 @@ class Dreamer:
         # epoch snapshot the pass started from (the sweep only clears graph
         # flags stamped at or before it — never a newer process's marking).
         self._last_flush_skipped: bool = False
+        # #16801: affected claims refused at a partial-residency truncation
+        # boundary in the last pass — a deliberate zero-write, not a silent
+        # no-op (read by sdk._guard_dream_progress).
+        self._last_boundary_refusal_count: int = 0
         self._last_run_ep_version: int = 0
         # #3139: belief-state writes performed by the last pass — the single
         # choke point is ``_ep_run_batch`` (the UNWIND confidence write-back).
@@ -392,6 +396,7 @@ class Dreamer:
         """Capture the graph's current EP epoch as this pass's world-view."""
         self._last_flush_skipped = False
         self._last_belief_write_count = 0
+        self._last_boundary_refusal_count = 0
         try:
             self._last_run_ep_version = self._sdk._ep_epoch()
         except Exception:  # noqa: BLE001, RUF100
@@ -465,6 +470,7 @@ class Dreamer:
         if not anchors:
             self._last_operator_count = 0
             self._last_belief_write_count = 0
+            self._last_boundary_refusal_count = 0
             self._last_selection_stats = {}
             return {"iterations": 0, "converged": True, "affected_claims": []}
         with self._lock:
@@ -596,6 +602,7 @@ class Dreamer:
         self._last_flush_skipped = bool(getattr(ep, "_flush_skipped", False))
         if self._last_flush_skipped:
             self._last_belief_write_count = 0
+            self._last_boundary_refusal_count = 0
             return iterations, converged, set(ep._last_affected)
         # Epic 903-C4 (#1242): DE2E-6b cost metric — the censored-update
         # counter is recorded per run (surfaced by the SDK adapters for the
@@ -612,13 +619,35 @@ class Dreamer:
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
         stamp_now = stamp and converged
-        params_list = [
-            {"id": cid, "c": ep.compute_confidence(cid)["mean"]}
-            for cid in affected
-        ]
-        # #3139: record the belief-state write count for this pass (0 when
-        # EP found no factors) — the silent-no-op guard's primary signal.
+        # #16801: a claim refused at a partial-residency truncation boundary
+        # carries ``mean`` None — skip it rather than writing confidence=NULL.
+        # The declaration is read ONCE per pass (flag-gated, so an unarmed
+        # deployment issues no query at all) and the per-claim inspection is
+        # handed to ``compute_confidence`` so it is not walked twice.
+        from .ep import inspect_ep_truncation_boundary
+        from .residency import read_declaration, residency_enabled
+        declaration = (read_declaration(proj.g) if residency_enabled()
+                       else None)
+        partial = declaration is not None and declaration.partial
+        params_list = []
+        refused = 0
+        for cid in affected:
+            inspection = (
+                inspect_ep_truncation_boundary(
+                    proj.g, cid, declaration=declaration)
+                if partial else None)
+            _mean = ep.compute_confidence(
+                cid, _boundary_inspection=inspection).get("mean")
+            if _mean is None:
+                refused += 1
+                continue
+            params_list.append({"id": cid, "c": _mean})
+        # #3139/#16801: record the belief-state write count for this pass (0 when
+        # EP found no factors) — the silent-no-op guard's primary signal — plus,
+        # separately, how many claims were REFUSED at the boundary, so a pass
+        # that refused every claim is not read as a silent no-op.
         self._last_belief_write_count = len(params_list)
+        self._last_boundary_refusal_count = refused
         if params_list:
             # #7853: the run set spans all four epistemic labels, so sweep ONE
             # query per label to keep the id index-anchored (a label predicate
@@ -1006,6 +1035,7 @@ class Dreamer:
         anchors = [r[0] for r in rows]
         if not anchors:
             self._last_belief_write_count = 0
+            self._last_boundary_refusal_count = 0
             self._last_affected_claims = set()
             self._run_topic_consolidation_safely()
             return {"batches": 0, "total_affected": 0, "converged_all": True,
