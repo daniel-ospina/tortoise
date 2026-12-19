@@ -3180,8 +3180,9 @@ def _redact_turn_contents(
     with no ``_CAPTURE_TURN_CAP`` in front of it. That is a deliberate trade
     and not an oversight: the owner's ruling on #14936 is "piece it, discard
     nothing", the downstream bound is per PIECE
-    (``extract_session_v2``'s ``piece_chars``, floor 500, floored again at the
-    splitter), and clipping the body here would throw away document text before
+    (``extract_session_v2``'s ``piece_tokens``, default 1,500 estimated
+    tokens, floored again at the splitter; ``piece_chars`` remains a legacy
+    optional override), and clipping the body here would throw away document text before
     the splitter ever saw it — a silent loss to buy CPU the ruling refuses to
     buy. The bound this path therefore has is "one scan of the document the
     caller handed in", which is honest for a direct caller and NOT a size bound:
@@ -28111,7 +28112,7 @@ class TortoiseSDK:
         force_reextract: bool = False,
         document_fingerprint: bool | None = None,
         extract_mode: str = "session",
-        piece_chars: int = 6000,
+        piece_chars: int | None = None,
         source_url: str | None = None,
         model_override: object = None,
         token_budget: int | None = None,
@@ -28166,7 +28167,8 @@ class TortoiseSDK:
         #14936: ``extract_mode`` / ``piece_chars`` are the DOCUMENT front, threaded
         straight through to ``extract_session_v2`` — ``"session"`` (the default)
         is every existing caller's behaviour unchanged, ``"document"`` cuts a
-        prose document into length-bounded pieces, maps each piece directly (no
+        prose document into pieces (#16916: token-budget default; an explicit
+        ``piece_chars`` keeps the legacy character bound), maps each piece directly (no
         S1 narrative) and merges the pieces' lists. It is a keyword with a
         default on purpose: this method has callers on both capture lanes, and a
         mode is a caller's choice, never something inferred here.
@@ -28409,8 +28411,9 @@ class TortoiseSDK:
         #
         # #14936: In document mode, `clip_content=False` keeps role coercion
         # + capping (#5445/#5775) and content coercion active while leaving the
-        # document body unclipped so `_split_document_pieces` (`piece_chars`,
-        # default 6,000) receives documents >5,000 chars intact.
+        # document body unclipped so `_split_document_pieces` (#16916: token
+        # budget default; explicit `piece_chars` keeps the legacy char bound)
+        # receives documents >5,000 chars intact.
         conversation = _capture_turn_window(
             conversation, clip_content=(extract_mode != "document"))
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
@@ -84095,7 +84098,7 @@ class TortoiseSDK:
         topics: list[str] | None = None,
         summary: str | None = None,
         point_model: object = None,
-        piece_chars: int = 6000,
+        piece_chars: int | None = None,
         token_budget: int | None = None,
         on_usage=None,
     ) -> dict:

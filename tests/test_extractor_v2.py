@@ -321,10 +321,13 @@ class TestMasterList:
 
 class TestChunker:
     def test_splits_contiguous(self):
+        # #16916: the token budget is far below 7 tiny turns, so the fixed
+        # target acts as the max-turns guardrail and the min-turns guardrail
+        # absorbs the 1-turn tail into the previous chunk.
         edus = [{"index": i, "role": "user", "text": f"t{i}"}
                 for i in range(7)]
         chunks = v2.chunk_transcript(edus, target=3)
-        assert [len(c) for c in chunks] == [3, 3, 1]
+        assert [len(c) for c in chunks] == [3, 4]
         assert chunks[1][0]["index"] == 3
 
     def test_target_validation(self):
