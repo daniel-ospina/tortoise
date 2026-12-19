@@ -748,6 +748,7 @@ def registered_source_types() -> frozenset[str]:
 # reserved — a namespace is a lowercase word, a different question).
 KIND_OWNER_AXES: dict[str, frozenset[str]] = {
     **CANONICAL_KINDS,
+    "objectKinds": CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS,
     "actionKinds": CANONICAL_ACTION_KINDS,
 }
 

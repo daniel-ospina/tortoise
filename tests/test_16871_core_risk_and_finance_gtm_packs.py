@@ -149,3 +149,21 @@ def test_new_pack_manifests_carry_no_vendor_names_or_crm():
         assert not banned.search(text), (
             f"packs/{pack_dir}/manifest.yaml names a managed provider or CRM"
         )
+
+
+def test_core_risk_and_budget_owned_in_domain_loader_owner_axes_and_retype():
+    from tortoise import domain_loader, pack_registry, retype
+
+    obj_known = domain_loader.known_kinds("objectKind")
+    assert "risk" in obj_known
+    assert "budget" in obj_known
+    assert domain_loader.kind_is_known("risk", "objectKind")
+    assert domain_loader.kind_is_known("core:risk", "objectKind")
+    assert domain_loader.kind_is_known("budget", "objectKind")
+
+    assert "objectKinds" in pack_registry.canonical_kind_axes("risk")
+    assert "objectKinds" in pack_registry.canonical_kind_axes("budget")
+
+    retype_obj = retype.kind_vocab()["Object"]
+    assert "risk" in retype_obj
+    assert "budget" in retype_obj
