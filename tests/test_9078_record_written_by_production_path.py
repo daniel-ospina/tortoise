@@ -635,6 +635,10 @@ RECORD_REAPPLY_EXCLUDED: dict[str, str] = {
         "index only — no column, refusal or policy; a container without it is slower, not wrong",
     "20261216030001_record_journal_recorded_indexes.sql":
         "index only — no column, refusal or policy; a container without it is slower, not wrong",
+    # #16861 partial Session lifecycle indexes on `public.journal_event` for
+    # `_session_allow_new_sql` / `_session_replay_ok_sql`.
+    "20261219000000_record_journal_session_lifecycle_index.sql":
+        "index only — no column, refusal or policy; a container without it is slower, not wrong",
 }
 
 #: The minimum Supabase-shaped substrate the record migrations need: the three
