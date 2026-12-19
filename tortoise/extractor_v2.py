@@ -4248,7 +4248,8 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             "RETURN p.id, collect(DISTINCT o.name), p.when, p.createdAt, "
             "collect(DISTINCT o.id), collect(DISTINCT s.id), "
             "collect(DISTINCT s.name), p.extractedFrom, p.provenanceSource, "
-            "collect(DISTINCT src.url)",
+            "collect(DISTINCT src.id), collect(DISTINCT src.url), "
+            "collect(DISTINCT src.urlAliases)",
             params={"ids": ids}).result_set
     except Exception as e:  # noqa: BLE001, RUF100 — enrichment is best-effort
         return f"{type(e).__name__}: {e}"
@@ -4293,18 +4294,27 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         # `_fts_rows` carries `{id, content, kind}` only — without this read
         # `_extract_source_identity(prior)` was always `""` and the policy
         # checks in `execute_embed`/`classify_consolidation` were inert on the
-        # shipped path. Exactly ONE distinct source is stated: an ambiguous
-        # provenance (several Sources) stays unstated rather than guessing.
-        _srcs = [str(u) for u in (row[9] if len(row) > 9 and row[9] else ()) if u]
-        if not _srcs:
-            for _idx in (7, 8):
-                _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
-                if _val:
-                    _srcs = [_val]
-                    break
-        _srcs = list(dict.fromkeys(_srcs))
-        if len(_srcs) == 1:
-            p["source_ref"] = _srcs[0]
+        # shipped path. `source_identities` is the Source's alias set (id, url,
+        # urlAliases) plus the point's own scalar refs, so a document's id and
+        # url compare as ONE party; `source_ref` is the readable first one.
+        _ids: list[str] = []
+        for _col in (10, 9):
+            if len(row) > _col and row[_col]:
+                _ids.extend(str(u) for u in row[_col] if u)
+        if len(row) > 11 and row[11]:
+            for _aliases in row[11]:
+                if isinstance(_aliases, (list, tuple)):
+                    _ids.extend(str(a) for a in _aliases if a)
+                elif _aliases:
+                    _ids.append(str(_aliases))
+        for _idx in (7, 8):
+            _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
+            if _val:
+                _ids.append(_val)
+        _ids = list(dict.fromkeys(_ids))
+        if _ids:
+            p["source_identities"] = _ids
+            p["source_ref"] = _ids[0]
     return None
 
 
@@ -10626,44 +10636,59 @@ def _date_is_later_or_undated(current_date: str | None, prior: dict) -> bool:
     return True
 
 
-def _party_source_identity(row: object) -> str:
-    """The source identity on ``row`` only when it names a PARTY.
+def _party_source_identities(row: object) -> set[str]:
+    """The PARTY identities ``row`` states (documents / sources of record).
 
     Decision A (#14198) / #14924: a session identifier alone establishes neither
     a shared speaker nor a different one, so a capture's ``session:<id>`` /
-    ``session.md`` stamp never establishes a source DIFFERENCE. The graph's own
-    provenance for captured points is the session Source (`hosted_api` maps the
-    payload basename to ``session:<id>``), so without this filter every
-    cross-session comparison would read as cross-source and no explicit
-    reversal across sessions could supersede.
+    ``session.md`` stamp is NOT a party identity — stripping it keeps every
+    cross-session comparison from reading as cross-source. ``source_identities``
+    is the graph Source's alias set (`_enrich_point_priors`), so one document's
+    id, url and aliases resolve to the same party.
     """
+    raw: list[str] = []
     if isinstance(row, str):
-        src = row.strip()
+        raw = [row]
     elif isinstance(row, Mapping):
-        src = _extract_source_identity(row)
-    else:
-        src = ""
-    if not src:
-        return ""
-    low = src.casefold()
-    if low == "session.md" or low.startswith("session:"):
-        return ""
-    return src
+        for key in _PROVENANCE_KEYS:
+            cleaned = _clean_source_identity(row.get(key))
+            if cleaned:
+                raw.append(cleaned)
+        ids = row.get("source_identities")
+        if isinstance(ids, (list, tuple, set, frozenset)):
+            raw.extend(str(i) for i in ids if i)
+    out: set[str] = set()
+    for value in raw:
+        text = str(value).strip()
+        if not text:
+            continue
+        low = text.casefold()
+        if low == "session.md" or low.startswith("session:"):
+            continue
+        out.add(text)
+    return out
 
 
-def _same_origin_source(new_item: object, prior: object) -> bool:
+def _same_origin_source(new_item: object, prior: object, *,
+                       multi_source: bool = False) -> bool:
     """Both sides state the same origin, or no difference is established.
 
     Decision A (#14198) / #14924: one party never replaces another's account.
-    A source stated on only ONE side is not proof of sameness either — the
-    fail-safe `connection_dispatch._same_source` applies, so a stated side
-    against an unstated one refuses rather than assuming agreement.
+    When BOTH sides state a party identity, any shared identity (a Source's id,
+    url or alias) is the same origin and a disjoint pair refuses. When only ONE
+    side states one — the normal shape for a graph prior whose document
+    provenance was never recorded — no difference is established and the pair
+    is not refused; only a multi-source batch's both-unstated pair refuses (the
+    fail-safe `connection_dispatch._same_source` applies to its in-batch stamp,
+    where both sides DO state an identity).
     """
-    src_new = _party_source_identity(new_item)
-    src_old = _party_source_identity(prior)
-    if src_new or src_old:
-        return bool(src_new and src_old and src_new == src_old)
-    return True
+    new_ids = _party_source_identities(new_item)
+    old_ids = _party_source_identities(prior)
+    if new_ids and old_ids:
+        return bool(new_ids & old_ids)
+    if new_ids or old_ids:
+        return True
+    return not multi_source
 
 
 def _value_family(value: object) -> tuple[str | None, str]:
@@ -10717,6 +10742,10 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
         return False
     if _norm(cand) == _norm(old):
         return True
+    # A changed polarity is a reversal, not a restatement: "…is no longer 30
+    # days" negates the prior value it repeats.
+    if _negation_markers(cand) != _negation_markers(old):
+        return False
     prior_bindings = set(_value_bindings(old))
     if not prior_bindings:
         return False
@@ -10726,6 +10755,16 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
     if not prior_values <= cand_values:
         return False
     prior_units = {v: _value_context_unit(old, v) for v in prior_values}
+    # The same quantity under a DIFFERENT unit is a change ("100 per month" →
+    # "100 per year"). One side omitting the unit stays the tolerance the rest
+    # of the engine applies (`_value_identity_matches`).
+    for value in prior_values:
+        old_family = prior_units.get(value)
+        if old_family is None:
+            continue
+        new_family = _value_context_unit(cand, value)
+        if new_family is not None and new_family != old_family:
+            return False
     # A NEW value of the SAME KIND is a change, not a repeat: "14 days … now 30
     # days", "7 days, not 14 days" and "100 per month … 120 per month" all
     # restate the prior beside a different quantity of the same kind. A bare
@@ -13938,7 +13977,8 @@ def _noop_fold_difference(old_content: str, content: str) -> str | None:
 def classify_consolidation(point: dict, priors: list[dict], *,
                            entity_mentions: list[str] | None = None,
                            current_date: str | None = None,
-                           merge_flagged: bool = False) -> DecisionRecord:
+                           merge_flagged: bool = False,
+                           multi_source: bool = False) -> DecisionRecord:
     """D1: the consolidation classifier (no LLM, no graph I/O).
 
     Maps (candidate point + S3-retrieved priors + entity/attribute context) to
@@ -14118,7 +14158,7 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         priors_scanned += 1
         # 2) UPDATE — priority over NOOP
         if (gate and later and value_differs and not identity
-                and _same_origin_source(point, p)):
+                and _same_origin_source(point, p, multi_source=multi_source)):
             band_ok = ov >= REVISES_MIN_OVERLAP
             contradiction = _fact_value_contradiction(
                 content, mentions, p, when=current_date)
@@ -17098,6 +17138,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             # `name`.
             merge_flagged=bool(_merge_verdict_keys(
                 str(p.get("name") or _raw_content).strip()) & merge_flagged),
+            multi_source=bool(embed_list.get("_multi_source")),
             current_date=when_valid or session_date)
         # #15428: the decision RECORD — see `consolidation_decisions` above. One
         # row per adjudicated candidate, whichever way it went (ADD included: a
@@ -17323,19 +17364,14 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"point supersedes={ref[:60]!r} repeats prior {old_id[:20]!r} "
                 "— skipped (a repeat is not an explicit reversal)")
             continue
-        _src_new = _party_source_identity(sr.get("source") or "")
-        _src_old = _party_source_identity(prior)
-        # #14924 fail-safe (the `connection_dispatch._same_source` rule): a
-        # source stated on only ONE side is not proof of sameness, so a
-        # stated side against an unstated one refuses too. Only BOTH unstated
-        # can take the one-capture assumption — and not in a multi-source batch.
-        if ((_src_new or _src_old) and not (
-                _src_new and _src_old and _src_new == _src_old)) or (
+        _src_new = _party_source_identities(sr.get("source") or "")
+        _src_old = _party_source_identities(prior)
+        if ((_src_new and _src_old and not (_src_new & _src_old)) or (
                 not _src_new and not _src_old
-                and bool(embed_list.get("_multi_source"))):
+                and bool(embed_list.get("_multi_source")))):
             warnings.append(
                 f"point supersedes={ref[:60]!r} is across different sources "
-                f"({_src_new!r} vs {_src_old!r}) — supersession refused "
+                f"({sorted(_src_new)} vs {sorted(_src_old)}) — supersession refused "
                 "(#14924); competing evidence kept")
             _refused_supersede_conflicts.append((pid, old_id))
             continue
@@ -17367,15 +17403,15 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "connection dispatch: a state-change pair repeats the same "
                 "value — skipped (a repeat is not an explicit reversal)")
             continue
-        _osrc = _point_source_by_norm.get(_old_c, "")
-        _nsrc = _point_source_by_norm.get(_new_c, "")
-        if ((_osrc and _nsrc and _osrc != _nsrc) or (
+        _osrc = _party_source_identities(_point_source_by_norm.get(_old_c, ""))
+        _nsrc = _party_source_identities(_point_source_by_norm.get(_new_c, ""))
+        if ((_osrc and _nsrc and not (_osrc & _nsrc)) or (
                 not _osrc and not _nsrc
                 and bool(embed_list.get("_multi_source")))):
             warnings.append(
                 "connection dispatch: state-change pair across different "
-                f"sources ({_osrc!r} vs {_nsrc!r}) — supersession refused "
-                "(#14924); competing evidence kept")
+                f"sources ({sorted(_osrc)} vs {sorted(_nsrc)}) — supersession "
+                "refused (#14924); competing evidence kept")
             _old_id = _payload_id_by_norm.get(_old_c, "")
             _new_id = _payload_id_by_norm.get(_new_c, "")
             if _old_id and _new_id and _old_id != _new_id:

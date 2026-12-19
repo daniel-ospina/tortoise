@@ -549,6 +549,7 @@ def resolve_claim(
     entity_mentions: Sequence[str] | None = None,
     current_date: str | None = None,
     merge_flagged: bool = False,
+    multi_source: bool = False,
     prior_sources: Mapping[str, Sequence[str] | frozenset[str]] | None = None,
     source: str | None = None,
     key: str | None = None,
@@ -634,6 +635,7 @@ def resolve_claim(
         entity_mentions=list(entity_mentions or ()),
         current_date=current_date,
         merge_flagged=merge_flagged,
+        multi_source=multi_source,
     )
     if record.decision == "NOOP" and not (
         mode is CallerMode.AUTHORED
