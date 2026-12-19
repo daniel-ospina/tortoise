@@ -1706,8 +1706,8 @@ def test_recovered_tenant_drain_resolves_current_limits_and_passes_gate(
     _saturated(monkeypatch)
     asyncio.run(ha.capture_session(_body(3), None, _org()))
     monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
-    free = {k: v for k, v in paid.items() if k != "max_graph_storage_mb"}
-    free.update({"tier": "free", "max_points": 10000})
+    free = {k: v for k, v in paid.items() if k != "max_graph_storage_mb"} | {
+        "tier": "free", "max_points": 10000}
     monkeypatch.setattr(ha, "_resolve_org_limits_off_loop",
                         lambda org_id: _resolved(org_id, free, resolved_calls))
     asyncio.run(ha._capture_intake_drain(recovered, None, "org_1:None"))
