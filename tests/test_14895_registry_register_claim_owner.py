@@ -308,3 +308,87 @@ def test_security_negative_controls(reg_env):
     assert r.status_code == 402, (r.status_code, r.text)
     rows = _memberships(second_org)
     assert len(rows) == 1 and str(rows[0][0]).startswith("reg-"), rows
+
+
+def test_email_verified_non_true_and_auth_header_variants_fail_closed(reg_env):
+    """#14895 r2 P1/P2: present non-True email_verified and non-Bearer auth fail closed."""
+    client = reg_env.client
+
+    for hdr in ("", "   ", "Basic dXNlcjpwYXNz", "Bearer", "bearer tok"):
+        bad_email = f"hdr-14895-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+        r = client.post(
+            "/v1/register",
+            json={"email": bad_email, "password": "password-12345"},
+            headers={"Authorization": hdr},
+        )
+        assert r.status_code == 401, (hdr, r.status_code, r.text)
+        assert _team_by_email(bad_email) == []
+
+    target_email = f"ev-14895-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+    r = _register(client, target_email)
+    assert r.status_code == 200, r.text
+    target_org, target_key = r.json()["org_id"], r.json()["api_key"]
+    now = int(time.time())
+    for bad_ev in ("false", 0, "", None):
+        raw_tok = jwt_utils.mint_es256_token(reg_env.private_key, _KID, {
+            "iss": _ISSUER, "aud": "authenticated", "sub": str(uuid.uuid4()),
+            "email": target_email, "email_verified": bad_ev,
+            "app_metadata": {"providers": ["email"]},
+            "iat": now, "exp": now + 3600,
+        }, iss=_ISSUER)
+        r = _claim(client, raw_tok, target_key)
+        assert r.status_code == 403, (bad_ev, r.status_code, r.text)
+    rows = _memberships(target_org)
+    assert len(rows) == 1 and str(rows[0][0]).startswith("reg-"), rows
+
+
+def test_placeholder_collision_and_signed_in_register_cap_and_concurrent_claim(reg_env):
+    """#14895 r2 P1/P2: prefix collision, reserved sub, signed-in 409->402, concurrent claim."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = reg_env.client
+
+    for real_sub in ("reg-alice", "anon-bot"):
+        em = f"pfx-14895-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+        tok = reg_env.token(real_sub, email=em)
+        r = _register(client, em, token=tok)
+        assert r.status_code == 200, (real_sub, r.status_code, r.text)
+        org_key = r.json()["api_key"]
+        attacker_tok = reg_env.token(str(uuid.uuid4()), email="atk@e2e.premise-labs.dev")
+        st = _claim_status(client, attacker_tok, org_key)
+        assert st.status_code == 200 and st.json() == {"claimable": False}, st.text
+        cl = _claim(client, attacker_tok, org_key)
+        assert cl.status_code == 409, (real_sub, cl.status_code, cl.text)
+
+    unclaimed_em = f"resv-target-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+    r = _register(client, unclaimed_em)
+    assert r.status_code == 200, r.text
+    unclaimed_key = r.json()["api_key"]
+    for reserved_sub in ("reg-0123456789ab", "anon-0123456789ab"):
+        rtok = reg_env.token(reserved_sub, email=f"{reserved_sub}@e2e.premise-labs.dev")
+        rr = _register(client, f"r-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev", token=rtok)
+        assert rr.status_code == 403, (reserved_sub, rr.status_code, rr.text)
+        cr = _claim(client, rtok, unclaimed_key)
+        assert cr.status_code == 403, (reserved_sub, cr.status_code, cr.text)
+
+    cap_uid = str(uuid.uuid4())
+    cap_em = f"regcap-14895-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+    cap_tok = reg_env.token(cap_uid, email=cap_em)
+    assert _register(client, cap_em, token=cap_tok).status_code == 200
+    assert _register(client, cap_em, token=cap_tok).status_code == 409
+    fresh_em = f"regcap2-14895-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+    r402 = _register(client, fresh_em, token=cap_tok)
+    assert r402.status_code == 402, (r402.status_code, r402.text)
+
+    race_em = f"race-14895-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+    r = _register(client, race_em)
+    assert r.status_code == 200, r.text
+    race_org, race_key = r.json()["org_id"], r.json()["api_key"]
+    tok_a = reg_env.token(str(uuid.uuid4()), email="race-a@e2e.premise-labs.dev")
+    tok_b = reg_env.token(str(uuid.uuid4()), email="race-b@e2e.premise-labs.dev")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_a = pool.submit(_claim, client, tok_a, race_key)
+        f_b = pool.submit(_claim, client, tok_b, race_key)
+        codes = sorted([f_a.result().status_code, f_b.result().status_code])
+    assert codes == [200, 409], codes
+    assert len(_memberships(race_org)) == 1

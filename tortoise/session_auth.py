@@ -687,7 +687,7 @@ async def verify_session_jwt(request: Request) -> dict:
         # email is confirmed, so it reads the JWKS-verified JWT's own
         # `email_verified` claim (rejecting an explicit False fail-closed).
         # Additive key; absent on tokens that do not carry it.
-        "email_verified": claims.get("email_verified"),
+        "email_verified": ((claims["email_verified"] is True) if "email_verified" in claims else None),
     }
 
 

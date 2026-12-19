@@ -24859,6 +24859,8 @@ async def register_user(request: Request, response: Response):
         # registrations keep their existing deterministic reg- identity.
         _owner_lock: asyncio.Lock | None = None
         if session_user_id is not None:
+            if _is_placeholder_owner_id(session_user_id):
+                raise HTTPException(status_code=403, detail="Reserved owner identity")
             _owner_lock = _org_create_lock(session_user_id)
             await _owner_lock.acquire()
             try:
@@ -48726,7 +48728,11 @@ async def _gotrue_email_confirmed(request: Request) -> bool:
 # /v1/register (`reg-<sha256(email.lower())[:12]>`) and /v1/agent/signup
 # (`anon-<uuid hex12>`). An active owner membership on one of these prefixes
 # is an unclaimed registry org.
-_PLACEHOLDER_OWNER_PREFIXES = ("reg-", "anon-")
+_PLACEHOLDER_OWNER_RE = re.compile(r"^(?:reg|anon)-[0-9a-f]{12}$")
+
+
+def _is_placeholder_owner_id(user_id: object) -> bool:
+    return isinstance(user_id, str) and bool(_PLACEHOLDER_OWNER_RE.match(user_id))
 
 
 def _registry_org_is_unclaimed(rows: list[dict]) -> tuple[bool, str | None]:
@@ -48737,8 +48743,7 @@ def _registry_org_is_unclaimed(rows: list[dict]) -> tuple[bool, str | None]:
     owner set) means the org is already claimed (#14895 first-claim-wins).
     """
     owners = [r for r in rows if r.get("role") == "owner"]
-    if (len(owners) == 1 and isinstance(owners[0].get("user_id"), str)
-            and owners[0]["user_id"].startswith(_PLACEHOLDER_OWNER_PREFIXES)):
+    if len(owners) == 1 and _is_placeholder_owner_id(owners[0].get("user_id")):
         return True, owners[0]["user_id"]
     return False, None
 
@@ -48819,6 +48824,8 @@ async def claim_org(request: Request):
                 detail=("Your email is not verified — cannot claim an "
                         "anonymous organization. Verify your email and try again."),
             )
+        if _is_placeholder_owner_id(user_id):
+            raise HTTPException(status_code=403, detail="Reserved owner identity")
 
     # 3. pasted key — the key-possession anchor.
     try:
@@ -49101,7 +49108,10 @@ async def claim_status(request: Request):
             # Fail-closed (invalid/revoked/suspended key or outage).
             return {"claimable": False}
         org_id = org["org_id"]
-        rows = _org_members_sync(org_id)
+        try:
+            rows = _org_members_sync(org_id)
+        except Exception:
+            raise _control_plane_unavailable() from None
         unclaimed, _owner = _registry_org_is_unclaimed(rows)
         if unclaimed:
             return {"claimable": True, "org_id": org_id}
