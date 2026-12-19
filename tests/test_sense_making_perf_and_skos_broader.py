@@ -324,6 +324,7 @@ def test_relation_guards_skos_broader_accepts_descendant_and_reverse() -> None:
     )
     assert rev.outcome == REVERSED_PAIR
     assert rev.payload and rev.payload["rule"] == rg.RULE_REVERSED
+    assert "hasPart" in rev.payload["declaredBetweenTheseKinds"]
 
     # A pure declared= override stays pure (no registry broader expansion).
     declared = {"hasPart": (("product-strategy:market",

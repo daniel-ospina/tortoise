@@ -805,7 +805,11 @@ def _pair_matches(pairs: tuple[tuple[str, str], ...],
 def _predicates_between(declared: dict[str, tuple[tuple[str, str], ...]],
                         from_kind: str, to_kind: str,
                         from_label: str | None = None,
-                        to_label: str | None = None) -> list[str]:
+                        to_label: str | None = None,
+                        *,
+                        from_ancestors: frozenset[str] = frozenset(),
+                        to_ancestors: frozenset[str] = frozenset(),
+                        ) -> list[str]:
     """Every predicate the packs declare between these two kinds, ANY orientation.
 
     The actionable half of a redirect without the semantic guess: the reply can
@@ -817,10 +821,10 @@ def _predicates_between(declared: dict[str, tuple[tuple[str, str], ...]],
     out: list[str] = []
     for predicate, pairs in declared.items():
         for one, two in pairs:
-            forward = (_kind_equivalent(from_kind, one, from_label)
-                       and _kind_equivalent(to_kind, two, to_label))
-            reverse = (_kind_equivalent(from_kind, two, from_label)
-                       and _kind_equivalent(to_kind, one, to_label))
+            forward = (_endpoint_matches(from_kind, one, from_label, from_ancestors)
+                       and _endpoint_matches(to_kind, two, to_label, to_ancestors))
+            reverse = (_endpoint_matches(from_kind, two, from_label, from_ancestors)
+                       and _endpoint_matches(to_kind, one, to_label, to_ancestors))
             if forward or reverse:
                 out.append(predicate)
                 break
@@ -1095,8 +1099,9 @@ def relation_pair_verdict(
     outcome = REVERSED_PAIR if reversed_match is not None else UNDECLARED_PAIR
     rule = RULE_REVERSED if outcome == REVERSED_PAIR else RULE_UNDECLARED
     declared_for = [{"fromKind": one, "toKind": two} for one, two in pairs]
-    between = _predicates_between(declared, from_kind, to_kind, from_label,
-                                  to_label)
+    between = _predicates_between(
+        declared, from_kind, to_kind, from_label, to_label,
+        from_ancestors=from_ancestors, to_ancestors=to_ancestors)
     payload = {
         "outcome": outcome,
         "predicate": canonical,
