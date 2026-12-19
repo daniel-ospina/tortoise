@@ -62,9 +62,11 @@ export type TokenResult =
       reason: "no_session";
       /**
        * Positive evidence that THIS lookup found the session row absent,
-       * revoked, or expired locally. Internal only — never serialize this into
-       * a response body. A provider-rejected refresh keeps `reason:
-       * "no_session"` without this marker because the local row is still live.
+       * revoked, or expired locally, or positively revoked it after the
+       * provider rejected its refresh token. Internal only — never serialize
+       * this into a response body. When a provider rejection could not be
+       * persisted to D1, the marker is omitted so the existing clearCookie
+       * safety net stays intact.
        */
       localInvalid?: true;
     }
@@ -215,6 +217,74 @@ async function refreshAndPersist(
     // infrastructure — classifying those as dead signs every user out during an
     // outage, which is the #3485 class.
     if (isRefreshTokenDead(refreshed.status, refreshed.error)) {
+      // The provider definitively rejected the refresh token. Revoke the local
+      // row with a CAS on the exact token this attempt spent, so a later
+      // provider outage cannot resurrect the former user (#16270).
+      let res: { meta?: { changes?: number } };
+      try {
+        res = await env.SESSIONS.prepare(
+          "UPDATE sessions SET revoked = 1, access_token = NULL, access_token_expires_at = NULL " +
+            "WHERE handle = ?1 AND revoked = 0 AND refresh_token = ?2",
+        )
+          .bind(handle, row.refresh_token)
+          .run();
+      } catch {
+        // The revocation could not be persisted. Keep `localInvalid` unset so
+        // the existing clearCookie safety net stays intact.
+        return { ok: false, reason: "no_session" };
+      }
+
+      if ((res.meta?.changes ?? 0) > 0) {
+        // The local row is positively revoked, so a read-only check needs no
+        // cookie deletion to keep the session from being reused.
+        return { ok: false, reason: "no_session", localInvalid: true };
+      }
+
+      // The CAS matched no row: a concurrent caller may have won the refresh
+      // rotation before our stale invalid_grant arrived. Re-read rather than
+      // signing out a rotated session; only the winner's token is current.
+      let fresh: {
+        access_token: string | null;
+        access_token_expires_at: number | null;
+        refresh_token: string;
+      } | null;
+      try {
+        fresh = await env.SESSIONS.prepare(
+          "SELECT access_token, access_token_expires_at, refresh_token " +
+            "FROM sessions WHERE handle = ?1 AND revoked = 0",
+        )
+          .bind(handle)
+          .first<{
+            access_token: string | null;
+            access_token_expires_at: number | null;
+            refresh_token: string;
+          }>();
+      } catch {
+        // A store fault while re-reading may hide a winning rotation; answer
+        // retryable rather than sign out a session we cannot verify.
+        return { ok: false, reason: "unavailable" };
+      }
+
+      if (!fresh) {
+        // Absent or revoked between the CAS and the re-read: positively invalid.
+        return { ok: false, reason: "no_session", localInvalid: true };
+      }
+
+      if (fresh.refresh_token !== row.refresh_token) {
+        // A concurrent rotation won. Serve its token if it is still usable;
+        // otherwise report the retryable fault so the caller retries cleanly
+        // instead of signing out the rotated session.
+        const token = fresh.access_token;
+        const expires = fresh.access_token_expires_at;
+        if (token && expires !== null && expires - REFRESH_SKEW_MS > Date.now()) {
+          return { ok: true, accessToken: token };
+        }
+        return { ok: false, reason: "unavailable" };
+      }
+
+      // The row still carries the SAME rejected refresh token and the CAS did
+      // not match it; revocation was not persisted, so leave `localInvalid`
+      // unset and let the existing cookie-clearing safety net stay in force.
       return { ok: false, reason: "no_session" };
     }
     return { ok: false, reason: "unavailable" };
