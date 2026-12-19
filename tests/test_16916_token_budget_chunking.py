@@ -53,7 +53,7 @@ def test_dense_code_json_and_cjk_respect_the_token_budget_losslessly():
     for label, text in (("json", dense_json), ("code", dense_code),
                         ("cjk", dense_cjk)):
         budget = 300
-        edus = _edus(4, text_fn=lambda i, t=text: f"{label}-{i}: {t}")
+        edus = _edus(4, text_fn=lambda i, t=text, lbl=label: f"{lbl}-{i}: {t}")
         chunks = v2.chunk_transcript(edus, token_budget=budget)
         assert len(chunks) > 1, f"{label}: budget must bind"
         assert all(_chunk_tokens(c) <= budget for c in chunks), (
