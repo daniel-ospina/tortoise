@@ -161,23 +161,6 @@ ontology:
       - friction
       - bug
       - deployment
-  - slug: dev:risk
-    scheme: core:objectTypes
-    schemeRole: kind
-    prefLabel: Risk
-    altLabels:
-    - threat
-    - hazard
-    definition: An identified hazard, before it becomes an incident.
-    scopeNote: Technical or delivery risk directly under core:Object; distinct from realized core:Problem
-      items.
-    broader:
-    - core:Object
-    behavior:
-      altitude: ops
-      nearMisses:
-      - bug
-      - standard
   - slug: dev:architectureDoc
     scheme: core:documentGenres
     schemeRole: kind
@@ -404,7 +387,7 @@ ontology:
   - predicate: related
     mechanism: IMPL
     semantics: related
-    fromKind: dev:risk
+    fromKind: core:risk
     toKind: product-strategy:component
   - predicate: related
     mechanism: IMPL

@@ -1,0 +1,151 @@
+"""#16871 — core:risk promotion and composable finance/gtm domain packs.
+
+Behaviour-level coverage for Track C #3/#4:
+- `core:budget` remains in `core:objectTypes` (preserved in Core).
+- `core:risk` is a core:objectTypes concept directly under core:Object, and
+  `dev:risk` stays a backward-compatible read alias with no duplicate concept.
+- `packs/finance/manifest.yaml` and `packs/gtm/manifest.yaml` load cleanly via
+  the pack registry, with their concepts and relations wired as declared.
+- No managed-provider names or hardcoded "CRM" appear in the new pack manifests.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from tortoise.pack_registry import PackRegistry, default_packs_dir
+from tortoise.skos_kind_resolver import SCHEME_IDS, resolve_kind_concept_id
+from tortoise.skos_type_seeder import build_type_scheme_seed_events
+from tortoise.value_extractor import _clear_kind_spec_cache, compile_kind_index_spec
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PACKS_DIR = REPO_ROOT / "packs"
+
+
+def _registry() -> PackRegistry:
+    reg = PackRegistry(default_packs_dir())
+    loaded = reg.load_all()
+    assert loaded == 9, reg.errors
+    assert reg.errors == {}, reg.errors
+    assert reg.unresolved_refs == {}, reg.unresolved_refs
+    return reg
+
+
+def test_core_budget_and_core_risk_resolve_under_core_object_with_dev_risk_alias():
+    reg = _registry()
+    cache = reg.concept_cache
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+
+    # core:budget is preserved in Core, directly under core:Object.
+    budget = cache.get_concept(cache.resolve_by_label("core:budget", scheme_id=obj_scheme)[0].id)
+    assert budget is not None and budget.status == "live"
+    obj_id = cache.resolve_by_label("core:Object", scheme_id=obj_scheme)[0].id
+    assert obj_id in cache._broader.get(budget.id, ())
+
+    # core:risk is promoted directly under core:Object, with dev:risk as a read alias.
+    risk_hits = cache.resolve_by_label("core:risk", scheme_id=obj_scheme)
+    assert risk_hits and risk_hits[0].slug == "core:risk"
+    risk = cache.get_concept(risk_hits[0].id)
+    assert risk is not None and risk.status == "live"
+    assert obj_id in cache._broader.get(risk.id, ())
+    assert "dev:risk" in risk.alt_labels
+    assert cache.get_concept(risk.id) is not None
+    # The retired pack spelling is not a second Concept (zero collision).
+    dev_risk_slug_hits = [
+        c for c in cache._concepts.values() if c.slug == "dev:risk"
+    ]
+    assert dev_risk_slug_hits == []
+    assert resolve_kind_concept_id("dev:risk", table="object") == risk.id
+    assert resolve_kind_concept_id("core:risk", table="object") == risk.id
+    assert resolve_kind_concept_id("risk", table="object") == risk.id
+
+    # Read paths treat risk / core:risk / dev:risk as one compatible kind.
+    read_bare = set(reg.read_filter_kinds("risk"))
+    read_core = set(reg.read_filter_kinds("core:risk"))
+    read_dev = set(reg.read_filter_kinds("dev:risk"))
+    assert read_bare == read_core == read_dev
+    assert {"risk", "core:risk", "dev:risk"} <= read_bare
+    assert {"core:risk", "core:Object"} <= set(reg.expand_kind("dev:risk"))
+
+    # The dev pack no longer owns risk; the alias is supplied by Core.
+    dev = reg.get_pack("dev")
+    assert dev is not None
+    assert "risk" not in dev.object_kinds
+    assert "risk" not in dev.kind_defs
+
+    # The extractor write gate admits core:risk (and its alias) so a
+    # classifier-assigned risk is not repaired to core:other.
+    from tortoise import extractor_v2 as v2
+
+    master = v2.build_master_list()
+    forms = {f.lower() for f in v2._object_kind_forms(master)}
+    assert {"risk", "core:risk", "dev:risk"} <= forms
+    assert "core:risk" in v2.master_kind_forms(master)
+    assert v2._minted_kind_report(
+        {"entities": [{"name": "Delivery risk", "kind": "core:risk"}]},
+        master,
+    ) == []
+
+
+def test_finance_and_gtm_packs_compile_and_load_with_their_concepts_and_relations():
+    reg = _registry()
+    cache = reg.concept_cache
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+
+    finance = reg.get_pack("finance")
+    gtm = reg.get_pack("gtm")
+    assert finance is not None and gtm is not None
+    assert finance.tier == "free" and gtm.tier == "free"
+
+    revenue = cache.resolve_by_label("finance:revenueStream", scheme_id=obj_scheme)
+    assert revenue and revenue[0].slug == "finance:revenueStream"
+    obj_id = cache.resolve_by_label("core:Object", scheme_id=obj_scheme)[0].id
+    assert obj_id in cache._broader.get(revenue[0].id, ())
+    assert obj_id in cache._broader.get(
+        cache.resolve_by_label("core:risk", scheme_id=obj_scheme)[0].id, ()
+    )
+
+    deal = cache.resolve_by_label("gtm:deal", scheme_id=obj_scheme)
+    assert deal and deal[0].slug == "gtm:deal"
+    agreement = cache.resolve_by_label("core:agreement", scheme_id=obj_scheme)[0]
+    assert agreement.id in cache._broader.get(deal[0].id, ())
+
+    icp = cache.resolve_by_label("gtm:icp", scheme_id=obj_scheme)
+    assert icp and icp[0].slug == "gtm:icp"
+    segment = cache.resolve_by_label("product-strategy:customerSegment", scheme_id=obj_scheme)[0]
+    assert segment.id in cache._broader.get(icp[0].id, ())
+
+    finance_relations = {
+        (r["predicate"], r["fromKind"], r["toKind"]) for r in finance.relations
+    }
+    assert ("measuredBy", "finance:revenueStream", "core:indicator") in finance_relations
+    assert ("hasTarget", "finance:revenueStream", "core:target") in finance_relations
+    assert gtm.relations, "gtm pack declares its deal relation"
+
+    # Seed events carry the new concepts and their broader links.
+    events = build_type_scheme_seed_events(packs_dir=PACKS_DIR)
+    created = {e.get("slug") for e in events if e.get("type") == "ConceptCreated"}
+    assert {"core:risk", "finance:revenueStream", "gtm:deal", "gtm:icp"} <= created
+
+    # The classifier candidate set carries core:risk and the new pack kinds.
+    _clear_kind_spec_cache()
+    spec = compile_kind_index_spec(PACKS_DIR)
+    assert spec["core:risk"]["section"] == "objects"
+    assert spec["finance:revenueStream"]["section"] == "objects"
+    assert spec["gtm:deal"]["section"] == "objects"
+    assert spec["gtm:icp"]["section"] == "objects"
+
+
+def test_new_pack_manifests_carry_no_vendor_names_or_crm():
+    banned = re.compile(
+        r"\b(stripe|attio|posthog|salesforce|hubspot|pipedrive|intercom|"
+        r"zendesk|shopify|braintree|adyen|paypal|marketo|zoho|crm)\b",
+        re.IGNORECASE,
+    )
+    for pack_dir in ("finance", "gtm"):
+        text = (PACKS_DIR / pack_dir / "manifest.yaml").read_text(encoding="utf-8")
+        # The manifest itself is the contract; no hidden match in prose either.
+        assert not banned.search(text), (
+            f"packs/{pack_dir}/manifest.yaml names a managed provider or CRM"
+        )

@@ -249,9 +249,18 @@ CANONICAL_KINDS = {
 # Alias of VALID_ENTITY_TYPES (review P2, PR #978) — one source of truth.
 CORE_ENTITY_TYPES = VALID_ENTITY_TYPES
 
+#: Additional core:objectTypes SKOS concepts seeded alongside the §5 object
+#: vocabulary (docs/ONTOLOGY.md "Additional core:objectTypes SKOS concepts").
+#: `core:budget` is preserved in Core by the Track C #3/#4 decision; `core:risk`
+#: is promoted from the dev pack (#16871) with `dev:risk` as a read alias. They
+#: are core-owned kinds for pack-reference resolution and read expansion even
+#: though the §5 fenced object block does not list them.
+CORE_ADDITIONAL_OBJECT_KINDS = frozenset({"budget", "risk"})
+
 # Everything a bare kind reference may resolve to without a namespace.
 CORE_KINDS = (
-    CANONICAL_OBJECT_KINDS | CANONICAL_EVENT_KINDS | CANONICAL_POINT_KINDS
+    CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+    | CANONICAL_EVENT_KINDS | CANONICAL_POINT_KINDS
     | CANONICAL_DOCUMENT_KINDS | CANONICAL_ACTION_KINDS | CORE_ENTITY_TYPES
 )
 
@@ -622,6 +631,13 @@ LEGACY_KIND_ALIASES: dict[str, tuple[str, ...]] = {
     # NARROWER through one spelling.
     "rule": ("agent-ops:rule",),
     "core:rule": ("agent-ops:rule",),
+    # #16871 (Track C) — `risk` is promoted to a core:objectTypes concept directly
+    # under core:Object, and `dev:risk` is retired into it as a read alias. Both
+    # current spellings carry the retired spelling, for the same load-bearing
+    # reason as `rule` above: a stored `dev:risk` row must stay readable from
+    # either core spelling, and the two core spellings must answer equally wide.
+    "risk": ("dev:risk",),
+    "core:risk": ("dev:risk",),
 }
 
 # kindDefs value keys (R6 §3.1/§3.5)
@@ -5704,6 +5720,7 @@ class PackRegistry:
             all_canonical.extend(kind_set)
         all_canonical.extend(CORE_ENTITY_TYPES)
         all_canonical.extend(["budget", "spec"])
+        all_canonical.extend(sorted(CORE_ADDITIONAL_OBJECT_KINDS))
         for parent in all_canonical:
             if parent not in expansions:
                 expansions[parent] = [parent]

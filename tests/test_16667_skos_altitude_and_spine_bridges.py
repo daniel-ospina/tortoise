@@ -69,6 +69,7 @@ def test_skos_altitude_inheritance_custom_leaves_and_fail_closed_conflict():
         "core:indicator": "spine",
         "core:target": "spine",
         "core:rule": "spine",
+        "core:risk": "ops",
         "core:organization": "spine",  # inherited from core:Subject
         "core:decision": "spine",
         # Core Execution / Ops
@@ -95,6 +96,11 @@ def test_skos_altitude_inheritance_custom_leaves_and_fail_closed_conflict():
         "dev:bug": "ops",               # inherited from core:Problem
         "dev:code": "ops",
         "dev:incident": "ops",
+        "dev:risk": "ops",  # read alias of core:risk
+        # Finance / GTM (#16871)
+        "finance:revenueStream": "spine",
+        "gtm:deal": "spine",
+        "gtm:icp": "spine",
         # Marketing / PM / Venture / Portfolio
         "marketing:channel": "spine",
         "marketing:audience": "spine",

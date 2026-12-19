@@ -1531,9 +1531,9 @@ def _ontology_fenced(header: str) -> set[str]:
 
 @pytest.fixture(scope="module")
 def shipped() -> PackRegistry:
-    """The 7 shipped packs, loaded once."""
+    """The 9 shipped packs, loaded once."""
     registry = PackRegistry(str(PACKS_DIR))
-    assert registry.load_all() == 7, registry.errors
+    assert registry.load_all() == 9, registry.errors
     assert not registry.errors, registry.errors
     return registry
 

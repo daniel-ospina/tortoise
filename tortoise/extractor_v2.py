@@ -1264,6 +1264,11 @@ def master_kind_forms(master: dict) -> set[str]:
                     kinds.add(f"{ns}:{kind.lower()}")
             else:
                 kinds.add(key.lower())
+    # #16871: core:risk is a governed core:objectTypes concept (like
+    # core:budget, which `_object_kind_forms` admits separately) — it belongs
+    # to the closed core vocabulary even though it is not a §5 canonical tuple
+    # member; keep the minted-kind gate aligned with the classifier index.
+    kinds |= {"risk", "core:risk"}
     return kinds
 
 
@@ -1359,6 +1364,13 @@ _PACK_TRIGGERS = {
     # matches).
     "portfolio:": ("portfolio", "investment mandate", "investment policy",
                    "investment guidelines"),
+    # #16871: the composable finance and gtm packs carry trigger entries so
+    # compact-mode story selection gates them like every other shipped pack
+    # instead of injecting them whole into every prompt (the fail-open fallback).
+    "finance:": ("finance", "revenue", "revenue stream", "invoice",
+                 "pricing", "margin", "cash flow", "forecast"),
+    "gtm:": ("go-to-market", "go to market", "gtm", "deal", "sales",
+              "pipeline", "win rate", "quota", "ideal customer profile"),
     "agent-ops:": ("standard operating", "protocol", "token acknowledgement",
                     "destructive action", "policy", "standing rule"),
     # NOTE (#2031): the legacy "epistemic-team:" entry was removed — it
@@ -14823,8 +14835,10 @@ def _object_kind_forms(master: dict) -> set[str]:
     forms = master_kind_forms(master)
     # Phase 3 (#15783): core:budget is a governed Core Type Scheme object concept
     # and is always writable alongside core §5 kinds (core:spec lives in
-    # core:documentGenres rather than core:objectTypes).
-    forms |= {"budget", "core:budget"}
+    # core:documentGenres rather than core:objectTypes). #16871 promoted
+    # `core:risk` the same way, with `dev:risk` as its backward-compatible read
+    # alias, so both spellings are writable alongside core:budget.
+    forms |= {"budget", "core:budget", "risk", "core:risk", "dev:risk"}
     gate = _installed_pack_ns(master)
     pack_forms = _PACK_OBJECT_FORMS.get(gate)
     if pack_forms is None:

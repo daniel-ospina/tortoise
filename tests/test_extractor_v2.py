@@ -4392,6 +4392,16 @@ def _hand_built_master() -> dict:
                    "(theme → epic → issue → PR → deployment). Ephemeral: "
                    "issue/PR numbers, CI status, test counts, commit hashes, "
                    "tool workarounds, sprint mechanics.",
+            # #16871 — the finance and gtm composable packs' granularity,
+            # verbatim from their manifests.
+            "finance": "Durable: how revenue is generated and which goals, "
+                       "indicators, and targets measure each revenue stream. "
+                       "Ephemeral: individual invoices, payment dates, and "
+                       "accounting line items.",
+            "gtm": "Durable: commercial deal terms, the customer and offer a "
+                   "deal binds, and the profile of customers the offers target. "
+                   "Ephemeral: meeting scheduling, call notes, and pipeline "
+                   "mechanics.",
             "marketing": "Durable: campaign strategy — which "
                           "campaigns/channels/audiences are being pursued and "
                           "why, the positioning decisions, the reasoning, the "
@@ -4550,10 +4560,12 @@ class TestClassifyStage:
         assert points == {"statement"}
         # #15683 (owner ruling 2026-12-09): `dev:risk` moved pointKind → objectKind
         # — it is a hazard that is MANAGED, not a belief that is weighed — so it
-        # is classifiable now. `dev:technicalDebt` stays a point kind and so stays
-        # absent from the spec, which keeps the "point-only kinds are not
-        # classifiable" half of the pin alive rather than vacuous.
-        assert spec["dev:risk"]["section"] == "objects"
+        # is classifiable now. #16871 promoted it to core:risk (dev:risk is the
+        # read alias), so the classifiable entry is core:risk on the object axis.
+        # `dev:technicalDebt` stays a point kind and so stays absent from the
+        # spec, which keeps the "point-only kinds are not classifiable" half of
+        # the pin alive rather than vacuous.
+        assert spec["core:risk"]["section"] == "objects"
         assert "dev:technicalDebt" not in spec
 
     def test_flag_off_byte_identical_no_telemetry_growth(self, monkeypatch):

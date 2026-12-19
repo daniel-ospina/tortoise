@@ -221,7 +221,7 @@ class TestCompileValueBriefGating:
         # chain, and `agent-ops:ruleRevised` still reaches the classifier index.
         assert _brief_namespaces(brief) == {
             DEV, MARKETING, "product-strategy", "pm", "venture",
-            "portfolio",
+            "portfolio", "finance", "gtm",
         }, "the default brief must still compile the whole catalog"
 
     def test_explicit_none_is_byte_identical_to_the_default(self):
@@ -247,6 +247,7 @@ class TestCompileValueBriefGating:
         empty_gate = compile_value_brief(installed_namespaces=frozenset())
         assert _brief_namespaces(default) == {
             DEV, MARKETING, "product-strategy", "pm", "venture", "portfolio",
+            "finance", "gtm",
         }, ("fixture: the ungated brief must be non-trivially populated "
             "(#14936: `agent-ops` mints no brief key — see the sibling test)")
         assert _brief_namespaces(empty_gate) == set(), \

@@ -513,6 +513,11 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # Contributes no COLUMN or table; listed for registry closure pinned by
     # `tests/test_9231_record_migrations_trigger.py`.
     "20261219000000_record_journal_session_lifecycle_index.sql",
+    # #16871 — forward-only redefinition of `_skos_resolve_legacy()` mapping
+    # `risk`/`dev:risk` to the promoted `core:risk` Concept and adding the
+    # finance/gtm composable pack kinds. Contributes no COLUMN or table;
+    # listed for the same registry closure.
+    "20261219010000_record_skos_legacy_kind_map_16871.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

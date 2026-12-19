@@ -59,12 +59,12 @@ def _cid(scheme_slug: str, concept_slug: str) -> str:
 OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
         "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
-        "rule", "budget", "indicator", "target", "goal", "outcome", "plan",
+        "rule", "risk", "budget", "indicator", "target", "goal", "outcome", "plan",
         "strategy", "skill", "tool", "user", "workflow", "other", "tag",
     )},
     **{f"core:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
         "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
-        "rule", "budget", "indicator", "target", "goal", "outcome", "plan",
+        "rule", "risk", "budget", "indicator", "target", "goal", "outcome", "plan",
         "strategy", "skill", "tool", "user", "workflow", "other", "tag",
     )},
     "product-strategy:workflow": _cid(CORE_OBJECT_TYPES_SCHEME, "core:workflow"),
@@ -75,17 +75,27 @@ OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     "product-strategy:competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
     # agent-ops:rule retired into core:rule (#14936); keep read-path alias
     "agent-ops:rule": _cid(CORE_OBJECT_TYPES_SCHEME, "core:rule"),
+    # dev:risk promoted into core:risk (#16871); keep read-path alias
+    "dev:risk": _cid(CORE_OBJECT_TYPES_SCHEME, "core:risk"),
     # dev
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"dev:{k}") for k in (
         "epic", "issue", "pullRequest", "bug", "technicalDebt",
-        "incident", "risk", "code", "infrastructure", "database",
+        "incident", "code", "infrastructure", "database",
         "api", "software", "doraMetric", "theme",
     )},
     **{f"dev:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"dev:{k}") for k in (
         "epic", "issue", "pullRequest", "bug", "technicalDebt",
-        "incident", "risk", "code", "infrastructure", "database",
+        "incident", "code", "infrastructure", "database",
         "api", "software", "doraMetric", "theme",
     )},
+    # finance (composable domain pack)
+    "revenueStream": _cid(CORE_OBJECT_TYPES_SCHEME, "finance:revenueStream"),
+    "finance:revenueStream": _cid(CORE_OBJECT_TYPES_SCHEME, "finance:revenueStream"),
+    # gtm (composable domain pack)
+    "deal": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:deal"),
+    "gtm:deal": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:deal"),
+    "icp": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:icp"),
+    "gtm:icp": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:icp"),
     # portfolio (investment-portfolio-manager)
     "mandate": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:mandate"),
     "portfolio:mandate": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:mandate"),

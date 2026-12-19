@@ -56,6 +56,9 @@ RESERVED_BRIEF_KEYS = frozenset({"memory_granularity", "pack_hints", "pack_refs"
 #: either form. Add a row here when promoting a kind whose pack carried a near-miss rubric.
 CORE_KIND_NEAR_MISSES: dict[str, tuple[str, ...]] = {
     "core:rule": ("core:standard",),
+    # #16871: `risk` was a dev pack kind (`dev:risk`, nearMisses bug/standard)
+    # before promotion; the pair lives here now that the pack may not restate it.
+    "core:risk": ("core:standard", "dev:bug"),
 }
 
 
@@ -882,6 +885,23 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
             "synonyms": b_syns,
             "examples": [],
             "nearMisses": [],
+        }
+    # #16871: core:risk is an additional core:objectTypes concept (like
+    # core:budget), so it is not in CANONICAL_OBJECT_KINDS / core_sections and
+    # needs its own candidate row — a kind the classifier must be able to assign.
+    risk_rec = _concept_for_slug("core:risk")
+    if risk_rec is not None and risk_rec.status != "deprecated" and "core:risk" not in spec:
+        r_desc = risk_rec.definition or (
+            "An identified hazard or exposure that has not yet become an incident"
+        )
+        r_syns = _extra_alt_labels(risk_rec, "risk")
+        spec["core:risk"] = {
+            "text": _surface("core:risk", r_desc, r_syns, []),
+            "section": "objects",
+            "description": r_desc,
+            "synonyms": r_syns,
+            "examples": [],
+            "nearMisses": list(CORE_KIND_NEAR_MISSES.get("core:risk", ())),
         }
 
     for ns, pack in reg.packs.items():

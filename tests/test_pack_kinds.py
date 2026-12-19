@@ -1057,7 +1057,7 @@ class TestV3BackwardCompatibility:
         """§6.2a regression: the CURRENT registry packs (v2) load unchanged."""
         registry = PackRegistry(REPO_PACKS_DIR)
         loaded = registry.load_all()
-        assert loaded == 7  # dev, marketing, product-strategy, project-management, agent-ops (#1933), venture (#2725), portfolio (#9663)
+        assert loaded == 9  # dev, marketing, product-strategy, project-management, agent-ops (#1933), venture (#2725), portfolio (#9663), finance + gtm (#16871)
         assert not registry.errors, f"v2 packs must load clean: {registry.errors}"
 
 

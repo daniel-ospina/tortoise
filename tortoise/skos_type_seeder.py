@@ -97,6 +97,8 @@ SCHEME_SPECS: tuple[tuple[str, str, str, str], ...] = (
 _SHIPPED_PACK_NAMESPACES: frozenset[str] = frozenset({
     "agent-ops",
     "dev",
+    "finance",
+    "gtm",
     "portfolio",
     "marketing",
     "product-strategy",
@@ -124,6 +126,7 @@ _SCHEME_FOR_CORE_PARENT_NAME: dict[str, str] = {
     "agreement": CORE_OBJECT_TYPES_SCHEME,
     "standard": CORE_OBJECT_TYPES_SCHEME,
     "rule": CORE_OBJECT_TYPES_SCHEME,
+    "risk": CORE_OBJECT_TYPES_SCHEME,
     "budget": CORE_OBJECT_TYPES_SCHEME,
     "indicator": CORE_OBJECT_TYPES_SCHEME,
     "target": CORE_OBJECT_TYPES_SCHEME,
@@ -167,12 +170,14 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     "dev:technicalDebt": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
     "product-strategy:customerProblem": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
     "dev:incident": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
-    "dev:risk": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     # Ruling 2: feature/requirement detached to Object; condition -> requirement;
     # core:rule lives directly under core:Object (linked RELATED <-> core:standard, #14936)
     "product-strategy:feature": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "product-strategy:requirement": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "venture:condition": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:requirement"),
+    # #16871: composable gtm pack; its ideal customer profile narrows the
+    # product-strategy customer segment concept.
+    "gtm:icp": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:customerSegment"),
     # Ruling 3: customer/competitor moved to core:subjectTypes under core:Subject
     "product-strategy:customer": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
     "product-strategy:competitor": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
@@ -369,6 +374,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         CANONICAL_DOCUMENT_KINDS,
         CANONICAL_EVENT_KINDS,
         CANONICAL_OBJECT_KINDS,
+        CORE_ADDITIONAL_OBJECT_KINDS,
         CORE_SUBCLASSES,
     )
     from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
@@ -400,7 +406,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         )
 
     # 2. core:objectTypes
-    core_object_kinds = set(CANONICAL_OBJECT_KINDS) | {"budget"}
+    core_object_kinds = set(CANONICAL_OBJECT_KINDS) | set(CORE_ADDITIONAL_OBJECT_KINDS)
     core_obj_altitudes: dict[str, str] = {
         "goal": "spine",
         "strategy": "spine",
@@ -409,6 +415,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         "indicator": "spine",
         "target": "spine",
         "rule": "spine",
+        "risk": "ops",
         "standard": "spine",
         "agreement": "spine",
         "budget": "spine",
@@ -423,6 +430,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     core_obj_alts: dict[str, tuple[str, ...]] = {
         "budget": ("budget", "spending envelope", "budget envelope", "cost budget"),
         "other": ("other", "Other"),
+        "risk": ("risk", "dev:risk", "threat", "hazard"),
         "rule": (
             "rule",
             "agent-ops:rule",
@@ -445,6 +453,11 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
             "An atomic, durable operational directive or invariant governing how "
             "people, teams, or systems act (distinct from core:standard). "
             "Encompasses principles and actionable policy clauses."
+        ),
+        "risk": (
+            "An identified hazard or exposure that has not yet become an incident; "
+            "a managed risk carries likelihood as its confidence and links to the "
+            "requirement, goal, or component it threatens."
         ),
         "standard": "A formalized consensus specification or benchmark (distinct from core:rule).",
         "tag": "Retired legacy object tag kind (deprecated in Phase 3).",

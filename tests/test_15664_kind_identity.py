@@ -29,7 +29,7 @@ from tortoise import extractor_v2 as v2
 _EDITORIAL_SUFFIX_RE = re.compile(
     r"\s*(?:\(≡[^)]*\)|—\s*≡.*|≡\s*\S+|\s*\[values: [^\]]*\])\s*$"
 )
-_CHOOSER_LINE_RE = re.compile(r"^- (\S+) — (.+)$")
+_CHOOSER_LINE_RE = re.compile(r"^- (\S+) — (.*)$")
 
 
 def _normalize_definition(text: str) -> str:

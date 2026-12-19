@@ -102,6 +102,7 @@ from tortoise.pack_registry import (
     CANONICAL_EVENT_KINDS,
     CANONICAL_OBJECT_KINDS,
     CANONICAL_POINT_KINDS,
+    CORE_ADDITIONAL_OBJECT_KINDS,
     PackRegistry,
     default_packs_dir,
 )
@@ -115,7 +116,7 @@ _RECORDED_EXCEPTIONS: dict[tuple[str, str, str], str] = {}
 #: core set for that axis). A property absent from this map has NO published declaration
 #: axis, and arm 2 says so instead of passing it.
 _AXES: dict[str, tuple[str, frozenset[str]]] = {
-    "objectKind": ("objectKinds", CANONICAL_OBJECT_KINDS),
+    "objectKind": ("objectKinds", CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS),
     "pointKind": ("pointKinds", CANONICAL_POINT_KINDS),
     "documentKind": ("documentKinds", CANONICAL_DOCUMENT_KINDS),
     "eventKind": ("eventKinds", CANONICAL_EVENT_KINDS),
