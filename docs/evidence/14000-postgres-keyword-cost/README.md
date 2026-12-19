@@ -18,9 +18,9 @@ Postgres, what is the default engine, and what happens when ParadeDB
 
 ## 0. Verdict
 
-- **Cost:** `product/pricing.json` prices `graph_storage` at **$85.00 per GB-month**
-  and `postgres_storage` at **$0.30 per GB-month** — a **283.33×** ratio. Serving
-  the same searchable text from Postgres saves **$84.70 per GB-month** of
+- **Cost:** `product/pricing.json` prices `graph_storage` at **$100.00 per GB-month**
+  and `postgres_storage` at **$0.50 per GB-month** — a **200.00×** ratio. Serving
+  the same searchable text from Postgres saves **$99.50 per GB-month** of
   searchable text.
 - **Default posture:** `TORTOISE_RECORD_LEXICAL_ENGINE` defaults to **`tsvector`**
   (built-in Postgres GIN + `ts_rank_cd`, no extension, no preload, no worker,
@@ -87,14 +87,14 @@ Rates are read from `product/pricing.json` (`billing.storage.dimensions`) where
 
 | dimension | rate | cost of the 300-Point corpus (352,660 B) | cost of 1 GB of searchable text |
 |---|---:|---:|---:|
-| `graph_storage` (hot capacity) | **$85.00 / GB-month** | **$0.0299761** | **$85.00** |
-| `postgres_storage` (stored data) | **$0.30 / GB-month** | **$0.000105798** | **$0.30** |
-| **difference** | **283.33×** | **$0.029870302** | **$84.70 saved / GB-month** |
+| `graph_storage` (hot capacity) | **$100.00 / GB-month** | **$0.0352660** | **$100.00** |
+| `postgres_storage` (stored data) | **$0.50 / GB-month** | **$0.000176330** | **$0.50** |
+| **difference** | **200.00×** | **$0.035089670** | **$99.50 saved / GB-month** |
 
 Derived population scale: at the measured average of **1,175.53 B** of Point
 searchable text per row, **1 GB of searchable text ≈ 850,678 Point rows**
 (|1,000,000,000 ÷ 1,175.53|). The `#12298` names corpus scales the same way
-(4,550 B → $0.00038675 on graph vs $0.000001365 on Postgres).
+(4,550 B → $0.000455 on graph vs $0.000002275 on Postgres).
 
 ## 4. Switch posture and fallback behaviour
 
@@ -123,4 +123,6 @@ PY
 
 Identifier fixture (PostgreSQL 16 `simple` tsvector on the shipped leg):
 `tools/m3_fts_leg_recall.py::FIXTURES` — 5/5 reachable; pinned by
-`tests/test_14000_postgres_bm25.py::test_identifier_fixture_passes_5_of_5_on_shipped_leg`.
+`tests/test_14000_postgres_bm25.py::test_identifier_fixture_passes_5_of_5_on_live_shipped_leg`
+(live Postgres 16) and `::test_identifier_fixture_is_carried_by_the_shipped_statement`
+(the statement's bound terms).

@@ -23,7 +23,27 @@
 --   * query form: t.node_key @@@ paradedb.parse(<terms>, lenient => true)
 --   * score form: paradedb.score(t.node_key)
 -- `USING bm25` is ParadeDB's backwards-compatible alias for `USING paradedb`.
+--
+-- ⛔ THE `(props ->> '_aliasText')` EXPRESSION MUST CARRY A TOKENIZER CAST WITH
+-- AN ALIAS. ParadeDB's expression-index parser rejects a bare text expression:
+-- v0.26.8's `extract_field_attributes` panics with `indexed expression requires
+-- a tokenizer cast with an alias: (props ->> '_aliasText')`, and v0.28's docs
+-- state the same rule (`((expr)::pdb.simple('alias=<name>'))`). Without the cast
+-- the FIRST `CREATE INDEX` aborts and the opt-in deployment never gets its BM25
+-- indexes. The alias is only used at index build time: `paradedb.parse` with
+-- `lenient => true` matches across every indexed field, so the shipped query
+-- does not name the alias.
+--
+-- ⛔ THE TIMEOUTS AND THE `ANALYZE`s ARE LOAD-BEARING, NOT TIDINESS.
+-- `SET LOCAL` is a no-op outside a transaction block (`WARNING: SET LOCAL can
+-- only be used in transaction blocks`), so the DDL runs inside an explicit
+-- `BEGIN`/`COMMIT` where the lock/statement timeouts actually bound index
+-- creation. `ANALYZE` is what makes the planner's statistics honest — measured
+-- in `20261206000001_record_text_search_index.sql`: an index with stale stats
+-- is SLOWER than no index until the first autoanalyze, so the statistics are
+-- built here, once, with the index.
 -- ============================================================================
+BEGIN;
 SET LOCAL lock_timeout = '500ms';
 SET LOCAL statement_timeout = '3s';
 
@@ -43,7 +63,7 @@ BEGIN
             content,
             search_keys,
             quote,
-            (props ->> '_aliasText')
+            ((props ->> '_aliasText')::pdb.simple('alias=point_alias_text'))
         )
         WITH (key_field = 'node_key')
     $ddl$;
@@ -57,7 +77,7 @@ BEGIN
             name,
             title,
             canonical_name,
-            (props ->> '_aliasText')
+            ((props ->> '_aliasText')::pdb.simple('alias=object_alias_text'))
         )
         WITH (key_field = 'node_key')
     $ddl$;
@@ -69,7 +89,7 @@ BEGIN
         USING bm25 (
             node_key,
             name,
-            (props ->> '_aliasText')
+            ((props ->> '_aliasText')::pdb.simple('alias=subject_alias_text'))
         )
         WITH (key_field = 'node_key')
     $ddl$;
@@ -97,4 +117,13 @@ BEGIN
         )
         WITH (key_field = 'node_key')
     $ddl$;
+
+    -- Planner statistics — see the header: an index without stats is slower
+    -- than no index until the first autoanalyze (`20261206000001`).
+    ANALYZE public.point;
+    ANALYZE public.object;
+    ANALYZE public.subject;
+    ANALYZE public.event;
+    ANALYZE public.source;
 END $$;
+COMMIT;
