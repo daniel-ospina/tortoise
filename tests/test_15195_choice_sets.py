@@ -15,6 +15,7 @@ Runnable:
 """
 from __future__ import annotations
 
+import json
 import threading
 
 import pytest
@@ -544,6 +545,26 @@ def test_a_legacy_eventId_only_decision_event_completes_a_set_lifecycle(lane):
         "set reused · added 1 · 3 couplings added · now 3 live")
     assert len(lane.operators(label="mutuallyExclusive")) == 6
 
+    # Replay parity: the replay fold's own edge writer restores the eventId-only
+    # source's edges from the journaled OperatorAdded records. Driven through
+    # `apply` rather than `rebuild_all` because the raw :Event is unjournaled and
+    # `rebuild_all` wipes it, while an EventRecorded replay always writes id.
+    from tortoise.log import EventLog, read_for_replay
+    from tortoise.projection import _replay_write_scope
+
+    with _replay_write_scope():
+        lane.cypher("MATCH ()-[r:NAND|INPUT]->() DELETE r")
+        for rec in read_for_replay(EventLog(str(lane.events / "events.jsonl"))):
+            if rec.get("type") == "OperatorAdded":
+                lane.sdk._get_proj().apply(rec)
+    assert lane.cypher(
+        "MATCH ()-[r:NAND|INPUT]->() RETURN count(r)")[0][0] == 24
+    assert len(lane.operators(label="mutuallyExclusive")) == 6
+    assert lane.cypher(
+        "MATCH (s:Event)-[:INPUT]->(o:Point) "
+        "WHERE coalesce(s.id, s.eventId) = $e RETURN count(o)",
+        e=event_id)[0][0] == 3, "replay wired the source Event's inputs"
+
     retired = lane.write(operation="retire", word="mutuallyExclusive",
                          source=event_id, retire=[buy])
     assert retired["ok"], retired
@@ -577,6 +598,59 @@ def test_create_operator_addresses_a_dual_key_event_by_its_eventId(lane):
         "RETURN r.idx, coalesce(p.id, p.eventId)",
         o=created["id"])
     assert sorted(edges) == [[0, node_id], [1, claim]], edges
+    payload = json.loads(lane.cypher(
+        "MATCH (e:GraphEvent) WHERE e.type = 'OperatorAdded' "
+        "RETURN e.payload")[-1][0])
+    assert payload["source_id"] == node_id, payload
+    assert payload["target_ids"] == [claim], payload
+
+    # Both spellings of one dual-key target collapse to ONE endpoint: the
+    # dedupe runs after canonicalization.
+    other = lane.point("buy")
+    deduped = lane.sdk._create_operator(
+        "NAND", other, [alias_id, node_id], label="mutuallyExclusive")
+
+    assert deduped and deduped.get("id"), deduped
+    inputs = lane.cypher(
+        "MATCH (o:Point {id:$o})-[r:NAND]->(p) "
+        "RETURN r.idx, coalesce(p.id, p.eventId) ORDER BY r.idx",
+        o=deduped["id"])
+    assert inputs == [[0, other], [1, node_id]], inputs
+
+
+def test_a_dual_key_event_retires_and_cascades_by_its_eventId_alias(lane):
+    """#16919: a dual-key :Event (id=X, eventId=Y) addressed by its eventId is
+    canonicalized at the lifecycle doors — retiring it as a member, and deleting
+    it as a set source."""
+    source_node, source_alias = "decision-node-S", "decision-alias-S"
+    member_node, member_alias = "decision-node-M", "decision-alias-M"
+    for name, alias in ((source_node, source_alias),
+                        (member_node, member_alias)):
+        lane.cypher(
+            "CREATE (e:Event {id:$id, eventId:$alias, eventKind:'decision', "
+            "status:'live'})",
+            id=name, alias=alias)
+    build = lane.point("build")
+
+    created = lane.write(operation="add", word="mutuallyExclusive",
+                         source=source_alias, members=[build, member_alias])
+    assert created["ok"], created
+    assert _receipt(created) == (
+        "set created · 2 members · nand · mutuallyExclusive · 3 couplings added")
+    assert len(lane.operators(label="mutuallyExclusive")) == 3
+
+    retired = lane.write(operation="retire", word="mutuallyExclusive",
+                         source=source_alias, retire=[member_alias])
+    assert retired["ok"], retired
+    assert _receipt(retired) == "retired 1 · 2 couplings removed · now 1 live"
+    assert len(lane.operators(label="mutuallyExclusive")) == 1
+
+    reply = lane.sdk.delete_knowledge(source_alias)
+    assert reply is True
+    assert lane.sdk.last_choice_set_receipt == (
+        f"1 couplings removed · deleting event:{source_node}"), (
+            lane.sdk.last_choice_set_receipt)
+    assert lane.operators(label="mutuallyExclusive") == []
 
 
 # ══════════════════════════════════════════════════════════════════════════

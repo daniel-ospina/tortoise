@@ -30379,7 +30379,11 @@ class TortoiseSDK:
             # is the seam the MCP door reads, so a stale value would attribute one
             # entity's destroyed couplings to another's delete.)
             self.last_choice_set_receipt = None
-            _cascade_receipt = self._choice_set_delete_cascade(id)
+            _resolved_props = resolved[0].get("properties") or {}
+            _canonical_id = str(
+                _resolved_props.get("id") or _resolved_props.get("eventId")
+                or id)
+            _cascade_receipt = self._choice_set_delete_cascade(_canonical_id)
         except Exception:  # noqa: BLE001, RUF100 — best-effort, like every
             # journal half: a set bookkeeping failure must not turn a requested
             # delete into a refusal. The loss is logged, never swallowed whole.
@@ -38457,8 +38461,9 @@ class TortoiseSDK:
         # POSITION — the same defect, on a door this writer cannot reach (#10306).
         # Do not read this collapse as covering it.
         # `OperatorAdded` below carries this same list, so a rebuild reproduces
-        # the deduped graph (replay parity, not a live-only repair).
-        target_ids = _distinct_preserving_order(target_ids)
+        # the deduped graph (replay parity, not a live-only repair). The collapse
+        # runs AFTER canonicalization so an `eventId` alias beside the node's
+        # canonical id collapses to ONE endpoint.
         inputs = [source_id] + list(target_ids)  # noqa: RUF005
         proj = self._get_proj()
 
@@ -38492,7 +38497,8 @@ class TortoiseSDK:
             raise ValueError(f"Cannot create operator: Points {missing} do not exist")
         inputs = [canonical_ids.get(i, i) for i in inputs]
         source_id = inputs[0]
-        target_ids = inputs[1:]
+        target_ids = _distinct_preserving_order(inputs[1:])
+        inputs = [source_id] + list(target_ids)  # noqa: RUF005
 
         # ── CLOSED SET, refused at the door (#12067, ONTOLOGY §8) ────────────
         # “Every epistemic relation between two beliefs is exactly one of three

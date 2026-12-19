@@ -494,6 +494,19 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     return out
 
 
+def _canonical_ids(proj, ids: Iterable[str]) -> list[str]:
+    """Map each alias (e.g. an Event's ``eventId``) to its canonical id.
+
+    Unresolvable ids are kept verbatim so a missing id still misses the fold.
+    """
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return []
+    nodes = read_nodes(proj, wanted)
+    return list(dict.fromkeys(
+        nodes[i].id if i in nodes else i for i in wanted))
+
+
 def _bucket_of(node: NodeInfo | None) -> str:
     """Which row of §3's closed table this source falls in.
 
@@ -1681,7 +1694,7 @@ def _retire(sdk, proj, state: SetState, retire: list[str] | None,
 
     if retire is not None and not isinstance(retire, list):
         raise SchemaUsageError("`retire` must be a list of member ids")
-    wanted = [r for r in dict.fromkeys(retire or ()) if r]
+    wanted = _canonical_ids(proj, retire or ())
     targets = [m for m in wanted if m in state.live]
     removed = 0
     lost: set[str] = set()
@@ -1732,7 +1745,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
     minting = not candidates
     state = (SetState(set_id=_set_id(sdk), source=source_id, word=word,
                       charge=charge) if minting else candidates[0])
-    retire_ids = [r for r in dict.fromkeys(retire or ()) if r]
+    retire_ids = _canonical_ids(proj, retire or ())
     retire_targets = [m for m in retire_ids if m in state.live]
     new_members = [m for m in resolved if m not in state.live]
 
@@ -2180,6 +2193,7 @@ def delete_cascade(sdk, node_id: str) -> str | None:
     from .projection import _cache_write_authorized
 
     proj = sdk._get_proj()
+    node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
     sets = fold_journal(read_journal(proj))
     as_member = [s for s in sets.values() if node_id in s.live]
     as_source = [s for s in sets.values() if s.source == node_id]
@@ -2252,6 +2266,8 @@ def rederive_for_currency(sdk, node_id: str,
     from .projection import _cache_write_authorized
 
     proj = sdk._get_proj()
+    label_id = node_id
+    node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
     sets = fold_journal(read_journal(proj))
     members_of = [s for s in sets.values() if node_id in s.live]
     sources_of = [s for s in sets.values() if s.source == node_id]
@@ -2296,7 +2312,7 @@ def rederive_for_currency(sdk, node_id: str,
         return None
     return _receipt(couplings_added=added, removed=removed,
                     mitigations=len(lost), skipped=skipped,
-                    label=_op_label(verb, node_id))
+                    label=_op_label(verb, label_id))
 
 
 def _current_member_ids(proj, state: SetState) -> list[str]:
@@ -2330,6 +2346,7 @@ def rename_note(sdk, node_id: str) -> str | None:
     """
     try:
         proj = sdk._get_proj()
+        node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
         sets = fold_journal(read_journal(proj))
     except Exception:  # a bookkeeping read must never fail an update
         return None
