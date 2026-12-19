@@ -156,12 +156,13 @@ exactly — one command, no database:
 ```bash
 uv run python tools/ax_write_eval.py score \
     --graph premise-labs/evals/how-to-use-tortoise/step1/runs/contradicting_claim/graph.json \
+    --gold premise-labs/evals/how-to-use-tortoise/step1/inputs.json \
     --id contradicting_claim --out /tmp/rescore
 ```
 
-That is what makes these numbers auditable rather than asserted, and
-`test_every_committed_run_reproduces_from_its_own_graph` pins it for all ten
-runs. A `graph.json` written before the kind-axis fix carries one `kind` per
+That is what makes these numbers auditable rather than asserted; the reproduction
+pin for all ten runs lives with the private `premise-labs` evals corpus.
+A `graph.json` written before the kind-axis fix carries one `kind` per
 node and no `kind_prop`/`foreign_kinds`; the scorer falls back to the layer's
 own property, so old records stay scorable and the ten committed verdicts are
 unchanged by that fix.

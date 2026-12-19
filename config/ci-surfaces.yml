@@ -2681,8 +2681,8 @@ surfaces:
   # file to pin no api-owned source — no api-pinned import, no api-pinned
   # path string, module-level or through a followed helper — so their api
   # half ran on every api-source edit for nothing. Moved to battery-only
-  # (the same class #2916 curated for 26 files); they remain listed under
-  # `battery:` below.
+  # (the same class #2916 curated for 26 files); the battery suite moved to
+  # the private premise-labs repository, so those files are no longer here.
   - test_audit_events.py
   - test_auth.py
   - test_auth_flip.py
@@ -4574,8 +4574,8 @@ surfaces:
   # provider key; `TORTOISE_TEST_CARVE_OUT=1` verified green — NOT
   # carve_out-registered (the fixture is embedded-native, not one of the 17).
   - test_15541_capture_diagnostics_persist.py
-  # `#15629`: the eval-drives-the-production-path pins. Subject is the dispatch seam
-  # (`evals/claim-relations/run.py`, `tortoise/llm_choice.py`,
+  # `#15629`: the production-path pins decoupled from the private eval harness.
+  # Subject is the dispatch seam (`tortoise/llm_choice.py`,
   # `tortoise/extractor_v2.py`, `tortoise/s2_decision_seam.py`), all of which select
   # `core`. Hermetic: the no-model mechanism makes no call, and the two arms that would
   # need a credential assert the REFUSAL instead (a missing key, and a stubbed rung
@@ -12035,14 +12035,6 @@ surfaces:
   # door it drives, `tortoise/mcp_auth.py`). Hermetic on the fast lane: it IMPORTS
   # V2's embedded `tmp_path` fixture, so no docker, no network, no model call.
   - test_mcp_surface_eval.py
-  # #15565 mcp-SELECTION eval — the gate `evals/mcp-selection/README.md` promises. NOT on
-  # `api`: it drives no tenant door and no `auth` code, it reads `TOOL_REGISTRY`'s
-  # descriptions as DATA and shells the eval CLI out as a user does. Hermetic (no DB, no
-  # graph, no network, no model call — the only transport it exercises is the deterministic
-  # BM25 one; the `pi` transport is faked on PATH to prove a dead/misaligned/drifted reply is
-  # refused rather than scored). Registered `core` because a `tests/test_*.py` diff matches no
-  # SOURCE_PATTERNS entry, and an unregistered file is in no shard, no full run and no
-  # diff-selected run — `tools/ci_selection.py --integrity` reds on it.
   # #14012: the two controls the capacity notices promise — "keep this resident" (a
   # BOUNDED pin: cap, degree ceiling, closure unit) and "see what's outside" (the
   # view derived from the projection's own state). Three files, one `core` row each,

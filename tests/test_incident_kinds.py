@@ -56,7 +56,7 @@ REGISTRY_MODULE = "tortoise/incident_kinds.py"
 #: Python roots scanned for (a) a hardcoded kind string and (b) the emitters of
 #: each kind. ``tests/`` is excluded: a test asserting on a literal kind is
 #: asserting on the SHAPE of an incident, not emitting one.
-_SCAN_ROOTS = ("tortoise", "apps", "integrations", "graph-scripts", "battery",
+_SCAN_ROOTS = ("tortoise", "apps", "integrations", "graph-scripts",
                "tools", "capability", "engineering")
 
 #: The files any kind's writer can live in — the alert plane. Deliberately a
