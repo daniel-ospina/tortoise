@@ -303,3 +303,11 @@ def test_consolidation_update_refuses_an_unstated_pair_in_a_multi_source_batch()
         [prior], entity_mentions=["limit"], current_date="2026-04-01",
         multi_source=True)
     assert d.decision != "UPDATE", d
+
+
+def test_a_restated_value_beside_a_negated_other_is_still_a_repeat():
+    """The mirror of the negated-old-value case: "…is 14 days, not 7 days"
+    restates 14 — a negated value is not an asserted change."""
+    assert v2._repeats_prior_value(
+        "The travel booking window is 14 days, not 7 days.",
+        "The travel booking window is 14 days.") is True

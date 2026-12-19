@@ -1115,11 +1115,7 @@ class TestS3BatchEnrichment:
         sdk = TortoiseSDK(db)
         try:
             sdk._create_point("statement", "gym at 6pm", id="pt1",
-                             status="draft")
-            sdk._get_proj().g.query(
-                "MATCH (p:Point {id:$pid}) MERGE (s:Source {url:$url}) "
-                "MERGE (p)-[:extractedFrom]->(s)",
-                params={"pid": "pt1", "url": "doc-a"})
+                             status="draft", extractedFrom="doc-a")
             pts = [{"id": "pt1", "content": "gym at 6pm",
                     "kind": "statement"}]
             v2._enrich_point_priors(sdk, pts)

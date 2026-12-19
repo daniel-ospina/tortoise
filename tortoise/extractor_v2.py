@@ -10742,17 +10742,26 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
         return False
     if _norm(cand) == _norm(old):
         return True
-    # A changed polarity is a reversal, not a restatement: "…is no longer 30
-    # days" negates the prior value it repeats.
-    if _negation_markers(cand) != _negation_markers(old):
-        return False
     prior_bindings = set(_value_bindings(old))
     if not prior_bindings:
         return False
-    cand_bindings = set(_value_bindings(cand))
+    # Negated values are not assertions: "7 days, not 14 days" asserts 7, and
+    # "14 days, not 7 days" restates 14 rather than introducing a new value.
+    prior_asserted = set(_value_bindings(old, asserted_only=True))
+    plain_cand = set(_value_bindings(cand))
+    cand_bindings = set(_value_bindings(cand, asserted_only=True))
     prior_values = {value for _, value in prior_bindings}
+    plain_cand_values = {value for _, value in plain_cand}
     cand_values = {value for _, value in cand_bindings}
-    if not prior_values <= cand_values:
+    if not prior_values <= plain_cand_values:
+        return False
+    # A prior value whose polarity FLIPPED ("…is no longer 30 days") is a
+    # reversal, not a restatement. Negating some OTHER quantity ("14 days, not
+    # 7 days") leaves the prior value's polarity alone.
+    prior_negated = prior_values - {value for _, value in prior_asserted}
+    cand_negated = plain_cand_values - cand_values
+    if any((value in prior_negated) != (value in cand_negated)
+           for value in prior_values):
         return False
     prior_units = {v: _value_context_unit(old, v) for v in prior_values}
     # The same quantity under a DIFFERENT unit is a change ("100 per month" →
@@ -11393,6 +11402,7 @@ _UNIT_WORDS = frozenset({
 
 def _value_bindings(content: str, *,
                     with_following: bool = False,
+                    asserted_only: bool = False,
                     ) -> tuple[tuple[str, ...], ...]:
     """Each value token paired with the content token BEFORE it, IN ORDER.
 
@@ -11421,13 +11431,23 @@ def _value_bindings(content: str, *,
     cycle 18 P2). It is a keyword, defaulting OFF, so every existing caller gets
     the two-tuple unchanged: the engine's own reading is not altered by a
     question only the value-FIDELITY rule asks.
+
+    ``asserted_only`` drops values under a negation marker ("7 days, not 14
+    days" asserts 7, not 14). Keyword, default OFF: the shared reading is
+    unchanged; only the repeat guard asks for asserted values.
     """
     seq = _guard_token_seq(_canonicalise_clocks(content))
     out: list[tuple[str, ...]] = []
     anchor = ""
+    negated = False
     i = 0
     while i < len(seq):
         t = seq[i]
+        canon_t = _canon_token(_deaccent(t))
+        if canon_t in _NEGATION_MARKERS or _CLITIC_RE.search(canon_t):
+            negated = True
+        elif t in ("and", "but", "however", "while", "whereas"):
+            negated = False
         # The token itself, NOT `_canon_token(t)`: stripping non-word
         # characters collapses "1.2" into "12", "50%" into "50" and "$50"
         # into "50", turning a different quantity into the same binding.  The
@@ -11476,16 +11496,23 @@ def _value_bindings(content: str, *,
                 value = _compose_magnitude_and_unit(value, seq[i + 1])
                 i += 1
         if value is not None:
-            if with_following:
-                out.append((anchor, value,
-                            seq[i + 1] if i + 1 < len(seq) else ""))
-            else:
-                out.append((anchor, value))
+            if not (asserted_only and negated):
+                if with_following:
+                    out.append((anchor, value,
+                                seq[i + 1] if i + 1 < len(seq) else ""))
+                else:
+                    out.append((anchor, value))
+            negated = False
             i += 1
             continue
         if t not in _CONTENT_STOPWORDS and t not in _CLOCK_UNITS \
                 and t not in _DATE_WORDS:
             anchor = t
+            # A negator scopes over the next VALUE only: a content word after
+            # it ("not late; it is 14 days") ends the scope. "no longer" is
+            # the one multi-word negator and keeps it.
+            if t != "longer":
+                negated = False
         i += 1
     return tuple(out)
 
