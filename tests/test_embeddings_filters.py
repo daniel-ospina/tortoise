@@ -106,7 +106,7 @@ class TestSearchPoints:
         result = search_points("query", [])
         assert result == []
 
-    def test_tfidf_fallback_ranking(self):
+    def test_tfidf_fallback_ranking(self, force_sparse_tfidf):
         """TF-IDF fallback ranks results by cosine similarity (lines 136-140).
 
         p1 and p3 are about 'quantum physics', p2 is about 'cookies'.

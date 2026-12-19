@@ -61505,6 +61505,10 @@ class TortoiseSDK:
                     _kinds=_selected_decision_kinds,
                     limit=limit,
                     threshold=threshold,
+                    # #16914: the supplemental decision leg is an arm too, so
+                    # the caller's per-arm floors apply to it rather than
+                    # letting unfloored decision rows bypass min_scores.
+                    min_scores=(_min_scores or None),
                     exclude_status=exclude_status,
                     include_terminal=include_terminal,
                     keep_numeric=keep_numeric,
@@ -62513,27 +62517,37 @@ class TortoiseSDK:
         # floored-out row never consumes a rank slot. Each floor prunes only
         # its own arm; empty arms are dropped and tracked like the #4028 floor.
         _min_scores_pruned: set[str] = set()
+        _min_scores_pruned_more: set[str] = set()
         if _min_scores:
             raw_results, _min_scores_pruned = apply_min_scores(
                 raw_results, _min_scores)
             _floored_legs |= _min_scores_pruned
+        _keyword_miss = _record_points and status_trace is not None and any(
+            entry.get("leg") == "fts" and entry.get("reason") == "empty_results"
+            and not entry.get("provenance")
+            for entry in status_trace[_chain_start:_bm25_trace_start]
+        )
+
+        def _serve_decision_rows_on_empty() -> bool:
+            # #15525/#16914: floor-compliant decision rows survive an empty or
+            # all-floored Point result; only a failed Point leg still falls
+            # through to the Point TF-IDF fallback to merge them.
+            return bool(_decision_rows) and (
+                not _lost_legs or _keyword_miss
+                or "vector" in _floored_legs
+                or bool(_min_scores_pruned or _min_scores_pruned_more)
+            )
 
         if not raw_results:
-            _keyword_miss = _record_points and status_trace is not None and any(
-                entry.get("leg") == "fts" and entry.get("reason") == "empty_results"
-                and not entry.get("provenance")
-                for entry in status_trace[_chain_start:_bm25_trace_start]
-            )
             # ── #15525: the decision leg answered while the POINT legs missed cleanly ──
             # When Point legs finished without failing (empty store / clean miss /
             # floored vector) and the decision leg matched, return those
             # decisions without manufacturing TF-IDF noise (#15555). When a Point
             # leg actually FAILED (``_lost_legs``), fall through so TF-IDF can
             # still recover matching Points and merge them with ``_decision_rows``.
-            if _decision_rows and (
-                not _lost_legs or _keyword_miss or "vector" in _floored_legs
-            ):
+            if _serve_decision_rows_on_empty():
                 _fold_decision_trunc(include_point_pool=False)
+                _trunc["incomplete"] |= bool(_lost_legs)
                 _mark_read_stage(STAGE_RESPONSE)
                 return _with_read_status(list(_decision_rows[:limit]))
             if _keyword_miss or "vector" in _floored_legs or _min_scores_pruned:
@@ -62961,7 +62975,13 @@ class TortoiseSDK:
             # A per-arm floor emptied every arm: an authoritative relevance
             # empty, never the TF-IDF fallback. Fold the decision leg's own
             # truncation before claiming completeness (#8447), as the sibling
-            # empty returns above do.
+            # empty returns above do; floor-compliant decision rows are served
+            # on the same terms as the early all-floored return above.
+            if _serve_decision_rows_on_empty():
+                _fold_decision_trunc(include_point_pool=False)
+                _trunc["incomplete"] |= bool(_lost_legs)
+                _mark_read_stage(STAGE_RESPONSE)
+                return _with_read_status(list(_decision_rows[:limit]))
             _fold_decision_trunc(include_point_pool=False)
             _trunc["incomplete"] |= bool(_lost_legs)
             _mark_read_stage(STAGE_RESPONSE)

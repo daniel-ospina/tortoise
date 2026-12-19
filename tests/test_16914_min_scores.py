@@ -86,7 +86,8 @@ class TestZeroScorePruning:
         # genuine miss: every zero-score row is pruned, never padded to limit
         assert fallback_tfidf("qqqzxwv", points, limit=2, force_sparse=True) == []
 
-    def test_search_points_and_snapshot_prune_zero_before_limit(self):
+    def test_search_points_and_snapshot_prune_zero_before_limit(
+            self, force_sparse_tfidf):
         points = [
             {"id": "match", "content": "alpha beta gamma"},
             {"id": "zero", "content": "delta epsilon"},
@@ -285,5 +286,67 @@ class TestDenseEmbedderFallbackArm:
                 "query", limit=5, min_scores={"fts": 2.0})
             assert {h["id"] for h in fts_floor} == {
                 strong["id"], weak["id"]}
+        finally:
+            sdk.close()
+
+
+class TestMinScoresDecisionLeg:
+    def test_include_decisions_applies_min_scores_and_consistent_empty(
+            self, tmp_path, monkeypatch):
+        from tortoise.embeddings import EmbeddingModel
+        from tortoise.sdk import TortoiseSDK
+
+        monkeypatch.setattr(
+            EmbeddingModel, "get", classmethod(lambda cls, *a, **k: None))
+        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+        sdk = TortoiseSDK(
+            str(tmp_path / "ms_dec.db"),
+            namespace=f"msdec_{os.urandom(6).hex()}",
+            _skip_embed_warmup=True,
+        )
+        try:
+            decision = sdk.create_entity(
+                "event", "decision candidate", eventKind="decision")["node"]
+            dec_id = decision.get("eventId") or decision.get("id")
+            strong = sdk._create_point("statement", "strong point candidate")
+
+            event_raw: dict = {}
+            point_raw: dict = {}
+
+            def fake_chain(*_a, entity_type="point", **_kw):
+                raw = event_raw if entity_type == "event" else point_raw
+                return {k: list(v) for k, v in raw.items()}
+
+            monkeypatch.setattr(se, "degradation_chain", fake_chain)
+
+            # min_scores reaches the supplemental decision leg (0.40 < 0.50)
+            event_raw["fts"] = [(dec_id, 0.40)]
+            point_raw["vector"] = [(strong["id"], 0.90)]
+            hits = sdk._tortoise_fts_query(
+                "candidate", limit=5, _include_decisions=True,
+                min_scores={"fts": 0.50})
+            ids = [h["id"] for h in hits]
+            assert dec_id not in ids
+            assert strong["id"] in ids
+
+            # early all-floored return serves the surviving decision row
+            event_raw["fts"] = [(dec_id, 0.60)]
+            point_raw["vector"] = [(strong["id"], 0.90)]
+            hits = sdk._tortoise_fts_query(
+                "candidate", limit=5, _include_decisions=True,
+                min_scores={"vector": 0.95})
+            assert [h["id"] for h in hits] == [dec_id]
+
+            # post-expansion all-floored return agrees: expansion rows below
+            # the floor are pruned, the floor-compliant decision row remains
+            point_raw["vector"] = []
+            point_raw["fts"] = [(strong["id"], 1.0)]
+            monkeypatch.setattr(
+                sdk, "_search_keys_prf_expansion",
+                lambda *a, **k: [(strong["id"], 0.10)])
+            hits = sdk._tortoise_fts_query(
+                "candidate", limit=5, _include_decisions=True,
+                search_keys_prf=True, min_scores={"fts": 0.50})
+            assert [h["id"] for h in hits] == [dec_id]
         finally:
             sdk.close()
