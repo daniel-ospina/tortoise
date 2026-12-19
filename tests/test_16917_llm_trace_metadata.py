@@ -111,3 +111,26 @@ def test_full_mode_bodies_only_in_detail_fetch(monkeypatch):
     assert detail["input"] == {"system": "SENTINEL-SYSTEM",
                                "user": "SENTINEL-USER"}
     assert detail["output"] == "SENTINEL-REPLY-TEXT"
+
+
+def test_list_traces_limit_zero_returns_no_rows(monkeypatch):
+    monkeypatch.setenv("TORTOISE_LLM_TRACE", "metadata")
+    _stub_post(monkeypatch)
+    OpenRouterModel("m").complete(system="s", user="u")
+    OpenRouterModel("m").complete(system="s", user="u")
+
+    assert llm_trace.list_traces(limit=0) == []
+    assert len(llm_trace.list_traces(limit=1)) == 1
+    assert llm_trace.list_traces(limit=None) != []
+
+
+def test_failed_flush_reports_zero_written_and_counts_dropped(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_LLM_TRACE", "metadata")
+    # A directory as the trace path makes the append fail with IsADirectoryError.
+    monkeypatch.setenv("TORTOISE_LLM_TRACE_PATH", str(tmp_path))
+    llm_trace.record_call(
+        OpenRouterModel("m"), started=0.0, system="s", user="u", reply="r")
+
+    assert llm_trace.flush() == 0
+    assert llm_trace.dropped_count() == 1
