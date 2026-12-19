@@ -337,6 +337,18 @@ REFUTATION_CUES: frozenset[str] = frozenset({
 #: a cue-position grammar — is a second syntax beside the declared set.
 NEGATION_CUES: frozenset[str] = REFUTATION_CUES - {"instead", "rather"}
 
+#: The explicit-reversal/update cues a `replacement` must show on the replacing side.
+#: Decision A (#14198): an implicit contradiction stays competing evidence; only an
+#: explicit same-person correction or reversal supersedes. The model's semantic label
+#: is not enough on its own — this is the Python policy check, not a prompt hint.
+EXPLICIT_REVERSAL_CUES: frozenset[str] = frozenset({
+    "now", "moved", "move", "switched", "switch", "changed", "change",
+    "reverted", "revert", "updated", "update", "supersede", "supersedes",
+    "superseded", "replaced", "replaces", "replacing", "instead",
+    "revoked", "revoke", "withdrawn", "withdrew", "withdraw",
+    "retracted", "retract", "retraction", "deprecated", "retired",
+})
+
 #: The tokens a cue CONSUMES as part of itself — keyed ``cue -> tokens that follow
 #: it``. ``no longer`` is a genuine reversal (``#14691``'s restatement shape) and
 #: the cue is the PAIR: *"the battery is no longer replaceable"* must reduce to
@@ -3965,6 +3977,20 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     return not scope.get("multi_source")
 
 
+def _has_explicit_reversal(content: object) -> bool:
+    """Whether a claim carries an explicit reversal/update cue (Decision A).
+
+    The Python policy gate on a `replacement` verdict: an implicit contradiction
+    stays competing evidence. `no longer` is two tokens and is matched as a pair.
+    """
+    raw = _raw_tokens(content)
+    if raw & EXPLICIT_REVERSAL_CUES:
+        return True
+    seq = _tokenise(content)
+    return any(seq[i] == "no" and seq[i + 1] == "longer"
+               for i in range(len(seq) - 1))
+
+
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     """The refutation tokens in ``tokens`` as ACTUAL refutations, consumed as cues.
 
@@ -4463,7 +4489,7 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
                 "unstated side is not the same source, so a replacement is not available "
                 "between them.")
     return ("No source identity distinguishes the two sides (treat them as one "
-            "conversation; a replacement still needs an explicit update cue).")
+            "conversation).")
 
 
 def _triage_one(
@@ -4809,6 +4835,17 @@ def _triage_one(
                         f"triage answered {answer} at the {rung} rung, but the two "
                         "sides are DIFFERENT sources and different sources never "
                         "replace each other — recorded as a contradiction instead")
+        if (verdict == NLI_SUPERSEDE
+                and not _has_explicit_reversal(b.get("content"))):
+            # Decision A (#14198): only an explicit same-person reversal
+            # supersedes; an implicit contradiction stays competing evidence.
+            record["explicit_reversal_missing"] = True
+            verdict = NLI_CONTRADICTION
+            evidence = (
+                f"triage answered {answer} at the {rung} rung, but no explicit "
+                "reversal or update cue appears on the replacing side — an "
+                "implicit contradiction stays competing evidence (NAND), not a "
+                "supersession")
         record |= {"verdict": verdict, "label": verdict, "band": "choice",
                    "evidence": evidence}
         stats[rung if rung in ("jev", "escalated") else "jev"] += 1
