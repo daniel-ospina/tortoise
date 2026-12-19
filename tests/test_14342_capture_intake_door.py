@@ -1729,6 +1729,7 @@ async def _resolved(org_id, limits, calls):
     "org_not_found",
     "resolver_fault",
     "missing_max_points",
+    "unreadable_max_points",
     "non_dict_answer",
     "no_org_id",
 ])
@@ -1753,6 +1754,10 @@ def test_recovered_tenant_drain_fails_closed_when_limits_unresolvable(
             raise RuntimeError("control-plane read failed")
         if exc == "missing_max_points":
             return {"org_id": org_id, "tier": "free"}
+        if exc == "unreadable_max_points":
+            # present but not a number: the door's own validator would 500 on
+            # it, so the fill must refuse BEFORE claiming (no attempt charged).
+            return {"org_id": org_id, "tier": "pro", "max_points": "abc"}
         if exc == "non_dict_answer":
             # carries the key but is NOT a dict: exercises the isinstance arm
             return ["max_points", "tier"]
