@@ -11723,27 +11723,66 @@ _UNIT_WORDS = frozenset({
 })
 
 
-#: Sentence/clause punctuation. `_guard_token_seq` strips it from the token
-#: edges, so the negator's scope needs the marks read from the raw text.
+#: Clause-ending punctuation, read from the RAW chunk because `_guard_token_seq`
+#: strips it from the token. A separator inside a numeral ("6:30", "1,000",
+#: "3.5") sits mid-chunk and never matches.
+_CLAUSE_END_PUNCT = re.compile(r"[,;:!?—–.]$")
+_CLAUSE_START_PUNCT = re.compile(r"^[,;:!?—–]")
+_DASH_TOKENS = frozenset({"-", "—", "–"})
 
 
 def _clause_break_indices(seq: list[str], content: str) -> set[int]:
     """Indices in ``seq`` where a new CLAUSE starts (the negation scope bound).
 
-    Reuses the marker-clause splitter, so a comma/semicolon/dash ends a
-    negator's scope ("no change, the window is 30 days") while a separator
-    INSIDE a value ("6:30", "1,000", "3.5") does not.
+    A comma/semicolon/dash/sentence mark ends a negator's scope ("no change, the
+    window is 30 days") while a separator INSIDE a value ("6:30", "1,000",
+    "3.5") does not. The marks are read from the RAW chunks while the token
+    pipeline mirrors ``_guard_token_seq`` so the indices land on ``seq``.
     """
-    flat: list[str] = []
-    breaks: set[int] = set()
-    for part in _split_marker_clauses(str(content or "")):
-        toks = _guard_token_seq(_canonicalise_clocks(part))
-        if flat and toks:
-            breaks.add(len(flat))
-        flat.extend(toks)
-    # An unaligned split falls back to the whole text as ONE clause: a wider
-    # negation scope errs toward "not asserted", never toward a false assertion.
-    return breaks if flat == seq else set()
+    text = _fold_unicode(_norm(_canonicalise_clocks(str(content or "")))) \
+        .translate(_APOSTROPHES)
+    chunks: list[str] = []
+    for m in re.finditer(r"\S+", text):
+        raw = m.group(0)
+        if chunks and raw in ("'s", "'"):
+            chunks[-1] = chunks[-1] + raw
+            continue
+        chunks.append(raw)
+    # (token, break_before) — a chunk that strips to nothing ("%,") still
+    # carries the punctuation that ended a clause to the next token.
+    kept: list[tuple[str, bool]] = []
+    pending = False
+    for raw in chunks:
+        tok = _strip_edges(raw)
+        ends = bool(_CLAUSE_END_PUNCT.search(raw)) or raw in _DASH_TOKENS
+        starts = bool(_CLAUSE_START_PUNCT.search(raw))
+        if not tok:
+            pending = pending or ends
+            continue
+        kept.append((tok, pending or starts))
+        pending = ends
+    merged: list[tuple[str, bool]] = []
+    i = 0
+    while i < len(kept):
+        t, brk = kept[i]
+        nxt = kept[i + 1][0] if i + 1 < len(kept) else ""
+        sign_only = len(t) == 1 and _keeps_numeric_edge(t, True)
+        numeric_next = (any(c.isdigit() for c in nxt)
+                        or _num_word_value(nxt) is not None)
+        if sign_only and numeric_next:
+            merged.append((t + nxt, brk))
+            i += 2
+            continue
+        if (merged and len(t) == 1 and _keeps_numeric_edge(t, False)
+                and merged[-1][0][-1:].isdigit()):
+            merged[-1] = (merged[-1][0] + t, merged[-1][1])
+            i += 1
+            continue
+        merged.append((t, brk))
+        i += 1
+    if [t for t, _ in merged] != seq:
+        return set()
+    return {i for i, (_t, brk) in enumerate(merged) if i and brk}
 
 
 def _value_bindings(content: str, *,
