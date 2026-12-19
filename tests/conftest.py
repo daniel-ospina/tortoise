@@ -3353,24 +3353,36 @@ def _skos_backfill_isolation(monkeypatch):
     down. Resolved through ``sys.modules`` so an un-imported record_writer costs
     nothing; a test that needs the real scheduler restores it explicitly.
     """
-    rw = sys.modules.get("tortoise.record_writer")
-    if rw is not None:
-        rw._reset_skos_backfill_state()
-        monkeypatch.setattr(
-            rw, "_schedule_skos_relation_backfill", lambda **kwargs: False,
-        )
+    rw_setup = sys.modules.get("tortoise.record_writer")
+    if rw_setup is not None:
+        reset = getattr(rw_setup, "_reset_skos_backfill_state", None)
+        if callable(reset):
+            reset()
+        if hasattr(rw_setup, "_schedule_skos_relation_backfill"):
+            monkeypatch.setattr(
+                rw_setup, "_schedule_skos_relation_backfill", lambda **kwargs: False,
+            )
     yield
-    rw = sys.modules.get("tortoise.record_writer")
+    rw_now = sys.modules.get("tortoise.record_writer")
+    rw = (
+        rw_now
+        if (
+            rw_now is not None
+            and callable(getattr(rw_now, "_reset_skos_backfill_state", None))
+        )
+        else rw_setup
+    )
     if rw is None:
         return
+    worker_name = getattr(rw, "SKOS_BACKFILL_WORKER_NAME", None)
     monitoring = sys.modules.get("tortoise.monitoring")
-    if monitoring is not None:
-        worker = getattr(monitoring, "_DAEMON_WORKERS", {}).get(
-            rw.SKOS_BACKFILL_WORKER_NAME,
-        )
+    if monitoring is not None and worker_name is not None:
+        worker = getattr(monitoring, "_DAEMON_WORKERS", {}).get(worker_name)
         if worker is not None:
             worker.drain(timeout=5.0)
-    rw._reset_skos_backfill_state()
+    reset = getattr(rw, "_reset_skos_backfill_state", None)
+    if callable(reset):
+        reset()
 
 
 @pytest.fixture(autouse=True)
