@@ -265,6 +265,8 @@ from .projection import _graph_metadata_write_scope
 # projection package (one home), not in a second copy at this call site.
 from .projection import _stored_prop_value, _UNSTORED
 from .projection.entities import (  # #3998: the declared :Source surface
+    # #16965: publishable label set, one declaration for every Point/read leg
+    PUBLISHABLE_PAYLOAD_LABELS,
     # #10389 review P2 (#3860 one-table rule): the label → server-managed set
     # table is read by BOTH this live tenant route AND the replay fold
     # (`projection._fold_entity_mutation`). Two copies of the contract is how the
@@ -6008,6 +6010,19 @@ def _rerank_text_field(entity_type: str, graph_label: str) -> str | None:
     return _RERANK_TEXT_FIELD_BY_LABEL.get(graph_label)
 
 
+def _point_labels_publishable(raw) -> bool:
+    """#16965 / #3998: grade a Point's WHOLE label set strictly.
+
+    An absent, empty or malformed label list fails CLOSED, matching
+    ``projection.entities.label_set_publishable``'s deny-by-default arm.
+    """
+    if not isinstance(raw, (list, tuple, set, frozenset)) or not raw:
+        return False
+    if not all(isinstance(lbl, str) and lbl for lbl in raw):
+        return False
+    return label_set_publishable(tuple(raw))
+
+
 def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
                              id_field: str, ids: list[str], *,
                              kinds: list[str] | None = None,
@@ -6051,6 +6066,9 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
     else:
         match = f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids "
     params = {"ids": ids}
+    if entity_type == "point":
+        match += "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
+        params["publishable_labels"] = sorted(PUBLISHABLE_PAYLOAD_LABELS)
     if (kinds or kind_concept_ids) and entity_type in ("event", "source", "document"):
         # Distinct legacy nodes can share one retrieval key. A sibling
         # ineligible for display must never supply the scored passage.
@@ -39467,6 +39485,7 @@ class TortoiseSDK:
     def _query(self, kind: str | None = None,
               *, include_retracted: bool = False,
               _record_reads: bool = True,
+              _publishable_only: bool = False,
               **filters) -> list[dict]:
         """Query points by pointKind and/or custom property filters.
 
@@ -39538,12 +39557,26 @@ class TortoiseSDK:
                 _vis_param += "_"
             clauses.append(f"n.id IN ${_vis_param}")
             params[_vis_param] = sorted(_vis)
+        if _publishable_only:
+            clauses.append(
+                "ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels)")
+            params["publishable_labels"] = sorted(PUBLISHABLE_PAYLOAD_LABELS)
         where = " AND ".join(clauses) if clauses else "true"
+        _return_cols = "properties(n), labels(n)" if _publishable_only else "properties(n)"
         rows = proj.g.query(
-            f"MATCH (n:Point) WHERE {where} RETURN properties(n)",
+            f"MATCH (n:Point) WHERE {where} RETURN {_return_cols}",
             params=params,
         ).result_set
-        points = [r[0] for r in rows]
+        if _publishable_only:
+            points = []
+            for r in rows or ():
+                if not r or len(r) < 2 or not isinstance(r[0], dict):
+                    continue
+                if not _point_labels_publishable(r[1]):
+                    continue
+                points.append(r[0])
+        else:
+            points = [r[0] for r in rows]
         if _vis is not None:
             points = [p for p in points if is_id_visible(p.get("id"), _vis)]
             points = filter_visible_operator_rows(proj.g, points, _vis)
@@ -61471,6 +61504,53 @@ class TortoiseSDK:
                 return []
             raise
         graph = proj.g
+
+        def _non_publishable_point_ids(ids) -> tuple[set[str], bool]:
+            """Resident ``:Point`` ids whose label set is not publishable.
+
+            The primary hydration filters through ``labels(n)`` in Cypher, so a
+            withheld hybrid is absent from that batch — the same shape as a
+            genuinely record-only cold id. This read distinguishes them so the
+            cold snapshot and fault-in arms cannot re-publish a hybrid the
+            primary fetch filtered out (#16965 / #3998).
+
+            Fails CLOSED: a lookup error returns every candidate as blocked and
+            flags the failure so the caller can mark the read incomplete.
+            """
+            clean = sorted({pid for pid in ids if isinstance(pid, str) and pid})
+            if not clean:
+                return set(), False
+            try:
+                from .concept_cache import _ro_query as _ro_q
+                qf = _ro_q(graph)
+                try:
+                    rows = qf(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "RETURN n.id, labels(n)",
+                        params={"ids": clean}, timeout=_leg_budget_ms,
+                    ).result_set
+                except TypeError as _te:
+                    if "timeout" not in str(_te):
+                        raise
+                    rows = qf(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "RETURN n.id, labels(n)",
+                        params={"ids": clean},
+                    ).result_set
+            except Exception:
+                _logger.warning(
+                    "Could not grade Point hit labels — failing closed",
+                    exc_info=True)
+                return set(clean), True
+            out: set[str] = set()
+            for row in rows or ():
+                if not row or not isinstance(row[0], str):
+                    continue
+                labels = row[1] if len(row) > 1 else None
+                if not _point_labels_publishable(labels):
+                    out.add(row[0])
+            return out, False
+
         if read_status_out is not None:
             # The store is configured; prove it ANSWERS before claiming
             # anything about its contents. BOUNDED like every other read query
@@ -62852,13 +62932,22 @@ class TortoiseSDK:
                         _decorated = _order_served_page(_decorated)
                     _mark_read_stage(STAGE_RESPONSE)
                     return _with_read_status(_decorated)
-                points = self._query(kind=kind,
-                                    include_retracted=include_terminal,
-                                    # #7983: these hits are recorded ONCE, by
-                                    # `_with_read_status` below — a second record
-                                    # here inflates read_count for every fallback
-                                    # hit — and the scan itself is not a caller read.
-                                    _record_reads=False)
+                try:
+                    points = self._query(
+                        kind=kind,
+                        include_retracted=include_terminal,
+                        # #7983: these hits are recorded ONCE, by
+                        # `_with_read_status` below — a second record
+                        # here inflates read_count for every fallback
+                        # hit — and the scan itself is not a caller read.
+                        _record_reads=False,
+                        _publishable_only=True)
+                except Exception:
+                    _logger.warning(
+                        "Legacy degraded Point corpus read failed — "
+                        "failing closed", exc_info=True)
+                    _trunc["incomplete"] = True
+                    points = []
                 if _fb_vis_ids is not None and points:
                     points = [
                         p for p in points
@@ -63491,18 +63580,23 @@ class TortoiseSDK:
                 kcid_column = f", n.{kcid_field}" if _filter_kcids else ""
                 resident_rows = graph.ro_query(
                     "MATCH (n:Point) WHERE n.id IN $ids RETURN collect([n.id, n.pointKind, "
-                    f"{_terminal_expression('n.status')}, n.status{class_column}{text_column}{kcid_column}])",
+                    f"{_terminal_expression('n.status')}, n.status{class_column}{text_column}{kcid_column}, "
+                    "labels(n)])",
                     params={"ids": result_ids}, timeout=_leg_budget_ms,
                 ).result_set
                 resident_rows = hit_rows(resident_rows)
                 resident = {row[0] for row in resident_rows}
                 _text_idx = 5 if class_column else 4
                 _kcid_idx = _text_idx + (1 if text_column else 0)
+                _labels_idx = 4 + (1 if class_column else 0) + (1 if text_column else 0) + (
+                    1 if kcid_column else 0)
                 # The same node has to satisfy every filter. Different nodes
                 # sharing an ID can carry different kinds and claim classes.
                 allowed = {
                     row[0] for row in resident_rows
-                    if eligible_point(
+                    if _point_labels_publishable(
+                        row[_labels_idx] if len(row) > _labels_idx else None)
+                    and eligible_point(
                         row[0], row[1], row[2], row[3],
                         row[4] if class_column else None,
                         row[_text_idx] if text_column else None,
@@ -63510,7 +63604,11 @@ class TortoiseSDK:
                     )
                 }
                 cold = [pid for pid in result_ids if pid not in resident]
-                allowed |= set(eligible_cold_points(cold))
+                _blocked_cold, _cold_lookup_failed = _non_publishable_point_ids(cold)
+                if _cold_lookup_failed:
+                    _trunc["incomplete"] = True
+                allowed |= set(eligible_cold_points(
+                    [pid for pid in cold if pid not in _blocked_cold]))
                 result_ids = [pid for pid in result_ids if pid in allowed]
             except Exception:
                 point_filter_failed = True
@@ -63665,6 +63763,16 @@ class TortoiseSDK:
                     result_ids = [pid for pid in result_ids if pid not in status_excluded_ids]
             except Exception:
                 _logger.warning("exclude_status filter failed — pass-through", exc_info=True)
+
+        # #16965 / #3998: non-publishable :Point hybrids must not occupy the
+        # candidate window, starve ``limit``, or reach rerank/leg/error paths.
+        if entity_type == "point" and not _record_points and result_ids:
+            _blocked_pt, _pt_lookup_failed = _non_publishable_point_ids(result_ids)
+            if _pt_lookup_failed:
+                _trunc["incomplete"] = True
+            if _blocked_pt:
+                result_ids = [
+                    pid for pid in result_ids if pid not in _blocked_pt]
 
         # 5d-ter (#2351). The claim-class filter, at the SAME pre-truncation
         #     seam as exclude_status above and for the same reason: a filter
@@ -64411,6 +64519,7 @@ class TortoiseSDK:
                 _meta: dict[str, dict] = {}
                 _rows = graph.ro_query(
                     "MATCH (p:Point) WHERE p.id IN $ids "
+                    "AND ALL(lbl IN labels(p) WHERE lbl IN $publishable_labels) "
                     "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(p) "
                     "RETURN p.id, p.content, "
                     "       CASE WHEN p.sessionId IS NOT NULL AND p.sessionId <> '' THEN p.sessionId "
@@ -64420,7 +64529,9 @@ class TortoiseSDK:
                     "            WHEN p.createdAt IS NOT NULL AND p.createdAt <> '' THEN p.createdAt "
                     "            ELSE coalesce(sess.created_at, '') END, "
                     "       p.pointKind",
-                    params={"ids": ids}, timeout=_leg_budget_ms,
+                    params={"ids": ids,
+                            "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)},
+                    timeout=_leg_budget_ms,
                 ).result_set
                 for _r in _rows or ():
                     if not _r or not _r[0]:
@@ -64765,23 +64876,36 @@ class TortoiseSDK:
                 def fetch_points(ids):
                     rows = _gq(
                         "MATCH (n:Point) WHERE n.id IN $ids "
+                        "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
                         "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
                         "RETURN " + hit_columns(
                             "n.id, n.content, n.pointKind, "
                             "coalesce(n.has_answer, false), n.sessionId, "
                             "n.session_id, sess.id" + _prov_cols
                             + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                            + _lifecycle_cols + f", {_POINT_IDENTITY}"),
-                        params={"ids": ids},
+                            + _lifecycle_cols + f", {_POINT_IDENTITY}, labels(n)"),
+                        params={"ids": ids,
+                                "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)},
                     ).result_set
-                    return hit_rows(rows)
+                    graded = []
+                    for row in hit_rows(rows):
+                        if (not row or len(row) < 5
+                                or not _point_labels_publishable(row[-1])):
+                            continue
+                        graded.append(row[:-1])
+                    return graded
 
                 def eligible_batch(ids):
                     # Match all filters on one physical row. A rejected
                     # sibling proves residency but cannot supply the hit.
                     batch = fetch_points(ids)
                     seen = {row[0] for row in batch}
-                    eligible = set(eligible_cold_points([pid for pid in ids if pid not in seen]))
+                    _unseen = [pid for pid in ids if pid not in seen]
+                    _blocked_unseen, _unseen_lookup_failed = _non_publishable_point_ids(_unseen)
+                    if _unseen_lookup_failed:
+                        _trunc["incomplete"] = True
+                    eligible = set(eligible_cold_points(
+                        [pid for pid in _unseen if pid not in _blocked_unseen]))
                     matched = []
                     for row in batch:
                         status, outdated, closed, slot = row[_prov_q + 4:_prov_q + 8]
@@ -64817,6 +64941,21 @@ class TortoiseSDK:
                     rows = [row for row in rows if row[0] in page]
                 else:
                     rows = fetch_points(result_ids)
+                # #16965 / #3998: fetch_points filters non-publishable :Point
+                # hybrids in Cypher, so they arrive as "missing" like a cold
+                # record-only id. Drop the resident hybrids before the page and
+                # the fault-in read so neither can re-publish them.
+                _fetched_point_ids = {row[0] for row in rows if row}
+                _missing_point_ids = [
+                    pid for pid in result_ids if pid not in _fetched_point_ids]
+                if _missing_point_ids:
+                    _blocked_page, _page_lookup_failed = _non_publishable_point_ids(_missing_point_ids)
+                    if _page_lookup_failed:
+                        _trunc["incomplete"] = True
+                    if _blocked_page:
+                        result_ids = [
+                            pid for pid in result_ids
+                            if pid not in _blocked_page]
                 # A Point contained by MORE THAN ONE :Session yields one row
                 # per Session and the engine's row order is unspecified, so
                 # the edge ids are collected and a deterministic minimum is

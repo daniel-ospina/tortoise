@@ -465,7 +465,8 @@ class _FakeGraph:
     # (``create_operator`` writes ``label``/``op_type``/``direction`` and no
     # ``content``), so the revert scores it on ``""``.
     ("point", "Point", "id", ["MATCH (n:Point)", "n.id IN $ids",
-                             "coalesce(n.content, n.label, '')"]),
+                             "coalesce(n.content, n.label, '')",
+                             "ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels)"]),
     ("event", "Event", "eventId", ["MATCH (n:Event)", "n.eventId IN $ids"]),
     ("object", "Object", "id", ["MATCH (n:Object)", "n.id IN $ids"]),
     # the two restated predicates, pinned so they cannot drift from step 7
@@ -494,7 +495,15 @@ def test_pool_text_read_predicates(entity_type, label, id_field, fragments):
             assert frag[4:] not in cypher, cypher
         else:
             assert frag in cypher, cypher
-    assert params == {"ids": ["a", "b"]}
+    if entity_type == "point":
+        from tortoise.projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+
+        assert params == {
+            "ids": ["a", "b"],
+            "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS),
+        }
+    else:
+        assert params == {"ids": ["a", "b"]}
     # ONE batch read, never N+1
     assert len(g.calls) == 1
 

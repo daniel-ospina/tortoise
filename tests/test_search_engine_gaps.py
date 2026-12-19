@@ -633,10 +633,11 @@ class QueryNodesSim:
         window = self.cohort[:k]
         # ⛔ THE PREDICATE IS PART OF THE STATEMENT in the real leg (it rides between
         # YIELD and RETURN), so the double applies it only where the statement carries
-        # it — otherwise the leg's own `_index_yields_any_node` probe (a deliberately
-        # UNFILTERED k=1 read) would report an empty engine and the `#8429`
-        # fall-through would fire for the wrong reason.
-        filtered = "WHERE " in cypher
+        # the STATUS exclusion it models. It must not key on a bare `WHERE`: the
+        # `_index_yields_any_node` probe carries the #16965 publishable-label filter
+        # (a `WHERE` that says nothing about this cohort's `_terminal` rows) and is
+        # still an unfiltered k=1 read of the cohort's status.
+        filtered = "node.status" in cypher
         survivors = [row for row in window if not (filtered and row[2])]
         return MockResultSet([
             [pid, distance, "2026-01-01T00:00:00", len(window)]

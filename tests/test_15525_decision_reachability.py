@@ -412,10 +412,15 @@ def test_hermetic_opt_in_rank_merge_degradation_fallback_and_fts_pushdown(monkey
     def _fake_query(cypher_q, params=None, timeout=None):
         p = dict(params or {})
         pids = p.get("ids") or []
+        if "RETURN n.id, labels(n)" in cypher_q:
+            return MagicMock(result_set=[
+                [pid, ["Point"]] for pid in pids if pid in pt_state
+            ])
         if "n:Point" in cypher_q:
             rows = [
                 [pid, pt_state[pid]["content"], pt_state[pid]["point_kind"],
-                 False, "", "", "", "", None, None, None]
+                 False, "", "", "", "", None, None, None,
+                 [0, "live", False, False, None, None], ["Point"]]
                 for pid in pids if pid in pt_state
             ]
             return MagicMock(result_set=rows)

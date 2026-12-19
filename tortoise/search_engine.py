@@ -3714,7 +3714,16 @@ def run_fts_query(
     elif entity_type == "source":
         where_clauses.append("node.documentKind IS NULL")
 
+    _publishable_labels: list[str] | None = None
+    if entity_type == "point":
+        from .projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+        _publishable_labels = sorted(PUBLISHABLE_PAYLOAD_LABELS)
+        where_clauses.append(
+            "ALL(lbl IN labels(node) WHERE lbl IN $publishable_labels)")
+
     params: dict[str, Any] = {"query": fts_query, "limit": limit}
+    if _publishable_labels is not None:
+        params["publishable_labels"] = _publishable_labels
     kind_field = _FTS_KIND_FIELDS.get(entity_type)
     kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
     kind_list = [k for k in (kinds or ()) if k]
@@ -4148,6 +4157,14 @@ def run_bm25_query(
         where.append("n.documentKind IS NOT NULL")
     elif entity_type == "source":
         where.append("n.documentKind IS NULL")
+    params: dict[str, Any] = {"cap": int(corpus_cap) + 1}
+    if label == "Point":
+        # #16965 / #3998: only the Point family is graded — a hybrid
+        # (:Point:Source / :Point:CustomPrivate) must not match or occupy a
+        # BM25 corpus/cap slot. Source/document stay untouched.
+        from .projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+        where.append("ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels)")
+        params["publishable_labels"] = sorted(PUBLISHABLE_PAYLOAD_LABELS)
 
     try:
         start = time.monotonic()
@@ -4180,7 +4197,7 @@ def run_bm25_query(
             f"ORDER BY {recency_tie_clause('n', id_field)} LIMIT $cap"
         )
         rows = graph.query(
-            cypher, params={"cap": int(corpus_cap) + 1}, timeout=timeout_ms
+            cypher, params=params, timeout=timeout_ms
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > timeout_ms:
@@ -4641,10 +4658,17 @@ def run_vector_query(
                     include_outdated_flag=_flag))
             if entity_type == "operator":
                 _scope_where.append("n.is_operator = true")
+            _scope_params: dict[str, Any] = {"scope_kinds": list(scope_kinds)}
+            if entity_type == "point":
+                from .projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+                _scope_where.append(
+                    "ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels)")
+                _scope_params["publishable_labels"] = sorted(
+                    PUBLISHABLE_PAYLOAD_LABELS)
             _scope_rows = graph.query(
                 f"MATCH (n:{label}) WHERE {' AND '.join(_scope_where)} "
                 "RETURN count(*), count(n.embedding)",
-                params={"scope_kinds": list(scope_kinds)},
+                params=_scope_params,
                 timeout=timeout_ms,
             ).result_set
             if _scope_rows:
@@ -4860,6 +4884,7 @@ def run_vector_query(
     # None means NOT MEASURED (the inventory's fail-open lane): attempt as before
     # rather than assume absence, because a wrong skip would demote every read of
     # an indexed label to a scan.
+    _vec_publishable_labels: list[str] | None = None
     _index_known_absent = (vector_indexed_labels is not None
                            and label not in vector_indexed_labels)
     if not is_embedded and _index_known_absent:
@@ -4889,6 +4914,15 @@ def run_vector_query(
             vec_status_filter = "WHERE node.documentKind IS NULL "
         else:
             vec_status_filter = ""
+        if entity_type == "point":
+            from .projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+            _vec_publishable_labels = sorted(PUBLISHABLE_PAYLOAD_LABELS)
+            _pt_where = (
+                "ALL(lbl IN labels(node) WHERE lbl IN $publishable_labels)")
+            if vec_status_filter:
+                vec_status_filter += f"AND {_pt_where} "
+            else:
+                vec_status_filter = f"WHERE {_pt_where} "
         try:
             start = time.monotonic()
 
@@ -4962,9 +4996,12 @@ def run_vector_query(
                 return head + vec_status_filter + tail + "LIMIT $limit"
 
             def _query_nodes(sig: str, fetch: int, *, timeout: int | None):
+                _qp: dict[str, Any] = {"query_vec": query_vec, "limit": fetch}
+                if _vec_publishable_labels is not None:
+                    _qp["publishable_labels"] = _vec_publishable_labels
                 return graph.query(
                     _sig_cypher(sig),
-                    params={"query_vec": query_vec, "limit": fetch},
+                    params=_qp,
                     timeout=timeout,
                 ).result_set
 
@@ -5018,12 +5055,26 @@ def run_vector_query(
                 staying silently unreachable is the expensive one, and this
                 function exists because it stayed silent.
                 """
+                # #16965: the probe asks whether the index holds a node THIS
+                # read could publish, so for :Point it carries the same label
+                # grading as the leg — a cohort of withheld hybrids must not
+                # read as `predicate_ate_all`/`ok`.
+                _probe_filter = ""
+                _probe_params: dict[str, Any] = {
+                    "query_vec": query_vec, "limit": 1}
+                if _vec_publishable_labels is not None:
+                    _probe_filter = (
+                        "WITH node WHERE ALL(lbl IN labels(node) "
+                        "WHERE lbl IN $publishable_labels) ")
+                    _probe_params["publishable_labels"] = _vec_publishable_labels
                 probes = {
                     "A": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $query_vec, $limit) YIELD node "
+                          f"{_probe_filter}"
                           f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                     "B": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $limit, vecf32($query_vec)) YIELD node "
+                          f"{_probe_filter}"
                           f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                 }
                 # ⛔ BOUNDED BY WHAT IS LEFT OF THE READ (#11691 / round-2 review):
@@ -5037,7 +5088,7 @@ def run_vector_query(
                     try:
                         return bool(graph.query(
                             probes[sig],
-                            params={"query_vec": query_vec, "limit": 1},
+                            params=_probe_params,
                             timeout=remaining_read_ms(_leg_started_at,
                                                       timeout_ms),
                         ).result_set)
@@ -5428,6 +5479,20 @@ def run_vector_query(
             bf_status_clause = " AND n.documentKind IS NULL"
         else:
             bf_status_clause = ""
+        if entity_type == "point":
+            from .projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+            _vec_publishable_labels = sorted(PUBLISHABLE_PAYLOAD_LABELS)
+            bf_status_clause += (
+                " AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels)")
+        _bf_params: dict[str, Any] = {"query_vec": query_vec, "limit": limit}
+        if _vec_publishable_labels is not None:
+            _bf_params["publishable_labels"] = _vec_publishable_labels
+        _cnt_clause = (" AND ALL(lbl IN labels(n) WHERE lbl IN "
+                       "$publishable_labels)"
+                       if _vec_publishable_labels is not None else "")
+        _cnt_params: dict[str, Any] = (
+            {"publishable_labels": _vec_publishable_labels}
+            if _vec_publishable_labels is not None else {})
         cypher = (
             f"MATCH (n:{label}) "
             "WHERE n.embedding IS NOT NULL" + bf_status_clause +
@@ -5441,7 +5506,7 @@ def run_vector_query(
             "LIMIT $limit"
         )
         rows = graph.query(
-            cypher, params={"query_vec": query_vec, "limit": limit},
+            cypher, params=_bf_params,
             timeout=_graph_timeout_ms
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
@@ -5481,8 +5546,9 @@ def run_vector_query(
         else:
             try:
                 cnt_rows = graph.query(
-                    f"MATCH (n:{label}) WHERE n.embedding IS NOT NULL "
-                    "RETURN count(*)", timeout=_graph_timeout_ms).result_set
+                    f"MATCH (n:{label}) WHERE n.embedding IS NOT NULL{_cnt_clause} "
+                    "RETURN count(*)", params=_cnt_params,
+                    timeout=_graph_timeout_ms).result_set
                 embedded = cnt_rows[0][0] if cnt_rows else 0
             except Exception:  # noqa: BLE001, RUF100
                 embedded = 0
@@ -5525,9 +5591,10 @@ def run_vector_query(
         if embedded > 0:
             try:
                 probe_rows = graph.query(
-                    f"MATCH (n:{label}) WHERE n.embedding IS NOT NULL "
+                    f"MATCH (n:{label}) WHERE n.embedding IS NOT NULL{_cnt_clause} "
                     f"AND {stored_embedding_vector_expr('n', query_dim=len(query_vec))} "
                     "IS NOT NULL RETURN 1 LIMIT 1",
+                    params=_cnt_params,
                     timeout=_graph_timeout_ms).result_set
                 # An EMPTY result set is the positive proof that no row is
                 # readable at this width — the one state this reason names.
@@ -5705,6 +5772,11 @@ def run_structural_query(
         # implies non-NULL. All three legs now mean one thing.
         if entity_type == "source":
             conditions.append("n.documentKind IS NULL")
+        if entity_type == "point":
+            from .projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+            conditions.append(
+                "ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels)")
+            params["publishable_labels"] = sorted(PUBLISHABLE_PAYLOAD_LABELS)
         # #1391: terminal-status exclusion (after the no-filters gate so a
         # kind-less broad scan keeps main's early-return behavior — the
         # status clause must not become the sole condition that fires the

@@ -310,14 +310,16 @@ def test_fallback_snapshot_skips_neural_encode_on_large_or_skipped_corpus(
             self._rows = rows
             self.timeouts: list[object] = []
 
-        def query(self, cypher, timeout=None):
+        def query(self, cypher, params=None, timeout=None):
             self.timeouts.append(timeout)
             if "count(n)" in cypher:
                 return SimpleNamespace(result_set=[[len(self._rows)]])
             return SimpleNamespace(result_set=self._rows)
 
+    # #16965: the snapshot query now returns a 10th column, labels(n), which the
+    # builder grades strictly before a row enters the cached corpus.
     rows = [
-        [f"p{i}", f"claim text alpha {i}", "statement", "live", False, "", False, "", ""]
+        [f"p{i}", f"claim text alpha {i}", "statement", "live", False, "", False, "", "", ["Point"]]
         for i in range(6)
     ]
     graph = _FakeGraph(rows)

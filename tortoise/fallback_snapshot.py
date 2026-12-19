@@ -74,6 +74,10 @@ MAX_SNAPSHOT_ENTRIES = 8
 _SNAPSHOT_QUERY = (
     "MATCH (n:Point) "
     "WHERE (n.is_operator = false OR n.is_operator IS NULL) "
+    # #16965 / #3998: the degraded snapshot is a publication surface too — a
+    # hybrid (:Point:Source / :Point:CustomPrivate) is not publishable and must
+    # not enter the cached corpus.
+    "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
     "RETURN n.id, n.content, n.pointKind, n.status, "
     "       coalesce(n.outdated, false), coalesce(n.search_keys, ''), "
     "       coalesce(n.has_answer, false), coalesce(n.quote, ''), "
@@ -81,7 +85,10 @@ _SNAPSHOT_QUERY = (
     # merge's `aliases[]`, so the degraded lane answers for wording the user
     # merged away exactly as the real backend does (`point_index_text` joins the
     # same tuple, so the two cannot drift).
-    "       coalesce(n._aliasText, '')"
+    "       coalesce(n._aliasText, ''), "
+    # #16965 defense-in-depth: the builder grades this label set strictly
+    # before the row enters the cached corpus.
+    "       labels(n)"
 )
 
 
@@ -780,6 +787,20 @@ def build_snapshot(proj) -> dict | None:
     call is a whole-corpus fetch, and N concurrent callers are N fetches (#10602).
     """
     g = proj.g
+    from tortoise.projection.entities import (
+        PUBLISHABLE_PAYLOAD_LABELS,
+        label_set_publishable,
+    )
+
+    def _labels_publishable(raw) -> bool:
+        """#16965 / #3998: absent, empty or malformed labels fail CLOSED."""
+        if not isinstance(raw, (list, tuple, set, frozenset)) or not raw:
+            return False
+        if not all(isinstance(lbl, str) and lbl for lbl in raw):
+            return False
+        return label_set_publishable(tuple(raw))
+
+    _publishable_labels = sorted(PUBLISHABLE_PAYLOAD_LABELS)
     bounded_timeout_ms: int | None = None
     try:
         from tortoise import read_stages
@@ -788,19 +809,22 @@ def build_snapshot(proj) -> dict | None:
     except Exception:  # noqa: BLE001, RUF100
         bounded_timeout_ms = None
 
-    def _run_snapshot_query(cypher: str):
+    def _run_snapshot_query(cypher: str, params=None):
+        extra = {"params": params} if params is not None else {}
         if bounded_timeout_ms is not None:
             try:
-                return g.query(cypher, timeout=bounded_timeout_ms)
+                return g.query(cypher, timeout=bounded_timeout_ms, **extra)
             except TypeError:
                 pass
-        return g.query(cypher)
+        return g.query(cypher, **extra)
 
     try:
         count = _run_snapshot_query(
             "MATCH (n:Point) "
             "WHERE (n.is_operator = false OR n.is_operator IS NULL) "
+            "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
             "RETURN count(n)",
+            params={"publishable_labels": _publishable_labels},
         ).result_set[0][0]
         if int(count) > MAX_CORPUS_POINTS:
             logger.info(
@@ -808,7 +832,10 @@ def build_snapshot(proj) -> dict | None:
                 int(count), MAX_CORPUS_POINTS,
             )
             return None
-        rows = _run_snapshot_query(_SNAPSHOT_QUERY).result_set
+        rows = _run_snapshot_query(
+            _SNAPSHOT_QUERY,
+            params={"publishable_labels": _publishable_labels},
+        ).result_set
         points = [
             {"id": r[0], "content": r[1] or "", "pointKind": r[2] or "",
              "status": r[3] or "", "outdated": bool(r[4]),
@@ -825,6 +852,7 @@ def build_snapshot(proj) -> dict | None:
              # #15708: and the alias mirror, for the same reason.
              "_aliasText": r[8] or ""}
             for r in rows
+            if len(r) > 9 and _labels_publishable(r[9])
         ]
     except Exception as e:  # noqa: BLE001, RUF100
         logger.warning("Fallback snapshot build query failed: %s", e)
