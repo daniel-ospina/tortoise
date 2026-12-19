@@ -16545,13 +16545,26 @@ def _mechanism_conflicts_for_pairs(proj, pairs, *, record_sdk=None):
     population = _live_operator_mechanism_pairs(proj, ids)
     bare: list[tuple[str, str, str]] = []
     if len(ids) >= 2:
-        for _q in epistemic_label_queries(
-            "MATCH (a:{label})-[r:IMPL|NAND]->(b) "
-            "WHERE a.id IN $ids AND b.id IN $ids "
+        from tortoise.live import EPISTEMIC_LABELS
+        _bare_queries = dict(zip(
+            EPISTEMIC_LABELS,
+            epistemic_label_queries(
+                "MATCH (a:{label})-[r:IMPL|NAND]->(b) "
+                "WHERE a.id IN $ids AND (b.id IN $ids OR b.eventId IN $ids) "
+                "AND a.op_type IS NULL "
+                "AND (a.is_operator IS NULL OR a.is_operator = false) "
+                "RETURN a.id, coalesce(b.id, b.eventId), type(r)"
+            ),
+            strict=True))
+        _bare_queries["Event"] = (
+            "MATCH (a:Event)-[r:IMPL|NAND]->(b) "
+            "WHERE (a.id IN $ids OR a.eventId IN $ids) "
+            "AND (b.id IN $ids OR b.eventId IN $ids) "
             "AND a.op_type IS NULL "
             "AND (a.is_operator IS NULL OR a.is_operator = false) "
-            "RETURN a.id, b.id, type(r)"
-        ):
+            "RETURN coalesce(a.id, a.eventId), coalesce(b.id, b.eventId), type(r)"
+        )
+        for _q in _bare_queries.values():
             for _a, _b, _t in proj.g.query(
                     _q, params={"ids": sorted(ids)}).result_set:
                 bare.append((_a, _b, _t))
@@ -16697,14 +16710,29 @@ def _live_operator_mechanism_pairs(proj, ids):
     conflict through.
     """
     rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
-    for _q in epistemic_label_queries(
-        "MATCH (o:Point)-[:IMPL|NAND]->(p:{label}), "
+    from tortoise.live import EPISTEMIC_LABELS
+    _op_queries = dict(zip(
+        EPISTEMIC_LABELS,
+        epistemic_label_queries(
+            "MATCH (o:Point)-[:IMPL|NAND]->(p:{label}), "
+            "(o)-[r:IMPL|NAND]->(q) "
+            "WHERE (o.is_operator = true OR o.op_type IS NOT NULL) "
+            f"AND {_mechanism_population('o.status')} "
+            "AND p.id IN $ids "
+            "RETURN DISTINCT o.id, o.op_type, o.direction, "
+            "coalesce(q.id, q.eventId), r.idx"
+        ),
+        strict=True))
+    _op_queries["Event"] = (
+        "MATCH (o:Point)-[:IMPL|NAND]->(p:Event), "
         "(o)-[r:IMPL|NAND]->(q) "
         "WHERE (o.is_operator = true OR o.op_type IS NOT NULL) "
         f"AND {_mechanism_population('o.status')} "
-        "AND p.id IN $ids "
-        "RETURN DISTINCT o.id, o.op_type, o.direction, q.id, r.idx"
-    ):
+        "AND (p.id IN $ids OR p.eventId IN $ids) "
+        "RETURN DISTINCT o.id, o.op_type, o.direction, "
+        "coalesce(q.id, q.eventId), r.idx"
+    )
+    for _q in _op_queries.values():
         for _oid, _otype, _odir, _qid, _idx in proj.g.query(
                 _q, params={"ids": sorted(ids)}).result_set:
             slots = rows.setdefault(_oid, (_otype, _odir, {}))[2]
@@ -22036,24 +22064,50 @@ class TortoiseSDK:
             return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
         return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
 
-    def _probe_operator_endpoints(self, proj, inputs: list[str]) -> tuple[set[str], set[str], dict[str, set[str]]]:
-        """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385)."""
+    def _probe_operator_endpoints(self, proj, inputs: list[str]
+                                  ) -> tuple[set[str], set[str], dict[str, set[str]], dict[str, str]]:
+        """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385).
+
+        Returns ``(existing_ids, point_ids, endpoint_classes, canonical_ids)`` where
+        ``canonical_ids`` maps every requested id or ``eventId`` alias to the node's
+        canonical identity, so an operator addressed by alias writes and journals
+        the node's canonical id.
+        """
         existing_ids: set[str] = set()
         point_ids: set[str] = set()
         endpoint_classes: dict[str, set[str]] = {}
-        for _label, _q in zip(
-                EPISTEMIC_LABELS,
-                epistemic_label_queries(
-                    "MATCH (n:{label}) WHERE n.id IN $ids "
-                    "RETURN n.id, coalesce(n.claimClass, 'asserted')"),
-                strict=True):
+        canonical_ids: dict[str, str] = {}
+        queries = dict(zip(
+            EPISTEMIC_LABELS,
+            epistemic_label_queries(
+                "MATCH (n:{label}) WHERE n.id IN $ids "
+                "RETURN n.id AS canonical, coalesce(n.claimClass, 'asserted') AS cls, "
+                "n.id AS node_id, n.eventId AS event_id"),
+            strict=True))
+        queries["Event"] = (
+            "MATCH (n:Event) WHERE (n.id IN $ids OR n.eventId IN $ids) "
+            "RETURN coalesce(n.id, n.eventId) AS canonical, "
+            "coalesce(n.claimClass, 'asserted') AS cls, "
+            "n.id AS node_id, n.eventId AS event_id")
+        for _label, _q in queries.items():
             for _row in proj.g.ro_query(
                     _q, params={"ids": inputs}).result_set:
-                existing_ids.add(_row[0])
+                canonical = _row[0]
+                if not canonical:
+                    continue
+                existing_ids.add(canonical)
+                # First writer wins (Point rows run first): an exact ``id`` mapping
+                # is never overwritten by a later label's ``eventId`` alias, the
+                # same precedence ``choice_sets.read_nodes`` uses (setdefault).
+                canonical_ids.setdefault(str(canonical), str(canonical))
+                for alias in (_row[2], _row[3]):
+                    if alias:
+                        existing_ids.add(alias)
+                        canonical_ids.setdefault(str(alias), str(canonical))
                 if _label == "Point":
-                    point_ids.add(_row[0])
-                    endpoint_classes.setdefault(_row[0], set()).add(_row[1])
-        return existing_ids, point_ids, endpoint_classes
+                    point_ids.add(canonical)
+                    endpoint_classes.setdefault(canonical, set()).add(_row[1])
+        return existing_ids, point_ids, endpoint_classes, canonical_ids
 
     def _probe_existing_mitigation(self, proj, op_id: str,
                                    reason: str | None = None) -> list:
@@ -30356,7 +30410,11 @@ class TortoiseSDK:
             # is the seam the MCP door reads, so a stale value would attribute one
             # entity's destroyed couplings to another's delete.)
             self.last_choice_set_receipt = None
-            _cascade_receipt = self._choice_set_delete_cascade(id)
+            _resolved_props = resolved[0].get("properties") or {}
+            _canonical_id = str(
+                _resolved_props.get("id") or _resolved_props.get("eventId")
+                or id)
+            _cascade_receipt = self._choice_set_delete_cascade(_canonical_id)
         except Exception:  # noqa: BLE001, RUF100 — best-effort, like every
             # journal half: a set bookkeeping failure must not turn a requested
             # delete into a refusal. The loss is logged, never swallowed whole.
@@ -38434,8 +38492,9 @@ class TortoiseSDK:
         # POSITION — the same defect, on a door this writer cannot reach (#10306).
         # Do not read this collapse as covering it.
         # `OperatorAdded` below carries this same list, so a rebuild reproduces
-        # the deduped graph (replay parity, not a live-only repair).
-        target_ids = _distinct_preserving_order(target_ids)
+        # the deduped graph (replay parity, not a live-only repair). The collapse
+        # runs AFTER canonicalization so an `eventId` alias beside the node's
+        # canonical id collapses to ONE endpoint.
         inputs = [source_id] + list(target_ids)  # noqa: RUF005
         proj = self._get_proj()
 
@@ -38449,8 +38508,8 @@ class TortoiseSDK:
         # read widening). The probe is id-anchored, so it sweeps the labels
         # once each to keep the per-(label, property) index rather than
         # full-scanning (live.epistemic_label_queries).
-        existing_ids, point_ids, endpoint_classes = self._probe_operator_endpoints(
-            proj, inputs)
+        existing_ids, point_ids, endpoint_classes, canonical_ids = (
+            self._probe_operator_endpoints(proj, inputs))
         missing = [i for i in inputs if i not in existing_ids]
         if missing:
             # #16385: an endpoint created while the derived cache was over cap
@@ -38458,6 +38517,8 @@ class TortoiseSDK:
             for _rid, (_rlabel, _rprops) in self._lookup_nodes_in_record(
                     missing, labels=tuple(EPISTEMIC_LABELS)).items():
                 existing_ids.add(_rid)
+                _canon = str(_rprops.get("id") or _rid) if _rlabel == "Event" else str(_rid)
+                canonical_ids.setdefault(str(_rid), _canon)
                 if _rlabel == "Point":
                     point_ids.add(_rid)
                     endpoint_classes.setdefault(_rid, set()).add(
@@ -38465,6 +38526,10 @@ class TortoiseSDK:
             missing = [i for i in inputs if i not in existing_ids]
         if missing:
             raise ValueError(f"Cannot create operator: Points {missing} do not exist")
+        inputs = [canonical_ids.get(i, i) for i in inputs]
+        source_id = inputs[0]
+        target_ids = _distinct_preserving_order(inputs[1:])
+        inputs = [source_id] + list(target_ids)  # noqa: RUF005
 
         # ── CLOSED SET, refused at the door (#12067, ONTOLOGY §8) ────────────
         # “Every epistemic relation between two beliefs is exactly one of three
@@ -38691,7 +38756,9 @@ class TortoiseSDK:
                 self._graph_write_with_retry(
                     lambda i=i, inp_id=inp_id: proj.g.query(
                         f"MATCH (o:Point {{id:$oid}}), (s) "
-                        f"WHERE {epistemic_disjunction('s')} AND s.id = $sid "
+                        f"WHERE {epistemic_disjunction('s')} "
+                        "AND coalesce(s.id, s.eventId) = $sid "
+                        "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                         f"CREATE (o)-[:{edge_type} {{idx:$i}}]->(s) "
                         f"CREATE (s)-[:INPUT {{idx:$i}}]->(o)",
                         params={"oid": pid, "sid": inp_id, "i": i},

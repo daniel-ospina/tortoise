@@ -453,27 +453,64 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     ID-ANCHORED per label (``live.epistemic_label_queries``), not a label-less
     ``MATCH (n {id:$id})``: the indexes are per-(label, property), so dropping the
     label turns every one of these reads into a full scan (the #7853 rule the
-    whole package follows).
+    whole package follows). An ``:Event`` is addressable by ``eventId`` as well
+    as ``id`` (#16919, matching ``sdk._rank_options``) and returns its canonical
+    ``coalesce(id, eventId)`` identity.
+
+    ⛔ KEYED BY ADDRESS, NOT BY NODE: a dual-key ``:Event`` appears under its
+    canonical id and under the requested ``eventId`` alias (both pointing at the
+    same ``NodeInfo``), so ``len()``/``.values()`` count ADDRESSES, not nodes —
+    index by key. An exact ``id`` key wins over another node's ``eventId`` alias
+    (``setdefault``, Point rows first).
     """
-    from .live import epistemic_label_queries
+    from .live import EPISTEMIC_LABELS, epistemic_label_queries
 
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
         return {}
-    out: dict[str, NodeInfo] = {}
-    for query in epistemic_label_queries(
+    queries = dict(zip(
+        EPISTEMIC_LABELS,
+        epistemic_label_queries(
             "MATCH (n:{label}) WHERE n.id IN $ids "
-            "RETURN n.id, labels(n), properties(n)"):
+            "RETURN n.id, labels(n), properties(n)"),
+        strict=True))
+    queries["Event"] = (
+        "MATCH (n:Event) WHERE (n.id IN $ids OR n.eventId IN $ids) "
+        "RETURN coalesce(n.id, n.eventId), labels(n), properties(n)")
+    out: dict[str, NodeInfo] = {}
+    for query in queries.values():
         for node_id, labels, props in proj.g.query(
                 query, params={"ids": wanted}).result_set:
-            if not node_id or node_id in out:
+            if not node_id:
                 continue
-            out[str(node_id)] = NodeInfo(
-                id=str(node_id),
+            canonical = str(node_id)
+            info = NodeInfo(
+                id=canonical,
                 labels=tuple(lbl for lbl in (labels or ()) if lbl),
                 props=dict(props or {}),
             )
+            aliases = [canonical]
+            if "Event" in info.labels:
+                for key in ("id", "eventId"):
+                    value = info.props.get(key)
+                    if value and str(value) in wanted:
+                        aliases.append(str(value))
+            for alias in aliases:
+                out.setdefault(alias, info)
     return out
+
+
+def _canonical_ids(proj, ids: Iterable[str]) -> list[str]:
+    """Map each alias (e.g. an Event's ``eventId``) to its canonical id.
+
+    Unresolvable ids are kept verbatim so a missing id still misses the fold.
+    """
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return []
+    nodes = read_nodes(proj, wanted)
+    return list(dict.fromkeys(
+        nodes[i].id if i in nodes else i for i in wanted))
 
 
 def _bucket_of(node: NodeInfo | None) -> str:
@@ -557,7 +594,9 @@ def _source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
     if not wanted:
         return set()
     rows = proj.g.query(
-        "MATCH (s)-[:hasMember]->() WHERE s.id IN $ids RETURN DISTINCT s.id",
+        "MATCH (s)-[:hasMember]->() "
+        "WHERE coalesce(s.id, s.eventId) IN $ids "
+        "RETURN DISTINCT coalesce(s.id, s.eventId)",
         params={"ids": wanted},
     ).result_set
     return {str(r[0]) for r in rows or [] if r and r[0]}
@@ -714,8 +753,10 @@ def _op_label(verb: str, node_id: str) -> str:
     """``<participle> <entity>`` where the entity is the id prefixed by its label.
 
     §6.3's examples use a bare display for a set write (``promoting
-    product:zep`` names an ID). The id is what the caller sent and what a retry
-    must re-send, so the label carries it verbatim.
+    product:zep`` names an ID). The id is the CANONICAL identity the lifecycle
+    doors act on (a caller's ``eventId`` alias is canonicalized first, #16919),
+    so the currency, merge and delete receipts all name the same entity by the
+    same id.
     """
     return f"{verb} {node_id}"
 
@@ -755,17 +796,18 @@ def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
     # 1. an exact ID is unambiguous even when its carrier is terminal.
     by_id = read_nodes(proj, [value])
     if value in by_id:
-        return value, False
+        return by_id[value].id, False
     # 2. a NAME over current holders — `name` for an Object/Subject, `content`
     #    for a Point claim, `subject` for an Event.
     holders: dict[str, NodeInfo] = {}
     for label in EPISTEMIC_LABELS:
+        id_expr = "coalesce(n.id, n.eventId)" if label == "Event" else "n.id"
         rows = proj.g.query(
             f"MATCH (n:{label}) "
             "WHERE toLower(coalesce(n.name, '')) = toLower($v) "
             "OR toLower(coalesce(n.content, '')) = toLower($v) "
             "OR toLower(coalesce(n.subject, '')) = toLower($v) "
-            "RETURN n.id, properties(n)",
+            f"RETURN {id_expr}, properties(n)",
             params={"v": value},
         ).result_set
         for node_id, props in rows or []:
@@ -895,7 +937,8 @@ def _priced_pairs_of_operator(proj, op_ids: Iterable[str]) -> dict[str, list[tup
     rows = _ro(
         "MATCH (o:Point) WHERE o.id IN $ids AND o.op_type IS NOT NULL "
         "OPTIONAL MATCH (o)-[r:IMPL|NAND]->(p) "
-        "RETURN o.id, o.op_type, o.direction, collect(p.id), collect(r.idx)",
+        "RETURN o.id, o.op_type, o.direction, "
+        "collect(coalesce(p.id, p.eventId)), collect(r.idx)",
         params={"ids": wanted},
     ).result_set
     for op_id, op_type, direction, endpoints, idxs in rows or []:
@@ -1659,7 +1702,7 @@ def _retire(sdk, proj, state: SetState, retire: list[str] | None,
 
     if retire is not None and not isinstance(retire, list):
         raise SchemaUsageError("`retire` must be a list of member ids")
-    wanted = [r for r in dict.fromkeys(retire or ()) if r]
+    wanted = _canonical_ids(proj, retire or ())
     targets = [m for m in wanted if m in state.live]
     removed = 0
     lost: set[str] = set()
@@ -1710,7 +1753,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
     minting = not candidates
     state = (SetState(set_id=_set_id(sdk), source=source_id, word=word,
                       charge=charge) if minting else candidates[0])
-    retire_ids = [r for r in dict.fromkeys(retire or ()) if r]
+    retire_ids = _canonical_ids(proj, retire or ())
     retire_targets = [m for m in retire_ids if m in state.live]
     new_members = [m for m in resolved if m not in state.live]
 
@@ -2158,6 +2201,7 @@ def delete_cascade(sdk, node_id: str) -> str | None:
     from .projection import _cache_write_authorized
 
     proj = sdk._get_proj()
+    node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
     sets = fold_journal(read_journal(proj))
     as_member = [s for s in sets.values() if node_id in s.live]
     as_source = [s for s in sets.values() if s.source == node_id]
@@ -2230,6 +2274,7 @@ def rederive_for_currency(sdk, node_id: str,
     from .projection import _cache_write_authorized
 
     proj = sdk._get_proj()
+    node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
     sets = fold_journal(read_journal(proj))
     members_of = [s for s in sets.values() if node_id in s.live]
     sources_of = [s for s in sets.values() if s.source == node_id]
@@ -2308,6 +2353,7 @@ def rename_note(sdk, node_id: str) -> str | None:
     """
     try:
         proj = sdk._get_proj()
+        node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
         sets = fold_journal(read_journal(proj))
     except Exception:  # a bookkeeping read must never fail an update
         return None
