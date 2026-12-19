@@ -402,27 +402,27 @@ def _matches_selector(
 def _door_delete_internal_ids(sdk: TortoiseSDK, logical_id: str) -> set[int]:
     """Internal node ids ``sdk.delete_knowledge(logical_id)`` would delete.
 
-    The single delete door resolves by logical id and label priority, then
-    deletes every node matching that label key. Mirror that resolution here so
-    bulk delete can refuse a target the door cannot address exactly instead of
-    destroying a different node.
+    The single delete door (``sdk._delete``) resolves by logical id, then takes
+    one of two arms: the Point arm deletes every ``:Point`` with the id; the
+    entity arm (``sdk._delete_entity``) **accumulates** across every canonical
+    label, primary key first then that label's secondary keys. Mirror both arms
+    here so bulk delete can refuse a target the door cannot address exactly
+    instead of destroying a different node.
     """
     from .projection import _CANONICAL_ENTITY_ID_PROPS, secondary_entity_id_props
 
     proj = sdk._get_proj()
-    resolved = proj._resolve_entity(
-        logical_id, by_id=True, by_eventId=True, by_url=True
+    point_rows = _ro(
+        proj.g,
+        "MATCH (n:Point {id:$id}) RETURN ID(n)",
+        {"id": logical_id},
     )
-    if not resolved:
-        return set()
-    if resolved[0]["label"] == "Point":
-        rows = _ro(
-            proj.g,
-            "MATCH (n:Point {id:$id}) RETURN ID(n)",
-            {"id": logical_id},
-        )
-        return {int(row[0]) for row in rows if row}
+    if point_rows:
+        return {int(row[0]) for row in point_rows if row}
+    door_ids: set[int] = set()
     for label, prop in _CANONICAL_ENTITY_ID_PROPS:
+        if label == "Point":
+            continue
         for match_prop in (prop, *secondary_entity_id_props(label)):
             rows = _ro(
                 proj.g,
@@ -430,8 +430,11 @@ def _door_delete_internal_ids(sdk: TortoiseSDK, logical_id: str) -> set[int]:
                 {"id": logical_id},
             )
             if rows:
-                return {int(row[0]) for row in rows if row}
-    return set()
+                door_ids |= {int(row[0]) for row in rows if row}
+                # ``_delete_entity`` breaks this label's key loop on the first
+                # key that deleted rows, then keeps going to the next label.
+                break
+    return door_ids
 
 
 def _affected_objects(g: Any, target_internal_ids: set[int]) -> int:
@@ -691,10 +694,6 @@ def _classify_point(
     """
     method = "retraction" if mode == "retract" else "invalidation"
     role = "point" if mode == "retract" else "source"
-    if planned_terminal is not None and point_id in planned_terminal:
-        return "already_terminal", False, {
-            "error": f"Point {point_id!r} is already terminal"
-        }
     try:
         guard = sdk._assert_lifecycle_guard(
             point_id, method=method, role=role, missing_ok=True

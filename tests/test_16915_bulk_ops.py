@@ -576,3 +576,35 @@ def test_bulk_invalidate_honours_a_false_door_result(sdk, monkeypatch):
     assert report["status_counts"] == {"not_found": 1}
     assert report["results"][0]["status"] == "not_found"
     assert report["maintenance"] == {"called": False, "calls": 0}
+
+
+def test_bulk_delete_refuses_an_entity_the_door_deletes_across_labels(sdk):
+    """The entity arm of the delete door accumulates across canonical labels."""
+    shared_id = "shared-object-event-id"
+    sdk._create_entity(
+        "Object",
+        shared_id,
+        {"name": "only object", "batch_id": "only-object"},
+        "ObjectRegistered",
+    )
+    sdk._create_entity(
+        "Event",
+        shared_id,
+        {"eventKind": "decision", "name": "only event", "batch_id": "only-event"},
+        "EventRecorded",
+    )
+    g = sdk._get_proj().g
+
+    report = B.bulk_delete(sdk, {"batch_id": "only-object"}, dry_run=False)
+    assert report["results"][0]["status"] == "refused"
+    assert report["deleted"] == 0
+    assert B._ro(
+        g, "MATCH (n:Object {id:$id}) RETURN count(n)", {"id": shared_id}
+    )[0][0] == 1
+    assert B._ro(
+        g, "MATCH (n:Event {id:$id}) RETURN count(n)", {"id": shared_id}
+    )[0][0] == 1
+
+    preview = B.bulk_delete(sdk, {"ids": [shared_id]}, dry_run=True)
+    both = B.bulk_delete(sdk, {"ids": [shared_id]}, dry_run=False, maintenance=lambda: None)
+    assert both["deleted"] == preview["counts"]["total"] == 2
