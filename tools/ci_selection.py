@@ -305,7 +305,7 @@ SHARED_MODULES = (
     # imported at conftest MODULE level and hand their fixtures to every surface's
     # tests, and neither is a `test_*.py` file, so the manifest never classifies
     # them: without these entries a change to one selected `core` only, and a break
-    # it induced in an api/eval/onboarding/ep/battery test never ran on the PR that
+    # it induced in an api/eval/onboarding/ep test never ran on the PR that
     # made it (#1349/#3332/#3910). The `tests.*` half of that rule is enforced by
     # `tests/test_ci_selection.py::test_every_conftest_module_level_tests_import_is_shared`.
     "tests/_tmpdir_hygiene.py",
@@ -340,7 +340,7 @@ SHARED_MODULES = (
     # #9208: the degraded-change-feed attribution decision
     # (`tests/_change_feed_isolation.py`) is imported by `tests/conftest.py`'s
     # autouse `_change_feed_state_isolation` fixture, so it runs in EVERY test's
-    # teardown on EVERY surface (api, ep, sdk, onboarding, eval, battery) — a
+    # teardown on EVERY surface (api, ep, sdk, onboarding, eval) — a
     # raise in `leaked_state_message` FAILS every one of them. Same class as
     # `_verdict.py` / `_signal_hygiene.py` / `_canonical_store_guard.py` above:
     # not a `test_*.py` file, so the manifest never classifies it — without this
@@ -368,7 +368,7 @@ SHARED_MODULES = (
     # this PR (#1436 / #5084 remainder): the in-process live-skip gate
     # (`tests/_live_gate.py`) is imported at conftest MODULE level and is applied
     # from `pytest_runtest_setup` — i.e. it runs before EVERY test on EVERY
-    # surface (api, ep, sdk, onboarding, eval, battery), not just `core`. Same
+    # surface (api, ep, sdk, onboarding, eval), not just `core`. Same
     # class as `_verdict.py` / `_signal_hygiene.py` / `_canonical_store_guard.py` /
     # `_change_feed_isolation.py` above, and enforced by the same AST ratchet
     # (`tests/test_ci_selection.py::test_every_conftest_module_level_tests_import_is_shared`):
@@ -5316,7 +5316,7 @@ def slow_leg_by_surface(manifest: dict) -> dict[str, set[str]]:
     drift-guard step, #1471).
 
     First-match semantics (#2159 review P2-2): classify_test_file returns
-    the FIRST surface whose patterns match (dict order api, battery, core,
+    the FIRST surface whose patterns match (dict order api, ci_tooling, core,
     ep, onboarding, sdk, classify, eval). A slow/carve file registered
     under two surfaces therefore owns to the first — a tier-2 PR touching
     ONLY the second surface will not run it (full runs stay the backstop).
@@ -5398,8 +5398,8 @@ def select(changed_files: list[str], event: str, manifest: dict,
     `reasons` and nothing else, so a caller that reads `explain["reason"]` once
     `explain` is non-empty raises `KeyError` — e.g. `tortoise/sdk.py`, a
     `SHARED_MODULES` entry the `tortoise/` prefix fallback claims so it never
-    reaches `unknown`, or `battery/.markdownlint.json`, a policy file under a
-    claimed surface (a dependency-bump diff like `pyproject.toml` DOES carry
+    reaches `unknown`, or `tools/longmem_eval/.markdownlint.json`, a policy file
+    under a claimed surface (a dependency-bump diff like `pyproject.toml` DOES carry
     `reason`, because that path is unknown to the surface patterns as well and
     both causes are recorded). Read `reasons`.
 
@@ -5599,9 +5599,8 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # makes a config edit move the snapshot. `_keep_changed` only stops such a
     # path being DROPPED as an unknown prefix; it does NOT stop the match loop
     # above CLAIMING it. Measured: with the claim alone,
-    # `battery/.markdownlint.json` -> surfaces=['battery'] and
-    # `tools/longmem_eval/.markdownlint.json` -> ['eval'], and neither leg runs
-    # the pin — so the policy edit landed with the snapshot unmoved, which is
+    # `tools/longmem_eval/.markdownlint.json` -> ['eval'], and that leg does not
+    # run the pin — so the policy edit landed with the snapshot unmoved, which is
     # the very hole the pin exists to close. A shared module means the same
     # thing ("this path's blast radius is not its own directory"), and BOTH are
     # fulfilled by the single `if reasons:` return below.
