@@ -167,13 +167,13 @@ class _FakeGraph:
                 raise TimeoutError
             _R.result_set = [[removed]]
             return _R()
-        if "RETURN k, id(n)" in statement:
+        if "RETURN collect([k, id(n)" in statement:
             req_keys = set(params.get("keys") or [])
-            rows = []
+            packed = []
             for node_id, (label, key) in self._ids().items():
                 if f":{label}" in statement and key in req_keys:
-                    rows.append([key, node_id, 1])
-            _R.result_set = rows
+                    packed.append([key, node_id, 1])
+            _R.result_set = [[packed]]
             return _R()
         if "RETURN id(n)" in statement:
             for node_id, (label, key) in self._ids().items():
@@ -1237,7 +1237,10 @@ def test_eviction_requires_verified_partial_before_losing_a_point(monkeypatch):
                 graph._query(marker + "DELETE m")
                 graph._query("CREATE (:Meta {key:'residency',coverage:'partial',hot_keys:[]})")
                 return SimpleNamespace(result_set=reply.result_set[:1])
-        elif fault == "capped" and (params or {}).get("key") == "cold":
+        elif fault == "capped" and (
+            (params or {}).get("key") == "cold"
+            or "cold" in ((params or {}).get("keys") or ())
+        ):
             return SimpleNamespace(result_set=original(statement, params, **kw).result_set[:1])
         return original(statement, params, **kw)
 
@@ -3030,13 +3033,59 @@ def test_make_room_skips_held_prefix_without_resolving_and_batch_resolves_tail(
     assert sorted(graph.deleted) == sorted(evictable_events)
     assert prefetched_batches == [6, 4]
     # Zero resolver queries for the 6 held Points; exactly ONE batched UNWIND
-    # resolver query for all 4 servable Events with in-DB uniqueness & eventId check.
-    resolver_queries = [s for s in graph.statements if "RETURN k, id(n)" in s or "RETURN id(n)" in s]
+    # resolver query for all 4 servable Events with in-DB uniqueness, eventId
+    # check, and single-row packed collect() output (RESULTSET_SIZE-proof).
+    resolver_queries = [
+        s for s in graph.statements
+        if "RETURN collect([k, id(n)" in s or "RETURN id(n)" in s
+    ]
     assert len(resolver_queries) == 1
     assert "UNWIND $keys AS k" in resolver_queries[0]
     assert "WITH k, collect(n) AS matches WHERE size(matches) = 1" in resolver_queries[0]
     assert "WHERE n.id = k AND coalesce(n.eventId, n.id) = k" in resolver_queries[0]
+    assert "RETURN collect([k, id(n), size(labels(n))])" in resolver_queries[0]
     assert ":Event" in resolver_queries[0]
+
+    # Also verify the non-Event (Point) strict batched resolver emits in-DB
+    # uniqueness + packed 1-row collect() and resolves an evictable tail past
+    # pinned keys even when every query reply is truncated to 1 row
+    # (RESULTSET_SIZE=1 simulation).
+    capped_graph = _FakeGraph({"Point": ["near", "ready", "z"]})
+    orig_query = capped_graph.query
+
+    def _capped_query(statement, params=None):
+        res = orig_query(statement, params)
+        res.result_set = (res.result_set or [])[:1]
+        return res
+
+    capped_graph.query = _capped_query
+    pt_ranked = [
+        pe.ScoredKey(label="point", key=k, score=0.01, heat=0.0, booster=1.0,
+                     classified=True)
+        for k in ("near", "ready", "z")
+    ]
+    pt_report = pe.make_room(
+        capped_graph,
+        target_mb=100.0,
+        measure=lambda: SimpleNamespace(
+            ok=True, total_mb=167.0 - len(capped_graph.deleted) * 100.0, error=None),
+        record_probe=lambda _c: True,
+        pinned=lambda c: c.key in {"near", "z"},
+        before_delete=lambda: None,
+        ranked=pt_ranked,
+        batch=10,
+        max_passes=2,
+        hot_floor=pe.PRODUCTION_HOT_FLOOR,
+        dry_run=False,
+    )
+    assert pt_report.removed == 1
+    assert capped_graph.deleted == ["ready"]
+    pt_resolver_queries = [
+        s for s in capped_graph.statements if "RETURN collect([k, id(n)" in s
+    ]
+    assert len(pt_resolver_queries) == 1
+    assert "WITH k, collect(n) AS matches WHERE size(matches) = 1" in pt_resolver_queries[0]
+    assert "RETURN collect([k, id(n), size(labels(n))])" in pt_resolver_queries[0]
 
 
 def test_read_nodes_batch_fold_lifecycle_false_skips_event_stream(monkeypatch):

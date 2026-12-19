@@ -1403,7 +1403,7 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
                     "WITH k, collect(n) AS matches WHERE size(matches) = 1 "
                     "WITH k, matches[0] AS n "
                     "WHERE n.id = k AND coalesce(n.eventId, n.id) = k "
-                    "RETURN k, id(n), size(labels(n))"
+                    "RETURN collect([k, id(n), size(labels(n))])"
                 )
             else:
                 stmt = (
@@ -1411,7 +1411,7 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
                     f"WHERE n.{quoted_prop} = k "
                     "WITH k, collect(n) AS matches WHERE size(matches) = 1 "
                     "WITH k, matches[0] AS n "
-                    "RETURN k, id(n), size(labels(n))"
+                    "RETURN collect([k, id(n), size(labels(n))])"
                 )
             try:
                 result = _graph_query(graph, stmt, {"keys": uniq_keys})
@@ -1420,18 +1420,21 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
                     "projection eviction: cannot batch-resolve %s (%d keys) to node ids",
                     glabel, len(uniq_keys), exc_info=True)
                 continue
+            rows = getattr(result, "result_set", None) or []
+            if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
+                continue
             rows_by_key: dict[str, list[Any]] = {}
-            for row in (getattr(result, "result_set", None) or ()):
-                if not row:
+            for entry in rows[0][0]:
+                if not isinstance(entry, (list, tuple)) or len(entry) < 3:
                     continue
-                k_val = row[0]
+                k_val = entry[0]
                 if isinstance(k_val, (bytes, bytearray)):
                     try:
                         k_val = k_val.decode("utf-8")
                     except UnicodeDecodeError:
                         continue
                 if isinstance(k_val, str):
-                    rows_by_key.setdefault(k_val, []).append(row)
+                    rows_by_key.setdefault(k_val, []).append(entry)
             for k in uniq_keys:
                 matches = rows_by_key.get(k) or ()
                 if len(matches) != 1:
