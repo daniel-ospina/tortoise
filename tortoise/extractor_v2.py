@@ -1379,8 +1379,7 @@ _PACK_TRIGGERS = {
                  "cash flow forecast", "pricing strategy", "pricing model"),
     "gtm:": ("go-to-market", "go to market", "gtm", "sales deal",
               "sales pipeline", "sales quota", "sales team", "sales call",
-              "win rate", "ideal customer profile", "commercial deal",
-              "deal stage", "deal size"),
+              "win rate", "ideal customer profile", "commercial deal"),
     "agent-ops:": ("standard operating", "protocol", "token acknowledgement",
                     "destructive action", "policy", "standing rule"),
     # NOTE (#2031): the legacy "epistemic-team:" entry was removed — it

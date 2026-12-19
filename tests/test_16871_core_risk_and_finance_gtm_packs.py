@@ -199,6 +199,8 @@ def test_promoted_core_risk_is_offered_and_trigger_rows_do_not_steal_other_stori
         "Fix the test after the weather forecast",
         "The weather forecast predicted rain during the deploy",
         "The wholesale report was filed before the sprint",
+        "The ideal size of the cache is 4 MB — deploy the fix",
+        "We are at the ideal stage of the migration; run the test",
     ):
         hit = v2._select_pack_kinds(story, pack_kinds)
         assert "dev:issue" in hit, (story, list(hit))  # another pack genuinely matched
