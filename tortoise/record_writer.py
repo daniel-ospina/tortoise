@@ -3969,7 +3969,7 @@ def _run_skos_relation_backfill(
     graph_id: str,
     *,
     live_conn: Any = None,
-    batch_size: int = 2000,
+    batch_size: int = 500,
     pending_token: object = None,
 ) -> None:
     """Background worker body for bounded SKOS HAS_KIND/HAS_GENRE repair (#16892)."""
@@ -4030,7 +4030,7 @@ def _schedule_skos_relation_backfill(
     org_id: str,
     graph_id: str,
     live_conn: Any = None,
-    batch_size: int = 2000,
+    batch_size: int = 500,
 ) -> bool:
     """Schedule best-effort, coalesced per-(org_id, graph_id) background SKOS backfill.
 

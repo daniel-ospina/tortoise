@@ -1876,6 +1876,12 @@ _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
 _RECORD_SKOS_ADVISORY_LOCK_SQL = (
     "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))"
 )
+_RECORD_SKOS_ADVISORY_SHARED_LOCK_SQL = (
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended('record-skos:' || %s, 0))"
+)
+_RECORD_SKOS_ADVISORY_TRY_LOCK_SQL = (
+    "SELECT pg_try_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))"
+)
 
 
 def backfill_kind_concept_relations(
@@ -2294,11 +2300,16 @@ def backfill_record_kind_relations(
 
     For each target graph (either the specified ``graph_id`` or all org graphs
     discovered from ``public.record_cursor`` under ``scope_connection``), runs
-    chunked :func:`backfill_kind_concept_relations` with ``batch_size``. Each
-    chunk acquires the ``#16191`` org-wide exclusive advisory lock under
-    ``scope_connection`` and commits when ``conn`` supports ``commit()``,
-    keeping lock hold times brief and avoiding Postgres ``statement_timeout``
-    on large entity tables.
+    chunked :func:`backfill_kind_concept_relations` with ``batch_size``. Before
+    the chunk loop it performs at most one non-blocking
+    ``pg_try_advisory_xact_lock`` drain probe, committing immediately so an
+    acquired lock is held for under a millisecond and the backfill never enters
+    Postgres's lock wait queue. Each chunk then takes the ``#16191`` org-wide
+    *shared* advisory lock under ``scope_connection`` and commits when ``conn``
+    supports ``commit()``: shared is compatible with live writes' ``skos_writer``
+    trigger (``pg_advisory_xact_lock_shared``) while still serializing against
+    the exclusive SKOS seeders (``seed_type_schemes_to_store`` /
+    ``seed_custom_manifest_to_store``).
 
     Operators can invoke this directly on a ``tortoise_record_app`` connection:
 
@@ -2357,9 +2368,17 @@ def backfill_record_kind_relations(
         ]
 
     for row_org, row_graph in targets:
+        # One non-blocking drain probe before the chunk loop: never enter
+        # Postgres's lock wait queue. Commit immediately so any acquired lock
+        # is held for < 1 ms with zero queries inside the transaction.
+        with scope_connection(conn, row_org) as probe_cur:
+            probe_cur.execute(_RECORD_SKOS_ADVISORY_TRY_LOCK_SQL, (row_org,))
+        if can_commit:
+            commit_fn()
+
         def _before_chunk(_org: str = row_org) -> None:
             with scope_connection(conn, _org) as lock_cur:
-                lock_cur.execute(_RECORD_SKOS_ADVISORY_LOCK_SQL, (_org,))
+                lock_cur.execute(_RECORD_SKOS_ADVISORY_SHARED_LOCK_SQL, (_org,))
 
         def _after_chunk(_rc: int) -> None:
             summary["chunks"] += 1
