@@ -12253,6 +12253,18 @@ surfaces:
   # commit/span contract; keep the `api` rows beside their selection mapping.
   - test_commit_schema.py
   - test_verbatim_span.py
+  # #15103: `update_knowledge(content=…)` must land the revision in the record
+  # and re-derive the hash. Its subjects are `tortoise/record_writer.py`
+  # (which resolves to `core` ALONE — measured at this head:
+  # `--changed-files tortoise/record_writer.py` -> `surfaces: ['core']`) and
+  # `tortoise/sdk.py` (a SHARED_MODULE, so an sdk.py diff selects the FULL
+  # matrix and no row can rescue that leg). Registered here because the record
+  # seam diffs are the ones that can break these pins without selecting them;
+  # `api` is not owed: the file drives the SDK (not `hosted_api.py`), the same
+  # convention as the other `core`-only record-row suites. The armed leg is
+  # `test-record-postgres` in `.github/workflows/python-ci.yml`, which owns the
+  # DSN and `psycopg2` this test skips without.
+  - test_15103_update_knowledge_record_parity.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
@@ -18329,6 +18341,12 @@ durations:
   test_provider_balance.py: 0.6
   test_public_repo_hygiene.py: 2.7
   test_scratch_tenant.py: 0.4
+  # #15103: `update_knowledge` record parity. Flat DEFAULT_FAST_WEIGHT until a
+  # push-to-main sweep measures it: the file is in `core` (so it collects on
+  # the fast pool, where it SKIPS without the record DSN + psycopg2) and its
+  # armed leg is `test-record-postgres`. No local seconds figure is written
+  # here on purpose — `tools/ci_timing.py --refresh-durations` re-derives it.
+  test_15103_update_knowledge_record_parity.py: 2.0
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge
