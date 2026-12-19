@@ -726,6 +726,20 @@ _CLAIM_TITLE_NOUN_HOMOGRAPHS: frozenset[str] = frozenset({
     "set", "left", "found", "lost", "run", "put", "built", "made",
     "done", "bound", "held", "kept",
 })
+#: Declared lowercase name phrases whose final homograph participle is a noun head,
+#: not a clause predicate (`no frills made` vs `no changes made`).
+_CLAIM_NAME_HOMOGRAPH_PHRASES: frozenset[str] = frozenset({
+    "no frills clothing set",
+    "will call set",
+    "can opener set",
+    "no frills made",
+})
+#: Declared pre-nominal participle modifier names (#16846): a participle
+#: inside one of these phrases is a modifier, not a clause predicate.
+_CLAIM_PARTICIPLE_MODIFIER_PHRASES: frozenset[str] = frozenset({
+    "vendor approved list",
+    "pre approved vendor",
+})
 _CLAIM_REGULAR_PARTICIPLES: frozenset[str] = frozenset({
     "approved", "required", "pending", "scheduled", "validated",
     "completed", "rejected", "confirmed", "cancelled", "canceled",
@@ -822,8 +836,10 @@ def _claim_body_after_leading(tokens: list[str]) -> bool:
     if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(tokens[1:])):
         return True
     last = tokens[-1]
-    return bool(last in _CLAIM_IRREGULAR_PARTICIPLES
-                or last in _CLAIM_REGULAR_PARTICIPLES)
+    if last in _CLAIM_TITLE_NOUN_HOMOGRAPHS:
+        return " ".join(tokens) not in _CLAIM_NAME_HOMOGRAPH_PHRASES
+    return bool(last in _CLAIM_REGULAR_PARTICIPLES
+                or last in _CLAIM_IRREGULAR_PARTICIPLES)
 
 
 _CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
@@ -953,8 +969,12 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             return True
     # A short participial predicate after a subject (`delivery scheduled for
     # tomorrow`) is a clause; a participle as modifier (`validated cold-chain
-    # certificate`, `with a validated ...`) is not.
-    if len(content_tokens) >= 3:
+    # certificate`, `vendor approved list`, `pre-approved vendor`) is not. The
+    # declared modifier phrases are the only exemptions — anything else with a
+    # declared participle after a subject is a clause predicate, the pre-#16846
+    # conservative default.
+    if len(content_tokens) >= 3 and (
+            " ".join(tokens) not in _CLAIM_PARTICIPLE_MODIFIER_PHRASES):
         for i, t in enumerate(tokens):
             if i == 0:
                 continue
