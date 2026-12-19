@@ -238,7 +238,7 @@ VOCAB = CORE_VOCAB | {
          "product-strategy:customerProblem",
          "product-strategy:jobToBeDone", "product-strategy:useCase",
          "product-strategy:userJourney", "product-strategy:valueProposition",
-         "product-strategy:workflow",
+         "product-strategy:workflow", "product-strategy:planningCycle",
          "dev:epic", "dev:issue", "dev:code", "dev:api", "dev:database",
          "dev:software", "dev:infrastructure", "dev:architectureDoc",
          "dev:bug", "dev:incident", "dev:pullRequest", "dev:risk", "dev:runbook",

@@ -30853,6 +30853,21 @@ class TortoiseSDK:
                     }
         _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
+        # #16870: a containment edge to a planning cycle that carries an
+        # out-of-bounds explicit date override surfaces a non-blocking advisory.
+        if isinstance(_res, dict) and rel in ("hasPart", "partOf"):
+            try:
+                from .planning_cycles import planning_cycle_link_advisory
+
+                _cycle_payload = planning_cycle_link_advisory(
+                    self, from_id, to_id, relation=rel)
+            except Exception as _cycle_exc:  # noqa: BLE001, RUF100 — advisory only
+                _logger.warning(
+                    "planning-cycle temporal advisory skipped for link %s: %s",
+                    from_id, _cycle_exc)
+                _cycle_payload = {}
+            if _cycle_payload:
+                _res = {**_res, **_merge_advisories(_res, _cycle_payload)}
         # Wave 3D (owner-approved 2026-12-18): linking a measurement reading
         # Event aboutObject an Indicator that a Goal measures refreshes the
         # Goal's derived judgement. Fail-soft, synchronous (never aborts the
