@@ -49,6 +49,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from .env_truthy import TRUTHY
 from .ep_visibility import (
     INTERNAL_DRIFT_VISIBILITY_PROPS as DRIFT_STATE_PROPS,
 )
@@ -327,7 +328,11 @@ def canonical_binding_from_props(props: Mapping[str, Any] | None) -> dict[str, A
     return None
 
 
-_TRUTHY = frozenset({"true", "1", "yes", "y", "t"})
+#: String spellings of a truthy node property (``contradictsOfficialState`` and
+#: peers) — property VALUES, not env reads: the contract's vocabulary plus the
+#: ``y``/``t`` shorthands callers emit, minus ``on`` (never accepted here), so
+#: the drift verdicts stay exactly as they were before #16023.
+_TRUTHY = (TRUTHY - {"on"}) | {"y", "t"}
 _CONTRADICTS_FLAGS = (
     "contradictsOfficialState",
     "contradictsOfficial",
