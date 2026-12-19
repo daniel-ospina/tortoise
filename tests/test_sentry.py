@@ -1,9 +1,10 @@
 """Unit tests for the optional Sentry integration (#2444, tortoise/sentry.py).
 
 Sentry activation is gated on SENTRY_DSN; all capture helpers no-op when
-disabled. Tests inject a FAKE sentry_sdk module into sys.modules so they never
-require the real package (or a DSN). The fake models the real SDK surface the
-module touches (init kwargs, push_scope context manager with scope.set_tag,
+disabled. Tests inject a FAKE sentry_sdk module into sys.modules so they require
+no DSN (and no live client); the real ``LoggingIntegration`` class is kept so
+its 3.x constructor shape is exercised. The fake models the SDK surface the
+module touches (init kwargs, new_scope context manager with scope.set_tag,
 capture_exception, capture_message) and records per-call scope-tag snapshots so
 the tag-propagation path is observable.
 """
@@ -42,6 +43,8 @@ class _Scope:
 @pytest.fixture()
 def fake_sentry(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     """Inject a fake sentry_sdk module and reload tortoise.sentry fresh."""
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
     calls: dict[str, list] = {"init": [], "exc": [], "msg": []}
     active: dict = {"scope": None}
 
@@ -52,7 +55,7 @@ def fake_sentry(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
 
     mod = SimpleNamespace(
         init=lambda **kw: calls["init"].append(kw),
-        push_scope=lambda: _Scope(active),
+        new_scope=lambda: _Scope(active),
         capture_exception=lambda e: calls["exc"].append(
             {"exception": e, **_snapshot(active["scope"])}
         ),
@@ -61,6 +64,14 @@ def fake_sentry(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         ),
     )
     monkeypatch.setitem(sys.modules, "sentry_sdk", mod)
+    from types import ModuleType
+
+    integrations_mod = ModuleType("sentry_sdk.integrations")
+    logging_mod = ModuleType("sentry_sdk.integrations.logging")
+    logging_mod.LoggingIntegration = LoggingIntegration  # type: ignore[attr-defined]
+    integrations_mod.logging = logging_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentry_sdk.integrations", integrations_mod)
+    monkeypatch.setitem(sys.modules, "sentry_sdk.integrations.logging", logging_mod)
     monkeypatch.delenv("SENTRY_DSN", raising=False)
     monkeypatch.delenv("SENTRY_ENV", raising=False)
     monkeypatch.delenv("SENTRY_TRACES_SAMPLE_RATE", raising=False)
@@ -87,10 +98,22 @@ def test_enabled_with_dsn(monkeypatch: pytest.MonkeyPatch, fake_sentry: dict[str
     assert init_kwargs["dsn"] == "https://dsn@example.invalid/1"
     assert init_kwargs["environment"] == "production"  # SENTRY_ENV unset default
     assert init_kwargs["traces_sample_rate"] == 0.0  # default: tracing off
-    assert init_kwargs["send_default_pii"] is False
-    # #2863 security: sentry-sdk defaults to attaching frame LOCALS, which on the
-    # /oauth/token path hold plaintext refresh tokens / verifiers / secrets.
-    assert init_kwargs["include_local_variables"] is False
+    # #2863 security: 3.x data_collection must disable all PII categories and frame
+    # LOCALS, which on the /oauth/token path hold plaintext tokens/verifiers/secrets.
+    dc = init_kwargs["data_collection"]
+    assert dc["user_info"] is False
+    assert dc["stack_frame_variables"] is False
+    assert dc["frame_context_lines"] == 0  # #11092: no source-file reads
+    assert dc["http_bodies"] == []
+    assert dc["cookies"] == {"mode": "off"}
+    assert dc["http_headers"] == {"request": {"mode": "off"}}
+    assert dc["url_query_params"] == {"mode": "off"}
+    assert init_kwargs["attach_stacktrace"] is False  # #11092
+    # #11092: 3.x no longer auto-enables stdlib logging; ERROR+ must still become
+    # events, INFO+ breadcrumbs, and Sentry Logs stay disabled.
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
+    assert any(isinstance(i, LoggingIntegration) for i in init_kwargs["integrations"])
 
     # exception capture forwards the exception AND tags onto the scope
     err = RuntimeError("boom")
@@ -169,18 +192,18 @@ def test_capture_failures_are_swallowed(
         raise RuntimeError("sentry capture failed")
 
     def _boom_scope() -> object:
-        boom_hits.append("push_scope")
+        boom_hits.append("new_scope")
         raise RuntimeError("sentry scope failed")
 
     monkeypatch.setattr(_fake, "capture_exception", _boom_capture)
     tsentry.capture_exception(RuntimeError("x"), tags={"a": "b"})  # must not raise
 
-    monkeypatch.setattr(_fake, "push_scope", _boom_scope)
-    tsentry.capture_exception(RuntimeError("x"))  # push_scope failure also swallowed
+    monkeypatch.setattr(_fake, "new_scope", _boom_scope)
+    tsentry.capture_exception(RuntimeError("x"))  # new_scope failure also swallowed
     tsentry.capture_message("m")  # message path shares the same guard
 
     # the booms actually fired — the swallows exercised the real failure paths
-    assert boom_hits == ["capture_exception", "push_scope", "push_scope"]
+    assert boom_hits == ["capture_exception", "new_scope", "new_scope"]
 
 
 def test_init_is_idempotent(monkeypatch: pytest.MonkeyPatch, fake_sentry: dict[str, list]) -> None:
