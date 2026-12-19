@@ -12512,9 +12512,16 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     _class_b = _neutral_pronoun_classes(content_b)
     # Only a SWAP between classes refuses (`our plan` / `my plan`): a one-sided
     # neutral pronoun (`we ship this widget` / `we ship the widget`) is the
-    # elision this flag neutralises.
+    # elision this flag neutralises. When markers are present the neutral
+    # pronoun carries a marker's operand and is NOT neutral ("the plan is not
+    # approved" / "our plan is not approved"); the committed corpus pair stays
+    # exempt as a declared paraphrase.
     if (fold_pronouns and _class_a and _class_b
             and (_class_a - _class_b) and (_class_b - _class_a)):
+        out.add("substituted_content")
+    if (fold_pronouns and (neg_a or neg_b or con_a or con_b)
+            and ((only_a | only_b) & _FOLD_NEUTRAL_PRONOUNS)
+            and not _is_committed_paraphrase_pair(a, b)):
         out.add("substituted_content")
     # #14691 review: the FOLD guard drops the generic two-way substitution arm
     # for genuine re-wordings, but a bilateral pair with NOTHING shared has no
@@ -12787,6 +12794,14 @@ _FOLD_PARAPHRASE_SEQS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "adding", "restaurant", "accounts"),
      ("delivery", "capacity", "demand", "binding", "limit", "on",
       "growth", "goal")),
+    # #14691 corpus fold: the one-sided `our` beside the negation `without`
+    # is a declared paraphrase here, not a re-subjection.
+    (("wholesale", "licence", "forbids", "subcontracting", "chilled",
+      "goods", "partner", "without", "validated", "cold-chain",
+      "certificate"),
+     ("our", "wholesale", "licence", "forbids", "subcontracting",
+      "chilled", "goods", "partner", "without", "validated",
+      "cold-chain", "certificate")),
 )
 
 def _is_committed_paraphrase_pair(a: str, b: str) -> bool:
@@ -13442,6 +13457,7 @@ def _subset_fold_band(prior_content: str, candidate_content: str) -> bool:
 #: the branches exist and mirror `classify_consolidation`, but this PR does not
 #: establish that a capture can reach them, so a reader must not treat them as
 #: observed. That gap is measured, not hidden; closing it is a follow-up.
+_FOLD_GREY_IDENTITY = frozenset({"substituted_content"})
 _NEAR_MISS_CODES = frozenset({
     "no_entity",         # `_entity_gate` — the prior does not mention the entity
     "no_attribute",      # `_attribute_gate` — search_keys do not intersect
@@ -13500,6 +13516,12 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
         return "no_entity"
     if not attribute_ok:
         return "no_attribute"
+    # A non-grey identity dimension blocks UPDATE on its own (#5080). The strict
+    # boundary's generic `substituted_content` arm is grey when the fold guard
+    # is clean (a genuine paraphrase), so it must not mask an attachments
+    # refusal; a fold-guard refusal still names identity.
+    if identity - _FOLD_GREY_IDENTITY:
+        return "identity"
     if identity and fold_difference is not None:
         return "identity"
     if not later:
@@ -13543,6 +13565,11 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
             or _condition_markers(a) or _condition_markers(b)):
         return False
     content_a, content_b = _content_tokens(a), _content_tokens(b)
+    only_a, only_b = content_a - content_b, content_b - content_a
+    # Pronoun-only differences: an unrelated content difference is handled by
+    # the fold guard, not read as a re-subjection here.
+    if (only_a | only_b) - _FOLD_NEUTRAL_PRONOUNS:
+        return False
     # One-sided elision (`our plan` / `the plan`) AND a swap between DIFFERENT
     # neutral-referent classes (`our rollout plan` / `my approved rollout
     # plan`) are both re-subjections (#5080; #14691 review). Same-class

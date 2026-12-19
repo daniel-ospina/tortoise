@@ -822,8 +822,9 @@ def _claim_body_after_leading(tokens: list[str]) -> bool:
     if _CLAIM_CLAUSE_CONNECTIVE_RE.search(" ".join(tokens[1:])):
         return True
     last = tokens[-1]
-    return bool(last in _CLAIM_IRREGULAR_PARTICIPLES
-                or last in _CLAIM_REGULAR_PARTICIPLES)
+    return bool(last in _CLAIM_REGULAR_PARTICIPLES
+                or (last in _CLAIM_IRREGULAR_PARTICIPLES
+                    and last not in _CLAIM_TITLE_NOUN_HOMOGRAPHS))
 
 
 _CLAIM_LEGAL_ABBREV: frozenset[str] = frozenset({
@@ -953,16 +954,20 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             return True
     # A short participial predicate after a subject (`delivery scheduled for
     # tomorrow`) is a clause; a participle as modifier (`validated cold-chain
-    # certificate`, `with a validated ...`) is not.
+    # certificate`, `vendor approved list`, `pre-approved vendor`) is not. The
+    # predicate reading needs a frame/prepositional complement or end-of-name
+    # after the participle.
     if len(content_tokens) >= 3:
         for i, t in enumerate(tokens):
             if i == 0:
                 continue
             if tokens[i - 1] in {"a", "an", "the"}:
                 continue
-            if (t in _CLAIM_REGULAR_PARTICIPLES
+            if not (t in _CLAIM_REGULAR_PARTICIPLES
                     or (t in _CLAIM_IRREGULAR_PARTICIPLES
                         and t not in _CLAIM_TITLE_NOUN_HOMOGRAPHS)):
+                continue
+            if i == len(tokens) - 1 or tokens[i + 1] in _STOPWORDS:
                 return True
     # A capitalised subject followed by a lowercase lexical predicate
     # (`Marta Reyes owns delivery scheduling`) or a third-person-singular verb

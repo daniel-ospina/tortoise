@@ -83,6 +83,9 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
 
     refusals = [
         ("the plan is approved", "our plan is approved"),
+        ("the plan is not approved", "our plan is not approved"),
+        ("the plan is not approved 5 times",
+         "our plan is not approved 5 times"),
         ("the deploy succeeded at 3pm", "the deploy failed at 3pm"),
         ("the cat chased the dog", "the dog chased the cat"),
         ("we ship and test", "we ship or test"),
@@ -217,6 +220,15 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         assert decision.outcome not in svc.FOLD_OUTCOMES, (prior, candidate)
         assert record.decision != "NOOP", (prior, record.decision)
 
+    for prior, candidate in (
+        ("the plan is not approved", "our plan is not approved"),
+        ("the plan is not approved 5 times",
+         "our plan is not approved 5 times"),
+    ):
+        assert svc.canonical_fold(prior, candidate)[0] is False, (prior, candidate)
+        assert dedup_classify.rephrase_hit(
+            [("pt_prior", prior)], candidate) is None, (prior, candidate)
+
     assert dedup_classify.rephrase_hit(
         [("pt_prior", "the deploy failed in staging")],
         "the deploy failed in production region") is None
@@ -259,6 +271,16 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         [{"id": "pt", "content": goal_prior, "about_entities": ["A"]}])
     assert wider.decision == "ADD"
     assert wider.near_miss["refused"] == "attachments"
+    scope_prior = {"id": "pt_scope",
+                   "content": "the cache is not the problem",
+                   "about_entities": ["A"], "when": "2026-12-01"}
+    scope_cand = {"content": "the cache is not the problem in staging",
+                  "about_entities": ["A", "B"]}
+    for current_date in ("2026-12-09", "2026-11-01"):
+        scope_add = v2.classify_consolidation(
+            scope_cand, [scope_prior], current_date=current_date)
+        assert scope_add.decision == "ADD", scope_add
+        assert scope_add.near_miss["refused"] == "identity", scope_add.near_miss
     # The classifier records the absorbed census ONCE for a boundary-clean NOOP.
     v2.reset_vocabulary_gap_census()
     assert v2.classify_consolidation(
@@ -407,7 +429,10 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                    "the can recycling program", "Can Opener Set",
                    "Will Call Set", "No Left Turn", "No Frills Clothing Set",
                    "No Frills Made", "Smith, J.", "John F.",
-                   "Be Well Clinic", "Have a Nice Day Cafe"):
+                   "Be Well Clinic", "Have a Nice Day Cafe",
+                   "no frills clothing set", "will call set",
+                   "can opener set", "no frills made",
+                   "vendor approved list", "pre-approved vendor"):
         assert admission.is_claim_shaped_entity_name(proper) is False, proper
     for claim_name in ("The Flag Is Off", "No Capital Spend Approved",
                        "No Capital Spend Approved This Quarter",
