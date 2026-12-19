@@ -34835,7 +34835,14 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
             # a client sees that its `when` was not applied instead of a silent
             # 200. They are NOT on the duplicate:true replay path (nothing is
             # written there, so nothing is dropped).
-            warnings.extend(_execute_commit_writes(sdk, payload, plan) or [])
+            from tortoise.operation_correlation import (
+                correlation as _operation_correlation,
+            )
+            # #16917: events the commit writes carry its operation id.
+            with _operation_correlation(
+                    operation_id=payload.client_commit_id):
+                warnings.extend(
+                    _execute_commit_writes(sdk, payload, plan) or [])
         except HTTPException:
             raise
         except InvertedSupersedeWindow as exc:

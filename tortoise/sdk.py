@@ -344,6 +344,10 @@ from .quota import (
     stored_source_document_kinds,     # #5140: ONE reader of the meter key
 )
 from .canonical import derive_batch_id
+from .operation_correlation import (
+    correlation as _operation_correlation,
+    stamp_payload as _stamp_operation_correlation,
+)
 # #4911: the ONE credential scrubber for stored turn text. Stdlib-only module
 # (no `tortoise` imports), so this adds no import-cycle risk to this hot module.
 from .session_source_display import (
@@ -9257,6 +9261,19 @@ def _journal_vector(value):
 # these records to restore batch_id (+ content_hash / mitigates_operator_id /
 # mitigation_strength) after a rebuild.
 _BATCH_ID_RECORD_TYPE = "BatchIdStamped"
+
+
+def _correlate_batch_ingest(method):
+    """Stamp a bundle's ``batch_id`` onto every event its write emits (#16917)."""
+    @functools.wraps(method)
+    def wrapper(self, bundle, *args, **kwargs):
+        try:
+            batch_id = derive_batch_id(bundle)
+        except Exception:  # a malformed bundle fails in the method itself
+            return method(self, bundle, *args, **kwargs)
+        with _operation_correlation(operation_id=batch_id, batch_id=batch_id):
+            return method(self, bundle, *args, **kwargs)
+    return wrapper
 
 # #3299: JSONL-ONLY entity-mutation record type — deliberately NOT in
 # _GRAPH_EVENT_TYPES, so it rides the durability journal (rebuild replay)
@@ -22683,6 +22700,10 @@ class TortoiseSDK:
                     graph_payload = {}
             if actor is not None:
                 graph_payload["actor_user_id"] = actor
+            # #16917: operation correlation (batch_id / operation_id) — only
+            # when a write runs inside an operation context; unset elsewhere,
+            # so every other write's payload stays byte-identical.
+            graph_payload = _stamp_operation_correlation(graph_payload)
             # #15707 axis 3: the recording audit trail, LAST (beside the
             # `#2600` actor write above, as the owner ruling specifies) and
             # ONLY when a context actually resolves. `RecordingContext.resolve`
@@ -45770,6 +45791,7 @@ class TortoiseSDK:
         """
         return self._ingest(bundle, granularity, promotion_policy=promotion_policy)
 
+    @_correlate_batch_ingest
     def _ingest(self, bundle: dict, granularity: str = "bulk", *,
                promotion_policy: str = "gated") -> dict:
         """Heterogeneous bulk write (epic #888 W4, design ref PR #912).

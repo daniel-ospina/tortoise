@@ -3004,8 +3004,19 @@ class BatchCoordinator:
             # consecutive failed passes ends here (#14415 round 22, MEDIUM).
             _clear_failed_pass(org_id, item.batch_id, item.item_id)
             fresh = claimed
+        # #16917: stamp the batch_id onto events the runner emits so a webhook
+        # subscriber can join the delivery to this batch. Observability only —
+        # an import failure must never fail the item.
+        _corr = contextlib.nullcontext()
         try:
-            outcome = active(fresh)
+            from tortoise.operation_correlation import correlation as _cord
+            _corr = _cord(operation_id=fresh.batch_id,
+                          batch_id=fresh.batch_id)
+        except Exception:  # noqa: BLE001, RUF100
+            pass
+        try:
+            with _corr:
+                outcome = active(fresh)
         except Exception as exc:  # an escaped exception is a FAILED ITEM
             return self.advance(
                 org_id, fresh, BatchItemState.FAILED,
