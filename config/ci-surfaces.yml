@@ -9735,6 +9735,8 @@ surfaces:
   - test_ingest_bundle.py
   - test_ingest_conformance.py
   - test_ingest_mode.py
+  # #16302: batch-only extractedFrom connections journaled via _fold_source_evidence.
+  - test_16302_batch_extracted_from_rebuild.py
   - test_ingest_promotion.py
   - test_ingest_rebuild_durability.py
   - test_ingest_event_endpoint.py
@@ -17275,6 +17277,7 @@ durations:
   test_ingest.py: 11.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.7
   test_ingest_bundle.py: 39.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 14.2
   test_ingest_mode.py: 24.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 10.6
+  test_16302_batch_extracted_from_rebuild.py: 0.1  # new in #16302; flat default until the first post-merge timing sweep
   test_ingest_validation.py: 12.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.6
   test_8499_point_mediated_routing.py: 4.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.4
   test_longmem_runner.py: 221.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 139.9

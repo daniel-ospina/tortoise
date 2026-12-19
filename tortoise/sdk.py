@@ -46646,8 +46646,61 @@ class TortoiseSDK:
                         if hit:
                             deduped["connections"] += 1
                         else:
-                            proj._link_source(src, dst)
-                            created["connections"] += 1
+                            # #16302 — JOURNALED provenance, not a raw
+                            # `proj._link_source`. A batch-only
+                            # `extractedFrom` connection is not carried by
+                            # any Point prop the points loop journals, and
+                            # `_link_source` writes only the edge: nothing in
+                            # the journal replays it, so a rebuilt graph
+                            # lost the link (and its Source stub) while the
+                            # live graph had it. `_fold_source_evidence` is
+                            # the ONE journaled source-link writer (#7704):
+                            # it re-emits the Point's snapshot carrying
+                            # `extractedFrom` / `extractedFromAll` /
+                            # `sourceVersionTransit` and then wires the
+                            # edge, which is the carrier
+                            # `_upsert_point_edges` replays. Present refs
+                            # are read from the edges so the emitted record
+                            # is the accumulated set, never a narrowing.
+                            # The journaled ref is the Source's stable `url`
+                            # (a bundle local `sources[]` ref resolved to the
+                            # per-graph opaque `id` only for addressing); the
+                            # resolver maps both an id and a URL spelling onto
+                            # the node's url, so the snapshot stays graph-
+                            # portable and replay addresses the same Source.
+                            from .source_identity import resolve_source_key
+                            _durable_ref = resolve_source_key(proj.g, dst)
+                            _pt_rows = proj.g.ro_query(
+                                "MATCH (p:Point {id:$pid}) RETURN count(p) AS n",
+                                params={"pid": src},
+                            ).result_set
+                            if _pt_rows and _pt_rows[0][0]:
+                                _present = [
+                                    row[0] for row in proj.g.ro_query(
+                                        "MATCH (p:Point {id:$pid})"
+                                        "-[:extractedFrom]->(s:Source) "
+                                        "RETURN DISTINCT s.url ORDER BY s.url",
+                                        params={"pid": src},
+                                    ).result_set
+                                ]
+                                _present = [u for u in _present if u]
+                                if _durable_ref in _present:
+                                    # The raw probe missed a URL variant / id
+                                    # spelling, but the edge to this resolved
+                                    # Source already exists — dedup, never a
+                                    # duplicate fact.
+                                    hit = True
+                                    deduped["connections"] += 1
+                                else:
+                                    self._fold_source_evidence(
+                                        src, _present, [_durable_ref])
+                                    created["connections"] += 1
+                            else:
+                                # Preserve the pre-#16302 behaviour for a
+                                # connection from an id that names no Point
+                                # (no snapshot can be emitted without one).
+                                proj._link_source(src, dst)
+                                created["connections"] += 1
                         if first_existed is None:
                             first_existed = hit
                     # Preserve the historical shape for the scalar case so
