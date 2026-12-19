@@ -87,15 +87,6 @@ longmemeval_*.report.json
 # #1021 tiered-selection audit artifact (written by the CI changes job)
 .ci-selection/
 
-# Battery sealed golds (production gold answers — never committed; #1406)
-battery/golds/sealed/*
-
-# Issue #1407 eval-battery scenario corpus — sealed gold store (never committed)
-battery/config/.gold_store/
-
-# Battery eval run artifacts (local, never committed)
-battery-out/
-
 # Agent QA/review output — Playwright-MCP scratch and local screenshot evidence
 # that issues reference by repo path (e.g. #2710, #2711). Never committed.
 # These were untracked-but-not-ignored, which made the shared main checkout
@@ -172,7 +163,3 @@ docs/product/sdk-rename-table.md
 # 6 of 6 then-conflicting ones. Rendered on demand; `--check` reads the source.
 docs/architecture/CYPHER-INVENTORY.md
 
-# #14978: `evals/business-mapping/res/` is a RUN's output, created by `common.dump()`.
-# It is not committed, so it must not dirty a worktree — this repo's gates treat a
-# dirty tree as a hard stop, and a documented eval run writes here every time.
-evals/business-mapping/res/

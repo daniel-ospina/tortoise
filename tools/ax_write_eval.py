@@ -26,7 +26,7 @@ Two subcommands:
 ``score --db <path> --gold <inputs.json> --id <input id> [--out <dir>]``
     Record, then compare against the FROZEN gold for that input, emitting
     per-item findings. The gold is frozen before any run
-    (``eval/how-to-use-tortoise/step1/inputs.json``), so the delta cannot be
+    (in the private `premise-labs` repository's evals corpus), so the delta cannot be
     retrofitted to whatever the agent happened to do.
 
     ``--out`` names a DIRECTORY and writes TWO files, because a verdict without
@@ -47,7 +47,7 @@ not be silently unified with the first by a fuzzy matcher.
 Usage:
     uv run python tools/ax_write_eval.py record --db /tmp/eval/portfolio_update.db
     uv run python tools/ax_write_eval.py score  --db /tmp/eval/portfolio_update.db \
-        --gold eval/how-to-use-tortoise/step1/inputs.json --id portfolio_update
+        --gold <path-to-gold-inputs.json> --id portfolio_update
 """
 
 from __future__ import annotations
@@ -73,7 +73,6 @@ import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_GOLD = REPO_ROOT / "eval" / "how-to-use-tortoise" / "step1" / "inputs.json"
 
 # The four epistemic/semantic labels, plus Source (provenance, §4.6). Anything
 # else on a node (`Meta`, `Session`, …) is infrastructure and is NOT scored.
@@ -1307,7 +1306,7 @@ def main(argv: list[str] | None = None) -> int:
             "audit path: it must reproduce that run's score.json exactly"
         ),
     )
-    sc.add_argument("--gold", default=str(DEFAULT_GOLD))
+    sc.add_argument("--gold", required=True, help="gold inputs.json (private premise-labs evals/)")
     sc.add_argument("--id", required=True, help="gold input id")
     sc.add_argument(
         "--out",
