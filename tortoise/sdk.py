@@ -63965,21 +63965,34 @@ class TortoiseSDK:
                 _vt_reason = "state_read_incomplete"
                 _vt_stats = {"reason": "state_read_incomplete",
                              "demoted": []}
+                _vt_lookup_failed = False
+                _vt_outcome: dict = {}
                 try:
                     if snapshots is not None:
                         _vt_state = fetch_point_epistemic_state(
-                            graph, list(snapshots), snapshots=snapshots)
+                            graph, list(snapshots), snapshots=snapshots,
+                            outcome=_vt_outcome)
                     else:
-                        _vt_state = fetch_point_epistemic_state(graph, result_ids)
+                        _vt_state = fetch_point_epistemic_state(
+                            graph, result_ids, outcome=_vt_outcome)
                 except Exception:
-                    # Belt on top of braces: the helper swallows its own
-                    # failures, so this is reachable only if the seam
-                    # changes — and then the leg must say WHICH read died.
+                    # Belt on top of braces: the helper reports its own
+                    # failure through ``outcome``, so this is reachable only
+                    # if the seam changes — and then the leg must say WHICH
+                    # read died.
                     _logger.warning(
                         "valid-time state read failed — pass-through",
                         exc_info=True)
                     _vt_state = {}
                     _vt_reason = "state_read_failed"
+                    _vt_lookup_failed = True
+                else:
+                    if _vt_outcome.get("failed"):
+                        _logger.warning(
+                            "valid-time state read failed — pass-through")
+                        _vt_state = {}
+                        _vt_reason = "state_read_failed"
+                        _vt_lookup_failed = True
                 # COMPLETENESS, not presence (#8487 review P1).
                 # ``fetch_point_epistemic_state`` NEVER raises — it
                 # swallows every failure and returns what it has (in
@@ -63998,7 +64011,7 @@ class TortoiseSDK:
                     for pid in result_ids:
                         if pid not in snapshots:
                             _vt_state[pid] = cold_state(pid)
-                _vt_covered = bool(_vt_state) and all(
+                _vt_covered = (not _vt_lookup_failed) and bool(_vt_state) and all(
                     pid in _vt_state for pid in result_ids)
                 if _vt_state:
                     try:
@@ -64926,26 +64939,38 @@ class TortoiseSDK:
                 if _vis_ids is not None
                 else decoration_args
             )
-            point_state = fetch_point_epistemic_state(
-                graph, resident_ids, **_state_args,
-            )
-            # #8487 review round 5 (P3): the impairment step 5e no longer
-            # claims lives HERE. ``fetch_point_epistemic_state`` swallows its
-            # failure and returns ``{}``, and every id on this page came from a
-            # Point match — so an empty map for a non-empty page means the
-            # decoration read did not run. The silence predates #8487, but 5e
-            # used to be its accidental witness; with the ordering leg
-            # honestly reporting ``degraded=False`` (an ordering impairment is
-            # not a degradation), the honest home for "the decoration did not
-            # run" is this read, where ``degraded`` means exactly that.
-            # A successful record fault-in expects no graph decoration.
-            _expected_state_ids = (
-                [pid for pid in resident_ids if _is_id_visible(pid, _vis_ids)]
+            _page_state_ids = (
+                [pid for pid in result_ids if _is_id_visible(pid, _vis_ids)]
                 if _vis_ids is not None
-                else resident_ids
+                else list(result_ids)
             )
-            if (status_trace is not None and _expected_state_ids
-                    and not any(pid in point_state for pid in _expected_state_ids)):
+            _state_outcome: dict = {}
+            try:
+                point_state = fetch_point_epistemic_state(
+                    graph, _page_state_ids, **_state_args,
+                    outcome=_state_outcome,
+                )
+            except Exception:
+                _logger.warning(
+                    "Epistemic-state page read failed", exc_info=True)
+                point_state = {}
+                _state_outcome["failed"] = True
+            # #8487 review round 5 (P3): the impairment step 5e no longer
+            # claims lives HERE. The read's own execution outcome says whether
+            # a miss is an exception; a successful empty map is still a miss
+            # for any row whose state is expected from the graph.
+            # A successful record fault-in supplies its lifecycle from the
+            # trusted record row (residency="faulted-in" is set only after
+            # that record read), so it expects no graph decoration. That
+            # covers #10017's record-only raw turns without matching IDs.
+            _required_state_ids = [
+                pid for pid in _page_state_ids
+                if (entity_data.get(pid) or {}).get("residency") != "faulted-in"
+            ]
+            _state_missing = any(
+                pid not in point_state for pid in _required_state_ids)
+            if (status_trace is not None
+                    and (_state_outcome.get("failed") or _state_missing)):
                 status_trace.append(_trace_entry(
                     "epistemic_state", ran=False, degraded=True,
                     reason="state_read_failed", count=0))

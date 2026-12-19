@@ -474,7 +474,7 @@ def test_a_short_state_map_records_the_demotions_it_did_make(ku_graph,
     real = _se.fetch_point_epistemic_state
     calls: list[int] = []
 
-    def _short_then_real(graph, point_ids):
+    def _short_then_real(graph, point_ids, **kwargs):
         calls.append(len(point_ids))
         if len(calls) == 1:
             # PARTIAL, not empty: only the ended claim's real state comes back.
@@ -524,7 +524,7 @@ def test_a_failed_state_read_does_not_strip_the_page_decoration(ku_graph,
     real = _se.fetch_point_epistemic_state
     calls: list[int] = []
 
-    def _first_read_fails(graph, point_ids):
+    def _first_read_fails(graph, point_ids, **kwargs):
         calls.append(len(point_ids))
         return {} if len(calls) == 1 else real(graph, point_ids)
 
@@ -601,7 +601,7 @@ def test_a_raised_state_read_is_not_recorded_as_a_selection_failure(
     real = _se.fetch_point_epistemic_state
     calls: list[int] = []
 
-    def _first_raises(graph, point_ids):
+    def _first_raises(graph, point_ids, **kwargs):
         calls.append(len(point_ids))
         if len(calls) == 1:
             raise RuntimeError("state read exploded")
@@ -668,7 +668,7 @@ def test_a_topical_query_pays_no_pool_width_state_read(ku_graph, monkeypatch):
     real = _se.fetch_point_epistemic_state
     seen: list[int] = []
 
-    def _counting(graph, point_ids):
+    def _counting(graph, point_ids, **kwargs):
         seen.append(len(point_ids))
         return real(graph, point_ids)
 
