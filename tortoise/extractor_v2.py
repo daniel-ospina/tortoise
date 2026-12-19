@@ -20838,6 +20838,7 @@ def _ground_model_containment_proposals(
     warnings: list[str] | None = None,
     *,
     declarations: Sequence[Any] | None = None,
+    store_entities: Mapping | None = None,
 ) -> tuple[dict, dict]:
     """Refuse model-proposed containment relations with no text evidence.
 
@@ -20847,6 +20848,13 @@ def _ground_model_containment_proposals(
     normalisation (``batch_normalise.typed_mentions`` scopes mentions from
     containment relations) and before admission; stage-3 dispatch relations are
     appended later and are never filtered here.
+
+    ``store_entities`` is the SAME ``#15701`` read-only store row map the writer
+    resolves store-only endpoints against (``_assemble_relations``'s
+    ``store_entities``). An endpoint absent from this emission but present in
+    the store takes its kind from that row, so the gate's hierarchy
+    applicability and orientation match the kind the writer actually lands the
+    edge with.
 
     The grounding surface is the raw source (``edus``); a caller without edus
     falls back to ``complete_list``'s points/events. Copy-on-write: the input
@@ -20899,6 +20907,19 @@ def _ground_model_containment_proposals(
         if k:
             kinds_by_name.setdefault(nm, set()).add(k)
     folded_names = _endpoint_fold_index(entity_names)
+    # Mirror `_assemble_relations`' store index construction so a store-only
+    # endpoint resolves to the same row (and kind) the writer will use.
+    stored_by_fold: dict[str, Mapping] = {}
+    for _key, _row in (store_entities or {}).items():
+        if not isinstance(_row, Mapping):
+            continue
+        _rid = str(_row.get("id") or "")
+        _nm = str(_row.get("name") or "").strip()
+        if not (_rid and _nm):
+            continue
+        for _fold_key in _endpoint_fold_keys(_nm):
+            stored_by_fold.setdefault(_fold_key, {**_row, "id": _rid,
+                                                 "name": _nm})
     _declared_predicates = _declared_relation_predicates()
     folded_declared_preds = (
         {str(v).strip().casefold() for v in _declared_predicates}
@@ -20908,11 +20929,20 @@ def _ground_model_containment_proposals(
         ref = str(name or "").strip()
         if not ref:
             return ""
-        hits = _endpoint_fold_hits(ref, folded_names)
-        if len(hits) != 1:
+        # Emission first (exact, then unique fold) — the writer's
+        # `_resolve_relation_endpoint` order — then the read-only store rows.
+        resolved = ref if ref in entity_names else None
+        if resolved is None:
+            hits = _endpoint_fold_hits(ref, folded_names)
+            if len(hits) == 1:
+                resolved = hits[0]
+        if resolved is not None:
+            kinds = kinds_by_name.get(resolved) or set()
+            return next(iter(kinds)) if len(kinds) == 1 else ""
+        store_row = _resolve_store_endpoint(ref, stored_by_fold)
+        if store_row is None:
             return ""
-        kinds = kinds_by_name.get(hits[0]) or set()
-        return next(iter(kinds)) if len(kinds) == 1 else ""
+        return str(store_row.get("kind") or "").strip()
 
     kept: list[Any] = []
     refused_any = False
@@ -21827,6 +21857,36 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
                 _bump_census_class(error_census, "classify_error")
 
+    # ── `#15701`: the CROSS-DOCUMENT parent read — HOISTED above the gate ──
+    # The gate below resolves an endpoint's kind from this emission's
+    # `entities[]` OR from the read-only store rows the writer will resolve a
+    # store-only endpoint against (`_assemble_relations`' `store_entities=`).
+    # Reading it ONCE here means the gate and the writer see the SAME rows, so
+    # the gate's hierarchy applicability/orientation cannot disagree with the
+    # edge `plan_relation_edges` actually lands. One bounded, kind-constrained
+    # read (`_store_container_candidates` — the layer list, not a new Cypher
+    # site); it never mints, and a failure costs only the cross-document arm.
+    _store_parents: dict = {}
+    _store_parent_report: dict = {}
+    _store_parent_error: str | None = None
+    if (complete_list and (complete_list.get("entities") or [])
+            and not _document_budget_halted(model)):
+        try:
+            from tortoise.connection_dispatch import (
+                containment_declarations as _cd_containment_declarations,
+            )
+
+            _store_read = _store_container_candidates(
+                sdk, complete_list.get("entities"),
+                _cd_containment_declarations())
+            _store_parents = dict(_store_read.get("entities") or {})
+            _store_parent_report = dict(_store_read.get("stats") or {})
+        except Exception as _store_exc:  # noqa: BLE001, RUF100
+            _store_parent_error = (
+                "connection dispatch: the cross-document parent read failed "
+                f"({type(_store_exc).__name__}: {_store_exc}) — this capture "
+                "offered no already-stored parent")
+
     # ── containment-proposal grounding (pre-stage-1, #14910 Comment 25) ───
     # A model-proposed containment relation is oriented by compatible KINDS
     # only (`_assemble_relations` / `plan_relation_edges`); this gate requires
@@ -21845,7 +21905,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     if complete_list:
         try:
             complete_list, relation_grounding = (
-                _ground_model_containment_proposals(complete_list, edus))
+                _ground_model_containment_proposals(
+                    complete_list, edus,
+                    store_entities=_store_parents or None))
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
             if isinstance(e, DocumentBudgetStopped):
@@ -22257,12 +22319,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
                                  "supersede_pairs": [], "warnings": []}
     #: `#15701`: the already-stored containers stage 3 may offer a new part as its
-    #: parent, read ONCE here and reused by the write leg (`execute_embed`), so the
-    #: candidate the dispatch chose and the endpoint the writer resolves are the same
-    #: row. Empty when no read ran — the cross-document arm then simply offers
-    #: nothing, which is the pre-change behaviour.
-    _store_parents: dict = {}
-    _store_parent_report: dict = {}
+    #: parent were read ONCE above the containment gate and are reused here and by
+    #: the write leg (`execute_embed`), so the candidate the dispatch chose, the
+    #: kind the gate judged and the endpoint the writer resolves are the same row.
+    #: Empty when no read ran — the cross-document arm then offers nothing.
     _s3_escalate_stats: dict = {}
     _jev_available = False
     # ── PROVENANCE IS THREADED HERE, BEFORE the dispatch reads the batch (#15892) ──
@@ -22313,30 +22373,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         # the result.
         _arm_warnings: list[str] = []
         try:
-            from tortoise.connection_dispatch import (
-                containment_declarations,
-                dispatch_connections,
-            )
+            from tortoise.connection_dispatch import dispatch_connections
 
-            # ── `#15701`: the CROSS-DOCUMENT parent read ────────────────────
-            # Stage 1 already reuses an earlier document's parent id; stage 3's parent
-            # search, however, only ever looked at THIS document's entities, so
-            # `T-cross-document` measured `relation_recall 0.000` with `reuse_ok 1.000`.
-            # One bounded, kind-constrained read of the containers that already exist
-            # (`_store_container_candidates` — the layer list, not a new Cypher site)
-            # gives the dispatch something to offer. It is a READ, it never mints, and
-            # a failure here costs only the cross-document arm.
-            try:
-                _store_read = _store_container_candidates(
-                    sdk, complete_list.get("entities"),
-                    containment_declarations())
-                _store_parents = dict(_store_read.get("entities") or {})
-                _store_parent_report = dict(_store_read.get("stats") or {})
-            except Exception as _store_exc:
-                _arm_warnings.append(
-                    "connection dispatch: the cross-document parent read failed "
-                    f"({type(_store_exc).__name__}: {_store_exc}) — this capture "
-                    "offered no already-stored parent")
+            # `#15701`: the CROSS-DOCUMENT parent read ran once, above the
+            # containment gate, so the gate's endpoint kinds and the dispatch's
+            # offered parents come from the SAME rows. Its failure is reported
+            # here, where the dispatch arm can name it.
+            if _store_parent_error is not None:
+                _arm_warnings.append(_store_parent_error)
 
             # The ladder's CLOSED-CHOICE rung is armed only when `TORTOISE_S3_DISPATCH_JEV`
             # is set (see `_s3_dispatch_jev_enabled`) **and** the seam holds a

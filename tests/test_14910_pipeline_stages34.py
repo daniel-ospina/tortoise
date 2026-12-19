@@ -566,6 +566,101 @@ def test_malformed_relations_are_not_counted_as_containment_proposals(
     assert _containment_edges(sdk) == set()
 
 
+def test_store_only_hierarchy_endpoint_is_gated(sdk, monkeypatch):
+    """Finding 1 fail-open: an existing product container is NOT re-emitted, so
+    its kind is known only from the #15701 store rows the writer resolves
+    against. A mention-only `dependsOn` proposal over the store-resolved
+    `product -> feature` pair still rides the hierarchy arm, so it must be
+    containment-class and refused — no ungrounded `hasPart` edge written."""
+    sdk.create_entity("object", "Harbor",
+                      objectKind="product-strategy:product")
+    embed = {
+        "entities": [
+            {"name": "Quickstart", "kind": "product-strategy:feature"},
+        ],
+        "events": [],
+        "points": [
+            {"content": "Harbor and Quickstart were both mentioned.",
+             "pointKind": "statement", "about_entities": ["Quickstart"],
+             "quote": "Harbor and Quickstart were both mentioned."},
+            {"content": "Quickstart does fast start.",
+             "pointKind": "statement", "about_entities": ["Quickstart"],
+             "quote": "Quickstart does fast start."},
+        ],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [
+            {"src": "Harbor", "dst": "Quickstart",
+             "predicate": "dependsOn"},
+        ],
+    }
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": MENTION_ONLY_TEXT}])
+    assert res.get("errors") == [], res.get("errors")
+    assert _containment_edges(sdk) == set()
+    rg = res["relation_grounding"]
+    assert rg["applied"] is True, rg
+    assert rg["containment_proposals"] == 1, rg
+    assert rg["containment_refused"] == 1, rg
+    assert rg["containment_kept"] == 0, rg
+    assert "not containment evidence" in rg["refused"][0]["reason"], rg
+    assert res["stats"]["relation_grounding_refused"] == 1, res["stats"]
+
+
+def test_grounded_reversed_proposal_with_store_only_container_is_kept(
+        sdk, monkeypatch):
+    """Finding 1 mirror: a grounded proposal spelling the reversed direction
+    against a store-only container must orient from the store kind the writer
+    uses (container=Harbor, part=Quickstart) and write `Harbor --hasPart-->
+    Quickstart`."""
+    sdk.create_entity("object", "Harbor",
+                      objectKind="product-strategy:product")
+    sentence = "Harbor contains Quickstart."
+    embed = {
+        "entities": [
+            {"name": "Quickstart", "kind": "product-strategy:feature"},
+        ],
+        "events": [],
+        "points": [
+            {"content": sentence, "pointKind": "statement",
+             "about_entities": ["Quickstart"], "quote": sentence},
+        ],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [
+            {"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"},
+        ],
+    }
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": sentence}])
+    assert res.get("errors") == [], res.get("errors")
+    assert _containment_edges(sdk) == {("Harbor", "Quickstart")}
+    rg = res["relation_grounding"]
+    assert rg["applied"] is True, rg
+    assert rg["containment_proposals"] == 1, rg
+    assert rg["containment_kept"] == 1, rg
+    assert rg["containment_refused"] == 0, rg
+
+
+def test_reversed_non_containment_relation_over_hierarchy_kinds_is_not_gated(
+        sdk, monkeypatch):
+    """Finding 2: a stated non-containment relation over the REVERSED hierarchy
+    pair (feature -> product) is never re-predicated by the writer's hierarchy
+    arm, so the gate must not classify it containment-class or refuse it."""
+    sentence = "Quickstart relates to Harbor."
+    embed = _single_sentence_embed(
+        sentence,
+        [{"src": "Quickstart", "dst": "Harbor", "predicate": "related"}])
+    res = _capture_with(
+        sdk, monkeypatch, embed,
+        [{"role": "user",
+          "content": sentence + " Harbor is the catalog product."}])
+    assert res.get("errors") == [], res.get("errors")
+    assert _containment_edges(sdk) == set()
+    rg = res["relation_grounding"]
+    assert rg["applied"] is True, rg
+    assert rg["containment_proposals"] == 0, rg
+    assert rg["containment_refused"] == 0, rg
+
+
 def test_mention_only_proposal_is_refused_with_preseeded_catalog(sdk, monkeypatch):
     """The same refusal holds when both endpoints already exist in the graph."""
     sdk.create_entity("object", "Harbor",

@@ -1405,6 +1405,7 @@ class TestCoMentionIsNotContainment:
             # comparison, negated or non-subject prose.
             "Harbor has been mentioned with Quickstart.",
             "Harbor has Quickstart as a customer.",
+            "Harbor has Quickstart as a client.",
             "Quickstart has search and export.",
             "Harbor has no Quickstart.",
             "If Harbor has Quickstart.",
@@ -1450,6 +1451,7 @@ class TestCoMentionIsNotContainment:
             "Harbor includes search and Quickstart for users.",
             "Harbor's offerings include Quickstart.",
             "Harbor's offering includes Quickstart.",
+            "Harbor has Quickstart as a feature.",
             "Harbor's own features include Quickstart.",
             "Harbor's core capabilities include Quickstart.",
             "Harbor's key capabilities include Quickstart.",
@@ -1803,6 +1805,7 @@ class TestCoMentionIsNotContainment:
             "Harbor contains Quickstart.",
             "Quickstart is part of Harbor.",
             "Harbor ships Quickstart as part of its offering.",
+            "Harbor has Quickstart as a feature.",
             "The newest capability inside Harbor is Quickstart.",
         ):
             for src, dst in (("Harbor", "Quickstart"),
@@ -1998,6 +2001,19 @@ class TestCoMentionIsNotContainment:
             assert grounded["grounded"] is True, (predicate, grounded)
             assert grounded["container"] == "Harbor", (predicate, grounded)
             assert grounded["part"] == "Quickstart", (predicate, grounded)
+
+        # …in the declared FORWARD order ONLY: `plan_hierarchy_edges` matches
+        # `(from_kind, to_kind)` exactly, so a REVERSED pair (feature ->
+        # product) is never re-predicated by the hierarchy arm and a stated
+        # non-containment relation there passes the gate untouched.
+        for predicate in ("dependsOn", "related"):
+            reversed_pair = containment_proposal_grounding(
+                _text("Quickstart relates to Harbor."),
+                src="Quickstart", dst="Harbor", predicate=predicate,
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product")
+            assert reversed_pair["applicable"] is False, (
+                predicate, reversed_pair)
 
         # Membership aliases orient member -> group onto group ⊃ member, with
         # kinds present and with kinds missing (ONE direction only).

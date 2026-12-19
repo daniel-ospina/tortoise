@@ -1764,23 +1764,22 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                             continue
                         # A role/comparison phrase ANYWHERE in a short tail
                         # window ("as a customer", "being used as a customer",
-                        # "than …") is not containment; "as part of …" is a
-                        # containment restatement and stays allowed.
+                        # "than …") is not containment; an explicit
+                        # `as [det] <part-head>` restatement ("as part of …",
+                        # "as a feature") stays allowed.
                         blocked_tail = False
                         for k in range(j + 1, min(len(tokens), j + 6)):
                             t = tokens[k]
                             if t not in _POSSESSIVE_TRAILING_BLOCK:
                                 continue
-                            if (t == "as" and k + 1 < len(tokens)
-                                    and tokens[k + 1] == "part"):
+                            if t == "as" and _possessive_as_part_head(tokens, k):
                                 continue
                             blocked_tail = True
                             break
                         if blocked_tail:
                             continue
                         nxt = tokens[j + 1] if j + 1 < len(tokens) else ""
-                        as_part = (nxt == "as" and j + 2 < len(tokens)
-                                   and tokens[j + 2] == "part")
+                        as_part = _possessive_as_part_head(tokens, j + 1)
                         appositive_head = (
                             nxt in {"a", "an", "the"}
                             and j + 2 < len(tokens)
@@ -1965,15 +1964,20 @@ def _matches_declared_hierarchy(src_kind: str, dst_kind: str) -> bool:
     """Do these endpoint kinds match a declared STRUCTURAL hierarchy row?
 
     ``relation_write.plan_relation_edges``' hierarchy arm calls
-    ``plan_hierarchy_edges`` on the endpoint KINDS alone and re-predicates ANY
-    stated verb on a declared pair to the hierarchy's structural predicate
-    (e.g. ``dependsOn`` over ``product-strategy:product -> ...:feature`` lands
-    ``hasPart``). A proposal over such a pair is therefore containment-class
-    for the evidence gate even when its stated predicate is not — otherwise a
-    one-word predicate change bypasses the gate and writes an ungrounded
-    ``hasPart`` edge. Both orientations count: the gate itself orients a
-    reversed proposal to the declared container/part direction before
-    checking.
+    ``plan_hierarchy_edges`` on the endpoint KINDS in the STATED order and
+    re-predicates ANY stated verb on a declared pair to the hierarchy's
+    structural predicate (e.g. ``dependsOn`` over
+    ``product-strategy:product -> ...:feature`` lands ``hasPart``). A proposal
+    over such a pair is therefore containment-class for the evidence gate even
+    when its stated predicate is not — otherwise a one-word predicate change
+    bypasses the gate and writes an ungrounded ``hasPart`` edge.
+
+    ⛔ FORWARD ONLY: ``plan_hierarchy_edges`` matches ``edge.from_kind ==
+    from_kind and edge.to_kind == to_kind`` exactly, so a reversed pair
+    (``feature -> product``) is never re-predicated by that arm. Treating the
+    reversed order as containment-class made the gate refuse a stated
+    non-containment relation the write path would have kept; a reversed
+    containment PREDICATE is still covered by the predicate arm.
 
     Fail-open on an unreadable hierarchy (the same direction as an unreadable
     declaration read): no extra pair is claimed containment-class.
@@ -1989,10 +1993,8 @@ def _matches_declared_hierarchy(src_kind: str, dst_kind: str) -> bool:
     for h in rows:
         if h.write_path != HIERARCHY_STRUCTURAL:
             continue
-        if ((_declaration_kind_eq(src_kind, h.from_kind)
-                and _declaration_kind_eq(dst_kind, h.to_kind))
-                or (_declaration_kind_eq(src_kind, h.to_kind)
-                    and _declaration_kind_eq(dst_kind, h.from_kind))):
+        if (_declaration_kind_eq(src_kind, h.from_kind)
+                and _declaration_kind_eq(dst_kind, h.to_kind)):
             return True
     return False
 
@@ -2503,6 +2505,28 @@ _POSSESSIVE_TAIL_ALLOWED: frozenset[str] = (
     | {"and", "or", "for", "in", "with", "to", "of", "on", "into",
        "by", "from", "at"}
 )
+
+
+def _possessive_as_part_head(tokens: "list[str] | tuple[str, ...]",
+                             k: int) -> bool:
+    """Is the tail starting at ``k`` an explicit containment restatement?
+
+    ``as part [of …]`` and ``as [a|an|the] <part-head>`` ("Harbor has
+    Quickstart as a feature.") state containment; a role/comparison tail
+    ("as a customer", "as a client") does not and stays blocked. The part-head
+    vocabulary is the SAME ``_POSSESSIVE_PART_HEADS`` the possessive branch
+    already trusts for the appositive form ("Harbor has Quickstart, a feature.").
+    """
+    if k < 0 or k >= len(tokens) or tokens[k] != "as":
+        return False
+    # The token sequence drops articles/stopwords, so `as a feature` arrives
+    # as `["as", "feature"]`; accept an optional determiner for callers that
+    # keep one, and the bare part-head in both.
+    if k + 1 < len(tokens) and tokens[k + 1] in _POSSESSIVE_PART_HEADS:
+        return True
+    return (k + 2 < len(tokens)
+            and tokens[k + 1] in {"a", "an", "the"}
+            and tokens[k + 2] in _POSSESSIVE_PART_HEADS)
 
 #: Verb-side cues: the container is the SUBJECT (before the cue) and the part
 #: the object (after it) — "Harbor contains Quickstart", not the inverse.
