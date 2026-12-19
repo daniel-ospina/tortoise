@@ -3458,11 +3458,8 @@ def run_fts_query(
                 logger.warning("%s", format_cap_error(
                     "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
                     hint="narrow the query/kind/scope or raise timeout_ms"))
-            rows = [row for row in rows if float(row[1]) > 0.0]
             _breaker_record("fts", True)
-            _record(ran=True, degraded=False,
-                    reason=("ok" if rows else "empty_results"),
-                    count=len(rows))
+            _record(ran=True, degraded=False, reason="ok", count=len(rows))
             return [(row[0], float(row[1])) for row in rows]
         except Exception as e:
             logger.warning("Operator FTS query failed: %s", e)
@@ -3561,10 +3558,6 @@ def run_fts_query(
                     residency_source=_why_from,
                     residency_declaration_read=_why_read))
             return None
-        # #16914/#15555: zero-score lexical rows are not matches and never
-        # enter the paginated arm.
-        rows = [(pid, float(score)) for pid, score in rows
-                if float(score) > 0.0]
         if leg_trace is not None:
             leg_trace.append(_trace_entry(
                 "fts", ran=True, degraded=False,
@@ -3731,9 +3724,6 @@ def run_fts_query(
         _breaker_record("fts", True)
         # R3 (#1542) D4: a clean zero-hit run is ``empty_results`` (the leg
         # RAN and found nothing) — distinct from ``index_missing`` below.
-        # #16914/#15555: prune zero-score lexical rows before handing the arm
-        # to fusion (no non-match consumes a rank slot).
-        rows = [row for row in rows if float(row[1]) > 0.0]
         _record(ran=True, degraded=False,
                 reason=("ok" if rows else "empty_results"), count=len(rows))
         return [(row[0], float(row[1])) for row in rows]
@@ -4205,8 +4195,6 @@ def run_bm25_query(
         ranked = bm25_rank(
             query, docs, limit=limit, keep_numeric=keep_numeric,
             recency=recency)
-        # #16914/#15555: zero-score rows never enter the ranked arm.
-        ranked = [(pid, score) for pid, score in ranked if score > 0.0]
         _breaker_record("bm25", True)
         _record(ran=True, degraded=False,
                 reason=("ok" if ranked else "empty_results"),
