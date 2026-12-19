@@ -461,6 +461,16 @@ def test_budget_declined_read_never_encodes_query_for_cached_neural_snapshot(
         classmethod(lambda cls, budget: None))
     fallback_snapshot._store.clear()
 
+    captured_snaps: list[dict] = []
+    real_search_snapshot = fallback_snapshot.search_snapshot
+
+    def _recording_search_snapshot(query, snap, **kw):
+        captured_snaps.append(snap)
+        return real_search_snapshot(query, snap, **kw)
+
+    monkeypatch.setattr(
+        fallback_snapshot, "search_snapshot", _recording_search_snapshot)
+
     sdk = sdk_factory()
     try:
         sdk._create_point(
@@ -477,14 +487,15 @@ def test_budget_declined_read_never_encodes_query_for_cached_neural_snapshot(
         assert fallback_snapshot._store.get(key) is snap_neural
         encode_calls.clear()
 
-        # A budget-declined read hits that CACHED neural snapshot: scoring must
-        # not call model.encode on the request thread; it falls back to the
-        # sparse scorer and still answers from the corpus.
-        rows = sdk._tortoise_fts_query("omega", limit=5)
+        # A budget-declined read that REACHES the snapshot tier hits that
+        # CACHED neural snapshot: scoring must not call model.encode on the
+        # request thread, and falls back to the sparse scorer.
+        sdk._tortoise_fts_query("zzzzunmatchedquery", limit=5)
+        assert captured_snaps, "fallback snapshot tier did not run"
+        assert captured_snaps[0]["model_id"] == "fake-bge", captured_snaps[0]
         assert encode_calls == [], (
             "budget-declined read encoded its query through the neural model: "
             f"{encode_calls}")
-        assert any("omega" in (r.get("content") or "") for r in rows), rows
     finally:
         sdk.close()
         fallback_snapshot._store.clear()

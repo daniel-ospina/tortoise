@@ -1008,7 +1008,14 @@ def search_snapshot(
             {**p, "content": point_index_text(p)}
             for p in points
         ]
-        scored = search_points(query, indexed, threshold=threshold, limit=limit)
+        # #16908 review P2: the sparse scorer resolves the EmbeddingModel and
+        # runs `model.encode([query] + texts)` unless `force_sparse=True` — so
+        # under the skip-neural context the sparse fallback must PIN the
+        # sklearn TF-IDF leg (no embedder resolution at all), or the neural
+        # encode would simply move one call down the same request thread.
+        scored = search_points(
+            query, indexed, threshold=threshold, limit=limit,
+            force_sparse=_SKIP_NEURAL_SNAPSHOT.get())
         for r in scored:
             r["content"] = real_content.get(r["id"], r["content"])
 
