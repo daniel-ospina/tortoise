@@ -2712,6 +2712,12 @@ _CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S = 120.0
 _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT = 2
 _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE: dict[str, float] = {}
 _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE: dict[str, float] = {}
+#: Process-wide trickle gate (#16893 review P1): at most ONE tenant may enter
+#: the trickle path at a time, and at most one may enter per trickle interval,
+#: across the sweep's kick and every direct `trickle=True` drain. The ACTIVE
+#: flag is claimed before the drain's first await and cleared in `finally`.
+_CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE: float = 0.0
+_CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE: bool = False
 #: A per-tenant COUNTER bumped by every request that registers the tenant.
 #:
 #: ⛔ The eviction guard (#14707 review P2). A drain that finds its queue empty
@@ -2844,9 +2850,11 @@ def _capture_intake_note_overload_deferred(
 
 def _capture_intake_clear_overload_state(key: str | None = None) -> None:
     """Clear host-overload trickle tracking when host pressure clears."""
+    global _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
     if key is None:
         _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.clear()
         _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.clear()
+        _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE = 0.0
         return
     _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.pop(key, None)
     _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.pop(key, None)
@@ -2859,9 +2867,14 @@ def _capture_intake_overload_trickle_due(
     interval = _capture_intake_overload_trickle_s()
     if interval <= 0.0:
         return False
+    if _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE:
+        return False
     if _capture_in_flight_count() >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT:
         return False
     current = time.monotonic() if now is None else float(now)
+    last_global = _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
+    if last_global > 0.0 and (current - last_global) < interval:
+        return False
     anchor = _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.get(key)
     if anchor is None:
         anchor = _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.get(key)
@@ -2869,6 +2882,41 @@ def _capture_intake_overload_trickle_due(
         _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE[key] = current
         return False
     return (current - anchor) >= interval
+
+
+def _capture_intake_trickle_claim(
+        key: str, *, trickle: bool, now: float) -> bool:
+    """Claim the process-wide trickle slot for `key` before its first await.
+
+    At most ONE tenant may be inside the trickle path at a time, and at most one
+    may enter per trickle interval, across both the sweep's kick and direct
+    `trickle=True` drains (#16893 review P1). `<= 0` disables trickle even for a
+    direct `trickle=True` call.
+    """
+    global _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
+    global _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE
+    interval = _capture_intake_overload_trickle_s()
+    if interval <= 0.0:
+        return False
+    if _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE:
+        return False
+    if _capture_in_flight_count() >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT:
+        return False
+    last_global = _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
+    if last_global > 0.0 and (now - last_global) < interval:
+        return False
+    if not trickle and not _capture_intake_overload_trickle_due(key, now):
+        return False
+    _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE = True
+    _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE = now
+    _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE[key] = now
+    return True
+
+
+def _capture_intake_overload_release_trickle() -> None:
+    """Release the process-wide trickle claim (always in the drain's finally)."""
+    global _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE
+    _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE = False
 
 
 def _capture_intake_tenant_key(org: dict, graph: str | None) -> str:
@@ -3955,14 +4003,11 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
     conditions of the ORG that change (#14707 review P1-b).
     """
     item_budget: int | None = None
+    trickle_claimed = False
     if _capture_intake_host_overloaded():
         now = time.monotonic()
-        slots_healthy = (
-            _capture_in_flight_count()
-            < _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT)
-        if ((trickle and slots_healthy)
-                or _capture_intake_overload_trickle_due(key, now)):
-            _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE[key] = now
+        if _capture_intake_trickle_claim(key, trickle=trickle, now=now):
+            trickle_claimed = True
             item_budget = 1
             _logger.info(
                 "capture intake drain (%s) running bounded 1-item trickle "
@@ -3977,6 +4022,16 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
             return
     else:
         _capture_intake_clear_overload_state(key)
+    try:
+        await _capture_intake_drain_body(org, key, item_budget)
+    finally:
+        if trickle_claimed:
+            _capture_intake_overload_release_trickle()
+
+
+async def _capture_intake_drain_body(
+        org: dict, key: str, item_budget: int | None) -> None:
+    """Claim/execute/settle loop for one tenant — see `_capture_intake_drain`."""
     # ⛔ RECLAIM FIRST, THEN RE-ARM: a drain task that died mid-item left its row
     # `extracting` (no query for `queued` can ever see it again), and a row parked
     # as `failed` is invisible to `claim_next` until its backoff elapses. Both are
@@ -4452,6 +4507,14 @@ async def _capture_intake_park_sync(org: dict, item, error: str, *,
                 sdk.close()
 
 
+#: Upper bound on the tenant-vocabulary compile (`build_master_list`) inside a
+#: capture (#16893 review P2). It is a cold-start pack-manifest walk (~12 s
+#: measured), not a model call, so it gets its own short bound instead of the
+#: 900 s worker deadline; the effective wait is `min(worker_deadline, this)` so
+#: tests monkeypatching the worker deadline stay fast.
+_CAPTURE_VOCAB_TIMEOUT_S = 30.0
+
+
 def _capture_worker_deadline_s() -> float:
     """Per-extraction watchdog bound for a capture slot (#16804).
 
@@ -4567,7 +4630,11 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
                 _slot.worker_done()
 
             _handle = _loop.call_later(_deadline, _expire_slot)
-            cfut.add_done_callback(lambda _f, _h=_handle: _h.cancel())
+            # `cfut`'s done callbacks run on the WORKER thread; a TimerHandle
+            # must be cancelled through the owning loop (#16893 review P2).
+            cfut.add_done_callback(
+                lambda _f, _h=_handle, _lp=_loop:
+                _lp.call_soon_threadsafe(_h.cancel))
     return await asyncio.wrap_future(cfut)
 
 
@@ -30490,12 +30557,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # so the tenant's pack kinds reach the prompts and write
                 # gates. The tenant identity comes from the tenant-scoped sdk
                 # (only org["org_id"] is consumed — the MCP tool passes a
-                # minimal org dict). Fail-open: a vocab-compile hiccup must
-                # never block capture — the run proceeds with the default
-                # vocabulary and the degradation is surfaced as an ADDITIVE
-                # capture warning (visible in resp["warnings"]) when the org
-                # actually has manifests (an empty-tenant no-op stays silent).
+                # minimal org dict). Fail-open for a non-timeout vocab-compile
+                # hiccup: the run proceeds with the default vocabulary and the
+                # degradation is surfaced as an ADDITIVE capture warning
+                # (visible in resp["warnings"]) when the org actually has
+                # manifests (an empty-tenant no-op stays silent). A TIMEOUT is
+                # not a hiccup and aborts the capture instead (#16893 review P2).
                 tenant_master = None
+                _vocab_deadline = 0.0
                 try:
                     from tortoise.extractor_v2 import build_master_list
                     # #3086: the tenant vocab compile walks the pack manifests and
@@ -30505,12 +30574,27 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # pool with the rest of the capture residual.
                     _vocab_coro = _run_off_loop(
                         _CAPTURE_EXECUTOR, build_master_list, sdk=sdk)
-                    _vocab_deadline = _capture_worker_deadline_s()
+                    # #16893 review P2: bound the compile independently of the
+                    # 900 s extraction deadline (an inline lane has no pre-submit
+                    # watchdog at all). A timeout must NOT fall through to the
+                    # default-vocabulary fail-open below: that silently drops the
+                    # tenant's custom pack kinds AND leaves the queued compile
+                    # future behind a wedged capture pool.
+                    _vocab_deadline = min(
+                        _capture_worker_deadline_s(),
+                        _CAPTURE_VOCAB_TIMEOUT_S)
                     if _vocab_deadline > 0.0:
                         tenant_master = await asyncio.wait_for(
                             _vocab_coro, timeout=_vocab_deadline)
                     else:
                         tenant_master = await _vocab_coro
+                except TimeoutError:
+                    _logger.warning(
+                        "tenant vocabulary compile exceeded its %.1fs deadline "
+                        "for %s — aborting capture rather than dropping tenant "
+                        "pack kinds or re-queueing into a wedged pool (#16893)",
+                        _vocab_deadline, org.get("org_id"))
+                    raise
                 except Exception as e:  # noqa: BLE001, RUF100
                     _logger.warning(
                         "tenant vocabulary compile failed for %s — capture "

@@ -1600,6 +1600,11 @@ surfaces:
   # `tortoise/capture_intake.py` falls through with no SOURCE_PATTERN. The queue's own
   # suite (`test_capture_intake.py`) is registered `core` only, in the list below.
   - test_14342_capture_intake_door.py
+  # #16893: the capture slot pre-submit deadline + sustained-overload trickle suite,
+  # DUAL-REGISTERED here and on `core` below. Its subject is `tortoise/hosted_api.py`,
+  # an EXACT `api` SOURCE_PATTERN that REPLACES the `core` fallback, so a `core`-only
+  # row drops it from every `hosted_api.py`-only diff (the #1349/#2938/#3154 class).
+  - test_16893_capture_slot_stall_and_intake.py
   # #10663 review (P2): DUAL-REGISTERED with `core` for the #9556 reason exactly
   # — two of its tests pin `tortoise/__main__.py` (the `PlacementTableUnavailable`
   # branches in `_cmd_record_reconcile` and `_cmd_record_restore`), and

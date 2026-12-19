@@ -170,6 +170,8 @@ def test_sustained_host_overload_allows_bounded_trickle_without_bursting(
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ORG_COOLDOWN", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE", 0.0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE", False)
     monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(staging))
     monkeypatch.setattr(ha, "_capture_intake_for_proj",
                         lambda _proj: ha._CaptureIntakeQueue(
@@ -262,6 +264,130 @@ def test_sustained_host_overload_allows_bounded_trickle_without_bursting(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(ha._capture_intake_sweep(60.0))
     assert kicked == [(key, True)]
+
+
+def test_trickle_zero_disables_direct_trickle_kick(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#16893 review P1: `TRICKLE_S=0` disables trickle even for direct
+    `trickle=True` drains (the sweep is not the only caller)."""
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE", 0.0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE", False)
+    monkeypatch.setattr(ha, "_CAPTURE_IN_FLIGHT", 0)
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S", "0")
+    monkeypatch.setattr(ha._monitoring, "capacity_snapshot",
+                        lambda: {"reasons": ["cpu-steal"]})
+    claims: list[int] = []
+    monkeypatch.setattr(ha, "_capture_intake_claim_sync",
+                        lambda org: (claims.append(1), None)[1])
+
+    asyncio.run(ha._capture_intake_drain(
+        _org(), None, "org_16893:None", trickle=True))
+
+    assert claims == []
+    assert counters.deferred == 1
+    assert ha._CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE is False
+
+
+def test_concurrent_overdue_trickles_admit_at_most_one_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
+):
+    """#16893 review P1: two concurrent overdue tenants kicked at once under
+    overload let at most ONE enter trickle; the second defers."""
+    store = ci.MemoryIntakeStore()
+    counters = ci.IntakeCounters()
+    staging = (tmp_path / "staging").resolve()
+    staging.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_DRAINERS", set())
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TASKS", set())
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_LAST_DRAIN", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ORG_COOLDOWN", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE",
+                        {"org_a:None": 800.0, "org_b:None": 800.0})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE", 0.0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE", False)
+    monkeypatch.setattr(ha, "_CAPTURE_IN_FLIGHT", 0)
+    monkeypatch.setattr(ha, "_CAPTURE_SESSIONS", {})
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(staging))
+    monkeypatch.setattr(
+        ha, "_capture_intake_for_proj",
+        lambda _proj: ha._CaptureIntakeQueue(
+            store=store, counters=counters,
+            stage_root=lambda: str(staging)))
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk", lambda _org: _DummySDK())
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE", "1")
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_HOST_BACKPRESSURE", "1")
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S", "60")
+    monkeypatch.setattr(ha.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(ha._monitoring, "capacity_snapshot",
+                        lambda: {"reasons": ["cpu-steal"]})
+
+    q = ha._CaptureIntakeQueue(store=store, counters=counters,
+                               stage_root=lambda: str(staging))
+    for idx, org_id in enumerate(("org_a", "org_b")):
+        q.accept(org_id=org_id, graph=None,
+                 session_id=f"{org_id}_session",
+                 payload=_body(idx).model_dump(mode="json"))
+    assert len(store.rows(state="queued")) == 2
+
+    processed: list[str] = []
+
+    async def _ok_capture(body, request, org, slot=None, state=None,
+                          deferred_resume=False, gate_only=False,
+                          ingest_charged=False):
+        processed.append(body.session_id)
+        return {"status": "ok", "errors": []}
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _ok_capture)
+
+    async def _run() -> None:
+        first_blocked = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _offload(fn, *, op=""):
+            if op == "capture_intake.reclaim":
+                args = getattr(fn, "args", ())
+                org = args[0] if args else None
+                if (isinstance(org, dict) and org.get("org_id") == "org_a"
+                        and not first_blocked.is_set()):
+                    first_blocked.set()
+                    await release.wait()
+            return fn()
+
+        monkeypatch.setattr(ha, "_graph_offload", _offload)
+
+        ha._capture_intake_kick(
+            {"org_id": "org_a", "team_id": "t_a"}, None, trickle=True)
+        ha._capture_intake_kick(
+            {"org_id": "org_b", "team_id": "t_b"}, None, trickle=True)
+
+        await asyncio.wait_for(first_blocked.wait(), timeout=2.0)
+        for _ in range(50):
+            if counters.deferred:
+                break
+            await asyncio.sleep(0)
+        assert counters.deferred == 1, (
+            "the second concurrent tenant was not deferred")
+        assert ha._CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE is True
+        assert set(ha._CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE) == {"org_a:None"}
+
+        release.set()
+        tasks = list(ha._CAPTURE_INTAKE_TASKS)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(_run())
+    assert ha._CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE is False
+    assert processed == ["s16893_0"]
 
 
 class _DummySDK:

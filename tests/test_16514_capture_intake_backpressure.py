@@ -115,6 +115,10 @@ def intake(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_LAST_DRAIN", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ORG_COOLDOWN", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE", 0.0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE", False)
     monkeypatch.setattr(ha, "_capture_session_impl", _gates_pass_impl)
     # Quiet capacity snapshot by default; tests that exercise overload override it.
     monkeypatch.setattr(ha._monitoring, "capacity_snapshot",
