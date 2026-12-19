@@ -3180,8 +3180,9 @@ def _redact_turn_contents(
     with no ``_CAPTURE_TURN_CAP`` in front of it. That is a deliberate trade
     and not an oversight: the owner's ruling on #14936 is "piece it, discard
     nothing", the downstream bound is per PIECE
-    (``extract_session_v2``'s ``piece_chars``, floor 500, floored again at the
-    splitter), and clipping the body here would throw away document text before
+    (``extract_session_v2``'s ``piece_tokens``, default 1,500 estimated
+    tokens, floored again at the splitter; ``piece_chars`` remains a legacy
+    optional override), and clipping the body here would throw away document text before
     the splitter ever saw it — a silent loss to buy CPU the ruling refuses to
     buy. The bound this path therefore has is "one scan of the document the
     caller handed in", which is honest for a direct caller and NOT a size bound:

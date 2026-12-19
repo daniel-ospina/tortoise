@@ -2450,15 +2450,26 @@ def run_s1(model, transcript: str, *,
 _ASCII_PUNCT_RE = re.compile(r"[!-/:-@\[-`{-~]")
 
 
+def _token_estimate_counts(text: str) -> tuple[int, int, int]:
+    """(plain, punctuation, non_ascii) character counts for the estimate."""
+    if not text:
+        return 0, 0, 0
+    non_ascii = len(text) - len(text.encode("ascii", "ignore"))
+    ascii_chars = len(text) - non_ascii
+    punctuation = len(_ASCII_PUNCT_RE.findall(text))
+    return max(0, ascii_chars - punctuation), punctuation, non_ascii
+
+
+def _estimate_from_counts(plain: int, punctuation: int,
+                          non_ascii: int) -> int:
+    return max(1, math.ceil(plain / 4) + punctuation + (non_ascii * 2))
+
+
 def _chunk_token_estimate(text: str) -> int:
     """Estimate tokens for a chunk bound — conservative and auditable."""
     if not text:
         return 0
-    non_ascii = len(text) - len(text.encode("ascii", "ignore"))
-    ascii_chars = len(text) - non_ascii
-    punctuation = len(_ASCII_PUNCT_RE.findall(text))
-    plain = max(0, ascii_chars - punctuation)
-    return max(1, math.ceil(plain / 4) + punctuation + (non_ascii * 2))
+    return _estimate_from_counts(*_token_estimate_counts(text))
 
 
 _CHUNK_TOKEN_BUDGET_DEFAULT = 4000
@@ -2486,7 +2497,8 @@ def _fail_loud_env_int(name: str, default: int, lo: int, hi: int) -> int:
     A malformed or out-of-range chunking knob raises instead of silently
     falling back to a default: the resolved-config contract Hindsight's
     ``test_retain_chunking_config_access`` establishes is direct access that
-    raises, never ``getattr(..., default)`` swallowing the error.
+    raises, never ``getattr(..., default)`` swallowing the error. Unset or
+    blank is treated as unset and returns the default.
     """
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
@@ -2577,9 +2589,16 @@ def _split_text_to_token_budget(text: str, max_tokens: int) -> list[str]:
     return parts
 
 
+def _edu_line(edu: dict) -> str:
+    return f"{edu['index']}: {edu['role']}: {edu['text']}"
+
+
 def _edu_budget_tokens(edu: dict) -> int:
-    return _chunk_token_estimate(
-        f"{edu.get('index')}: {edu.get('role')}: {edu.get('text') or ''}")
+    return _chunk_token_estimate(_edu_line(edu))
+
+
+def _joined_tokens(units: list[dict]) -> int:
+    return _chunk_token_estimate(_edus_to_text(units))
 
 
 def _split_oversized_edus(edus: list[dict], max_tokens: int) -> list[dict]:
@@ -2606,19 +2625,28 @@ def _split_oversized_edus(edus: list[dict], max_tokens: int) -> list[dict]:
 
 def _pack_token_chunks(units: list[dict], max_tokens: int,
                        min_turns: int, max_turns: int) -> list[list[dict]]:
-    """Pack units into contiguous chunks under the token + turn guardrails."""
+    """Pack units into contiguous chunks under the token + turn guardrails.
+
+    The bound is measured on the JOINED text (`_edus_to_text`) — including
+    the newline separators — so a rendered chunk never exceeds ``max_tokens``.
+    """
     chunks: list[list[dict]] = []
     current: list[dict] = []
-    current_tokens = 0
+    plain = punct = non_ascii = 0
     for unit in units:
-        ut = _edu_budget_tokens(unit)
+        up, uu, un = _token_estimate_counts(_edu_line(unit))
+        # The join newline before this unit is part of what S1 receives.
+        next_est = _estimate_from_counts(plain + up + (1 if current else 0),
+                                         punct + uu, non_ascii + un)
         if current and (len(current) >= max_turns
-                        or current_tokens + ut > max_tokens):
+                        or next_est > max_tokens):
             chunks.append(current)
             current = []
-            current_tokens = 0
+            plain = punct = non_ascii = 0
         current.append(unit)
-        current_tokens += ut
+        plain += up + (1 if len(current) > 1 else 0)
+        punct += uu
+        non_ascii += un
     if current:
         chunks.append(current)
     # MIN-TURN guardrail: a tiny tail is rebalanced from the previous chunk or
@@ -2627,18 +2655,13 @@ def _pack_token_chunks(units: list[dict], max_tokens: int,
     if len(chunks) >= 2 and len(chunks[-1]) < min_turns:
         tail = chunks[-1]
         prev = chunks[-2]
-        tail_tokens = sum(_edu_budget_tokens(u) for u in tail)
         while len(tail) < min_turns and len(prev) > min_turns:
-            cand = _edu_budget_tokens(prev[-1])
-            if tail_tokens + cand > max_tokens:
+            if _joined_tokens([prev[-1], *tail]) > max_tokens:
                 break
             tail.insert(0, prev.pop())
-            tail_tokens += cand
-        if len(tail) < min_turns:
-            merged = tail_tokens + sum(_edu_budget_tokens(u) for u in prev)
-            if merged <= max_tokens:
-                prev.extend(tail)
-                chunks.pop()
+        if len(tail) < min_turns and _joined_tokens(prev + tail) <= max_tokens:
+            prev.extend(tail)
+            chunks.pop()
     return chunks
 
 
@@ -2681,8 +2704,7 @@ def chunk_transcript(edus: list[dict], target: int | None = None, *,
 
 
 def _edus_to_text(edus: list[dict]) -> str:
-    return "\n".join(
-        f"{e['index']}: {e['role']}: {e['text']}" for e in edus)
+    return "\n".join(_edu_line(e) for e in edus)
 
 
 def _norm_sent(s: str) -> str:
@@ -6827,8 +6849,6 @@ def _split_document_pieces(text: str, max_chars: int | None = None, *,
     in original order (`"".join(result) == text`). Only empty/whitespace-only
     input yields `[]`, because there is nothing to map.
     """
-    if not text or not text.strip():
-        return []
     if max_chars is not None and max_tokens is not None:
         raise ValueError("pass either max_chars or max_tokens, not both")
     if max_chars is not None:
@@ -6841,6 +6861,8 @@ def _split_document_pieces(text: str, max_chars: int | None = None, *,
             max_tokens, cfg.document_piece_tokens, name="max_tokens",
             lo=_DOCUMENT_PIECE_TOKENS_RANGE[0],
             hi=_DOCUMENT_PIECE_TOKENS_RANGE[1])
+    if not text or not text.strip():
+        return []
     # 1. cut into blocks at a heading start or a paragraph break, separator
     #    kept on the earlier block (so nothing is re-joined or re-normalised).
     blocks: list[str] = []

@@ -70,6 +70,23 @@ def test_dense_code_json_and_cjk_respect_the_token_budget_losslessly():
         assert "".join(pieces) == doc, f"{label}: document zero discard"
 
 
+def test_joined_chunk_never_exceeds_token_budget_with_dense_plain_turns():
+    """The rendered (newline-joined) chunk never exceeds token_budget.
+
+    Each turn's plain-ASCII count is divisible by 4, so summing per-turn
+    estimates adds no ceil slack for the join newlines (#16916 review P2).
+    """
+    edus = [{"index": i, "role": "user", "text": "a" * 4}
+            for i in range(10, 50)]
+    budget = 200
+    chunks = v2.chunk_transcript(edus, token_budget=budget)
+    assert len(chunks) > 1
+    assert all(_chunk_tokens(c) <= budget for c in chunks), (
+        "a newline-joined chunk exceeded the token budget")
+    assert sum(len(c) for c in chunks) == len(edus)
+    assert "".join(e["text"] for c in chunks for e in c) == "a" * 4 * len(edus)
+
+
 def test_short_turns_pack_up_to_the_turn_guardrails_without_a_tiny_tail():
     """Short conversational turns use the max-turns guardrail and never leave
     a 1-turn final chunk when the min-turns guardrail can absorb it."""
@@ -78,12 +95,14 @@ def test_short_turns_pack_up_to_the_turn_guardrails_without_a_tiny_tail():
                                  max_turns=50)
     assert [len(c) for c in chunks] == [50, 50]
     # A token budget that binds well before max_turns still packs short turns
-    # full rather than splitting each turn.
-    small = v2.chunk_transcript(edus, token_budget=80, min_turns=3,
-                                max_turns=50)
+    # full rather than splitting each turn; 97 turns leave a 1-turn tail that
+    # the min-turns guardrail must absorb from the previous chunk.
+    small = v2.chunk_transcript(
+        _edus(97, text_fn=lambda i: f"ok {i}"),
+        token_budget=80, min_turns=3, max_turns=50)
     assert len(small) > 2
     assert all(len(c) >= 3 for c in small)
-    assert sum(len(c) for c in small) == 100
+    assert sum(len(c) for c in small) == 97
 
 
 def test_oversized_turn_is_split_within_itself_only():
@@ -129,3 +148,7 @@ def test_chunk_budget_config_access_is_fail_loud(monkeypatch):
         v2.chunk_transcript([], token_budget=0)
     with pytest.raises(ValueError):
         v2._split_document_pieces("some rule text", max_tokens=10)
+    with pytest.raises(ValueError):
+        v2._split_document_pieces("", max_chars=50, max_tokens=100)
+    with pytest.raises(ValueError):
+        v2._split_document_pieces("   ", max_tokens=10)
