@@ -4314,18 +4314,19 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
             if _val:
                 _ids.append(_val)
-        # The document Source's contentHash is the `doc:<hash16>` identity a
-        # document-mode capture stamps as `session:doc:<hash16>` (sdk.py:83944),
-        # so the same document compares as ONE party across the two strings. A
-        # session Source's contentHash is its transcript hash, which no capture
-        # stamps, so only `document`-kind Sources export it.
+        # A document-mode capture stamps `session:doc:<hash16>` from the
+        # Source's contentHash (sdk.py:83944), so the same document compares as
+        # ONE party across the two strings. A session Source's contentHash is
+        # its TRANSCRIPT hash — no capture stamps that — so the `agentSession`
+        # kind is the one excluded; every other kind (a spreadsheet ingest too)
+        # still stamps the doc hash.
         if len(row) > 11 and row[11]:
             for _pair in row[11]:
                 if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
                     continue
                 _kind = str(_pair[0] or "").strip().casefold()
                 _h = str(_pair[1] or "").strip().casefold()
-                if _kind == "document" and _h:
+                if _kind != "agentsession" and _h:
                     _ids.append("doc:" + _h[:16])
         _ids = list(dict.fromkeys(_ids))
         if _ids:
