@@ -459,6 +459,11 @@ test('a concurrent refresh rotation wins over a stale invalid_grant', async () =
     )
     assert.equal(res.status, 200)
     assert.equal(res.body.user.id, 'user-1')
+    assert.equal(
+      res.body.user.email,
+      'u@example.test',
+      'the winner token must be served (profile fetch reached), not degraded unavailable',
+    )
     assert.equal(res.setCookie, null)
     assert.equal(state.deadRevokeAttempts, 1, 'the CAS revocation must have been attempted')
     assert.equal(state.row.revoked, 0, 'a winning rotation must stay live')
