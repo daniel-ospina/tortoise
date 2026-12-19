@@ -621,9 +621,7 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
     seeder._SEEDED_RECORD_TENANTS.clear()
     seeder._RECORD_SEED_COOLDOWN_UNTIL.clear()
     seeder._RECORD_SEED_FAILURE_STREAK.clear()
-    seeder._BACKFILL_DONE_RECORD_TENANTS.clear()
-    seeder._BACKFILL_PENDING_RECORD_TENANTS.clear()
-    rw._DEFERRED_SKOS_BACKFILL_IN_FLIGHT.clear()
+    rw._reset_skos_backfill_state()
     seeder._SEED_KEY_LOCKS.clear()
 
     dsn = "postgresql://u:p@h:5432/tortoise"
@@ -647,14 +645,14 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
         monitoring, "record_write_stage",
         lambda stage, elapsed, *, op="", outcome="ok": stage_events.append((stage, outcome)),
     )
-    scheduled: list[tuple[str, str]] = []
+    scheduled: list[dict] = []
 
-    def _capture_submit(fn, *, pool, op, on_refused=None):
-        scheduled.append((pool, op))
+    def _capture_backfill(**kw):
+        scheduled.append(kw)
         return True
 
     monkeypatch.setattr(
-        monitoring, "submit_control_plane_best_effort", _capture_submit)
+        rw, "_schedule_skos_relation_backfill", _capture_backfill)
 
     class _PgError(Exception):
         def __init__(self, pgcode: str) -> None:
@@ -728,26 +726,12 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
     assert (dsn, org_id, graph_id) in seeder._SEEDED_RECORD_TENANTS
     assert (dsn, org_id, graph_id) not in seeder._RECORD_SEED_FAILURE_STREAK
     assert ("skos_seed", "ok") in stage_events
-    # The deferred backfill is queued on the metering lane, not lost forever.
-    assert scheduled == [("metering", "record.skos_backfill")], scheduled
-    assert seeder.record_backfill_pending(
-        org_id=org_id, graph_id=graph_id, cache_key=dsn)
-    assert not seeder.record_type_schemes_backfill_done(
-        org_id=org_id, graph_id=graph_id, cache_key=dsn)
-
-    # The deferred pass runs the historical backfill and clears the queue marker.
-    backfilled: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        seeder, "backfill_kind_concept_relations",
-        lambda conn, *, org_id="", graph_id="": (
-            backfilled.append((org_id, graph_id)) or 3),
-    )
-    rw._run_deferred_skos_backfill(dsn, org_id, graph_id, rw._default_connect)
-    assert backfilled == [(org_id, graph_id)]
-    assert not seeder.record_backfill_pending(
-        org_id=org_id, graph_id=graph_id, cache_key=dsn)
-    assert seeder.record_type_schemes_backfill_done(
-        org_id=org_id, graph_id=graph_id, cache_key=dsn)
+    # The historical backfill is queued on the bounded out-of-band worker,
+    # not lost permanently behind the seeded marker (#16892).
+    assert len(scheduled) == 1, scheduled
+    assert scheduled[0]["dsn"] == dsn
+    assert scheduled[0]["org_id"] == org_id
+    assert scheduled[0]["graph_id"] == graph_id
 
     # Exponential cooldown caps at 600 s (60, 120, 240, 480, 600, 600).
     cap_org, cap_graph = "org-16154-cap", "graph-16154-cap"
