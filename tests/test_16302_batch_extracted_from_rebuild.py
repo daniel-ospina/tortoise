@@ -14,6 +14,7 @@ live edge existed, but no journal record carried it, so replay lost both the
 """
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -177,5 +178,46 @@ def test_batch_only_extracted_from_keeps_known_source_version(tmp_path):
         assert live[0][3], "precondition: the permalink Source has a version"
         rebuilt = _rebuild_from_journal(events_dir, tmp_path / "rebuild")
         assert rebuilt == live
+    finally:
+        sdk.close()
+
+
+def test_batch_extracted_from_from_unknown_id_journals_no_malformed_point(tmp_path):
+    """A connection whose `from` names no Point must not emit an id-less record.
+
+    The pre-fix existence probe was an aggregate (`collect(...)`), which always
+    returns one row, so this path folded into a nonexistent Point and appended
+    a permanent `PointAdded` with no identity to the journal.
+    """
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    journal = events_dir / "events.jsonl"
+    sdk = TortoiseSDK(
+        str(tmp_path / "live.db"), event_log_path=str(journal),
+    )
+    try:
+        proj = sdk._get_proj()
+        sdk._apply_and_journal(
+            proj, _slack_event(source_url=SLACK_CHANNEL),
+        )
+        result = sdk.write_knowledge_batch({
+            "points": [],
+            "connections": [
+                {"from": "no-such-point", "relation": "extractedFrom",
+                 "to": SLACK_CHANNEL},
+            ],
+        })
+        assert result["created"]["connections"] == 1
+        records = [
+            json.loads(line) for line in journal.read_text().splitlines()
+            if line.strip()
+        ]
+        malformed = [
+            record for record in records
+            if record.get("type") == "PointAdded"
+            and not record.get("id")
+            and not (record.get("point") or {}).get("id")
+        ]
+        assert malformed == [], malformed
     finally:
         sdk.close()

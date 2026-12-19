@@ -46642,15 +46642,19 @@ class TortoiseSDK:
                             from .source_identity import resolve_source_key
                             _durable_ref = resolve_source_key(proj.g, dst)
                             _pt_rows = proj.g.ro_query(
-                                "MATCH (p:Point {id:$pid}) "
-                                "OPTIONAL MATCH (p)-[:extractedFrom]->(s:Source) "
-                                "RETURN collect(DISTINCT s.url) AS urls",
+                                "MATCH (p:Point {id:$pid}) RETURN count(p) AS n",
                                 params={"pid": src},
                             ).result_set
-                            if _pt_rows:
+                            if _pt_rows and _pt_rows[0][0]:
                                 _present = [
-                                    u for u in (_pt_rows[0][0] or []) if u
+                                    row[0] for row in proj.g.ro_query(
+                                        "MATCH (p:Point {id:$pid})"
+                                        "-[:extractedFrom]->(s:Source) "
+                                        "RETURN DISTINCT s.url ORDER BY s.url",
+                                        params={"pid": src},
+                                    ).result_set
                                 ]
+                                _present = [u for u in _present if u]
                                 if _durable_ref in _present:
                                     # The raw probe missed a URL variant / id
                                     # spelling, but the edge to this resolved
