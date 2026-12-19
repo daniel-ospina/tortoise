@@ -208,20 +208,25 @@ def test_promoted_core_risk_is_offered_and_trigger_rows_do_not_steal_other_stori
 
 
 def test_compact_render_selects_granularity_by_the_matched_namespace():
-    """A finance/gtm story gets its own granularity row (and not every pack's)."""
+    """A finance/gtm story gets its own granularity row plus its declared closure."""
     from tortoise import extractor_v2 as v2
 
     master = v2.build_master_list()
     finance_story = "Our revenue stream forecast missed the target"
     rendered = v2._render_master_compact(master, finance_story)
     assert "- finance — Durable:" in rendered
-    assert "- gtm — Durable:" not in rendered
-    assert "- dev — Durable:" not in rendered
+    assert "- product-strategy — Durable:" in rendered
+    # Closure partners now reach gtm through product-strategy, but unrelated
+    # namespaces stay out (not every pack's rows render).
+    assert "- portfolio — Durable:" not in rendered
+    assert "- venture — Durable:" not in rendered
 
     gtm_story = "The sales deal closed after the ideal customer profile review"
     gtm_rendered = v2._render_master_compact(master, gtm_story)
     assert "- gtm — Durable:" in gtm_rendered
-    assert "- finance — Durable:" not in gtm_rendered
+    assert "- finance — Durable:" in gtm_rendered
+    assert "- portfolio — Durable:" not in gtm_rendered
+    assert "- venture — Durable:" not in gtm_rendered
 
 
 def test_promoted_kind_keeps_legacy_rows_readable_and_extractor_vocab_wide():

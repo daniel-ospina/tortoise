@@ -12,11 +12,11 @@
   },
   "population": {
     "packs": 9,
-    "relations": 117,
+    "relations": 121,
     "hierarchies": 6,
-    "declared": 123,
+    "declared": 127,
     "restated_hierarchy_rows": 5,
-    "distinct_connections": 118,
+    "distinct_connections": 122,
     "note": "the join is ORDERED (pack_hierarchy._matching_row: the same (fromKind, toKind) in that order, plus the same predicate or the same semantics). An inverse-spelling row \u2014 the same pair declared the other way round \u2014 is NOT counted by that join; counting it would need a predicate-inversion table, a second parser this artifact deliberately does not have"
   },
   "probe": {
@@ -27,13 +27,13 @@
     "leftovers": []
   },
   "verdicts": {
-    "writable": 115,
+    "writable": 119,
     "declaration-only": 2,
     "predicate-not-in-allowlist": 0
   },
   "written_counts": {
     "mediated": 61,
-    "direct": 60,
+    "direct": 64,
     "none": 2
   },
   "load_errors": {},
@@ -1203,10 +1203,62 @@
           "path_disagreement": false,
           "written": "mediated",
           "written_direction": "->"
+        },
+        {
+          "surface": "relations",
+          "pack": "finance",
+          "predicate": "ownedBy",
+          "from_kind": "finance:revenueStream",
+          "to_kind": "Subject",
+          "cardinality": "many_to_one",
+          "mechanism": "IMPL",
+          "semantics": "ownedBy",
+          "verdict": "writable",
+          "write_paths": [
+            "operator",
+            "structural"
+          ],
+          "write_path": "structural",
+          "declared_direction": null,
+          "effective_direction": "->",
+          "declaration_only": false,
+          "declaration_only_reason": null,
+          "written_label": "ownedBy",
+          "written_edge_type": "ownedBy",
+          "structural_writer_accepts": true,
+          "path_disagreement": false,
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+        },
+        {
+          "surface": "relations",
+          "pack": "finance",
+          "predicate": "produces",
+          "from_kind": "product-strategy:product",
+          "to_kind": "finance:revenueStream",
+          "cardinality": "one_to_many",
+          "mechanism": "IMPL",
+          "semantics": "produces",
+          "verdict": "writable",
+          "write_paths": [
+            "operator",
+            "structural"
+          ],
+          "write_path": "structural",
+          "declared_direction": null,
+          "effective_direction": "<-",
+          "declaration_only": false,
+          "declaration_only_reason": null,
+          "written_label": "produces",
+          "written_edge_type": "produces",
+          "structural_writer_accepts": true,
+          "path_disagreement": false,
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
         }
       ],
       "hierarchies": [],
-      "declared": 2
+      "declared": 4
     },
     "gtm": {
       "relations": [
@@ -2424,6 +2476,58 @@
         {
           "surface": "relations",
           "pack": "product-strategy",
+          "predicate": "related",
+          "from_kind": "core:risk",
+          "to_kind": "core:goal",
+          "cardinality": null,
+          "mechanism": "IMPL",
+          "semantics": "related",
+          "verdict": "writable",
+          "write_paths": [
+            "operator",
+            "structural"
+          ],
+          "write_path": "structural",
+          "declared_direction": null,
+          "effective_direction": "-",
+          "declaration_only": false,
+          "declaration_only_reason": null,
+          "written_label": "related",
+          "written_edge_type": "related",
+          "structural_writer_accepts": true,
+          "path_disagreement": false,
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+        },
+        {
+          "surface": "relations",
+          "pack": "product-strategy",
+          "predicate": "related",
+          "from_kind": "core:risk",
+          "to_kind": "product-strategy:product",
+          "cardinality": null,
+          "mechanism": "IMPL",
+          "semantics": "related",
+          "verdict": "writable",
+          "write_paths": [
+            "operator",
+            "structural"
+          ],
+          "write_path": "structural",
+          "declared_direction": null,
+          "effective_direction": "-",
+          "declaration_only": false,
+          "declaration_only_reason": null,
+          "written_label": "related",
+          "written_edge_type": "related",
+          "structural_writer_accepts": true,
+          "path_disagreement": false,
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+        },
+        {
+          "surface": "relations",
+          "pack": "product-strategy",
           "predicate": "addresses",
           "from_kind": "product-strategy:valueProposition",
           "to_kind": "product-strategy:customerSegment",
@@ -2965,7 +3069,7 @@
           "written_direction": "n/a: direct edge (the predicate carries the sense)"
         }
       ],
-      "declared": 38
+      "declared": 40
     },
     "venture": {
       "relations": [

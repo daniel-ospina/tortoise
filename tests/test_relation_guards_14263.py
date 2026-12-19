@@ -337,7 +337,7 @@ class TestAbstention:
     def test_unknown_predicate_abstains_without_a_graph_read(self):
         # The #1934/#7551 predicate leg owns this case; warning twice for one
         # fact is how a warning stops carrying information.
-        for predicate in ("related", "references", "inventedVerb",):
+        for predicate in ("references", "inventedVerb",):
             v = relation_pair_verdict(predicate, "dev:api", "dev:database")
             assert v.outcome == ABSTAIN, predicate
             assert v.payload is None

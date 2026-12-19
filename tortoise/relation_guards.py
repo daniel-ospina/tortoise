@@ -684,10 +684,77 @@ def _kind_equivalent(asked_kind: str, declared: str,
     return False
 
 
+def _skos_broader_ancestors(kind: str) -> frozenset[str]:
+    """The SKOS ``broader`` ancestor kind slugs of *kind*, or empty if unreadable.
+
+    Fail-open: a missing/unreadable registry or ConceptCache contributes no
+    ancestors, so the pure declaration read stays the only premise.
+    """
+    try:
+        from .domain_loader import _get_registry
+
+        reg = _get_registry()
+        cache = getattr(reg, "concept_cache", None) if reg is not None else None
+        if cache is None or not isinstance(kind, str) or not kind.strip():
+            return frozenset()
+        kind_l = kind.strip().lower()
+        candidates = [
+            rec for rec in cache._concepts.values()
+            if str(rec.slug).lower() == kind_l
+        ]
+        if not candidates and ":" not in kind_l:
+            core_l = f"core:{kind_l}"
+            candidates = [
+                rec for rec in cache._concepts.values()
+                if str(rec.slug).lower() == core_l
+            ]
+        if not candidates:
+            try:
+                hits = cache.resolve_by_label(kind)
+            except Exception:
+                hits = ()
+            kind_hits = [r for r in hits if getattr(r, "scheme_role", "") == "kind"]
+            candidates = list(kind_hits or hits)
+        out: set[str] = set()
+        seen: set[str] = set()
+        stack = [rec.id for rec in candidates]
+        while stack:
+            cid = stack.pop()
+            try:
+                parents = cache.broader_parents(cid)
+            except Exception:
+                parents = ()
+            for pid in parents:
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                prec = cache.get_concept(pid)
+                if prec is not None:
+                    out.add(str(prec.slug))
+                    stack.append(pid)
+        return frozenset(out)
+    except Exception:  # noqa: BLE001, RUF100 — a gate helper must not raise
+        return frozenset()
+
+
+def _endpoint_matches(
+    asked_kind: str,
+    declared: str,
+    asked_label: str | None,
+    ancestors: frozenset[str],
+) -> bool:
+    if _kind_equivalent(asked_kind, declared, asked_label):
+        return True
+    return any(_kind_equivalent(anc, declared, asked_label) for anc in ancestors)
+
+
 def _pair_matches(pairs: tuple[tuple[str, str], ...],
                   from_kind: str, to_kind: str,
                   from_label: str | None = None,
                   to_label: str | None = None,
+                  *,
+                  from_ancestors: frozenset[str] = frozenset(),
+                  to_ancestors: frozenset[str] = frozenset(),
                   ) -> tuple[tuple[str, str] | None, bool]:
     """The declared pair this asked pair IS, and whether the match was AMBIGUOUS.
 
@@ -702,9 +769,16 @@ def _pair_matches(pairs: tuple[tuple[str, str], ...],
       picking one would be a guess and reporting ``undeclared_pair`` would
       contradict the block's own ``declaredBetweenTheseKinds``.
     """
-    hits = [pair for pair in pairs
-            if _kind_equivalent(from_kind, pair[0], from_label)
-            and _kind_equivalent(to_kind, pair[1], to_label)]
+    def _hits(fa: frozenset[str], ta: frozenset[str]) -> list[tuple[str, str]]:
+        return [pair for pair in pairs
+                if _endpoint_matches(from_kind, pair[0], from_label, fa)
+                and _endpoint_matches(to_kind, pair[1], to_label, ta)]
+
+    hits = _hits(frozenset(), frozenset())
+    # Exact/equivalent match wins outright; only when nothing matches directly
+    # do SKOS ``broader`` ancestors widen the declared endpoints.
+    if not hits and (from_ancestors or to_ancestors):
+        hits = _hits(from_ancestors, to_ancestors)
     # Uniqueness is over DISTINCT PAIRS, never over hit ROWS. ``declared``
     # accumulates rows from EVERY loaded pack (`pack_registry.list_relations`
     # yields each pack's own rows), so two manifests declaring the same
@@ -923,6 +997,7 @@ def relation_pair_verdict(
     raw_predicate = predicate.strip() if isinstance(predicate, str) else ""
     if not raw_predicate:
         return _abstain(ABSTAIN_NO_PREDICATE, "", from_kind, to_kind)
+    use_skos_broader = declared is None
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:
@@ -941,6 +1016,13 @@ def relation_pair_verdict(
         return _abstain(ABSTAIN_NO_KINDS, canonical, from_kind, to_kind)
     from_kind = from_kind.strip()
     to_kind = to_kind.strip()
+
+    from_ancestors: frozenset[str] = (
+        _skos_broader_ancestors(from_kind) if use_skos_broader else frozenset()
+    )
+    to_ancestors: frozenset[str] = (
+        _skos_broader_ancestors(to_kind) if use_skos_broader else frozenset()
+    )
 
     pairs = declared.get(canonical, ())
     if not pairs:
@@ -975,7 +1057,8 @@ def relation_pair_verdict(
     if not (_speaks(from_kind, from_label) or _speaks(to_kind, to_label)):
         return _abstain(ABSTAIN_OUTSIDE_SCOPE, canonical, from_kind, to_kind)
     matched, _ambiguous = _pair_matches(
-        pairs, from_kind, to_kind, from_label, to_label)
+        pairs, from_kind, to_kind, from_label, to_label,
+        from_ancestors=from_ancestors, to_ancestors=to_ancestors)
     if _ambiguous:
         # the declarations DO cover this ask — with several pairs at once. Say
         # nothing rather than pick one or claim there is none (round-6, P2).
@@ -989,7 +1072,8 @@ def relation_pair_verdict(
                            from_kind=from_kind, to_kind=to_kind)
 
     reversed_match, _reverse_ambiguous = _pair_matches(
-        pairs, to_kind, from_kind, to_label, from_label)
+        pairs, to_kind, from_kind, to_label, from_label,
+        from_ancestors=to_ancestors, to_ancestors=from_ancestors)
     if _reverse_ambiguous:
         return _abstain(ABSTAIN_AMBIGUOUS_PAIR, canonical, from_kind, to_kind)
     outcome = REVERSED_PAIR if reversed_match is not None else UNDECLARED_PAIR
