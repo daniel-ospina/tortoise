@@ -19,6 +19,7 @@ Opt-in: the default extractor path does not import this module. A caller
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -252,7 +253,7 @@ def split_from_value(value: Any) -> Split:
     elif isinstance(value, Mapping):
         raw = value.get("starts")
     elif hasattr(value, "starts") and not isinstance(value, (str, bytes)):
-        raw = getattr(value, "starts")
+        raw = value.starts
     elif isinstance(value, (list, tuple)):
         raw = value
     else:
@@ -279,7 +280,7 @@ def parse_split_reply(text: str) -> Split:
         match = re.search(r"\{[^{}]*\"starts\"[^{}]*\}", stripped, re.S)
         if not match:
             raise ValueError(
-                f"split reply did not contain a JSON starts object: {text[:200]!r}")
+                f"split reply did not contain a JSON starts object: {text[:200]!r}") from None
         payload = json.loads(match.group(0))
     return split_from_value(payload)
 
@@ -309,7 +310,7 @@ def pieces_from_starts(
     n = len(turns)
     if n == 0:
         return [], ()
-    bounds = sorted({0, *_normalise_starts(starts, n)}) + [n]
+    bounds = [*sorted({0, *_normalise_starts(starts, n)}), n]
 
     # A piece under MIN_PIECE_TURNS joins a neighbour. The first piece has no
     # previous one, so it joins the next (a lone header turn has nothing to
@@ -325,7 +326,7 @@ def pieces_from_starts(
         del bounds[1 if short == 0 else short]
 
     pieces: list[list[dict]] = []
-    for a, b in zip(bounds, bounds[1:]):
+    for a, b in itertools.pairwise(bounds):
         current: list[dict] = []
         for i in range(a, b):
             candidate = [*current, turns[i]]

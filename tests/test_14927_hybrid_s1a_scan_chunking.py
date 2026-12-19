@@ -24,8 +24,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
-from tortoise import scan_chunking as sc  # noqa: E402
-import scan_chunking_arm as arm  # noqa: E402
+import scan_chunking_arm as arm
+
+from tortoise import scan_chunking as sc
 
 
 @pytest.fixture(autouse=True)
@@ -147,7 +148,8 @@ def test_token_cap_splits_at_turn_boundaries_and_keeps_an_oversized_turn_whole()
         {"index": 0, "role": "user", "text": "alpha " * 4},
         {"index": 1, "role": "assistant", "text": giant},
         {"index": 2, "role": "user", "text": "beta " * 4},
-    ] + _edus(6, lambda i: f"tail turn {i} with enough words to matter")
+        *_edus(6, lambda i: f"tail turn {i} with enough words to matter"),
+    ]
     for i, turn in enumerate(edus):
         turn["index"] = i
     cfg = _config(edus, piece_token_cap=64, min_piece_turns=3)
@@ -157,7 +159,7 @@ def test_token_cap_splits_at_turn_boundaries_and_keeps_an_oversized_turn_whole()
     assert flat == edus
     assert plan.over_cap_single_turns == (1,)
     assert any(piece == [edus[1]] for piece in plan.pieces)
-    for piece, est in zip(plan.pieces, plan.piece_token_estimates):
+    for piece, est in zip(plan.pieces, plan.piece_token_estimates, strict=True):
         if len(piece) == 1 and piece[0] is edus[1]:
             assert piece[0] == edus[1], "oversized turn is not cut or rewritten"
         else:
