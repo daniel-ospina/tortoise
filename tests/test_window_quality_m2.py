@@ -389,24 +389,23 @@ def test_the_silence_claims_are_bound_to_the_code_that_makes_them():
         f"both change; correct them in that PR")
     # …and the two reason strings §7 requires NOW SHIP (#16801) in their ONE
     # home — attached to the recorded ``degraded`` term as reason fields, never
-    # minted as a fifth status term. Reversing the shipping, or leaking either
-    # string into ``status_vocabulary``, reds here.
+    # minted as a fifth status term. Reversing the shipping, or minting either
+    # string as a status term, reds here.
+    #
+    # ⛔ BEHAVIOUR, not artifact shape (#16808 review): the pin used to read
+    # ``status_vocabulary.py``'s SOURCE TEXT and to depend on the tuple's
+    # ORDER. Neither is a product promise — what the product promises is (a)
+    # the four recorded status terms, (b) the two reason strings exist as the
+    # residency module's degradations, and (c) neither reason is a status term.
     from tortoise import residency as _residency
     from tortoise import status_vocabulary as _status_vocabulary
-    reason_strings = ("truncated_boundary", "insufficient_graph")
-    assert reason_strings[0] == _residency.DEGRADED_TRUNCATED_BOUNDARY
-    assert reason_strings[1] == _residency.DEGRADED_INSUFFICIENT_GRAPH
-    assert reason_strings == _residency.EP_BOUNDARY_DEGRADATIONS
+    reason_strings = {"truncated_boundary", "insufficient_graph"}
+    assert set(_residency.EP_BOUNDARY_DEGRADATIONS) == reason_strings
     assert _status_vocabulary.CLIENT_STATUS_TERMS == (
         "available", "empty", "degraded", "unconfigured")
-    for reason in reason_strings:
-        assert reason not in _status_vocabulary.CLIENT_STATUS_TERMS
-    vocab_text = (ROOT / "tortoise" / "status_vocabulary.py").read_text(
-        encoding="utf-8")
-    for reason in reason_strings:
-        assert reason not in vocab_text, (
-            f"§7 reason string {reason!r} leaked into status_vocabulary.py — "
-            "the reasons attach to `degraded`, they never mint a status term")
+    assert reason_strings.isdisjoint(_status_vocabulary.CLIENT_STATUS_TERMS), (
+        "a §7 reason string was minted as a recorded status term — the reasons "
+        "attach to `degraded`, they never mint a fifth term")
 
 
 def test_no_arm_returns_a_demoted_node(artifact):

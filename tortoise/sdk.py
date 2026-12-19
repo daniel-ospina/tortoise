@@ -51227,7 +51227,7 @@ class TortoiseSDK:
                     if stamp_pair is not None else 0.0)
         _LEGITIMATE_NO_OP = {
             "stale_run_guard", "budget_zero", "no_dirty_roots",
-            "no_ep_factors",
+            "no_ep_factors", "truncation_boundary",
         }
         if no_op_reason in _LEGITIMATE_NO_OP:
             alarm = False
@@ -53079,6 +53079,14 @@ class TortoiseSDK:
         if wrote > 0:
             self._dream_metrics["last_pass_no_op_reason"] = None
             return
+        refused = getattr(dreamer, "_last_boundary_refusal_count", 0) or 0
+        if refused > 0:
+            # #16801: every affected claim was refused at a partial-residency
+            # truncation boundary (``mean`` None) — the pass DELIBERATELY wrote
+            # nothing. Reading that as the #3139 silent no-op would raise
+            # DreamNoOpError over correct behaviour, so it is excused here.
+            self._dream_metrics["last_pass_no_op_reason"] = "truncation_boundary"
+            return
         eligible = self._count_ep_factors(window)
         if eligible > 0:
             from .exceptions import DreamNoOpError
@@ -54798,9 +54806,12 @@ class TortoiseSDK:
                        stamp_dreamed_at=False,  # read path — never stamps (epic 903-C2)
                        warm_start=False)  # from-scratch reads (epic 903-C4)
         _ep_kwargs = {"visible_ids": visible_ids} if visible_ids is not None else {}
-        view = self._get_ep().compute_confidence(claim_id, **_ep_kwargs)
-        # The EP door inspects again; annotate here as well so the SDK door's
-        # own inspection is honoured even if EP is substituted.
+        # Hand the inspection taken above to the EP door so the claim is not
+        # walked twice (one declaration read, one closure walk per read).
+        view = self._get_ep().compute_confidence(
+            claim_id, _boundary_inspection=inspection, **_ep_kwargs)
+        # The EP door honours the handed-in inspection; annotate here too so
+        # the SDK door's own inspection is honoured even if EP is substituted.
         if (inspection is not None
                 and inspection.degradation == DEGRADED_TRUNCATED_BOUNDARY
                 and isinstance(view, dict)

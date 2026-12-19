@@ -171,7 +171,10 @@ quality change. **Live before private-beta:**
    `ep_state: "absent"`, never the neutral Beta(1,1) mean 0.5, on every read/rank surface §6.3 names;
 6. the **two truncation reason strings** (§7) — `degraded: "insufficient_graph"` / `degraded:
    "truncated_boundary"` — because item 1 only makes an incomplete answer *labelled*, not *labelled with a
-   reason a caller can branch on*.
+   reason a caller can branch on*. ✅ **Shipped (#16801)**: `tortoise/residency.py` declares both and
+   `tortoise/ep.py`'s EP boundary inspection emits them on partial-residency confidence reads
+   (refusal within 2 hops, degraded return beyond). Both are gate-armed by `TORTOISE_RESIDENCY`
+   (still **off** by default — the read path issues no declaration query while disarmed).
 
 **Cost during private-beta, plainly:** at 40 tenants per 8 GB instance a **complete** graph costs more per tenant
 than the storage target the pricing rule sets (30 % of the tier's price, §8) — in total, not only on its RAM line
@@ -689,7 +692,7 @@ may keep, however it is denominated"*, and it is not this.
 | **window-local touch counters + admission control** | recency beats static degree ranking, and adaptive policies beat every static one measured; eviction must be budget-triggered, not per-request, or the cycle "demote a leaf → the next query needs it → re-materialise → evict another leaf" becomes a storm. ⚠️ **The counter is WINDOW-LOCAL cache state — a different artifact from `tortoise/read_ledger.py`.** That ledger is TENANT-WIDE and is explicitly not a product input: `STORAGE-ARCHITECTURE.md` §17.4.6 states that reading it for any product decision *"would be a violation"* (it exists to measure `f`). Wiring it as the eviction signal is exactly the violation it names. ✅ **The counter now exists as its own artifact:** `tortoise/usage_signal.py` (`#14011`) keeps a per-graph `(tenant, label, key) → (last served, serve count)` roll-up off an append-only serve stream (`TORTOISE_USAGE_SIGNAL`, off by default, reported by `python -m tortoise.usage_signal`). It never opens a ledger. ⛔ **Its ordering door refuses a capped, pooled or stale counter** rather than ranking one — a frozen counter would age every served node into "cold" and the pass would delete the hottest nodes. ⚠️ It is the usage-recency INPUT only: the policy (this row's class booster, seed weighting, admission control) is `#13989`/`#13103` and is deliberately not in it. |
 | **reserve ≈6× the window in provisioned RAM for rebuild peaks** | **third-party measurement — citation owed (§1)**: re-materialising into FalkorDB peaks at **4.9–5.9× the resting size** — a 77 MB window can transiently demand ~377–454 MB, and the engine has **no per-graph memory cap** (**vendor-internal claim — citation owed (§1)**). This is the #1 production risk. Do not shard the window into many small graphs (`NODE_CREATION_BUFFER` costs 16 384 slots each **— vendor-internal, citation owed (§1)**) |
 | **a walk materialises its seeds first** | search returns ids from Postgres; a non-resident seed must be written into the graph before traversing — a write on the query path, which is why the headroom above is mandatory |
-| **label what was truncated** | a confidence within 2 hops of a truncated boundary is **refused**; beyond that it may be returned as degraded. ⚠️ **The two reason strings this rule needs are OWED, not shipped, and each names its own outcome:** the degraded RETURN carries `degraded: "truncated_boundary"`, and the REFUSAL carries `degraded: "insufficient_graph"` (the resident graph cannot support the claim at all). Neither string appears in any module in the tree at this head, and `STORAGE-ARCHITECTURE.md` §17.3 records `degraded` as one of four terms whose ONE home, `tortoise/status_vocabulary.py`, forbids a fifth, so the *reason* has to attach to `degraded` rather than mint a term. **Required before private-beta (§1.5).** What DOES exist is the marker's on/off mechanism (`residency.py`, `not-hot`, `TORTOISE_RESIDENCY`) and it is currently OFF |
+| **label what was truncated** | a confidence within 2 hops of a truncated boundary is **refused**; beyond that it may be returned as degraded. ✅ **Shipped as `#16801`:** the degraded RETURN carries `degraded: "truncated_boundary"`, and the REFUSAL carries `degraded: "insufficient_graph"` (the resident graph cannot support the claim at all). Both strings live in ONE home, `tortoise/residency.py` (`DEGRADED_TRUNCATED_BOUNDARY` / `DEGRADED_INSUFFICIENT_GRAPH`, `EP_BOUNDARY_DEGRADATIONS`); `STORAGE-ARCHITECTURE.md` §17.3 records `degraded` as one of four terms whose ONE home, `tortoise/status_vocabulary.py`, forbids a fifth, so the *reason* attaches to `degraded` rather than minting a term. The classifier is `residency.ep_boundary_degradation`; the walk is `ep.inspect_ep_truncation_boundary` (hop 0 = the target claim, then operator-mediated/direct `IMPL|NAND` claim-hops up to `max(2, max_hops)`, skipping definitional-measurement bridges). ⚠️ **Boundary signals, and the residual:** hop 0 absence; a closure node outside an ENUMERATED `hot_keys` set; a per-node marker (`evicted` / `truncated` / `materialized=false` / `residency='not-hot'`); an engine hop failure (`ResponseError`). `cache_evictor` deletes with a bare `DETACH DELETE` and stamps no marker, so an evicted hop-1/2 DEPENDENCY leaves no node to walk — that read is the `truncated_boundary` degraded RETURN, not a refusal. The whole inspection is gated on `TORTOISE_RESIDENCY` (OFF by default — a disarmed read issues no declaration query and is byte-identical) |
 
 ⚠️ **The honesty item:** the bounded-cache literature measures **latency and hit rate, not answer
 quality**, and the best trace-aware policy reached ~54 % hit rate for 2-hop expansions. **Whether a
@@ -921,9 +924,13 @@ quality remains open, and is M3/M5's.)
 **The loss carries no signal.** `extractor_v2._fts_rows` — the capture path — requests neither
 `read_status_out` nor `_truncation_out`; `TORTOISE_RESIDENCY` is off; and **no code path emits** this
 section's two reason strings (`truncated_boundary`, `insufficient_graph` — specified here and in §1.5, and
-nowhere in the read path). So §5's **Q2 (*"Nothing is silently invisible")** is violated for each silent
-loss, and the demotion converts to a prior through `coalesce(ep_alpha, 1.0)` where a neighbour is gone —
-§5's Q1.
+nowhere in the read path) at this measurement's head. So §5's **Q2 (*"Nothing is silently invisible")**
+is violated for each silent loss, and the demotion converts to a prior through `coalesce(ep_alpha, 1.0)`
+where a neighbour is gone — §5's Q1.
+⚠️ **Since #16801** both reason strings DO ship (`tortoise/residency.py`) and the EP confidence read
+emits them under a partial residency declaration — but the capture path's `_fts_rows` still requests
+neither, and the marker is still OFF by default, so this measurement's Q2 finding stands for the
+capture path until that read passes them.
 
 **The leg that decides it is the text leg, and it is the one §6.2 keeps in the graph.** A
 `db.idx.fulltext` index covers the nodes the graph holds; the record does not serve set-shaped reads
