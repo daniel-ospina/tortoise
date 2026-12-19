@@ -417,3 +417,75 @@ def test_compact_granularity_with_triggerless_custom_namespace():
     }
     assert rendered_keys == {"acme"}
 
+
+
+def test_graph_probe_accepts_tenant_core_extension_and_detects_stock_drift(tmp_path):
+    """Tenant extension of a shipped concept is current (no re-seed loop), while
+    drift in stock scheme/concept content (behavior included) is stale."""
+    import yaml
+
+    from tortoise.ids import deterministic_concept_id
+    from tortoise.projection import FalkorProjection
+    from tortoise.skos_type_seeder import (
+        build_custom_manifest_seed_events,
+        ensure_graph_type_schemes_seeded,
+    )
+
+    obj_scheme = "core:objectTypes"
+    risk_id = deterministic_concept_id(obj_scheme, "core:risk")
+
+    # Tenant extension of a shipped concept (+ its own pack kind).
+    proj = FalkorProjection(str(tmp_path / "ext.db"), graph_name="test")
+    try:
+        assert ensure_graph_type_schemes_seeded(proj) > 0
+        manifest = yaml.safe_load("""namespace: acme
+name: Acme
+version: 0.1.0
+ontology:
+  concepts:
+  - slug: core:risk
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Risk
+    altLabels: [custom risk]
+    broader: [core:Object]
+    related: [core:goal]
+  - slug: acme:widget
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Widget
+    definition: A widget
+    broader: [core:Object]
+""")
+        for ev in build_custom_manifest_seed_events(manifest):
+            proj.apply(ev)
+        assert ensure_graph_type_schemes_seeded(proj) == 0
+        from operator import methodcaller
+
+        rows = methodcaller(
+            "query",
+            "MATCH (c:Concept {id:$id}) RETURN c.altLabels",
+            params={"id": risk_id},
+        )(proj.g).result_set
+        assert "custom risk" in rows[0][0]
+    finally:
+        proj.close()
+
+    # Stock drift (behavior / scheme metadata) must be judged stale.
+    proj2 = FalkorProjection(str(tmp_path / "drift.db"), graph_name="test")
+    try:
+        assert ensure_graph_type_schemes_seeded(proj2) > 0
+        methodcaller(
+            "query",
+            "MATCH (c:Concept {id:$id}) SET c.behaviorJson = '{\"altitude\":\"wrong\"}'",
+            params={"id": risk_id},
+        )(proj2.g)
+        assert ensure_graph_type_schemes_seeded(proj2) > 0
+        restored = methodcaller(
+            "query",
+            "MATCH (c:Concept {id:$id}) RETURN c.behaviorJson",
+            params={"id": risk_id},
+        )(proj2.g).result_set
+        assert '"altitude": "ops"' in restored[0][0] or '"altitude":"ops"' in restored[0][0]
+    finally:
+        proj2.close()

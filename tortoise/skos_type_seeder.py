@@ -1686,7 +1686,10 @@ _SKOS_DB_PROBE_SQL = (
     "  superseded_at text, props text)),"
     " exp_link AS ("
     " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
-    "  rel_type text, props text, src_id text, tgt_id text))"
+    "  rel_type text, props text, src_id text, tgt_id text)),"
+    " exp_retired AS ("
+    " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
+    "  id text, superseded_by text))"
     " SELECT ("
     "  NOT EXISTS ("
     "   SELECT 1 FROM exp_scheme e"
@@ -1732,6 +1735,12 @@ _SKOS_DB_PROBE_SQL = (
     "   AND r.tgt_key = e.tgt_id AND r.idx = 0"
     "   WHERE r.rel_type IS NULL"
     "    OR r.props IS DISTINCT FROM e.props::jsonb)"
+    "  AND NOT EXISTS ("
+    "   SELECT 1 FROM exp_retired e"
+    "   JOIN public.concept c"
+    "    ON c.org_id = %s AND c.graph_id = %s AND c.id = e.id"
+    "   WHERE c.status IS DISTINCT FROM 'superseded'"
+    "    OR c.superseded_by IS DISTINCT FROM e.superseded_by)"
     " ) AS seeded"
 )
 
@@ -1750,12 +1759,17 @@ def _record_vocabulary_present(
     from tortoise.record_projection import scope_connection
 
     scheme_json, concept_json, link_json = _default_seed_probe_rows()
+    retired_json = json.dumps([
+        {"id": ev["id"], "superseded_by": ev["superseded_by"]}
+        for ev in retired_shipped_concept_events()
+    ])
     try:
         cursor = scope_connection(record_conn, org_id)
         try:
             cursor.execute(_SKOS_DB_PROBE_SQL, (
-                scheme_json, concept_json, link_json,
+                scheme_json, concept_json, link_json, retired_json,
                 org_id, graph_id, org_id, graph_id, org_id, graph_id,
+                org_id, graph_id,
             ))
             row = cursor.fetchone()
         finally:
@@ -1957,6 +1971,10 @@ def seed_type_schemes_to_store(
         projected = replay_seed_events(
             events, record_conn, org_id=org_id, graph_id=graph_id,
         )
+        if retirements:
+            replay_seed_events(
+                retirements, record_conn, org_id=org_id, graph_id=graph_id,
+            )
         if applied == 0:
             applied = projected
         if backfill_relations:
@@ -2167,6 +2185,7 @@ def _shipped_graph_expectations() -> tuple[
                 ev.get("pack_id"),
                 ev.get("definition"),
                 ev.get("scope_note") or ev.get("scopeNote"),
+                dict(ev.get("behavior") or {}),
             )
         elif t == "ConceptLinked":
             links.add((
@@ -2182,10 +2201,12 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
 
     A content probe matching what the additive seed upserts can actually
     REPAIR (the graph counterpart of `_record_vocabulary_present`): expected
-    concepts/links must be present with expected values, extra edges are not
-    a reason to re-seed (the seed only MERGEs edges and cannot remove them),
-    and nullable coalesce fields are only compared when the expected value is
-    non-null. Also checks the retired-concept status, so an upgraded graph is
+    schemes/concepts/links must be present with expected values (including
+    concept behavior), extra edges are not a reason to re-seed (the seed only
+    MERGEs edges and cannot remove them), nullable coalesce fields are only
+    compared when the expected value is non-null, and a tenant EXTENSION of a
+    shipped concept (``core:<bare>`` altLabels/link additions) is current, not
+    stale. Also checks the retired-concept status, so an upgraded graph is
     re-seeded when core:risk / the new packs are missing or the retired
     dev:risk Concept is still live (#16871).
     """
@@ -2213,16 +2234,29 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
             expected = exp_schemes.get(sid)
             if expected is None:
                 continue
-            if (r[1], r[2], r[3], r[4], r[5]) != expected:
+            if tuple(r[1:6]) != expected:
                 return False
         if seen_schemes != set(exp_schemes):
             return False
         concept_rows = _run(
             "MATCH (c:Concept) WHERE c.id IN $ids RETURN c.id, c.schemeId, "
             "c.slug, c.prefLabel, c.altLabels, c.status, c.origin, c.packId, "
-            "c.definition, c.scopeNote",
+            "c.definition, c.scopeNote, c.behaviorJson",
             {"ids": concept_ids},
         )
+        link_rows = _run(
+            "MATCH (a:Concept)-[r]->(b:Concept) "
+            "WHERE a.id IN $ids AND b.id IN $ids "
+            "AND type(r) IN ['BROADER','RELATED','EXACT_MATCH'] "
+            "RETURN a.id, type(r), b.id",
+            {"ids": concept_ids},
+        )
+        actual_links = {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows}
+        # Expected links are a SUBSET: an additive merge cannot remove an
+        # extra edge (e.g. a tenant core-concept extension), so an extra edge
+        # must not force an endless re-seed.
+        if not exp_links <= actual_links:
+            return False
         seen: set[str] = set()
         for r in concept_rows:
             cid = str(r[0])
@@ -2230,10 +2264,29 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
             expected = exp_concepts.get(cid)
             if expected is None:
                 continue
+            actual_alts = tuple(str(a) for a in (r[4] or ()))
+            actual_behavior_raw = r[10]
+            try:
+                actual_behavior = (
+                    json.loads(actual_behavior_raw)
+                    if isinstance(actual_behavior_raw, str) and actual_behavior_raw
+                    else {}
+                )
+            except (TypeError, ValueError):
+                actual_behavior = None
+            # A tenant may EXTEND a shipped concept (PackRegistry allows
+            # `core:<bare>`): its altLabels then grow and its ownership fields
+            # may carry the tenant pack. Such a row is current, never stale —
+            # skip the stock-field comparison when the stored row is an
+            # extension of the shipped expectation.
+            tenant_extended = (
+                actual_alts != expected[3]
+                and set(expected[3]) <= set(actual_alts)
+            ) or (r[6], r[7]) != (expected[5], expected[6])
+            if tenant_extended:
+                continue
             actual_core = (
-                r[1], r[2], r[3],
-                tuple(str(a) for a in (r[4] or ())),
-                r[5], r[6],
+                r[1], r[2], r[3], actual_alts, r[5], r[6],
             )
             if actual_core != expected[:6]:
                 return False
@@ -2247,19 +2300,9 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
                 return False
             if exp_scope is not None and r[9] != exp_scope:
                 return False
+            if expected[9] and actual_behavior != expected[9]:
+                return False
         if seen != set(concept_ids):
-            return False
-        link_rows = _run(
-            "MATCH (a:Concept)-[r]->(b:Concept) "
-            "WHERE a.id IN $ids AND b.id IN $ids "
-            "AND type(r) IN ['BROADER','RELATED','EXACT_MATCH'] "
-            "RETURN a.id, type(r), b.id",
-            {"ids": concept_ids},
-        )
-        actual_links = {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows}
-        # Expected links are a SUBSET: the additive merge cannot remove an
-        # extra edge, so an extra edge must not force an endless re-seed.
-        if not set(exp_links).issubset(actual_links):
             return False
         retired = retired_shipped_concept_events()
         if retired:
