@@ -554,16 +554,18 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100)):
         from tortoise.projection.entities import label_set_publishable
 
         ids = [hit["id"] for hit in hits if isinstance(hit.get("id"), str)]
+        if not ids:
+            return []
         proj = sdk._get_proj()
-        rows = proj.g._query(
+        rows = proj.g.ro_query(
             "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, labels(n)",
             params={"ids": ids},
         ).result_set
         labels_by_id: dict[str, list[tuple[str, ...]]] = {}
         for row in rows:
-            if len(row) > 1 and isinstance(row[0], str):
+            if row and isinstance(row[0], str):
                 labels_by_id.setdefault(row[0], []).append(
-                    _normalize_labels(row[1]))
+                    _normalize_labels(row[1] if len(row) > 1 else None))
         out = []
         for hit in hits:
             hit_id = hit.get("id")

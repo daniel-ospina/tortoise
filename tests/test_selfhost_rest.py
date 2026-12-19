@@ -384,6 +384,89 @@ class TestSearchSourceWithholding:
             assert "SECRET-PRIMARY-16945 private" not in hits.text
             assert "SECRET-PRIMARY-16945 dup" not in hits.text
 
+    def test_primary_label_lookup_fails_closed_and_guards_empty_ids(
+            self, monkeypatch, tmp_path):
+        """#16945 P3: label lookup is a public read, malformed duplicate rows
+        fail the id closed, lookup errors never leak ungraded hits, and no
+        string ids means no graph query at all."""
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            from tortoise import selfhost_api as _sha
+
+            class _Res:
+                def __init__(self, result_set):
+                    self.result_set = result_set
+
+            class _Graph:
+                def __init__(self, rows=None, fail=False):
+                    self.rows = rows or []
+                    self.fail = fail
+                    self.ro_queries = 0
+
+                def ro_query(self, q, params=None):
+                    self.ro_queries += 1
+                    if self.fail:
+                        raise RuntimeError("ro_query unavailable")
+                    return _Res(self.rows)
+
+                def query(self, q, params=None):
+                    return _Res([])
+
+            class _Proj:
+                def __init__(self, graph):
+                    self.g = graph
+
+            class _SDK:
+                def __init__(self, hits, graph):
+                    self._hits = hits
+                    self._proj = _Proj(graph)
+
+                def _tortoise_fts_query(self, *args, **kwargs):
+                    return self._hits
+
+                def _get_proj(self):
+                    return self._proj
+
+            def _hit(hit_id):
+                return {
+                    "id": hit_id,
+                    "content": f"content-{hit_id}",
+                    "pointKind": "statement",
+                }
+
+            # A malformed 1-column sibling row fails the duplicate id closed
+            # even alongside a publishable row for the same id.
+            graph = _Graph(rows=[
+                ("dup-1", ["Point"]),
+                ("dup-1",),
+                ("ok-1", ["Point"]),
+            ])
+            monkeypatch.setattr(
+                _sha, "_sdk", lambda: _SDK([_hit("dup-1"), _hit("ok-1")], graph))
+            r = tc.get("/v1/search", params={"q": "anything"})
+            assert r.status_code == 200, r.text
+            assert [p["id"] for p in r.json()] == ["ok-1"]
+            assert graph.ro_queries == 1
+
+            # A label-lookup error must not return ungraded FTS hits: the
+            # route falls into its graded fallback (empty here), not a leak.
+            graph = _Graph(fail=True)
+            monkeypatch.setattr(
+                _sha, "_sdk", lambda: _SDK([_hit("secret-1")], graph))
+            r = tc.get("/v1/search", params={"q": "anything"})
+            assert r.status_code == 200, r.text
+            assert r.json() == []
+
+            # No string ids → [] without ever querying the graph.
+            graph = _Graph()
+            monkeypatch.setattr(
+                _sha, "_sdk",
+                lambda: _SDK([{"content": "no id"}], graph))
+            r = tc.get("/v1/search", params={"q": "anything"})
+            assert r.status_code == 200, r.text
+            assert r.json() == []
+            assert graph.ro_queries == 0
+
 
 class TestSearchFallbackSourceWithholding:
     def test_fallback_withholds_source_and_fails_closed_on_malformed_rows(
