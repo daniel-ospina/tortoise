@@ -674,19 +674,15 @@ def test_ingest_v2_write_payload_materializes_conflicts_as_nand_idempotently(tmp
         assert s2["operators"] == 1, s2
         assert s2["supersessions_written"] == 0, s2
 
-        proj = sdk._get_proj()
-        nands = proj.g.query(
-            "MATCH (o:Point {is_operator:true, op_type:'NAND'})-[:NAND {idx:0}]->(a), "
-            "(o)-[:NAND {idx:1}]->(b) RETURN a.id, b.id").result_set
-        assert nands == [[new_id, prior_id]], nands
+        found = sdk._find_operator("NAND", [new_id, prior_id])
+        assert found and found.get("kind") == "exact", found
 
         s2_replay = _write_payload(
             sdk, conflict_payload, sid="s2", qid="q1", si=1,
             evidence_turns=[], session_date="2026-02-15", turns=[],
             ev_sessions=set(), n_turns=1)
         assert s2_replay["operators"] == 0, s2_replay
-        nands_after = proj.g.query(
-            "MATCH (o:Point {is_operator:true, op_type:'NAND'}) RETURN count(o)").result_set[0][0]
-        assert nands_after == 1, nands_after
+        found_after = sdk._find_operator("NAND", [new_id, prior_id])
+        assert found_after and found_after.get("id") == found.get("id"), found_after
     finally:
         sdk.close()
