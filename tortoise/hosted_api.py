@@ -20675,15 +20675,13 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                 # path: `_cache_props` ran and captured the real label set.
                 point_labels = _last_cache_labels
             else:
-                # A record answer states the label set it carries: the full set
-                # on `labels` when the seam carries it, else the single
-                # `matched_label` it resolved through. Neither present means the
-                # label set is UNKNOWN, and an unknown set fails CLOSED with
-                # `()` (#14630) — never an assumed `Point`.
-                _matched = getattr(served, "matched_label", None)
-                point_labels = (
-                    (_matched,) if isinstance(_matched, str) and _matched else ()
-                )
+                # `ServedAnswer.labels` is the label set the record store could
+                # state; an empty set means it could NOT state one, and the
+                # seam's contract (plus #14630) requires a door that publishes a
+                # property map to fail CLOSED with `()`. `matched_label` is the
+                # single branch that matched a union read, never the set
+                # (``publishable_payload``).
+                point_labels = ()
     if not props:
         # A 404 is still an ANSWERED read, so an armed response carries its
         # attribution even here: a `prefer`-mode fallback whose cache also held

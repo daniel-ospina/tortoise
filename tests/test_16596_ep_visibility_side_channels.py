@@ -4737,6 +4737,7 @@ def test_16596_review_7819223979_op_mixed_rest_navigation_and_query_parity(
                     fallback_reason=None,
                     props=dict(row),
                     matched_label="Point",
+                    labels=("Point",),
                 )
 
             mp.setattr(record_serve, "serve_point", _fake_serve_point)

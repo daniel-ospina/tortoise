@@ -3154,7 +3154,10 @@ def test_rest_get_point_record_served_grades_the_answer_label_set(
                 read=rs.READ_POINT_BY_ID,
                 coordinate=f"Point:{point_id}",
                 served_from="record",
-                props={"id": point_id, "content": secret, "status": "live"})
+                props={"id": point_id, "content": secret, "status": "live"},
+                # A single branch label is NOT a label set: with `labels`
+                # empty the route must fail closed, never assume `Point`.
+                matched_label="Point")
         return rs.ServedAnswer(
             read=rs.READ_POINT_BY_ID,
             coordinate=f"Point:{point_id}",
@@ -3193,8 +3196,8 @@ def test_rest_get_point_record_served_grades_the_answer_label_set(
     assert plain.get("content_hash") == "stored-hash-16902", plain
     assert plain.get("servedFrom") == "record", plain
 
-    # An answer carrying NEITHER `labels` nor `matched_label` leaves the label
-    # set unknown, and the route must fail CLOSED rather than assume `Point`.
+    # An answer whose label SET is unknown (empty `labels`, even with a
+    # `matched_label` branch present) must fail CLOSED.
     assert unknown_resp.status_code == 200, unknown_resp.text
     unknown = unknown_resp.json()
     assert "content" not in unknown, unknown
