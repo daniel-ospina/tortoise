@@ -1803,7 +1803,7 @@ class TestCoMentionIsNotContainment:
             "Harbor contains Quickstart.",
             "Quickstart is part of Harbor.",
             "Harbor ships Quickstart as part of its offering.",
-            "The newest capability inside it is Quickstart.",
+            "The newest capability inside Harbor is Quickstart.",
         ):
             for src, dst in (("Harbor", "Quickstart"),
                              ("Quickstart", "Harbor")):
@@ -1867,6 +1867,12 @@ class TestCoMentionIsNotContainment:
             "Harbor has Quickstart, which is a customer.",
             "Harbor has Quickstart which is a customer.",
             "Harbor has Quickstart, which is a client of Acme.",
+            # An unresolved anaphor names no container (the gate surface has
+            # no entity annotations, so `it` cannot be the proposed container).
+            "Quickstart is part of it.",
+            "Quickstart is contained in it.",
+            "Quickstart belongs to it.",
+            "The newest capability inside it is Quickstart.",
         ):
             for src, dst, s_kind, d_kind in (
                 ("Quickstart", "Harbor", "product-strategy:feature",
@@ -1890,6 +1896,33 @@ class TestCoMentionIsNotContainment:
             src_kind="product-strategy:product",
             dst_kind="product-strategy:feature", semantics="access")
         assert access["applicable"] is False, access
+        # A VALID non-`hasPart` semantics gloss does not exempt a containment
+        # predicate: the structural writer still lands the `hasPart` edge, so
+        # an ungrounded proposal must be refused (and a grounded one kept).
+        for valid_sem in ("related", "dependsOn", "supports"):
+            ungrounded = containment_proposal_grounding(
+                _text("Harbor and Quickstart were both mentioned."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=valid_sem)
+            assert ungrounded["applicable"] is True, (valid_sem, ungrounded)
+            assert ungrounded["grounded"] is False, (valid_sem, ungrounded)
+            grounded = containment_proposal_grounding(
+                _text("Harbor contains Quickstart."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=valid_sem)
+            assert grounded["applicable"] is True, (valid_sem, grounded)
+            assert grounded["grounded"] is True, (valid_sem, grounded)
+        # The `#15642` exemption is scoped to `hasPart` + `semantics: access`;
+        # another containment predicate keeps its containment meaning.
+        contains_access = containment_proposal_grounding(
+            _text("Harbor and Quickstart were both mentioned."),
+            src="Harbor", dst="Quickstart", predicate="contains",
+            src_kind="product-strategy:product",
+            dst_kind="product-strategy:feature", semantics="access")
+        assert contains_access["applicable"] is True, contains_access
+        assert contains_access["grounded"] is False, contains_access
         # An out-of-vocabulary semantics token is DROPPED by `_assemble_relations`
         # while the relation is kept — so it is still a containment relation the
         # gate must judge.
@@ -1987,6 +2020,12 @@ class TestCoMentionIsNotContainment:
         assert inverted_partof["grounded"] is False, inverted_partof
 
         # Every declared containment row is covered (not just product/feature).
+        explicit_sentences = {
+            "haspart": "Alpha hasPart Beta.",
+            "contains": "Alpha contains Beta.",
+            "decomposesinto": "Alpha decomposes into Beta.",
+            "partofsprint": "Alpha partOfSprint Beta.",
+        }
         for decl in containment_declarations():
             res = containment_proposal_grounding(
                 _text("Alpha and Beta were both mentioned."),
@@ -1997,6 +2036,15 @@ class TestCoMentionIsNotContainment:
             if decl.container_kind.casefold() != decl.part_kind.casefold():
                 assert res["container"] == "Alpha", (decl, res)
                 assert res["part"] == "Beta", (decl, res)
+            sentence = explicit_sentences[decl.predicate.casefold()]
+            positive = containment_proposal_grounding(
+                _text(sentence),
+                src="Alpha", dst="Beta", predicate=decl.predicate,
+                src_kind=decl.container_kind, dst_kind=decl.part_kind)
+            assert positive["applicable"] is True, (decl, positive)
+            assert positive["grounded"] is True, (decl, sentence, positive)
+            assert positive["container"] == "Alpha", (decl, positive)
+            assert positive["part"] == "Beta", (decl, positive)
 
     def test_dispatch_mitigation_counts_eligible_operators_past_mitigates(self) -> None:
         """#16261: MAX_PAIRS_PER_FAMILY (24) in mitigation dispatch counts eligible

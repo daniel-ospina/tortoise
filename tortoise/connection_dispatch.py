@@ -1621,8 +1621,14 @@ def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
 
 def _states_containment(embed_list: Mapping, part: Mapping,
                         part_name: object,
-                        container_name: object) -> str | None:
+                        container_name: object, *,
+                        require_named_container: bool = False) -> str | None:
     """The ANCHORED, DIRECTIONAL containment cue the document states.
+
+    ``require_named_container`` makes the anaphor arm require the container to
+    be NAMED in the cue's sentence — the proposal gate's surface carries no
+    entity annotations, so an unresolved ``it`` cannot name the proposed
+    container.
 
     The single-candidate band's second evidence arm: the part has 0 shared items
     with the candidate container, yet the document states the containment (a
@@ -1895,7 +1901,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                 for jp in part_at))
                     if ((anaphor or its_backref) and part_ok
                             and not (container_present and not container_after
-                                     and not its_backref)):
+                                     and not its_backref)
+                            and (container_present
+                                 or not require_named_container)):
                         return token
     return None
 
@@ -1971,9 +1979,12 @@ def containment_proposal_grounding(
 
     * membership aliases are normalised exactly as ``_assemble_relations``
       does (``memberOf``/``hasMember`` -> effective ``hasPart``);
-    * an effective ``semantics`` other than absent/``hasPart`` makes the
-      relation a NON-containment meaning (``hasPart`` + ``semantics: access``
-      stays untouched, preserving ``#15642``);
+    * applicability is decided by the PREDICATE: a non-``hasPart`` semantics
+      gloss on a containment predicate does not exempt it (the structural
+      writer still lands that edge), and only the alias semantics the write
+      path routes away from containment are exempt — ``uses`` -> ``access``,
+      and the ``#15642`` ``hasPart`` + ``semantics: access`` meaning;
+      ``memberOf``/``hasMember`` normalise to ``hasPart`` and are judged;
     * the declared container/part orientation comes from
       :func:`containment_declarations` via :func:`_pair_matches` (forward or
       reversed), falling back to the stated predicate's direction when kinds
@@ -2011,9 +2022,18 @@ def containment_proposal_grounding(
         str(d.predicate or "").strip().casefold() for d in decls}
     containment_preds = {
         p.casefold() for p in CONTAINMENT_DIRECTION} | decl_preds
-    semantics_ok = (eff_sem is None
-                    or eff_sem.strip().casefold() == "haspart")
-    if not (eff_pred.casefold() in containment_preds and semantics_ok):
+    # Applicability is decided by the PREDICATE: `_assemble_relations` keeps a
+    # containment predicate under a non-`hasPart` semantics gloss and the
+    # structural writer still lands that edge, so a gloss must not exempt an
+    # ungrounded proposal. The one exemption is the `#15642` `access` meaning
+    # (`hasPart` + `semantics: access`), which the owner ruling defines as an
+    # access relation, not containment.
+    access_meaning = (
+        eff_pred.casefold() == "haspart"
+        and eff_sem is not None
+        and eff_sem.strip().casefold() == "access"
+    )
+    if not (eff_pred.casefold() in containment_preds and not access_meaning):
         return {
             "applicable": False, "grounded": False,
             "container": "", "part": "",
@@ -2091,7 +2111,8 @@ def containment_proposal_grounding(
                 or (part_tokens and part_tokens <= content_tokens)):
             part_items.append(item_index)
     part_record = {"name": part, "items": sorted(part_items)}
-    cue = _states_containment(embed_list, part_record, part, container)
+    cue = _states_containment(embed_list, part_record, part, container,
+                              require_named_container=True)
     grounded = cue is not None
     reason = (
         f"anchored containment cue {cue!r} states {container} ⊃ {part} in "
@@ -2400,6 +2421,8 @@ CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
     "includes", "include", "included", "comprise", "comprises", "comprised",
     "consists", "consisting", "composed", "comprising", "belongs", "belong",
     "contains", "contain", "haspart", "partof", "part",
+    "decomposes", "decompose", "decomposed", "decomposesinto",
+    "partofsprint",
 })
 
 #: Possessive `has`/`have` direct-object cues — tightly guarded so a clear
@@ -2441,6 +2464,8 @@ _CONTAINMENT_VERB_CUES: frozenset[str] = frozenset({
     "contains", "contain", "contained", "includes", "include", "included",
     "haspart", "comprise", "comprises", "comprised", "consists",
     "consisting", "composed", "comprising",
+    "decomposes", "decompose", "decomposed", "decomposesinto",
+    "partofsprint",
 })
 
 #: Negation / conditional / hedge tokens BEFORE a cue that make the clause
