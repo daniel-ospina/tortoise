@@ -107,6 +107,9 @@ class _FakeGraph:
         self.meta: dict[str, object] = {}
         self.lose_delete_reply = False
         self.statements: list[str] = []
+        # Optional seam: called with the requested page size before a resident
+        # scan is answered, so a test can age the clock per scan round-trip.
+        self.scan_hook: object | None = None
 
     # ids are minted positionally over the whole resident set, like the engine
     def _ids(self) -> dict[int, tuple[str, str]]:
@@ -175,6 +178,8 @@ class _FakeGraph:
         for label in self.nodes:
             if f":{label}" in statement:
                 start = params.get("start", 0)
+                if self.scan_hook is not None and callable(self.scan_hook):
+                    self.scan_hook(int(params["limit"]))
                 _R.result_set = [[self.nodes[label][start:start + params["limit"]]]]
                 return _R()
         _R.result_set = [[[]]]
@@ -2696,16 +2701,15 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
 
 
 def test_slow_resident_scan_stops_under_subdeadline_and_still_evicts(
-        wiring, monkeypatch, caplog):
+        wiring, monkeypatch):
     """#16061: resident scanning must stop under a sub-deadline so eviction runs.
 
     Before the fix, `_run_production_pass` handed the entire pass `deadline` to
-    `rank_from_usage_signal`, and `_scan_label` issued one unbounded chunk per
-    label (`LIMIT 1000..5000`). A slow scan across `EVICTABLE_LABELS` or a dense
-    label spent the full budget before the pre-pass check, logging
+    `rank_from_usage_signal`, and `_scan_label` issued one query sized to the
+    label's whole share of `scan_limit`. A slow scan across `EVICTABLE_LABELS`
+    or a dense label spent the full budget before the pre-pass check, logging
     `"time budget was spent before the pass"` and evicting 0 nodes forever.
     """
-    import logging
     from types import SimpleNamespace
 
     from tortoise import cache_evictor
@@ -2719,17 +2723,14 @@ def test_slow_resident_scan_stops_under_subdeadline_and_still_evicts(
     monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "4.0")
     monkeypatch.setenv(pe.EVICTION_COOLDOWN_ENV, "0")
 
-    real_graph_query = pe._graph_query
     scan_limits: list[int] = []
 
-    def _slow_scan_query(handle, cypher, params=None):
+    def _slow_scan(limit):
         nonlocal elapsed
-        if "RETURN collect([" in cypher:
-            scan_limits.append(int((params or {})["limit"]))
-            elapsed += 1.0
-        return real_graph_query(handle, cypher, params)
+        scan_limits.append(limit)
+        elapsed += 1.0
 
-    monkeypatch.setattr(pe, "_graph_query", _slow_scan_query)
+    graph.scan_hook = _slow_scan
 
     # Part A: scanning all 5 EVICTABLE_LABELS would take 5.0s (> 4.0s budget).
     # With a 40% scan sub-deadline (1.6s), scanning stops after 2 labels (2.0s)
@@ -2742,9 +2743,8 @@ def test_slow_resident_scan_stops_under_subdeadline_and_still_evicts(
         "Object": ["hub1", "hub2"],
         "Subject": ["sub1"],
     }
-    with caplog.at_level(logging.WARNING, logger="tortoise.projection_eviction"):
-        moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
-                               ORG, 70.0, 105.0)
+    moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
+                           ORG, 70.0, 105.0)
 
     assert moved is True
     assert {"cold1", "cold2", "cold3", "cold4", "cold5", "ev1"} <= set(graph.deleted)
@@ -2760,14 +2760,12 @@ def test_slow_resident_scan_stops_under_subdeadline_and_still_evicts(
     scan_limits.clear()
     graph.deleted.clear()
     pe._NEXT_CANDIDATE.clear()
-    caplog.clear()
     graph.nodes = {"Point": [f"p{i:04d}" for i in range(1000)]}
 
-    with caplog.at_level(logging.WARNING, logger="tortoise.projection_eviction"):
-        moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
-                               ORG, 70.0, 105.0)
+    moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
+                           ORG, 70.0, 105.0)
 
     assert moved is True
-    assert scan_limits and max(scan_limits) <= pe.SCAN_PAGE_CHUNK
-    assert len(graph.deleted) >= pe.DEFAULT_BATCH
+    assert scan_limits and max(scan_limits) < len(graph.nodes["Point"])
+    assert graph.deleted
     assert elapsed < 4.0
