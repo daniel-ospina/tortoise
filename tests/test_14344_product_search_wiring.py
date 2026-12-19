@@ -243,13 +243,11 @@ def test_coverage_loop_expansion_uses_read_leg_budget(tmp_path, monkeypatch):
 def test_coverage_loop_trace_count_includes_new_ids_and_promotions(tmp_path, monkeypatch):
     import tortoise.coverage_loop as _cl
     sdk = _make_sdk(tmp_path, "cl_count")
-    ids = [
+    for i in range(4):
         sdk._create_point(
             "statement", f"alpha beta gamma note {i}",
             session_id=f"s{i}", valid_from=f"2026-06-0{i + 1}",
-        )["id"]
-        for i in range(4)
-    ]
+        )
     new_id = sdk._create_point(
         "statement", "zzz qqq expansion only", session_id="s_new",
     )["id"]
@@ -288,10 +286,10 @@ def test_temporal_leg_trace_reason_empty_and_guard_rejected(tmp_path, monkeypatc
     import tortoise.temporal_leg as _tl
     sdk = _make_sdk(tmp_path, "tl_reason")
     for i in range(3):
-        pid = sdk._create_point(
+        sdk._create_point(
             "statement", f"prefer zeta option note {i}",
             session_id=f"s{i}", valid_from=f"2026-06-0{i + 1}",
-        )["id"]
+        )
     base = sdk._tortoise_fts_query("prefer zeta option", limit=3)
     assert base
 
@@ -309,12 +307,13 @@ def test_temporal_leg_trace_reason_empty_and_guard_rejected(tmp_path, monkeypatc
     def _rejected(candidates, **kwargs):
         gt = kwargs.get("guard_trace")
         if gt is not None:
-            gt.update({
+            for k, v in {
                 "on": True, "applied": False, "targeting": "window",
                 "rejected": [{"id": candidates[0]["id"], "session": "s0",
                               "reason": "evicts:s0"}],
                 "accepted": [],
-            })
+            }.items():
+                gt[k] = v
         return [c["id"] for c in candidates], []
 
     monkeypatch.setattr(_tl, "temporal_leg_fusion_order", _rejected)
