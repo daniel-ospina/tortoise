@@ -3354,23 +3354,27 @@ def _skos_backfill_isolation(monkeypatch):
     nothing; a test that needs the real scheduler restores it explicitly.
     """
     rw = sys.modules.get("tortoise.record_writer")
-    if rw is not None:
+    if rw is not None and hasattr(rw, "_reset_skos_backfill_state"):
         rw._reset_skos_backfill_state()
         monkeypatch.setattr(
             rw, "_schedule_skos_relation_backfill", lambda **kwargs: False,
         )
     yield
-    rw = sys.modules.get("tortoise.record_writer")
+    # Use the module captured at setup: a test may have replaced
+    # sys.modules["tortoise.record_writer"] with an empty shell to simulate an
+    # unimportable seam (test_14582_creation_hook), and that shell has none of
+    # these attributes.
     if rw is None:
         return
+    worker_name = getattr(rw, "SKOS_BACKFILL_WORKER_NAME", None)
     monitoring = sys.modules.get("tortoise.monitoring")
-    if monitoring is not None:
-        worker = getattr(monitoring, "_DAEMON_WORKERS", {}).get(
-            rw.SKOS_BACKFILL_WORKER_NAME,
-        )
+    if monitoring is not None and worker_name is not None:
+        worker = getattr(monitoring, "_DAEMON_WORKERS", {}).get(worker_name)
         if worker is not None:
             worker.drain(timeout=5.0)
-    rw._reset_skos_backfill_state()
+    reset = getattr(rw, "_reset_skos_backfill_state", None)
+    if callable(reset):
+        reset()
 
 
 @pytest.fixture(autouse=True)
