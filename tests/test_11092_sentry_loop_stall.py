@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import importlib
 import logging
 import sys
@@ -1132,7 +1133,7 @@ def test_the_pin_keeps_every_option_our_init_passes_inside_the_ceiling() -> None
     )
 
 
-# ── #16972: CappedBodyMiddleware disconnect + no-linecache formatException ───
+# ── #16972: client-disconnect 499 + no-linecache exception formatting ───────
 
 
 def _inner_raise() -> None:
@@ -1144,6 +1145,241 @@ def _outer_raise() -> None:
         _inner_raise()
     except ValueError as err:
         raise RuntimeError("outer-stall-probe") from err
+
+
+def _context_raise() -> None:
+    try:
+        _inner_raise()
+    except ValueError:
+        raise RuntimeError("context-probe")  # noqa: B904
+
+
+def _group_raise() -> None:
+    try:
+        _inner_raise()
+    except ValueError as inner_err:
+        raise ExceptionGroup("group-probe", [inner_err, KeyError("second")])  # noqa: B904
+
+
+def _capture_exc(fn) -> tuple:
+    try:
+        fn()
+    except BaseException:
+        return sys.exc_info()
+    raise AssertionError("expected an exception")
+
+
+def _syntax_error_probes() -> list[tuple]:
+    source = "def broken(:\n    pass\n"
+    try:
+        compile(source, "<probe>", "exec")
+    except SyntaxError as exc:
+        exc.text = "def broken(:\n"
+        with_text = (type(exc), exc, exc.__traceback__)
+    plain = SyntaxError("plain syntax probe")
+    plain.filename = "probe.py"
+    plain.lineno = 3
+    plain.offset = 2
+    plain.end_offset = 5
+    without_text = (SyntaxError, plain, None)
+    return [with_text, without_text]
+
+
+def _cyclic_context_probe() -> tuple:
+    first = ValueError("cycle-a")
+    second = ValueError("cycle-b")
+    first.__context__ = second
+    second.__context__ = first
+    return (ValueError, first, None)
+
+
+def _suppressed_context_probe() -> tuple:
+    def _run() -> None:
+        try:
+            _inner_raise()
+        except ValueError:
+            raise RuntimeError("suppressed-probe") from None
+
+    return _capture_exc(_run)
+
+
+def _name_suggestion_probe() -> tuple:
+    def _run() -> None:
+        hello_world = 1
+        if hello_world:
+            raise NameError(
+                "name 'hellow_world' is not defined", name="hellow_world"
+            )
+
+    return _capture_exc(_run)
+
+
+def _attribute_suggestion_probe() -> tuple:
+    class _Obj:
+        pass
+
+    obj = _Obj()
+    obj.hello_world = 1
+
+    def _run() -> object:
+        return obj.hellow_world
+
+    return _capture_exc(_run)
+
+
+def _nested_group_probe(depth: int) -> tuple:
+    def build(n: int) -> BaseException:
+        if n == 0:
+            return ValueError("nested-leaf")
+        return ExceptionGroup(f"nested-{n}", [build(n - 1)])
+
+    def _run() -> None:
+        raise build(depth)
+
+    return _capture_exc(_run)
+
+
+def _wide_group_probe() -> tuple:
+    def _run() -> None:
+        raise ExceptionGroup(
+            "wide-group", [ValueError(f"member-{i}") for i in range(20)]
+        )
+
+    return _capture_exc(_run)
+
+
+def _shared_group_member_probe() -> tuple:
+    def raise_member() -> None:
+        try:
+            raise KeyError("shared-cause")
+        except KeyError as cause_err:
+            raise ValueError("shared-member") from cause_err
+
+    def _run() -> None:
+        try:
+            raise_member()
+        except ValueError as member_err:
+            raise ExceptionGroup("shared-group", [member_err])  # noqa: B904
+
+    return _capture_exc(_run)
+
+
+@contextlib.contextmanager
+def _blank_linecache():
+    import linecache
+
+    names = (
+        "checkcache",
+        "lazycache",
+        "getline",
+        "getlines",
+        "updatecache",
+    )
+    saved = [(name, getattr(linecache, name)) for name in names]
+    try:
+        linecache.checkcache = lambda *_a, **_k: None
+        linecache.lazycache = lambda *_a, **_k: None
+        linecache.getline = lambda *_a, **_k: ""
+        linecache.getlines = lambda *_a, **_k: []
+        linecache.updatecache = lambda *_a, **_k: []
+        yield
+    finally:
+        for name, original in saved:
+            setattr(linecache, name, original)
+
+
+@contextlib.contextmanager
+def _trap_source_reads(*, trap_stat: bool = False):
+    import linecache
+    import os
+    import tokenize
+
+    calls: list[str] = []
+
+    def _trap(name: str):
+        def _inner(*_args: object, **_kwargs: object) -> None:
+            calls.append(name)
+            raise AssertionError(f"source read attempted: {name}")
+
+        return _inner
+
+    targets = [
+        (linecache, "checkcache"),
+        (linecache, "lazycache"),
+        (linecache, "getline"),
+        (linecache, "getlines"),
+        (linecache, "updatecache"),
+        (tokenize, "open"),
+    ]
+    if trap_stat:
+        targets.append((os, "stat"))
+    saved = [(mod, attr, getattr(mod, attr)) for mod, attr in targets]
+    try:
+        for mod, attr in targets:
+            setattr(mod, attr, _trap(attr))
+        yield calls
+    finally:
+        for mod, attr, original in saved:
+            setattr(mod, attr, original)
+
+
+def _all_logging_handlers() -> list[logging.Handler]:
+    loggers: list[logging.Logger] = [logging.getLogger()]
+    loggers.extend(
+        logging.getLogger(name)
+        for name in (
+            "uvicorn",
+            "uvicorn.error",
+            "uvicorn.access",
+            "tortoise",
+            "tortoise.api",
+        )
+    )
+    for obj in list(logging.Logger.manager.loggerDict.values()):
+        if isinstance(obj, logging.Logger):
+            loggers.append(obj)
+    handlers: list[logging.Handler] = []
+    seen: set[int] = set()
+    for logger in loggers:
+        for handler in list(logger.handlers):
+            if id(handler) not in seen:
+                seen.add(id(handler))
+                handlers.append(handler)
+    if (
+        isinstance(logging.lastResort, logging.Handler)
+        and id(logging.lastResort) not in seen
+    ):
+        handlers.append(logging.lastResort)
+    return handlers
+
+
+def _snapshot_handlers(
+    handlers: list[logging.Handler] | None = None,
+) -> list[tuple[logging.Handler, logging.Formatter | None, bool, object]]:
+    saved = []
+    selected = _all_logging_handlers() if handlers is None else handlers
+    for handler in selected:
+        had_rich = hasattr(handler, "rich_tracebacks")
+        saved.append(
+            (
+                handler,
+                handler.formatter,
+                had_rich,
+                getattr(handler, "rich_tracebacks", None),
+            )
+        )
+    return saved
+
+
+def _restore_handlers(
+    saved: list[tuple[logging.Handler, logging.Formatter | None, bool, object]],
+) -> None:
+    for handler, formatter, had_rich, rich_value in saved:
+        with contextlib.suppress(Exception):
+            handler.setFormatter(formatter)
+        if had_rich:
+            with contextlib.suppress(Exception):
+                handler.rich_tracebacks = rich_value
 
 
 def test_capped_body_middleware_returns_499_on_client_disconnect(
@@ -1203,7 +1439,9 @@ def test_capped_body_middleware_returns_499_on_client_disconnect(
         }
         await app(scope, receive, send)
         start = next(m for m in sent if m["type"] == "http.response.start")
-        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        body = b"".join(
+            m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+        )
         return int(start["status"]), body
 
     caplog.set_level(logging.ERROR)
@@ -1218,6 +1456,7 @@ def test_capped_body_middleware_returns_499_on_client_disconnect(
     assert status_disc == 499
     assert entered == []
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+    assert all(r.exc_info is None for r in caplog.records)
 
     # Controls: normal under-cap body replays into the route; oversized body returns 413.
     status_ok, body_ok = asyncio.run(
@@ -1233,18 +1472,158 @@ def test_capped_body_middleware_returns_499_on_client_disconnect(
     assert status_413 == 413
 
 
-def test_disable_traceback_source_reads_formats_without_linecache_and_preserves_formatting(
+def test_exempt_routes_and_mcp_return_499_on_client_disconnect(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#16972: exempt routes (_read_capped_body) and /mcp/ return 499 on disconnect."""
+    import tortoise.hosted_api as hapi
+
+    async def _send_raw(path: str, host: str) -> tuple[int, bytes]:
+        messages = [
+            {"type": "http.request", "body": b"part", "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+        queue = iter(messages)
+        sent: list[dict] = []
+
+        async def receive() -> dict:
+            return next(queue, {"type": "http.disconnect"})
+
+        async def send(msg: dict) -> None:
+            sent.append(msg)
+
+        headers = [
+            (b"host", host.encode()),
+            (b"content-type", b"application/json"),
+            (b"content-length", b"10"),
+        ]
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "headers": headers,
+            "root_path": "",
+            "client": ("127.0.0.1", 1234),
+            "server": (host, 443),
+        }
+        await hapi.app(scope, receive, send)
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        body = b"".join(
+            m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+        )
+        return int(start["status"]), body
+
+    caplog.set_level(logging.ERROR)
+    for path in ("/v1/sessions", "/v1/register", "/mcp/"):
+        status, _ = asyncio.run(_send_raw(path, "app.premiselabs.co"))
+        assert status == 499, path
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+def test_format_exception_without_source_lines_matches_stdlib_without_reads() -> None:
+    """#16972: full traceback parity with zero linecache/tokenize/os.stat calls."""
+    import traceback
+
+    import tortoise.hosted_api as hapi
+
+    probes = [
+        _capture_exc(_outer_raise),
+        _capture_exc(_context_raise),
+        _capture_exc(_group_raise),
+        *_syntax_error_probes(),
+        _cyclic_context_probe(),
+        _suppressed_context_probe(),
+        _name_suggestion_probe(),
+        _attribute_suggestion_probe(),
+        _nested_group_probe(13),
+        _wide_group_probe(),
+        _shared_group_member_probe(),
+    ]
+    noted = ValueError("notes-probe")
+    noted.add_note("note-one\nnote-two")
+    probes.append((ValueError, noted, None))
+
+    for ei in probes:
+        with _blank_linecache():
+            expected = "".join(traceback.format_exception(*ei)).rstrip("\n")
+        with _trap_source_reads(trap_stat=True) as calls:
+            rendered = hapi._format_exception_without_source_lines(ei)
+        assert calls == []
+        assert rendered == expected
+
+    # Non-vacuous feature probes: suggestions, suppression, and group bounds.
+    name_out = hapi._format_exception_without_source_lines(_name_suggestion_probe())
+    assert "Did you mean: 'hello_world'?" in name_out
+    attr_out = hapi._format_exception_without_source_lines(
+        _attribute_suggestion_probe()
+    )
+    assert "Did you mean: 'hello_world'?" in attr_out
+    suppressed_out = hapi._format_exception_without_source_lines(
+        _suppressed_context_probe()
+    )
+    assert "suppressed-probe" in suppressed_out
+    assert "inner-cause-probe" not in suppressed_out
+    deep_out = hapi._format_exception_without_source_lines(_nested_group_probe(13))
+    assert "max_group_depth" in deep_out
+    wide_out = hapi._format_exception_without_source_lines(_wide_group_probe())
+    assert "and 5 more exceptions" in wide_out
+
+    # sys.tracebacklimit positive truncation matches stdlib.
+    ei = _capture_exc(_outer_raise)
+    import sys as _sys
+
+    saved_limit = getattr(_sys, "tracebacklimit", None)
+    had_limit = hasattr(_sys, "tracebacklimit")
+    _sys.tracebacklimit = 1
+    try:
+        with _blank_linecache():
+            expected = "".join(traceback.format_exception(*ei)).rstrip("\n")
+        with _trap_source_reads(trap_stat=True) as calls:
+            rendered = hapi._format_exception_without_source_lines(ei)
+    finally:
+        if had_limit:
+            _sys.tracebacklimit = saved_limit
+        else:
+            del _sys.tracebacklimit
+    assert calls == []
+    assert rendered == expected
+
+    # Defensive fallback: malformed exc_info never raises.
+    for bad_ei in (
+        None,
+        (None, None, None),
+        ("bad",),
+        ("not-a-type", "boom", "not-a-tb"),
+    ):
+        assert isinstance(hapi._format_exception_without_source_lines(bad_ei), str)
+
+
+def test_disable_traceback_source_reads_covers_handlers_and_preserves_formatting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#16972: wrapped hosted formatters emit full chained tracebacks with zero source reads."""
     import io
-    import linecache
     import re
-    import tokenize
 
+    import sentry_sdk
     import uvicorn.logging
+    from rich.console import Console
+    from rich.logging import RichHandler
+    from sentry_sdk.integrations.logging import LoggingIntegration
 
     import tortoise.hosted_api as hapi
+
+    class _DirectFormatExceptionFormatter(logging.Formatter):
+        def format(self, record: logging.LogRecord) -> str:
+            if record.exc_info and not record.exc_text:
+                record.exc_text = self.formatException(record.exc_info)
+            return f"DIRECT<{record.getMessage()}\n{record.exc_text}>"
 
     class _PrefixMessageFormatter(logging.Formatter):
         def formatMessage(self, record: logging.LogRecord) -> str:
@@ -1253,6 +1632,15 @@ def test_disable_traceback_source_reads_formats_without_linecache_and_preserves_
     class _WrapFormatFormatter(logging.Formatter):
         def format(self, record: logging.LogRecord) -> str:
             return f"WRAP<{super().format(record)}>"
+
+    class _FrozenFormatter(logging.Formatter):
+        def __copy__(self):
+            raise TypeError("frozen formatter")
+
+
+    class _SelfCopyFormatter(logging.Formatter):
+        def __copy__(self):
+            return self
 
     class _FakePytestHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
@@ -1266,120 +1654,270 @@ def test_disable_traceback_source_reads_formats_without_linecache_and_preserves_
 
     _FakePytestPluginHandler.__module__ = "pytest_plugin"
 
+    saved = _snapshot_handlers()
     uv_logger = logging.getLogger("uvicorn.error")
+    access_logger = logging.getLogger("uvicorn.access")
     api_logger = logging.getLogger("tortoise.api")
-    tortoise_logger = logging.getLogger("tortoise")
-    root_logger = logging.getLogger()
+    rich_logger = logging.getLogger("fastmcp.test_rich_probe")
 
-    tracked_loggers = (
-        root_logger,
-        logging.getLogger("uvicorn"),
-        uv_logger,
-        logging.getLogger("uvicorn.access"),
-        tortoise_logger,
-        api_logger,
+    saved_state = (
+        uv_logger.propagate,
+        api_logger.propagate,
+        uv_logger.level,
+        api_logger.level,
+        rich_logger.propagate,
     )
-    saved_formatters: list[tuple[logging.Handler, logging.Formatter | None]] = []
-    seen_saved: set[int] = set()
-    for lg in tracked_loggers:
-        for h in lg.handlers:
-            if id(h) not in seen_saved:
-                seen_saved.add(id(h))
-                saved_formatters.append((h, h.formatter))
-    if isinstance(logging.lastResort, logging.Handler) and id(logging.lastResort) not in seen_saved:
-        saved_formatters.append((logging.lastResort, logging.lastResort.formatter))
-
-    saved_uv_propagate = uv_logger.propagate
-    saved_api_propagate = api_logger.propagate
-    saved_uv_level = uv_logger.level
-    saved_api_level = api_logger.level
 
     buf_uv = io.StringIO()
+    buf_access = io.StringIO()
+    buf_direct = io.StringIO()
     buf_custom = io.StringIO()
     buf_override = io.StringIO()
     buf_none = io.StringIO()
     buf_timed = io.StringIO()
+    buf_frozen = io.StringIO()
+    buf_self_copy = io.StringIO()
+    buf_root = io.StringIO()
+    buf_rich = io.StringIO()
 
-    uv_handler = logging.StreamHandler(buf_uv)
-    uv_handler.setFormatter(
-        uvicorn.logging.DefaultFormatter(fmt="%(levelprefix)s %(message)s", use_colors=True)
+    uv_orig = uvicorn.logging.DefaultFormatter(
+        fmt="%(levelprefix)s %(message)s", use_colors=True
     )
+    uv_handler = logging.StreamHandler(buf_uv)
+    uv_handler.setFormatter(uv_orig)
+
+    access_orig = uvicorn.logging.AccessFormatter(
+        fmt="%(levelprefix)s %(client_addr)s - '%(request_line)s' %(status_code)s",
+        use_colors=True,
+    )
+    access_handler = logging.StreamHandler(buf_access)
+    access_handler.setFormatter(access_orig)
+
+    direct_orig = _DirectFormatExceptionFormatter("%(levelname)s:%(message)s")
+    direct_handler = logging.StreamHandler(buf_direct)
+    direct_handler.setFormatter(direct_orig)
+
+    prefix_orig = _PrefixMessageFormatter("%(levelname)s:%(message)s")
     custom_handler = logging.StreamHandler(buf_custom)
-    custom_handler.setFormatter(_PrefixMessageFormatter("%(levelname)s:%(message)s"))
+    custom_handler.setFormatter(prefix_orig)
+
+    override_orig = _WrapFormatFormatter("%(message)s")
     override_handler = logging.StreamHandler(buf_override)
-    override_handler.setFormatter(_WrapFormatFormatter("%(message)s"))
+    override_handler.setFormatter(override_orig)
+
     none_handler = logging.StreamHandler(buf_none)
     none_handler.setFormatter(None)
-    timed_handler = logging.StreamHandler(buf_timed)
-    timed_handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", datefmt="%H:%M:%S"))
 
-    pytest_orig_fmt_1 = logging.Formatter("%(message)s")
-    pytest_orig_fmt_2 = logging.Formatter("%(message)s")
+    timed_orig = logging.Formatter("%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    timed_handler = logging.StreamHandler(buf_timed)
+    timed_handler.setFormatter(timed_orig)
+
+    frozen_orig = _FrozenFormatter("%(message)s")
+    frozen_handler = logging.StreamHandler(buf_frozen)
+    frozen_handler.setFormatter(frozen_orig)
+
+    self_copy_orig = _SelfCopyFormatter("%(message)s")
+    self_copy_handler = logging.StreamHandler(buf_self_copy)
+    self_copy_handler.setFormatter(self_copy_orig)
+
+    root_logger = logging.getLogger()
+    root_orig = logging.Formatter("%(message)s")
+    root_handler = logging.StreamHandler(buf_root)
+    root_handler.setFormatter(root_orig)
+
+    pytest_orig_1 = logging.Formatter("%(message)s")
+    pytest_orig_2 = logging.Formatter("%(message)s")
     fake_pytest_1 = _FakePytestHandler()
-    fake_pytest_1.setFormatter(pytest_orig_fmt_1)
+    fake_pytest_1.setFormatter(pytest_orig_1)
     fake_pytest_2 = _FakePytestPluginHandler()
-    fake_pytest_2.setFormatter(pytest_orig_fmt_2)
+    fake_pytest_2.setFormatter(pytest_orig_2)
+
+    rich_handler = RichHandler(
+        rich_tracebacks=True,
+        console=Console(file=buf_rich, force_terminal=False, width=200),
+    )
+    sentry_integration = LoggingIntegration(
+        level=logging.INFO,
+        event_level=logging.ERROR,
+        breadcrumb_level=logging.INFO,
+    )
+    sentry_handlers = [
+        getattr(sentry_integration, attr)
+        for attr in ("_logs_handler", "_event_handler", "_breadcrumb_handler")
+        if isinstance(getattr(sentry_integration, attr, None), logging.Handler)
+    ]
+    assert len(sentry_handlers) == 3
+
+    class _FakeSentryClient:
+        def get_integration(self, integration_cls):
+            if integration_cls is LoggingIntegration:
+                return sentry_integration
+            return None
+
+    saved_sentry_formatters = [(h, h.formatter) for h in sentry_handlers]
 
     try:
         uv_logger.propagate = False
         api_logger.propagate = False
         uv_logger.setLevel(logging.ERROR)
         api_logger.setLevel(logging.ERROR)
+        rich_logger.propagate = False
         uv_logger.addHandler(uv_handler)
-        for h in (custom_handler, override_handler, none_handler, timed_handler,
-                  fake_pytest_1, fake_pytest_2):
-            api_logger.addHandler(h)
-        # Duplicate reference to exercise id(handler) deduplication.
-        tortoise_logger.addHandler(none_handler)
+        access_logger.addHandler(access_handler)
+        root_logger.addHandler(root_handler)
+        for handler in (
+            direct_handler,
+            custom_handler,
+            override_handler,
+            none_handler,
+            timed_handler,
+            frozen_handler,
+            self_copy_handler,
+            fake_pytest_1,
+            fake_pytest_2,
+        ):
+            api_logger.addHandler(handler)
+        rich_logger.addHandler(rich_handler)
+
+        monkeypatch.setattr(
+            sentry_sdk, "get_client", lambda: _FakeSentryClient()
+        )
 
         first_wrapped = hapi._disable_event_loop_traceback_source_reads()
         assert first_wrapped >= 5
 
-        assert fake_pytest_1.formatter is pytest_orig_fmt_1
-        assert fake_pytest_2.formatter is pytest_orig_fmt_2
+        assert fake_pytest_1.formatter is pytest_orig_1
+        assert fake_pytest_2.formatter is pytest_orig_2
         assert not getattr(fake_pytest_1.formatter, "_tortoise_no_source_lines", False)
         assert not getattr(fake_pytest_2.formatter, "_tortoise_no_source_lines", False)
 
-        for h in (uv_handler, custom_handler, override_handler, none_handler, timed_handler):
-            assert getattr(h.formatter, "_tortoise_no_source_lines", False) is True
+        wrapped_handlers = (
+            uv_handler,
+            access_handler,
+            direct_handler,
+            custom_handler,
+            override_handler,
+            none_handler,
+            timed_handler,
+            frozen_handler,
+            self_copy_handler,
+            root_handler,
+            rich_handler,
+            *sentry_handlers,
+        )
+        for handler in wrapped_handlers:
+            assert getattr(handler.formatter, "_tortoise_no_source_lines", False) is True
         if isinstance(logging.lastResort, logging.Handler):
-            assert getattr(logging.lastResort.formatter, "_tortoise_no_source_lines", False) is True
+            assert (
+                getattr(logging.lastResort.formatter, "_tortoise_no_source_lines", False)
+                is True
+            )
+
+        # Copy path preserves types and never mutates the original formatter.
+        assert isinstance(uv_handler.formatter, uvicorn.logging.DefaultFormatter)
+        assert isinstance(access_handler.formatter, uvicorn.logging.AccessFormatter)
+        assert isinstance(direct_handler.formatter, _DirectFormatExceptionFormatter)
+        assert isinstance(frozen_handler.formatter, hapi._NoSourceLinesFormatter)
+        assert isinstance(
+            self_copy_handler.formatter, hapi._NoSourceLinesFormatter
+        )
+        for original in (
+            uv_orig,
+            access_orig,
+            direct_orig,
+            prefix_orig,
+            override_orig,
+            timed_orig,
+            frozen_orig,
+            self_copy_orig,
+            root_orig,
+        ):
+            assert not getattr(original, "_tortoise_no_source_lines", False)
+            assert "formatException" not in original.__dict__
+        assert rich_handler.rich_tracebacks is False
 
         wrapped_uv_fmt = uv_handler.formatter
         second_wrapped = hapi._disable_event_loop_traceback_source_reads()
         assert second_wrapped == 0
         assert uv_handler.formatter is wrapped_uv_fmt
 
-        def _trap(*_args: object, **_kwargs: object) -> None:
-            raise AssertionError("source read attempted during formatException")
-
-        monkeypatch.setattr(linecache, "getline", _trap)
-        monkeypatch.setattr(linecache, "updatecache", _trap)
-        monkeypatch.setattr(tokenize, "open", _trap)
-
-        # Non-vacuity falsifier: unwrapped stdlib Formatter must trigger the trap.
         try:
             _outer_raise()
         except RuntimeError:
             ei = sys.exc_info()
-            with pytest.raises(AssertionError, match="source read attempted"):
-                logging.Formatter().formatException(ei)
 
-            uv_logger.error("Exception in ASGI application", exc_info=True)
-            api_logger.error("api fault", exc_info=True)
-
-            assert wrapped_uv_fmt is not None
-            override_rec = logging.LogRecord(
-                "tortoise.api", logging.ERROR, __file__, 1, "api fault", (), ei
-            )
-            override_direct = override_handler.format(override_rec)
-            if isinstance(logging.lastResort, logging.Handler):
-                last_resort_rec = logging.LogRecord(
-                    "tortoise.api", logging.ERROR, __file__, 1, "fallback fault", (), ei
+        with _trap_source_reads() as calls:
+            uv_handler.handle(
+                logging.LogRecord(
+                    "uvicorn.error",
+                    logging.ERROR,
+                    __file__,
+                    1,
+                    "Exception in ASGI application",
+                    (),
+                    ei,
                 )
-                last_resort_out = logging.lastResort.format(last_resort_rec)
+            )
+            access_handler.handle(
+                logging.LogRecord(
+                    "uvicorn.access",
+                    logging.INFO,
+                    __file__,
+                    1,
+                    '%s "%s %s HTTP/%s" %d',
+                    ("127.0.0.1", "GET", "/", "HTTP/1.1", 200),
+                    ei,
+                )
+            )
+            for handler, msg in (
+                (direct_handler, "direct fault"),
+                (custom_handler, "custom fault"),
+                (override_handler, "override fault"),
+                (none_handler, "none fault"),
+                (timed_handler, "timed fault"),
+                (frozen_handler, "frozen fault"),
+                (self_copy_handler, "selfcopy fault"),
+                (root_handler, "root fault"),
+            ):
+                handler.handle(
+                    logging.LogRecord(
+                        "tortoise.api", logging.ERROR, __file__, 1, msg, (), ei
+                    )
+                )
+            rich_handler.handle(
+                logging.LogRecord(
+                    "fastmcp.test_rich_probe",
+                    logging.ERROR,
+                    __file__,
+                    1,
+                    "rich fault",
+                    (),
+                    ei,
+                )
+            )
+            sentry_outputs = []
+            for sentry_handler in sentry_handlers:
+                formatted = sentry_handler.format(
+                    logging.LogRecord(
+                        "sentry.test", logging.ERROR, __file__, 1, "sentry fault", (), ei
+                    )
+                )
+                sentry_outputs.append(formatted)
+            if isinstance(logging.lastResort, logging.Handler):
+                last_resort_out = logging.lastResort.format(
+                    logging.LogRecord(
+                        "lastresort.test",
+                        logging.ERROR,
+                        __file__,
+                        1,
+                        "lastresort fault",
+                        (),
+                        ei,
+                    )
+                )
             else:
                 last_resort_out = ""
+        assert calls == []
 
         uv_out = buf_uv.getvalue()
         assert "\x1b[" in uv_out
@@ -1395,49 +1933,100 @@ def test_disable_traceback_source_reads_formats_without_linecache_and_preserves_
         ):
             assert expected in uv_out, f"missing {expected!r} in uvicorn output:\n{uv_out}"
 
+        access_out = buf_access.getvalue()
+        assert "ValueError: inner-cause-probe" in access_out
+        assert "RuntimeError: outer-stall-probe" in access_out
+
+        direct_out = buf_direct.getvalue()
+        assert direct_out.startswith("DIRECT<direct fault\nTraceback")
+        assert direct_out.endswith(">\n")
+        assert "ValueError: inner-cause-probe" in direct_out
+        assert "RuntimeError: outer-stall-probe" in direct_out
+
         custom_out = buf_custom.getvalue()
-        assert custom_out.startswith("[CUSTOM] ERROR:api fault\n")
+        assert custom_out.startswith("[CUSTOM] ERROR:custom fault\n")
         assert "ValueError: inner-cause-probe" in custom_out
         assert "RuntimeError: outer-stall-probe" in custom_out
 
-        assert override_direct.startswith("WRAP<api fault\nTraceback")
-        assert override_direct.endswith(">")
-        assert "ValueError: inner-cause-probe" in override_direct
-        assert "RuntimeError: outer-stall-probe" in override_direct
+        override_out = buf_override.getvalue()
+        assert override_out.startswith("WRAP<override fault\nTraceback")
+        assert override_out.endswith(">\n")
+        assert "ValueError: inner-cause-probe" in override_out
+        assert "RuntimeError: outer-stall-probe" in override_out
 
         none_out = buf_none.getvalue()
-        assert none_out.startswith("api fault\nTraceback")
+        assert none_out.startswith("none fault\nTraceback")
         assert "RuntimeError: outer-stall-probe" in none_out
 
         timed_out = buf_timed.getvalue()
-        assert re.match(r"^\d{2}:\d{2}:\d{2} api fault\n", timed_out), timed_out
+        assert re.match(r"^\d{2}:\d{2}:\d{2} timed fault\n", timed_out), timed_out
         assert "RuntimeError: outer-stall-probe" in timed_out
+
+        frozen_out = buf_frozen.getvalue()
+        assert frozen_out.startswith("frozen fault\nTraceback")
+        assert "RuntimeError: outer-stall-probe" in frozen_out
+
+        rich_out = buf_rich.getvalue()
+        assert "ValueError: inner-cause-probe" in rich_out
+        assert "RuntimeError: outer-stall-probe" in rich_out
+
+        self_copy_out = buf_self_copy.getvalue()
+        assert self_copy_out.startswith("selfcopy fault\nTraceback")
+        assert "RuntimeError: outer-stall-probe" in self_copy_out
+
+        root_out = buf_root.getvalue()
+        assert root_out.startswith("root fault\nTraceback")
+        assert "RuntimeError: outer-stall-probe" in root_out
 
         if isinstance(logging.lastResort, logging.Handler):
             assert "ValueError: inner-cause-probe" in last_resort_out
             assert "RuntimeError: outer-stall-probe" in last_resort_out
 
+        for sentry_out in sentry_outputs:
+            assert "ValueError: inner-cause-probe" in sentry_out
+            assert "RuntimeError: outer-stall-probe" in sentry_out
+
         # Defensive fallback: malformed exc_info never raises out of formatException.
-        for bad_ei in (None, (None, None, None), ("bad",), ("not-a-type", "boom", "not-a-tb")):
+        for bad_ei in (
+            None,
+            (None, None, None),
+            ("bad",),
+            ("not-a-type", "boom", "not-a-tb"),
+        ):
             assert isinstance(wrapped_uv_fmt.formatException(bad_ei), str)
     finally:
         uv_logger.removeHandler(uv_handler)
-        for h in (custom_handler, override_handler, none_handler, timed_handler,
-                  fake_pytest_1, fake_pytest_2):
-            api_logger.removeHandler(h)
-        tortoise_logger.removeHandler(none_handler)
-        for h, prev_fmt in saved_formatters:
-            h.setFormatter(prev_fmt)
-        uv_logger.propagate = saved_uv_propagate
-        api_logger.propagate = saved_api_propagate
-        uv_logger.setLevel(saved_uv_level)
-        api_logger.setLevel(saved_api_level)
+        access_logger.removeHandler(access_handler)
+        root_logger.removeHandler(root_handler)
+        for handler in (
+            direct_handler,
+            custom_handler,
+            override_handler,
+            none_handler,
+            timed_handler,
+            frozen_handler,
+            self_copy_handler,
+            fake_pytest_1,
+            fake_pytest_2,
+        ):
+            api_logger.removeHandler(handler)
+        rich_logger.removeHandler(rich_handler)
+        for handler, formatter in saved_sentry_formatters:
+            handler.setFormatter(formatter)
+        _restore_handlers(saved)
+        (
+            uv_logger.propagate,
+            api_logger.propagate,
+            uv_logger.level,
+            api_logger.level,
+            rich_logger.propagate,
+        ) = saved_state
 
 
-def test_hosted_lifespan_disables_traceback_source_reads_on_startup(
+def test_hosted_lifespan_disables_traceback_source_reads_before_and_after_sentry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#16972: hosted _lifespan wires _disable_event_loop_traceback_source_reads at startup."""
+    """#16972: _lifespan wraps hosted handlers before and after Sentry init."""
     import contextlib
     import io
 
@@ -1454,31 +2043,39 @@ def test_hosted_lifespan_disables_traceback_source_reads_on_startup(
         raise _StopAfterStartup
         yield
 
+    saved = _snapshot_handlers()
     uv_logger = logging.getLogger("uvicorn.error")
-    saved_formatters: list[tuple[logging.Handler, logging.Formatter | None]] = []
-    seen_saved: set[int] = set()
-    for lg in (
-        logging.getLogger(),
-        logging.getLogger("uvicorn"),
-        uv_logger,
-        logging.getLogger("uvicorn.access"),
-        logging.getLogger("tortoise"),
-        logging.getLogger("tortoise.api"),
-    ):
-        for h in lg.handlers:
-            if id(h) not in seen_saved:
-                seen_saved.add(id(h))
-                saved_formatters.append((h, h.formatter))
-    if isinstance(logging.lastResort, logging.Handler) and id(logging.lastResort) not in seen_saved:
-        saved_formatters.append((logging.lastResort, logging.lastResort.formatter))
-
     probe_handler = logging.StreamHandler(io.StringIO())
-    probe_handler.setFormatter(uvicorn.logging.DefaultFormatter("%(levelprefix)s %(message)s"))
+    probe_handler.setFormatter(
+        uvicorn.logging.DefaultFormatter("%(levelprefix)s %(message)s")
+    )
     uv_logger.addHandler(probe_handler)
+
+    post_logger = logging.getLogger("tortoise.test_post_sentry_probe")
+    post_logger.propagate = False
+    post_handler = logging.StreamHandler(io.StringIO())
+    post_handler.setFormatter(
+        uvicorn.logging.DefaultFormatter("%(levelprefix)s %(message)s")
+    )
+    saw_pre_wrapped: list[bool] = []
+    saved_post_propagate = post_logger.propagate
+
+    async def _fake_sentry_init() -> bool:
+        saw_pre_wrapped.append(
+            getattr(probe_handler.formatter, "_tortoise_no_source_lines", False)
+        )
+        post_logger.addHandler(post_handler)
+        return True
+
     try:
         monkeypatch.setattr(hapi, "_start_liveness", lambda _app: None)
-        monkeypatch.setattr(consent_mod, "install_shared_consent_jti_store", lambda: None)
-        monkeypatch.setattr(hapi, "mcp_http_app", SimpleNamespace(lifespan=_stop_mcp_lifespan))
+        monkeypatch.setattr(
+            consent_mod, "install_shared_consent_jti_store", lambda: None
+        )
+        monkeypatch.setattr(
+            hapi, "mcp_http_app", SimpleNamespace(lifespan=_stop_mcp_lifespan)
+        )
+        monkeypatch.setattr(tsentry, "init_off_loop", _fake_sentry_init)
         monkeypatch.delenv("SENTRY_DSN", raising=False)
 
         async def _enter_lifespan() -> None:
@@ -1488,11 +2085,18 @@ def test_hosted_lifespan_disables_traceback_source_reads_on_startup(
         with pytest.raises(_StopAfterStartup):
             asyncio.run(_enter_lifespan())
 
-        assert getattr(probe_handler.formatter, "_tortoise_no_source_lines", False) is True
+        assert saw_pre_wrapped == [True]
+        assert (
+            getattr(probe_handler.formatter, "_tortoise_no_source_lines", False) is True
+        )
+        assert (
+            getattr(post_handler.formatter, "_tortoise_no_source_lines", False) is True
+        )
     finally:
+        post_logger.removeHandler(post_handler)
+        post_logger.propagate = saved_post_propagate
         uv_logger.removeHandler(probe_handler)
-        for h, prev_fmt in saved_formatters:
-            h.setFormatter(prev_fmt)
+        _restore_handlers(saved)
 
     tree = ast.parse(Path(hapi.__file__).resolve().read_text(encoding="utf-8"))
     lifespan_fn = next(
@@ -1500,13 +2104,26 @@ def test_hosted_lifespan_disables_traceback_source_reads_on_startup(
         for node in ast.walk(tree)
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "_lifespan"
     )
-    calls = [
+    calls = sorted(
+        (
+            node
+            for node in ast.walk(lifespan_fn)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_disable_event_loop_traceback_source_reads"
+        ),
+        key=lambda node: (node.lineno, node.col_offset),
+    )
+    assert len(calls) == 2, (
+        "expected exactly two _disable_event_loop_traceback_source_reads() calls in _lifespan"
+    )
+    sentry_calls = [
         node
         for node in ast.walk(lifespan_fn)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == "_disable_event_loop_traceback_source_reads"
+        and node.func.id == "_sentry_init"
     ]
-    assert len(calls) == 1, (
-        "expected exactly one _disable_event_loop_traceback_source_reads() call in _lifespan"
-    )
+    assert len(sentry_calls) == 1
+    sentry_line = sentry_calls[0].lineno
+    assert calls[0].lineno < sentry_line < calls[1].lineno
