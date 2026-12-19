@@ -1076,7 +1076,16 @@ def _build_master_from_brief(brief: dict,
     5 of 45 gold CLAIMS labelled ``dev:architectureDoc``). They remain kinds:
     ``master_kind_forms`` reads the new section, so the minted-kind gate is
     unchanged in width."""
-    objects = {k: _desc(brief, k) for k in CORE_OBJECT_KEYS}
+    # #16895: deprecated core Object kinds (``core:tag``, ``core:user``) stay in
+    # ``CORE_OBJECT_KEYS`` for the §5 three-way diff and historical reads, but
+    # leave the active extraction chooser menus so extractors stop minting them.
+    from tortoise.skos_type_seeder import deprecated_core_object_slugs
+    _deprecated_core_objects = deprecated_core_object_slugs()
+    objects = {
+        k: _desc(brief, k)
+        for k in CORE_OBJECT_KEYS
+        if k not in _deprecated_core_objects
+    }
     pack_kinds = {}
     # #2818: the per-kind value-field declarations, kept in a SEPARATE section
     # rather than folded into ``pack_kinds``' string values — every existing
@@ -1092,6 +1101,8 @@ def _build_master_from_brief(brief: dict,
     from tortoise.value_extractor import RESERVED_BRIEF_KEYS
     for k in brief:
         if k in RESERVED_BRIEF_KEYS:
+            continue
+        if k in _deprecated_core_objects:
             continue
         if k in CORE_OBJECT_KEYS or k.startswith("core:"):
             objects.setdefault(k, _desc(brief, k))
@@ -1377,9 +1388,12 @@ _PACK_TRIGGERS = {
                  "gross margin", "profit margin", "operating margin",
                  "cash flow", "revenue forecast", "financial forecast",
                  "cash flow forecast", "pricing strategy", "pricing model"),
+    # #16895: keep `gtm:` trigger phrases specific — never a bare `sales` (it
+    # substring-matches "wholesale" and vendor names), mirroring #16871.
     "gtm:": ("go-to-market", "go to market", "gtm", "sales deal",
               "sales pipeline", "sales quota", "sales team", "sales call",
-              "win rate", "ideal customer profile", "commercial deal"),
+              "sales cycle", "sales motion", "win rate",
+              "ideal customer profile", "commercial deal"),
     "agent-ops:": ("standard operating", "protocol", "token acknowledgement",
                     "destructive action", "policy", "standing rule"),
     # NOTE (#2031): the legacy "epistemic-team:" entry was removed — it

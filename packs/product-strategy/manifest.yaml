@@ -68,7 +68,11 @@ ontology:
     prefLabel: Customer
     definition: An organization or person who buys or uses the product
     scopeNote: Actor/party under core:subjectTypes (core:Subject), distinct from market-segmentation grouping
-      product-strategy:customerSegment.
+      product-strategy:customerSegment. Represents a level-2 material commercial party — an external
+      Account / Company — linked to its external System-of-Record record via externalIds; epistemically
+      material named stakeholders map to core:naturalPerson / core:role (:Subject) linked via externalIds,
+      while bulk individual end-users, contacts, and leads stay in external systems of record and are
+      never materialized as individual nodes here.
     broader:
     - core:Subject
     behavior:
@@ -90,6 +94,10 @@ ontology:
     - segment
     - target market
     definition: A group of customers with shared needs the product targets
+    scopeNote: A level-1 market / demand grouping (External Segment / List) that external system-of-record
+      lists map onto; bulk individual end-users, contacts, and leads stay in external systems of record
+      and are referenced at the aggregate level via :Source provenance anchors and
+      :Event -> aboutObject -> :Indicator readings, never materialized as individual nodes here.
     broader:
     - core:Object
     behavior:
@@ -511,8 +519,14 @@ ontology:
     enforcement: warn
   memory_granularity: 'Durable: the productDelivery chain itself — which JTBDs/use-cases/features are
     being pursued, the chosen vs rejected options at each step, and the reasoning (what supports, undermines,
-    tempers each choice). A customer / competitor / market fact is durable if it changes a decision. Ephemeral:
-    ticket status, sprint mechanics, meeting logistics.'
+    tempers each choice). A customer / competitor / market fact is durable if it changes a decision, along
+    with the external System-of-Record mapping boundary — level-1 market / demand groupings map to
+    product-strategy:customerSegment or product-strategy:market, level-2 Accounts / Companies map to
+    product-strategy:customer, Deals / Opportunities map to gtm:deal, and material named stakeholders map
+    to core:naturalPerson / core:role, all linked via externalIds. Ephemeral: ticket status, sprint
+    mechanics, meeting logistics, and bulk individual end-users / leads / contact rows — those stay in
+    external systems of record and are referenced only via :Source provenance anchors and Indicator
+    readings.'
 extraction:
   active: true
   sourceTypes:
