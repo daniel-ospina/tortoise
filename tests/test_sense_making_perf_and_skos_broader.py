@@ -12,8 +12,10 @@ from tortoise.sense_making import (
     _batch_compute_spine_grounding,
     _batch_work_children,
     _cascade_children_step,
+    _collect_related_decisions,
     _spine_kind_priority,
     business_spine_projection,
+    entity_neighborhood_projection,
     focus_bar_options,
     goal_cascade_projection,
     work_cascade_projection,
@@ -371,3 +373,126 @@ def test_pack_manifest_gaps_and_finance_product_strategy_relations() -> None:
         "produces", "product-strategy:product", "finance:revenueStream",
         from_label="Object", to_label="Object",
     ).outcome == ACCEPT
+
+
+def test_target_quantity_and_dynamic_skos_values_survive_scalar_projection(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        goal = sdk.create_entity(
+            "object", "Fast Query Latency", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        ind = sdk.create_entity(
+            "object", "P95 Latency", objectKind="core:indicator", status="live"
+        )["node"]["id"]
+        target = sdk.create_entity(
+            "object", "Under 150ms", objectKind="core:target", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "MATCH (t:Object {id:$tid}) "
+            "SET t.quantityMinor = 150, t.quantityExponent = 0, t.unit = 'ms', "
+            "t.comparator = '<=', t.embedding = [0.5, 0.6]",
+            {"tid": target},
+        )
+        sdk.link_entities("measuredBy", goal, ind)
+        sdk.link_entities("hasTarget", ind, target)
+
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+        cascade = goal_cascade_projection(sdk, goal, depth=1)
+        assert all(not _COALESCE_IN.search(q) for q in recorder.queries)
+        assert any("quantityMinor: t.quantityMinor" in q for q in recorder.queries)
+
+        indicators = cascade.get("indicators") or []
+        assert indicators, "goal cascade must include measuredBy indicator"
+        targets = indicators[0].get("targets") or []
+        assert targets, "indicator must include hasTarget target"
+        assert targets[0]["id"] == target
+        assert targets[0]["quantity"] == 150.0
+        assert "embedding" not in targets[0]
+
+        # SKOS behavior.values fields (e.g. portfolio:allocationTarget -> targetPct)
+        # also survive scalar projection through _ro_resolve_entity -> _model_project_node.
+        _write(
+            sdk,
+            "CREATE (n:Object {id:'obj_alloc_target', name:'Core Equity Weight', "
+            "objectKind:'portfolio:allocationTarget', status:'live', targetPct:25, "
+            "embedding:[0.1, 0.2]})",
+        )
+        nbr = entity_neighborhood_projection(sdk, "obj_alloc_target")
+        focal = nbr["entity"]
+        assert focal["id"] == "obj_alloc_target"
+        assert focal.get("values", {}).get("Target Pct") == 25
+        assert "embedding" not in focal
+    finally:
+        sdk.close()
+
+
+def test_event_id_parents_and_related_decisions_survive_indexed_arms(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        epic = sdk.create_entity(
+            "object", "Event-Backed Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (ev:Event {eventId:'ev_work_parent_01', name:'Launch Milestone', "
+            "eventKind:'core:milestone', status:'live'})",
+        )
+        _write(
+            sdk,
+            "MATCH (c:Object {id:$eid}), (ev:Event {eventId:'ev_work_parent_01'}) "
+            "CREATE (c)-[:addresses]->(ev)",
+            {"eid": epic},
+        )
+        _write(
+            sdk,
+            "CREATE (dec:Event {eventId:'ev_dec_01', name:'Approve Launch', "
+            "eventKind:'core:decision', status:'live'}) "
+            "WITH dec "
+            "MATCH (ev:Event {eventId:'ev_work_parent_01'}) "
+            "CREATE (ev)-[:consideredIn]->(dec)",
+        )
+
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+
+        children = _batch_work_children(
+            proj.g,
+            ["ev_work_parent_01"],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        assert [c["child_id"] for c in children.get("ev_work_parent_01", [])] == [epic]
+
+        lazy = work_cascade_projection(sdk, parent_id="ev_work_parent_01")
+        assert [item["id"] for item in lazy["items"]] == [epic]
+
+        related = _collect_related_decisions(proj.g, ["ev_work_parent_01"])
+        assert any(d["decision_id"] == "ev_dec_01" for d in related)
+        _assert_indexed_scalar_queries(recorder.queries)
+    finally:
+        sdk.close()
+
+
+def test_focus_bar_product_tie_break_is_deterministic_by_id(sdk_factory) -> None:
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (a:Object {id:'prod_z', name:'Same Product', "
+            "objectKind:'product-strategy:product', status:'live'}) "
+            "CREATE (b:Object {id:'prod_a', name:'Same Product', "
+            "objectKind:'product-strategy:product', status:'live'})",
+        )
+        opts = focus_bar_options(sdk, limit=10)
+        same_ids = [p["id"] for p in opts["products"] if p["label"] == "Same Product"]
+        assert same_ids == ["prod_a", "prod_z"]
+    finally:
+        sdk.close()
