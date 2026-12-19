@@ -2859,7 +2859,7 @@ def _enforce_each_dimension(
             except Exception:
                 _logger.warning(
                     "background eviction scheduling failed "
-                    "(dimension=%s team=%s used=%s) — write proceeds",
+                    "(dimension=%s team=%s used=%s) — continuing allowance check",
                     dim.dimension, org_id, used, exc_info=True)
         if used >= refuse_at:
             note = f" ({reading.note})" if reading.note else ""

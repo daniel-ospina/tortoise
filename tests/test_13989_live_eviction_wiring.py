@@ -2827,10 +2827,21 @@ def test_detached_bg_pass_evicts_when_cold_measure_exceeds_sync_4s_budget(
     assert graph.deleted == []
 
     # 2. Detached background pass runs right away (t=4.2s, well inside the 30s
-    # sync cooldown) with the 30s detached budget and deletes the cold nodes.
+    # sync cooldown) with the 30s detached budget and DEFAULT_BG_PASSES (20),
+    # and deletes the cold nodes.
+    seen_max_passes: list[int] = []
+    real_make_room = pe.make_room
+
+    def _spy_make_room(*args, **kwargs):
+        seen_max_passes.append(kwargs["max_passes"])
+        return real_make_room(*args, **kwargs)
+
+    monkeypatch.setattr(pe, "make_room", _spy_make_room)
+
     bg_moved = pe._run_org_bounded_pass(
         wiring["sdk"], org_id=ORG, allowance_mb=70.0, stop_mb=105.0)
     assert bg_moved is True
+    assert seen_max_passes == [pe.DEFAULT_BG_PASSES]
     assert {"cold1", "cold2", "cold3", "cold4", "cold5"} <= set(graph.deleted)
     assert "hot" not in graph.deleted
     assert "pinned" not in graph.deleted
