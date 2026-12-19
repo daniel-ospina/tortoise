@@ -187,6 +187,7 @@ import warnings
 import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -2434,14 +2435,249 @@ def run_s1(model, transcript: str, *,
 
 
 # ── The chunker + compiler (design doc §2) ─────────────────────────────────
+#
+# #16916: token-budget sizing replaces the fixed 50-EDU / 6,000-char caps.
+# A turn/char count bounds neither the model input nor the output: dense
+# code/JSON/CJK overflows it and 50 short conversational turns under-fill it.
+# Sizing is mechanical (S0, EXTRACTOR-V4-ARCHITECTURE.md §4.1) and changes no
+# fact granularity or epistemic atomicity (§7).
 
-def chunk_transcript(edus: list[dict], target: int = 50) -> list[list[dict]]:
-    """Split the EDU stream into bounded contiguous segments (design doc:
-    40-60 EDUs per chunk). Each segment runs S1 independently, then the
-    compiler stitches them."""
-    if target < 1:
-        raise ValueError("target chunk size must be >= 1")
-    return [edus[i:i + target] for i in range(0, len(edus), target)]
+#: Conservative offline token estimate. Over-counting is deliberate — the real
+#: tokenizer is vendor-side, and a budget expressed in these estimates can
+#: never overflow a provider context. ASCII text ~4 chars/token; ASCII
+#: punctuation ~1 token each (dense JSON/code); non-ASCII codepoints ~2 tokens
+#: each (CJK/emoji).
+_ASCII_PUNCT_RE = re.compile(r"[!-/:-@\[-`{-~]")
+
+
+def _chunk_token_estimate(text: str) -> int:
+    """Estimate tokens for a chunk bound — conservative and auditable."""
+    if not text:
+        return 0
+    non_ascii = len(text) - len(text.encode("ascii", "ignore"))
+    ascii_chars = len(text) - non_ascii
+    punctuation = len(_ASCII_PUNCT_RE.findall(text))
+    plain = max(0, ascii_chars - punctuation)
+    return max(1, math.ceil(plain / 4) + punctuation + (non_ascii * 2))
+
+
+_CHUNK_TOKEN_BUDGET_DEFAULT = 4000
+_CHUNK_MIN_TURNS_DEFAULT = 3
+_CHUNK_MAX_TURNS_DEFAULT = 50
+_DOCUMENT_PIECE_TOKENS_DEFAULT = 1500
+_CHUNK_TOKENS_RANGE = (64, 200_000)
+_DOCUMENT_PIECE_TOKENS_RANGE = (125, 200_000)
+_TURN_GUARDRAIL_RANGE = (1, 10_000)
+
+
+@dataclass(frozen=True)
+class _ChunkBudgetConfig:
+    """Resolved chunk sizing bounds — direct attribute access, fail-loud."""
+
+    chunk_tokens: int
+    min_turns: int
+    max_turns: int
+    document_piece_tokens: int
+
+
+def _fail_loud_env_int(name: str, default: int, lo: int, hi: int) -> int:
+    """Read an integer budget knob off the environment, FAIL-LOUD.
+
+    A malformed or out-of-range chunking knob raises instead of silently
+    falling back to a default: the resolved-config contract Hindsight's
+    ``test_retain_chunking_config_access`` establishes is direct access that
+    raises, never ``getattr(..., default)`` swallowing the error.
+    """
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise ValueError(
+            f"{name}={raw!r} is not an integer — refusing to fall back to "
+            f"the default {default}") from None
+    if not lo <= value <= hi:
+        raise ValueError(f"{name}={value} is outside [{lo}..{hi}]")
+    return value
+
+
+def _chunk_budget_config() -> _ChunkBudgetConfig:
+    """Resolve the chunk budget config; every invalid value raises."""
+    cfg = _ChunkBudgetConfig(
+        chunk_tokens=_fail_loud_env_int(
+            "TORTOISE_EXTRACTOR_CHUNK_TOKENS", _CHUNK_TOKEN_BUDGET_DEFAULT,
+            *_CHUNK_TOKENS_RANGE),
+        min_turns=_fail_loud_env_int(
+            "TORTOISE_EXTRACTOR_CHUNK_MIN_TURNS", _CHUNK_MIN_TURNS_DEFAULT,
+            *_TURN_GUARDRAIL_RANGE),
+        max_turns=_fail_loud_env_int(
+            "TORTOISE_EXTRACTOR_CHUNK_MAX_TURNS", _CHUNK_MAX_TURNS_DEFAULT,
+            *_TURN_GUARDRAIL_RANGE),
+        document_piece_tokens=_fail_loud_env_int(
+            "TORTOISE_EXTRACTOR_DOCUMENT_PIECE_TOKENS",
+            _DOCUMENT_PIECE_TOKENS_DEFAULT,
+            *_DOCUMENT_PIECE_TOKENS_RANGE),
+    )
+    if cfg.min_turns > cfg.max_turns:
+        raise ValueError(
+            f"TORTOISE_EXTRACTOR_CHUNK_MIN_TURNS={cfg.min_turns} > "
+            f"TORTOISE_EXTRACTOR_CHUNK_MAX_TURNS={cfg.max_turns}")
+    return cfg
+
+
+def _validated_budget(value: int | None, default: int, *, name: str,
+                      lo: int, hi: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    if not lo <= value <= hi:
+        raise ValueError(f"{name}={value} is outside [{lo}..{hi}]")
+    return value
+
+
+def _split_text_to_token_budget(text: str, max_tokens: int) -> list[str]:
+    """Cut ``text`` into contiguous parts each <= ``max_tokens``, no discard.
+
+    Prefers a newline/whitespace boundary inside the fitting prefix so code or
+    JSON lines are not split mid-token; falls back to a hard character cut.
+    Only the passed text is touched — callers use this to isolate ONE oversized
+    turn without rewriting any other turn.
+    """
+    if not text:
+        return []
+    if max_tokens < 2:
+        max_tokens = 2  # a single non-ASCII codepoint estimates at 2 tokens
+    parts: list[str] = []
+    rest = text
+    while rest:
+        if _chunk_token_estimate(rest) <= max_tokens:
+            parts.append(rest)
+            break
+        lo, hi = 1, len(rest)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _chunk_token_estimate(rest[:mid]) <= max_tokens:
+                lo = mid
+            else:
+                hi = mid - 1
+        cut = lo
+        floor = max(1, cut - max(1, cut // 3))
+        window = rest[floor:cut]
+        nl = window.rfind("\n")
+        if nl != -1:
+            cut = floor + nl + 1
+        else:
+            ws = max(window.rfind(" "), window.rfind("\t"))
+            if ws != -1:
+                cut = floor + ws + 1
+        parts.append(rest[:cut])
+        rest = rest[cut:]
+    return parts
+
+
+def _edu_budget_tokens(edu: dict) -> int:
+    return _chunk_token_estimate(
+        f"{edu.get('index')}: {edu.get('role')}: {edu.get('text') or ''}")
+
+
+def _split_oversized_edus(edus: list[dict], max_tokens: int) -> list[dict]:
+    """Split ONLY an oversized turn's own text into budget-sized parts.
+
+    Delta-only safety (matching ``capture_spool``'s refusal to truncate stored
+    turns when an appended snapshot is oversized): no other turn is dropped,
+    shortened or rewritten; the oversized turn's parts keep the same
+    ``index``/``role`` and every character in original order.
+    """
+    units: list[dict] = []
+    for edu in edus:
+        text = str(edu.get("text") or "")
+        if not text or _edu_budget_tokens(edu) <= max_tokens:
+            units.append(edu)
+            continue
+        overhead = _chunk_token_estimate(
+            f"{edu.get('index')}: {edu.get('role')}: ")
+        text_budget = max(2, max_tokens - overhead - 2)
+        for part in _split_text_to_token_budget(text, text_budget):
+            units.append({**edu, "text": part})
+    return units
+
+
+def _pack_token_chunks(units: list[dict], max_tokens: int,
+                       min_turns: int, max_turns: int) -> list[list[dict]]:
+    """Pack units into contiguous chunks under the token + turn guardrails."""
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    current_tokens = 0
+    for unit in units:
+        ut = _edu_budget_tokens(unit)
+        if current and (len(current) >= max_turns
+                        or current_tokens + ut > max_tokens):
+            chunks.append(current)
+            current = []
+            current_tokens = 0
+        current.append(unit)
+        current_tokens += ut
+    if current:
+        chunks.append(current)
+    # MIN-TURN guardrail: a tiny tail is rebalanced from the previous chunk or
+    # merged into it, but never past the token budget (an oversized turn's
+    # parts stay isolated; earlier turns are never altered to make room).
+    if len(chunks) >= 2 and len(chunks[-1]) < min_turns:
+        tail = chunks[-1]
+        prev = chunks[-2]
+        tail_tokens = sum(_edu_budget_tokens(u) for u in tail)
+        while len(tail) < min_turns and len(prev) > min_turns:
+            cand = _edu_budget_tokens(prev[-1])
+            if tail_tokens + cand > max_tokens:
+                break
+            tail.insert(0, prev.pop())
+            tail_tokens += cand
+        if len(tail) < min_turns:
+            merged = tail_tokens + sum(_edu_budget_tokens(u) for u in prev)
+            if merged <= max_tokens:
+                prev.extend(tail)
+                chunks.pop()
+    return chunks
+
+
+def chunk_transcript(edus: list[dict], target: int | None = None, *,
+                     token_budget: int | None = None,
+                     min_turns: int | None = None,
+                     max_turns: int | None = None) -> list[list[dict]]:
+    """Split the EDU stream into token-budgeted contiguous segments.
+
+    The primary bound is ``token_budget`` (default: the fail-loud config,
+    4,000 estimated tokens). ``min_turns`` / ``max_turns`` are turn
+    guardrails: a tiny tail is rebalanced or merged when the budget allows,
+    and no chunk exceeds ``max_turns`` except a min-turn merge that still fits
+    the token budget. ``target`` is the legacy alias for ``max_turns``.
+
+    An oversized single turn is cut within itself (zero discard, same turn
+    index) so it never drops or rewrites any other turn.
+    """
+    cfg = _chunk_budget_config()
+    budget = _validated_budget(
+        token_budget, cfg.chunk_tokens, name="token_budget",
+        lo=_CHUNK_TOKENS_RANGE[0], hi=_CHUNK_TOKENS_RANGE[1])
+    if target is not None and max_turns is not None:
+        raise ValueError("pass either target or max_turns, not both")
+    legacy_max = target if target is not None else max_turns
+    if legacy_max is not None:
+        if isinstance(legacy_max, bool) or not isinstance(legacy_max, int) \
+                or legacy_max < 1:
+            raise ValueError("target chunk size must be >= 1")
+        eff_max = legacy_max
+    else:
+        eff_max = cfg.max_turns
+    eff_min = cfg.min_turns if min_turns is None else min_turns
+    if isinstance(eff_min, bool) or not isinstance(eff_min, int) \
+            or eff_min < 1:
+        raise ValueError("min_turns must be >= 1")
+    eff_min = min(eff_min, eff_max)
+    units = _split_oversized_edus(edus, budget)
+    return _pack_token_chunks(units, budget, eff_min, eff_max)
 
 
 def _edus_to_text(edus: list[dict]) -> str:
@@ -6573,15 +6809,19 @@ _DOCUMENT_PIECE_BOUNDARY = re.compile(r"\r?\n(?=#{1,6}[ \t])|\r?\n\r?\n")
 _DOCUMENT_HEADING_ONLY = re.compile(r"\A#{1,6}[ \t][^\r\n]*(?:\r?\n)*\Z")
 
 #: The sections one piece's S2 output contributes to the merge, in order.
-def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
-    """Cut a document into length-bounded pieces at STRUCTURAL boundaries.
+def _split_document_pieces(text: str, max_chars: int | None = None, *,
+                           max_tokens: int | None = None) -> list[str]:
+    """Cut a document into bounded pieces at STRUCTURAL boundaries.
 
     Splitting at markdown headings / paragraph breaks keeps each piece a
     coherent unit of the document (a section, a paragraph) instead of a slice
-    through the middle of an argument, and the length bound is what lets each
-    piece fit one S2 call. A single block that is itself over the bound (one
-    enormous paragraph, a pasted table) is hard-sliced at `max_chars` — the
-    remaining option once no boundary is left, and still lossless.
+    through the middle of an argument, and the bound is what lets each piece
+    fit one S2 call. Default (#16916) is a TOKEN budget (from the fail-loud
+    config, 1,500 estimated tokens) so dense code/JSON/CJK cannot overflow the
+    call; an explicit ``max_chars`` keeps the legacy character bound. A single
+    block that is itself over the bound (one enormous paragraph, a pasted
+    table) is hard-sliced — the remaining option once no boundary is left, and
+    still lossless.
 
     **Zero discard:** every character of the input appears in exactly one piece,
     in original order (`"".join(result) == text`). Only empty/whitespace-only
@@ -6589,7 +6829,18 @@ def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
     """
     if not text or not text.strip():
         return []
-    max_chars = max(1, int(max_chars))
+    if max_chars is not None and max_tokens is not None:
+        raise ValueError("pass either max_chars or max_tokens, not both")
+    if max_chars is not None:
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) \
+                or max_chars < 1:
+            raise ValueError("max_chars must be an integer >= 1")
+    else:
+        cfg = _chunk_budget_config()
+        token_budget = _validated_budget(
+            max_tokens, cfg.document_piece_tokens, name="max_tokens",
+            lo=_DOCUMENT_PIECE_TOKENS_RANGE[0],
+            hi=_DOCUMENT_PIECE_TOKENS_RANGE[1])
     # 1. cut into blocks at a heading start or a paragraph break, separator
     #    kept on the earlier block (so nothing is re-joined or re-normalised).
     blocks: list[str] = []
@@ -6614,19 +6865,38 @@ def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
     pieces: list[str] = []
     current = ""
     for block in titled:
-        while len(block) > max_chars:
-            if current:
-                pieces.append(current)
-                current = ""
-            pieces.append(block[:max_chars])
-            block = block[max_chars:]
         if not block:
             continue
-        if current and len(current) + len(block) > max_chars:
-            pieces.append(current)
-            current = block
+        if max_chars is not None:
+            while len(block) > max_chars:
+                if current:
+                    pieces.append(current)
+                    current = ""
+                pieces.append(block[:max_chars])
+                block = block[max_chars:]
+            if not block:
+                continue
+            if current and len(current) + len(block) > max_chars:
+                pieces.append(current)
+                current = block
+            else:
+                current += block
         else:
-            current += block
+            if _chunk_token_estimate(block) > token_budget:
+                if current:
+                    pieces.append(current)
+                    current = ""
+                parts = _split_text_to_token_budget(block, token_budget)
+                pieces.extend(parts[:-1])
+                block = parts[-1] if parts else ""
+                if not block:
+                    continue
+            if current and (_chunk_token_estimate(current)
+                            + _chunk_token_estimate(block) > token_budget):
+                pieces.append(current)
+                current = block
+            else:
+                current += block
     if current:
         pieces.append(current)
     return pieces
@@ -21218,13 +21488,16 @@ def _ground_model_containment_proposals(
 
 
 def extract_session_v2(model, conversation: list[dict], *, sdk=None,
-                       session_id: str | None = None, chunk_size: int = 50,
+                       session_id: str | None = None,
+                       chunk_size: int | None = None,
+                       chunk_tokens: int | None = None,
                        master: dict | None = None,
                        session_date: str | None = None,
                        kind_classifier=None,
                        vet_arbiter=None,
                        extract_mode: str = "session",
-                       piece_chars: int = 6000,
+                       piece_chars: int | None = None,
+                       piece_tokens: int | None = None,
                        source_url: str | None = None) -> dict:
     """The v2 production entry: conversation → S1 (chunked+compiled) → S2 →
     S3 (real-backend search) → S4 (gap review) → S5 (embed execution).
@@ -21235,7 +21508,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     * ``"session"`` (the default, and every existing caller) — S1 narrates the
       turns, S2 maps the narrative, S4 gap-reviews it against that narrative.
     * ``"document"`` — a prose document is CUT at structural boundaries into
-      length-bounded pieces (``piece_chars``, floor 500), each piece is mapped
+      token-budgeted pieces (``piece_tokens``, or the fail-loud config
+      default; legacy ``piece_chars`` still accepted, floor 500), each piece is mapped
       by S2 DIRECTLY (no S1 narrative, so no lossy summarisation of the durable
       rules the document states), and the pieces' emit lists are merged with a
       repeated entity folded onto one row that keeps its richest ``note``. S1
@@ -21248,6 +21522,15 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     The mode is validated before any work: an unknown ``extract_mode`` or a
     ``piece_chars`` below 500 (a piece that small cannot carry a complete rule)
     raises ``ValueError``, so a caller cannot silently get the wrong front.
+
+    #16916: both fronts size by TOKEN budget, not fixed counts. Session S1
+    chunks use ``chunk_tokens`` (default from the fail-loud config, 4,000
+    estimated tokens) with ``min_turns``/``max_turns`` guardrails; legacy
+    ``chunk_size`` is accepted as a ``max_turns`` override. Document pieces
+    use ``piece_tokens`` (default 1,500). Config access is fail-loud: an
+    invalid/out-of-range knob raises ``ValueError`` rather than silently
+    falling back. An oversized single turn is split within itself (zero
+    discard) so no other turn is altered.
 
     ``vet_arbiter`` (#5005) is the injected S2.2 VET arbiter seam — the
     decision-only model that answers *"should this candidate exist at all?"*.
@@ -21320,11 +21603,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         raise ValueError(
             "extract_mode must be 'session' or 'document', not "
             f"{extract_mode!r}")
-    if piece_chars < 500:
+    if piece_chars is not None and piece_chars < 500:
         raise ValueError(
             f"piece_chars must be >= 500, not {piece_chars!r} — a smaller piece "
             "cannot carry a complete rule, so the document would be mapped in "
             "fragments")
+    if piece_chars is not None and piece_tokens is not None:
+        raise ValueError(
+            "pass either piece_chars or piece_tokens, not both")
 
     session_id = session_id or mint_session_id()
     errors: list[str] = []
@@ -21446,14 +21732,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     if extract_mode == "document":
         arm = _document_arm(
             model, edus, master=master, session_date=session_date,
-            piece_chars=piece_chars, classify_later=classify_later,
+            piece_chars=piece_chars, piece_tokens=piece_tokens,
+            classify_later=classify_later,
             vet_enabled=vet_enabled, vet_arbiter=vet_arbiter,
             llm_stats=llm_stats, recovery_stats=recovery_stats,
             errors=errors, error_census=error_census)
     else:
         arm = _arm_extract(model, edus, master=master,
                            session_date=session_date,
-                           chunk_size=chunk_size, classify_later=classify_later,
+                           chunk_size=chunk_size, chunk_tokens=chunk_tokens,
+                           classify_later=classify_later,
                            vet_enabled=vet_enabled, vet_arbiter=vet_arbiter,
                            llm_stats=llm_stats, recovery_stats=recovery_stats,
                            errors=errors, error_census=error_census)
@@ -21518,6 +21806,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             second = _arm_extract(model, edus, master=master,
                                  session_date=session_date,
                                  chunk_size=chunk_size,
+                                 chunk_tokens=chunk_tokens,
                                  classify_later=classify_later,
                                  vet_enabled=vet_enabled,
                                  vet_arbiter=vet_arbiter, emphasis=emphasis,
@@ -25985,7 +26274,7 @@ def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter,
 def _arm_extract(model, edus, *, master, session_date, chunk_size,
                  classify_later, vet_enabled, vet_arbiter=None,
                  emphasis: str | None = None, llm_stats, recovery_stats,
-                 errors, error_census) -> dict:
+                 errors, error_census, chunk_tokens: int | None = None) -> dict:
     """One arm of the pre-S3 pipeline: S1 (chunked+compiled) → S2 → S2.2 → VET.
 
     #11002: this is `extract_session_v2`'s former inline prefix, lifted into a
@@ -26001,7 +26290,8 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
     # M3 (#1524, D3): each chunk's per-call stats (attempts/retries/truncated)
     # roll into ``llm_stats``; a chunk that exhausts retries (or hits a fatal
     # 4xx) bumps ``error_census`` with its class.
-    chunks = chunk_transcript(edus, target=chunk_size)
+    chunks = chunk_transcript(edus, target=chunk_size,
+                              token_budget=chunk_tokens)
     chunk_stories: list[str] = []
     failed_chunks = 0
     for chunk in chunks:
@@ -26087,7 +26377,8 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
 
 def _document_arm(model, edus, *, master, session_date, piece_chars,
                   classify_later, vet_enabled, vet_arbiter, llm_stats,
-                  recovery_stats, errors, error_census) -> dict:
+                  recovery_stats, errors, error_census,
+                  piece_tokens: int | None = None) -> dict:
     """The document-mode arm: length-bounded PIECES → S2 per piece → ONE list.
 
     #14936. A document has no turns to chunk (`chunk_transcript` counts EDUs, and
@@ -26117,7 +26408,10 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     document itself, which routinely exceeds one S4 call's context.
     """
     full_text = "\n".join(e["text"] for e in edus if e.get("text"))
-    pieces = _split_document_pieces(full_text, max_chars=piece_chars)
+    if piece_chars is not None:
+        pieces = _split_document_pieces(full_text, max_chars=piece_chars)
+    else:
+        pieces = _split_document_pieces(full_text, max_tokens=piece_tokens)
     piece_embeds: list[dict] = []
     pieces_raised = 0
     pieces_failed = 0
