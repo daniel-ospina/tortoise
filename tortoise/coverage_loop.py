@@ -382,7 +382,7 @@ def facet_census(proj: Any, query: str, *,
             "         WHEN p.sessionId IS NOT NULL AND p.sessionId <> '' THEN p.sessionId "
             "         WHEN p.session_id IS NOT NULL AND p.session_id <> '' THEN p.session_id "
             "         ELSE coalesce(sess.id, '') END), "
-            "       collect(coalesce(p.search_keys, ''))",
+            "       collect(DISTINCT coalesce(p.search_keys, ''))",
             params={"ids": anchor_ids},
         ).result_set
     except Exception:  # noqa: BLE001, RUF100

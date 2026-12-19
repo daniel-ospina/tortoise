@@ -228,8 +228,8 @@ from .session_projection import SESSION_READ_FIELDS  # noqa: F401
 # module as the projection it is a field of, so the SDK read and the hosted
 # reads cannot disagree about one session's status.
 from .session_projection import session_extraction_status
-from .retrieval import (DEFAULT_POOL_SIZE, _safe_session_tag,
-                        is_turn_echo_row, resolve_pool_size)
+from .retrieval import (DEFAULT_MAX_CHUNKS_PER_SESSION, DEFAULT_POOL_SIZE,
+                        _safe_session_tag, is_turn_echo_row, resolve_pool_size)
 from . import monitoring
 # #4489: the read funnel's retrieval meter. ``metered_query`` wraps
 # ``tortoise_fts_query`` so ONE product read notes ONE query and its wall time
@@ -60108,7 +60108,8 @@ class TortoiseSDK:
         `claim_class`, `exclude_status`, `exclude_turn_echo_session`, `graph_ranker`,
         `structural_kind`, `structural_hops`, `pool_size`, `fusion_weights`,
         `fusion_k`, `recency_field`, `recency_boost`, `query_date`, `time_aware`,
-        `keep_numeric`, `search_keys_prf`, `entity_key_expansion` and `w4_enrich`
+        `keep_numeric`, `search_keys_prf`, `entity_key_expansion`, `w4_enrich`,
+        `coverage_loop` and `temporal_leg`
         (`exclude_turn_echo_session` would have returned rows the caller asked to
         exclude, in silence — the failure the sentence above cites). A new
         retrieval keyword must be classified in that list, because the list IS the
@@ -60441,7 +60442,8 @@ class TortoiseSDK:
         # listed (#13416 review F4: ``structural_hops``/``structural_kind``/
         # ``graph_ranker``/``pool_size``/``fusion_*``/``recency_*``/``query_date``/
         # ``time_aware``/``keep_numeric``/``search_keys_prf``/
-        # ``entity_key_expansion``/``w4_enrich`` were dropped in silence).
+        # ``entity_key_expansion``/``w4_enrich``/``coverage_loop``/
+        # ``temporal_leg`` were dropped in silence).
         # ⛔ ``include_terminal`` is deliberately NOT refused and is the ONE
         # exception, by construction rather than by omission: the ended population
         # is already the terminal one, so the flag can neither add nor remove a
@@ -60486,6 +60488,8 @@ class TortoiseSDK:
                     ("search_keys_prf", bool(search_keys_prf)),
                     ("entity_key_expansion", bool(entity_key_expansion)),
                     ("w4_enrich", w4_enrich is not True),
+                    ("coverage_loop", coverage_loop is not None),
+                    ("temporal_leg", temporal_leg is not None),
                 ) if _supplied
             )
 
@@ -63895,7 +63899,8 @@ class TortoiseSDK:
                     "            ELSE coalesce(sess.id, '') END, "
                     "       CASE WHEN p.validFrom IS NOT NULL AND p.validFrom <> '' THEN p.validFrom "
                     "            WHEN p.createdAt IS NOT NULL AND p.createdAt <> '' THEN p.createdAt "
-                    "            ELSE coalesce(sess.created_at, '') END",
+                    "            ELSE coalesce(sess.created_at, '') END, "
+                    "       p.pointKind",
                     params={"ids": ids}, timeout=_leg_budget_ms,
                 ).result_set
                 for _r in _rows or ():
@@ -63911,6 +63916,7 @@ class TortoiseSDK:
                             "content": str(_r[1] or ""),
                             "session_id": _sid,
                             "session_date": _sdate,
+                            "point_kind": str(_r[4] or ""),
                         }
                 return _meta
 
@@ -63921,7 +63927,8 @@ class TortoiseSDK:
             try:
                 _pool_meta = _fetch_session_meta(_head_ids)
                 _pool_hits = [
-                    _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "", "session_date": ""})
+                    _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "",
+                                         "session_date": "", "point_kind": ""})
                     for pid in _head_ids
                 ]
                 _session_dates = {
@@ -63954,6 +63961,8 @@ class TortoiseSDK:
                         and claim_class is None
                         and kind is None
                         and not _kinds
+                        and not exclude_status
+                        and exclude_turn_echo_session is None
                     )
                     if not _cl_filters_ok:
                         if status_trace is not None:
@@ -63997,19 +64006,21 @@ class TortoiseSDK:
                             if _new_ids:
                                 _new_meta = _fetch_session_meta(_new_ids)
                                 _added_hits = [
-                                    _new_meta.get(pid, {"id": pid, "content": "", "session_id": "", "session_date": ""})
+                                    _new_meta.get(pid, {"id": pid, "content": "", "session_id": "",
+                                                       "session_date": "", "point_kind": ""})
                                     for pid in _new_ids
                                 ]
                             _promoted: list[str] = []
                             if _exp_ids:
-                                _prev_top = _head_ids[:limit]
+                                _prev_top = _head_ids[:_cl_win]
                                 _merged = _cl.merge_expansion_order(_pool_hits, _added_hits, _exp_ids)
                                 _cl_cap = 1 if _cl_win <= 2 else _cl.DEFAULT_LOOP_SESSION_CAP
                                 _pool_hits = _cl.session_diverse_order(
                                     _merged, window=_cl_win, per_session_cap=_cl_cap,
                                 )
                                 _head_ids = [h["id"] for h in _pool_hits]
-                                _promoted = [pid for pid in _head_ids[:limit] if pid not in set(_prev_top)]
+                                _promoted = [pid for pid in _head_ids[:_cl_win]
+                                             if pid not in set(_prev_top)]
                                 _merged_set = set(_head_ids)
                                 _tail_ids = [pid for pid in _tail_ids if pid not in _merged_set]
                                 result_ids = _head_ids + _tail_ids
@@ -64058,7 +64069,7 @@ class TortoiseSDK:
                             window=_tl_window,
                             date_window=_date_window,
                             non_eviction=True,
-                            max_chunks_per_session=None,
+                            max_chunks_per_session=DEFAULT_MAX_CHUNKS_PER_SESSION,
                             guard_trace=_tl_guard,
                         )
                         if _tl_picks:

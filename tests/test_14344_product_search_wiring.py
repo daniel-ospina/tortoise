@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from tortoise.coverage_loop import COVERAGE_LOOP_ENV, coverage_loop_enabled
 from tortoise.sdk import TortoiseSDK
 from tortoise.temporal_leg import (
@@ -43,6 +45,8 @@ def test_default_off_byte_identical_and_env_resolution(tmp_path, monkeypatch):
         coverage_loop=False, temporal_leg=False,
     )
     assert [r["id"] for r in rows_explicit] == [r["id"] for r in rows_off]
+    assert all(e.get("leg") not in ("coverage_loop", "temporal_leg")
+               for e in trace_explicit)
 
 
 def test_coverage_loop_recovers_cross_session_evidence_via_contains_edge(tmp_path, monkeypatch):
@@ -171,12 +175,61 @@ def test_temporal_leg_promotes_comparison_anchor_and_fails_open(tmp_path):
 def test_coverage_loop_skips_when_threshold_or_filters_set(tmp_path):
     sdk = _make_sdk(tmp_path, "cl_filtered")
     sdk._create_point("statement", "alpha beta gamma claim", session_id="s1")
-    trace: list[dict] = []
-    sdk._tortoise_fts_query("alpha beta", limit=5, threshold=0.01, coverage_loop=True, leg_trace=trace)
-    cl_entries = [e for e in trace if e.get("leg") == "coverage_loop"]
-    assert len(cl_entries) == 1
-    assert cl_entries[0]["ran"] is False
-    assert cl_entries[0]["reason"] == "skipped_filtered_query"
+    for kwargs in (
+        {"threshold": 0.01},
+        {"exclude_status": ["retracted"]},
+        {"exclude_turn_echo_session": "sess_other"},
+    ):
+        trace: list[dict] = []
+        sdk._tortoise_fts_query(
+            "alpha beta", limit=5, coverage_loop=True, leg_trace=trace, **kwargs)
+        cl_entries = [e for e in trace if e.get("leg") == "coverage_loop"]
+        assert len(cl_entries) == 1, kwargs
+        assert cl_entries[0]["ran"] is False, kwargs
+        assert cl_entries[0]["reason"] == "skipped_filtered_query", kwargs
+
+
+def test_new_retrieval_knobs_are_classified_in_closed_list(tmp_path):
+    sdk = _make_sdk(tmp_path, "knobs")
+    sdk._create_point("statement", "alpha beta claim", session_id="s1")
+    for knob in ("coverage_loop", "temporal_leg"):
+        out: dict = {}
+        rows = sdk._tortoise_fts_query(
+            "what has ended recently", _state_question_out=out, **{knob: True})
+        assert isinstance(rows, list), knob
+        assert out == {}, (
+            f"a call supplying {knob} is a relevance read; the state router "
+            f"must not fire, but it wrote {out.get('state_question')!r}")
+        with pytest.raises(ValueError) as exc:
+            sdk._tortoise_fts_query(
+                None, entity_type="point", ended_scope=True, **{knob: True})
+        assert knob in str(exc.value), (knob, str(exc.value))
+
+
+def test_temporal_leg_guard_receives_run_cap_and_point_kind(tmp_path, monkeypatch):
+    import tortoise.temporal_leg as _tl
+    from tortoise.retrieval import DEFAULT_MAX_CHUNKS_PER_SESSION
+
+    sdk = _make_sdk(tmp_path, "tl_guard_geom")
+    sdk._create_point(
+        "statement", "ordered replacement training pads note",
+        session_id="s1", valid_from="2026-06-01")
+    seen: dict = {}
+    real = _tl.temporal_leg_fusion_order
+
+    def spy(candidates, **kwargs):
+        seen["kwargs"] = dict(kwargs)
+        seen["candidates"] = [dict(c) for c in candidates]
+        return real(candidates, **kwargs)
+
+    monkeypatch.setattr(_tl, "temporal_leg_fusion_order", spy)
+    sdk._tortoise_fts_query(
+        "Which item did I purchase first, dog bed for Max or training pads?",
+        limit=4, temporal_leg=True)
+    assert seen, "premise: the temporal leg must call temporal_leg_fusion_order"
+    assert seen["kwargs"]["max_chunks_per_session"] == DEFAULT_MAX_CHUNKS_PER_SESSION
+    assert seen["candidates"]
+    assert all(c.get("point_kind") == "statement" for c in seen["candidates"])
 
 
 def _seed_contains_fixture(sdk, *, other_kind: str = "observation"):
@@ -280,6 +333,42 @@ def test_coverage_loop_trace_count_includes_new_ids_and_promotions(tmp_path, mon
     assert len(cl_entries) == 1
     assert cl_entries[0]["reason"] == "ok"
     assert cl_entries[0]["count"] == 2
+
+
+def test_coverage_loop_count_ignores_promotions_outside_guard_window(
+        tmp_path, monkeypatch):
+    import tortoise.coverage_loop as _cl
+    sdk = _make_sdk(tmp_path, "cl_count_window")
+    for i in range(12):
+        sdk._create_point(
+            "statement", f"alpha beta gamma note {i}", session_id=f"s{i % 3}")
+    base_ids = [r["id"] for r in sdk._tortoise_fts_query(
+        "alpha beta gamma", limit=12, _lexical_only=True)]
+    assert len(base_ids) == 12
+
+    monkeypatch.setattr(_cl, "facet_census", lambda *a, **k: [object()])
+    monkeypatch.setattr(_cl, "coverage_gap", lambda *a, **k: [object()])
+    monkeypatch.setattr(
+        _cl, "loop_expansion_pass",
+        lambda *a, **k: {"expanded_ids": list(base_ids), "iterations": 1},
+    )
+
+    def _order(items, **kwargs):
+        by_id = {h["id"]: h for h in items}
+        ids = [h["id"] for h in items]
+        ids[9], ids[11] = ids[11], ids[9]
+        return [by_id[pid] for pid in ids]
+
+    monkeypatch.setattr(_cl, "session_diverse_order", _order)
+    trace: list[dict] = []
+    sdk._tortoise_fts_query(
+        "alpha beta gamma", limit=10, coverage_loop=True, _lexical_only=True,
+        leg_trace=trace,
+    )
+    cl_entries = [e for e in trace if e.get("leg") == "coverage_loop"]
+    assert len(cl_entries) == 1
+    assert cl_entries[0]["count"] == 0
+    assert cl_entries[0]["reason"] == "no_new_hits"
 
 
 def test_temporal_leg_trace_reason_empty_and_guard_rejected(tmp_path, monkeypatch):
