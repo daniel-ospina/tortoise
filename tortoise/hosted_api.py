@@ -3794,6 +3794,20 @@ async def _capture_intake_fill_recovered_limits(org: dict) -> bool:
             "capture intake drain: resolver answered no max_points for "
             "recovered tenant %s — refusing to drain, fail-closed", org_id)
         return False
+    # ⛔ PRESENCE IS NOT READABILITY (#16806 review). The capture door's #10133
+    # gate validates the value through `quota._validated_limit`; a value it
+    # would refuse must fail closed HERE, before a claim, or every queued item
+    # would be claimed and charged an attempt on the way to that refusal.
+    # `_validated_limit` is that ONE validator: a present-None stays the tier's
+    # explicit unlimited, a non-numeric value raises.
+    from tortoise.quota import _validated_limit
+    try:
+        _validated_limit(resolved, "points", str(org_id))
+    except Exception:  # noqa: BLE001, RUF100 - fail closed, retry next sweep
+        _logger.warning(
+            "capture intake drain: resolver answered an unreadable max_points "
+            "for recovered tenant %s — refusing to drain, fail-closed", org_id)
+        return False
     # Rebuild the limits portion from the fresh resolution: drop any key the
     # previous resolution left behind that THIS one omits (tier downgrade), and
     # never touch the tenancy keys.
