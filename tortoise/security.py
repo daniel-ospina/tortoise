@@ -98,6 +98,12 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
     "hasMember", "holdsRole", "memberOf", "reportsTo", "participatesIn",
     "related", "dependsOn",
+    # Legacy/direct read-tolerance predicates (#16875, #16876): matched literally
+    # in read paths (`planning_cycles.py` `-[:partOf]->`,
+    # `decide_wiring.py` `-[:approvedBy|waivedBy]-`) but deliberately NOT in
+    # `_VALID_EDGE_PREDICATES` — canonical writes stay `hasPart` and
+    # unidirectional `IMPL {label: "approvedBy"}` (docs/ONTOLOGY.md).
+    "partOf", "approvedBy", "waivedBy",
     # #15642 (owner ruling 2026-12-09): the operating-model relations, added to
     # `_VALID_EDGE_PREDICATES` in the same change. This row is the OTHER half of
     # that pair, and `tests/test_security.py`
