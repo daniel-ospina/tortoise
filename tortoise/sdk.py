@@ -60191,7 +60191,7 @@ class TortoiseSDK:
             Both must be on for the dense half to fire.
         fusion_weights (A3 #2070): explicit per-strategy RRF weights
             override. Default None = the shared global resolution
-            (TORTOISE_FUSION_WEIGHTS env → the shipped ``{"vector": 1.5}``)
+            (TORTOISE_FUSION_WEIGHTS env → the shipped ``{"vector": 10.0}``)
             unchanged. Ask lane passes its own TORTOISE_ASK_FUSION_WEIGHTS
             knob through this slot.
         fusion_k (A3 #2070): the RRF damping constant override (the
@@ -62524,30 +62524,32 @@ class TortoiseSDK:
             match_source = strat_name
         else:
             ranked_lists = list(raw_results.values())
-            # #1657 weighted RRF: per-strategy fusion weights. The measured
-            # fix for fusion dilution — the burn showed equal-weight RRF
-            # costs ~2 nDCG pts when a strong vector leg is diluted by weak
-            # FTS/structural legs. PRODUCTION DEFAULT (owner decision
-            # 2026-08-25): vector 1.5x — the bge-small vector leg is the
-            # strongest retriever; the HNSW surface shows hybrid > vector-only
-            # (additive value from FTS/structural), so a moderate 1.5x shifts
-            # toward the stronger leg without abandoning the others. Env
-            # override for tuning: TORTOISE_FUSION_WEIGHTS='{"vector": 2.0}'
-            # (JSON; the LongMemEval-S re-burn later will refine this).
+            # #1657 / #4210 weighted RRF: per-strategy fusion weights.
+            # PRODUCTION DEFAULT (#4210 Docker FalkorDB A/B, local bge-small,
+            # 0 degraded legs): vector 10.0x (keep rank-based RRF). On
+            # ask_spotcheck (18 gold Qs): nDCG@10 0.4839 -> 0.6873 (+20.33,
+            # CI90 [+9.74, +30.02], 14W/3L/1T), sR@10/sAll@10 1.0000; beats
+            # rrf_5.0 by +4.99 (CI90 [+1.93, +8.47], 8W/2L/8T). On
+            # 12186-capstone (300 Object Qs): nDCG@10 0.9639 -> 1.0000
+            # (27W/0L, r@3=1.0000). Convex 0.85 (+2.19 vs rrf_10.0, CI90
+            # [-2.72, +7.28], 5W/5L/8T) was inside noise and tied 1.0000 on
+            # capstone; query-aware keyword boosting regressed capstone;
+            # lexical overlap reorder hurt full-turn search (-10.28).
+            # Instant rollback: TORTOISE_FUSION_WEIGHTS='{"vector": 1.5}'.
             # A3 (#2070): the ASK lane threads its own
             # TORTOISE_ASK_FUSION_WEIGHTS / TORTOISE_ASK_FUSION_K knobs via
             # the ``fusion_weights``/``fusion_k`` kwargs — when the caller
             # passes None/60 the shared resolution below is unchanged
             # (search lane byte-identical).
             if fusion_weights is None:
-                fusion_weights = {"vector": 1.5}
+                fusion_weights = {"vector": 10.0}
                 _fw = os.environ.get("TORTOISE_FUSION_WEIGHTS")
                 if _fw:
                     import json as _json
                     try:
                         fusion_weights = _json.loads(_fw)
                     except (ValueError, TypeError):
-                        fusion_weights = {"vector": 1.5}
+                        fusion_weights = {"vector": 10.0}
             if _bm25_lexical:
                 # #8488: the lexical leg's weight is BOUNDED below the dense
                 # leg's (tortoise/bm25.py — #7704 / #1657). A no-op for the

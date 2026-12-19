@@ -3784,7 +3784,7 @@ def clamp_lexical_fusion_weight(weights: dict[str, float] | None) -> dict[str, f
     """Apply the #8488 lexical bound to a resolved fusion-weight map.
 
     It IS a no-op for the recorded production default: with
-    ``{"vector": 1.5}`` (owner decision 2026-08-25) and the fts leg taking
+    ``{"vector": 10.0}`` (``#4210``) and the fts leg taking
     ``rrf_fusion``'s implicit 1.0, the lexical weight is already at the bound
     and the map comes back with the same numbers.
 
