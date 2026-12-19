@@ -460,6 +460,11 @@ _OBJECT_KIND_VOCAB = frozenset({
     # this narrower subset, on the same rule — the documented gap stays exactly
     # the four commitment-state kinds.
     "rule",
+    # #16871: the additional core:objectTypes concepts (`core:budget`,
+    # `core:risk`) are core Object kinds too; leaving them out mapped a
+    # classifier-assigned risk/budget mention to `other`.
+    "risk",
+    "budget",
 })
 
 

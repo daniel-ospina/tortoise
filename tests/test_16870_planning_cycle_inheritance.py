@@ -34,7 +34,7 @@ def _drift_advisories(result: dict) -> list[dict]:
 
 def test_pack_manifest_loads_planning_cycle_with_valid_skos_hierarchy():
     registry = PackRegistry(PACKS_DIR)
-    assert registry.load_all() == 7
+    assert registry.load_all() == 9
     assert registry.errors == {}
     assert registry.unresolved_refs == {}
 

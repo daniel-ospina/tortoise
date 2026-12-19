@@ -548,6 +548,13 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # binding tables: a single transaction creates the table and its policy.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261218000100_record_capture_intake.sql", "public.capture_intake"),
+    # #16871 — forward redefinition of `_skos_resolve_legacy()` (core:risk promo
+    # + finance/gtm kinds). Re-apply safe by construction: `CREATE OR REPLACE
+    # FUNCTION` + `REVOKE`, creates no table (`creates=None`). The readers parse
+    # the migration FILES, so an already-migrated container that predates this
+    # file would otherwise keep the retired dev:risk legacy kind map.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261219010000_record_skos_legacy_kind_map_16871.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

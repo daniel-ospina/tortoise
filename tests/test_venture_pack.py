@@ -73,7 +73,7 @@ EXPECTED_EVENT_KINDS = frozenset({
     "disbursement", "conditionMet", "actionItemCompleted",
 })
 EXPECTED_NAMESPACES = frozenset({
-    "agent-ops", "dev", "marketing", "pm", "portfolio",
+    "agent-ops", "dev", "finance", "gtm", "marketing", "pm", "portfolio",
     "product-strategy", "venture",
 })
 

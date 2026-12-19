@@ -1,0 +1,58 @@
+# Unified SKOS Concept Manifest — Finance (`finance`)
+# Composable domain pack for the organization's revenue vocabulary.
+
+namespace: finance
+name: Finance
+version: 0.1.0
+tier: free
+description: Finance concepts — the organization's revenue streams, linked to the
+  goals, indicators, and targets that measure them.
+ontology:
+  extends: core
+  concepts:
+  - slug: finance:revenueStream
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Revenue Stream
+    altLabels:
+    - revenue source
+    - income stream
+    definition: A distinct recurring or transactional source of organization revenue, such as a product
+      line, subscription plan, or service offering, linked to the goals, indicators, and targets that measure
+      it.
+    scopeNote: A durable source of revenue, not a single sale or invoice; connect it to the indicators
+      and targets that track its performance.
+    broader:
+    - core:Object
+    behavior:
+      altitude: spine
+      nearMisses:
+      - indicator
+      - target
+  relations:
+  - predicate: measuredBy
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: finance:revenueStream
+    toKind: core:indicator
+    cardinality: many_to_many
+    nearMisses:
+    - related
+  - predicate: hasTarget
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: finance:revenueStream
+    toKind: core:target
+    cardinality: one_to_many
+    nearMisses:
+    - related
+  memory_granularity: 'Durable: how revenue is generated and which goals, indicators, and targets
+    measure each revenue stream. Ephemeral: individual invoices, payment dates, and accounting line items.'
+extraction:
+  active: true
+  sourceTypes:
+  - conversation
+  - document
+connectors: []
+tools: []
+depends_on: []

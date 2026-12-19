@@ -56,6 +56,9 @@ RESERVED_BRIEF_KEYS = frozenset({"memory_granularity", "pack_hints", "pack_refs"
 #: either form. Add a row here when promoting a kind whose pack carried a near-miss rubric.
 CORE_KIND_NEAR_MISSES: dict[str, tuple[str, ...]] = {
     "core:rule": ("core:standard",),
+    # #16871: `risk` was a dev pack kind (`dev:risk`, nearMisses bug/standard)
+    # before promotion; the pair lives here now that the pack may not restate it.
+    "core:risk": ("core:standard", "dev:bug"),
 }
 
 
@@ -675,6 +678,18 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:rule": "An atomic, durable operational directive or invariant "
                      "governing how people, teams, or systems act (distinct from "
                      "core:standard)",
+        # #16871: `risk` was promoted out of the dev pack into core:objectTypes
+        # (with dev:risk as a read alias), and `core:budget` is preserved in
+        # Core. Without these rows the promotion removed the only risk kind the
+        # flag-off S2 prompt offered — the classifier index carried core:risk
+        # but the extraction master carried no risk kind at all. The gloss keeps
+        # the contrast with core:Problem (a REALISED deviation) that the retired
+        # dev:risk nearMisses carried.
+        "core:risk": "An identified hazard or exposure that has not yet become "
+                     "an incident (distinct from core:Problem, a realised "
+                     "deviation)",
+        "core:budget": "Spending envelope, cost cap, or financial allocation "
+                       "for a project or organization",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order
@@ -870,20 +885,6 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
                    "description": desc, "synonyms": c_syns, "examples": [],
                    "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
-    # core:budget adds spending and cost phrases beyond the declared core kinds.
-    budget_rec = _concept_for_slug("core:budget")
-    if budget_rec is not None and budget_rec.status != "deprecated" and "core:budget" not in spec:
-        b_desc = budget_rec.definition or "Spending allocation or budget envelope"
-        b_syns = _extra_alt_labels(budget_rec, "budget")
-        spec["core:budget"] = {
-            "text": _surface("core:budget", b_desc, b_syns, []),
-            "section": "objects",
-            "description": b_desc,
-            "synonyms": b_syns,
-            "examples": [],
-            "nearMisses": [],
-        }
-
     for ns, pack in reg.packs.items():
         # #5163: the SAME namespace gate the brief applies. Without it the
         # kind INDEX (the classifier's candidate set) offers kinds from a

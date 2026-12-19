@@ -53,18 +53,67 @@ def _cid(scheme_slug: str, concept_slug: str) -> str:
     return deterministic_concept_id(scheme_slug, concept_slug)
 
 
+def legacy_equivalence_spellings(raw_kind: str) -> set[str]:
+    """Every spelling in the READ-path equivalence class of *raw_kind* from
+    ``pack_registry.LEGACY_KIND_ALIASES`` (#6146, #16871).
+
+    Lazily imports the registry so this module stays stdlib-only; if it cannot
+    be imported the answer is just ``{raw_kind}`` (no alias widening).
+    """
+    out = {raw_kind}
+    try:
+        from tortoise.pack_registry import LEGACY_KIND_ALIASES
+    except Exception:  # pragma: no cover — stdlib-only standalone import
+        return out
+    changed = True
+    while changed:
+        changed = False
+        for current, aliases in LEGACY_KIND_ALIASES.items():
+            if current in out or any(a in out for a in aliases):
+                for spelling in (current, *aliases):
+                    if spelling not in out:
+                        out.add(spelling)
+                        changed = True
+    return out
+
+
+def legacy_alias_concept_ids(raw_kind: str, *, table: str | None = None) -> list[str]:
+    """Deterministic Concept IDs a RETIRED spelling of *raw_kind* was stored under.
+
+    A promoted kind's old rows keep their pre-promotion ``kind_concept_id`` (for
+    example old ``dev:risk`` objects hold the retired `dev:risk` Concept id).
+    The read path must still match them without rewriting history (#6146); the
+    live Concept's id is *not* returned here — that comes from
+    ``resolve_kind_concept_id``.
+    """
+    scheme = _TABLE_DEFAULT_SCHEME.get(table or "")
+    if not scheme or not isinstance(raw_kind, str) or not raw_kind.strip():
+        return []
+    try:
+        from tortoise.pack_registry import LEGACY_KIND_ALIASES
+    except Exception:  # pragma: no cover — stdlib-only standalone import
+        return []
+    legacy: set[str] = set()
+    for current, aliases in LEGACY_KIND_ALIASES.items():
+        if raw_kind == current or raw_kind in aliases:
+            legacy |= set(aliases)
+    if not legacy:
+        return []
+    return sorted({_cid(scheme, s) for s in legacy})
+
+
 # Per-table canonical + legacy alias maps -> deterministic cpt_<sha256[:16]>.
 # Every key listed here MUST match supabase/migrations/20261214022242_record_skos_columns.sql.
 
 OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
         "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
-        "rule", "budget", "indicator", "target", "goal", "outcome", "plan",
+        "rule", "risk", "budget", "indicator", "target", "goal", "outcome", "plan",
         "strategy", "skill", "tool", "user", "workflow", "other", "tag",
     )},
     **{f"core:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
         "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
-        "rule", "budget", "indicator", "target", "goal", "outcome", "plan",
+        "rule", "risk", "budget", "indicator", "target", "goal", "outcome", "plan",
         "strategy", "skill", "tool", "user", "workflow", "other", "tag",
     )},
     "product-strategy:workflow": _cid(CORE_OBJECT_TYPES_SCHEME, "core:workflow"),
@@ -75,17 +124,27 @@ OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     "product-strategy:competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
     # agent-ops:rule retired into core:rule (#14936); keep read-path alias
     "agent-ops:rule": _cid(CORE_OBJECT_TYPES_SCHEME, "core:rule"),
+    # dev:risk promoted into core:risk (#16871); keep read-path alias
+    "dev:risk": _cid(CORE_OBJECT_TYPES_SCHEME, "core:risk"),
     # dev
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"dev:{k}") for k in (
         "epic", "issue", "pullRequest", "bug", "technicalDebt",
-        "incident", "risk", "code", "infrastructure", "database",
+        "incident", "code", "infrastructure", "database",
         "api", "software", "doraMetric", "theme",
     )},
     **{f"dev:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"dev:{k}") for k in (
         "epic", "issue", "pullRequest", "bug", "technicalDebt",
-        "incident", "risk", "code", "infrastructure", "database",
+        "incident", "code", "infrastructure", "database",
         "api", "software", "doraMetric", "theme",
     )},
+    # finance (composable domain pack)
+    "revenueStream": _cid(CORE_OBJECT_TYPES_SCHEME, "finance:revenueStream"),
+    "finance:revenueStream": _cid(CORE_OBJECT_TYPES_SCHEME, "finance:revenueStream"),
+    # gtm (composable domain pack)
+    "deal": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:deal"),
+    "gtm:deal": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:deal"),
+    "icp": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:icp"),
+    "gtm:icp": _cid(CORE_OBJECT_TYPES_SCHEME, "gtm:icp"),
     # portfolio (investment-portfolio-manager)
     "mandate": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:mandate"),
     "portfolio:mandate": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:mandate"),
