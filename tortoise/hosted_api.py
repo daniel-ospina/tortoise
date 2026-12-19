@@ -20420,6 +20420,15 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
 
     _last_cache_labels: tuple[str, ...] = ()
 
+    def _normalize_labels(raw) -> tuple[str, ...]:
+        """Strict fail-closed label set: only a non-empty sequence of non-empty
+        strings is a known, publishable set; anything else is UNKNOWN (`()`)."""
+        if (isinstance(raw, (list, tuple, set, frozenset))
+                and raw
+                and all(isinstance(lbl, str) and lbl for lbl in raw)):
+            return tuple(raw)
+        return ()
+
     def _cache_read() -> tuple[dict | None, tuple[str, ...]]:
         """The cache's answer AND its label SET (#16902, #3998).
 
@@ -20434,6 +20443,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         ``:Source`` payload (#14630's fail-closed rule, applied here).
         """
         nonlocal _last_cache_labels
+        _last_cache_labels = ()
         if sdk is None:
             # Unreachable by construction: `off` builds eagerly above, and both
             # armed arms build (below) before they read. It is a LOUD programming
@@ -20471,10 +20481,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
             raw_props, raw_labels = row[0], ()
         else:
             return None, ()
-        labels = tuple(
-            str(lbl) for lbl in (raw_labels or ())
-            if isinstance(lbl, str) and lbl
-        )
+        labels = _normalize_labels(raw_labels)
         _last_cache_labels = labels
         return dict(raw_props), labels
 
@@ -20660,7 +20667,10 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     else:
         props = served.props
         if point_labels is None:
-            if served.served_from == "cache":
+            _raw_served_labels = getattr(served, "labels", None)
+            if _raw_served_labels:
+                point_labels = _normalize_labels(_raw_served_labels)
+            elif served.served_from == "cache":
                 # A cache fallback produced by `record_serve`'s own callback
                 # path: `_cache_props` ran and captured the real label set.
                 point_labels = _last_cache_labels
@@ -20670,10 +20680,10 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                 # `matched_label` it resolved through. Neither present means the
                 # label set is UNKNOWN, and an unknown set fails CLOSED with
                 # `()` (#14630) — never an assumed `Point`.
-                point_labels = tuple(getattr(served, "labels", ()) or ())
-                if not point_labels:
-                    _matched = getattr(served, "matched_label", None)
-                    point_labels = (_matched,) if _matched else ()
+                _matched = getattr(served, "matched_label", None)
+                point_labels = (
+                    (_matched,) if isinstance(_matched, str) and _matched else ()
+                )
     if not props:
         # A 404 is still an ANSWERED read, so an armed response carries its
         # attribution even here: a `prefer`-mode fallback whose cache also held

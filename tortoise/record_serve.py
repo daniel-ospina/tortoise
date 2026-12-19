@@ -2084,9 +2084,9 @@ class ServedAnswer:
                        ``projection.entities.publishable_payload(props, labels)``
                        so a non-publishable label in the set (``:Source``, or a
                        hybrid carrying it) withholds its undeclared payload
-                       before it reaches the wire (#3998/#14655/#16902). Empty
-                       means the answering store could not state the set; a
-                       door that publishes a property map must then fail closed.
+                       before it reaches the wire (#3998/#14655). Empty means
+                       the answering store could not state the set; a door that
+                       publishes a property map must then fail closed.
     """
 
     read: str
