@@ -26,6 +26,7 @@ import json
 import logging
 import sys
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1479,6 +1480,14 @@ _RECORD_SEED_LOCK = threading.Lock()
 #: registry cannot grow without bound.
 _SEED_KEY_LOCKS: dict[tuple[str, str, str], list[Any]] = {}
 _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
+#: #16839: bounded per-tenant failure cooldown for best-effort live-write SKOS
+#: seeding. When a savepointed probe/seed fails (e.g. `QueryCanceled/57014`),
+#: immediate subsequent live writes skip seeding until the deadline expires
+#: rather than burning the live statement timeout on every write.
+RECORD_SEED_FAILURE_COOLDOWN_SECONDS: float = 60.0
+_RECORD_SEED_COOLDOWN_UNTIL: dict[tuple[str, str, str], float] = {}
+_RESPECT_RECORD_SEED_COOLDOWN: ContextVar[bool] = ContextVar(
+    "skos_respect_record_seed_cooldown", default=False)
 
 
 @contextlib.contextmanager
@@ -1519,6 +1528,58 @@ _ENSURE_DRIVER_REQUIRED: ContextVar[bool] = ContextVar(
 
 class _SeedConnectionUnsupported(RuntimeError):
     """A non-driver connection was handed to best-effort SKOS provisioning."""
+
+
+class _SeedCooldownActive(RuntimeError):
+    """Best-effort live-write SKOS seeding is in per-tenant failure cooldown (#16839)."""
+
+
+@contextlib.contextmanager
+def _respect_record_seed_cooldown():
+    """Opt a live-write caller into the bounded per-tenant failure cooldown (#16839)."""
+    token = _RESPECT_RECORD_SEED_COOLDOWN.set(True)
+    try:
+        yield
+    finally:
+        _RESPECT_RECORD_SEED_COOLDOWN.reset(token)
+
+
+def _seed_cooldown_remaining(key: tuple[str, str, str]) -> float:
+    with _RECORD_SEED_LOCK:
+        until = _RECORD_SEED_COOLDOWN_UNTIL.get(key)
+        if until is None:
+            return 0.0
+        remaining = until - time.monotonic()
+        if remaining <= 0.0:
+            _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
+            return 0.0
+        return remaining
+
+
+def _note_record_seed_failure(key: tuple[str, str, str]) -> None:
+    if RECORD_SEED_FAILURE_COOLDOWN_SECONDS <= 0.0:
+        return
+    with _RECORD_SEED_LOCK:
+        _RECORD_SEED_COOLDOWN_UNTIL[key] = (
+            time.monotonic() + RECORD_SEED_FAILURE_COOLDOWN_SECONDS
+        )
+
+
+def _clear_record_seed_failure(key: tuple[str, str, str]) -> None:
+    with _RECORD_SEED_LOCK:
+        _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
+
+
+def record_type_schemes_seed_in_cooldown(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> bool:
+    """Whether best-effort live-write SKOS seeding is currently in failure cooldown."""
+    key = (cache_key or str(id(record_conn)), org_id, graph_id)
+    return _seed_cooldown_remaining(key) > 0.0
 
 
 @lru_cache(maxsize=1)
@@ -1761,13 +1822,27 @@ def backfill_kind_concept_relations(
                 "JOIN public.concept c "
                 f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
                 f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+                "AND NOT EXISTS ("
+                "  SELECT 1 FROM public.relation r "
+                "  WHERE r.org_id = e.org_id "
+                "    AND r.graph_id = e.graph_id "
+                "    AND r.rel_type = %s "
+                "    AND r.src_label = %s "
+                "    AND r.src_key = e.node_key "
+                "    AND r.tgt_label = 'Concept' "
+                f"    AND r.tgt_key = e.{col} "
+                "    AND r.idx = 0"
+                ") "
                 # A custom Concept outside this seed can be deleted while
                 # its node_identity survives. Hold the target until commit.
                 "FOR KEY SHARE OF c "
                 "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
                 "DO NOTHING"
             )
-            cur.execute(sql, (rel_type, entity_label, org_id, graph_id))
+            cur.execute(
+                sql,
+                (rel_type, entity_label, org_id, graph_id, rel_type, entity_label),
+            )
             if getattr(cur, "rowcount", None) and cur.rowcount > 0:
                 inserted += int(cur.rowcount)
     return inserted
@@ -2133,6 +2208,7 @@ def mark_record_type_schemes_seeded(
     key = (cache_key, org_id, graph_id)
     with _RECORD_SEED_LOCK:
         _SEEDED_RECORD_TENANTS.add(key)
+        _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
 
 
 def record_type_schemes_seeded(
@@ -2173,6 +2249,11 @@ def ensure_record_type_schemes_seeded(
         with _RECORD_SEED_LOCK:
             if key in _SEEDED_RECORD_TENANTS:
                 return None
+        respect_cooldown = _RESPECT_RECORD_SEED_COOLDOWN.get()
+        if respect_cooldown and _seed_cooldown_remaining(key) > 0.0:
+            raise _SeedCooldownActive(
+                "SKOS seeding skipped while per-tenant failure cooldown is active"
+            )
         token = _ENSURE_DRIVER_REQUIRED.set(True)
         already_scoped = False
         try:
@@ -2181,6 +2262,7 @@ def ensure_record_type_schemes_seeded(
                     record_conn, org_id=org_id, graph_id=graph_id,
                 )
                 if present is True:
+                    _clear_record_seed_failure(key)
                     if not defer_mark:
                         with _RECORD_SEED_LOCK:
                             _SEEDED_RECORD_TENANTS.add(key)
@@ -2196,8 +2278,15 @@ def ensure_record_type_schemes_seeded(
                 backfill_relations=True,
                 already_scoped=already_scoped,
             )
+        except _SeedConnectionUnsupported:
+            raise
+        except Exception:
+            if respect_cooldown:
+                _note_record_seed_failure(key)
+            raise
         finally:
             _ENSURE_DRIVER_REQUIRED.reset(token)
+        _clear_record_seed_failure(key)
         if not defer_mark:
             with _RECORD_SEED_LOCK:
                 _SEEDED_RECORD_TENANTS.add(key)

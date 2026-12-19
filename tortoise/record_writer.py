@@ -2346,7 +2346,7 @@ class RecordWriter:
         derived: dict[int, Mapping[str, Any]] = {}
         try:
             for index, record in enumerate(records):
-                won = derived_embedding_columns(record)
+                won = _derive_record_embeddings_cached(index, record)
                 if won.columns:
                     derived[index] = won.columns
                 elif won.skipped:
@@ -2411,8 +2411,11 @@ class RecordWriter:
             # caller rolls back, the next write must seed again instead of
             # finding a poisoned `_SEEDED_RECORD_TENANTS` entry.
             from .skos_type_seeder import (
+                _respect_record_seed_cooldown,
                 _SeedConnectionUnsupported,
+                _SeedCooldownActive,
                 ensure_record_type_schemes_seeded,
+                record_type_schemes_seed_in_cooldown,
                 record_type_schemes_seeded,
             )
 
@@ -2426,7 +2429,18 @@ class RecordWriter:
             mark_on_success = conn is None and not defer_seed_mark
             savepoint_open = False
             seed_skipped = False
-            if (_seed_savepoint_supported(target)
+            use_seed_cooldown = conn is None and defer_seed_mark
+            if (use_seed_cooldown
+                    and not record_type_schemes_seeded(
+                        target, org_id=org_id, graph_id=graph_id,
+                        cache_key=seed_cache_key)
+                    and record_type_schemes_seed_in_cooldown(
+                        target, org_id=org_id, graph_id=graph_id,
+                        cache_key=seed_cache_key)):
+                # #16839: recent savepointed seed failure for this tenant —
+                # skip SAVEPOINT + seed SQL until the bounded cooldown expires.
+                seed_skipped = True
+            elif (_seed_savepoint_supported(target)
                     and not record_type_schemes_seeded(
                         target, org_id=org_id, graph_id=graph_id,
                         cache_key=seed_cache_key)):
@@ -2452,11 +2466,23 @@ class RecordWriter:
                 _seed_started = time.perf_counter()
                 try:
                     try:
-                        ensure_record_type_schemes_seeded(
-                            target, org_id=org_id, graph_id=graph_id,
-                            cache_key=seed_cache_key,
-                            defer_mark=True,
+                        cooldown_cm = (
+                            _respect_record_seed_cooldown()
+                            if use_seed_cooldown
+                            else contextlib.nullcontext()
                         )
+                        with cooldown_cm:
+                            ensure_record_type_schemes_seeded(
+                                target, org_id=org_id, graph_id=graph_id,
+                                cache_key=seed_cache_key,
+                                defer_mark=True,
+                            )
+                    except _SeedCooldownActive:
+                        if savepoint_open:
+                            _close_skos_seed_savepoint(
+                                target, rollback=False,
+                                org_id=org_id, graph_id=graph_id,
+                            )
                     except _SeedConnectionUnsupported as seed_exc:
                         if savepoint_open:
                             _close_skos_seed_savepoint(
@@ -4540,6 +4566,30 @@ def _note_write_retry(reason: str, outcome: str) -> None:
         monitoring.record_write_retry(reason, outcome)
 
 
+#: #16839: per-call retry cache for `derived_embedding_columns` inside
+#: `_write_records_with_retry`. Retrying an aborted transaction (`57014`,
+#: `55P03`, `40001`, `40P01`) reuses the already-computed derived vectors
+#: instead of paying CPU embedding latency once per retry attempt.
+_RETRY_DERIVED_EMBEDDING_CACHE: contextvars.ContextVar[
+    dict[tuple[int, int], _DerivedEmbedding] | None
+] = contextvars.ContextVar("tortoise_retry_derived_embeddings", default=None)
+
+
+def _derive_record_embeddings_cached(
+    index: int, record: Mapping[str, Any],
+) -> _DerivedEmbedding:
+    cache = _RETRY_DERIVED_EMBEDDING_CACHE.get()
+    if cache is None:
+        return derived_embedding_columns(record)
+    cache_key = (index, id(record))
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+    won = derived_embedding_columns(record)
+    cache[cache_key] = won
+    return won
+
+
 def _write_records_with_retry(
     record: Mapping[str, Any],
     *,
@@ -4581,49 +4631,53 @@ def _write_records_with_retry(
     write is the caller's fact (``journal_skipped``), not this helper's.
     """
     retried: str | None = None
-    for attempt in range(1, LIVE_WRITE_MAX_ATTEMPTS + 1):
-        try:
-            write = write_records(
-                [record], org_id=org_id, graph_id=graph_id,
-                defer_seed_mark=defer_seed_mark,
-                statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
-                lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
-                position=position, first_seq=first_seq, allocate=allocate)
-        except Exception as exc:
-            reason = _retryable_cause(exc)
-            if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
-                if reason is not None:
-                    # The bound is spent on a class that was expected to clear —
-                    # that is CONTENTION, and the door's own message below names
-                    # the record. This line says the part the door cannot: how
-                    # many attempts it took to get here.
-                    _note_write_retry(reason, "exhausted")
-                    _logger.warning(
-                        "the record write stayed RETRYABLE-failing for %d "
-                        "attempt(s) (%s) — the transaction was aborted every "
-                        "time, so the counter rolled back with it each time and "
-                        "nothing was renumbered or double-applied. This is "
-                        "CONTENTION (a lock holder, a statement budget this "
-                        "write does not fit) or a cancel that outlived the "
-                        "bound, not a record-shape defect%s",
-                        attempt, reason,
-                        " — and on this write there is no journal line to "
-                        "replay, so the record is LOST" if lost else "",
-                    )
-                raise
-            retried = retried or reason
-            _note_write_retry(reason, "retrying")
-            time.sleep(LIVE_WRITE_RETRY_BACKOFF_SECONDS * attempt)
-            continue
-        if retried is not None:
-            # A recovered write is a write that HAPPENED: it is not counted on
-            # the failure channel at all, only here.
-            _note_write_retry(retried, "recovered")
-        return write
-    # Unreachable: the loop returns or raises on its last iteration.
-    raise AssertionError(  # pragma: no cover - guarded by the loop's bound
-        f"the retry loop ended without an outcome ({LIVE_WRITE_MAX_ATTEMPTS} "
-        f"attempts)")
+    embed_token = _RETRY_DERIVED_EMBEDDING_CACHE.set({})
+    try:
+        for attempt in range(1, LIVE_WRITE_MAX_ATTEMPTS + 1):
+            try:
+                write = write_records(
+                    [record], org_id=org_id, graph_id=graph_id,
+                    defer_seed_mark=defer_seed_mark,
+                    statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
+                    lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
+                    position=position, first_seq=first_seq, allocate=allocate)
+            except Exception as exc:
+                reason = _retryable_cause(exc)
+                if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
+                    if reason is not None:
+                        # The bound is spent on a class that was expected to clear —
+                        # that is CONTENTION, and the door's own message below names
+                        # the record. This line says the part the door cannot: how
+                        # many attempts it took to get here.
+                        _note_write_retry(reason, "exhausted")
+                        _logger.warning(
+                            "the record write stayed RETRYABLE-failing for %d "
+                            "attempt(s) (%s) — the transaction was aborted every "
+                            "time, so the counter rolled back with it each time and "
+                            "nothing was renumbered or double-applied. This is "
+                            "CONTENTION (a lock holder, a statement budget this "
+                            "write does not fit) or a cancel that outlived the "
+                            "bound, not a record-shape defect%s",
+                            attempt, reason,
+                            " — and on this write there is no journal line to "
+                            "replay, so the record is LOST" if lost else "",
+                        )
+                    raise
+                retried = retried or reason
+                _note_write_retry(reason, "retrying")
+                time.sleep(LIVE_WRITE_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            if retried is not None:
+                # A recovered write is a write that HAPPENED: it is not counted on
+                # the failure channel at all, only here.
+                _note_write_retry(retried, "recovered")
+            return write
+        # Unreachable: the loop returns or raises on its last iteration.
+        raise AssertionError(  # pragma: no cover - guarded by the loop's bound
+            f"the retry loop ended without an outcome ({LIVE_WRITE_MAX_ATTEMPTS} "
+            f"attempts)")
+    finally:
+        _RETRY_DERIVED_EMBEDDING_CACHE.reset(embed_token)
 
 
 def write_live_record(record: Mapping[str, Any], *,
