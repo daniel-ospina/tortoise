@@ -19,11 +19,13 @@ closed- vs half-open interval boundary semantics (``sdk._covers``).
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 PLANNING_CYCLE_KIND = "product-strategy:planningCycle"
 PLANNING_CYCLE_BARE_KIND = "planningCycle"
 CONTAINMENT_PREDICATES: tuple[str, ...] = ("hasPart", "partOf")
+_MEMBER_LABELS: tuple[str, ...] = ("Object", "Event", "Point", "Subject", "Source")
 
 _START_KEYS = ("validFrom", "valid_from")
 _END_KEYS = ("validTo", "valid_to")
@@ -68,14 +70,27 @@ def _orderable_key(value: Any) -> tuple[int, Any] | None:
 
     Uses the one orderability measure the temporal read paths use
     (``search_engine._created_sort_key``) so mixed date spellings and epochs
-    compare consistently with everything else in the graph.  Unorderable values
-    return ``None`` and are never treated as drift evidence.
+    compare consistently with everything else in the graph.  Booleans and
+    unorderable values return ``None`` and are never treated as drift evidence.
+    Zone-less ISO date-times (e.g. ``2026-01-01T00:00:00``) are anchored to UTC
+    before ordering so they agree with date-only strings across all host
+    timezones.
     """
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
+    normalized = value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if len(stripped) > 10 and stripped[10] in ("T", "t", " "):
+            try:
+                parsed = datetime.fromisoformat(stripped.replace("Z", "+00:00"))
+            except ValueError:
+                parsed = None
+            if parsed is not None and parsed.tzinfo is None:
+                normalized = parsed.replace(tzinfo=UTC).isoformat()
     from .search_engine import _created_sort_key  # lazy — avoid import cycles
 
-    key = _created_sort_key(value)
+    key = _created_sort_key(normalized)
     if key[0] != 0:
         return None
     return key
@@ -237,7 +252,13 @@ def resolve_effective_window(
 
 
 def _read_node_props(sdk: Any, node_id: str | None) -> dict[str, Any]:
-    """Read a node's properties through the SDK's internal accessor."""
+    """Read a node's properties through the SDK's internal cache/record doors.
+
+    Uses ``sdk._get_entity`` (FalkorDB cache) and falls back to
+    ``sdk._lookup_nodes_in_record`` (Postgres / JSONL truth store) for
+    cache-evicted or record-only writes.  Never calls caller-facing
+    ``sdk.get_entity`` mid-write.
+    """
     if not node_id:
         return {}
     getter = getattr(sdk, "_get_entity", None)
@@ -248,45 +269,86 @@ def _read_node_props(sdk: Any, node_id: str | None) -> dict[str, Any]:
                 return dict(props)
         except Exception:  # advisory/read helper stays fail-open
             pass
-    getter = getattr(sdk, "get_entity", None)
-    if callable(getter):
+    record_lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+    if callable(record_lookup):
         try:
-            props = getter(node_id)
-            if isinstance(props, Mapping) and props and "residency" not in props:
-                return dict(props)
+            hits = record_lookup([node_id])
+            hit = hits.get(node_id) if isinstance(hits, Mapping) else None
+            if (
+                isinstance(hit, tuple)
+                and len(hit) == 2
+                and isinstance(hit[1], Mapping)
+                and hit[1]
+            ):
+                return dict(hit[1])
         except Exception:  # advisory/read helper stays fail-open
             pass
     return {}
 
 
 def _find_parent_cycle(sdk: Any, entity_id: str) -> tuple[str, dict[str, Any]] | None:
-    """Find the planning cycle connected to ``entity_id`` by containment."""
+    """Find the parent planning cycle containing ``entity_id``.
+
+    Uses index-anchored per-label queries with explicit ``WITH e`` barriers and
+    enforces containment direction:
+    * ``(cycle:Object)-[:hasPart]->(e)``
+    * ``(e)-[:partOf]->(cycle:Object)``
+    so nested planning cycles never invert parent and child.
+    """
     try:
         proj = sdk._get_proj()
     except Exception:  # advisory/read helper stays fail-open
         return None
-    try:
-        rows = proj.g.ro_query(
-            "MATCH (e)-[r]-(c:Object) "
-            "WHERE e.id = $eid "
-            "AND type(r) IN ['hasPart', 'partOf'] "
-            "AND (coalesce(c.objectKind, c.kind) = $kind "
-            "OR coalesce(c.objectKind, c.kind) = $bare) "
+
+    labels_to_check: tuple[str, ...] = _MEMBER_LABELS
+    kind_map = getattr(sdk, "_endpoint_kind_map", None)
+    if callable(kind_map):
+        try:
+            resolved = kind_map([entity_id]) or {}
+            entity_label = resolved.get(entity_id, (None, None))[0]
+            if entity_label in _MEMBER_LABELS:
+                labels_to_check = (entity_label,)
+        except Exception:  # advisory/read helper stays fail-open
+            pass
+
+    params = {
+        "eid": entity_id,
+        "kind_lower": PLANNING_CYCLE_KIND.lower(),
+        "bare_lower": PLANNING_CYCLE_BARE_KIND.lower(),
+    }
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    for label in labels_to_check:
+        queries = (
+            f"MATCH (e:{label}) WHERE e.id = $eid "
+            "WITH e "
+            "MATCH (c:Object)-[:hasPart]->(e) "
+            "WHERE c.id <> e.id "
+            "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
             "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
-            params={
-                "eid": entity_id,
-                "kind": PLANNING_CYCLE_KIND,
-                "bare": PLANNING_CYCLE_BARE_KIND,
-            },
-        ).result_set
-    except Exception:  # advisory/read helper stays fail-open
+            f"MATCH (e:{label}) WHERE e.id = $eid "
+            "WITH e "
+            "MATCH (e)-[:partOf]->(c:Object) "
+            "WHERE c.id <> e.id "
+            "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
+            "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
+        )
+        for query in queries:
+            try:
+                rows = proj.g.ro_query(query, params=params).result_set
+            except Exception:  # advisory/read helper stays fail-open
+                continue
+            if not rows:
+                continue
+            cycle_id, props = rows[0]
+            if isinstance(cycle_id, str) and cycle_id:
+                candidates.append(
+                    (cycle_id, dict(props) if isinstance(props, Mapping) else {})
+                )
+        if candidates:
+            break
+    if not candidates:
         return None
-    if not rows:
-        return None
-    cycle_id, props = rows[0]
-    if not isinstance(cycle_id, str) or not cycle_id:
-        return None
-    return cycle_id, dict(props) if isinstance(props, Mapping) else {}
+    return min(candidates, key=lambda item: item[0])
 
 
 def effective_window_for_entity(
@@ -338,35 +400,42 @@ def planning_cycle_link_advisory(
 ) -> dict[str, Any]:
     """Return ``{"advisories": [...]}`` when a cycle link carries drifted dates.
 
-    Runs after a containment edge between a planning cycle and an entity lands.
-    It is fail-open and silent unless one endpoint is a planning cycle and the
-    linked entity's explicit dates extend outside the cycle's window.
+    Runs after a containment edge between a parent planning cycle and a child
+    entity lands.  Containment orientation is strictly respected:
+    * ``hasPart``: ``from_id`` is the parent cycle, ``to_id`` is the child.
+    * ``partOf``: ``to_id`` is the parent cycle, ``from_id`` is the child.
+
+    It is fail-open and silent unless the parent endpoint is a planning cycle
+    and the child's explicit dates extend outside the parent cycle's window.
     """
-    if relation not in CONTAINMENT_PREDICATES:
-        return {}
-
-    kinds: dict[str, tuple[str | None, str | None]] = {}
-    kind_map = getattr(sdk, "_endpoint_kind_map", None)
-    if callable(kind_map):
-        try:
-            kinds = kind_map([from_id, to_id]) or {}
-        except Exception:  # advisory stays fail-open
-            kinds = {}
-
-    from_kind = kinds.get(from_id, (None, None))[1]
-    to_kind = kinds.get(to_id, (None, None))[1]
-    if not from_kind and not to_kind:
-        from_kind = _read_node_props(sdk, from_id).get("objectKind")
-        to_kind = _read_node_props(sdk, to_id).get("objectKind")
-
-    if is_planning_cycle_kind(from_kind):
+    if relation == "hasPart":
         cycle_id, entity_id = from_id, to_id
-    elif is_planning_cycle_kind(to_kind):
+    elif relation == "partOf":
         cycle_id, entity_id = to_id, from_id
     else:
         return {}
+    if not cycle_id or not entity_id or cycle_id == entity_id:
+        return {}
 
-    cycle_props = _read_node_props(sdk, cycle_id)
+    cycle_kind: object = None
+    kind_map = getattr(sdk, "_endpoint_kind_map", None)
+    if callable(kind_map):
+        try:
+            kinds = kind_map([cycle_id]) or {}
+            cycle_kind = kinds.get(cycle_id, (None, None))[1]
+        except Exception:  # advisory stays fail-open
+            cycle_kind = None
+
+    cycle_props: dict[str, Any] | None = None
+    if not cycle_kind:
+        cycle_props = _read_node_props(sdk, cycle_id)
+        cycle_kind = cycle_props.get("objectKind") or cycle_props.get("kind")
+
+    if not is_planning_cycle_kind(cycle_kind):
+        return {}
+
+    if cycle_props is None:
+        cycle_props = _read_node_props(sdk, cycle_id)
     entity_props = _read_node_props(sdk, entity_id)
     advisory = temporal_drift_advisory(
         entity_props,

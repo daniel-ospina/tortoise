@@ -30855,12 +30855,21 @@ class TortoiseSDK:
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
         # #16870: a containment edge to a planning cycle that carries an
         # out-of-bounds explicit date override surfaces a non-blocking advisory.
-        if isinstance(_res, dict) and rel in ("hasPart", "partOf"):
+        _written_rel = (
+            _res["edge"].get("relation")
+            if isinstance(_res, dict) and isinstance(_res.get("edge"), dict)
+            else None
+        ) or rel
+        if (
+            isinstance(_res, dict)
+            and _res.get("created")
+            and _written_rel in ("hasPart", "partOf")
+        ):
             try:
                 from .planning_cycles import planning_cycle_link_advisory
 
                 _cycle_payload = planning_cycle_link_advisory(
-                    self, from_id, to_id, relation=rel)
+                    self, from_id, to_id, relation=_written_rel)
             except Exception as _cycle_exc:  # noqa: BLE001, RUF100 — advisory only
                 _logger.warning(
                     "planning-cycle temporal advisory skipped for link %s: %s",

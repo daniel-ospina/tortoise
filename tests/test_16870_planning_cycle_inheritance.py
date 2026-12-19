@@ -16,7 +16,11 @@ from pathlib import Path
 
 from tortoise.ids import deterministic_concept_id
 from tortoise.pack_registry import PackRegistry
-from tortoise.planning_cycles import effective_window_for_entity
+from tortoise.planning_cycles import (
+    effective_window_for_entity,
+    planning_cycle_link_advisory,
+    temporal_drift_advisory,
+)
 
 PACKS_DIR = Path(__file__).resolve().parent.parent / "packs"
 
@@ -154,3 +158,148 @@ def test_out_of_bounds_override_keeps_dates_and_surfaces_temporal_drift_advisory
         assert _drift_advisories(window)
     finally:
         sdk.close()
+
+
+def test_nested_planning_cycles_preserve_containment_orientation(sdk_factory):
+    """Nested cycles (e.g. Q1 inside FY) never invert parent and child."""
+    sdk = sdk_factory()
+    try:
+        fy = sdk.create_entity(
+            "object", "FY2026",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2026-01-01", validTo="2026-12-31",
+        )["node"]
+        q1 = sdk.create_entity(
+            "object", "Q1 2026",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2026-01-01", validTo="2026-03-31",
+        )["node"]
+        q2 = sdk.create_entity(
+            "object", "Q2 2026",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2026-04-01", validTo="2026-06-30",
+        )["node"]
+        q5 = sdk.create_entity(
+            "object", "Q1 2027",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2027-01-01", validTo="2027-03-31",
+        )["node"]
+
+        # Parent hasPart child: in-bounds child produces no drift, and parent
+        # never resolves the child as its parent cycle.
+        res_has_part = sdk.link_entities("hasPart", fy["id"], q1["id"])
+        assert res_has_part.get("created") is True
+        assert _drift_advisories(res_has_part) == []
+        assert effective_window_for_entity(sdk, q1["id"])["cycleId"] == fy["id"]
+        assert effective_window_for_entity(sdk, fy["id"])["cycleId"] is None
+
+        # Out-of-bounds nested child via hasPart reports drift on the child
+        # against the parent cycle.
+        res_drift_hp = sdk.link_entities("hasPart", fy["id"], q5["id"])
+        assert res_drift_hp.get("created") is True
+        hp_advisories = _drift_advisories(res_drift_hp)
+        assert len(hp_advisories) == 1
+        assert hp_advisories[0]["entity_id"] == q5["id"]
+        assert hp_advisories[0]["cycle_id"] == fy["id"]
+
+        # Reverse-orientation containment (`partOf`, e.g. legacy/direct edges):
+        # child -[:partOf]-> parent must never invert parent and child.
+        sdk._get_proj().g._query(
+            "MATCH (c:Object {id: $cid}), (p:Object {id: $pid}) "
+            "CREATE (c)-[:partOf]->(p)",
+            params={"cid": q2["id"], "pid": fy["id"]},
+        )
+        assert planning_cycle_link_advisory(
+            sdk, q2["id"], fy["id"], relation="partOf") == {}
+        assert effective_window_for_entity(sdk, q2["id"])["cycleId"] == fy["id"]
+        assert effective_window_for_entity(sdk, fy["id"])["cycleId"] is None
+
+        part_of_drift = _drift_advisories(
+            planning_cycle_link_advisory(
+                sdk, q5["id"], fy["id"], relation="partOf")
+        )
+        assert len(part_of_drift) == 1
+        assert part_of_drift[0]["entity_id"] == q5["id"]
+        assert part_of_drift[0]["cycle_id"] == fy["id"]
+    finally:
+        sdk.close()
+
+
+def test_normalized_relation_spelling_and_record_fallback_and_bound_orderability(sdk_factory):
+    """Canonicalized spelling (HASPART), record-only fallback, and bound edge cases."""
+    sdk = sdk_factory()
+    try:
+        cycle = sdk.create_entity(
+            "object", "FY2026",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2026-01-01", validTo="2026-12-31",
+        )["node"]
+        goal = sdk.create_entity(
+            "object", "Late launch", objectKind="core:goal",
+            validFrom="2026-06-01", validTo="2027-02-01",
+        )["node"]
+
+        # Re-spelled containment relation still triggers the drift advisory.
+        res = sdk.link_entities("HASPART", cycle["id"], goal["id"])
+        assert res.get("created") is True
+        assert res["edge"]["relation"] == "hasPart"
+        assert len(_drift_advisories(res)) == 1
+    finally:
+        sdk.close()
+
+    # Bool bounds are non-orderable (never coerced to epoch 1.0), and zone-less
+    # ISO datetimes anchor to UTC so they match date-only cycle bounds regardless
+    # of host timezone.
+    assert temporal_drift_advisory(
+        {"validFrom": True},
+        {"validFrom": "2026-01-01", "validTo": "2026-12-31"},
+    ) is None
+    assert temporal_drift_advisory(
+        {"validFrom": "2026-01-01T00:00:00", "validTo": "2026-12-31T00:00:00"},
+        {"validFrom": "2026-01-01", "validTo": "2026-12-31"},
+    ) is None
+
+    # Cache-evicted / record-only write: _get_entity returns {}, truth store
+    # serves properties via _lookup_nodes_in_record, and caller-facing
+    # get_entity is never invoked mid-write.
+    class _RecordOnlySdk:
+        def _endpoint_kind_map(self, ids):
+            return {nid: (None, None) for nid in ids}
+
+        def _get_entity(self, _nid):
+            return {}
+
+        def _lookup_nodes_in_record(self, ids):
+            store = {
+                "cyc-1": (
+                    "Object",
+                    {
+                        "id": "cyc-1",
+                        "name": "FY2026",
+                        "kind": "planningCycle",
+                        "validFrom": "2026-01-01",
+                        "validTo": "2026-12-31",
+                    },
+                ),
+                "goal-1": (
+                    "Object",
+                    {
+                        "id": "goal-1",
+                        "name": "Late launch",
+                        "objectKind": "core:goal",
+                        "validFrom": "2026-06-01",
+                        "validTo": "2027-02-01",
+                    },
+                ),
+            }
+            return {nid: store[nid] for nid in ids if nid in store}
+
+        def get_entity(self, _nid):
+            raise AssertionError("caller-facing get_entity must not be called mid-write")
+
+    payload = planning_cycle_link_advisory(
+        _RecordOnlySdk(), "cyc-1", "goal-1", relation="hasPart")
+    advisories = _drift_advisories(payload)
+    assert len(advisories) == 1
+    assert advisories[0]["entity_id"] == "goal-1"
+    assert advisories[0]["cycle_id"] == "cyc-1"
