@@ -1008,8 +1008,8 @@ class TestFtsSpecialCharEscape:
 
 
 class TestFusionWeightsProductionDefault:
-    """#1657 (owner decision 2026-08-25): the PRODUCTION fusion default is
-    vector=1.5 (the measured dilution fix, ON by default); env override
+    """#1657 / #4210: the PRODUCTION fusion default is
+    vector=10.0 (keep rank-based RRF, ON by default); env override
     tunes it. rrf_fusion's own default stays None (= all 1.0) so the
     function-level contract is byte-identical; the SDK call site supplies
     the production default."""
@@ -1035,13 +1035,13 @@ class TestFusionWeightsProductionDefault:
         monkeypatch.setattr(se_mod, "degradation_chain", _two_legs)
         return TortoiseSDK
 
-    def test_sdk_passes_vector_15_default(self, monkeypatch):
-        """No env → the dense weight is the production 1.5.
+    def test_sdk_passes_vector_10_default(self, monkeypatch):
+        """No env → the dense weight is the production 10.0.
 
         #8488 (owner ruling 2026-10-28): the BM25 arm is ON by default, so the
         lexical slot's weight is resolved EXPLICITLY and appears in the map —
         ``fts: 1.0``, the module default. The pin is therefore on the VALUE
-        that decides the fusion (dense 1.5) plus the lexical entry being the
+        that decides the fusion (dense 10.0) plus the lexical entry being the
         default rather than an override; exact-dict equality would pin a shape,
         not the weighting.
         """
@@ -1052,8 +1052,8 @@ class TestFusionWeightsProductionDefault:
         sdk._proj = _FakeProj2()
         sdk._tortoise_fts_query("test query", limit=10)
         weights = captured.get("weights") or {}
-        assert weights.get("vector") == 1.5, (
-            f"production default must weight vector 1.5, got {weights}")
+        assert weights.get("vector") == 10.0, (
+            f"production default must weight vector 10.0, got {weights}")
         assert weights.get("fts", DEFAULT_LEXICAL_WEIGHT) == DEFAULT_LEXICAL_WEIGHT, (
             f"the lexical weight must be the module default, got {weights}")
         assert captured.get("names") == ["fts", "vector"]

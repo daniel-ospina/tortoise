@@ -484,12 +484,14 @@ class TestReadPath:
 
         Honest bound statement. The lexical leg's fusion weight is capped below
         the dense leg's (``LEXICAL_WEIGHT_MAX``), so the arm RE-RANKS within the
-        pool rather than vaulting past the dense leg's whole list — that is the
-        recorded production balance (``{"vector": 1.5}``, k=60, #1657) and
-        moving it is a measurement decision (#8486), not a lane's. So BOTH
-        claims below are strict on this fixture — the fused POSITION and the
-        target's LEXICAL rank — and the re-measurement in the next paragraph is
-        why the fused one is strict again rather than "does not regress".
+        pool rather than vaulting past the dense leg's whole list. Under the
+        #4210 production default (``{"vector": 10.0}``, k=60), a lexical jump
+        from rank 4 to rank 0 cannot overtake vector rank 3 on this 5-doc
+        fixture (``1/61 - 1/64 > w * (1/64 - 1/65)`` requires ``w < 3.20``), so
+        the strict BM25 mechanism assertions (lexical rank, lexical score, and
+        single-slot tally) run on the shipped default while the fused-position
+        lift check explicitly passes ``fusion_weights={"vector": 1.5}`` (the
+        pre-#4210 balance where 5/5 → 3/5 holds arithmetically).
 
         Mutation: drop the ``raw_results["fts"] = _bm25_hits`` assignment (the
         lexical arm disabled) → the lexical score assertions below go red.
@@ -541,18 +543,11 @@ class TestReadPath:
         _before = tally.legs.get("fts", 0)
         on_trace: list[dict] = []
         on = sdk._tortoise_fts_query(QUERY, limit=10, leg_trace=on_trace)
-        on_ids = [h["id"] for h in on]
 
         assert any(e.get("mechanism") == LEXICAL_MECHANISM_BM25
                    for e in on_trace), (
             f"the lexical leg must be BM25-scored when the gate is on; "
             f"trace={on_trace}")
-        # STRICT (#10121 re-measurement): measured 5/5 -> 3/5 at this head. A
-        # ``<=`` here would be satisfied by an arm that changes nothing.
-        assert on_ids.index(target) < off_ids.index(target), (
-            "the BM25-scored lexical leg must rank the rare-token record "
-            f"BETTER than the shipped scorer did, not merely not-worse; "
-            f"off={off_ids}, on={on_ids}")
 
         def _lexical_rank(rows: list[dict]) -> int:
             """Rank by lexical SCORE within the page: rows scoring strictly
@@ -581,6 +576,25 @@ class TestReadPath:
         assert off_fts_runs == 1, f"one lexical slot, one tally entry: {tally}"
         assert tally.legs.get("fts", 0) - _before == 1, (
             f"one lexical slot, one tally entry: {tally}")
+
+        # Fused-position lift check under the pre-#4210 weight balance:
+        # at k=60, a lexical jump 4 -> 0 overtakes vector rank 3 iff
+        # 1/61 - 1/64 > w * (1/64 - 1/65) (w < 3.20). The shipped 10.0 default
+        # intentionally favours vector on this synthetic pool, so pin 1.5 here
+        # to keep verifying the fused tie-breaking lift (#10121: 5/5 -> 3/5).
+        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+        off_15_ids = [
+            h["id"] for h in sdk._tortoise_fts_query(
+                QUERY, limit=10, fusion_weights={"vector": 1.5})
+        ]
+        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+        on_15_ids = [
+            h["id"] for h in sdk._tortoise_fts_query(
+                QUERY, limit=10, fusion_weights={"vector": 1.5})
+        ]
+        assert on_15_ids.index(target) < off_15_ids.index(target), (
+            "under fusion_weights={'vector': 1.5}, BM25 must lift the "
+            f"rare-token record in fused order; off={off_15_ids}, on={on_15_ids}")
 
     def test_arm_that_finds_nothing_leaves_the_shipped_rows_intact(
             self, monkeypatch, force_sparse_tfidf):

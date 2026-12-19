@@ -81,8 +81,8 @@ What this module DELIBERATELY does not decide
 
 The fusion BOUND (why :func:`resolve_lexical_weight` exists)
 ------------------------------------------------------------
-``#1657`` measured that equal-weight RRF dilutes a strong leg, and its recorded
-production default is ``{"vector": 1.5}`` — the bge-small dense leg leads.
+``#1657`` measured that equal-weight RRF dilutes a strong leg, and the current
+production default (``#4210``) is ``{"vector": 10.0}`` — the bge-small dense leg leads.
 ``#7704`` records the sibling defect: an UNBOUNDED boost does not survive
 fusion at all — the rank difference a fused list carries outweighs it, so the
 outcome falls to an arbitrary id tie-break. Both lessons point the same way:
@@ -130,7 +130,7 @@ BM25_ENV = "TORTOISE_BM25_LEXICAL"
 #: Fusion weight used for the lexical leg when the caller names none. It is
 #: 1.0 because that is the weight ``rrf_fusion`` ALREADY gives a leg an
 #: explicit weight map does not mention — so enabling the arm does not move the
-#: recorded production default (``{"vector": 1.5}`` + implicit 1.0 for fts),
+#: recorded production default (``{"vector": 10.0}`` + implicit 1.0 for fts),
 #: it only bounds a hostile override.
 DEFAULT_LEXICAL_WEIGHT = 1.0
 
