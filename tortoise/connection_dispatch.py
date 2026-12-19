@@ -1972,11 +1972,16 @@ def _matches_declared_hierarchy(src_kind: str, dst_kind: str) -> bool:
     when its stated predicate is not — otherwise a one-word predicate change
     bypasses the gate and writes an ungrounded ``hasPart`` edge.
 
-    ⛔ FORWARD ONLY: ``plan_hierarchy_edges`` matches ``edge.from_kind ==
-    from_kind and edge.to_kind == to_kind`` exactly, so a reversed pair
-    (``feature -> product``) is never re-predicated by that arm. Treating the
-    reversed order as containment-class made the gate refuse a stated
-    non-containment relation the write path would have kept; a reversed
+    ⛔ FORWARD ONLY AND **EXACT SPELLING**: ``plan_hierarchy_edges`` matches
+    ``edge.from_kind == from_kind and edge.to_kind == to_kind`` with exact
+    string equality (no casefold, no bare↔namespaced tolerance), so a reversed
+    pair (``feature -> product``) OR a differently-spelled kind
+    (``product`` instead of ``product-strategy:product``) is never re-predicated
+    by that arm. This check therefore uses the SAME exact equality — unlike
+    :func:`_declaration_kind_eq`, which the containment-declaration arm uses
+    because ``relation_write._containment_kind_eq`` tolerates bare↔namespaced
+    there. Treating a reversed pair as containment-class made the gate refuse a
+    stated non-containment relation the write path would have kept; a reversed
     containment PREDICATE is still covered by the predicate arm.
 
     Fail-open on an unreadable hierarchy (the same direction as an unreadable
@@ -1993,8 +1998,7 @@ def _matches_declared_hierarchy(src_kind: str, dst_kind: str) -> bool:
     for h in rows:
         if h.write_path != HIERARCHY_STRUCTURAL:
             continue
-        if (_declaration_kind_eq(src_kind, h.from_kind)
-                and _declaration_kind_eq(dst_kind, h.to_kind)):
+        if src_kind == h.from_kind and dst_kind == h.to_kind:
             return True
     return False
 

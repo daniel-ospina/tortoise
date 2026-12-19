@@ -640,6 +640,75 @@ def test_grounded_reversed_proposal_with_store_only_container_is_kept(
     assert rg["containment_refused"] == 0, rg
 
 
+def test_stage3_store_parent_survives_admission_demoting_the_only_container(
+        sdk, monkeypatch):
+    """P2 regression: stage 3's `#15701` store read must use POST-ADMISSION
+    entities, not the pre-admission list hoisted for the containment gate.
+
+    The batch's only container-kind entity is `Tortoise`, which is absent from
+    the source and therefore DEMOTED by admission (`ungrounded_entity`). Before
+    the fix the hoisted read saw its product kind in `present_kinds` (so
+    `wanted` was empty, `ran: False`) and its name in `batch_folds` (so the
+    stored `Tortoise` row was excluded as in-batch) — silently losing the
+    cross-document parent link. The stored container must still be read,
+    offered as the closed-choice parent, and resolved by `execute_embed` (the
+    matching `store_entities` entry)."""
+    import tortoise.llm_choice as llm_choice
+
+    stored = sdk.create_entity(
+        "object", "Tortoise",
+        objectKind="product-strategy:product")
+    stored_id = stored["node"]["id"]
+    source = "hot-region compaction keeps reads fast."
+    embed = {
+        "entities": [
+            {"name": "hot-region compaction",
+             "kind": "product-strategy:feature"},
+            # only container-kind entity in the batch — not in the source, so
+            # admission demotes it as ungrounded_entity.
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+        ],
+        "events": [],
+        "points": [{
+            "content": source,
+            "pointKind": "statement",
+            "about_entities": ["hot-region compaction"],
+            "quote": source,
+        }],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+
+    offered: list[list[str]] = []
+
+    def fake_as_escalate(model=None, *, model_id_override=None, stats=None):
+        def escalate(item_id: str, text: str, offered_labels):
+            offered.append(list(offered_labels))
+            if "Tortoise" in offered_labels:
+                return "Tortoise"
+            return None
+        return escalate
+
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+    monkeypatch.setattr(llm_choice, "as_escalate", fake_as_escalate)
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": source}])
+    assert res.get("errors") == [], res.get("errors")
+    demoted = {e["name"] for e in res["admission"]["demoted"]
+               if e.get("section") == "entities"}
+    assert "Tortoise" in demoted, res["admission"]["demoted"]
+    assert any(call and "Tortoise" in call for call in offered), offered
+    cd_stats = res["connection_dispatch"]["stats"]
+    assert cd_stats["store_parent_read"]["ran"] is True, cd_stats
+    assert cd_stats["store_parents_used"] == [
+        {"name": "Tortoise", "id": stored_id}], cd_stats
+    # The edge is written only when `execute_embed` received the same
+    # `_store_parents` rows as its `store_entities` map — otherwise
+    # `_assemble_relations` drops `Tortoise` as an endpoint this emission did
+    # not produce.
+    assert _containment_edges(sdk) == {("Tortoise", "hot-region compaction")}
+
+
 def test_reversed_non_containment_relation_over_hierarchy_kinds_is_not_gated(
         sdk, monkeypatch):
     """Finding 2: a stated non-containment relation over the REVERSED hierarchy

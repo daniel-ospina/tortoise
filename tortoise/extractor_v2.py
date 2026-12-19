@@ -20860,6 +20860,14 @@ def _ground_model_containment_proposals(
     falls back to ``complete_list``'s points/events. Copy-on-write: the input
     mapping is never mutated, so ``result["s2_embed"]`` keeps the pre-gate
     batch. Returns ``(complete_list, receipt)``.
+
+    ⚠️ RECEIPT SCOPE (observability): this runs BEFORE stage 1/admission and
+    before ``_assemble_relations``, so ``containment_proposals`` /
+    ``containment_refused`` count every containment-class row that passes the
+    pre-write shape and declared-vocabulary gates here. A proposal that would
+    later be dropped by ``_assemble_relations`` (unresolved endpoint, self-edge,
+    qualifier refusal, duplicate collapse) is still counted in this receipt; the
+    counts are gate decisions, not written-edge counts.
     """
     from tortoise.connection_dispatch import (
         containment_declarations,
@@ -21857,7 +21865,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
                 _bump_census_class(error_census, "classify_error")
 
-    # ── `#15701`: the CROSS-DOCUMENT parent read — HOISTED above the gate ──
+    # ── `#15701`: the CROSS-DOCUMENT parent read — PRE-GATE for grounding ──
     # The gate below resolves an endpoint's kind from this emission's
     # `entities[]` OR from the read-only store rows the writer will resolve a
     # store-only endpoint against (`_assemble_relations`' `store_entities=`).
@@ -21866,9 +21874,27 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # edge `plan_relation_edges` actually lands. One bounded, kind-constrained
     # read (`_store_container_candidates` — the layer list, not a new Cypher
     # site); it never mints, and a failure costs only the cross-document arm.
+    #
+    # ⛔ STAGE 3 RE-READS ON POST-ADMISSION ENTITIES when stage-1/admission
+    # changed the batch (the post-admission read below): the gate needs the
+    # pre-normalisation rows, while the dispatch and `execute_embed` must see
+    # the POST-ADMISSION entity list — a container-kind entity admission demotes
+    # must not leave its kind in `present_kinds` (which would skip the read) or
+    # its name in `batch_folds` (which would exclude the stored row).
     _store_parents: dict = {}
     _store_parent_report: dict = {}
     _store_parent_error: str | None = None
+    _ground_store_parents: dict = {}
+
+    def _store_entity_signature(entities: object) -> tuple:
+        return tuple(sorted(
+            (str((e or {}).get("name") or "").strip(),
+             str((e or {}).get("kind") or "").strip())
+            for e in (entities or ()) if isinstance(e, Mapping)))
+
+    _store_read_signature = _store_entity_signature(
+        complete_list.get("entities") if isinstance(complete_list, Mapping)
+        else None)
     if (complete_list and (complete_list.get("entities") or [])
             and not _document_budget_halted(model)):
         try:
@@ -21879,7 +21905,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _store_read = _store_container_candidates(
                 sdk, complete_list.get("entities"),
                 _cd_containment_declarations())
-            _store_parents = dict(_store_read.get("entities") or {})
+            _ground_store_parents = dict(_store_read.get("entities") or {})
             _store_parent_report = dict(_store_read.get("stats") or {})
         except Exception as _store_exc:  # noqa: BLE001, RUF100
             _store_parent_error = (
@@ -21907,7 +21933,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             complete_list, relation_grounding = (
                 _ground_model_containment_proposals(
                     complete_list, edus,
-                    store_entities=_store_parents or None))
+                    store_entities=_ground_store_parents or None))
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
             if isinstance(e, DocumentBudgetStopped):
@@ -22302,6 +22328,41 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "entity was kept (pre-#14910 stage-4 behaviour)")
             _bump_census_class(error_census, "admission_failed")
 
+    # ── `#15701`: the CROSS-DOCUMENT parent read — STAGE 3, post-admission ──
+    # The pre-gate read above served the containment gate (it needs store rows
+    # for store-only endpoints BEFORE stage 1). Stage 3 and `execute_embed` must
+    # see the POST-ADMISSION entity population: stage 1 may have renamed entities
+    # and admission may have demoted a container-kind entity. Reuse the pre-gate
+    # read when the entity population is unchanged (no extra store round-trip);
+    # otherwise re-read with the exact list stage 3 and the writer will use, so
+    # `present_kinds`/`batch_folds` match what this capture actually writes.
+    _stage3_store_signature = _store_entity_signature(
+        complete_list.get("entities") if isinstance(complete_list, Mapping)
+        else None)
+    if _stage3_store_signature == _store_read_signature:
+        _store_parents = dict(_ground_store_parents)
+    else:
+        _store_parents = {}
+        _store_parent_report = {}
+        _store_parent_error = None
+        if (complete_list and (complete_list.get("entities") or [])
+                and not _document_budget_halted(model)):
+            try:
+                from tortoise.connection_dispatch import (
+                    containment_declarations as _cd_containment_declarations,
+                )
+
+                _store_read = _store_container_candidates(
+                    sdk, complete_list.get("entities"),
+                    _cd_containment_declarations())
+                _store_parents = dict(_store_read.get("entities") or {})
+                _store_parent_report = dict(_store_read.get("stats") or {})
+            except Exception as _store_exc:  # noqa: BLE001, RUF100
+                _store_parent_error = (
+                    "connection dispatch: the cross-document parent read failed "
+                    f"({type(_store_exc).__name__}: {_store_exc}) — this capture "
+                    "offered no already-stored parent")
+
     # ── TYPE-DISPATCHED CONNECTION (#14910 stage 3) — each connection type gets
     # its OWN search (parent identification / declared-relation closed choice /
     # edge-level mitigation / entailment check / question-scoped NLI triage).
@@ -22319,10 +22380,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
                                  "supersede_pairs": [], "warnings": []}
     #: `#15701`: the already-stored containers stage 3 may offer a new part as its
-    #: parent were read ONCE above the containment gate and are reused here and by
-    #: the write leg (`execute_embed`), so the candidate the dispatch chose, the
-    #: kind the gate judged and the endpoint the writer resolves are the same row.
-    #: Empty when no read ran — the cross-document arm then offers nothing.
+    #: parent were read above on the POST-ADMISSION entities (reusing the pre-gate
+    #: read when the entity population is unchanged) and are passed to both this
+    #: dispatch and the write leg (`execute_embed`), so the candidate the dispatch
+    #: chose and the endpoint the writer resolves are the same row. Empty when no
+    #: read ran — the cross-document arm then offers nothing.
     _s3_escalate_stats: dict = {}
     _jev_available = False
     # ── PROVENANCE IS THREADED HERE, BEFORE the dispatch reads the batch (#15892) ──
@@ -22375,10 +22437,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         try:
             from tortoise.connection_dispatch import dispatch_connections
 
-            # `#15701`: the CROSS-DOCUMENT parent read ran once, above the
-            # containment gate, so the gate's endpoint kinds and the dispatch's
-            # offered parents come from the SAME rows. Its failure is reported
-            # here, where the dispatch arm can name it.
+            # `#15701`: the CROSS-DOCUMENT parent read ran above on the
+            # POST-ADMISSION entities (reusing the pre-gate read when the entity
+            # population is unchanged), so the dispatch's offered parents come
+            # from the rows stage 3 and the writer both resolve. Its failure is
+            # reported here, where the dispatch arm can name it.
             if _store_parent_error is not None:
                 _arm_warnings.append(_store_parent_error)
 
