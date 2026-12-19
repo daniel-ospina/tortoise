@@ -824,9 +824,16 @@ class TestRelationWriteVerdict:
         # (`dev:doraMetric` is a subclass of `core:indicator`, so the goal's
         # `measuredBy` already covers it). The rest of the pack relations are
         # unchanged; the count moved with the duplicate's retirement.
+        # 44 -> 128 IS A PRE-EXISTING COUNT MOVE (not this change):
+        # `list_relations()` now includes the 18 core `CORE_RELATIONS` rows in
+        # addition to the pack declarations (measured on origin/main: 128).
+        # 128 -> 131 IS A NAMED ADDITION (#16871): finance adds
+        # `finance:revenueStream —measuredBy→ core:indicator` and
+        # `finance:revenueStream —hasTarget→ core:target`; gtm adds
+        # `gtm:deal —addresses→ product-strategy:customerSegment`.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 44, (
+        assert len(relations) == 131, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -886,8 +893,12 @@ class TestRelationWriteVerdict:
         # rewritten to population COUNTS, which cannot see a rename — and the
         # rename then landed with nothing red anywhere in the tree.
         pm_rows = {r["predicate"]: r for r in relations if r["pack"] == "pm"}
+        # The four original pm domain words plus the three canonical-meaning
+        # rows the pm manifest declares for core object kinds (`hasPart`,
+        # `addresses`, `ownedBy`) — measured off the shipped manifest.
         assert set(pm_rows) == {
-            "blocks", "partOfSprint", "assignedTo", "onBoard"}, (
+            "blocks", "partOfSprint", "assignedTo", "onBoard",
+            "hasPart", "addresses", "ownedBy"}, (
             "a `pm` domain word was deleted or renamed — the ruling keeps every "
             f"label and changes only its MEANING, got {sorted(pm_rows)}")
         assert pm_rows["blocks"]["semantics"] == "dependsOn"
