@@ -559,6 +559,10 @@ def test_a_legacy_eventId_only_decision_event_completes_a_set_lifecycle(lane):
                 lane.sdk._get_proj().apply(rec)
     assert lane.cypher(
         "MATCH ()-[r:NAND|INPUT]->() RETURN count(r)")[0][0] == 24
+    # #16919 / ONTOLOGY §8: closed-set conflict guard sees eventId-only :Event.
+    with pytest.raises(ValueError):
+        lane.sdk._create_operator("IMPL", event_id, [build])
+
     assert len(lane.operators(label="mutuallyExclusive")) == 6
     assert lane.cypher(
         "MATCH (s:Event)-[:INPUT]->(o:Point) "

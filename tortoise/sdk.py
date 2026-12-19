@@ -16545,13 +16545,26 @@ def _mechanism_conflicts_for_pairs(proj, pairs, *, record_sdk=None):
     population = _live_operator_mechanism_pairs(proj, ids)
     bare: list[tuple[str, str, str]] = []
     if len(ids) >= 2:
-        for _q in epistemic_label_queries(
-            "MATCH (a:{label})-[r:IMPL|NAND]->(b) "
-            "WHERE a.id IN $ids AND b.id IN $ids "
+        from tortoise.live import EPISTEMIC_LABELS
+        _bare_queries = dict(zip(
+            EPISTEMIC_LABELS,
+            epistemic_label_queries(
+                "MATCH (a:{label})-[r:IMPL|NAND]->(b) "
+                "WHERE a.id IN $ids AND (b.id IN $ids OR b.eventId IN $ids) "
+                "AND a.op_type IS NULL "
+                "AND (a.is_operator IS NULL OR a.is_operator = false) "
+                "RETURN a.id, coalesce(b.id, b.eventId), type(r)"
+            ),
+            strict=True))
+        _bare_queries["Event"] = (
+            "MATCH (a:Event)-[r:IMPL|NAND]->(b) "
+            "WHERE (a.id IN $ids OR a.eventId IN $ids) "
+            "AND (b.id IN $ids OR b.eventId IN $ids) "
             "AND a.op_type IS NULL "
             "AND (a.is_operator IS NULL OR a.is_operator = false) "
-            "RETURN a.id, b.id, type(r)"
-        ):
+            "RETURN coalesce(a.id, a.eventId), coalesce(b.id, b.eventId), type(r)"
+        )
+        for _q in _bare_queries.values():
             for _a, _b, _t in proj.g.query(
                     _q, params={"ids": sorted(ids)}).result_set:
                 bare.append((_a, _b, _t))
@@ -16697,14 +16710,29 @@ def _live_operator_mechanism_pairs(proj, ids):
     conflict through.
     """
     rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
-    for _q in epistemic_label_queries(
-        "MATCH (o:Point)-[:IMPL|NAND]->(p:{label}), "
+    from tortoise.live import EPISTEMIC_LABELS
+    _op_queries = dict(zip(
+        EPISTEMIC_LABELS,
+        epistemic_label_queries(
+            "MATCH (o:Point)-[:IMPL|NAND]->(p:{label}), "
+            "(o)-[r:IMPL|NAND]->(q) "
+            "WHERE (o.is_operator = true OR o.op_type IS NOT NULL) "
+            f"AND {_mechanism_population('o.status')} "
+            "AND p.id IN $ids "
+            "RETURN DISTINCT o.id, o.op_type, o.direction, "
+            "coalesce(q.id, q.eventId), r.idx"
+        ),
+        strict=True))
+    _op_queries["Event"] = (
+        "MATCH (o:Point)-[:IMPL|NAND]->(p:Event), "
         "(o)-[r:IMPL|NAND]->(q) "
         "WHERE (o.is_operator = true OR o.op_type IS NOT NULL) "
         f"AND {_mechanism_population('o.status')} "
-        "AND p.id IN $ids "
-        "RETURN DISTINCT o.id, o.op_type, o.direction, q.id, r.idx"
-    ):
+        "AND (p.id IN $ids OR p.eventId IN $ids) "
+        "RETURN DISTINCT o.id, o.op_type, o.direction, "
+        "coalesce(q.id, q.eventId), r.idx"
+    )
+    for _q in _op_queries.values():
         for _oid, _otype, _odir, _qid, _idx in proj.g.query(
                 _q, params={"ids": sorted(ids)}).result_set:
             slots = rows.setdefault(_oid, (_otype, _odir, {}))[2]
