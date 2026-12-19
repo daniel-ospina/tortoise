@@ -64,6 +64,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
          "we ship if the build passes, and we test"),
         ("we ship this widget to Europe in 3 days",
          "we ship the widget to Europe in 3 days"),
+        ("we ship this widget if the build passes",
+         "we ship the widget if the build passes"),
         ("we do not ship at 3.5 degrees",
          "we do not ship at 3.5 degrees today"),
         ("The growth goal depends on the delivery partner keeping the "
@@ -83,6 +85,7 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
 
     refusals = [
         ("the plan is approved", "our plan is approved"),
+        ("the plan is approved", "our plan is approved in staging"),
         ("the plan is not approved", "our plan is not approved"),
         ("the plan is not approved 5 times",
          "our plan is not approved 5 times"),

@@ -12520,7 +12520,7 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
             and (_class_a - _class_b) and (_class_b - _class_a)):
         out.add("substituted_content")
     if (fold_pronouns and (neg_a or neg_b or con_a or con_b)
-            and ((only_a | only_b) & _FOLD_NEUTRAL_PRONOUNS)
+            and ((only_a | only_b) & _FOLD_MARKER_BEARING_PRONOUNS)
             and not _is_committed_paraphrase_pair(a, b)):
         out.add("substituted_content")
     # #14691 review: the FOLD guard drops the generic two-way substitution arm
@@ -12641,6 +12641,13 @@ _FOLD_NEUTRAL_PRONOUN_CLASS: Mapping[str, str] = {
     "this": "dem-prox", "these": "dem-prox",
     "that": "dem-dist", "those": "dem-dist",
 }
+
+#: First-person neutral pronouns carry the subject/possessor when a marker is
+#: present; bare demonstratives are frame determiners and stay neutral.
+_FOLD_MARKER_BEARING_PRONOUNS = frozenset({
+    "i", "me", "my", "mine", "myself",
+    "we", "us", "our", "ours", "ourselves",
+})
 
 
 def _neutral_pronoun_classes(tokens: frozenset[str] | set[str]) -> frozenset[str]:
@@ -13565,11 +13572,6 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
             or _condition_markers(a) or _condition_markers(b)):
         return False
     content_a, content_b = _content_tokens(a), _content_tokens(b)
-    only_a, only_b = content_a - content_b, content_b - content_a
-    # Pronoun-only differences: an unrelated content difference is handled by
-    # the fold guard, not read as a re-subjection here.
-    if (only_a | only_b) - _FOLD_NEUTRAL_PRONOUNS:
-        return False
     # One-sided elision (`our plan` / `the plan`) AND a swap between DIFFERENT
     # neutral-referent classes (`our rollout plan` / `my approved rollout
     # plan`) are both re-subjections (#5080; #14691 review). Same-class
@@ -13579,8 +13581,15 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
     class_a = _neutral_pronoun_classes(content_a)
     class_b = _neutral_pronoun_classes(content_b)
     if class_a and class_b:
-        return bool((class_a - class_b) and (class_b - class_a))
-    return bool(class_a or class_b)
+        if not ((class_a - class_b) and (class_b - class_a)):
+            return False
+    elif not (class_a or class_b):
+        return False
+    # A bilateral non-pronoun content difference is unrelated content, not a
+    # pronoun-only re-subjection; the fold guard handles that substitution.
+    only_a = (content_a - content_b) - _FOLD_NEUTRAL_PRONOUNS
+    only_b = (content_b - content_a) - _FOLD_NEUTRAL_PRONOUNS
+    return not (only_a and only_b)
 
 
 def noop_fold_allowed(old_content: str, content: str, *,
