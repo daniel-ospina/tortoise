@@ -533,6 +533,7 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
                         keep_numeric: bool = False,
                         excluded_statuses: tuple | None = None,
                         leg_trace: list[dict] | None = None,
+                        timeout_ms: int = 500,
                         ) -> dict:
     """The EXPAND step (step 3 over the graph): ONE targeted second sparse
     pass for the missing facets' vocabulary (hard ``LOOP_MAX_EXTRA_PASSES``
@@ -584,6 +585,7 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
     try:
         expanded = run_fts_query(
             proj.g, query, entity_type="point", limit=limit,
+            timeout_ms=timeout_ms,
             excluded_statuses=excluded_statuses,
             keep_numeric=keep_numeric,
             expansion_terms=aliases,

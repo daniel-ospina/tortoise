@@ -63801,6 +63801,8 @@ class TortoiseSDK:
                         and not traversal_path
                         and min_confidence <= 0
                         and claim_class is None
+                        and kind is None
+                        and not _kinds
                     )
                     if not _cl_filters_ok:
                         if status_trace is not None:
@@ -63832,6 +63834,7 @@ class TortoiseSDK:
                                 limit=str_limit,
                                 keep_numeric=keep_numeric,
                                 excluded_statuses=() if include_terminal else None,
+                                timeout_ms=_leg_budget_ms,
                             )
                             _exp_ids = [
                                 pid for pid in (_exp.get("expanded_ids") or [])
@@ -63868,7 +63871,7 @@ class TortoiseSDK:
                                 status_trace.append(_trace_entry(
                                     "coverage_loop", ran=True, degraded=False,
                                     reason="ok" if (_new_ids or _promoted) else "no_new_hits",
-                                    count=len(_new_ids) or len(_promoted)))
+                                    count=len(set(_new_ids) | set(_promoted))))
                 except Exception:
                     _logger.warning(
                         "#14344 coverage_loop failed — pass-through (fail-open)",
@@ -63895,10 +63898,13 @@ class TortoiseSDK:
                                 reason="no_temporal_target", count=0))
                     else:
                         _tl_guard: dict[str, Any] = {}
+                        _tl_window = max(limit, 1)
+                        _tl_budget = _tl.effective_promotion_budget(
+                            _tl_window, _tl.DEFAULT_TEMPORAL_LEG_LIMIT)
                         _tl_order, _tl_picks = _tl.temporal_leg_fusion_order(
                             _pool_hits,
                             anchors=_anchors,
-                            window=max(limit, 1),
+                            window=_tl_window,
                             date_window=_date_window,
                             non_eviction=True,
                             max_chunks_per_session=None,
@@ -63910,9 +63916,23 @@ class TortoiseSDK:
                             _tail_ids = [pid for pid in _tail_ids if pid not in _head_set]
                             result_ids = _head_ids + _tail_ids
                         if status_trace is not None:
+                            if _tl_picks:
+                                _tl_reason = "ok"
+                            else:
+                                _tl_reason = _tl.temporal_leg_empty_reason(
+                                    dated=sum(
+                                        1 for h in _pool_hits
+                                        if h.get("session_date")),
+                                    anchors=len(_anchors),
+                                    weight=_tl.DEFAULT_TEMPORAL_LEG_WEIGHT,
+                                    budget=_tl_budget,
+                                    date_window=bool(_date_window),
+                                    guard_rejected=len(
+                                        _tl_guard.get("rejected") or []),
+                                )
                             status_trace.append(_trace_entry(
                                 "temporal_leg", ran=True, degraded=False,
-                                reason="ok" if _tl_picks else str(_tl_guard.get("targeting") or "no_picks"),
+                                reason=_tl_reason,
                                 count=len(_tl_picks)))
                 except Exception:
                     _logger.warning(
