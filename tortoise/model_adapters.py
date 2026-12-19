@@ -54,6 +54,7 @@ import requests
 
 # #2185 seam: the canonical usage-sink fire helper (models.py is dependency-
 # free of model_adapters — this one-way import cannot cycle).
+from tortoise import llm_trace  # #16917: metadata-only LLM request trace
 from tortoise.env_truthy import env_flag, is_truthy  # #4097: the declared truthy contract
 from tortoise.models import _emit_usage_sink, _warn_on_model_substitution
 
@@ -281,6 +282,7 @@ class OpenRouterModel:
         elif self.disable_reasoning:
             body["reasoning"] = {"effort": "none"}
 
+    @llm_trace.traced_complete
     def complete(self, *, system: str, user: str,
                  max_tokens: int | None = None) -> str:
         headers = {
@@ -440,6 +442,7 @@ class DeepSeekDirectModel(OpenRouterModel):
                          temperature=temperature, **kw)
         self.api_key = os.environ.get(self.key_env, "")
 
+    @llm_trace.traced_complete
     def complete(self, *, system: str, user: str,
                  max_tokens: int | None = None) -> str:
         body = {
