@@ -595,7 +595,7 @@ def _source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
         return set()
     rows = proj.g.query(
         "MATCH (s)-[:hasMember]->() "
-        "WHERE (s.id IN $ids OR s.eventId IN $ids) "
+        "WHERE coalesce(s.id, s.eventId) IN $ids "
         "RETURN DISTINCT coalesce(s.id, s.eventId)",
         params={"ids": wanted},
     ).result_set

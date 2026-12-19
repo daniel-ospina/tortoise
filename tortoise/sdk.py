@@ -38757,7 +38757,8 @@ class TortoiseSDK:
                     lambda i=i, inp_id=inp_id: proj.g.query(
                         f"MATCH (o:Point {{id:$oid}}), (s) "
                         f"WHERE {epistemic_disjunction('s')} "
-                        "AND (s.id = $sid OR s.eventId = $sid) "
+                        "AND coalesce(s.id, s.eventId) = $sid "
+                        "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                         f"CREATE (o)-[:{edge_type} {{idx:$i}}]->(s) "
                         f"CREATE (s)-[:INPUT {{idx:$i}}]->(o)",
                         params={"oid": pid, "sid": inp_id, "i": i},

@@ -560,7 +560,7 @@ def test_a_legacy_eventId_only_decision_event_completes_a_set_lifecycle(lane):
     assert lane.cypher(
         "MATCH ()-[r:NAND|INPUT]->() RETURN count(r)")[0][0] == 24
     # #16919 / ONTOLOGY §8: closed-set conflict guard sees eventId-only :Event.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="mechanism set is CLOSED"):
         lane.sdk._create_operator("IMPL", event_id, [build])
 
     assert len(lane.operators(label="mutuallyExclusive")) == 6
@@ -699,6 +699,39 @@ def test_an_exact_point_id_is_not_shadowed_by_an_event_eventId_alias(lane):
         lane.sdk._probe_operator_endpoints(proj, [point_id]))
     assert canonical_ids[point_id] == point_id, canonical_ids
     assert point_id in point_ids
+
+    other_point = lane.point("other claim")
+    created = lane.sdk._create_operator("NAND", point_id, [other_point])
+    assert created and created.get("id"), created
+    op_id = created["id"]
+
+    def _assert_single_target() -> None:
+        nand_targets = lane.cypher(
+            "MATCH (o:Point {id:$o})-[r:NAND {idx:0}]->(s) RETURN coalesce(s.id, s.eventId)",
+            o=op_id)
+        input_sources = lane.cypher(
+            "MATCH (s)-[r:INPUT {idx:0}]->(o:Point {id:$o}) RETURN coalesce(s.id, s.eventId)",
+            o=op_id)
+        event_edges = lane.cypher(
+            "MATCH (e:Event {id:'decision-node-collide'})-[r]-(o:Point {id:$o}) RETURN count(r)",
+            o=op_id)[0][0]
+        assert nand_targets == [[point_id]], nand_targets
+        assert input_sources == [[point_id]], input_sources
+        assert event_edges == 0, event_edges
+
+    _assert_single_target()
+
+    from tortoise.log import EventLog, read_for_replay
+    from tortoise.projection import _replay_write_scope
+    with _replay_write_scope():
+        lane.cypher("MATCH (o:Point {id:$o})-[r:NAND|INPUT]-() DELETE r", o=op_id)
+        replayed = 0
+        for rec in read_for_replay(EventLog(str(lane.events / "events.jsonl"))):
+            if rec.get("type") == "OperatorAdded":
+                proj.apply(rec)
+                replayed += 1
+        assert replayed == 1
+    _assert_single_target()
 
 
 # ══════════════════════════════════════════════════════════════════════════
