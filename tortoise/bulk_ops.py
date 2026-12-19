@@ -33,10 +33,11 @@ Chunking, locking and maintenance
   lock order the single-item doors always took — the adapter adds no lock
   scope of its own.
 * **One deferred maintenance pass at batch completion** — never per item. The
-  default is the approved maintenance door ``refresh_confidence(scope=
-  "changed")`` (one local EP pass over the dirty roots the batch marked); a
-  caller (or a test) may inject ``maintenance=``. A maintenance failure is
-  reported in the result, never allowed to undo or hide the completed writes.
+  default is the SDK's changed-scope confidence recompute
+  (``_compute_confidence``, the body of the approved
+  ``refresh_confidence(scope="changed")`` door); a caller (or a test) may
+  inject ``maintenance=``. A maintenance failure is reported in the result,
+  never allowed to undo or hide the completed writes.
 
 Declared scope / residuals
 --------------------------
@@ -227,9 +228,8 @@ def _coerce_selector(selector: Any) -> BulkDeleteSelector:
 
 
 def _ro(g: Any, query: str, params: Mapping[str, Any] | None = None) -> list:
-    """Read-only query — ``ro_query`` when the handle has it."""
-    runner = getattr(g, "ro_query", None) or g.query
-    return runner(query, params=dict(params or {})).result_set or []
+    """Read-only query against the projection's graph handle."""
+    return g.ro_query(query, params=dict(params or {})).result_set or []
 
 
 def _node_kind(labels: Sequence[Any], props: Mapping[str, Any]) -> str | None:
@@ -478,7 +478,7 @@ def _run_maintenance(
     report: dict[str, Any] = {"called": True, "calls": 1, "ok": True}
     try:
         result = (
-            sdk.refresh_confidence(scope="changed")
+            sdk._compute_confidence()
             if maintenance is None
             else maintenance()
         )
@@ -697,7 +697,8 @@ def bulk_retract(
     Returns one result per distinct id in request order. An id that is unknown,
     already terminal, an operator, or whose guard refuses is reported on its
     own row and never aborts the valid ids. A write runs ONE maintenance pass
-    at the end (default ``refresh_confidence(scope="changed")``).
+    at the end (default: the SDK's changed-scope confidence recompute,
+    ``_compute_confidence``).
 
     ``reason`` is carried on the operation result only: the Point model has no
     invalidation-reason carrier, and an unjournalled node property would
@@ -752,8 +753,7 @@ def bulk_retract(
             valid_to=valid_to,
             end_precision=end_precision,
         )
-        entry: dict[str, Any] = {"id": point_id, "status": status}
-        entry.update(detail)
+        entry: dict[str, Any] = {"id": point_id, "status": status, **detail}
         if ready and dry_run:
             would_act += 1
         elif ready and not dry_run:

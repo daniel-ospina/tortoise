@@ -32,8 +32,8 @@ def sdk(tmp_path):
 
 def _node_counts(sdk) -> tuple[int, int]:
     g = sdk._get_proj().g
-    nodes = g.query("MATCH (n) RETURN count(n)").result_set[0][0]
-    edges = g.query("MATCH ()-[r]->() RETURN count(r)").result_set[0][0]
+    nodes = B._ro(g, "MATCH (n) RETURN count(n)")[0][0]
+    edges = B._ro(g, "MATCH ()-[r]->() RETURN count(r)")[0][0]
     return int(nodes), int(edges)
 
 
@@ -72,10 +72,11 @@ def _seed_document_set(sdk) -> dict:
 
 
 def _status_in_graph(sdk, point_id: str) -> dict:
-    rows = sdk._get_proj().g.query(
+    rows = B._ro(
+        sdk._get_proj().g,
         "MATCH (n:Point {id:$i}) RETURN n.status, coalesce(n.outdated, false)",
         params={"i": point_id},
-    ).result_set
+    )
     assert rows, f"point {point_id!r} is missing — history was destroyed"
     return {"status": rows[0][0], "outdated": bool(rows[0][1])}
 
@@ -143,7 +144,7 @@ def test_bulk_delete_dry_run_is_exact_and_changes_nothing(sdk):
 
 
 def test_bulk_delete_write_matches_preview_and_chunks_with_one_deferred_maintenance(
-    sdk,
+    sdk, monkeypatch
 ):
     seeded = _seed_document_set(sdk)
     batch_preview = B.bulk_delete(sdk, {"batch_id": "bulk-batch-1"}, dry_run=True)
@@ -153,10 +154,11 @@ def test_bulk_delete_write_matches_preview_and_chunks_with_one_deferred_maintena
     def maintenance():
         # Deferred to batch completion: the selected node is already gone here.
         calls.append("maintenance")
-        remaining = sdk._get_proj().g.query(
+        remaining = B._ro(
+            sdk._get_proj().g,
             "MATCH (n:Point {id:$i}) RETURN count(n)",
             params={"i": seeded["batched"]},
-        ).result_set[0][0]
+        )[0][0]
         assert remaining == 0
         return {"ok": True}
 
@@ -209,6 +211,21 @@ def test_bulk_delete_write_matches_preview_and_chunks_with_one_deferred_maintena
     assert failed["maintenance"]["called"] is True
     assert failed["maintenance"]["ok"] is False
     assert "ep uncalibrated" in failed["maintenance"]["error"]
+
+    # The default maintenance pass is the SDK's changed-scope confidence
+    # recompute and runs exactly once with no arguments.
+    default_id = _point(sdk, "default maintenance claim")
+    default_calls: list[tuple] = []
+
+    def spy(*args, **kwargs):
+        default_calls.append((args, kwargs))
+        return {"ok": True}
+
+    monkeypatch.setattr(sdk, "_compute_confidence", spy)
+    default_report = B.bulk_delete(sdk, {"ids": [default_id]}, dry_run=False)
+    assert default_report["deleted"] == 1
+    assert default_report["maintenance"]["ok"] is True
+    assert default_calls == [((), {})]
 
 
 def test_bulk_delete_reports_a_per_item_error_without_aborting_the_chunk(
@@ -401,11 +418,12 @@ def test_bulk_invalidate_shares_the_write_guards_and_writes_corrects(sdk):
 
     state = _status_in_graph(sdk, corrector)
     assert state == {"status": "live", "outdated": True}
-    edge = sdk._get_proj().g.query(
+    edge = B._ro(
+        sdk._get_proj().g,
         "MATCH (a:Point {id:$new})-[:CORRECTS]->(b:Point {id:$old}) "
         "RETURN count(*)",
         params={"new": seeded["tagged"], "old": corrector},
-    ).result_set[0][0]
+    )[0][0]
     assert edge == 1
 
 
