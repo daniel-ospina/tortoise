@@ -155,7 +155,7 @@ def flush() -> int:
             for row in rows:
                 fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True))
                 fh.write("\n")
-    except Exception as exc:  # noqa: BLE001 — tracing never breaks a call
+    except Exception as exc:  # tracing never breaks a call
         _logger.warning(
             "llm_trace: flush to %s failed (%s) — %d row(s) lost",
             trace_path(), type(exc).__name__, len(rows))
@@ -221,7 +221,7 @@ def record_call(model, *, started: float | None, system: str, user: str,
                          reply=reply, error=error)
         _enqueue(row)
         return row["id"]
-    except Exception as exc:  # noqa: BLE001 — observability never breaks a call
+    except Exception as exc:  # observability never breaks a call
         _logger.warning(
             "llm_trace: record failed (%s)", type(exc).__name__)
         return None

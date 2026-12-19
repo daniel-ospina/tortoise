@@ -778,6 +778,15 @@ EVICTION_LOW_WATER_RATIO_ENV = "TORTOISE_EVICTION_LOW_WATER_RATIO"
 BG_EVICTION_COOLDOWN_ENV = "TORTOISE_BG_EVICTION_COOLDOWN_S"
 DEFAULT_BG_COOLDOWN_S = 300.0
 
+#: Wall-time and pass budgets for detached background/sweep eviction passes
+#: (`_run_org_bounded_pass`, #16061). Unlike the synchronous write-door pass
+#: (`DEFAULT_TIME_BUDGET_S = 4.0` s), detached passes never sit inside an HTTP
+#: wait bound, so they get enough runway to absorb cold control-plane/record
+#: round trips and actually drain multi-MB overages back to low water.
+BG_EVICTION_TIME_BUDGET_ENV = "TORTOISE_BG_EVICTION_TIME_BUDGET_S"
+DEFAULT_BG_TIME_BUDGET_S = 30.0
+DEFAULT_BG_PASSES = 20
+
 #: ⛔ The narrow escape from the fail-closed ranking: a deployment that has never
 #: observed a serve may still order candidates by the class booster alone (every
 #: key `heat=0.0`). Without it, an unobserved counter yields NO candidates — the
@@ -1886,9 +1895,12 @@ def _run_org_bounded_pass(sdk: Any, *, org_id: str, allowance_mb: float,
     try:
         if _stats_out is not None:
             _stats_out["observed"] = 1
+        bg_budget = _env_seconds(
+            BG_EVICTION_TIME_BUDGET_ENV, DEFAULT_BG_TIME_BUDGET_S)
         hook = build_production_make_room(
             sdk, org_id=str(org_id), graph_id=graph_id,
-            _stats_out=_stats_out)
+            time_budget_s=bg_budget, max_passes=DEFAULT_BG_PASSES,
+            respect_cooldown=False, _stats_out=_stats_out)
         return bool(hook(dimension, str(org_id), float(allowance_mb),
                          float(stop_mb)))
     except Exception:
@@ -2297,6 +2309,9 @@ def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None
     from .record_projection import scope_connection
     from .record_serve import open_record, read_node
 
+    if deadline is not None and time.monotonic() >= deadline:
+        return None, lambda: None
+
     conn = open_record()
 
     def close() -> None:
@@ -2393,6 +2408,9 @@ def build_production_make_room(
     org_id: str,
     graph_id: str | None = None,
     target_headroom: float = PRODUCTION_TARGET_HEADROOM,
+    time_budget_s: float | None = None,
+    max_passes: int | None = None,
+    respect_cooldown: bool = True,
     _stats_out: dict[str, int] | None = None,
 ):
     """Build the ``allowance_gate.MakeRoom`` hook for ONE org (#15822).
@@ -2438,6 +2456,26 @@ def build_production_make_room(
     if not (0.0 < headroom < 1.0):
         raise ProjectionPolicyError(
             f"target_headroom must be in (0, 1), got {target_headroom!r}")
+    budget_override: float | None = None
+    if time_budget_s is not None:
+        if isinstance(time_budget_s, bool):
+            raise ProjectionPolicyError(
+                f"time_budget_s must be a non-negative finite number, got {time_budget_s!r}")
+        try:
+            budget_override = float(time_budget_s)
+        except (TypeError, ValueError) as exc:
+            raise ProjectionPolicyError(
+                f"time_budget_s must be a non-negative finite number, got {time_budget_s!r}"
+            ) from exc
+        if not math.isfinite(budget_override) or budget_override < 0:
+            raise ProjectionPolicyError(
+                f"time_budget_s must be a non-negative finite number, got {time_budget_s!r}")
+    passes_override: int | None = None
+    if max_passes is not None:
+        if isinstance(max_passes, bool) or not isinstance(max_passes, int) or max_passes < 1:
+            raise ProjectionPolicyError(
+                f"max_passes must be an int >= 1, got {max_passes!r}")
+        passes_override = max_passes
 
     def hook(dimension: Any, hook_org: str, allowance: float,
              refuse_at: float) -> bool:
@@ -2512,21 +2550,24 @@ def build_production_make_room(
             refresh_needed = True
 
         try:
-            cooldown = _env_seconds(EVICTION_COOLDOWN_ENV, DEFAULT_COOLDOWN_S)
-            cooldown_key = (org, graph_name)
-            started = _EVICTION_LAST_ATTEMPT.get(cooldown_key)
-            moment = time.monotonic()
-            if started is not None and cooldown > 0 and (moment - started) < cooldown:
-                _logger.info(
-                    "projection eviction: %s/%s was attempted %0.1fs ago — "
-                    "inside the %gs cooldown", org, graph_name,
-                    moment - started, cooldown)
-                return False
-            _note_attempt(cooldown_key, moment, cooldown)
+            if respect_cooldown:
+                cooldown = _env_seconds(EVICTION_COOLDOWN_ENV, DEFAULT_COOLDOWN_S)
+                cooldown_key = (org, graph_name)
+                started = _EVICTION_LAST_ATTEMPT.get(cooldown_key)
+                moment = time.monotonic()
+                if started is not None and cooldown > 0 and (moment - started) < cooldown:
+                    _logger.info(
+                        "projection eviction: %s/%s was attempted %0.1fs ago — "
+                        "inside the %gs cooldown", org, graph_name,
+                        moment - started, cooldown)
+                    return False
+                _note_attempt(cooldown_key, moment, cooldown)
             _run_production_pass(
                 sdk=sdk, org_id=org, graph_id=graph_id, graph_name=graph_name,
                 proj=proj, allowance=allowance,
                 refuse_at=refuse_at, target_headroom=headroom,
+                time_budget_s=budget_override,
+                max_passes=passes_override,
                 request_refresh=request_refresh,
                 _stats_out=_stats_out,
             )
@@ -2554,6 +2595,8 @@ def _run_production_pass(
     allowance: float,
     refuse_at: float,
     target_headroom: float,
+    time_budget_s: float | None = None,
+    max_passes: int | None = None,
     request_refresh: Callable[[], None],
     _stats_out: dict[str, int] | None = None,
 ) -> None:
@@ -2573,7 +2616,12 @@ def _run_production_pass(
     # The budget is read once, here; resident-key scanning receives at most
     # SCAN_BUDGET_FRACTION of the remaining window so the eviction pass itself
     # is not starved (#16061).
-    budget_s = _env_seconds(EVICTION_TIME_BUDGET_ENV, DEFAULT_TIME_BUDGET_S)
+    budget_s = (
+        _env_seconds(EVICTION_TIME_BUDGET_ENV, DEFAULT_TIME_BUDGET_S)
+        if time_budget_s is None
+        else time_budget_s
+    )
+    total_passes = DEFAULT_PASSES if max_passes is None else max_passes
     deadline = time.monotonic() + budget_s
 
     try:
@@ -2635,7 +2683,7 @@ def _run_production_pass(
     # Always re-rank. No candidate or permission survives an attempt.
     start = _NEXT_GRAPH.get(org_id, 0) % len(names)
     _NEXT_GRAPH[org_id] = start + 1
-    names = (names[start:] + names[:start])[:DEFAULT_PASSES]
+    names = (names[start:] + names[:start])[:total_passes]
     for index, name in enumerate(names):
         if time.monotonic() >= deadline:
             break
@@ -2684,7 +2732,7 @@ def _run_production_pass(
                 continue
             # One org budget. Distribute any leftover batches to earlier
             # slots. No individual graph needs to absorb the entire excess.
-            passes = DEFAULT_PASSES // len(names) + int(index < DEFAULT_PASSES % len(names))
+            passes = total_passes // len(names) + int(index < total_passes % len(names))
             target = max(0.0, sizes[name] - excess)
             cold = [c for c in ranked if c.heat <= PRODUCTION_HOT_FLOOR]
             if offset >= len(cold):

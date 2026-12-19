@@ -658,3 +658,104 @@ def test_derived_layer_copy_does_not_promise_eviction_when_usage_signal_is_off(
     assert "cold nodes are automatically evicted" not in lowered
     assert "projection cache updates pause over this threshold" in lowered
     assert f"eviction threshold {hard_stop:g}" in message
+
+
+# ── 4. #16061: over-stop background fallback & detached pass budget ─────────
+
+
+def test_over_stop_schedules_background_drain_when_sync_make_room_cannot_clear():
+    """#16061: an org still >= refuse_at after sync make_room schedules a
+    detached background drain on both cache-fold deferral and refusal arms,
+    while a recovered org (< warn_at) schedules nothing."""
+    scheduled: list[tuple[str, float, float, float]] = []
+
+    def _sched(dim, org, allowance, refuse_at, used):
+        scheduled.append((dim.dimension, allowance, refuse_at, used))
+        return True
+
+    limits = _limits(max_graph_storage_mb=100)
+
+    # A. truth_carried=True (cache-fold deferral): sync make_room cannot finish
+    # inside its 4s write-door budget → returns CacheFoldDenial AND schedules bg.
+    denial = enforce_allowances(
+        limits, resource="points", truth_carried=True,
+        meters={"graph_storage": _meter(167.0)},
+        make_room=lambda *_args: False,
+        schedule_bg_eviction=_sched,
+    )
+    assert denial is not None
+    assert denial.dimension == "graph_storage"
+    assert scheduled == [("graph_storage", 100.0, 150.0, 167.0)]
+
+    # B. truth_carried=False (refusal): still schedules bg before raising.
+    scheduled.clear()
+    with pytest.raises(QuotaExceededError):
+        enforce_allowances(
+            limits, resource="points", truth_carried=False,
+            meters={"graph_storage": _meter(167.0)},
+            make_room=lambda *_args: False,
+            schedule_bg_eviction=_sched,
+        )
+    assert scheduled == [("graph_storage", 100.0, 150.0, 167.0)]
+
+    # C. Sync make_room succeeds and brings usage under warn_at (80 < 100):
+    # no background eviction is scheduled.
+    scheduled.clear()
+    samples = iter([167.0, 80.0])
+
+    def _shrinking_meter(_org: str) -> MeterReading:
+        return _meter(next(samples))(_org)
+
+    assert enforce_allowances(
+        limits, resource="points", truth_carried=True,
+        meters={"graph_storage": _shrinking_meter},
+        make_room=lambda *_args: True,
+        schedule_bg_eviction=_sched,
+    ) is None
+    assert scheduled == []
+
+
+def test_detached_bounded_pass_uses_bg_budget_and_ignores_sync_cooldown(
+        monkeypatch):
+    """#16061: `_run_org_bounded_pass` forwards the detached background budget
+    and pass limit and is not suppressed by a synchronous write-door cooldown."""
+    raw_graph = SimpleNamespace(name=GRAPH)
+    proj = SimpleNamespace(graph_name=GRAPH, g=raw_graph, db=object())
+    sdk = SimpleNamespace(_get_proj=lambda: proj)
+
+    seen_calls: list[dict] = []
+
+    def _fake_run(**kwargs):
+        seen_calls.append({
+            "time_budget_s": kwargs["time_budget_s"],
+            "max_passes": kwargs["max_passes"],
+        })
+        kwargs["request_refresh"]()
+
+    monkeypatch.setattr(pe, "_run_production_pass", _fake_run)
+    monkeypatch.setenv(pe.EVICTION_COOLDOWN_ENV, "30")
+
+    # Simulate a synchronous write-door pass having just stamped cooldown.
+    pe._note_attempt((ORG, GRAPH), time.monotonic(), 30.0)
+
+    # Synchronous hook MUST still respect the 30s cooldown.
+    sync_hook = pe.build_production_make_room(sdk, org_id=ORG)
+    assert sync_hook(SimpleNamespace(dimension="graph_storage"),
+                     ORG, 100.0, 150.0) is False
+    assert seen_calls == []
+
+    # Detached background/sweep seam MUST run despite sync cooldown, with the
+    # detached default budget (30s) and pass cap (20).
+    assert pe._run_org_bounded_pass(
+        sdk, org_id=ORG, allowance_mb=85.0, stop_mb=150.0) is True
+    assert seen_calls == [{
+        "time_budget_s": pe.DEFAULT_BG_TIME_BUDGET_S,
+        "max_passes": pe.DEFAULT_BG_PASSES,
+    }]
+
+    # Env override for detached budget is respected.
+    monkeypatch.setenv(pe.BG_EVICTION_TIME_BUDGET_ENV, "45.5")
+    assert pe._run_org_bounded_pass(
+        sdk, org_id=ORG, allowance_mb=85.0, stop_mb=150.0) is True
+    assert seen_calls[-1]["time_budget_s"] == pytest.approx(45.5)
+

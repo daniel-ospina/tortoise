@@ -15655,6 +15655,10 @@ ROWED_BY_THIS_FOLD = (
     # same commit; listed here so the entry-rule pin sees it and a later edit
     # cannot drop its row silently.
     "test_14655_source_filter_read_doors.py",
+    # #16914 — per-arm raw score floors (min_scores) + zero-score fallback
+    # pruning. Registered on `core` with its flat-default `durations:` row in
+    # the same commit; listed here so the entry-rule pin sees it.
+    "test_16914_min_scores.py",
 )
 
 

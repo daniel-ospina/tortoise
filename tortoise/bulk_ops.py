@@ -161,6 +161,11 @@ class BulkDeleteSelector:
             object.__setattr__(self, "ids", tuple(distinct))
             object.__setattr__(self, "duplicate_ids_ignored", duplicates)
             object.__setattr__(self, "requested_ids", len(distinct) + duplicates)
+            if not self.ids:
+                raise ValueError(
+                    "bulk delete selector ids must not be empty — at least one "
+                    "selector is required"
+                )
         for name in ("source_url", "url_prefix", "batch_id", "tag"):
             value = getattr(self, name)
             if value is not None:
@@ -394,6 +399,44 @@ def _matches_selector(
     return True
 
 
+def _door_delete_internal_ids(sdk: TortoiseSDK, logical_id: str) -> set[int]:
+    """Internal node ids ``sdk.delete_knowledge(logical_id)`` would delete.
+
+    The single delete door (``sdk._delete``) resolves by logical id, then takes
+    one of two arms: the Point arm deletes every ``:Point`` with the id; the
+    entity arm (``sdk._delete_entity``) **accumulates** across every canonical
+    label, primary key first then that label's secondary keys. Mirror both arms
+    here so bulk delete can refuse a target the door cannot address exactly
+    instead of destroying a different node.
+    """
+    from .projection import _CANONICAL_ENTITY_ID_PROPS, secondary_entity_id_props
+
+    proj = sdk._get_proj()
+    point_rows = _ro(
+        proj.g,
+        "MATCH (n:Point {id:$id}) RETURN ID(n)",
+        {"id": logical_id},
+    )
+    if point_rows:
+        return {int(row[0]) for row in point_rows if row}
+    door_ids: set[int] = set()
+    for label, prop in _CANONICAL_ENTITY_ID_PROPS:
+        if label == "Point":
+            continue
+        for match_prop in (prop, *secondary_entity_id_props(label)):
+            rows = _ro(
+                proj.g,
+                f"MATCH (n:{label} {{{match_prop}:$id}}) RETURN ID(n)",
+                {"id": logical_id},
+            )
+            if rows:
+                door_ids |= {int(row[0]) for row in rows if row}
+                # ``_delete_entity`` breaks this label's key loop on the first
+                # key that deleted rows, then keeps going to the next label.
+                break
+    return door_ids
+
+
 def _affected_objects(g: Any, target_internal_ids: set[int]) -> int:
     """Distinct surviving ``:Object`` nodes adjacent to a selected target."""
     if not target_internal_ids:
@@ -545,6 +588,8 @@ def bulk_delete(
     results: list[dict[str, Any]] = []
     deleted = 0
     errors = 0
+    selected_internal_ids = {t["internal_id"] for t in targets}
+    deleted_internal_ids: set[int] = set()
     for chunk_index, chunk in enumerate(chunks):
         for target in chunk:
             entry: dict[str, Any] = {
@@ -552,6 +597,33 @@ def bulk_delete(
                 "kind": target["kind"],
                 "chunk": chunk_index,
             }
+            internal_id = target["internal_id"]
+            if internal_id in deleted_internal_ids:
+                entry["status"] = "deleted"
+                deleted += 1
+                results.append(entry)
+                continue
+            try:
+                door_ids = _door_delete_internal_ids(sdk, target["id"])
+            except Exception as exc:
+                entry["status"] = "error"
+                entry["error"] = f"{type(exc).__name__}: {exc}"
+                errors += 1
+                results.append(entry)
+                continue
+            if not door_ids:
+                entry["status"] = "not_found"
+                results.append(entry)
+                continue
+            if internal_id not in door_ids or not door_ids <= selected_internal_ids:
+                entry["status"] = "refused"
+                entry["error"] = (
+                    f"delete_knowledge({target['id']!r}) would delete node(s) "
+                    f"{sorted(door_ids)}, not exactly the selected "
+                    f"{target['kind']} {internal_id!r}; refusing the wrong-node delete"
+                )
+                results.append(entry)
+                continue
             try:
                 found = sdk.delete_knowledge(target["id"])
             except Exception as exc:
@@ -559,9 +631,12 @@ def bulk_delete(
                 entry["error"] = f"{type(exc).__name__}: {exc}"
                 errors += 1
             else:
-                entry["status"] = "deleted" if found else "not_found"
                 if found:
+                    deleted_internal_ids |= door_ids
+                    entry["status"] = "deleted"
                     deleted += 1
+                else:
+                    entry["status"] = "not_found"
             results.append(entry)
 
     out["deleted"] = deleted
@@ -607,6 +682,7 @@ def _classify_point(
     corrector: str | None,
     valid_to: str | None,
     end_precision: str | None,
+    planned_terminal: set[str] | None = None,
 ) -> tuple[str, bool, dict[str, Any]]:
     """Shared guard read for preview and write.
 
@@ -650,6 +726,10 @@ def _classify_point(
                     )
                 },
             )
+        if planned_terminal is not None and corrector in planned_terminal:
+            return "refused", False, {
+                "error": f"Point {corrector!r} is already terminal"
+            }
         try:
             sdk._assert_lifecycle_guard(
                 corrector, method="invalidation", role="corrector"
@@ -742,6 +822,7 @@ def bulk_retract(
     results: list[dict[str, Any]] = []
     acted = 0
     would_act = 0
+    planned_terminal: set[str] = set()
     status_counts: dict[str, int] = {}
     for point_id in distinct:
         corrector = _corrector_for(corrected_by, point_id) if mode == "invalidate" else None
@@ -752,24 +833,36 @@ def bulk_retract(
             corrector=corrector,
             valid_to=valid_to,
             end_precision=end_precision,
+            planned_terminal=planned_terminal if dry_run else None,
         )
         entry: dict[str, Any] = {"id": point_id, "status": status, **detail}
         if ready and dry_run:
             would_act += 1
+            planned_terminal.add(point_id)
         elif ready and not dry_run:
             try:
                 if mode == "invalidate":
-                    sdk._invalidate_point(
+                    outcome = sdk._invalidate_point(
                         point_id,
                         corrector,
                         valid_to=valid_to,
                         valid_to_precision=end_precision,
                     )
-                    entry["status"] = "invalidated"
+                    if isinstance(outcome, Mapping) and outcome.get("invalidated") is True:
+                        entry["status"] = "invalidated"
+                        acted += 1
+                    elif isinstance(outcome, Mapping) and outcome.get("invalidated") is False:
+                        entry["status"] = "not_found"
+                    else:
+                        entry["status"] = "refused"
+                        entry["error"] = (
+                            "invalidate_point returned no invalidation confirmation: "
+                            f"{outcome!r}"
+                        )
                 else:
                     sdk._retract_point(point_id, valid_to=valid_to)
                     entry["status"] = "retracted"
-                acted += 1
+                    acted += 1
             except ValueError as exc:
                 entry["status"] = "refused"
                 entry["error"] = str(exc)

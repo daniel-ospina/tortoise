@@ -308,11 +308,13 @@ class TestFallbackTfidfForceSparse:
 
     def test_default_is_dense_when_the_embedder_is_cached(self, monkeypatch):
         """The UNPINNED path is the #399 dual-mode contract — the bug's
-        precondition, kept honest here so the seam's effect is attributable."""
+        precondition, kept honest here so the seam's effect is attributable.
+        ``p1``'s dense cosine is exactly 0.0, which the #16914/#15555
+        zero-score prune drops as a non-match."""
         from tortoise.search_engine import fallback_tfidf
         self._install_reverse_embedder(monkeypatch)
         hits = fallback_tfidf("alpha", self.POINTS, limit=5)
-        assert [h["id"] for h in hits] == ["p2", "p1"]
+        assert [h["id"] for h in hits] == ["p2"]
 
     def test_force_sparse_ignores_the_cached_embedder(self, monkeypatch):
         """A cached embedder must not change a ``force_sparse`` ranking:
@@ -320,7 +322,9 @@ class TestFallbackTfidfForceSparse:
         from tortoise.search_engine import fallback_tfidf
         self._install_reverse_embedder(monkeypatch)
         hits = fallback_tfidf("alpha", self.POINTS, limit=5, force_sparse=True)
-        assert [h["id"] for h in hits] == ["p1", "p2"]
+        # p2 has zero lexical overlap and is pruned by the #16914/#15555
+        # zero-score rule; p1 still ranks above the dense leg's p2.
+        assert [h["id"] for h in hits] == ["p1"]
         assert all(h["match_source"] == "tfidf" for h in hits)
 
     def test_force_sparse_does_not_resolve_the_embedder(self, monkeypatch):
@@ -336,4 +340,4 @@ class TestFallbackTfidfForceSparse:
         monkeypatch.setattr(embeddings.EmbeddingModel, "get",
                             classmethod(_boom))
         hits = fallback_tfidf("alpha", self.POINTS, limit=5, force_sparse=True)
-        assert [h["id"] for h in hits] == ["p1", "p2"]
+        assert [h["id"] for h in hits] == ["p1"]

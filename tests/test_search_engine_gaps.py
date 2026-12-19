@@ -341,7 +341,9 @@ class TestFallbackTfidf:
         assert result[0]["content"] == "alpha"
         assert result[0]["match_source"] == "tfidf"
         assert result[0]["scores"]["rrf"] == 0.9
-        assert result[0]["scores"]["fts"] is None
+        # #16914: the TF-IDF score is the lexical arm score and is exposed
+        # consistently on the hit (it also carries min_scores.fts semantics).
+        assert result[0]["scores"]["fts"] == 0.9
         assert result[1]["id"] == "p2"
         assert "context" not in result[1]  # context field removed (#49)
         assert result[1]["point_kind"] == "question"

@@ -49,7 +49,7 @@ def correlation(*, operation_id: str | None = None,
 def stamp_payload(payload: dict) -> dict:
     """Copy ``payload`` and add the bound ids (never overwriting a carried one)."""
     out = dict(payload)
-    for key, value in zip(CORRELATION_KEYS, current_ids()):
+    for key, value in zip(CORRELATION_KEYS, current_ids(), strict=True):
         if value is not None and key not in out:
             out[key] = value
     return out
