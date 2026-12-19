@@ -281,6 +281,21 @@ def _sdk():
     return sdk
 
 
+def _normalize_labels(raw) -> tuple[str, ...]:
+    """Strict label-set normalizer for the ``#3998`` disclosure grading.
+
+    Anything that is not a non-empty iterable of non-empty strings grades as
+    ``()`` (not publishable) so malformed rows fail closed.
+    """
+    if (
+        isinstance(raw, (list, tuple, set, frozenset))
+        and raw
+        and all(isinstance(lbl, str) and lbl for lbl in raw)
+    ):
+        return tuple(raw)
+    return ()
+
+
 def _point_out(result: dict) -> dict:
     # Handles raw-property dicts (pointKind/createdAt), registry REST models
     # (kind/created_at), and FTS SearchResult.to_dict() (point_kind — code-review
@@ -464,18 +479,27 @@ async def list_points(
     query = (
         f"MATCH (n:Point){tag_clause} WHERE "
         + " AND ".join(conditions)
-        + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+        + " RETURN DISTINCT properties(n), labels(n) "
+        "ORDER BY n.createdAt DESC LIMIT $limit"
     )
     try:
         rows = proj.g.query(query, params=params).result_set
     except Exception as e:  # noqa: BLE001, F841, RUF100
         _logger.exception("selfhost list_points failed")
         raise HTTPException(status_code=500, detail="Internal error")  # noqa: B904
+    from tortoise.projection.entities import publishable_payload
+
     results = []
     for r in rows:
-        d = dict(r[0])
+        raw_labels = _normalize_labels(r[1] if len(r) > 1 else None)
+        d = publishable_payload(dict(r[0]), raw_labels)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
+        # A withheld payload has no content/kind (and legacy URL-keyed :Source rows may lack id) —
+        # the response model's required fields fall back to the same empties `_point_out` uses.
+        d.setdefault("id", "")
+        d.setdefault("content", "")
+        d.setdefault("kind", "")
         results.append(d)
     return results
 

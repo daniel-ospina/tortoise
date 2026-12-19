@@ -4177,3 +4177,30 @@ def reset_seam() -> None:
     # that could land under an in-flight forward pass while the swap path did not
     # (review F5).
     _retire(_Retired(backing, collector, write_backing))
+
+
+# ── zero-timer async coalescing for retain/ingest fan-out (#14186) ───────────
+
+
+def coalescing_write_embedder(*, max_batch_size: int | None = None,
+                              max_concurrent_requests: int | None = None):
+    """Build a zero-timer async coalescer over this seam's write lane.
+
+    Concurrent async callers share one pending queue and each backend request
+    carries up to ``max_batch_size`` texts (default 64); a lone caller is
+    dispatched on the next event-loop tick with no batch timer. Each request
+    runs :func:`encode_texts` on a worker thread, so the write-lane chunking,
+    query priority and #5004/#5275 contracts are unchanged.
+    """
+    from .embedding_coalescer import (
+        MAX_CONCURRENT_REQUESTS,
+        CoalescingEmbedder,
+        SeamTextsBackend,
+    )
+    return CoalescingEmbedder(
+        SeamTextsBackend(),
+        max_batch_size=max_batch_size,
+        max_concurrent_requests=(
+            MAX_CONCURRENT_REQUESTS if max_concurrent_requests is None
+            else max_concurrent_requests),
+    )

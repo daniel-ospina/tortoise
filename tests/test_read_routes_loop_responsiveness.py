@@ -3011,7 +3011,8 @@ def test_a_record_served_prefer_read_never_opens_the_projection(client):
             read=record_serve.READ_POINT_BY_ID,
             coordinate=f"Point:{_SEEDED_POINT}", served_from="record",
             props={"id": _SEEDED_POINT, "content": "from-record",
-                   "pointKind": "statement", "status": "live"})
+                   "pointKind": "statement", "status": "live"},
+            matched_label="Point", labels=("Point",))
 
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(ha_mod, "_data_sdk_with_projection", _attach)

@@ -228,8 +228,8 @@ from .session_projection import SESSION_READ_FIELDS  # noqa: F401
 # module as the projection it is a field of, so the SDK read and the hosted
 # reads cannot disagree about one session's status.
 from .session_projection import session_extraction_status
-from .retrieval import (DEFAULT_POOL_SIZE, _safe_session_tag,
-                        is_turn_echo_row, resolve_pool_size)
+from .retrieval import (DEFAULT_MAX_CHUNKS_PER_SESSION, DEFAULT_POOL_SIZE,
+                        _safe_session_tag, is_turn_echo_row, resolve_pool_size)
 from . import monitoring
 # #4489: the read funnel's retrieval meter. ``metered_query`` wraps
 # ``tortoise_fts_query`` so ONE product read notes ONE query and its wall time
@@ -344,6 +344,10 @@ from .quota import (
     stored_source_document_kinds,     # #5140: ONE reader of the meter key
 )
 from .canonical import derive_batch_id
+from .operation_correlation import (
+    correlation as _operation_correlation,
+    stamp_payload as _stamp_operation_correlation,
+)
 # #4911: the ONE credential scrubber for stored turn text. Stdlib-only module
 # (no `tortoise` imports), so this adds no import-cycle risk to this hot module.
 from .session_source_display import (
@@ -9266,6 +9270,19 @@ def _journal_vector(value):
 # these records to restore batch_id (+ content_hash / mitigates_operator_id /
 # mitigation_strength) after a rebuild.
 _BATCH_ID_RECORD_TYPE = "BatchIdStamped"
+
+
+def _correlate_batch_ingest(method):
+    """Stamp a bundle's ``batch_id`` onto every event its write emits (#16917)."""
+    @functools.wraps(method)
+    def wrapper(self, bundle, *args, **kwargs):
+        try:
+            batch_id = derive_batch_id(bundle)
+        except Exception:  # a malformed bundle fails in the method itself
+            return method(self, bundle, *args, **kwargs)
+        with _operation_correlation(operation_id=batch_id, batch_id=batch_id):
+            return method(self, bundle, *args, **kwargs)
+    return wrapper
 
 # #3299: JSONL-ONLY entity-mutation record type — deliberately NOT in
 # _GRAPH_EVENT_TYPES, so it rides the durability journal (rebuild replay)
@@ -22692,6 +22709,10 @@ class TortoiseSDK:
                     graph_payload = {}
             if actor is not None:
                 graph_payload["actor_user_id"] = actor
+            # #16917: operation correlation (batch_id / operation_id) — only
+            # when a write runs inside an operation context; unset elsewhere,
+            # so every other write's payload stays byte-identical.
+            graph_payload = _stamp_operation_correlation(graph_payload)
             # #15707 axis 3: the recording audit trail, LAST (beside the
             # `#2600` actor write above, as the owner ruling specifies) and
             # ONLY when a context actually resolves. `RecordingContext.resolve`
@@ -45779,6 +45800,7 @@ class TortoiseSDK:
         """
         return self._ingest(bundle, granularity, promotion_policy=promotion_policy)
 
+    @_correlate_batch_ingest
     def _ingest(self, bundle: dict, granularity: str = "bulk", *,
                promotion_policy: str = "gated") -> dict:
         """Heterogeneous bulk write (epic #888 W4, design ref PR #912).
@@ -60064,6 +60086,12 @@ class TortoiseSDK:
         graph_ranker=None,
         limit: int = 10,
         threshold: float = 0.0,
+        # #16914: INTERNAL per-arm raw-score floors evaluated on the raw
+        # vector/FTS leg scores before RRF fusion — e.g. {"vector": 0.5,
+        # "fts": 1.0}. Supported keys are exactly "vector" and "fts"; anything
+        # else raises ValueError. Public surface amendment is proposed
+        # separately (not wired here).
+        min_scores: dict | None = None,
         relationship_filter: str | None = None,
         traversal_path: str | None = None,
         exclude_status: list[str] | None = None,
@@ -60237,8 +60265,9 @@ class TortoiseSDK:
         # encoded vector between the two legs keeps a single read to ONE
         # embed-seam encode instead of submitting the identical text twice.
         # Created per top-level call (never global), keyed by the dense query
-        # text, and holds successful vectors only.
-        _query_vec_cache: dict[str, list[float]] | None = None,
+        # text, and holds both successful query vectors and ``_QueryVecDeclined``
+        # sentinels (so a budget-declined encode refuses every leg once).
+        _query_vec_cache: dict[str, list[float] | _QueryVecDeclined] | None = None,
         _disable_structural: bool = False,
         pool_size: int | None = None,
         leg_trace: list[dict] | None = None,
@@ -60271,6 +60300,11 @@ class TortoiseSDK:
         # (the wall-clock date for §5e) and is the byte-identical path.
         query_date: str | None = None,
         time_aware: bool = False,
+        # #14344: opt-in product wiring for the two already-built retrieval
+        # levers (coverage_loop.py + temporal_leg.py). None resolves from
+        # TORTOISE_COVERAGE_LOOP / TORTOISE_TEMPORAL_LEG (both default OFF).
+        coverage_loop: bool | None = None,
+        temporal_leg: bool | None = None,
         # #8447: PRIVATE — the TRUNCATION marker's caller-owned sink, the same
         # pattern ``read_status_out`` uses (and ``_record_reads`` /
         # ``_residency_key`` for the other private read switches). The read
@@ -60351,11 +60385,12 @@ class TortoiseSDK:
         it were their answer. The refusal is a CLOSED LIST, and it names EVERY
         retrieval keyword the normal path uses to shrink, expand, re-rank,
         re-weight, time-scope or enrich the row set: `query`, `threshold`,
-        `min_confidence`, `order_by`, `relationship_filter`, `traversal_path`,
+        `min_scores`, `min_confidence`, `order_by`, `relationship_filter`, `traversal_path`,
         `claim_class`, `exclude_status`, `exclude_turn_echo_session`, `graph_ranker`,
         `structural_kind`, `structural_hops`, `pool_size`, `fusion_weights`,
         `fusion_k`, `recency_field`, `recency_boost`, `query_date`, `time_aware`,
-        `keep_numeric`, `search_keys_prf`, `entity_key_expansion` and `w4_enrich`
+        `keep_numeric`, `search_keys_prf`, `entity_key_expansion`, `w4_enrich`,
+        `coverage_loop` and `temporal_leg`
         (`exclude_turn_echo_session` would have returned rows the caller asked to
         exclude, in silence — the failure the sentence above cites). A new
         retrieval keyword must be classified in that list, because the list IS the
@@ -60455,6 +60490,14 @@ class TortoiseSDK:
         stay the structural edge-ratio family (a different quantity). Non-Point
         entities skip EP annotation. min_confidence filters on
         confidence_mean (belief); defaults to 0.0 (no filter).
+
+        min_scores (#16914): internal per-arm raw-score floors applied to the
+            raw ``vector`` (cosine similarity) and ``fts`` (lexical) leg scores
+            BEFORE RRF fusion, each only to its own arm. Supported keys are
+            ``"vector"`` and ``"fts"``; unsupported keys (``rrf``, ``final``,
+            ``reranker``, ``structural``, …) raise ``ValueError`` rather than
+            being silently ignored. ``None`` (default) leaves the read
+            unchanged.
 
         relationship_filter: 'predicate:target_id' — only return points connected to
             target_id via an operator with label=predicate (e.g., 'addresses:customerSegment-1').
@@ -60688,7 +60731,8 @@ class TortoiseSDK:
         # listed (#13416 review F4: ``structural_hops``/``structural_kind``/
         # ``graph_ranker``/``pool_size``/``fusion_*``/``recency_*``/``query_date``/
         # ``time_aware``/``keep_numeric``/``search_keys_prf``/
-        # ``entity_key_expansion``/``w4_enrich`` were dropped in silence).
+        # ``entity_key_expansion``/``w4_enrich``/``coverage_loop``/
+        # ``temporal_leg`` were dropped in silence).
         # ⛔ ``include_terminal`` is deliberately NOT refused and is the ONE
         # exception, by construction rather than by omission: the ended population
         # is already the terminal one, so the flag can neither add nor remove a
@@ -60711,6 +60755,7 @@ class TortoiseSDK:
                 name for name, _supplied in (
                     ("query", query is not None),
                     ("threshold", threshold not in (0.0, 0)),
+                    ("min_scores", min_scores is not None),
                     ("min_confidence", min_confidence not in (0.0, 0)),
                     ("order_by", order_by != "relevance"),
                     ("relationship_filter", relationship_filter is not None),
@@ -60733,6 +60778,8 @@ class TortoiseSDK:
                     ("search_keys_prf", bool(search_keys_prf)),
                     ("entity_key_expansion", bool(entity_key_expansion)),
                     ("w4_enrich", w4_enrich is not True),
+                    ("coverage_loop", coverage_loop is not None),
+                    ("temporal_leg", temporal_leg is not None),
                 ) if _supplied
             )
 
@@ -60964,6 +61011,7 @@ class TortoiseSDK:
                 )
         from .search_engine import (  # noqa: I001
             QueryCapExceededError,
+            validate_min_scores, apply_min_scores, filter_fallback_min_scores,
             classify_query, degradation_chain, rrf_fusion,
             _POINT_IDENTITY, annotate_ep_batch, get_relationships_bounded,
             fetch_point_epistemic_state, fallback_tfidf,
@@ -61028,6 +61076,10 @@ class TortoiseSDK:
                 f"recency_boost must be 0.0-10.0, got {recency_boost!r}")
         if order_by not in ("relevance", "confidence", "graph"):
             raise ValueError(f"order_by must be 'relevance', 'confidence', or 'graph', got {order_by!r}")
+        # #16914: per-arm raw-score floors are a caller INPUT; validate BEFORE
+        # any retrieval work so an unsupported key fails loud rather than
+        # silently reading as "no floor".
+        _min_scores = validate_min_scores(min_scores)
         # #2351: the claim class is a caller INPUT, so it fails loud BEFORE any
         # retrieval work — a typo'd class must not silently read as "no filter"
         # (which would return claims the caller asked to exclude). The validated
@@ -61494,6 +61546,10 @@ class TortoiseSDK:
                     _kinds=_selected_decision_kinds,
                     limit=limit,
                     threshold=threshold,
+                    # #16914: the supplemental decision leg is an arm too, so
+                    # the caller's per-arm floors apply to it rather than
+                    # letting unfloored decision rows bypass min_scores.
+                    min_scores=(_min_scores or None),
                     exclude_status=exclude_status,
                     include_terminal=include_terminal,
                     keep_numeric=keep_numeric,
@@ -62514,26 +62570,46 @@ class TortoiseSDK:
             _required_text_failed = True
             _lost_legs.add("fts")
 
-        if not raw_results:
-            _keyword_miss = _record_points and status_trace is not None and any(
-                entry.get("leg") == "fts" and entry.get("reason") == "empty_results"
-                and not entry.get("provenance")
-                for entry in status_trace[_chain_start:_bm25_trace_start]
+        # #16914: per-arm floors act on raw leg scores BEFORE RRF fusion, so a
+        # floored-out row never consumes a rank slot. Each floor prunes only
+        # its own arm; empty arms are dropped and tracked like the #4028 floor.
+        _min_scores_pruned: set[str] = set()
+        _min_scores_pruned_more: set[str] = set()
+        if _min_scores:
+            raw_results, _min_scores_pruned = apply_min_scores(
+                raw_results, _min_scores)
+            _floored_legs |= _min_scores_pruned
+        _keyword_miss = _record_points and status_trace is not None and any(
+            entry.get("leg") == "fts" and entry.get("reason") == "empty_results"
+            and not entry.get("provenance")
+            for entry in status_trace[_chain_start:_bm25_trace_start]
+        )
+
+        def _serve_decision_rows_on_empty() -> bool:
+            # #15525/#16914: floor-compliant decision rows survive an empty or
+            # all-floored Point result; only a failed Point leg still falls
+            # through to the Point TF-IDF fallback to merge them.
+            return bool(_decision_rows) and (
+                not _lost_legs or _keyword_miss
+                or "vector" in _floored_legs
+                or bool(_min_scores_pruned or _min_scores_pruned_more)
             )
+
+        if not raw_results:
             # ── #15525: the decision leg answered while the POINT legs missed cleanly ──
             # When Point legs finished without failing (empty store / clean miss /
             # floored vector) and the decision leg matched, return those
             # decisions without manufacturing TF-IDF noise (#15555). When a Point
             # leg actually FAILED (``_lost_legs``), fall through so TF-IDF can
             # still recover matching Points and merge them with ``_decision_rows``.
-            if _decision_rows and (
-                not _lost_legs or _keyword_miss or "vector" in _floored_legs
-            ):
+            if _serve_decision_rows_on_empty():
                 _fold_decision_trunc(include_point_pool=False)
+                _trunc["incomplete"] |= bool(_lost_legs)
                 _mark_read_stage(STAGE_RESPONSE)
                 return _with_read_status(list(_decision_rows[:limit]))
-            if _keyword_miss or "vector" in _floored_legs:
-                if leg_trace is not None and "vector" in _floored_legs:
+            if _keyword_miss or "vector" in _floored_legs or _min_scores_pruned:
+                if leg_trace is not None and (
+                        "vector" in _floored_legs or _min_scores_pruned):
                     leg_trace.append(_trace_entry(
                         "fallback", ran=False, degraded=False,
                         reason="relevance_floor_empty", count=0))
@@ -62630,6 +62706,12 @@ class TortoiseSDK:
                             # capture's own transcript echoes as S3 priors.
                             exclude_turn_echo_session=exclude_turn_echo_session,
                         )
+                    # #16914: the degraded snapshot row carries its raw score
+                    # on the arm that produced it (``vector`` for dense
+                    # embedder cosine, ``fts`` for sparse lexical); each floor
+                    # prunes only that arm.
+                    snap_hits = filter_fallback_min_scores(
+                        snap_hits, _min_scores)
                     if status_trace is not None:
                         status_trace.append(_trace_entry(
                             "fallback", ran=True, degraded=True,
@@ -62737,6 +62819,11 @@ class TortoiseSDK:
                         points = [p for p in points
                                   if p.get("id") in allowed_ids]
                 legacy_hits = fallback_tfidf(query, points, limit=limit)
+                # #16914: same per-arm floor as the snapshot tier above — the
+                # dense embedder fallback is filtered by min_scores["vector"]
+                # and the sparse lexical fallback by min_scores["fts"].
+                legacy_hits = filter_fallback_min_scores(
+                    legacy_hits, _min_scores)
                 # #8447 (review rounds 1+2): this arm DROPS rows at ``limit``, so
                 # it must mark. The pre-cap MATCH count is not exposed by the
                 # scorer (``search_points`` ranks the whole corpus and slices), so
@@ -62972,6 +63059,28 @@ class TortoiseSDK:
                     _trunc["incomplete"] = True
                 raw_results["fts"] = [(key, score) for key, score in raw_results["fts"]
                                       if key not in prior_ids or key in current]
+
+        # #16914: re-apply per-arm floors before RRF so rows introduced by the
+        # additive expansion passes are floored too.
+        if _min_scores:
+            raw_results, _min_scores_pruned_more = apply_min_scores(
+                raw_results, _min_scores)
+            _floored_legs |= _min_scores_pruned_more
+        if not raw_results:
+            # A per-arm floor emptied every arm: an authoritative relevance
+            # empty, never the TF-IDF fallback. Fold the decision leg's own
+            # truncation before claiming completeness (#8447), as the sibling
+            # empty returns above do; floor-compliant decision rows are served
+            # on the same terms as the early all-floored return above.
+            if _serve_decision_rows_on_empty():
+                _fold_decision_trunc(include_point_pool=False)
+                _trunc["incomplete"] |= bool(_lost_legs)
+                _mark_read_stage(STAGE_RESPONSE)
+                return _with_read_status(list(_decision_rows[:limit]))
+            _fold_decision_trunc(include_point_pool=False)
+            _trunc["incomplete"] |= bool(_lost_legs)
+            _mark_read_stage(STAGE_RESPONSE)
+            return _with_read_status([])
 
         # 4. Fuse via RRF (skip if single strategy or full-scan)
         if is_full_scan or len(raw_results) == 1:
@@ -64160,6 +64269,309 @@ class TortoiseSDK:
 
         # Keep the bounded ranked pool until current residents and cold
         # candidates have been checked against the same lifecycle rules.
+        #
+        # #14344: opt-in product wiring for coverage_loop.py (multi-session
+        # completeness pass) and temporal_leg.py (date-window / comparison
+        # ordering leg). Both default OFF (env fail-safe) and fail open.
+        _cl_on = False
+        _tl_on = False
+        if (entity_type == "point" and query and query.strip()
+                and order_by == "relevance" and not is_full_scan and result_ids):
+            if coverage_loop is not None:
+                _cl_on = bool(coverage_loop)
+            elif os.environ.get("TORTOISE_COVERAGE_LOOP"):
+                from .coverage_loop import coverage_loop_enabled as _cl_enabled
+                _cl_on = _cl_enabled()
+            if temporal_leg is not None:
+                _tl_on = bool(temporal_leg)
+            elif os.environ.get("TORTOISE_TEMPORAL_LEG"):
+                from .temporal_leg import temporal_leg_enabled as _tl_enabled
+                _tl_on = _tl_enabled()
+        if _cl_on or _tl_on:
+            _exp_width = max(limit, 40, min(len(result_ids), str_limit))
+            _head_ids = result_ids[:_exp_width]
+            _tail_ids = result_ids[_exp_width:]
+
+            # #14344: the query's haystack session dates — the census
+            # date-qualifies each anchor span against this map ({session_id:
+            # date} over the HAYSTACK, not only the retrieved head: an
+            # in-window span session sitting outside the pool would otherwise
+            # be dropped as "unprovable" and the loop could never fire for
+            # it; with no dated pool hit the map was None and the bound was
+            # skipped altogether).
+            _haystack_dates: dict[str, str] = {}
+
+            def _load_haystack_session_dates() -> None:
+                try:
+                    _sd_rows = graph.ro_query(
+                        "MATCH (s:Session) "
+                        "WHERE s.id IS NOT NULL AND s.id <> '' "
+                        "AND s.created_at IS NOT NULL AND s.created_at <> '' "
+                        "RETURN s.id, s.created_at",
+                        timeout=_leg_budget_ms,
+                    ).result_set
+                except Exception:
+                    _logger.warning(
+                        "#14344 haystack session dates read failed — pass-through (fail-open)",
+                        exc_info=True)
+                    return
+                for _r in _sd_rows or ():
+                    if _r and _r[0] and _r[1]:
+                        _haystack_dates.setdefault(str(_r[0]), str(_r[1]))
+
+            def _fetch_session_meta(ids: list[str]) -> dict[str, dict]:
+                if not ids:
+                    return {}
+                _meta: dict[str, dict] = {}
+                _rows = graph.ro_query(
+                    "MATCH (p:Point) WHERE p.id IN $ids "
+                    "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(p) "
+                    "RETURN p.id, p.content, "
+                    "       CASE WHEN p.sessionId IS NOT NULL AND p.sessionId <> '' THEN p.sessionId "
+                    "            WHEN p.session_id IS NOT NULL AND p.session_id <> '' THEN p.session_id "
+                    "            ELSE coalesce(sess.id, '') END, "
+                    "       CASE WHEN p.validFrom IS NOT NULL AND p.validFrom <> '' THEN p.validFrom "
+                    "            WHEN p.createdAt IS NOT NULL AND p.createdAt <> '' THEN p.createdAt "
+                    "            ELSE coalesce(sess.created_at, '') END, "
+                    "       p.pointKind",
+                    params={"ids": ids}, timeout=_leg_budget_ms,
+                ).result_set
+                for _r in _rows or ():
+                    if not _r or not _r[0]:
+                        continue
+                    _pid = str(_r[0])
+                    _sid = str(_r[2] or "")
+                    _sdate = str(_r[3] or "")
+                    _prev = _meta.get(_pid)
+                    if _prev is None or (_sid and (not _prev["session_id"] or _sid < _prev["session_id"])):
+                        _meta[_pid] = {
+                            "id": _pid,
+                            "content": str(_r[1] or ""),
+                            "session_id": _sid,
+                            "session_date": _sdate,
+                            "point_kind": str(_r[4] or ""),
+                        }
+                _cold_ids = [pid for pid in ids if pid not in _meta]
+                if _cold_ids and _record_points:
+                    # #14344: on the record-backed point read a hit the graph
+                    # does not hold (cold/demoted, or not yet projected) is
+                    # resolved from the record — its content/session/date/
+                    # point_kind metadata lives there, not in the graph. An
+                    # empty stub here silently disabled both levers on the
+                    # hosted primary path.
+                    load_cold_props(_cold_ids)
+                    for _pid in _cold_ids:
+                        _props = _hit_props.get(_pid)
+                        if not _props:
+                            continue
+                        _sid = (_safe_session_tag(_props.get("sessionId"))
+                                or _safe_session_tag(_props.get("session_id")))
+                        _meta[_pid] = {
+                            "id": _pid,
+                            "content": str(_props.get("content") or ""),
+                            "session_id": _sid,
+                            "session_date": str(_props.get("validFrom") or ""),
+                            "point_kind": str(_props.get("pointKind") or ""),
+                        }
+                for _m in _meta.values():
+                    if _m.get("session_id") and not _m.get("session_date"):
+                        _m["session_date"] = _haystack_dates.get(_m["session_id"], "")
+                return _meta
+
+            _meta_ok = False
+            _pool_meta: dict[str, dict] = {}
+            _pool_hits: list[dict] = []
+            _session_dates: dict[str, str] | None = None
+            try:
+                _load_haystack_session_dates()
+                _pool_meta = _fetch_session_meta(_head_ids)
+                _pool_hits = [
+                    _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "",
+                                         "session_date": "", "point_kind": ""})
+                    for pid in _head_ids
+                ]
+                for h in _pool_hits:
+                    if h.get("session_id") and h.get("session_date"):
+                        _haystack_dates.setdefault(h["session_id"], h["session_date"])
+                _session_dates = dict(_haystack_dates) or None
+                _meta_ok = True
+            except Exception:
+                _logger.warning(
+                    "#14344 session metadata fetch failed — pass-through (fail-open)",
+                    exc_info=True)
+                if status_trace is not None:
+                    if _cl_on:
+                        status_trace.append(_trace_entry(
+                            "coverage_loop", ran=False, degraded=False,
+                            reason="failed", count=0))
+                    if _tl_on:
+                        status_trace.append(_trace_entry(
+                            "temporal_leg", ran=False, degraded=False,
+                            reason="failed", count=0))
+
+            if _meta_ok and _cl_on:
+                try:
+                    _cl_filters_ok = (
+                        threshold <= 0
+                        and not relationship_filter
+                        and not traversal_path
+                        and min_confidence <= 0
+                        and claim_class is None
+                        and kind is None
+                        and not _kinds
+                        and not exclude_status
+                        and exclude_turn_echo_session is None
+                    )
+                    if not _cl_filters_ok:
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "coverage_loop", ran=False, degraded=False,
+                                reason="skipped_filtered_query", count=0))
+                    else:
+                        from . import coverage_loop as _cl
+                        _facets = _cl.facet_census(
+                            self._get_proj(), query,
+                            session_dates=_session_dates,
+                            keep_numeric=keep_numeric,
+                        )
+                        _cl_win = min(max(limit, 1), _cl.DEFAULT_LOOP_GUARD_WINDOW)
+                        _missing = _cl.coverage_gap(_facets, _pool_hits, window=_cl_win)
+                        if not _facets:
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "coverage_loop", ran=True, degraded=False,
+                                    reason="no_facets", count=0))
+                        elif not _missing:
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "coverage_loop", ran=True, degraded=False,
+                                    reason="no_gap", count=0))
+                        else:
+                            _cl_exp_trace: list[dict] = []
+                            _exp = _cl.loop_expansion_pass(
+                                self._get_proj(), query, _missing,
+                                limit=str_limit,
+                                keep_numeric=keep_numeric,
+                                excluded_statuses=() if include_terminal else None,
+                                leg_trace=_cl_exp_trace,
+                                timeout_ms=_leg_budget_ms,
+                            )
+                            _exp_ids = [
+                                pid for pid in (_exp.get("expanded_ids") or [])
+                                if _vis_ids is None or _is_id_visible(pid, _vis_ids)
+                            ]
+                            _pool_set = {h["id"] for h in _pool_hits}
+                            _new_ids = [pid for pid in _exp_ids if pid not in _pool_set]
+                            _added_hits: list[dict] = []
+                            if _new_ids:
+                                _new_meta = _fetch_session_meta(_new_ids)
+                                _added_hits = [
+                                    _new_meta.get(pid, {"id": pid, "content": "", "session_id": "",
+                                                       "session_date": "", "point_kind": ""})
+                                    for pid in _new_ids
+                                ]
+                            _promoted: list[str] = []
+                            if _exp_ids:
+                                _prev_top = _head_ids[:_cl_win]
+                                _merged = _cl.merge_expansion_order(_pool_hits, _added_hits, _exp_ids)
+                                _cl_cap = 1 if _cl_win <= 2 else _cl.DEFAULT_LOOP_SESSION_CAP
+                                _pool_hits = _cl.session_diverse_order(
+                                    _merged, window=_cl_win, per_session_cap=_cl_cap,
+                                )
+                                _head_ids = [h["id"] for h in _pool_hits]
+                                _promoted = [pid for pid in _head_ids[:_cl_win]
+                                             if pid not in set(_prev_top)]
+                                _merged_set = set(_head_ids)
+                                _tail_ids = [pid for pid in _tail_ids if pid not in _merged_set]
+                                result_ids = _head_ids + _tail_ids
+                                for h in _pool_hits:
+                                    if h.get("session_id") and h.get("session_date"):
+                                        _haystack_dates.setdefault(h["session_id"], h["session_date"])
+                                _session_dates = dict(_haystack_dates) or None
+                            _exp_failed = _exp.get("reason") == "failed" or (
+                                not _exp_ids
+                                and any(e.get("degraded") for e in _cl_exp_trace))
+                            if status_trace is not None:
+                                if _exp_failed:
+                                    status_trace.append(_trace_entry(
+                                        "coverage_loop", ran=False, degraded=False,
+                                        reason="failed", count=0))
+                                else:
+                                    status_trace.append(_trace_entry(
+                                        "coverage_loop", ran=True, degraded=False,
+                                        reason="ok" if (_new_ids or _promoted) else "no_new_hits",
+                                        count=len(set(_new_ids) | set(_promoted))))
+                except Exception:
+                    _logger.warning(
+                        "#14344 coverage_loop failed — pass-through (fail-open)",
+                        exc_info=True)
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "coverage_loop", ran=False, degraded=False,
+                            reason="failed", count=0))
+
+            if _meta_ok and _tl_on and _pool_hits:
+                try:
+                    from . import coverage_loop as _cl
+                    from . import temporal_leg as _tl
+                    _dk, _ds, _de = _cl.facet_date_constraint(query)
+                    _date_window = _cl.facet_window_bounds(
+                        _dk, _ds, _de, _session_dates,
+                        anchor=query_date if query_date else None,
+                    )
+                    _anchors = _tl.extract_ordering_anchors(query)
+                    if not _date_window and not _anchors:
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "temporal_leg", ran=True, degraded=False,
+                                reason="no_temporal_target", count=0))
+                    else:
+                        _tl_guard: dict[str, Any] = {}
+                        _tl_window = max(limit, 1)
+                        _tl_budget = _tl.effective_promotion_budget(
+                            _tl_window, _tl.DEFAULT_TEMPORAL_LEG_LIMIT)
+                        _tl_order, _tl_picks = _tl.temporal_leg_fusion_order(
+                            _pool_hits,
+                            anchors=_anchors,
+                            window=_tl_window,
+                            date_window=_date_window,
+                            non_eviction=True,
+                            max_chunks_per_session=DEFAULT_MAX_CHUNKS_PER_SESSION,
+                            guard_trace=_tl_guard,
+                        )
+                        if _tl_picks:
+                            _head_ids = _tl_order
+                            _head_set = set(_head_ids)
+                            _tail_ids = [pid for pid in _tail_ids if pid not in _head_set]
+                            result_ids = _head_ids + _tail_ids
+                        if status_trace is not None:
+                            if _tl_picks:
+                                _tl_reason = "ok"
+                            else:
+                                _tl_reason = _tl.temporal_leg_empty_reason(
+                                    dated=sum(
+                                        1 for h in _pool_hits
+                                        if h.get("session_date")),
+                                    anchors=len(_anchors),
+                                    weight=_tl.DEFAULT_TEMPORAL_LEG_WEIGHT,
+                                    budget=_tl_budget,
+                                    date_window=bool(_date_window),
+                                    guard_rejected=len(
+                                        _tl_guard.get("rejected") or []),
+                                )
+                            status_trace.append(_trace_entry(
+                                "temporal_leg", ran=True, degraded=False,
+                                reason=_tl_reason,
+                                count=len(_tl_picks)))
+                except Exception:
+                    _logger.warning(
+                        "#14344 temporal_leg failed — pass-through (fail-open)",
+                        exc_info=True)
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "temporal_leg", ran=False, degraded=False,
+                            reason="failed", count=0))
+
         _record_events = _record_entities and entity_type == "event"
         if not (_record_points or _record_events):
             result_ids = ranked_page(result_ids)

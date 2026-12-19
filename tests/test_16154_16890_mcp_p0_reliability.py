@@ -200,6 +200,9 @@ def test_saturated_hybrid_search_burns_query_budget_once_and_discloses(
     try:
         sdk._create_point(
             "statement", "unique governance evals claim for budget sharing")
+        sdk.create_entity(
+            "event", "unique governance evals decision for budget sharing",
+            eventKind="decision")
         trace: list[dict] = []
         status: dict = {}
         rows = sdk._tortoise_fts_query(
@@ -207,9 +210,11 @@ def test_saturated_hybrid_search_burns_query_budget_once_and_discloses(
             limit=5,
             leg_trace=trace,
             read_status_out=status,
+            _include_decisions=True,
         )
         assert len(calls) == 1, f"encode_query ran {len(calls)} times: {calls}"
-        assert any("unique governance evals" in (r.get("content") or "") for r in rows)
+        assert any("unique governance evals claim" in (r.get("content") or "") for r in rows)
+        assert any("unique governance evals decision" in (r.get("content") or "") for r in rows)
         vec_entries = [e for e in trace if e.get("leg") == "vector"]
         assert vec_entries and vec_entries[0].get("reason") == QUERY_EMBED_BUDGET_EXCEEDED
         assert vec_entries[0].get("degraded") is True

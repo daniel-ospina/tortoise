@@ -428,6 +428,14 @@ _CAPTURE_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, min(_int_env("TORTOISE_CAPTURE_WORKERS", 4), 8)),
     thread_name_prefix="capture-extract")
 
+# #16899 review P2: the tenant-vocabulary compile is a cold-start manifest
+# walk, not an extraction. Sharing `_CAPTURE_EXECUTOR` with long/stalled
+# extractions made its 30 s bound a QUEUE-WAIT bound, so a healthy compile
+# timed out whenever the 4 extraction workers were parked — the exact state
+# #16893 targets. Give it its own small lane so the bound measures compile time.
+_CAPTURE_VOCAB_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-capture-vocab")
+
 # #13722: the capture RECORD-WRITE lane. The record phase (`:Session` MERGE +
 # turn write, the sessionCaptured Event mint, the `:Source` materialization)
 # is what the ACK's persistence promise depends on, and it must never queue
@@ -516,6 +524,8 @@ def _dispose_capture_executor() -> None:
     """Cancel queued captures and release the capture/onboarding pools at shutdown."""
     with contextlib.suppress(Exception):
         _CAPTURE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _CAPTURE_VOCAB_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
@@ -1738,22 +1748,28 @@ class _CaptureSlot:
 
     def hand_off(self) -> None:
         """Transfer ownership to the extraction future (before any await)."""
-        self._handed_off = True
+        with self._release_lock:
+            self._handed_off = True
 
     def release(self) -> None:
         """Request-side teardown — runs even when the request is cancelled."""
-        if self._request_done:
-            return
-        self._request_done = True
-        if not self._handed_off and not self._done:
-            # No worker will report: this request owns the capacity too.
-            self._done = True
+        should_dec = False
+        with self._release_lock:
+            if self._request_done:
+                return
+            self._request_done = True
+            if not self._handed_off and not self._done:
+                # No worker will report: this request owns the capacity too.
+                self._done = True
+                should_dec = True
+        if should_dec:
             _capture_slot_decrement()
         self._release_session()
 
     def worker_bound(self) -> bool:
         """True once the capacity really sits with a pool thread (#14232)."""
-        return self._worker_bound
+        with self._release_lock:
+            return self._worker_bound
 
     def mark_worker_bound(self) -> None:
         """The extraction was submitted: its future now owns the capacity.
@@ -1763,11 +1779,16 @@ class _CaptureSlot:
         disagree, or the abandoned arm either releases a slot a parked thread
         still occupies (#3060) or leaks one nothing will ever release (P1).
         """
-        self._worker_bound = True
+        with self._release_lock:
+            self._worker_bound = True
 
     def worker_done(self, _fut=None) -> None:
-        if not self._done:
-            self._done = True
+        should_dec = False
+        with self._release_lock:
+            if not self._done:
+                self._done = True
+                should_dec = True
+        if should_dec:
             _capture_slot_decrement()
         self._release_session()
 
@@ -1780,12 +1801,17 @@ class _CaptureSlot:
         window would read `capture_ok = NULL` and replay a 200 over a tail that
         is still running (the #3129 residual, reviewer-measured).
         """
-        self._tail_done = False
+        with self._release_lock:
+            self._tail_done = False
 
     def complete_tail(self, _fut=None) -> None:
         """The completion coroutine is done (returned, raised or was cancelled)."""
-        if not self._tail_done:
-            self._tail_done = True
+        changed = False
+        with self._release_lock:
+            if not self._tail_done:
+                self._tail_done = True
+                changed = True
+        if changed:
             self._release_session()
 
     def reserve_hold(self) -> None:
@@ -2685,6 +2711,23 @@ _CAPTURE_INTAKE_ORG_COOLDOWN: dict[str, float] = {}
 _CAPTURE_INTAKE_HOST_OVERLOAD_REASONS = frozenset({
     "cpu-steal", "cgroup-throttled", "load-above-cpus",
 })
+#: #16893: under sustained noisy-neighbor `cpu-steal` on shared-cpu-4x,
+#: `_capture_intake_host_overloaded()` can stay True continuously even when
+#: capture slots are idle. Preserve #16514's backpressure (immediate deferral,
+#: never a backlog burst) while allowing a bounded 1-item trickle per interval
+#: once the tenant has waited `TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S`
+#: (default 120s; <= 0 disables trickle) AND in-flight captures are below
+#: `_CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT`.
+_CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S = 120.0
+_CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT = 2
+_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE: dict[str, float] = {}
+_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE: dict[str, float] = {}
+#: Process-wide trickle gate (#16893 review P1): at most ONE tenant may enter
+#: the trickle path at a time, and at most one may enter per trickle interval,
+#: across the sweep's kick and every direct `trickle=True` drain. The ACTIVE
+#: flag is claimed before the drain's first await and cleared in `finally`.
+_CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE: float = 0.0
+_CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE: bool = False
 #: A per-tenant COUNTER bumped by every request that registers the tenant.
 #:
 #: ⛔ The eviction guard (#14707 review P2). A drain that finds its queue empty
@@ -2787,6 +2830,103 @@ def _capture_intake_host_overloaded() -> bool:
         return False
     return any(reason in _CAPTURE_INTAKE_HOST_OVERLOAD_REASONS
                for reason in reasons)
+
+
+def _capture_in_flight_count() -> int:
+    """Live in-flight capture count under the slot lock."""
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        return _CAPTURE_IN_FLIGHT
+
+
+def _capture_intake_overload_trickle_s() -> float:
+    """Seconds a tenant must wait under sustained host overload before a 1-item
+    trickle drain is allowed (#16893). Set <= 0 to disable trickle."""
+    raw = os.environ.get("TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S")
+    if raw is None or not str(raw).strip():
+        return _CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return _CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S
+    return val if math.isfinite(val) and val > 0.0 else 0.0
+
+
+def _capture_intake_note_overload_deferred(
+        key: str, now: float | None = None) -> None:
+    """Record the start of host-overload deferral for `key` if not yet noted."""
+    current = time.monotonic() if now is None else float(now)
+    _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.setdefault(key, current)
+
+
+def _capture_intake_clear_overload_state(key: str | None = None) -> None:
+    """Clear host-overload trickle tracking when host pressure clears."""
+    global _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
+    if key is None:
+        _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.clear()
+        _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.clear()
+        _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE = 0.0
+        return
+    _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.pop(key, None)
+    _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.pop(key, None)
+
+
+def _capture_intake_overload_trickle_due(
+        key: str, now: float | None = None) -> bool:
+    """True when `key` has waited long enough under sustained host overload AND
+    capture slots are healthy enough to admit a single bounded trickle item."""
+    interval = _capture_intake_overload_trickle_s()
+    if interval <= 0.0:
+        return False
+    if _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE:
+        return False
+    if _capture_in_flight_count() >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT:
+        return False
+    current = time.monotonic() if now is None else float(now)
+    last_global = _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
+    if last_global > 0.0 and (current - last_global) < interval:
+        return False
+    anchor = _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.get(key)
+    if anchor is None:
+        anchor = _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.get(key)
+    if anchor is None:
+        _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE[key] = current
+        return False
+    return (current - anchor) >= interval
+
+
+def _capture_intake_trickle_claim(
+        key: str, *, trickle: bool, now: float) -> bool:
+    """Claim the process-wide trickle slot for `key` before its first await.
+
+    At most ONE tenant may be inside the trickle path at a time, and at most one
+    may enter per trickle interval, across both the sweep's kick and direct
+    `trickle=True` drains (#16893 review P1). `<= 0` disables trickle even for a
+    direct `trickle=True` call.
+    """
+    global _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
+    global _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE
+    interval = _capture_intake_overload_trickle_s()
+    if interval <= 0.0:
+        return False
+    if _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE:
+        return False
+    if _capture_in_flight_count() >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT:
+        return False
+    last_global = _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
+    if last_global > 0.0 and (now - last_global) < interval:
+        return False
+    if not trickle and not _capture_intake_overload_trickle_due(key, now):
+        return False
+    _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE = True
+    _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE = now
+    _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE[key] = now
+    return True
+
+
+def _capture_intake_overload_release_trickle() -> None:
+    """Release the process-wide trickle claim (always in the drain's finally)."""
+    global _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE
+    _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE = False
 
 
 def _capture_intake_tenant_key(org: dict, graph: str | None) -> str:
@@ -3194,6 +3334,7 @@ def _capture_intake_forget_tenant(key: str, generation: int) -> None:
     _CAPTURE_INTAKE_TENANTS.pop(key, None)
     _CAPTURE_INTAKE_LAST_DRAIN.pop(key, None)
     _CAPTURE_INTAKE_GENERATION.pop(key, None)
+    _capture_intake_clear_overload_state(key)
 
 
 def _capture_intake_rearm_remaining_s(queued: dict) -> float:
@@ -3403,15 +3544,46 @@ async def _capture_intake_sweep(interval: float) -> None:
             await _capture_intake_enrol()
         except Exception:  # noqa: BLE001, RUF100 - recovery must not end the sweep
             _logger.exception("capture intake sweep: enrolment pass failed")
-        if _capture_intake_host_overloaded():
-            # Host is starved: skip every kick this pass. Tenants stay
-            # registered and rows stay queued — nothing is dropped, no attempt
-            # is charged, and the next quiet pass resumes them.
-            for _key in list(_CAPTURE_INTAKE_TENANTS):
-                _CAPTURE_INTAKE_COUNTERS.bump("deferred")
-            _logger.info("capture intake sweep deferred: host capacity pressure")
-            continue
         now = time.monotonic()
+        if _capture_intake_host_overloaded():
+            # Host is starved (#16514): defer by default so background intake
+            # cannot burst into interactive 504s. Under sustained steal
+            # (#16893), allow at most ONE tenant per pass whose trickle window
+            # elapsed (when capture slots are healthy) to drain 1 item.
+            trickle_pick: tuple[float, str, dict, str | None] | None = None
+            for key, (org, graph) in list(_CAPTURE_INTAKE_TENANTS.items()):
+                if (key not in _CAPTURE_INTAKE_DRAINERS
+                        and not _capture_intake_in_cooldown(key, now)
+                        and _capture_intake_overload_trickle_due(key, now)):
+                    anchor = (
+                        _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.get(key)
+                        or _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.get(key, 0.0))
+                    if trickle_pick is None or anchor < trickle_pick[0]:
+                        trickle_pick = (anchor, key, org, graph)
+            for key in list(_CAPTURE_INTAKE_TENANTS):
+                if trickle_pick is not None and key == trickle_pick[1]:
+                    continue
+                _capture_intake_note_overload_deferred(key, now)
+                _CAPTURE_INTAKE_COUNTERS.bump("deferred")
+            if trickle_pick is not None:
+                _, t_key, t_org, t_graph = trickle_pick
+                # #16893 review P2: no premature stamp here — the drain's
+                # `_capture_intake_trickle_claim` stamps LAST_TRICKLE atomically
+                # when the trickle is actually claimed (a kick that never claims
+                # would otherwise burn this tenant's trickle window).
+                try:
+                    _capture_intake_kick(t_org, t_graph, trickle=True)
+                except Exception:  # noqa: BLE001, RUF100 - one tenant must not end the sweep
+                    _logger.exception(
+                        "capture intake sweep: trickle kick failed for %s",
+                        t_key)
+                _logger.info(
+                    "capture intake sweep: bounded 1-item trickle for %s "
+                    "under sustained host capacity pressure (#16893)", t_key)
+            else:
+                _logger.info("capture intake sweep deferred: host capacity pressure")
+            continue
+        _capture_intake_clear_overload_state()
         for key, (org, graph) in list(_CAPTURE_INTAKE_TENANTS.items()):
             last = _CAPTURE_INTAKE_LAST_DRAIN.get(key)
             if last is not None and (now - last) < interval:
@@ -3724,7 +3896,8 @@ async def _capture_intake_enrol() -> int:
         return 0
 
 
-def _capture_intake_kick(org: dict, graph: str | None) -> None:
+def _capture_intake_kick(org: dict, graph: str | None, *,
+                         trickle: bool = False) -> None:
     """Start this tenant's drain if one is not already running.
 
     ⛔ ONE driver per tenant, and it is THIS kick — the row is tenant-scoped, so
@@ -3735,7 +3908,8 @@ def _capture_intake_kick(org: dict, graph: str | None) -> None:
     if key in _CAPTURE_INTAKE_DRAINERS:
         return
     try:
-        task = asyncio.create_task(_capture_intake_drain(org, graph, key))
+        task = asyncio.create_task(
+            _capture_intake_drain(org, graph, key, trickle=trickle))
     except RuntimeError:  # no running loop (a sync caller/test) — nothing to do
         return
     _CAPTURE_INTAKE_DRAINERS.add(key)
@@ -3819,7 +3993,8 @@ async def _capture_intake_fill_recovered_limits(org: dict) -> bool:
     return True
 
 
-async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
+async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
+                                trickle: bool = False) -> None:
     """Drain THIS tenant's intake: claim, run the capture path, settle.
 
     The loop ends when the queue is EMPTY (no row in any state — see
@@ -3840,13 +4015,36 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
     `rearm()` then puts it back after a backoff, because those verdicts are
     conditions of the ORG that change (#14707 review P1-b).
     """
+    item_budget: int | None = None
+    trickle_claimed = False
     if _capture_intake_host_overloaded():
-        # Yield BEFORE claiming or mutating anything: the item stays queued,
-        # no attempt is charged, and `deferred` records the condition (#16514).
-        _CAPTURE_INTAKE_COUNTERS.bump("deferred")
-        _logger.info(
-            "capture intake drain (%s) deferred: host capacity pressure", key)
-        return
+        now = time.monotonic()
+        if _capture_intake_trickle_claim(key, trickle=trickle, now=now):
+            trickle_claimed = True
+            item_budget = 1
+            _logger.info(
+                "capture intake drain (%s) running bounded 1-item trickle "
+                "under sustained host capacity pressure (#16893)", key)
+        else:
+            # Yield BEFORE claiming or mutating anything: the item stays queued,
+            # no attempt is charged, and `deferred` records the condition (#16514).
+            _capture_intake_note_overload_deferred(key, now)
+            _CAPTURE_INTAKE_COUNTERS.bump("deferred")
+            _logger.info(
+                "capture intake drain (%s) deferred: host capacity pressure", key)
+            return
+    else:
+        _capture_intake_clear_overload_state(key)
+    try:
+        await _capture_intake_drain_body(org, key, item_budget)
+    finally:
+        if trickle_claimed:
+            _capture_intake_overload_release_trickle()
+
+
+async def _capture_intake_drain_body(
+        org: dict, key: str, item_budget: int | None) -> None:
+    """Claim/execute/settle loop for one tenant — see `_capture_intake_drain`."""
     # ⛔ RECLAIM FIRST, THEN RE-ARM: a drain task that died mid-item left its row
     # `extracting` (no query for `queued` can ever see it again), and a row parked
     # as `failed` is invisible to `claim_next` until its backoff elapses. Both are
@@ -3882,8 +4080,11 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
         # and nothing is dropped; the sweep re-runs after the next interval.
         return
     claim_faults = 0
+    processed = 0
     generation = _CAPTURE_INTAKE_GENERATION.get(key, 0)
     while True:
+        if item_budget is not None and processed >= item_budget:
+            return
         try:
             item = await _graph_offload(
                 functools.partial(_capture_intake_claim_sync, org),
@@ -3931,6 +4132,7 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             # on disk — so nothing is lost by forgetting it here.
             _capture_intake_forget_tenant(key, generation)
             return
+        processed += 1
         slot = None
         try:
             # ⛔ THE DRAIN OBEYS THE SAME CEILING AS A LIVE CAPTURE. It is a
@@ -4318,6 +4520,14 @@ async def _capture_intake_park_sync(org: dict, item, error: str, *,
                 sdk.close()
 
 
+#: Upper bound on the tenant-vocabulary compile (`build_master_list`) inside a
+#: capture (#16893 review P2). It is a cold-start pack-manifest walk (~12 s
+#: measured), not a model call, so it gets its own short bound instead of the
+#: 900 s worker deadline; the effective wait is `min(worker_deadline, this)` so
+#: tests monkeypatching the worker deadline stay fast.
+_CAPTURE_VOCAB_TIMEOUT_S = 30.0
+
+
 def _capture_worker_deadline_s() -> float:
     """Per-extraction watchdog bound for a capture slot (#16804).
 
@@ -4335,6 +4545,45 @@ def _capture_worker_deadline_s() -> float:
     except (TypeError, ValueError):
         return 900.0
     return val if math.isfinite(val) and val > 0.0 else 0.0
+
+
+def _arm_capture_slot_deadline(slot: _CaptureSlot, task: asyncio.Task) -> None:
+    """Bound a handed-off deferred capture task BEFORE `_run_capture_bounded` (#16893).
+
+    `slot.hand_off()` transfers capacity ownership from the request to the
+    deferred extraction task BEFORE `_run_capture_bounded` is reached. If the
+    task stalls in a pre-submit step (e.g. `build_master_list` queued behind
+    parked `_CAPTURE_EXECUTOR` workers while `max_in_flight=16`),
+    `_run_capture_bounded`'s own deadline is never armed and the slot would
+    stay pinned forever.
+
+    When the deadline elapses while `not slot.worker_bound()`, cancel `task`
+    (evicting any queued pre-submit future from `_CAPTURE_EXECUTOR` and letting
+    `_CaptureAttempt` / `_capture_slot_finished` settle the tail and release
+    the session key) and release the slot's capacity idempotently. Once
+    `slot.worker_bound()` is True, `_run_capture_bounded`'s own deadline owns
+    the submitted extraction future.
+    """
+    deadline = _capture_worker_deadline_s()
+    if deadline <= 0.0:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    def _expire_pre_submit(_slot=slot, _task=task, _d=deadline) -> None:
+        if _task.done() or _slot.worker_bound():
+            return
+        _logger.warning(
+            "capture task exceeded its %.1fs pre-submit deadline before "
+            "entering extraction — cancelling queued task and releasing "
+            "the in-flight slot (#16893)", _d)
+        _task.cancel()
+        _slot.worker_done()
+
+    handle = loop.call_later(deadline, _expire_pre_submit)
+    task.add_done_callback(lambda _t, _h=handle: _h.cancel())
 
 
 async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
@@ -4364,6 +4613,13 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
         if slot is not None:
             slot.worker_done()
         raise
+    # #16893 review P1: True when `_expire_slot` CANCELLED a still-queued future
+    # (its worker never started). `asyncio.wrap_future` surfaces that as a
+    # `CancelledError` (`BaseException`), which would crash the inline MCP capture
+    # unhandled and make the intake drain read a deadline eviction as lifespan
+    # shutdown. The deadline arm converts exactly that into `TimeoutError`.
+    _evicted_by_deadline = False
+    _deadline = 0.0
     if slot is not None:
         slot.hand_off()  # before any await: only the worker frees it now
         # #14232: the flag and the callback are set together — see
@@ -4383,17 +4639,44 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
             _loop = asyncio.get_running_loop()
 
             def _expire_slot(_slot=slot, _f=cfut, _d=_deadline):
+                nonlocal _evicted_by_deadline
                 if _f.done():
                     return
+                _cancelled_queued = _f.cancel()
+                if _cancelled_queued:
+                    _evicted_by_deadline = True
                 _logger.warning(
                     "capture worker exceeded its %.1fs deadline — releasing "
                     "the in-flight slot so capacity cannot stay pinned "
-                    "(#16804); the parked thread is still running", _d)
+                    "(#16804/#16893); queued_cancelled=%s",
+                    _d, _cancelled_queued)
                 _slot.worker_done()
 
             _handle = _loop.call_later(_deadline, _expire_slot)
-            cfut.add_done_callback(lambda _f, _h=_handle: _h.cancel())
-    return await asyncio.wrap_future(cfut)
+
+            def _cancel_deadline_handle(_f, _h=_handle, _lp=_loop):
+                # `cfut`'s done callbacks run on the WORKER thread; a TimerHandle
+                # must be cancelled through the owning loop — and the loop may
+                # already be closed during process teardown (#16893 review P2).
+                with contextlib.suppress(RuntimeError):
+                    if not _lp.is_closed():
+                        _lp.call_soon_threadsafe(_h.cancel)
+
+            cfut.add_done_callback(_cancel_deadline_handle)
+    try:
+        return await asyncio.wrap_future(cfut)
+    except asyncio.CancelledError:
+        # #16893 review P1: a deadline eviction of a QUEUED future is a timeout,
+        # not a cancellation of the capture. Keep a REAL external cancellation
+        # (this task is being cancelled) as `CancelledError` so the endpoint's
+        # request-gone arm and the lifespan shutdown still see what they expect.
+        _cur = asyncio.current_task()
+        if _evicted_by_deadline and not (
+                _cur is not None and _cur.cancelling() > 0):
+            raise TimeoutError(
+                f"capture worker exceeded its {_deadline}s deadline while "
+                "queued (#16893)") from None
+        raise
 
 
 def _anchor_usable(anchor: TortoiseSDK, db_path: str) -> bool:
@@ -19985,6 +20268,21 @@ async def list_points(
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
     """Query Points in the org's graph. Optional kind and tag filters."""
+    from tortoise.projection.entities import publishable_payload
+
+    def _normalize_labels(raw) -> tuple[str, ...]:
+        """Strict fail-closed label set for the #3998 payload grading.
+
+        Only a non-empty sequence/set of non-empty strings is a known label set;
+        a missing column, empty set, dict, bare string, non-iterable or mixed
+        non-``str`` element all fail CLOSED to ``()`` (unpublishable).
+        """
+        if (isinstance(raw, (list, tuple, set, frozenset))
+                and raw
+                and all(isinstance(lbl, str) and lbl for lbl in raw)):
+            return tuple(raw)
+        return ()
+
     if kind:
         from tortoise.domain_loader import known_kinds
         allowed = known_kinds()
@@ -20039,7 +20337,7 @@ async def list_points(
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
 
-    raw_rows: list[dict] | None = None
+    raw_rows: list[tuple[dict, object]] | None = None
     fallback_reason: str | None = None
     sdk = None
 
@@ -20130,12 +20428,19 @@ async def list_points(
                         conn.close()
 
             try:
-                raw_rows = await _read_offload(
+                record_rows = await _read_offload(
                     _fetch_record_rows,
                     op="list_points.record",
                     unavailable=_record_refusal,
                     timeout=record_read_timeout_s(),
                 )
+                # The record row is the `public.point` row: the label set the
+                # record can state is `Point` (same contract as #16902's
+                # `serve_point`). It is still graded through the shared rule.
+                raw_rows = [
+                    (row, ("Point",)) if isinstance(row, dict) else (row, None)
+                    for row in record_rows
+                ]
             except record_serve.CacheAnswerRequired as needed:
                 fallback_reason = needed.reason
             except (record_serve.RecordUnavailable, record_serve.RecordReadBoundMiss) as e:
@@ -20236,7 +20541,8 @@ async def list_points(
             query = (
                 f"MATCH (n:Point){tag_clause} WHERE "
                 + " AND ".join(q_conditions)
-                + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+                + " RETURN DISTINCT properties(n), labels(n) "
+                  "ORDER BY n.createdAt DESC LIMIT $limit"
             )
             return proj.g.query(query, params=q_params).result_set
 
@@ -20247,7 +20553,16 @@ async def list_points(
         rows = await _read_offload(_fetch_rows, op="list_points")
         if fallback_reason is not None:
             record_serve.note_fallback(fallback_reason)
-        raw_rows = [r[0] for r in rows]
+        raw_rows = []
+        for r in rows:
+            if isinstance(r, dict):
+                raw_props, raw_labels = r, None
+            elif isinstance(r, (list, tuple)) and r:
+                raw_props = r[0]
+                raw_labels = r[1] if len(r) > 1 else None
+            else:
+                raw_props, raw_labels = None, None
+            raw_rows.append((raw_props, raw_labels))
 
     # The candidate set AS THE PROBE CAN SEE IT — capped at ``limit+1``, so the
     # population is BOUNDED, while the VERDICT (``candidates > returned``) is
@@ -20258,20 +20573,35 @@ async def list_points(
     # total's clothes (``truncation.py``). Do NOT pass ``exact=True`` here.
     if _vis is not None:
         raw_rows = [
-            raw for raw in raw_rows
-            if _is_id_visible(raw.get("id") if isinstance(raw, dict) else None, _vis)
+            (raw, raw_labels) for raw, raw_labels in raw_rows
+            if _is_id_visible(
+                raw.get("id") if isinstance(raw, dict) else None, _vis)
         ]
-        raw_rows = await _filter_visible_operator_rows_off_loop(
-            org, sdk, raw_rows, _vis, surface="list_points",
+        _visible_rows = await _filter_visible_operator_rows_off_loop(
+            org, sdk, [raw for raw, _ in raw_rows], _vis,
+            surface="list_points",
         )
+        _visible_ids = {id(raw) for raw in _visible_rows}
+        raw_rows = [
+            (raw, raw_labels) for raw, raw_labels in raw_rows
+            if id(raw) in _visible_ids
+        ]
     candidates = len(raw_rows)
     results = []
-    for raw in raw_rows[:limit]:
+    for raw, raw_labels in raw_rows[:limit]:
+        # #3998/#16922: grade the WHOLE label set through the shared
+        # disclosure rule BEFORE stripping internal EP props and renaming —
+        # a hybrid (:Point:Source) must withhold its stored :Source payload.
+        # An unknown or malformed label column fails CLOSED to ().
+        d = publishable_payload(
+            raw if isinstance(raw, dict) else {},
+            _normalize_labels(raw_labels),
+        )
         # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
         # a :Point row carries its stored vector whenever the embedder was
         # armed. Project through the same rule as the search door (#15429)
         # so an embedding (and its bookkeeping) never leaves this list route.
-        d = _drop_vector_props(raw, visible_ids=_vis)
+        d = _drop_vector_props(d, visible_ids=_vis)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)
@@ -20418,7 +20748,32 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     if mode == record_serve.MODE_OFF:
         sdk = await _data_sdk_offloaded(org, attach_projection=True)
 
-    def _cache_props() -> dict | None:
+    _last_cache_labels: tuple[str, ...] = ()
+
+    def _normalize_labels(raw) -> tuple[str, ...]:
+        """Strict fail-closed label set: only a non-empty sequence of non-empty
+        strings is a known, publishable set; anything else is UNKNOWN (`()`)."""
+        if (isinstance(raw, (list, tuple, set, frozenset))
+                and raw
+                and all(isinstance(lbl, str) and lbl for lbl in raw)):
+            return tuple(raw)
+        return ()
+
+    def _cache_read() -> tuple[dict | None, tuple[str, ...]]:
+        """The cache's answer AND its label SET (#16902, #3998).
+
+        A hybrid ``(:Point:Source)`` must withhold the ``:Source`` half's
+        undeclared payload (``text``/``content``) through this route exactly as
+        the typed point / entity doors do, so the label set is read in the SAME
+        statement as the properties. The label set is the WHOLE ``labels(p)``,
+        never a single branch label; a one-column handle (an older/fake graph
+        that answers ``properties(p)`` alone) and a present-but-empty label
+        column both fail CLOSED with ``()`` — an unknown label set must never
+        assume the publishable ``Point`` label and publish a hybrid's stored
+        ``:Source`` payload (#14630's fail-closed rule, applied here).
+        """
+        nonlocal _last_cache_labels
+        _last_cache_labels = ()
         if sdk is None:
             # Unreachable by construction: `off` builds eagerly above, and both
             # armed arms build (below) before they read. It is a LOUD programming
@@ -20442,10 +20797,27 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         rows = sdk._get_proj().g.query(
             "MATCH (p:Point {id: $id}) "
             f"WHERE {_terminal_excluded('p.status')} "
-            "RETURN properties(p)",
+            "RETURN properties(p), labels(p)",
             params={"id": point_id},
         ).result_set
-        return dict(rows[0][0]) if rows else None
+        if not rows:
+            return None, ()
+        row = rows[0]
+        if len(row) >= 2 and isinstance(row[0], dict):
+            raw_props, raw_labels = row[0], row[1]
+        elif len(row) >= 2 and isinstance(row[1], dict):
+            raw_props, raw_labels = row[1], row[0]
+        elif row and isinstance(row[0], dict):
+            raw_props, raw_labels = row[0], ()
+        else:
+            return None, ()
+        labels = _normalize_labels(raw_labels)
+        _last_cache_labels = labels
+        return dict(raw_props), labels
+
+    def _cache_props() -> dict | None:
+        """The cache answer alone, for ``record_serve``'s callback contract."""
+        return _cache_read()[0]
 
     def _cache_sees_node() -> bool:
         """Can the CACHE see this id at all, tombstone included? (#12941 P1-3)
@@ -20465,6 +20837,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
 
     served = None
     tenant = None
+    point_labels: tuple[str, ...] | None = None
     if mode != record_serve.MODE_OFF:
         tenant = _resolve_record_tenant(org)
         if tenant is None:
@@ -20503,12 +20876,12 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
             # this is the first point at which the cache is genuinely needed.
             reason = record_serve.FALLBACK_RECORD_TENANT_UNRESOLVED
             sdk = await _data_sdk_offloaded(org, attach_projection=True)
-            props_from_cache = await _read_offload(_cache_props,
-                                                  op="get_point.cache")
+            props_from_cache, point_labels = await _read_offload(
+                _cache_read, op="get_point.cache")
             served = record_serve.answered_by_cache(
                 read=record_serve.READ_POINT_BY_ID,
                 coordinate=f"Point:{point_id}", props=props_from_cache,
-                reason=reason)
+                reason=reason, labels=point_labels)
         else:
             # #10602 review P2: the record's OWN round trip used to queue on the
             # shared default executor, so the anchored read degraded in the same
@@ -20572,12 +20945,12 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                 # hot query), so the 8 s read bound never measures an index
                 # build and a record-served read never pays the open at all.
                 sdk = await _data_sdk_offloaded(org, attach_projection=True)
-                props_from_cache = await _read_offload(_cache_props,
-                                                      op="get_point.cache")
+                props_from_cache, point_labels = await _read_offload(
+                    _cache_read, op="get_point.cache")
                 served = record_serve.answered_by_cache(
                     read=record_serve.READ_POINT_BY_ID,
                     coordinate=f"Point:{point_id}", props=props_from_cache,
-                    reason=needed.reason)
+                    reason=needed.reason, labels=point_labels)
             except record_serve.RecordUnavailable as e:
                 # 'record' mode has no cache branch (in `prefer` the seam
                 # raises `CacheAnswerRequired` instead of this). Answering 404
@@ -20619,9 +20992,26 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         # dedicated read lane as the listing/search reads — the ticket's own
         # evidence is that a point read degraded in the SAME 32 s step as
         # search, because both waited for a shared-executor slot.
-        props = await _read_offload(_cache_props, op="get_point.cache")
+        props, point_labels = await _read_offload(
+            _cache_read, op="get_point.cache")
     else:
         props = served.props
+        if point_labels is None:
+            _raw_served_labels = getattr(served, "labels", None)
+            if _raw_served_labels:
+                point_labels = _normalize_labels(_raw_served_labels)
+            elif served.served_from == "cache":
+                # A cache fallback produced by `record_serve`'s own callback
+                # path: `_cache_props` ran and captured the real label set.
+                point_labels = _last_cache_labels
+            else:
+                # `ServedAnswer.labels` is the label set the record store could
+                # state; an empty set means it could NOT state one, and the
+                # seam's contract (plus #14630) requires a door that publishes a
+                # property map to fail CLOSED with `()`. `matched_label` is the
+                # single branch that matched a union read, never the set
+                # (``publishable_payload``).
+                point_labels = ()
     if not props:
         # A 404 is still an ANSWERED read, so an armed response carries its
         # attribution even here: a `prefer`-mode fallback whose cache also held
@@ -20735,7 +21125,14 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         except Exception:  # noqa: BLE001, RUF100 — best-effort repair
             _logger.debug("get_point: cache rehydration enqueue failed",
                           exc_info=True)
-    props = strip_internal_ep_props(dict(props), visible_ids=_vis)
+    from tortoise.projection.entities import publishable_payload
+
+    # #16902 / #3998: grade the WHOLE label set before publishing. A hybrid
+    # ``(:Point:Source)`` withholds the ``:Source`` half's undeclared payload
+    # (``text``/``content``) while a plain ``:Point`` keeps its own body.
+    props = publishable_payload(
+        dict(props), point_labels if point_labels is not None else ())
+    props = strip_internal_ep_props(props, visible_ids=_vis)
     if served is not None:
         # The attribution is ALWAYS on the wire when the mode is armed — a
         # fallback that the caller cannot see is the failure this unit exists to
@@ -28870,7 +29267,11 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
     (`RuntimeError` → 500/503) keeps its documented NULL→legacy-replay shape
     (test_hosted_api.py::TestSessionActorStamp2600 raise-shape (ii): a re-POST
     of a raise-shaped session must not re-extract, so the Session keeps its
-    original actor and no second actor's events are minted).
+    original actor and no second actor's events are minted). Deadline aborts
+    (pre-submit slot deadline, queued-future eviction, vocab-compile timeout)
+    are marked cancelled so they take THIS arm: on the deferred lane the ACK
+    already reported `accepted`, and a NULL would legacy-replay the retry into
+    zero extraction (#16899 review P1).
 
     The caller invokes this — on `_CAPTURE_MARKER_EXECUTOR`, never on the event
     loop — and holds the session's in-flight key until it lands, so a
@@ -30281,6 +30682,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_llm,
                     extraction, session_id, now)
+            except TimeoutError:
+                # A deadline-aborted attempt is ABANDONED, not a raise-shaped
+                # NULL (#16899 review P1): after the deferred ACK a NULL
+                # capture_ok would make the next same-session re-POST legacy-
+                # replay with zero extraction.
+                if attempt is not None:
+                    attempt.mark_cancelled()
+                raise
             except ValueError as e:
                 # inner provider-gate drift on the M2 lane → a clean fail-closed
                 # 503 (mirrors the v2 branch below; belt-and-braces so an
@@ -30314,12 +30723,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # so the tenant's pack kinds reach the prompts and write
                 # gates. The tenant identity comes from the tenant-scoped sdk
                 # (only org["org_id"] is consumed — the MCP tool passes a
-                # minimal org dict). Fail-open: a vocab-compile hiccup must
-                # never block capture — the run proceeds with the default
-                # vocabulary and the degradation is surfaced as an ADDITIVE
-                # capture warning (visible in resp["warnings"]) when the org
-                # actually has manifests (an empty-tenant no-op stays silent).
+                # minimal org dict). Fail-open for a non-timeout vocab-compile
+                # hiccup: the run proceeds with the default vocabulary and the
+                # degradation is surfaced as an ADDITIVE capture warning
+                # (visible in resp["warnings"]) when the org actually has
+                # manifests (an empty-tenant no-op stays silent). A TIMEOUT is
+                # not a hiccup and aborts the capture instead (#16893 review P2).
                 tenant_master = None
+                _vocab_deadline = 0.0
                 try:
                     from tortoise.extractor_v2 import build_master_list
                     # #3086: the tenant vocab compile walks the pack manifests and
@@ -30327,8 +30738,30 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # cold on the manifest path). It ran INLINE on the event loop,
                     # stalling every concurrent request; it belongs on the capture
                     # pool with the rest of the capture residual.
-                    tenant_master = await _run_off_loop(
-                        _CAPTURE_EXECUTOR, build_master_list, sdk=sdk)
+                    _vocab_coro = _run_off_loop(
+                        _CAPTURE_VOCAB_EXECUTOR, build_master_list, sdk=sdk)
+                    # #16893 review P2: bound the compile independently of the
+                    # 900 s extraction deadline (an inline lane has no pre-submit
+                    # watchdog at all). A timeout must NOT fall through to the
+                    # default-vocabulary fail-open below: that silently drops the
+                    # tenant's custom pack kinds AND leaves the queued compile
+                    # future behind a wedged capture pool.
+                    _worker_deadline = _capture_worker_deadline_s()
+                    _vocab_deadline = (
+                        _CAPTURE_VOCAB_TIMEOUT_S if _worker_deadline <= 0.0
+                        else min(_worker_deadline, _CAPTURE_VOCAB_TIMEOUT_S))
+                    if _vocab_deadline > 0.0:
+                        tenant_master = await asyncio.wait_for(
+                            _vocab_coro, timeout=_vocab_deadline)
+                    else:
+                        tenant_master = await _vocab_coro
+                except TimeoutError:
+                    _logger.warning(
+                        "tenant vocabulary compile exceeded its %.1fs deadline "
+                        "for %s — aborting capture rather than dropping tenant "
+                        "pack kinds or re-queueing into a wedged pool (#16893)",
+                        _vocab_deadline, org.get("org_id"))
+                    raise
                 except Exception as e:  # noqa: BLE001, RUF100
                     _logger.warning(
                         "tenant vocabulary compile failed for %s — capture "
@@ -30378,6 +30811,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_v2,
                     extraction, session_id, now, master=tenant_master)
+            except TimeoutError:
+                # A deadline-aborted attempt is ABANDONED, not a raise-shaped
+                # NULL (#16899 review P1): after the deferred ACK a NULL
+                # capture_ok would make the next same-session re-POST legacy-
+                # replay with zero extraction.
+                if attempt is not None:
+                    attempt.mark_cancelled()
+                raise
             except ValueError as e:
                 # #16026: fail closed (see the M2 twin above) — this ValueError
                 # is the extractor adapter's provider-gate drift, whose text
@@ -32031,6 +32472,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         _capture_track_task(task)
         if attempt is not None:
             attempt.bind_task(task, role="extraction")
+        _arm_capture_slot_deadline(slot, task)
 
         # ⛔ THE TASK OWNS THE SLOT, not merely the extraction future. `hand_off()`
         # above already told the request side to stop accounting, so if this task
@@ -32078,8 +32520,34 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # doctrine — the bound abandons the AWAIT, never the worker).
                     _joined = await asyncio.wait_for(asyncio.shield(task), _grace)
                 except TimeoutError:
+                    # #16893 review P1: on Python 3.11+ `asyncio.TimeoutError` IS
+                    # the builtin `TimeoutError`, so this arm also catches a
+                    # `TimeoutError` the extraction TASK raised itself (e.g. the
+                    # stalled `build_master_list` compile). Answering the deferred
+                    # ACK there would report a false `accepted` over work that
+                    # already failed. Only a task that actually raised a
+                    # TimeoutError re-raises: `task.done()` alone is NOT enough —
+                    # the join's own timer can fire in the same turn the task
+                    # finished (with a result, or another exception) and the
+                    # shield's propagation lands behind it (#16899 R2 review P2).
+                    if task.done() and not task.cancelled():
+                        _task_exc = task.exception()
+                        if isinstance(_task_exc, TimeoutError):
+                            raise _task_exc from None
                     _joined = _NO_JOIN
                 except asyncio.CancelledError:
+                    # `shield` mirrors the INNER task's cancellation here too, so
+                    # a cancelled extraction task (the pre-submit slot deadline,
+                    # #16893) is NOT a request disconnect: read it as the
+                    # deadline failure instead of re-raising a cancellation the
+                    # request never asked for (no response would be sent).
+                    _cur = asyncio.current_task()
+                    if (task.cancelled() and _cur is not None
+                            and _cur.cancelling() <= 0):
+                        raise TimeoutError(
+                            "capture task was cancelled before reaching "
+                            "extraction (pre-submit slot deadline, #16893)"
+                        ) from None
                     # The REQUEST went away mid-join. Cancel the extraction
                     # coroutine so it cannot submit further status writes; the
                     # attempt's completion boundary waits for its tracked writes
@@ -34835,7 +35303,14 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
             # a client sees that its `when` was not applied instead of a silent
             # 200. They are NOT on the duplicate:true replay path (nothing is
             # written there, so nothing is dropped).
-            warnings.extend(_execute_commit_writes(sdk, payload, plan) or [])
+            from tortoise.operation_correlation import (
+                correlation as _operation_correlation,
+            )
+            # #16917: events the commit writes carry its operation id.
+            with _operation_correlation(
+                    operation_id=payload.client_commit_id):
+                warnings.extend(
+                    _execute_commit_writes(sdk, payload, plan) or [])
         except HTTPException:
             raise
         except InvertedSupersedeWindow as exc:

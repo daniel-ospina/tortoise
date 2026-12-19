@@ -123,7 +123,7 @@ _OTHER = {"A": "B", "B": "A"}
 # half). ``sessions.detail[leaked_id]`` and ``export.leaked_org`` are
 # deliberately excluded — they are absence-only (they must never resolve).
 _PRESENCE_SURFACES = (
-    "search", "sessions.detail[own_id]", "export.own",
+    "search.own", "sessions.detail[own_id]", "export.own",
 )
 
 
@@ -162,15 +162,12 @@ class _TenantHarness:
 def _hermetic_retrieval_leg(force_sparse_tfidf):
     """#3663 (CI carve-out RED): pin the retrieval leg to the degraded lane.
 
-    The retrieval surface is queried with the OTHER tenant's marker — a rare token
-    with no lexical overlap with the caller's own captured turns. The absence
-    half is the leak check; the presence half (own marker PRESENT) is the
-    anti-vacuity guard and is only satisfied by the embedded lane's DEGRADED
-    fallback: ``tortoise_fts_query`` then returns no hits, retrieval drops to
-    the in-memory ``fallback_snapshot`` lane, and that lane scores the WHOLE
-    graph corpus — including both raw turn Points, whose content carries the
-    caller's marker, at similarity 0.0, which ``search_snapshot``'s
-    ``threshold=0.0`` still admits.
+    The retrieval surface is queried with the OTHER tenant's marker for the
+    absence half, and with the caller's OWN marker for the presence half (a
+    positive lexical match). Zero-score TF-IDF rows are pruned before LIMIT
+    (#15555/#16914), so the presence half is no longer satisfied by a zero-
+    similarity fallback row; it must come from a real match on the caller's
+    own content.
 
     That degraded lane is entered ONLY when ``raw_results`` is empty, and that
     is the environment-dependent part. In the embedded lane the FTS and
@@ -476,10 +473,14 @@ def _read_surfaces(h: _TenantHarness, tenant: str) -> dict[str, str]:
     client = h.as_tenant(tenant)
     out: dict[str, str] = {}
 
-    # 1. retrieval.
+    # 1. retrieval: the OTHER tenant's marker must return nothing here, while
+    # the caller's OWN marker is a positive lexical match (the presence half).
     r = client.get("/v1/search", params={"q": h.markers[other]})
     assert r.status_code == 200, f"search as {tenant}: {r.status_code} {r.text}"
-    out["search"] = json.dumps(r.json())
+    out["search.leak"] = json.dumps(r.json())
+    r = client.get("/v1/search", params={"q": h.markers[tenant]})
+    assert r.status_code == 200, f"own search as {tenant}: {r.status_code} {r.text}"
+    out["search.own"] = json.dumps(r.json())
 
     # 2. session listing (id-based; kept for the caller's id/status checks).
     r = client.get("/v1/sessions")

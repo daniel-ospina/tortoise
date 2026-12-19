@@ -3924,6 +3924,13 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
     # ``limit`` window it always had. The kwarg is passed ONLY when there is a
     # session to exclude, so a caller that cannot name its session sends the
     # pre-#4509 call shape verbatim.
+    # #16918: an exact normalized-name entity holder resolves the prior before
+    # the hybrid (fuzzy lexical + embedding) lookup is asked at all.
+    if entity_type in _ENTITY_LABEL:
+        exact = _exact_entity_prior_rows(
+            sdk, entity_type, query, limit=limit if limit > 0 else 10)
+        if exact:
+            return exact
     extra = ({"exclude_turn_echo_session": session_id}
              if entity_type == "point" and session_id else {})
     # #3301: the four search legs now exclude terminal Objects by DEFAULT,
@@ -4037,6 +4044,9 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
 #: own ``MAX_STORE_PARENTS``: the bounded equivalent of a relevance-ordered read,
 #: which the layer read does not offer.
 _STORE_PARENT_SCAN = 64
+#: Reported (not raised) when the client has no projection — a designed SKIP,
+#: distinct from a read failure, so callers must not warn on it.
+_STORE_PARENT_NO_PROJECTION = "no graph projection on this client"
 
 
 def _store_container_candidates(
@@ -4045,6 +4055,7 @@ def _store_container_candidates(
     declarations: Sequence,
     *,
     scan: int = _STORE_PARENT_SCAN,
+    unfiltered: bool = False,
 ) -> dict:
     """``#15701``: bounded, kind-constrained read of containers ALREADY in the graph.
 
@@ -4068,6 +4079,14 @@ def _store_container_candidates(
     an EXISTING node. Any failure (no projection, a driver error, an unreadable
     declaration set) is REPORTED in ``stats`` and returns no candidates, because a
     parent-search failure must not cost the capture.
+
+    ``unfiltered=True`` drops the in-batch suppression (both the ``present_kinds``
+    skip and the ``batch_folds`` name exclusion). The containment-proposal
+    grounder (#14910 Comment 25) calls it this way (#16924): it runs BEFORE
+    stage 1/admission, and admission may later DEMOTE a container-kind entity,
+    so a pre-admission batch mention must not hide the stored container's kind
+    from the gate's endpoint resolution. The dispatch read keeps the default
+    (in-batch precedence).
     """
     report: dict = {"ran": False, "candidates": 0, "capped": False,
                     "error": None, "kinds": [], "scan_limit": scan}
@@ -4091,8 +4110,9 @@ def _store_container_candidates(
             container_kind = str(decl.container_kind or "").strip()
             if not container_kind:
                 continue
-            if any(_kind_equivalent(other, container_kind)
-                   for other in present_kinds):
+            if (not unfiltered
+                    and any(_kind_equivalent(other, container_kind)
+                            for other in present_kinds)):
                 continue
             wanted.add(container_kind)
     if not wanted:
@@ -4102,7 +4122,7 @@ def _store_container_candidates(
     if get_proj is None:
         # A mock/embedded caller with no projection: this is a SKIP by design, not a
         # failure, and it must not read as "the graph holds no parent".
-        report["error"] = "no graph projection on this client"
+        report["error"] = _STORE_PARENT_NO_PROJECTION
         return {"entities": {}, "stats": report}
     try:
         proj = get_proj()
@@ -4115,8 +4135,10 @@ def _store_container_candidates(
     #: that adds a container kind does not silently land in the wrong layer.
     from tortoise.kind_layers import declares_subject
 
-    batch_folds = {normalize_entity_name(str((e or {}).get("name") or ""))
-                   for e in entities if (e or {}).get("name")}
+    batch_folds = (
+        set() if unfiltered else
+        {normalize_entity_name(str((e or {}).get("name") or ""))
+         for e in entities if (e or {}).get("name")})
     found: dict[str, dict] = {}
     for kind in sorted(wanted):
         label = "Subject" if declares_subject(kind) else "Object"
@@ -4656,6 +4678,113 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
 #: resolution table's shape is ``id | name | kind``) — so the closure guard below
 #: is TOLD which label its ids belong to instead of inferring it.
 _ENTITY_LABEL = {"object": "Object", "subject": "Subject"}
+
+
+def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
+                             limit: int) -> list[dict]:
+    """Exact normalized-name entity lookup BEFORE the fuzzy/vector S3 leg (#16918).
+
+    The S3 entity leg otherwise runs the full hybrid search (lexical + dense
+    embedding) for every entity mention. An exact normalized-name match is the
+    deterministic rung: when the store holds one, it answers the prior with
+    evidence 1.0 and the fuzzy/vector candidate scan can be skipped entirely
+    (Hindsight #3187's exact-before-fuzzy shape).
+
+    Returns ``[{id, name, kind}]`` (the ``_fts_rows`` entity shape) or ``[]``
+    when no exact holder exists or no store can answer — the caller then runs
+    the existing hybrid leg unchanged. Never raises: a lookup failure is the
+    fuzzy leg's reason to run, not a capture failure.
+    """
+    label = _ENTITY_LABEL.get(entity_type)
+    if not label or not isinstance(query, str) or not query.strip():
+        return []
+    limit_i = int(limit)
+    if limit_i <= 0:
+        return []
+    from tortoise.entity_identity import name_key_space_same_entity
+    from tortoise.entity_resolver import normalize_entity_name
+
+    folded = normalize_entity_name(query) or ""
+    if not folded:
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(rid, name, kind) -> None:
+        rid_s = str(rid or "")
+        if not rid_s or rid_s in seen:
+            return
+        seen.add(rid_s)
+        out.append({"id": rid_s, "name": str(name or ""),
+                    "kind": "" if kind is None else str(kind)})
+
+    # Record-authoritative mode reads the truth store's exact probe (Postgres
+    # scope or unprojected journal writes); a stale graph row must not win there.
+    pg_scope = getattr(sdk, "_pg_record_scope", None)
+    authoritative = False
+    if callable(pg_scope):
+        try:
+            authoritative = pg_scope() is not None
+        except Exception:  # noqa: BLE001, RUF100 — fall through to the graph
+            authoritative = False
+    if not authoritative:
+        has_unproj = getattr(sdk, "_has_unprojected_jsonl_writes", None)
+        if callable(has_unproj):
+            try:
+                authoritative = bool(has_unproj())
+            except Exception:  # noqa: BLE001, RUF100
+                authoritative = False
+    if authoritative:
+        lookup = getattr(sdk, "_lookup_entity_ids_by_name_in_record", None)
+        if callable(lookup):
+            try:
+                ids = list(lookup(label, query) or [])
+            except Exception:  # noqa: BLE001, RUF100 — fall back to fuzzy leg
+                ids = []
+            if ids:
+                nodes_lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
+                by_node = None
+                if callable(nodes_lookup):
+                    try:
+                        by_node = nodes_lookup(ids, labels=(label,))
+                    except Exception:  # noqa: BLE001, RUF100
+                        by_node = None
+                kind_prop = "objectKind" if label == "Object" else "subjectKind"
+                for rid in ids:
+                    props = (by_node or {}).get((label, rid)) or {}
+                    _add(rid, props.get("name") or query,
+                         props.get(kind_prop) or props.get("kind"))
+            return out[:limit_i]
+
+    get_proj = getattr(sdk, "_get_proj", None)
+    proj = None
+    if callable(get_proj):
+        try:
+            proj = get_proj()
+        except Exception:  # noqa: BLE001, RUF100
+            proj = None
+    graph = getattr(proj, "g", None) if proj is not None else None
+    if graph is None:
+        return []
+    where, params = name_key_space_same_entity("n", query)
+    if not where:
+        return []
+    kind_prop = "objectKind" if label == "Object" else "subjectKind"
+    cypher = (
+        f"MATCH (n:{label}) WHERE ({where}) AND n.id IS NOT NULL "
+        f"RETURN n.id, n.name, n.{kind_prop} LIMIT $limit"
+    )
+    try:
+        rows = graph.ro_query(
+            cypher, params={**params, "limit": limit_i}).result_set
+    except Exception:  # noqa: BLE001, RUF100 — fall back to the fuzzy leg
+        return []
+    for row in rows or ():
+        if row and len(row) >= 3:
+            _add(row[0], row[1], row[2])
+        elif row and row[0]:
+            _add(row[0], query, None)
+    return out[:limit_i]
 
 #: How many ``resolved_from`` hops the batched guard follows before it gives up on
 #: a row. ``entity_resolver.follow_resolved_from`` walks to a fixpoint with its own
@@ -20863,12 +20992,15 @@ def _ground_model_containment_proposals(
     containment relations) and before admission; stage-3 dispatch relations are
     appended later and are never filtered here.
 
-    ``store_entities`` is the SAME ``#15701`` read-only store row map the writer
-    resolves store-only endpoints against (``_assemble_relations``'s
-    ``store_entities``). An endpoint absent from this emission but present in
-    the store takes its kind from that row, so the gate's hierarchy
-    applicability and orientation match the kind the writer actually lands the
-    edge with.
+    ``store_entities`` is an UNFILTERED ``#15701`` read-only store row map
+    (``_store_container_candidates(..., unfiltered=True)``). The gate runs
+    before stage 1/admission, so it cannot use the filtered post-admission map
+    the writer resolves store-only endpoints against (``_assemble_relations``'
+    ``store_entities``): a pre-admission container-kind entity admission later
+    demotes must not hide a stored container's kind from this gate (#16924).
+    An endpoint absent from this emission but present in the store takes its
+    kind from that row, so the gate's hierarchy applicability and orientation
+    match the kind the writer actually lands the edge with.
 
     The grounding surface is the raw source (``edus``); a caller without edus
     falls back to ``complete_list``'s points/events. Copy-on-write: the input
@@ -21880,14 +22012,19 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 _bump_census_class(error_census, "classify_error")
 
     # ── `#15701`: the CROSS-DOCUMENT parent read — PRE-GATE for grounding ──
-    # The gate below resolves an endpoint's kind from this emission's
-    # `entities[]` OR from the read-only store rows the writer will resolve a
-    # store-only endpoint against (`_assemble_relations`' `store_entities=`).
-    # Reading it ONCE here means the gate and the writer see the SAME rows, so
-    # the gate's hierarchy applicability/orientation cannot disagree with the
-    # edge `plan_relation_edges` actually lands. One bounded, kind-constrained
-    # read (`_store_container_candidates` — the layer list, not a new Cypher
-    # site); it never mints, and a failure costs only the cross-document arm.
+    # The containment gate below runs BEFORE stage 1/admission (it judges the
+    # model's proposals before batch normalisation scopes mentions from them),
+    # so it cannot use the post-admission store map stage 3 and `execute_embed`
+    # receive. It resolves an endpoint's kind from this emission's `entities[]`
+    # OR from its OWN unfiltered read-only store-kind read (#16924): the
+    # pre-admission batch may hold a container-kind entity that admission later
+    # DEMOTES, and that row in `present_kinds` must not hide the stored
+    # container the writer will resolve a store-only endpoint against —
+    # otherwise the gate sees `src_kind=""` and lets an ungrounded
+    # non-containment verb over a declared hierarchy pair slip through to be
+    # re-predicated to `hasPart`. One bounded, kind-constrained read
+    # (`_store_container_candidates` — the layer list, not a new Cypher site);
+    # it never mints, and a failure costs only the cross-document arm.
     #
     # ⛔ STAGE 3 RE-READS ON POST-ADMISSION ENTITIES when stage-1/admission
     # changed the batch (the post-admission read below): the gate needs the
@@ -21898,7 +22035,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     _store_parents: dict = {}
     _store_parent_report: dict = {}
     _store_parent_error: str | None = None
-    _ground_store_parents: dict = {}
+    _gate_store_error: str | None = None
+    _pre_store_parents: dict = {}
+    _gate_store_parents: dict = {}
 
     def _store_entity_signature(entities: object) -> tuple:
         return tuple(sorted(
@@ -21919,8 +22058,36 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _store_read = _store_container_candidates(
                 sdk, complete_list.get("entities"),
                 _cd_containment_declarations())
-            _ground_store_parents = dict(_store_read.get("entities") or {})
+            _pre_store_parents = dict(_store_read.get("entities") or {})
             _store_parent_report = dict(_store_read.get("stats") or {})
+            if complete_list.get("relations"):
+                # Start from the filtered snapshot so a failed/partial
+                # unfiltered read still leaves a valid (narrower) kind source,
+                # then layer the unfiltered rows over it.
+                _gate_store_parents = dict(_pre_store_parents)
+                try:
+                    _gate_store_read = _store_container_candidates(
+                        sdk, complete_list.get("entities"),
+                        _cd_containment_declarations(), unfiltered=True)
+                    _gate_store_parents = {
+                        **_gate_store_parents,
+                        **dict(_gate_store_read.get("entities") or {}),
+                    }
+                    _gate_stats = _gate_store_read.get("stats") or {}
+                    _gate_error = _gate_stats.get("error")
+                    if (_gate_error
+                            and _gate_error != _STORE_PARENT_NO_PROJECTION):
+                        _gate_store_error = (
+                            "connection dispatch: the containment gate's "
+                            "unfiltered store-kind read reported an error "
+                            f"({_gate_error}) — the gate kept the filtered "
+                            "store snapshot plus any rows it read")
+                except Exception as _gate_exc:  # noqa: BLE001, RUF100
+                    _gate_store_error = (
+                        "connection dispatch: the containment gate's unfiltered "
+                        "store-kind read failed "
+                        f"({type(_gate_exc).__name__}: {_gate_exc}) — the gate "
+                        "kept the filtered store snapshot")
         except Exception as _store_exc:  # noqa: BLE001, RUF100
             _store_parent_error = (
                 "connection dispatch: the cross-document parent read failed "
@@ -21947,7 +22114,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             complete_list, relation_grounding = (
                 _ground_model_containment_proposals(
                     complete_list, edus,
-                    store_entities=_ground_store_parents or None))
+                    store_entities=_gate_store_parents or None))
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
             if isinstance(e, DocumentBudgetStopped):
@@ -22343,18 +22510,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _bump_census_class(error_census, "admission_failed")
 
     # ── `#15701`: the CROSS-DOCUMENT parent read — STAGE 3, post-admission ──
-    # The pre-gate read above served the containment gate (it needs store rows
-    # for store-only endpoints BEFORE stage 1). Stage 3 and `execute_embed` must
-    # see the POST-ADMISSION entity population: stage 1 may have renamed entities
-    # and admission may have demoted a container-kind entity. Reuse the pre-gate
-    # read when the entity population is unchanged (no extra store round-trip);
-    # otherwise re-read with the exact list stage 3 and the writer will use, so
-    # `present_kinds`/`batch_folds` match what this capture actually writes.
+    # The pre-gate read above is the FILTERED snapshot cached for reuse when the
+    # entity population is unchanged. Stage 3 and `execute_embed` must see the
+    # POST-ADMISSION entity population: stage 1 may have renamed entities and
+    # admission may have demoted a container-kind entity. Reuse the filtered
+    # snapshot when the entity population is unchanged (no extra store
+    # round-trip); otherwise re-read with the exact list stage 3 and the writer
+    # will use, so `present_kinds`/`batch_folds` match what this capture writes.
     _stage3_store_signature = _store_entity_signature(
         complete_list.get("entities") if isinstance(complete_list, Mapping)
         else None)
     if _stage3_store_signature == _store_read_signature:
-        _store_parents = dict(_ground_store_parents)
+        _store_parents = dict(_pre_store_parents)
     else:
         _store_parents = {}
         _store_parent_report = {}
@@ -22458,6 +22625,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # reported here, where the dispatch arm can name it.
             if _store_parent_error is not None:
                 _arm_warnings.append(_store_parent_error)
+            if _gate_store_error is not None:
+                _arm_warnings.append(_gate_store_error)
 
             # The ladder's CLOSED-CHOICE rung is armed only when `TORTOISE_S3_DISPATCH_JEV`
             # is set (see `_s3_dispatch_jev_enabled`) **and** the seam holds a

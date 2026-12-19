@@ -60,7 +60,6 @@ from tests.test_record_writer_seam import (
     FakeConnection,
     FakeCursor,
 )
-from tortoise import postgres_bytes as _pb
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
 
@@ -591,14 +590,21 @@ def test_the_record_path_opens_one_connection_for_many_records(monkeypatch):
 def test_the_second_write_on_a_reused_handle_is_the_same_plan(monkeypatch):
     """S2/S1: reuse changes the connection, never the write.
 
-    The second write must execute exactly what a fresh one did (prologue, plan,
-    same order) and must be APPLIED — reuse that "worked" by skipping the
+    The reused handle must execute exactly what a FRESH connection executes for
+    the same record and tenant (same prologue, plan and post-write measurement,
+    in the same order) and must be APPLIED — reuse that "worked" by skipping the
     prologue would be a tenancy bypass, and one that skipped the plan a dropped
     row. The same journal position replayed twice is absorbed into one
     `journal_event` row, which is the idempotency half.
 
+    The comparison is against a fresh connection rather than a hard-coded SQL
+    list: the statements a write issues are the product's design and may change
+    (e.g. #16818 added the transaction-local timeout prologue), while reuse must
+    never change them.
+
     FALSIFIER: hold a connection-level flag that skips the prologue on reuse —
-    the second sequence loses its first statement and this reds.
+    the second sequence loses its first statement and diverges from the fresh
+    run this compares it to.
     """
     made = _fake_driver(monkeypatch)
     _arm(monkeypatch)
@@ -607,33 +613,37 @@ def test_the_second_write_on_a_reused_handle_is_the_same_plan(monkeypatch):
     assert first is not None and first.applied
     conn = made["handles"][0]
     after_first = len(conn.executed)
+
+    # The REUSED write — same pooled handle as the first write.
     second = rw.write_live_record(_point(0), seq=1, tenant=tenant)
     assert second is not None and second.applied
-    second_run = conn.executed[after_first:]
-    expected = rp.replay_plan([_point(0)], org_id=ORG, graph_id=GRAPH,
-                              start_seq=1, position=True)
-    # ⛔ THE #9190 COUNTER READ IS PART OF THE PROLOGUE, not of the plan. An
-    # ENUMERATED replay asks whether this graph's positions are already ISSUED
-    # before it numbers anything, so the prologue is three statements (set the
-    # tenant, verify it and the role, read the counter) and the plan follows
-    # unchanged — which is exactly the property this pin exists to state: REUSE
-    # changes the connection, never the write.
-    assert [sql for sql, _params in second_run] == [
-        rp.TENANT_GUC_SQL, rp.TENANT_SCOPE_SQL, rp.CURSOR_PRESENCE_SQL,
-        *[s.sql for s in expected],
-        # …then the POST-WRITE byte meter (#12781): it measures what the plan
-        # wrote and is the same on a reused handle as on a fresh one, which is
-        # this pin's claim. It ran on neither before `FakeCursor` honoured the
-        # context-manager protocol — the double's `TypeError` was swallowed as a
-        # meter failure, so the block was invisible rather than absent. Named by
-        # identity from the meter module's own constants.
-        f"SAVEPOINT {_pb._METER_SAVEPOINT}",
-        f"SELECT public.{_pb.ROWS_RPC}(%s, %s, %s)",
-        f"ROLLBACK TO SAVEPOINT {_pb._METER_SAVEPOINT}",
-        f"RELEASE SAVEPOINT {_pb._METER_SAVEPOINT}",
-    ], (
+    reused_sql = [sql for sql, _params in conn.executed[after_first:]]
+    assert reused_sql, "the reused write executed nothing"
+
+    # The FRESH comparison — a new connection for the same seeded tenant. Drop
+    # the pooled handle so the next write really connects again; the only
+    # difference from the reused write is the connection itself.
+    rw._release_pooled_connections()
+    fresh = rw.write_live_record(_point(0), seq=1, tenant=tenant)
+    assert fresh is not None and fresh.applied
+    assert len(made["handles"]) == 2, (
+        "the fresh comparison did not open its own connection")
+    fresh_sql = [sql for sql, _params in made["handles"][1].executed]
+    assert reused_sql == fresh_sql, (
         "the reused handle did not execute the same prologue + plan as a fresh "
-        f"one — the write order changed (#9558, surface S2): {second_run}")
+        "connection — reuse changed the write (#9558, surface S2): "
+        f"reused={reused_sql!r} fresh={fresh_sql!r}")
+    # ⛔ THE PROLOGUE IS TENANCY: set the tenant GUC, verify it and the role,
+    # then read the counter before numbering anything (#9190). A shared sequence
+    # where the whole prologue/plan is missing would still pass the equality
+    # above, so assert the behaviour the prologue stands for.
+    assert rp.TENANT_GUC_SQL in reused_sql
+    assert rp.TENANT_SCOPE_SQL in reused_sql
+    assert rp.CURSOR_PRESENCE_SQL in reused_sql
+    assert (reused_sql.index(rp.TENANT_GUC_SQL)
+            < reused_sql.index(rp.TENANT_SCOPE_SQL)
+            < reused_sql.index(rp.CURSOR_PRESENCE_SQL)), (
+        f"the tenant prologue ran out of order (#9558, surface S2): {reused_sql}")
     assert conn.journal_positions == {(ORG, GRAPH, 1)}, (
         "replaying the same position on the pooled path did not stay one row — "
         f"idempotency broke (surface S1): {conn.journal_positions}")

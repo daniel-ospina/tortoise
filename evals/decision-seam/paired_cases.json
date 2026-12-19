@@ -1,0 +1,20 @@
+{
+  "narrative": "The operator decided the cache stays warm across restarts because a cold start delayed the nightly export by 40 minutes.",
+  "vet": [
+    {"id": "v1", "text": "Decided: the cache stays warm across restarts.", "expected": "KEEP"},
+    {"id": "v2", "text": "See above.", "expected": "DISCARD"},
+    {"id": "v3", "text": "A fused note: the cache stays warm; the export moved to 02:00; the operator owns rollback.", "expected": "NOOP"}
+  ],
+  "classify": [
+    {"id": "c1", "text": "The team chose to keep the cache warm.", "offered": ["core:decision", "core:plan", "core:workflow"], "expected": "core:decision"},
+    {"id": "c2", "text": "Run the nightly export at 02:00.", "offered": ["core:decision", "core:plan", "core:workflow"], "expected": "core:plan"}
+  ],
+  "nli": [
+    {"id": "n1", "text": "A: The launch is on 15 September.\nB: The launch moved to 22 September.\nProvenance: same source", "offered": ["contradiction", "replacement", "entailment", "neutral"], "expected": "replacement"},
+    {"id": "n2", "text": "A: The cache stays warm across restarts.\nB: The service restarts nightly.\nProvenance: different sources", "offered": ["contradiction", "replacement", "entailment", "neutral"], "expected": "neutral"}
+  ],
+  "could_change": [
+    {"id": "w1", "topic": "15 September launch risks", "page": "Risks to the 15 September launch: payment SDK support.", "memory": "The payment SDK vendor ends support on 1 September.", "expected": true},
+    {"id": "w2", "topic": "15 September launch risks", "page": "Risks to the 15 September launch: payment SDK support.", "memory": "The office plants were watered on Tuesday.", "expected": false}
+  ]
+}

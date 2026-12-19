@@ -2560,17 +2560,19 @@ def _possessive_as_part_head(tokens: list[str] | tuple[str, ...],
                              k: int) -> bool:
     """Is the tail starting at ``k`` an explicit containment restatement?
 
-    ``as part [of …]`` and ``as [a|an|the] <part-head>`` ("Harbor has
-    Quickstart as a feature.") state containment; a role/comparison tail
-    ("as a customer", "as a client") does not and stays blocked. The part-head
-    vocabulary is the SAME ``_POSSESSIVE_PART_HEADS`` the possessive branch
-    already trusts for the appositive form ("Harbor has Quickstart, a feature.").
+    ``as part [of …]``, ``as <part-head>`` ("Harbor has Quickstart as feature")
+    and ``as [a|an|the] <part-head>`` ("Harbor has Quickstart as a feature.")
+    state containment; a role/comparison tail ("as a customer", "as a client")
+    does not and stays blocked. The part-head vocabulary is the SAME
+    ``_POSSESSIVE_PART_HEADS`` the possessive branch already trusts for the
+    appositive form ("Harbor has Quickstart, a feature.").
     """
     if k < 0 or k >= len(tokens) or tokens[k] != "as":
         return False
-    # The token sequence drops articles/stopwords, so `as a feature` arrives
-    # as `["as", "feature"]`; accept an optional determiner for callers that
-    # keep one, and the bare part-head in both.
+    # `_raw_token_seq` (`_tokenise`) keeps 2+ character tokens: `as a feature`
+    # arrives as `["as", "feature"]` (the single-char `a` is dropped by
+    # `_TOKEN_RE`), while `as an/the feature` keeps its determiner. Accept both
+    # the bare part-head and the determiner form.
     if k + 1 < len(tokens) and tokens[k + 1] in _POSSESSIVE_PART_HEADS:
         return True
     return (k + 2 < len(tokens)

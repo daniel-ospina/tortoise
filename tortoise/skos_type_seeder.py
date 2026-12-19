@@ -2396,15 +2396,23 @@ def backfill_record_kind_relations(
 
 @lru_cache(maxsize=1)
 def _shipped_graph_expectations() -> tuple[
-        frozenset[str], dict[str, tuple[Any, ...]], frozenset[tuple[str, str, str]]]:
+        dict[str, tuple[Any, ...]], dict[str, tuple[Any, ...]],
+        frozenset[tuple[str, str, str]]]:
     """Expected shipped schemes/concepts/links for the graph content probe."""
-    schemes: set[str] = set()
+    schemes: dict[str, tuple[Any, ...]] = {}
     concepts: dict[str, tuple[Any, ...]] = {}
     links: set[tuple[str, str, str]] = set()
     for ev in _default_type_scheme_seed_events():
         t = ev.get("type")
         if t == "ConceptSchemeUpserted":
-            schemes.add(str(ev.get("id")))
+            slug = ev.get("slug")
+            schemes[str(ev.get("id"))] = (
+                slug,
+                ev.get("role") or "topic",
+                ev.get("governance_mode") or ev.get("governanceMode") or "open",
+                ev.get("title") or slug,
+                ev.get("description"),
+            )
         elif t == "ConceptCreated":
             concepts[str(ev.get("id"))] = (
                 ev.get("scheme_id"),
@@ -2423,7 +2431,7 @@ def _shipped_graph_expectations() -> tuple[
                 str(ev.get("rel_type")),
                 str(ev.get("tgt_id")),
             ))
-    return frozenset(schemes), concepts, frozenset(links)
+    return schemes, concepts, frozenset(links)
 
 
 def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
@@ -2447,10 +2455,27 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
     concept_ids = sorted(exp_concepts)
     try:
         scheme_rows = _run(
-            "MATCH (cs:ConceptScheme) WHERE cs.id IN $ids RETURN cs.id",
+            "MATCH (cs:ConceptScheme) WHERE cs.id IN $ids RETURN cs.id, "
+            "cs.slug, cs.role, cs.governanceMode, cs.title, cs.description",
             {"ids": sorted(exp_schemes)},
         )
-        if {str(r[0]) for r in scheme_rows} != exp_schemes:
+        seen_schemes: set[str] = set()
+        for r in scheme_rows:
+            sid = str(r[0])
+            seen_schemes.add(sid)
+            expected = exp_schemes.get(sid)
+            if expected is None:
+                continue
+            exp_slug, exp_role, exp_gov, exp_title, exp_desc = expected
+            if (
+                r[1] != exp_slug
+                or r[2] != exp_role
+                or r[3] != exp_gov
+                or r[4] != exp_title
+                or (exp_desc is not None and r[5] != exp_desc)
+            ):
+                return False
+        if seen_schemes != set(exp_schemes):
             return False
         concept_rows = _run(
             "MATCH (c:Concept) WHERE c.id IN $ids RETURN c.id, c.schemeId, "
@@ -2465,12 +2490,22 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
             expected = exp_concepts.get(cid)
             if expected is None:
                 continue
-            actual = (
-                r[1], r[2], r[3],
-                tuple(str(a) for a in (r[4] or ())),
-                r[5], r[6], r[7], r[8], r[9],
-            )
-            if actual != expected:
+            (
+                exp_scheme_id, exp_slug, exp_pref_label, exp_alt_labels,
+                exp_status, exp_origin, exp_pack_id, exp_definition,
+                exp_scope_note,
+            ) = expected
+            if (
+                r[1] != exp_scheme_id
+                or r[2] != exp_slug
+                or r[3] != exp_pref_label
+                or tuple(str(a) for a in (r[4] or ())) != exp_alt_labels
+                or r[5] != exp_status
+                or r[6] != exp_origin
+                or (exp_pack_id is not None and r[7] != exp_pack_id)
+                or (exp_definition is not None and r[8] != exp_definition)
+                or (exp_scope_note is not None and r[9] != exp_scope_note)
+            ):
                 return False
         if seen != set(concept_ids):
             return False
@@ -2481,7 +2516,10 @@ def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
             "RETURN a.id, type(r), b.id",
             {"ids": concept_ids},
         )
-        if {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows} != set(exp_links):
+        # Additive seeding MERGEs shipped edges and never deletes extras, so
+        # require only that every expected link is present (#16883).
+        actual_links = {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows}
+        if not exp_links <= actual_links:
             return False
         retired = retired_shipped_concept_events()
         if retired:

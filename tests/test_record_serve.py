@@ -1076,10 +1076,12 @@ def _call_endpoint(monkeypatch, point_id="p-1", *, cache="unusable"):
                             [[{"id": "p-1", "content": "cache",
                                "pointKind": "claim", "status": "live",
                                "servedFrom": "user-owned",
-                               "confidence": 0.8}]] if cache == "props"
+                               "confidence": 0.8}, ["Point"]]]
+                            if cache == "props"
                             else [[{"id": "p-1", "content": "cache",
                                    "pointKind": "claim", "status": "live",
-                                   "confidence": 0.8}]] if cache == "confidence"
+                                   "confidence": 0.8}, ["Point"]]]
+                            if cache == "confidence"
                             else [])
                     return _R()
             return type("P", (), {"g": _G()})()
@@ -1248,7 +1250,7 @@ def test_the_endpoint_prefers_the_cache_with_a_named_reason(monkeypatch):
                     class _R:
                         result_set: ClassVar[list] = [[
                             {"id": "p-1", "content": "cache",
-                             "pointKind": "claim"}]]
+                             "pointKind": "claim"}, ["Point"]]]
                     return _R()
             return type("P", (), {"g": _G()})()
 

@@ -102,6 +102,7 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 
 from tortoise.env_truthy import FALSY, env_flag
+from tortoise.operation_correlation import CORRELATION_KEYS
 
 from .ids import ulid
 from .security import (
@@ -822,6 +823,19 @@ def _delivery_body(sub: dict, event: dict, why: list[dict] | None = None) -> byt
             "payload": event.get("payload"),
         },
     }
+    # #16917: echo the operation correlation (batch_id / operation_id) at the
+    # envelope top level when the event carries one, so a subscriber can join
+    # the delivery to the async operation without digging into the nested
+    # payload. Absent keys stay absent — envelopes without a correlation are
+    # byte-identical to what shipped before.
+    payload = event.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    for key in CORRELATION_KEYS:
+        value = event.get(key)
+        if not value:
+            value = payload.get(key)
+        if isinstance(value, str) and value:
+            envelope[key] = value
     if why:
         envelope["why"] = list(why)
     return json.dumps(envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
