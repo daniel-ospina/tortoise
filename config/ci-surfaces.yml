@@ -1322,10 +1322,11 @@ slow_shards: 6
 
 surfaces:
   api:
-  # #16917: the webhook delivery envelope echoes batch_id/operation_id — the
-  # route that builds the payload lives in `tortoise/hosted_api.py` (an EXACT
-  # `api` match), so a hosted_api-only diff must select this pin. DUAL with
-  # `core` (the sdk/batch_ingest half).
+  # #16917: item 4 correlation pins — the delivery envelope is built in
+  # `tortoise/webhook_delivery.py` (`core`), and the hosted session commit
+  # binds its operation correlation in `tortoise/hosted_api.py` (an EXACT `api`
+  # match), so a hosted_api-only diff must select this pin. DUAL with `core`
+  # (the sdk/batch_ingest/webhook_delivery half).
   - test_16917_webhook_correlation.py
   # #10297: a session DELETE must remove the RECORD's turn rows, not only the
   # graph's. The file drives `DELETE /v1/sessions/{id}` and the record seam the
