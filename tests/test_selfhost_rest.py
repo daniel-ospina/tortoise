@@ -721,6 +721,7 @@ class TestListPointsSourceWithholding:
             def query(self, q, params=None):
                 assert "labels(n)" in q
                 rows = [
+                    ({"content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, None),
                     ({"id": "one-col", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"},),
                     ({"id": "dict", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, {"Point": 1}),
                     ({"id": "str", "content": "SECRET-16937", "text": "SECRET-16937", "content_hash": "SECRET-HASH-16937", "pointKind": "statement"}, "Point"),
@@ -743,7 +744,8 @@ class TestListPointsSourceWithholding:
 
         monkeypatch.setattr(_sha, "_sdk", lambda: _FakeSDK())
         out = asyncio.run(_sha.list_points(kind=None, tag=None, limit=50))
-        assert len(out) == 9
+        assert len(out) == 10
+        assert sum(1 for row in out if row["id"] == "") == 1, out
         for row in out:
             assert row["content"] == "", row
             assert row["kind"] == "", row
