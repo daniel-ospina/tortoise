@@ -38,7 +38,6 @@ ontology:
     cardinality: many_to_many
     nearMisses:
     - related
-    - targets
   - predicate: hasTarget
     mechanism: IMPL
     semantics: addresses
@@ -47,7 +46,6 @@ ontology:
     cardinality: one_to_many
     nearMisses:
     - related
-    - targets
   memory_granularity: 'Durable: how revenue is generated and which goals, indicators, and targets
     measure each revenue stream. Ephemeral: individual invoices, payment dates, and accounting line items.'
 extraction:

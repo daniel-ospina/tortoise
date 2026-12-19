@@ -332,3 +332,49 @@ ontology:
     reg = PackRegistry(packs_dir)
     assert reg.load_all() == 1, reg.errors
     assert reg.errors == {}
+
+def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retired(
+        tmp_path):
+    """Finance depends on nothing; and an upgrade retiring dev:risk supersedes
+    the old Concept rather than leaving it live beside core:risk."""
+    import shutil
+
+    from tortoise.ids import deterministic_concept_id
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    finance_only = tmp_path / "finance_only"
+    (finance_only / "finance").mkdir(parents=True)
+    shutil.copy(PACKS_DIR / "finance" / "manifest.yaml",
+                finance_only / "finance" / "manifest.yaml")
+    reg = PackRegistry(finance_only)
+    assert reg.load_all() == 1, reg.errors
+    assert reg.errors == {}
+
+    from tortoise.concept_cache import ConceptCache
+    from tortoise.projection import FalkorProjection
+
+    proj = FalkorProjection(str(tmp_path / "retire.db"), graph_name="test")
+    try:
+        obj_scheme = "core:objectTypes"
+        old_id = deterministic_concept_id(obj_scheme, "dev:risk")
+        new_id = deterministic_concept_id(obj_scheme, "core:risk")
+        proj.apply({
+            "type": "ConceptSchemeUpserted",
+            "id": SCHEME_IDS[obj_scheme], "slug": obj_scheme,
+            "role": "kind", "governance_mode": "governed",
+        })
+        proj.apply({
+            "type": "ConceptCreated", "id": old_id,
+            "scheme_id": SCHEME_IDS[obj_scheme], "scheme_role": "kind",
+            "scheme_slug": obj_scheme, "slug": "dev:risk",
+            "pref_label": "Risk", "status": "live", "origin": "pack",
+        })
+        seed_type_schemes_to_store(projection=proj)
+        cache = ConceptCache.load_from_graph(proj.g)
+        old_rec = cache.get_concept(old_id)
+        assert old_rec is not None and old_rec.status == "superseded"
+        hits = cache.resolve_by_label("risk", scheme_id=SCHEME_IDS[obj_scheme])
+        assert hits and hits[0].id == new_id, [h.slug for h in hits]
+    finally:
+        proj.close()
+

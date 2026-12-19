@@ -1482,6 +1482,29 @@ def journal_needs_shipped_type_schemes(events: list[dict[str, Any]] | tuple[dict
     return False
 
 
+#: Shipped concepts a later vocabulary ruling RETIRED, with their replacement.
+#: Kept out of `build_type_scheme_seed_events` because a `ConceptSuperseded`
+#: event in the seed list would force `apply_skos_seed_events` off the batched
+#: three-event-type path (#13722 budget); `seed_type_schemes_to_store` applies
+#: these alongside the seed on the projection/journal path, and the record
+#: migration retires the stored row for existing Postgres tenants (#16871).
+_RETIRED_SHIPPED_CONCEPTS: tuple[tuple[str, str, str], ...] = (
+    ("dev:risk", "core:risk", CORE_OBJECT_TYPES_SCHEME),
+)
+
+
+def retired_shipped_concept_events() -> list[dict[str, Any]]:
+    """Idempotent ``ConceptSuperseded`` events for retired shipped concepts."""
+    return [
+        {
+            "type": "ConceptSuperseded",
+            "id": deterministic_concept_id(scheme, old),
+            "superseded_by": deterministic_concept_id(scheme, new),
+        }
+        for old, new, scheme in _RETIRED_SHIPPED_CONCEPTS
+    ]
+
+
 #: Guard for the seed-state set AND the per-tenant lock registry below.
 #: ⛔ NEVER held across DB I/O (#13722 Fix 1): the old process-global lock was
 #: held for the whole seed (~500 round trips) so every tenant waiting on ANY
@@ -1893,15 +1916,20 @@ def seed_type_schemes_to_store(
     events = build_type_scheme_seed_events(
         packs, include_packs=include_packs, apply_shipped_rulings=apply_shipped_rulings,
     )
+    retirements = retired_shipped_concept_events()
     applied = 0
     backfilled_relations = 0
     if journal is not None:
         for ev in events:
             journal.append(ev)
+        for ev in retirements:
+            journal.append(ev)
     if projection is not None:
         for ev in events:
             projection.apply(ev)
             applied += 1
+        for ev in retirements:
+            projection.apply(ev)
     if record_conn is not None:
         from tortoise.live_write import replay_seed_events
 

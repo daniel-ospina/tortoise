@@ -465,3 +465,20 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
+
+-- #16871: retire the pre-promotion `dev:risk` Concept on existing tenants
+-- WITHOUT deleting it (historical rows keep its node id). It was seeded with
+-- pref_label 'Risk' and a lower deterministic id than core:risk, so while live
+-- `resolve_by_label('risk')` would keep returning the retired concept.
+UPDATE public.concept c
+   SET status = 'superseded',
+       superseded_by = COALESCE(c.superseded_by, 'cpt_a179a001e13bef9f'),
+       superseded_at = COALESCE(c.superseded_at, now()),
+       updated_at = now()
+  FROM public.concept_scheme s
+ WHERE s.org_id = c.org_id
+   AND s.graph_id = c.graph_id
+   AND s.id = c.scheme_id
+   AND s.slug = 'core:objectTypes'
+   AND c.slug = 'dev:risk'
+   AND c.status <> 'superseded';
