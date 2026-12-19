@@ -2456,8 +2456,9 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # Lazy import keeps mcp_auth's documented import contract. Every org
         # reaching this line is hosted: TransportModeMiddleware (the selfhost
         # lane) never enters OrgResolutionMiddleware, and a tenant-mode org
-        # whose raw id happens to be "selfhost" is legal and must bind (see
-        # tortoise/transport.py — the VALUE is never the exemption key).
+        # whose raw id happens to be "selfhost" is legal and must bind (the
+        # selfhost exemption here is the transport lane, not the org value;
+        # see tortoise/transport.py).
         if org["org_id"]:
             from tortoise import retrieval_metering as _retrieval_metering
             _retrieval_metering.bind_org(org["org_id"])

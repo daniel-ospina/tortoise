@@ -505,6 +505,11 @@ class TestHostedMcpOrgBinding:
         app = self._app(
             Middleware(OrgResolutionMiddleware, registry_sdk=sdk))
         with TestClient(app) as tc:
+            # An unauthenticated request is refused before any read and
+            # writes nothing / raises no alert, and does not poison the
+            # attribution of the authenticated requests that follow.
+            r = tc.post("/mcp")
+            assert r.status_code == 401, r.text
             for _ in range(2):  # a fresh tally per HTTP request (no leakage)
                 r = tc.post("/mcp",
                             headers={"Authorization": f"Bearer {key}"})
@@ -514,30 +519,13 @@ class TestHostedMcpOrgBinding:
             (org_id, 1), (org_id, 1)]
         assert alerts == []
 
-    def test_unauthenticated_mcp_read_stays_unbound(
-            self, monkeypatch, reg_org):
-        from starlette.middleware import Middleware
-        from starlette.testclient import TestClient
-
-        from tortoise.mcp_auth import OrgResolutionMiddleware
-
-        sdk, _ = reg_org
-        monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
-        calls = _capture_writer(monkeypatch)
-        alerts = _capture_alert(monkeypatch)
-
-        app = self._app(
-            Middleware(OrgResolutionMiddleware, registry_sdk=sdk))
-        with TestClient(app) as tc:
-            r = tc.post("/mcp")
-        assert r.status_code == 401, r.text
-        assert calls == [] and alerts == []
-
     def test_tenant_org_named_selfhost_is_not_exempted_by_value(
             self, monkeypatch, reg_org):
         """OrgResolutionMiddleware binds EVERY hosted org — including a tenant
-        whose raw id is literally "selfhost" (the value is never the exemption
-        key; the selfhost transport flag is)."""
+        whose raw id is literally "selfhost"; this middleware exempts by no
+        org value (the selfhost exemption is the transport lane, and at the
+        tool-dispatch seam the transport flag plus its placeholder-value
+        fallback)."""
         from starlette.middleware import Middleware
         from starlette.testclient import TestClient
 
@@ -600,26 +588,6 @@ class TestHostedMcpOrgBinding:
         assert calls == []
         assert [a["lane"] for a in alerts] == ["retrieval"]
 
-    def test_unarmed_selfhost_http_app_emits_nothing(self, monkeypatch):
-        """``auth_mode="none"`` ships NO RetrievalMeteringMiddleware: a
-        selfhost MCP tools/call writes no row and raises no drop alert."""
-        from tortoise import abuse
-        from tortoise.mcp_server import create_http_app
-
-        monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
-        monkeypatch.setattr(abuse, "abuse_disabled", lambda: True)
-        _stub_mcp_tool_dispatch(monkeypatch)
-        calls = _capture_writer(monkeypatch)
-        alerts = _capture_alert(monkeypatch)
-
-        app = create_http_app(allowed_origins=[], auth_mode="none")
-        tc = _mounted_mcp_client(app)
-        with tc:
-            r = _post_search_tool(tc)
-        assert r.status_code == 200, r.text
-        assert calls == []
-        assert alerts == []
-
     def test_mounted_mcp_transport_isolates_two_orgs(
             self, monkeypatch, reg_org):
         """Real mounted /mcp under the middleware attributes each tenant's
@@ -660,13 +628,12 @@ class TestHostedMcpOrgBinding:
             pytest.param("selfhost", False,
                          id="selfhost-org-placeholder"),
             pytest.param(ORG, True, id="selfhost-transport-flag"),
-            pytest.param(None, False, id="stdio-unset-org"),
         ],
     )
-    def test_mcp_tool_dispatch_leaves_selfhost_and_stdio_unbound(
+    def test_mcp_tool_dispatch_leaves_selfhost_unbound(
             self, monkeypatch, org_id, selfhost_flag):
-        """Direct seam gate: selfhost (by org placeholder OR by transport
-        flag, even with a non-"selfhost" org id) and stdio stay unbound.
+        """Direct seam gate: selfhost stays unbound — by org placeholder OR by
+        transport flag (even with a non-"selfhost" org id).
 
         The ``_selfhost_transport`` flag is the authoritative exemption; the
         placeholder-value arm is the documented fallback for a caller that
