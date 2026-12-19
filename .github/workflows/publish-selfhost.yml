@@ -132,7 +132,11 @@ jobs:
           '
       - name: Clean up smoke image
         if: always()
-        run: docker image rm "tortoise-selfhost:smoke-${{ github.run_id }}" || true
+        run: |
+          tag="tortoise-selfhost:smoke-${{ github.run_id }}"
+          if docker image inspect "$tag" >/dev/null 2>&1; then
+            docker image rm "$tag" || echo "::warning::failed to remove smoke image $tag (it may remain on this daemon)"
+          fi
 
   build-and-publish:
     # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. The image
@@ -456,7 +460,10 @@ jobs:
           # DIFFERENT concurrency groups, `publish-selfhost-${{ github.ref }}`)
           # collide on the port. Both are the #6673 class, measured on this fleet.
           NAME="tortoise-smoke-$GITHUB_RUN_ID"
-          trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
+          # Drop the pulled image too: on a shared daemon it otherwise accumulates
+          # (~10 GB each, docs/ops/ci-runner-x64.md). rm without -f is safe against
+          # a concurrent run's live container (it refuses); || true keeps cleanup silent.
+          trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; docker image rm "$IMG" >/dev/null 2>&1 || true' EXIT
           docker rm -f "$NAME" >/dev/null 2>&1 || true
           docker run -d --name "$NAME" -p 127.0.0.1::8000 \
             -e TORTOISE_DB_URI='' \

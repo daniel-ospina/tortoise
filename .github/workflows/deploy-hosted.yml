@@ -380,7 +380,11 @@ jobs:
           '
       - name: Clean up smoke image
         if: always()
-        run: docker image rm "tortoise-hosted:smoke-${{ github.run_id }}" || true
+        run: |
+          tag="tortoise-hosted:smoke-${{ github.run_id }}"
+          if docker image inspect "$tag" >/dev/null 2>&1; then
+            docker image rm "$tag" || echo "::warning::failed to remove smoke image $tag (it may remain on this daemon)"
+          fi
       # ── Out-of-band failure alert (#2240) ──────────────────────────────
       # A failure HERE leaves `deploy-api` skipped, i.e. the deploy is blocked
       # silently — the same shape as the 4.6-day stall #2240 is about. Same
