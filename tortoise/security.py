@@ -405,6 +405,37 @@ def redact_error(e: BaseException) -> str:
     return f"{e.__class__.__name__}: {_redact_message(e)[:200]}"
 
 
+_SCRUB_LOG_MIN_LEN = 3
+
+
+def scrub_log_text(text: object, *secrets: object, limit: int = 200) -> str:
+    """Log-safe text: credential shapes redacted AND user prose removed (#16917).
+
+    A caught exception can quote the value it rejected (a Postgres error naming
+    the bound parameter, a parser naming the token it failed on), so a log line
+    that interpolates it can carry the user's query or answer. Any caller-named
+    secret (a query, an answer, extracted prose) of at least three characters is
+    replaced with ``[redacted]`` before the credential-pattern pass; short values
+    are skipped because a one- or two-char string would rewrite ordinary prose.
+    """
+    out = "" if text is None else str(text)
+    for secret in secrets:
+        if not isinstance(secret, str):
+            continue
+        value = secret.strip()
+        if len(value) >= _SCRUB_LOG_MIN_LEN:
+            out = out.replace(value, "[redacted]")
+    for pattern, repl in _REDACT_CREDENTIAL_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out[:limit]
+
+
+def scrub_error_for_log(e: BaseException, *secrets: object,
+                        limit: int = 200) -> str:
+    """``<Class>: <scrubbed message>`` — the log form of a caught exception."""
+    return f"{e.__class__.__name__}: {scrub_log_text(e, *secrets, limit=limit)}"
+
+
 # ── Literal-secret scrubbing (out-of-band operators, #16025) ───────────────
 #
 # A CREDENTIAL is one thing the anchored tables above can recognise by SHAPE.
