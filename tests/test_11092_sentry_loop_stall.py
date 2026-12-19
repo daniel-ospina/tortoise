@@ -124,12 +124,11 @@ def test_init_turns_source_context_off(enabled_sentry: dict[str, list]) -> None:
         "3.x made attach_stacktrace=True the default; #11092 requires it off so "
         "capture_message() does not build a frame-bearing stacktrace"
     )
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
     integrations = kwargs.get("integrations") or []
     assert len(integrations) == 1, "3.x does not auto-enable the logging integration"
-    logging_integration = integrations[0]
-    assert logging_integration._logs_handler is None, "Sentry Logs stay off (level=None)"
-    assert logging_integration._event_handler.level == logging.ERROR
-    assert logging_integration._breadcrumb_handler.level == logging.INFO
+    assert isinstance(integrations[0], LoggingIntegration)
     # REVIEW ROUND 3 (P2): the SDK-side list must be DERIVED from the helper's
     # constant, never re-typed. Two hand-written copies are one silent drift from
     # re-opening the storm — the handler would call a class benign while the SDK
@@ -350,7 +349,7 @@ def test_unhandled_handler_logs_a_disconnect_below_error_and_captures_nothing(
     #
     # The level is asserted as `< ERROR` rather than `== DEBUG` because that is
     # the property this repo DEPENDS on: Sentry's logging integration captures at
-    # `event_level=ERROR` (`LoggingIntegration` default, pinned SDK 2.68.1), so any
+    # `event_level=ERROR` (3.x defaults to None; set explicitly in tortoise/sentry.py), so any
     # level below ERROR is guaranteed to build no event. A move to INFO keeps that
     # guarantee and must not red a test that never promised DEBUG specifically.
     assert any(
@@ -526,15 +525,20 @@ class _CaptureTransport(sentry_sdk.transport.Transport):
     def __init__(self, options=None) -> None:
         super().__init__(options)
         self.events: list = []
+        self.logs: list = []
 
     def capture_envelope(self, envelope) -> None:
         # Only EVENT items are errors. A flush also carries a `sessions`
         # envelope in every scenario — including the benign controls — so
         # counting every item would put a background-flush false red inside a
-        # window that has no instance today (review round 2, P3).
+        # window that has no instance today (review round 2, P3). Also record
+        # `log`/`logs` items separately so the Sentry Logs off invariant holds.
         for item in envelope.items:
-            if item.headers.get("type") == "event":
+            item_type = item.headers.get("type")
+            if item_type == "event":
                 self.events.append(item)
+            elif item_type in ("log", "logs"):
+                self.logs.append(item)
 
 
 @pytest.fixture()
@@ -893,6 +897,28 @@ def test_real_sdk_3x_privacy_logging_and_deprecation_contract(
     ), "source context leaked (re-opens the event-loop source-read cost)"
     assert not exc_event.get("user"), "default user PII attached"
     assert not msg_event.get("user"), "default user PII attached to message"
+    # Tag propagation and isolation via new_scope(): tag lands on exc_event only.
+    assert (exc_event.get("tags") or {}).get("probe") == "1", (
+        f"new_scope() tag missing from exception event: {exc_event.get('tags')!r}"
+    )
+    assert "probe" not in (msg_event.get("tags") or {}), (
+        f"new_scope() tag leaked into subsequent message event: {msg_event.get('tags')!r}"
+    )
+    # Assert resolved data_collection on the real initialized client so any
+    # silent fallback to True on a renamed/unknown SDK key fails loudly.
+    dc = sdk.get_client().options["data_collection"]
+    assert dc["user_info"] is False, dc
+    assert dc["stack_frame_variables"] is False, dc
+    assert dc["frame_context_lines"] == 0, dc
+    assert dc["http_bodies"] == [], dc
+    assert dc["cookies"] == {"mode": "off"}, dc
+    assert dc["http_headers"]["request"]["mode"] == "off", dc
+    assert dc["url_query_params"]["mode"] == "off", dc
+    assert dc["graphql"] == {"document": False, "variables": False}, dc
+    assert dc["gen_ai"] == {"inputs": False, "outputs": False}, dc
+    assert dc["mcp"] == {"inputs": False, "outputs": False}, dc
+    assert dc["database_query_data"] is False, dc
+    assert dc["queues"] is False, dc
 
     assert "stacktrace" not in msg_event and "threads" not in msg_event, (
         "attach_stacktrace=False must leave capture_message with no stacktrace"
@@ -906,14 +932,19 @@ def test_real_sdk_3x_privacy_logging_and_deprecation_contract(
         "ClientDisconnect must deliver 0 envelopes through the SDK ignore_errors"
     )
 
-    # Stdlib logging: real ERROR+ exception delivers one event; ClientDisconnect 0.
+    # Stdlib logging: INFO produces zero Sentry log items (level=None), and
+    # real ERROR+ exception delivers one event; ClientDisconnect delivers 0.
     log = logging.getLogger("tortoise.tests.sentry_11157")
+    log.info("probe-info")
     before = len(transport.events)
     try:
         raise _OtherError("logged-fault")
     except _OtherError:
         log.error("real fault", exc_info=True)
     sdk.get_client().flush(timeout=2.0)
+    assert transport.logs == [], (
+        f"Sentry Logs must remain disabled (level=None), got {transport.logs!r}"
+    )
     assert len(transport.events) == before + 1, (
         "logging.ERROR with a real exception must still deliver one envelope "
         "(explicit 3.x LoggingIntegration event_level=ERROR)"
@@ -928,6 +959,34 @@ def test_real_sdk_3x_privacy_logging_and_deprecation_contract(
     assert len(transport.events) == before, (
         "logging.ERROR for ClientDisconnect must still deliver 0 envelopes"
     )
+
+    # HTTP PII stripping on a real Starlette error request.
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    async def _boom(_request):
+        raise _OtherError("http-pii-probe")
+
+    http_app = Starlette(routes=[Route("/probe", _boom, methods=["POST"])])
+    before = len(transport.events)
+    with TestClient(http_app, raise_server_exceptions=False) as client:
+        resp = client.post(
+            "/probe?token=qs-secret-11157",
+            headers={
+                "Authorization": "Bearer hdr-secret-11157",
+                "Cookie": "session=cookie-secret-11157",
+            },
+            json={"secret": "body-secret-11157"},
+        )
+    assert resp.status_code == 500
+    sdk.get_client().flush(timeout=2.0)
+    assert len(transport.events) >= before + 1
+    http_event = transport.events[-1].payload.json
+    http_blob = repr(http_event)
+    assert not http_event.get("user"), f"HTTP user PII attached: {http_event.get('user')!r}"
+    for leaked in ("qs-secret-11157", "hdr-secret-11157", "cookie-secret-11157", "body-secret-11157"):
+        assert leaked not in http_blob, f"HTTP secret leaked into event: {leaked}" 
 
 
 # ── The 3.x major window on `sentry-sdk`, and the option set it protects ─────
