@@ -263,10 +263,36 @@ def _per_graph_overhead_attributed() -> tuple[bool, str]:
         f"combined total={total:.4f} MB")
 
 
+def _postgres_residency_snapshot_scheduled() -> tuple[bool, str]:
+    """``postgres_residency_snapshot()`` is wired into a scheduled refresher.
+
+    An empty ``org_postgres_residency`` table reads as UNREPORTED (fail-closed)
+    rather than zero bytes, so arming ``postgres_storage`` before a scheduled
+    refresh populates rows would refuse every gated write.
+    """
+    callers: list[str] = []
+    wf_dir = _REPO / ".github" / "workflows"
+    if wf_dir.exists():
+        for p in sorted(wf_dir.glob("*.y*ml")):
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            if "postgres_residency_snapshot" in txt and "schedule:" in txt:
+                callers.append(str(p.relative_to(_REPO)))
+    mig_dir = _REPO / "supabase" / "migrations"
+    if mig_dir.exists():
+        for p in sorted(mig_dir.glob("*.sql")):
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            if "postgres_residency_snapshot" in txt and "cron.schedule" in txt:
+                callers.append(str(p.relative_to(_REPO)))
+    scheduled = bool(callers)
+    return scheduled, (
+        f"scheduled callers of postgres_residency_snapshot()={callers or 'NONE'}")
+
+
 _PREDICATES = {
     "per_org_postgres_attribution": _per_org_postgres_attribution,
     "postgres_residency_gauge": _postgres_residency_gauge,
     "storage_included_amounts_confirmed": _storage_included_amounts_confirmed,
+    "postgres_residency_snapshot_scheduled": _postgres_residency_snapshot_scheduled,
     "vector_index_measurable": _vector_index_measurable,
     "per_graph_overhead_attributed": _per_graph_overhead_attributed,
 }
@@ -309,6 +335,10 @@ _RELEASED_PHRASES = {
         # the live block — a dead entry is the exact shape this commit removed one
         # row over, and the liveness arm needs only one live phrase while the
         # satisfied arm is covered by both above.
+    ),
+    "postgres_residency_snapshot_scheduled": (
+        "Nothing calls it yet",
+        "snapshot table is EMPTY",
     ),
     "vector_index_measurable": (
         "cap MUST NOT be wired",
@@ -1035,12 +1065,15 @@ def test_the_staleness_guard_has_at_least_one_live_token():
 
 
 def test_exactly_the_two_MEASUREMENT_conditions_are_satisfied_today():
-    """The one SATISFIED condition is asserted POSITIVELY, so its proof cannot lapse.
+    """The currently SATISFIED release conditions are asserted POSITIVELY, so their
+    proofs cannot lapse (the two measurement conditions plus the owner-confirmed
+    Option B storage included amounts).
 
-    `per_org_postgres_attribution` is the finding of this issue (#12762 landed the
-    attribution). Three other tests consume it through a `if not satisfied:
-    continue`, so if the predicate quietly started returning False they would all
-    stay green and the staleness guard would cover nothing. This pins it.
+    `per_org_postgres_attribution` is the finding of #12762; `postgres_residency_gauge`
+    landed with #9559; `storage_included_amounts_confirmed` landed with Option B
+    (2026-12-18). Three other tests consume them through `if not satisfied:
+    continue`, so if a predicate quietly started returning False they would all
+    stay green and the staleness guard would cover nothing. This pins the exact set.
 
     When the remaining conditions fire — or if one of them is satisfied by
     accident — this test's job is to make the next lane look, not to fix it.
@@ -1057,7 +1090,11 @@ def test_exactly_the_two_MEASUREMENT_conditions_are_satisfied_today():
     # is pinned, so a second condition firing is a lane's prompt to LIFT A BLOCK
     # (the docstring above) rather than a silent change in what this file proves.
     now = {t for t, fn in _PREDICATES.items() if fn()[0]}
-    assert now == {"per_org_postgres_attribution", "postgres_residency_gauge"}, (
+    assert now == {
+        "per_org_postgres_attribution",
+        "postgres_residency_gauge",
+        "storage_included_amounts_confirmed",
+    }, (
         f"the set of satisfied release conditions changed: {sorted(now)} — if a "
         f"condition genuinely fired, re-derive every blocked dimension that cites "
         f"it (lift the block, or add the NEW condition with its evidence); if it "
@@ -1098,15 +1135,21 @@ def test_the_falsified_premise_is_actually_recorded_as_released():
         "attribution's entry point (PerOrgPostgresBytes.for_org) that now exists "
         "— a reader would conclude it is missing:\n"
         f"  {reason}")
-    assert "NOT OWNER-CONFIRMED" in reason, (
-        "blocked_reason no longer names the included-amount decision that is "
-        f"genuinely outstanding, in the artifact's own words:\n  {reason}")
-    # …and the artifact must still say it, so the sentence cannot become a lie
-    # about a decision the owner has since made.
-    satisfied, evidence = _storage_included_amounts_confirmed()
-    assert not satisfied, (
-        "blocked_reason cites the included amounts as outstanding but "
-        f"product/pricing.json reports them confirmed — re-ground the block:\n  {evidence}")
+    assert "NOT OWNER-CONFIRMED" not in reason, (
+        "blocked_reason still quotes NOT OWNER-CONFIRMED even though Option B "
+        f"included amounts are owner-confirmed:\n  {reason}")
+    assert "postgres_residency_snapshot()" in reason, (
+        "blocked_reason no longer names the live operational precondition "
+        f"(postgres_residency_snapshot() schedule):\n  {reason}")
+    # …and the artifact must confirm the included amounts while the snapshot
+    # refresh schedule remains unsatisfied.
+    amounts_ok, amounts_ev = _storage_included_amounts_confirmed()
+    assert amounts_ok, (
+        f"product/pricing.json no longer reports included amounts confirmed:\n  {amounts_ev}")
+    sched_ok, sched_ev = _postgres_residency_snapshot_scheduled()
+    assert not sched_ok, (
+        "blocked_reason cites postgres_residency_snapshot() schedule as outstanding "
+        f"but a scheduled caller now exists — lift the block:\n  {sched_ev}")
 
 
 # ── the falsified-premise scan, as a UNIT, so its GRANULARITY is testable ─────

@@ -4634,7 +4634,7 @@ _RECOVER_ERROR_CODES = {
 
 def recover_org_key(cp, *, token_hash: str, org_id: str,
                      lookup_hash: str,
-                     key_prefix: str, max_api_keys: int) -> str:
+                     key_prefix: str, max_api_keys: int | None) -> str:
     """Keyless recovery: mint a NEW key on the token's org (one RPC tx).
 
     The RPC (20260814000001) SELECTs the token row FOR UPDATE (serializes

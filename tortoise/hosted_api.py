@@ -13812,6 +13812,7 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
         legacy_full_access = (delegation_depth is None) and (scopes == [])
         from tortoise.billing import effective_tier
         from tortoise.pricing import tier_limits
+        from tortoise.quota import resolve_max_api_keys
         base_tier = tier or "free"
         # #8893: lazy grace resolution (plan 310 §2) — past_due past
         # grace_until resolves to free and ignores the paid-tier stored caps.
@@ -13850,8 +13851,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 "max_points": coerce_limit(
                     mp, "max_points", default=lim["max_graph_nodes"],
                     org_id=org_id),
-                "max_api_keys": coerce_limit(
-                    mak, "max_api_keys", default=lim["max_api_keys"],
+                "max_api_keys": resolve_max_api_keys(
+                    mak, tier=tier, default=lim["max_api_keys"],
                     org_id=org_id),
                 # #4010: sessions are UNLIMITED for every tier — the flat
                 # 1000 was an inherited code fallback, never a ratified cap
@@ -15910,8 +15911,9 @@ def _check_org_limit(org: dict, resource: str, *,
       are the worst cases rather than exceptions: ``create_api_key``
       (``_check_org_limit(org, "api_keys")``) and ``rotate_api_key``
       (``_check_org_limit(org, "api_keys", slot_credit=1)``). ``api_keys`` is
-      NOT in ``ALLOWANCE_GATED_RESOURCES``, so no CARRY runs — but the COUNT
-      does (``_session_user_org`` always emits an int ``max_api_keys``), which
+      NOT in ``ALLOWANCE_GATED_RESOURCES``, so no CARRY runs — but on capped
+      tiers (where ``max_api_keys`` is an int rather than ``None``/unlimited)
+      the COUNT runs inline, which
       is a PostgREST ``active_api_keys`` read or a registry
       ``MATCH (k:APIKey …)`` on the single uvicorn worker. PRE-EXISTING, one
       root, filed once with both sites as **#10954** — not absorbed into a
@@ -37489,7 +37491,7 @@ def _org_limits_from_node(org_node: dict) -> dict:
     mak = org_node.get("max_api_keys")
     if tier != base_tier:
         mu = mg = mp = mak = None
-    from tortoise.quota import coerce_limit
+    from tortoise.quota import coerce_limit, resolve_max_api_keys
     _org_id = org_node.get("org_id") or org_node.get("id")
     return {
         "org_id": org_node["id"],
@@ -37506,8 +37508,8 @@ def _org_limits_from_node(org_node: dict) -> dict:
         # points counter counts graph nodes → max_graph_nodes (#310 GAP-B)
         "max_points": coerce_limit(
             mp, "max_points", default=lim["max_graph_nodes"], org_id=_org_id),
-        "max_api_keys": coerce_limit(
-            mak, "max_api_keys", default=lim["max_api_keys"], org_id=_org_id),
+        "max_api_keys": resolve_max_api_keys(
+            mak, tier=tier, default=lim["max_api_keys"], org_id=_org_id),
         # #4010: sessions are unlimited for every tier — the stored value is
         # deliberately NOT honoured as a cap (see quota.resolve_org_limits).
         "max_sessions": None,
@@ -48341,7 +48343,7 @@ async def _agent_recover_flow(request: Request, signup_token: str) -> dict:
                     org_id=org_id,
                     lookup_hash=lookup_hash,
                     key_prefix=api_key[:10],
-                    max_api_keys=int(lim.get("max_api_keys", 2))),
+                    max_api_keys=lim.get("max_api_keys")),
                 op="recover_org_key")
         except SignupTokenRecoveryError as e:
             # token revoked between resolve and recover (revoke race) or org

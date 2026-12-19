@@ -16,7 +16,7 @@ sees, and how a price is derived. It records no history and prescribes no code. 
 yet decided it says so, and says who decides it.
 
 **In one sentence:** a customer pays for **how much data they put in** and **how much they keep**, and — if they
-choose to buy more of it — for **the resident size of their graph**. Speed is a plan size, not a per-use meter:
+choose to buy more of it — for **accelerated recall** (the resident size of their graph). Accelerated recall is a plan size, not a per-use meter:
 included with the plan, and buyable as an add-on at `$100`/GB-month (§2.3, §5.1). Reads are free.
 
 ---
@@ -108,8 +108,7 @@ balance — §5 charges the peak, because a period that spikes and then cleans u
   *"nothing is ever deleted for space"* payable, not to be a revenue line.
 - The period is the subscription's own billing window, not a calendar month.
 - **The rate is decided: `$0.50` per GB-month** (`product/pricing.json` →
-  `billing.storage.dimensions.postgres_storage.overage_price_usd_per_gb_month`; owner-confirmed 2026-12-18, `#11758` comment `7854858829`). The *included* amount per tier is
-  not (§9 decision 2), so the meter and the rate are settled while the free allowance is not.
+  `billing.storage.dimensions.postgres_storage.overage_price_usd_per_gb_month`; owner-confirmed 2026-12-18, `#11758` comment `7854858829`). The *included* amounts per tier are owner-confirmed (Option B, 2026-12-18, `#14245` / `#14275` / `#11758`): **250 MB** Free, **1 GB** Solo, **1.25 GB** Builder (`pro`), **7.5 GB** Team.
 
 ### 2.3 The fast layer — what we do **not** meter
 
@@ -118,9 +117,7 @@ not a storage product. Its rate is **`$100` per GB-month** (`product/pricing.jso
 `billing.storage.dimensions.graph_storage.overage_price_usd_per_gb_month`; owner-confirmed 2026-12-18, `#11758` comment `7854858829`), 200× the durable store's
 `$0.50` — which is why it is a plan size first and a purchase second:
 
-- Its size comes with the plan — at the **published default**, which `product/pricing.json` records as
-  `DERIVED, NOT OWNER-CONFIRMED`; it is the RAM notice's denominator (§5.3 rule 1), so it carries the same open
-  status as §9 decision 2. A bigger one is an **add-on** the customer can buy, priced like extra
+- Its size comes with the plan — owner-confirmed (Option B, 2026-12-18, `#14245` / `#14275` / `#11758`): **Shared** (0 MB dedicated) on Free, **75 MB** on Solo, **100 MB** on Builder (`pro`), **600 MB** on Team. A bigger one is an **add-on** the customer can buy, priced like extra
   capacity, effective immediately.
 - Exceeding it **never refuses a write and never deletes anything**: the excess moves out of the fast
   layer and stays fully available in the durable store. What changes is how quickly it comes back.
@@ -133,9 +130,9 @@ not a storage product. Its rate is **`$100` per GB-month** (`product/pricing.jso
 ⚠️ **The first sentence above is this design's target, not what `main` does today, and the difference is load-bearing.**
 The graph dimension is **armed**: `tortoise/allowance_gate.py` declares it with a
 `CapBand(warn_at=1.0, refuse_at=1.5)`, and `tortoise/quota.py` records that `resolve_org_limits` emits
-`max_graph_storage_mb` for every **paid** tier (solo 77 / pro 102 / team 615 MB) so `enforce_allowances` compares
+`max_graph_storage_mb` for every **paid** tier (solo 75 / pro 100 / team 600 MB) so `enforce_allowances` compares
 the tenant's measured graph residency against it and **raises `QuotaExceededError` past the 1.5× hard stop**
-(115.5 / 153 / 922.5 MB) on the `points` and `documents` doors. So a paid tenant between the cap and 1.5× is
+(112.5 / 150 / 900 MB) on the `points` and `documents` doors. So a paid tenant between the cap and 1.5× is
 warned and a tenant past it is **refused a write** — which is the opposite of "never refuses a write", and means a
 sentence promising "everything still works" is false for that tenant today. The no-refusal behaviour retires with
 the residency work that makes room instead of refusing; until it ships, §5.3's RAM alert and the prototype's `[35]`
@@ -296,8 +293,7 @@ and what happens at the cap.
 
 **The panel.** Balance and its funding sit at the top; the aggregate bar shows **consumption against the sum of the
 caps** (the balance is a different fact and is not in that bar); three vertical gauges carry a `$` slider each, with
-zero as the floor reading *"included in your plan"* — except extraction, which **ships read-only**: consumption
-only, no cap slider and no dollar translation, until decision 1 below lands (`#14275`, 2026-12-02 §5) — and each gauge grounds the money in the customer's own
+zero as the floor reading *"included in your plan"* (with extraction initially shipping read-only until cap sliders wire up; decision 1 below is now owner-confirmed at `$1.50 / 1M` tokens with Option B monthly allowances) — and each gauge grounds the money in the customer's own
 quantity — RAM in MB plus the RAM-eligible memory they hold, storage in GB held / peak / authorised, extraction in
 tokens and ≈ documents. A cap larger than the balance **plus its credit line** is not enforceable, so the panel shows
 **effective cap = `min(cap, balance + credit line)`** and warns when the caps sum above the balance, offering to fund the gap with
@@ -634,15 +630,14 @@ the retired `write_ops` unit as its `overage_unit` at `$5` per 10 k and carries 
 the two files must not be read as agreeing until that re-cut lands. Where they differ, this document is the design
 of record and `pricing.json` is the live billing artifact.
 
-**The working allowances, re-stated in the measured unit** — `#14275`'s own recommendation, which is still **OPEN**
-and is not an owner ruling: the included allowance per tier is undecided (§9 decision 1), so this table states what
-the *recommended* figure buys, not a committed plan number.
+**The included allowances, owner-confirmed (Option B, 2026-12-18, `#14245` / `#14275` / `#11758`):**
 
-| plan | allowance | ≈ documents a month | ≈ sessions a month |
-|---|---|---|---|
-| solo $19 | 3,000,000 | 46 | 82 |
-| pro $25 | 4,000,000 | 61 | 109 |
-| team $149 | 24,000,000 | 370 | 659 |
+| plan | ingest tokens | ≈ documents | ≈ sessions | storage | accelerated recall |
+|---|---|---|---|---|---|
+| free $0 | 500,000 *(one-off starter)* | ≈8 | ≈14 | 250 MB | Shared (0 MB dedicated) |
+| solo $19 | 2,500,000 / mo | ≈39 | ≈69 | 1 GB | 75 MB |
+| builder (`pro`) $25 | 3,500,000 / mo | ≈54 | ≈96 | 1.25 GB | 100 MB |
+| team $149 | 20,000,000 / mo | ≈309 | ≈549 | 7.5 GB | 600 MB |
 
 ### 6.7 ⛔ At real volumes the allowance is not the product — and that inverts the notifications
 
@@ -710,9 +705,9 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The included extraction allowance** *(rate decided)* | the rate is **owner-confirmed at $1.50 per million extractor tokens** (§6.6; `#14275` comment `7854859242`, 2026-12-18); the *included allowance* per tier is still undecided. ⛔ **Until the included allowance is decided, the extraction gauge ships READ-ONLY — consumption only, no cap slider and no dollar translation** (`#14275`, 2026-12-02 §5: *"the capacity panel ships with the extraction gauge showing consumption only … because the measurement exists but the two numbers do not"*). The rate-derived cap, the tokens-and-documents translation and the percentage of the **extraction cap** are the **target once decision 1 lands** — not the ship state, and not to be rendered meanwhile. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1): with the allowance undecided, the credit line and the **cap-set** hard stop are unevaluable, so the extraction cap slider, its C/threshold notices and the cap-set half of its hard stop ship gated — or on a `0.20 × cap` fallback if the owner prefers that. ⛔ **The no-ceiling branch is NOT gated:** §5.1 fixes it at `hard stop = max(0, balance)` with the credit line at zero, and the allowance never enters, so the state most paying accounts are in — and **state E**, which §5.2 defines *as* that stop — are computable today and must not be withheld. Inventing a tier allowance would be the one number we would have to walk back |
-| 2 | **The per-tier included amounts — the storage allowance in money, and the resident graph size in MB** | the rates are decided; neither included amount is confirmed. `product/pricing.json` records both as `DERIVED, NOT OWNER-CONFIRMED`. The storage figure is needed because the credit line's base is `tier + cap` **in money**; the graph figure is the RAM notice's denominator (§5.3 rule 1) |
-| 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
+| 1 | ~~The included extraction allowance~~ *(decided)* | **owner-confirmed 2026-12-18** (`#14245` / `#14275` / `#11758`): rate **$1.50 / 1M ingest tokens**; included allowances Option B — **500k one-off starter** (Free), **2.5M / mo** (Solo), **3.5M / mo** (Builder/`pro`), **20M / mo** (Team). |
+| 2 | ~~The per-tier included amounts — storage and accelerated recall~~ *(decided)* | **owner-confirmed 2026-12-18** (Option B, `#14245` / `#14275` / `#11758`): **Store** ($0.50/GB-mo) — 250 MB Free / 1 GB Solo / 1.25 GB Builder / 7.5 GB Team; **Accelerated recall** ($100/GB-mo) — Shared Free / 75 MB Solo / 100 MB Builder / 600 MB Team. |
+| 3 | ~~Whether the free tier gets a one-off processing bundle~~ *(decided)* | **yes** — 500k starter ingest tokens (one-off · ≈8 docs or ≈14 sessions), 250 MB storage, Shared accelerated recall. |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |
 | 5 | ~~Whether items carry a minimum billable size~~ | **not needed** — billing extractor tokens makes a tiny item carry its real fixed cost, so there is no loss-making tail to correct (§6.4) |
 

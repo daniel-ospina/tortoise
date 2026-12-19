@@ -383,7 +383,7 @@ class TestApplyLimitsAndReconcile:
         t = sdk._org_get(team["id"])
         assert t["tier"] == "pro"
         assert t["max_points"] == 100000   # == max_graph_nodes (GAP-B mapping)
-        assert t["max_api_keys"] == 10
+        assert t.get("max_api_keys") is None  # pro = unlimited (None not stored)
         # #4010: the stored 1000 is CLEARED by the tier write (NULL → the
         # property is deleted), so a later reader cannot re-cap the org.
         assert t.get("max_sessions") is None

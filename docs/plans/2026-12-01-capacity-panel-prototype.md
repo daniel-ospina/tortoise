@@ -16,24 +16,17 @@ governingAgreement: "#14245"
 **Purpose: approve or redline the copy.** Every string a customer would read carries a number, and **numbers are
 per screen** — a reply is `S3-25 yes`, `S2-17 change to …`. The approval list at the end indexes every screen.
 
-**Vocabulary in force:** the panel labels the dimensions *Ingest · Store · Speed*; the alerts name them
+**Vocabulary in force:** the pricing & capacity surfaces label the dimensions *Ingest · Store · Accelerated recall*; the alerts name them
 *processing · storage · graph*, because an alert is a sentence and the panel is a label. Either way: never "upgrade",
 never "allowance reached", never "limit exceeded". Capacity before tier. Numbers in USD.
 
-⚠️ **The two metered dimensions on these screens — ingest and store — assume the tier allowance is `$0`.** That is
-the only assumption under which their `used` values are derivable from the stated rates alone (the owner-confirmed `$1.50`/M extractor
-tokens and `$0.50`/GB-month). Those **included allowances are undecided** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2), and
-when they land the arithmetic moves: `used` is net of them, so storage at an 8.0 GB peak with a 1.3 GB included
-amount reads `$3.35`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not**
-— those are what this document exists to settle.
+⚠️ **Illustration note:** the illustrative S1 gauges below keep `$0` included allowances in the
+example arithmetic so the wireframes stay self-contained; the **owner-confirmed Option B included
+allowances** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2, locked 2026-12-18) apply in production
+(`used` is net of the tier's included allowance). The **copy, the numbering and the layout** are
+what this document exists to settle.
 
-⛔ **And the ingest gauge in S1 is drawn in its *target* state.** Until decisions 1–2 land, the extraction gauge ships
-**read-only** — consumption only, no cap slider and no dollar translation (`#14275`, 2026-12-02 §5) — so `[7]`'s
-`cap $10.00` and `≈103 documents` are the shape to approve now and render later, not what a customer sees on day one.
-
-`[15]`'s 102 MB is the plan's own included graph size — the **published** `max_graph_storage_mb`, which
-`product/pricing.json` records as **`DERIVED, NOT OWNER-CONFIRMED`**: a default of record, pending. It is not a `$0`
-allowance, and it is not owner-confirmed either — which is why `[77]` keeps the same quantity open.
+`[15]`'s 100 MB is the Builder (`pro`) plan's owner-confirmed included accelerated recall capacity (`max_graph_storage_mb`: 75 MB Solo / 100 MB Builder / 600 MB Team; Option B, 2026-12-18).
 
 ---
 
@@ -60,7 +53,7 @@ allowance, and it is not owner-confirmed either — which is why `[77]` keeps th
 │      +6.67 M tok │      +10.0 GB    │      0 MB                                     │
 │      ≈103 docs   │                  │                                               │
 │  [8] used $4.60  │  [11] used $4.00 │  [14] used $0.00                              │
-│                  │  [12] holding    │  [15] graph capacity 102 MB                   │
+│                  │  [12] holding    │  [15] accelerated recall 100 MB               │
 │                  │      7.8 GB      │       memory that could use it  321 MB        │
 │                  │      peak 8.0 GB │                                               │
 └──────────────────┴──────────────────┴───────────────────────────────────────────────┘
@@ -84,7 +77,7 @@ allowance, and it is not owner-confirmed either — which is why `[77]` keeps th
 | 12 | `holding 7.8 GB · peak 8.0 GB` |
 | 13 | `cap $0.00` + `0 MB` |
 | 14 | `used $0.00` |
-| 15 | `graph capacity 102 MB · memory that could use it 321 MB` |
+| 15 | `accelerated recall 100 MB · memory that could use it 321 MB` |
 
 ---
 
@@ -335,13 +328,13 @@ actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is 
 
 ## S7 · The pricing page block
 
-> **Ingest** — `[70] turns your documents and agent sessions into memory.` `[71] Included: {X} tokens a month.`
-> `[72] Beyond that: $1.50 per million tokens.`
+> **Ingest** — `[70] Turns documents, chats, and agent sessions into structured memory.` `[71] Included: 500k starter (Free) · 2.5M/mo (Solo) · 3.5M/mo (Builder) · 20M/mo (Team).`
+> `[72] Beyond that: $1.50 / 1M tokens.`
 >
-> **Store** — `[73] keeps everything you save.` `[74] Included: {X} GB.` `[75] Beyond that: $0.50 per GB-month,
+> **Store** — `[73] Keeps everything you save permanently.` `[74] Included: 250 MB (Free) · 1 GB (Solo) · 1.25 GB (Builder) · 7.5 GB (Team).` `[75] Beyond that: $0.50 / GB-mo,
 > billed on the highest amount you held during the period.`
 >
-> **Speed** — `[76] your most-used memory answers instantly.` `[77] Included: {X} MB.` `[78] Add capacity for more;
+> **Accelerated recall** — `[76] Accelerates & improves search over chains of connected facts & your most-used memories.` `[77] Included: Shared (Free) · 75 MB (Solo) · 100 MB (Builder) · 600 MB (Team).` `[78] Beyond that: $100 / GB-mo;
 > nothing is ever lost when it fills.`
 
 ---
@@ -369,10 +362,10 @@ string to approve.
 
 | item | state |
 |---|---|
-| the three names (Ingest · Store · Speed) | **decided** (owner, 2026-11-25) |
-| rate — store $0.50/GB-month, speed $100/GB-month | **decided** (owner, 2026-12-18, `#11758` comment `7854858829`) |
+| the three names (Ingest · Store · Accelerated recall) | **decided** (owner, 2026-12-18) |
+| rate — store $0.50/GB-month, accelerated recall $100/GB-month | **decided** (owner, 2026-12-18, `#11758` comment `7854858829`) |
 | rate — ingest $1.50/M extractor tokens | **decided** (owner, 2026-12-18, `#14275` comment `7854859242`) |
 | storage billed on period peak · USD only · balance never expires · tier does not roll over | **decided** |
-| the `{X}` included amounts per tier | **open** — an owner decision, not an arithmetic one (`USAGE-AND-OVERAGE.md` §9 decisions 1 and 2; ingest also needs `#14275`) |
+| the included amounts per tier (Option B) | **decided** (owner, 2026-12-18, `#14245` / `#14275` / `#11758`: Free 500k / 250 MB / Shared; Solo 2.5M / 1 GB / 75 MB; Builder 3.5M / 1.25 GB / 100 MB; Team 20M / 7.5 GB / 600 MB) |
 | the ingest allowance shown in tokens vs documents | **open** — my recommendation is documents/sessions as the headline, tokens as the fine print |
 | every sentence above | **needs your approval or redline, by number** |
