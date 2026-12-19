@@ -1738,22 +1738,28 @@ class _CaptureSlot:
 
     def hand_off(self) -> None:
         """Transfer ownership to the extraction future (before any await)."""
-        self._handed_off = True
+        with self._release_lock:
+            self._handed_off = True
 
     def release(self) -> None:
         """Request-side teardown — runs even when the request is cancelled."""
-        if self._request_done:
-            return
-        self._request_done = True
-        if not self._handed_off and not self._done:
-            # No worker will report: this request owns the capacity too.
-            self._done = True
+        should_dec = False
+        with self._release_lock:
+            if self._request_done:
+                return
+            self._request_done = True
+            if not self._handed_off and not self._done:
+                # No worker will report: this request owns the capacity too.
+                self._done = True
+                should_dec = True
+        if should_dec:
             _capture_slot_decrement()
         self._release_session()
 
     def worker_bound(self) -> bool:
         """True once the capacity really sits with a pool thread (#14232)."""
-        return self._worker_bound
+        with self._release_lock:
+            return self._worker_bound
 
     def mark_worker_bound(self) -> None:
         """The extraction was submitted: its future now owns the capacity.
@@ -1763,11 +1769,16 @@ class _CaptureSlot:
         disagree, or the abandoned arm either releases a slot a parked thread
         still occupies (#3060) or leaks one nothing will ever release (P1).
         """
-        self._worker_bound = True
+        with self._release_lock:
+            self._worker_bound = True
 
     def worker_done(self, _fut=None) -> None:
-        if not self._done:
-            self._done = True
+        should_dec = False
+        with self._release_lock:
+            if not self._done:
+                self._done = True
+                should_dec = True
+        if should_dec:
             _capture_slot_decrement()
         self._release_session()
 
@@ -1780,12 +1791,17 @@ class _CaptureSlot:
         window would read `capture_ok = NULL` and replay a 200 over a tail that
         is still running (the #3129 residual, reviewer-measured).
         """
-        self._tail_done = False
+        with self._release_lock:
+            self._tail_done = False
 
     def complete_tail(self, _fut=None) -> None:
         """The completion coroutine is done (returned, raised or was cancelled)."""
-        if not self._tail_done:
-            self._tail_done = True
+        changed = False
+        with self._release_lock:
+            if not self._tail_done:
+                self._tail_done = True
+                changed = True
+        if changed:
             self._release_session()
 
     def reserve_hold(self) -> None:
@@ -2685,6 +2701,17 @@ _CAPTURE_INTAKE_ORG_COOLDOWN: dict[str, float] = {}
 _CAPTURE_INTAKE_HOST_OVERLOAD_REASONS = frozenset({
     "cpu-steal", "cgroup-throttled", "load-above-cpus",
 })
+#: #16893: under sustained noisy-neighbor `cpu-steal` on shared-cpu-4x,
+#: `_capture_intake_host_overloaded()` can stay True continuously even when
+#: capture slots are idle. Preserve #16514's backpressure (immediate deferral,
+#: never a backlog burst) while allowing a bounded 1-item trickle per interval
+#: once the tenant has waited `TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S`
+#: (default 120s; <= 0 disables trickle) AND in-flight captures are below
+#: `_CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT`.
+_CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S = 120.0
+_CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT = 2
+_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE: dict[str, float] = {}
+_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE: dict[str, float] = {}
 #: A per-tenant COUNTER bumped by every request that registers the tenant.
 #:
 #: ⛔ The eviction guard (#14707 review P2). A drain that finds its queue empty
@@ -2787,6 +2814,61 @@ def _capture_intake_host_overloaded() -> bool:
         return False
     return any(reason in _CAPTURE_INTAKE_HOST_OVERLOAD_REASONS
                for reason in reasons)
+
+
+def _capture_in_flight_count() -> int:
+    """Live in-flight capture count under the slot lock."""
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        return _CAPTURE_IN_FLIGHT
+
+
+def _capture_intake_overload_trickle_s() -> float:
+    """Seconds a tenant must wait under sustained host overload before a 1-item
+    trickle drain is allowed (#16893). Set <= 0 to disable trickle."""
+    raw = os.environ.get("TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S")
+    if raw is None or not str(raw).strip():
+        return _CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return _CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S
+    return val if math.isfinite(val) and val > 0.0 else 0.0
+
+
+def _capture_intake_note_overload_deferred(
+        key: str, now: float | None = None) -> None:
+    """Record the start of host-overload deferral for `key` if not yet noted."""
+    current = time.monotonic() if now is None else float(now)
+    _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.setdefault(key, current)
+
+
+def _capture_intake_clear_overload_state(key: str | None = None) -> None:
+    """Clear host-overload trickle tracking when host pressure clears."""
+    if key is None:
+        _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.clear()
+        _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.clear()
+        return
+    _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.pop(key, None)
+    _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.pop(key, None)
+
+
+def _capture_intake_overload_trickle_due(
+        key: str, now: float | None = None) -> bool:
+    """True when `key` has waited long enough under sustained host overload AND
+    capture slots are healthy enough to admit a single bounded trickle item."""
+    interval = _capture_intake_overload_trickle_s()
+    if interval <= 0.0:
+        return False
+    if _capture_in_flight_count() >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT:
+        return False
+    current = time.monotonic() if now is None else float(now)
+    anchor = _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.get(key)
+    if anchor is None:
+        anchor = _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.get(key)
+    if anchor is None:
+        _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE[key] = current
+        return False
+    return (current - anchor) >= interval
 
 
 def _capture_intake_tenant_key(org: dict, graph: str | None) -> str:
@@ -3194,6 +3276,7 @@ def _capture_intake_forget_tenant(key: str, generation: int) -> None:
     _CAPTURE_INTAKE_TENANTS.pop(key, None)
     _CAPTURE_INTAKE_LAST_DRAIN.pop(key, None)
     _CAPTURE_INTAKE_GENERATION.pop(key, None)
+    _capture_intake_clear_overload_state(key)
 
 
 def _capture_intake_rearm_remaining_s(queued: dict) -> float:
@@ -3403,15 +3486,43 @@ async def _capture_intake_sweep(interval: float) -> None:
             await _capture_intake_enrol()
         except Exception:  # noqa: BLE001, RUF100 - recovery must not end the sweep
             _logger.exception("capture intake sweep: enrolment pass failed")
-        if _capture_intake_host_overloaded():
-            # Host is starved: skip every kick this pass. Tenants stay
-            # registered and rows stay queued — nothing is dropped, no attempt
-            # is charged, and the next quiet pass resumes them.
-            for _key in list(_CAPTURE_INTAKE_TENANTS):
-                _CAPTURE_INTAKE_COUNTERS.bump("deferred")
-            _logger.info("capture intake sweep deferred: host capacity pressure")
-            continue
         now = time.monotonic()
+        if _capture_intake_host_overloaded():
+            # Host is starved (#16514): defer by default so background intake
+            # cannot burst into interactive 504s. Under sustained steal
+            # (#16893), allow at most ONE tenant per pass whose trickle window
+            # elapsed (when capture slots are healthy) to drain 1 item.
+            trickle_pick: tuple[float, str, dict, str | None] | None = None
+            for key, (org, graph) in list(_CAPTURE_INTAKE_TENANTS.items()):
+                if (key not in _CAPTURE_INTAKE_DRAINERS
+                        and not _capture_intake_in_cooldown(key, now)
+                        and _capture_intake_overload_trickle_due(key, now)):
+                    anchor = (
+                        _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.get(key)
+                        or _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.get(key, 0.0))
+                    if trickle_pick is None or anchor < trickle_pick[0]:
+                        trickle_pick = (anchor, key, org, graph)
+            for key in list(_CAPTURE_INTAKE_TENANTS):
+                if trickle_pick is not None and key == trickle_pick[1]:
+                    continue
+                _capture_intake_note_overload_deferred(key, now)
+                _CAPTURE_INTAKE_COUNTERS.bump("deferred")
+            if trickle_pick is not None:
+                _, t_key, t_org, t_graph = trickle_pick
+                _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE[t_key] = now
+                try:
+                    _capture_intake_kick(t_org, t_graph, trickle=True)
+                except Exception:  # noqa: BLE001, RUF100 - one tenant must not end the sweep
+                    _logger.exception(
+                        "capture intake sweep: trickle kick failed for %s",
+                        t_key)
+                _logger.info(
+                    "capture intake sweep: bounded 1-item trickle for %s "
+                    "under sustained host capacity pressure (#16893)", t_key)
+            else:
+                _logger.info("capture intake sweep deferred: host capacity pressure")
+            continue
+        _capture_intake_clear_overload_state()
         for key, (org, graph) in list(_CAPTURE_INTAKE_TENANTS.items()):
             last = _CAPTURE_INTAKE_LAST_DRAIN.get(key)
             if last is not None and (now - last) < interval:
@@ -3724,7 +3835,8 @@ async def _capture_intake_enrol() -> int:
         return 0
 
 
-def _capture_intake_kick(org: dict, graph: str | None) -> None:
+def _capture_intake_kick(org: dict, graph: str | None, *,
+                         trickle: bool = False) -> None:
     """Start this tenant's drain if one is not already running.
 
     ⛔ ONE driver per tenant, and it is THIS kick — the row is tenant-scoped, so
@@ -3735,7 +3847,8 @@ def _capture_intake_kick(org: dict, graph: str | None) -> None:
     if key in _CAPTURE_INTAKE_DRAINERS:
         return
     try:
-        task = asyncio.create_task(_capture_intake_drain(org, graph, key))
+        task = asyncio.create_task(
+            _capture_intake_drain(org, graph, key, trickle=trickle))
     except RuntimeError:  # no running loop (a sync caller/test) — nothing to do
         return
     _CAPTURE_INTAKE_DRAINERS.add(key)
@@ -3819,7 +3932,8 @@ async def _capture_intake_fill_recovered_limits(org: dict) -> bool:
     return True
 
 
-async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
+async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
+                                trickle: bool = False) -> None:
     """Drain THIS tenant's intake: claim, run the capture path, settle.
 
     The loop ends when the queue is EMPTY (no row in any state — see
@@ -3840,13 +3954,29 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
     `rearm()` then puts it back after a backoff, because those verdicts are
     conditions of the ORG that change (#14707 review P1-b).
     """
+    item_budget: int | None = None
     if _capture_intake_host_overloaded():
-        # Yield BEFORE claiming or mutating anything: the item stays queued,
-        # no attempt is charged, and `deferred` records the condition (#16514).
-        _CAPTURE_INTAKE_COUNTERS.bump("deferred")
-        _logger.info(
-            "capture intake drain (%s) deferred: host capacity pressure", key)
-        return
+        now = time.monotonic()
+        slots_healthy = (
+            _capture_in_flight_count()
+            < _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT)
+        if ((trickle and slots_healthy)
+                or _capture_intake_overload_trickle_due(key, now)):
+            _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE[key] = now
+            item_budget = 1
+            _logger.info(
+                "capture intake drain (%s) running bounded 1-item trickle "
+                "under sustained host capacity pressure (#16893)", key)
+        else:
+            # Yield BEFORE claiming or mutating anything: the item stays queued,
+            # no attempt is charged, and `deferred` records the condition (#16514).
+            _capture_intake_note_overload_deferred(key, now)
+            _CAPTURE_INTAKE_COUNTERS.bump("deferred")
+            _logger.info(
+                "capture intake drain (%s) deferred: host capacity pressure", key)
+            return
+    else:
+        _capture_intake_clear_overload_state(key)
     # ⛔ RECLAIM FIRST, THEN RE-ARM: a drain task that died mid-item left its row
     # `extracting` (no query for `queued` can ever see it again), and a row parked
     # as `failed` is invisible to `claim_next` until its backoff elapses. Both are
@@ -3882,8 +4012,11 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
         # and nothing is dropped; the sweep re-runs after the next interval.
         return
     claim_faults = 0
+    processed = 0
     generation = _CAPTURE_INTAKE_GENERATION.get(key, 0)
     while True:
+        if item_budget is not None and processed >= item_budget:
+            return
         try:
             item = await _graph_offload(
                 functools.partial(_capture_intake_claim_sync, org),
@@ -3931,6 +4064,7 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             # on disk — so nothing is lost by forgetting it here.
             _capture_intake_forget_tenant(key, generation)
             return
+        processed += 1
         slot = None
         try:
             # ⛔ THE DRAIN OBEYS THE SAME CEILING AS A LIVE CAPTURE. It is a
@@ -4337,6 +4471,45 @@ def _capture_worker_deadline_s() -> float:
     return val if math.isfinite(val) and val > 0.0 else 0.0
 
 
+def _arm_capture_slot_deadline(slot: _CaptureSlot, task: asyncio.Task) -> None:
+    """Bound a handed-off deferred capture task BEFORE `_run_capture_bounded` (#16893).
+
+    `slot.hand_off()` transfers capacity ownership from the request to the
+    deferred extraction task BEFORE `_run_capture_bounded` is reached. If the
+    task stalls in a pre-submit step (e.g. `build_master_list` queued behind
+    parked `_CAPTURE_EXECUTOR` workers while `max_in_flight=16`),
+    `_run_capture_bounded`'s own deadline is never armed and the slot would
+    stay pinned forever.
+
+    When the deadline elapses while `not slot.worker_bound()`, cancel `task`
+    (evicting any queued pre-submit future from `_CAPTURE_EXECUTOR` and letting
+    `_CaptureAttempt` / `_capture_slot_finished` settle the tail and release
+    the session key) and release the slot's capacity idempotently. Once
+    `slot.worker_bound()` is True, `_run_capture_bounded`'s own deadline owns
+    the submitted extraction future.
+    """
+    deadline = _capture_worker_deadline_s()
+    if deadline <= 0.0:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    def _expire_pre_submit(_slot=slot, _task=task, _d=deadline) -> None:
+        if _task.done() or _slot.worker_bound():
+            return
+        _logger.warning(
+            "capture task exceeded its %.1fs pre-submit deadline before "
+            "entering extraction — cancelling queued task and releasing "
+            "the in-flight slot (#16893)", _d)
+        _task.cancel()
+        _slot.worker_done()
+
+    handle = loop.call_later(deadline, _expire_pre_submit)
+    task.add_done_callback(lambda _t, _h=handle: _h.cancel())
+
+
 async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     """Run one capture extraction on the capture pool, owning ``slot``.
 
@@ -4385,10 +4558,12 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
             def _expire_slot(_slot=slot, _f=cfut, _d=_deadline):
                 if _f.done():
                     return
+                _cancelled_queued = _f.cancel()
                 _logger.warning(
                     "capture worker exceeded its %.1fs deadline — releasing "
                     "the in-flight slot so capacity cannot stay pinned "
-                    "(#16804); the parked thread is still running", _d)
+                    "(#16804/#16893); queued_cancelled=%s",
+                    _d, _cancelled_queued)
                 _slot.worker_done()
 
             _handle = _loop.call_later(_deadline, _expire_slot)
@@ -30328,8 +30503,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # cold on the manifest path). It ran INLINE on the event loop,
                     # stalling every concurrent request; it belongs on the capture
                     # pool with the rest of the capture residual.
-                    tenant_master = await _run_off_loop(
+                    _vocab_coro = _run_off_loop(
                         _CAPTURE_EXECUTOR, build_master_list, sdk=sdk)
+                    _vocab_deadline = _capture_worker_deadline_s()
+                    if _vocab_deadline > 0.0:
+                        tenant_master = await asyncio.wait_for(
+                            _vocab_coro, timeout=_vocab_deadline)
+                    else:
+                        tenant_master = await _vocab_coro
                 except Exception as e:  # noqa: BLE001, RUF100
                     _logger.warning(
                         "tenant vocabulary compile failed for %s — capture "
@@ -32032,6 +32213,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         _capture_track_task(task)
         if attempt is not None:
             attempt.bind_task(task, role="extraction")
+        _arm_capture_slot_deadline(slot, task)
 
         # ⛔ THE TASK OWNS THE SLOT, not merely the extraction future. `hand_off()`
         # above already told the request side to stop accounting, so if this task
