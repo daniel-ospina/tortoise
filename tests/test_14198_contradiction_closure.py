@@ -553,6 +553,15 @@ def test_validate_payload_dict_conflicts_contract():
     r_ev, _ = validate_payload_dict(ev_bad)
     assert not r_ev.ok
 
+    # Non-ACCEPTED_DIRECTION_VALUES rejected; valid spellings accepted
+    dir_bad = _rehash({**payload, "conflicts": [{"src": src_id, "dst": PRIOR_ID, "direction": "mutual"}]})
+    r_dir_bad, _ = validate_payload_dict(dir_bad)
+    assert not r_dir_bad.ok
+    for valid_dir in ("bidirectional", "->"):
+        dir_ok = _rehash({**payload, "conflicts": [{"src": src_id, "dst": PRIOR_ID, "direction": valid_dir}]})
+        r_dir_ok, _ = validate_payload_dict(dir_ok)
+        assert r_dir_ok.ok is True, (valid_dir, r_dir_ok.errors)
+
     # Count cap enforced
     many = [{"src": src_id, "dst": f"pt_{i:04d}"} for i in range(MAX_OPERATORS + 1)]
     cap_bad = _rehash({**payload, "conflicts": many})
@@ -620,3 +629,52 @@ def test_has_explicit_reversal_false_for_negated_cues(text):
 )
 def test_has_explicit_reversal_true_for_unnegated_cues(text):
     assert cd._has_explicit_reversal(text) is True
+
+
+def test_ingest_v2_write_payload_materializes_conflicts_as_nand_idempotently(tmp_path):
+    """#14198 / Decision A: the eval write lane consumes payload["conflicts"],
+    writes 1 NAND edge to the prior point (0 supersessions), and is idempotent."""
+    from tools.longmem_eval.ingest_v2 import _write_payload
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(str(tmp_path / "lme.db"))
+    try:
+        prior_id = _pid(CERT)
+        new_id = _pid(NEG)
+        _write_payload(
+            sdk,
+            {"entities": [], "events": [], "operators": [], "supersessions": [],
+             "points": [{"id": prior_id, "content": CERT, "pointKind": "statement",
+                         "quote": CERT, "source_turn_id": 0}]},
+            sid="s1", qid="q1", si=0, evidence_turns=[], session_date="2026-01-15",
+            turns=[], ev_sessions=set(), n_turns=1)
+
+        conflict_payload = {
+            "entities": [], "events": [], "operators": [], "supersessions": [],
+            "points": [{"id": new_id, "content": NEG, "pointKind": "statement",
+                        "quote": NEG, "source_turn_id": 0}],
+            "conflicts": [{"src": new_id, "dst": prior_id, "direction": "unidirectional"}],
+        }
+        s2 = _write_payload(
+            sdk, conflict_payload, sid="s2", qid="q1", si=1,
+            evidence_turns=[], session_date="2026-02-15", turns=[],
+            ev_sessions=set(), n_turns=1)
+        assert s2["operators"] == 1, s2
+        assert s2["supersessions_written"] == 0, s2
+
+        proj = sdk._get_proj()
+        nands = proj.g.query(
+            "MATCH (o:Point {is_operator:true, op_type:'NAND'})-[:NAND {idx:0}]->(a), "
+            "(o)-[:NAND {idx:1}]->(b) RETURN a.id, b.id").result_set
+        assert nands == [[new_id, prior_id]], nands
+
+        s2_replay = _write_payload(
+            sdk, conflict_payload, sid="s2", qid="q1", si=1,
+            evidence_turns=[], session_date="2026-02-15", turns=[],
+            ev_sessions=set(), n_turns=1)
+        assert s2_replay["operators"] == 0, s2_replay
+        nands_after = proj.g.query(
+            "MATCH (o:Point {is_operator:true, op_type:'NAND'}) RETURN count(o)").result_set[0][0]
+        assert nands_after == 1, nands_after
+    finally:
+        sdk.close()

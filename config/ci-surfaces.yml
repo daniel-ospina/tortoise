@@ -4583,6 +4583,7 @@ surfaces:
   # arm asserts the refusal, so there is no DB, no network and no provider key;
   # `TORTOISE_TEST_CARVE_OUT=1` verified green and NOT carve_out-registered.
   - test_14198_hybrid_seam.py
+  - test_14198_temporal_hints_policy.py
   - test_14910_pipeline_stages34.py
   - test_14911_layered_eval.py
   - test_14924_nand_constraint.py

@@ -1135,7 +1135,7 @@ class ConflictRecord(BaseModel):
 
     src: str = Field(min_length=1)
     dst: str = Field(min_length=1)
-    direction: Literal["unidirectional", "mutual"] = "unidirectional"
+    direction: Literal["unidirectional", "bidirectional", "->", "<-", "<->", "-"] = "unidirectional"
     label: str | None = Field(default=None, max_length=200)
 
     @field_validator("src", "dst")
