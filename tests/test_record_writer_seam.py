@@ -207,7 +207,8 @@ class FakeConnection:
         # between the read-back and the plan. It is prologue, not plan — the
         # plan is still exactly `replay_plan`'s declaration — and its presence
         # and position are asserted where the prologue is
-        # (`tests/test_9558_record_write_cost.py` pins the full order).
+        # (`tests/test_9558_record_write_cost.py` pins the prologue order and
+        # that a reused handle executes the same sequence as a fresh one).
         # ⛔ AND THE POST-WRITE BYTE METER IS THE SAME KIND OF STATEMENT, plus
         # its savepoint: `postgres_bytes.measure_written_rows` wraps the
         # `journal_event_bytes_for_rows` RPC in `SAVEPOINT tortoise_byte_meter`
