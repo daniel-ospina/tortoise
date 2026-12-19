@@ -20428,9 +20428,10 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         the typed point / entity doors do, so the label set is read in the SAME
         statement as the properties. The label set is the WHOLE ``labels(p)``,
         never a single branch label; a one-column handle (an older/fake graph
-        that answers ``properties(p)`` alone) falls back to the ``Point`` label
-        the MATCH is anchored on, while a present-but-empty label column fails
-        CLOSED with ``()`` — exactly as the SDK's caller-facing point read does.
+        that answers ``properties(p)`` alone) and a present-but-empty label
+        column both fail CLOSED with ``()`` — an unknown label set must never
+        assume the publishable ``Point`` label and publish a hybrid's stored
+        ``:Source`` payload (#14630's fail-closed rule, applied here).
         """
         nonlocal _last_cache_labels
         if sdk is None:
@@ -20467,7 +20468,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         elif len(row) >= 2 and isinstance(row[1], dict):
             raw_props, raw_labels = row[1], row[0]
         elif row and isinstance(row[0], dict):
-            raw_props, raw_labels = row[0], ["Point"]
+            raw_props, raw_labels = row[0], ()
         else:
             return None, ()
         labels = tuple(
@@ -20543,7 +20544,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
             served = record_serve.answered_by_cache(
                 read=record_serve.READ_POINT_BY_ID,
                 coordinate=f"Point:{point_id}", props=props_from_cache,
-                reason=reason)
+                reason=reason, labels=point_labels)
         else:
             # #10602 review P2: the record's OWN round trip used to queue on the
             # shared default executor, so the anchored read degraded in the same
@@ -20612,7 +20613,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                 served = record_serve.answered_by_cache(
                     read=record_serve.READ_POINT_BY_ID,
                     coordinate=f"Point:{point_id}", props=props_from_cache,
-                    reason=needed.reason)
+                    reason=needed.reason, labels=point_labels)
             except record_serve.RecordUnavailable as e:
                 # 'record' mode has no cache branch (in `prefer` the seam
                 # raises `CacheAnswerRequired` instead of this). Answering 404
@@ -20664,13 +20665,15 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                 # path: `_cache_props` ran and captured the real label set.
                 point_labels = _last_cache_labels
             else:
-                # A record answer states the label set it carries. On the
-                # current seam that is `matched_label` (`Point`); an answer from
-                # a seam that carries the full set exposes it on `labels`.
+                # A record answer states the label set it carries: the full set
+                # on `labels` when the seam carries it, else the single
+                # `matched_label` it resolved through. Neither present means the
+                # label set is UNKNOWN, and an unknown set fails CLOSED with
+                # `()` (#14630) — never an assumed `Point`.
                 point_labels = tuple(getattr(served, "labels", ()) or ())
                 if not point_labels:
                     _matched = getattr(served, "matched_label", None)
-                    point_labels = ((_matched,) if _matched else ("Point",))
+                    point_labels = (_matched,) if _matched else ()
     if not props:
         # A 404 is still an ANSWERED read, so an armed response carries its
         # attribution even here: a `prefer`-mode fallback whose cache also held

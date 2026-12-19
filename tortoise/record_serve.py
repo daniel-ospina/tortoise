@@ -2077,6 +2077,16 @@ class ServedAnswer:
                        cache, or ``None`` when no fallback happened (including
                        the whole OFF mode, where the record was never in play).
     ``props``          the node's properties, or ``None`` for an absence.
+    ``labels``         the node's LABEL SET when the store that answered can
+                       state it (internal only — never serialized by
+                       ``as_wire()`` / ``absent_wire()``). A caller-facing door
+                       grades the returned map through
+                       ``projection.entities.publishable_payload(props, labels)``
+                       so a non-publishable label in the set (``:Source``, or a
+                       hybrid carrying it) withholds its undeclared payload
+                       before it reaches the wire (#3998/#14655/#16902). Empty
+                       means the answering store could not state the set; a
+                       door that publishes a property map must then fail closed.
     """
 
     read: str
@@ -2087,6 +2097,9 @@ class ServedAnswer:
     #: The record label that answered a union read (internal only — never
     #: serialized by ``as_wire()`` / ``absent_wire()``).
     matched_label: str | None = None
+    #: The node's full label set when known (internal only — never serialized
+    #: by ``as_wire()`` / ``absent_wire()``; see the docstring above).
+    labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.served_from not in ("record", "cache"):
@@ -2267,7 +2280,8 @@ class CacheAnswerRequired(Exception):
 
 def answered_by_cache(*, read: str, coordinate: str,
                       props: dict[str, Any] | None,
-                      reason: str) -> ServedAnswer:
+                      reason: str,
+                      labels: tuple[str, ...] = ()) -> ServedAnswer:
     """The ONE way a fallback that LANDED is recorded — count then answer.
 
     The count belongs to the ANSWER, not to the intent: a fallback whose cache
@@ -2280,7 +2294,8 @@ def answered_by_cache(*, read: str, coordinate: str,
     """
     note_fallback(reason)
     return ServedAnswer(read=read, coordinate=coordinate, served_from="cache",
-                        props=props, fallback_reason=reason)
+                        props=props, fallback_reason=reason,
+                        labels=tuple(labels))
 
 
 def entity_absent_wire(answer: ServedAnswer) -> dict[str, Any]:
@@ -2482,7 +2497,12 @@ def serve_point(*, tenant: tuple[str, str], point_id: str,
         return _fell_back(FALLBACK_RECORD_MISS)
     return ServedAnswer(read=READ_POINT_BY_ID, coordinate=coordinate,
                         served_from="record", props=props,
-                        matched_label="Point" if props is not None else None)
+                        matched_label="Point" if props is not None else None,
+                        # The record row is the `public.point` row: the label
+                        # set the record can state is `Point`. A cache-side
+                        # fallback carries the real set from the cache read
+                        # (via `answered_by_cache`).
+                        labels=("Point",) if props is not None else ())
 
 
 def serve_entity(*, tenant: tuple[str, str], id_val: str,

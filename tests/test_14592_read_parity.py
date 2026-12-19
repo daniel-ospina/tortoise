@@ -3090,3 +3090,62 @@ def test_rest_get_point_withholds_a_hybrid_points_source_payload(tmp_path):
     assert plain_resp.status_code == 200, plain_resp.text
     plain = plain_resp.json()
     assert plain.get("content") == "a plain point body", plain
+
+
+def test_rest_get_point_record_served_grades_the_answer_label_set(
+        tmp_path, monkeypatch):
+    """#16902: the record-served arm also grades the answer's label set.
+
+    ``record_serve.ServedAnswer`` carries the label set internally (never on
+    the wire). A hybrid record answer whose labels are ``("Point", "Source")``
+    withholds ``text``/``content`` through ``GET /v1/points/{id}``, while a
+    plain ``Point`` record answer keeps its content. The route opens no cache
+    when the record answers.
+    """
+    import tortoise.hosted_api as api
+    from tortoise import record_serve as rs
+
+    secret = "SECRET-SOURCE-BODY-RECORD-16902"
+    hybrid_id = "hybrid-record-16902"
+    plain_id = "plain-record-16902"
+    url = "https://example.test/record-16902"
+
+    def _fake_serve_point(*, tenant, point_id, cache_answer, mode):
+        if point_id == hybrid_id:
+            return rs.ServedAnswer(
+                read=rs.READ_POINT_BY_ID,
+                coordinate=f"Point:{point_id}",
+                served_from="record",
+                props={"id": point_id, "url": url, "content": secret,
+                       "text": secret, "status": "live"},
+                matched_label="Point",
+                labels=("Point", "Source"))
+        return rs.ServedAnswer(
+            read=rs.READ_POINT_BY_ID,
+            coordinate=f"Point:{point_id}",
+            served_from="record",
+            props={"id": point_id, "content": "recorded plain point body",
+                   "status": "live"},
+            matched_label="Point",
+            labels=("Point",))
+
+    with _graph(str(tmp_path / "g.db")) as _ha, _rest_client() as client:
+        monkeypatch.setenv(rs.RECORD_SERVE_ENV, rs.MODE_PREFER)
+        monkeypatch.setattr(api, "_resolve_record_tenant",
+                            lambda _org: ("org-16902", "graph-16902"))
+        monkeypatch.setattr(rs, "serve_point", _fake_serve_point)
+        hybrid_resp = client.get(f"/v1/points/{hybrid_id}")
+        plain_resp = client.get(f"/v1/points/{plain_id}")
+
+    assert hybrid_resp.status_code == 200, hybrid_resp.text
+    hybrid = hybrid_resp.json()
+    assert hybrid.get("id") == hybrid_id, hybrid
+    assert hybrid.get("servedFrom") == "record", hybrid
+    assert "content" not in hybrid and "text" not in hybrid, hybrid
+    assert secret not in repr(hybrid), hybrid
+    assert "labels" not in hybrid, hybrid
+
+    assert plain_resp.status_code == 200, plain_resp.text
+    plain = plain_resp.json()
+    assert plain.get("content") == "recorded plain point body", plain
+    assert plain.get("servedFrom") == "record", plain
