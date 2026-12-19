@@ -919,22 +919,55 @@ def text_statement(
     detail = f", {', '.join(fields.values())}" if fields else ""
     if include_hit_props and entity_type in ("object", "subject"):
         detail = ", t.created_at"
+    if not include_hit_props:
+        sql = (
+            f"SELECT {key_column} AS key, {score} AS score "
+            f"FROM public.{table} AS t "
+            f"WHERE t.org_id = %s AND t.graph_id = %s "
+            f"AND {match} "
+        )
+        if where:
+            sql += f"AND {' AND '.join(where)} "
+        sql += f"ORDER BY score DESC, {', '.join(tail)} LIMIT %s"
+        # ⛔ THE PARAM ORDER FOLLOWS THE SQL'S OWN CLAUSE ORDER: SELECT's score,
+        # then the WHERE's scope, then the WHERE's match, then the caller's
+        # predicates, then LIMIT. Binding them in any other order shifts every
+        # later value by one — which reads as an empty result, not as an error
+        # (measured, this lane).
+        return sql, (
+            *score_params, scope.org_id, scope.graph_id, *match_params,
+            *key_params, int(limit),
+        )
+    # #16918: rank on a NARROW key/score row inside a MATERIALIZED CTE, then
+    # join the wide payload columns only for the surviving top-K IDs. Ranking
+    # the wide row inline carried content/quote/props through the ORDER BY
+    # (temp spill under the default 4MB work_mem); dropping `MATERIALIZED`
+    # lets the planner inline the CTE into the join, underestimate the outer
+    # side and pick a nested loop (the Hindsight #7542 regression). The CTE is
+    # fenced explicitly for that reason, and the tie tail is the same one the
+    # graph leg uses so the page does not move at the LIMIT boundary.
     sql = (
-        f"SELECT {key_column} AS key, {score} AS score{detail} "
+        f"WITH ranked AS MATERIALIZED ("
+        f"SELECT {key_column} AS key, {score} AS score, t.node_key AS _node_key "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"AND {match} "
     )
     if where:
         sql += f"AND {' AND '.join(where)} "
-    sql += f"ORDER BY score DESC, {', '.join(tail)} LIMIT %s"
-    # ⛔ THE PARAM ORDER FOLLOWS THE SQL'S OWN CLAUSE ORDER: SELECT's score, then
-    # the WHERE's scope, then the WHERE's match, then the caller's predicates,
-    # then LIMIT. Binding them in any other order shifts every later value by one
-    # — which reads as an empty result, not as an error (measured, this lane).
+    sql += f"ORDER BY score DESC, {', '.join(tail)} LIMIT %s) "
+    sql += (
+        f"SELECT ranked.key AS key, ranked.score AS score{detail} "
+        f"FROM ranked JOIN public.{table} AS t "
+        f"ON t.org_id = %s AND t.graph_id = %s "
+        f"AND t.node_key = ranked._node_key "
+        f"ORDER BY ranked.score DESC, {', '.join(tail)}"
+    )
+    # Same clause-order rule as the narrow arm; the outer join's scope binds
+    # after the CTE's LIMIT, in the order the SQL text places its placeholders.
     return sql, (
         *score_params, scope.org_id, scope.graph_id, *match_params,
-        *key_params, int(limit),
+        *key_params, int(limit), scope.org_id, scope.graph_id,
     )
 
 
@@ -1028,8 +1061,11 @@ def text_search(
         # A retyped Object or Subject can be the only match.
         # The SDK checks these IDs before deciding graph fallback.
         require_hit = "" if named else "WHERE EXISTS (SELECT 1 FROM wanted)"
+        # #16918 / Hindsight #7542: fence the candidate window MATERIALIZED.
+        # It is read twice on the non-named arm (SELECT + EXISTS), and inlining
+        # it lets the planner flatten the combined ranking into a nested loop.
         return (
-            f"WITH wanted AS ({sql}) SELECT * FROM ("
+            f"WITH wanted AS MATERIALIZED ({sql}) SELECT * FROM ("
             f"SELECT * FROM wanted UNION ALL SELECT * FROM ({secondary[0]}) AS prior "
             f"{require_hit}) AS hits "
             f"ORDER BY score DESC, {tie}",
