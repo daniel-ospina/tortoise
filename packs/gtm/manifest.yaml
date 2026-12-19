@@ -20,7 +20,13 @@ ontology:
     definition: A commercial agreement in negotiation or in force that binds a customer, the selling organization,
       a product or offer, and the commitments exchanged between them.
     scopeNote: Use for a commercial agreement with a customer; a general or non-commercial agreement
-      stays core:agreement.
+      stays core:agreement. Maps an external Opportunity / Deal record (level 2 of the 3-level
+      abstraction boundary) and links to it via externalIds; the external Account / Company maps to
+      product-strategy:customer (:Subject), epistemically material named stakeholders map to
+      core:naturalPerson / core:role (:Subject) linked via externalIds, and bulk individual
+      end-users, contacts, and leads stay in external systems of record — referenced at the
+      aggregate level via :Source provenance anchors and :Event -> aboutObject -> :Indicator readings,
+      never materialized as individual nodes here.
     broader:
     - core:agreement
     behavior:
@@ -38,7 +44,10 @@ ontology:
     definition: A description of the customer segment a product or offer is best suited to serve, combining
       shared needs, characteristics, and buying conditions.
     scopeNote: The profile of the customers a product or offer is best suited for; a general market
-      grouping stays product-strategy:customerSegment.
+      grouping stays product-strategy:customerSegment. A level-1 market / demand grouping that an
+      external System-of-Record segment or list maps onto; individual contacts and bulk leads stay
+      in external systems of record and are referenced via :Source provenance anchors and
+      :Event -> aboutObject -> :Indicator readings.
     broader:
     - product-strategy:customerSegment
     behavior:
@@ -53,8 +62,14 @@ ontology:
     fromKind: gtm:deal
     toKind: product-strategy:customerSegment
     cardinality: many_to_many
-  memory_granularity: 'Durable: commercial deal terms, the customer and offer a deal binds, and the
-    profile of customers the offers target. Ephemeral: meeting scheduling, call notes, and pipeline mechanics.'
+  memory_granularity: 'Durable: commercial deal terms, the customer and offer a deal binds, the
+    profile of customers the offers target, and the external System-of-Record mapping boundary —
+    Accounts map to product-strategy:customer, Opportunities / Deals map to gtm:deal, segments / lists
+    map to product-strategy:customerSegment or gtm:icp, and material named stakeholders map to
+    core:naturalPerson / core:role, all linked via externalIds. Ephemeral: meeting scheduling, call
+    notes, pipeline mechanics, and bulk individual end-users / leads / contact rows — those stay in
+    external systems of record and are referenced only via :Source provenance anchors and Indicator
+    readings.'
 extraction:
   active: true
   sourceTypes:

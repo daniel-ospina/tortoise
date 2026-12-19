@@ -4247,8 +4247,8 @@ def _hand_built_master() -> dict:
             "core:WorkItem": "A unit of work",
             "core:Problem": "A deviation between actual and desired state — "
                             "problem-family parent (2026-08-31)",
-            "core:tag": "A tag",
-            "core:user": "A user",
+            # #16895: core:tag & core:user stay seeded/readable as deprecated
+            # concepts but leave the active extraction chooser (#15783/#16895).
             "core:skill": "A skill",
             "core:tool": "A tool, CLI, or utility",
             "core:workflow": "A reusable procedural sequence",
@@ -4352,7 +4352,7 @@ def _hand_built_master() -> dict:
         # iteration (objects → subjects → events), and the tier order is the
         # renderer's own (`spine`, `execution`, `ops`).
         "altitude_groups": {
-            "spine": ["core:user", "core:skill", "core:tool", "core:workflow",
+            "spine": ["core:skill", "core:tool", "core:workflow",
                       "core:agreement", "core:standard", "core:strategy",
                       "core:plan", "core:goal", "core:target", "core:indicator",
                       "core:outcome", "core:rule", "core:budget",
@@ -4408,16 +4408,33 @@ def _hand_built_master() -> dict:
                        "Ephemeral: individual invoices, payment dates, and "
                        "accounting line items.",
             "gtm": "Durable: commercial deal terms, the customer and offer a "
-                   "deal binds, and the profile of customers the offers target. "
-                   "Ephemeral: meeting scheduling, call notes, and pipeline "
-                   "mechanics.",
+                   "deal binds, the profile of customers the offers target, "
+                   "and the external System-of-Record mapping boundary — "
+                   "Accounts map to product-strategy:customer, Opportunities / "
+                   "Deals map to gtm:deal, segments / lists map to "
+                   "product-strategy:customerSegment or gtm:icp, and material "
+                   "named stakeholders map to core:naturalPerson / core:role, "
+                   "all linked via externalIds. Ephemeral: meeting scheduling, "
+                   "call notes, pipeline mechanics, and bulk individual "
+                   "end-users / leads / contact rows — those stay in external "
+                   "systems of record and are referenced only via :Source "
+                   "provenance anchors and Indicator readings.",
             "marketing": "Durable: campaign strategy — which "
                           "campaigns/channels/audiences are being pursued and "
                           "why, the positioning decisions, the reasoning, the "
-                          "actual content pieces (they ARE the product), and "
-                          "the metric snapshots showing whether a strategy is "
-                          "working. Ephemeral: publishing mechanics, "
-                          "scheduling logistics.",
+                          "actual content pieces (they ARE the product), the "
+                          "metric snapshots showing whether a strategy is "
+                          "working, and the external System-of-Record mapping "
+                          "boundary — audience segments map to "
+                          "marketing:audience or product-strategy:customerSegment, "
+                          "material commercial parties map to "
+                          "product-strategy:customer, and material named "
+                          "stakeholders map to core:naturalPerson / core:role, "
+                          "all linked via externalIds. Ephemeral: publishing "
+                          "mechanics, scheduling logistics, and bulk individual "
+                          "end-users / leads / contact rows — those stay in "
+                          "external systems of record and are referenced only "
+                          "via :Source provenance anchors and Indicator readings.",
             "pm": "Durable: plan/goal/target state — what was decided, what's "
                    "committed, the reasoning, and milestone outcomes. "
                    "Ephemeral: card/board status, sprint burndown, assignment "
@@ -4439,8 +4456,21 @@ def _hand_built_master() -> dict:
                                  "each step, and the reasoning (what supports, "
                                  "undermines, tempers each choice). A customer "
                                  "/ competitor / market fact is durable if it "
-                                 "changes a decision. Ephemeral: ticket status, "
-                                 "sprint mechanics, meeting logistics.",
+                                 "changes a decision, along with the external "
+                                 "System-of-Record mapping boundary — level-1 "
+                                 "market / demand groupings map to "
+                                 "product-strategy:customerSegment or "
+                                 "product-strategy:market, level-2 Accounts / "
+                                 "Companies map to product-strategy:customer, "
+                                 "Deals / Opportunities map to gtm:deal, and "
+                                 "material named stakeholders map to "
+                                 "core:naturalPerson / core:role, all linked "
+                                 "via externalIds. Ephemeral: ticket status, "
+                                 "sprint mechanics, meeting logistics, and bulk "
+                                 "individual end-users / leads / contact rows "
+                                 "— those stay in external systems of record "
+                                 "and are referenced only via :Source "
+                                 "provenance anchors and Indicator readings.",
             "venture": "Durable: the current position of each stake, "
                        "programme, asset, funding agreement, tranche, condition "
                        "and action item; the reason it is where it is; which "

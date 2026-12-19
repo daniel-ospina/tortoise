@@ -46,6 +46,11 @@ ontology:
     prefLabel: Audience
     definition: The group of people a campaign targets
     scopeNote: Target audience segment in core:objectTypes; related to product-strategy:customerSegment.
+      A level-1 market / demand grouping that an external System-of-Record list or segment maps onto;
+      bulk individual end-users, contacts, and leads stay in external systems of record and are never
+      materialized as individual nodes here — they are referenced at the aggregate level via :Source
+      provenance anchors and :Event -> aboutObject -> :Indicator readings, while epistemically material
+      named stakeholders map to core:naturalPerson / core:role (:Subject) linked via externalIds.
     broader:
     - core:Object
     related:
@@ -212,8 +217,12 @@ ontology:
     enforcement: warn
   memory_granularity: 'Durable: campaign strategy — which campaigns/channels/audiences are being pursued
     and why, the positioning decisions, the reasoning, the actual content pieces (they ARE the product),
-    and the metric snapshots showing whether a strategy is working. Ephemeral: publishing mechanics, scheduling
-    logistics.'
+    the metric snapshots showing whether a strategy is working, and the external System-of-Record mapping
+    boundary — audience segments map to marketing:audience or product-strategy:customerSegment, material
+    commercial parties map to product-strategy:customer, and material named stakeholders map to
+    core:naturalPerson / core:role, all linked via externalIds. Ephemeral: publishing mechanics, scheduling
+    logistics, and bulk individual end-users / leads / contact rows — those stay in external systems of
+    record and are referenced only via :Source provenance anchors and Indicator readings.'
 connectors: []
 tools: []
 depends_on:
