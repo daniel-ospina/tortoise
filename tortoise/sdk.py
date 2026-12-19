@@ -22306,7 +22306,9 @@ class TortoiseSDK:
                     recorded_ts: str | None = None,
                     _skos_inferred: list[str] | None = None,
                     record_sink: list | None = None,
-                    write_sink: list | None = None, **extra) -> bool | None:
+                    write_sink: list | None = None,
+                    _on_commit: Callable[[], None] | None = None,
+                    **extra) -> bool | None:
         """Unified event emission: JSONL rebuild log (#548) + graph event store (#432).
 
         Both stores are best-effort — failures log and continue (never crash
@@ -22579,6 +22581,9 @@ class TortoiseSDK:
             # signal, which is why it is counted rather than left silent (the
             # journal-less lane is a supported shape: `tortoise/config.py`).
             self._record_write_without_journal(type_)
+            if _on_commit is not None:
+                with contextlib.suppress(Exception):
+                    _on_commit()
             return None
         from .ids import ulid, now_iso  # noqa: I001
         event: dict = {
@@ -22763,7 +22768,8 @@ class TortoiseSDK:
                 tenant=self._record_tenant,
                 record_sink=_effective_rs,
                 project=self._write_record_projection,
-                scope_label="sdk._emit_event")
+                scope_label="sdk._emit_event",
+                on_commit=_on_commit)
         except Exception as exc:
             # The graph mutation already succeeded — a log-write failure must
             # not crash the caller or pretend the write failed. Rebuild parity
@@ -22811,6 +22817,9 @@ class TortoiseSDK:
             # #7951 review I3: the PER-CALL outcome. A caller gating a fold on
             # "committed?" must read THIS, not the shared counter above, whose
             # before/after delta can be moved by another thread's failure.
+            if _on_commit is not None:
+                with contextlib.suppress(Exception):
+                    _on_commit()
             return False
         # ── the Postgres record (#9188, epic #7879) ────────────────
         # #13331: the record write and the `record_sink` hand-off now happen
@@ -23157,7 +23166,9 @@ class TortoiseSDK:
 
     def _journal_entity_event(self, event: dict, *,
                               _skos_inferred: list[str] | None = None,
-                              recorded_ts: str | None = None) -> bool | None:
+                              recorded_ts: str | None = None,
+                              _on_commit: Callable[[], None] | None = None
+                              ) -> bool | None:
         """Append a canonical entity record to the journal (the WRITE half).
 
         The emission half of :meth:`_apply_and_journal`; split out so a
@@ -23200,7 +23211,7 @@ class TortoiseSDK:
         # hand the instant over explicitly rather than expect it to travel.
         return self._emit_event(
             type_, id=id_, recorded_ts=recorded_ts, _skos_inferred=_skos_inferred,
-            **_journal_record_payload(event))
+            _on_commit=_on_commit, **_journal_record_payload(event))
 
     # ⛔ ONE ENCODE PER WRITE (#13447): the record write and the fold below both
     # encode this row's text; the decorator binds one memo across the pair, so the
@@ -23718,7 +23729,7 @@ class TortoiseSDK:
         create — and the caller's idempotent MERGE. A distributed lock is not
         claimed.
         """
-        from .dedup_service import claim_write_lock
+        from .dedup_service import claim_prepare_lock, claim_write_lock
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
         if not _folds:
@@ -23729,65 +23740,93 @@ class TortoiseSDK:
                 credibility=credibility, claim_class=claim_class, **props)
         _identity = str(
             props.get("id") or props.get("key") or _content_hash(content))
-        _pre_resolved_tags: tuple[dict, list[dict]] | None = None
-        _raw_tags = props.get("tags")
-        if _raw_tags is None and isinstance(props.get("props"), dict):
-            _raw_tags = props["props"].get("tags")
-        if (
-            isinstance(_raw_tags, (list, tuple))
-            and any(
-                isinstance(t, (str, int, float, bool)) and str(t).strip()
-                for t in _raw_tags
-            )
-            and isinstance(kind, str)
-            and isinstance(content, str)
-        ):
-            _refuse_invisible_kind("pointKind", kind, door="create_point")
-            self._refuse_unapproved_kind("pointKind", kind)
-            _pre_resolved_tags = self._resolve_tags_for_sync(
-                self._get_proj(), _raw_tags,
-            )
+        _graph_key = str(getattr(self, "_graph_name", "") or "")
         # #16804: a Point's truth-vector encode is UNBOUNDED by design (#5004)
-        # and can wait on the embedder/write-lane for seconds; compute it
-        # BEFORE taking `claim_write_lock` so the check-then-create critical
-        # section is never held across that slow I/O.
-        _pre_embedding: object = _PRECOMPUTE_UNSET
-        _pre_embedding_text: object = _PRECOMPUTE_UNSET
-        if "embedding" not in props:
-            _pre_embedding_text = None
-            try:
-                from . import embed_compose as _embed_compose
-                if _embed_compose.compose_enabled():
-                    _composed = _embed_compose.compose_embedding_text(
-                        props.get("quote"), content=content)
-                    if _composed != content:
-                        _pre_embedding_text = _composed
-            except Exception:  # noqa: BLE001, RUF100 — composition is optional
+        # and can wait on the embedder/write-lane for seconds; it must run
+        # OUTSIDE `claim_write_lock` so the check-then-create critical section
+        # is not held across that slow I/O. #16804 review: it must also NOT run
+        # on a dedup/key hit (the vector would be discarded), and the dedup
+        # resolution must happen ONCE per create (#16700 pins that). So:
+        #   * `claim_prepare_lock` serialises same-identity peers across the
+        #     prepare window (resolution + encode + create) while leaving
+        #     unrelated claims free — that is what makes releasing the claim
+        #     lock for the encode safe;
+        #   * the exact/key resolution runs ONCE here (under the claim lock) and
+        #     is handed to `_create_point_locked`, which skips its own call;
+        #   * the encode only runs when that resolution did not hit.
+        with claim_prepare_lock(_graph_key, kind, _identity):
+            _pre_resolved_tags: tuple[dict, list[dict]] | None = None
+            _raw_tags = props.get("tags")
+            if _raw_tags is None and isinstance(props.get("props"), dict):
+                _raw_tags = props["props"].get("tags")
+            if (
+                isinstance(_raw_tags, (list, tuple))
+                and any(
+                    isinstance(t, (str, int, float, bool)) and str(t).strip()
+                    for t in _raw_tags
+                )
+                and isinstance(kind, str)
+                and isinstance(content, str)
+            ):
+                _refuse_invisible_kind("pointKind", kind, door="create_point")
+                self._refuse_unapproved_kind("pointKind", kind)
+                _pre_resolved_tags = self._resolve_tags_for_sync(
+                    self._get_proj(), _raw_tags,
+                )
+            _supplied_key = props.get("key")
+            _has_key = (isinstance(_supplied_key, str)
+                        and bool(_supplied_key.strip()))
+            with claim_write_lock(_graph_key, kind, _identity):
+                _pre_existing_id, _pre_key_hits = self._resolve_dedup_hit(
+                    content, pointKind=kind,
+                    key=_supplied_key if _has_key else None)
+            _likely_dedup = bool(_pre_existing_id)
+            if _likely_dedup:
+                _pre_explicit_id = props.get("id")
+                if (_pre_explicit_id is not None
+                        and _pre_existing_id != _pre_explicit_id
+                        and "dedup" not in props):
+                    _likely_dedup = False
+            _pre_embedding: object = _PRECOMPUTE_UNSET
+            _pre_embedding_text: object = _PRECOMPUTE_UNSET
+            if "embedding" not in props and not _likely_dedup:
                 _pre_embedding_text = None
-            _pre_embedding = None
-            try:
-                from .embeddings import encode_for_row
-                _pre_embedding = encode_for_row(
-                    _pre_embedding_text if _pre_embedding_text is not None
-                    else content,
-                    self._get_proj().required_embedding_dim)
-            except Exception:
-                pass  # Graceful — embedding is optional
-        with claim_write_lock(
-                str(getattr(self, "_graph_name", "") or ""), kind, _identity):
-            if _pre_resolved_tags is not None:
+                try:
+                    from . import embed_compose as _embed_compose
+                    if _embed_compose.compose_enabled():
+                        _composed = _embed_compose.compose_embedding_text(
+                            props.get("quote"), content=content)
+                        if _composed != content:
+                            _pre_embedding_text = _composed
+                except Exception:  # noqa: BLE001, RUF100 — composition is optional
+                    _pre_embedding_text = None
+                _pre_embedding = None
+                try:
+                    from .embeddings import encode_for_row
+                    _pre_embedding = encode_for_row(
+                        _pre_embedding_text if _pre_embedding_text is not None
+                        else content,
+                        self._get_proj().required_embedding_dim)
+                except Exception:
+                    pass  # Graceful — embedding is optional
+            with claim_write_lock(_graph_key, kind, _identity):
+                if _pre_resolved_tags is not None:
+                    return self._create_point_locked(
+                        kind, content, is_episodic=is_episodic,
+                        credibility=credibility, claim_class=claim_class,
+                        _pre_resolved_tags=_pre_resolved_tags,
+                        _pre_dedup_existing_id=_pre_existing_id,
+                        _pre_dedup_key_hits=_pre_key_hits,
+                        _precomputed_embedding=_pre_embedding,
+                        _precomputed_embedding_text=_pre_embedding_text,
+                        **props)
                 return self._create_point_locked(
                     kind, content, is_episodic=is_episodic,
                     credibility=credibility, claim_class=claim_class,
-                    _pre_resolved_tags=_pre_resolved_tags,
+                    _pre_dedup_existing_id=_pre_existing_id,
+                    _pre_dedup_key_hits=_pre_key_hits,
                     _precomputed_embedding=_pre_embedding,
-                    _precomputed_embedding_text=_pre_embedding_text,
-                    **props)
-            return self._create_point_locked(
-                kind, content, is_episodic=is_episodic,
-                credibility=credibility, claim_class=claim_class,
-                _precomputed_embedding=_pre_embedding,
-                _precomputed_embedding_text=_pre_embedding_text, **props)
+                    _precomputed_embedding_text=_pre_embedding_text, **props)
 
     def _create_point_locked(self, kind: str, content: str, *,
                              is_episodic: bool | None = None,
@@ -23796,6 +23835,8 @@ class TortoiseSDK:
                              _pre_resolved_tags: tuple[dict, list[dict]] | None = None,
                              _precomputed_embedding: object = _PRECOMPUTE_UNSET,
                              _precomputed_embedding_text: object = _PRECOMPUTE_UNSET,
+                             _pre_dedup_existing_id: object = _PRECOMPUTE_UNSET,
+                             _pre_dedup_key_hits: object = _PRECOMPUTE_UNSET,
                              **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -24321,9 +24362,17 @@ class TortoiseSDK:
             _supplied_key = props.get("key")
             _has_key = (isinstance(_supplied_key, str)
                         and bool(_supplied_key.strip()))
-            existing_id, _key_hits = self._resolve_dedup_hit(
-                content, pointKind=kind,
-                key=_supplied_key if _has_key else None)
+            if _pre_dedup_existing_id is not _PRECOMPUTE_UNSET:
+                # #16804 review: resolved ONCE by `_create_point` (so a dedup
+                # hit skips the embedding encode and #16700's single-resolution
+                # contract holds). Use that answer instead of scanning again.
+                existing_id = _pre_dedup_existing_id
+                _key_hits = ([] if _pre_dedup_key_hits is _PRECOMPUTE_UNSET
+                             else _pre_dedup_key_hits)
+            else:
+                existing_id, _key_hits = self._resolve_dedup_hit(
+                    content, pointKind=kind,
+                    key=_supplied_key if _has_key else None)
             # ⛔ #15700 — A CALLER-SUPPLIED `id` IS AN ADDRESS, and the DEFAULT
             # dedup does not outrank it. An IMPLICIT fold here RETURNS a different
             # node than the caller named: the reply's id is the survivor's, the
@@ -69705,11 +69754,24 @@ class TortoiseSDK:
                 with self._record_tenant_scope(), _live_write_scope("create_entity"):
                     apply_result = proj.apply(
                         {**event, "_skos_inferred": inferred} if inferred else event)
-                # #16804: the graph fold has made the holder visible — release
-                # the per-(label,name) create lock BEFORE the slow journal /
-                # Postgres-record write below, so a capture worker parked in
-                # record I/O cannot serialize an interactive write behind it.
-                if _release_entity_lock is not None:
+                # #16804 review: when this call journals an Object/Subject
+                # registration, the per-(label,name) create lock must stay held
+                # until that journal APPEND (the truth commit point) so journal
+                # order matches graph-fold order — otherwise a later re-mention
+                # can append first and `derived = replay(journal)` diverges
+                # (createdAt coalesce / last-wins props). The append callback
+                # (`_on_commit` -> `live_write.write`) releases the lock right
+                # after the append, BEFORE the slow record projection, so a
+                # capture worker parked in record I/O still cannot serialize an
+                # interactive write. With no journal emission the fold is the
+                # last ordering point, so release now as before.
+                _release_on_journal = (
+                    _release_entity_lock is not None
+                    and not _strict_pre_emitted
+                    and ((label == "Object" and _journal_object_registration)
+                         or (label == "Subject"
+                             and _journal_subject_registration)))
+                if _release_entity_lock is not None and not _release_on_journal:
                     _release_entity_lock()
                 if getattr(proj, "_type_schemes_seeded", False):
                     self._type_schemes_seeded = True
@@ -69744,12 +69806,16 @@ class TortoiseSDK:
                     self._emit_event(
                         event["type"],
                         id=event["id"], _skos_inferred=inferred,
+                        _on_commit=(_release_entity_lock
+                                    if _release_on_journal else None),
                         **_journal_record_payload(event),
                     )
                 if label == "Subject" and _journal_subject_registration and not _strict_pre_emitted:
                     self._emit_event(
                         event["type"],
                         id=event["id"], _skos_inferred=inferred,
+                        _on_commit=(_release_entity_lock
+                                    if _release_on_journal else None),
                         **_journal_record_payload(event),
                     )
                 canonical_id = id_val
@@ -75141,10 +75207,6 @@ class TortoiseSDK:
                 _scope_denial is not None
                 or self._has_unprojected_jsonl_writes()
                 or self._pg_record_scope() is not None)
-            _pre_rec_sid = None
-            if _need_rec_lookup and _scope_denial is None and _server_id is None:
-                _pre_rec_sid = self._lookup_entity_id_by_name_in_record(
-                    "Subject", name)
             with derived_embedding.write_scope("create_entity"):
                 if _scope_denial is None and "embedding" not in props:
                     try:
@@ -75167,11 +75229,15 @@ class TortoiseSDK:
                             "Subject", name, explicit_id=_server_id))
                     if (_subject_created and _server_id is None
                             and _need_rec_lookup):
-                        if _scope_denial is not None:
-                            _rec_sid = self._lookup_entity_id_by_name_in_record(
-                                "Subject", name)
-                        else:
-                            _rec_sid = _pre_rec_sid
+                        # #16804 review: the record truth-store lookup stays
+                        # INSIDE the lock (as before this PR): a pre-lock lookup
+                        # missed a same-name row a concurrent cache-fold-denial
+                        # writer committed between the lookup and lock
+                        # acquisition, so a second id could be minted for one
+                        # name. Asking here also stops paying the lookup on every
+                        # create that resolves to an existing holder.
+                        _rec_sid = self._lookup_entity_id_by_name_in_record(
+                            "Subject", name)
                         if _rec_sid:
                             _subject_id = _rec_sid
                             _subject_created = False
@@ -75287,10 +75353,6 @@ class TortoiseSDK:
                 _scope_denial is not None
                 or self._has_unprojected_jsonl_writes()
                 or self._pg_record_scope() is not None)
-            _pre_rec_oid = None
-            if _need_rec_lookup and _scope_denial is None and _server_id is None:
-                _pre_rec_oid = self._lookup_entity_id_by_name_in_record(
-                    "Object", name)
             with derived_embedding.write_scope("create_entity"):
                 if _scope_denial is None and "embedding" not in props:
                     try:
@@ -75313,11 +75375,12 @@ class TortoiseSDK:
                         explicit_id=_server_id)
                     if (_obj_created and _server_id is None
                             and _need_rec_lookup):
-                        if _scope_denial is not None:
-                            _rec_oid = self._lookup_entity_id_by_name_in_record(
-                                "Object", name)
-                        else:
-                            _rec_oid = _pre_rec_oid
+                        # #16804 review: keep the record truth-store lookup
+                        # INSIDE the lock (see the Subject arm's note) so a
+                        # concurrent denial-scope same-name create cannot race
+                        # a stale pre-lock miss into a duplicate name holder.
+                        _rec_oid = self._lookup_entity_id_by_name_in_record(
+                            "Object", name)
                         if _rec_oid:
                             _obj_target = _rec_oid
                             _obj_created = False

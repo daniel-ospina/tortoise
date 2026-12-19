@@ -5234,6 +5234,19 @@ def write_offload_timeout_s() -> float:
     """#16804: the interactive write lane's wait bound, resolved at call time."""
     return CONTROL_PLANE_WRITE_TIMEOUT_S
 
+#: #16804 review: the audit write's AWAIT bound on the dedicated audit pool.
+#: MUST sit BELOW ``mcp_auth._TRANSPORT_WAIT_BOUND_S`` (10 s) so a slow/wedged
+#: audit worker produces a legible warning before the transport cancels the
+#: request — the audit runs AFTER the mutation committed, so a 504 there is a
+#: false failure for a write that landed. DELIVERY-preserving: the bound
+#: abandons only the await; the submitted audit append keeps running.
+CONTROL_PLANE_AUDIT_TIMEOUT_S = 8.0
+
+
+def audit_offload_timeout_s() -> float:
+    """#16804: the audit lane's wait bound, resolved at call time."""
+    return CONTROL_PLANE_AUDIT_TIMEOUT_S
+
 #: #10602: the read lane's WAIT BOUND — the whole point of owning the lane.
 #:
 #: A submitted read spends its bound QUEUED OR RUNNING (``_await_future`` starts

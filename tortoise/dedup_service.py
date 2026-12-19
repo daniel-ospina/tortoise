@@ -102,6 +102,7 @@ __all__ = [
     "apply_document_fingerprint_hit",
     "canonical_fold",
     "check_document_fingerprint",
+    "claim_prepare_lock",
     "claim_write_lock",
     "compute_extraction_fingerprint",
     "entity_identity_key",
@@ -947,6 +948,40 @@ def claim_write_lock(graph_key: str = "", point_kind: str = "",
     stripe = _LOCKS[hash(key) % _LOCK_STRIPES]
     with stripe:
         yield
+
+
+#: Process-local per-identity "prepare" reservations (#16804 review). The
+#: check-then-create lock (`claim_write_lock`) must cover the dedup resolution
+#: and the fold, but a slow embedding encode has to run OUTSIDE it. Without a
+#: reservation, releasing the claim lock for the encode lets a peer on the same
+#: identity resolve a miss and create a duplicate. This set serialises only the
+#: same identity's prepare window (other identities never wait), and is cleaned
+#: up in `finally` (no per-content-hash object leaks).
+_PREP_COND = threading.Condition()
+_PREP_IN_FLIGHT: set[str] = set()
+
+
+@contextlib.contextmanager
+def claim_prepare_lock(graph_key: str = "", point_kind: str = "",
+                       identity: str = "") -> Iterator[None]:
+    """Serialize the prepare window (dedup resolution + encode) for ONE claim.
+
+    Held ACROSS the slow embedding encode so same-identity peers wait until the
+    creator has resolved/encoded/created, while unrelated claims are unaffected.
+    The inner `claim_write_lock` still guards the check-then-create critical
+    section itself (and remains the lock the write door is pinned to enter).
+    """
+    key = f"{graph_key}\x00{point_kind}\x00{identity}"
+    with _PREP_COND:
+        while key in _PREP_IN_FLIGHT:
+            _PREP_COND.wait(timeout=30.0)
+        _PREP_IN_FLIGHT.add(key)
+    try:
+        yield
+    finally:
+        with _PREP_COND:
+            _PREP_IN_FLIGHT.discard(key)
+            _PREP_COND.notify_all()
 
 
 # ── Rung 0 — the document fingerprint fast-path ────────────────────────────

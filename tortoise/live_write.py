@@ -590,6 +590,7 @@ def write(event: Mapping[str, Any], *,
           record_sink: list | None = None,
           project: Project | None = None,
           scope_label: str = "live_write.write",
+          on_commit: Callable[[], None] | None = None,
           ) -> LiveWrite:
     """Append the journal record, project it into the record, then fold the cache.
 
@@ -704,6 +705,28 @@ def write(event: Mapping[str, Any], *,
             raise
     _record_stage("live_append", _append_t0,
                   outcome="skipped" if journal_skipped else "ok")
+
+    # #16804 review: an OPTIONAL ordering callback fired at the TRUTH COMMIT
+    # POINT — right after the journal append on the append arm, and after the
+    # record attempt on the record-only arm (#14002, where the counter owns the
+    # ordinal). The SDK's `create_entity` uses it to release the per-(label,
+    # name) create lock as soon as ordering is fixed, BEFORE the slow record
+    # projection runs, so journal order still matches graph-fold order while a
+    # capture worker parked in record I/O cannot serialize an interactive write.
+    _commit_fired = False
+
+    def _fire_on_commit() -> None:
+        nonlocal _commit_fired
+        if _commit_fired or on_commit is None:
+            return
+        _commit_fired = True
+        try:
+            on_commit()
+        except Exception:
+            LOGGER.exception("live_write: on_commit callback raised")
+
+    if not journal_skipped:
+        _fire_on_commit()
 
     # ── 2. THE RECORD, on ONE transaction, after the append. ───────────────
     deferred = False
@@ -827,6 +850,10 @@ def write(event: Mapping[str, Any], *,
         raised = True
     else:
         raised = False
+    finally:
+        # Delivery-preserving for the record-only arm: the lock is released
+        # once the record attempt has run/submitted, whether or not it raised.
+        _fire_on_commit()
 
     refusal = None if outcome is None else getattr(outcome, "refusal", None)
     # `record is None` = UNARMED: nothing claimed the write, nothing lost. The

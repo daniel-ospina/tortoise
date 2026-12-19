@@ -172,6 +172,7 @@ from tortoise.monitoring import (  # #2850/2953 liveness-readiness decouple
     ControlPlaneOffloadError,
     HealthProbe,
     _ContextNotReproduced,  # #10612: …and the callable provably did not run
+    audit_offload_timeout_s,
     confine_context,  # #10612: re-entry-proof contextvar confinement
     event_retention_interval,
     graph_offload_timeout_s,
@@ -10441,7 +10442,13 @@ async def _async_audit(
     if _rec_ctx is not None:
         detail = dict(detail or {})
         detail["recorded_by"] = _rec_ctx.to_dict()
-    await _run_off_loop(
+    # #16804 review: a 2-worker pool awaited with NO bound turns a slow/wedged
+    # audit sink (AuditLogger sleeps a reconnect backoff of up to 30 s on a PG
+    # failure) into a post-commit 504 on every audited route. Bound the AWAIT
+    # below the 10 s transport bound and keep delivery: `shield` leaves the
+    # submitted append running when the bound expires, and the done callback
+    # retrieves/logs its eventual outcome.
+    _audit_task = asyncio.ensure_future(_run_off_loop(
         _AUDIT_EXECUTOR,
         _audit_logger.append,
         org_id=org_id,
@@ -10452,7 +10459,36 @@ async def _async_audit(
         ip_address=ip,
         user_agent=ua,
         detail=detail,
-    )
+    ))
+    _audit_reported = {"value": False}
+
+    def _consume_audit(done) -> None:
+        if done.cancelled():
+            return
+        exc = done.exception()
+        if exc is not None and not _audit_reported["value"]:
+            _logger.warning(
+                "audit write failed in worker for org=%s op=%s: %s",
+                org_id, operation, exc,
+            )
+
+    _audit_task.add_done_callback(_consume_audit)
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(_audit_task), timeout=audit_offload_timeout_s())
+    except TimeoutError:
+        _audit_reported["value"] = True
+        _logger.warning(
+            "audit write still running past %.1fs for org=%s op=%s — "
+            "continues in the background",
+            audit_offload_timeout_s(), org_id, operation,
+        )
+    except Exception as exc:
+        _audit_reported["value"] = True
+        _logger.warning(
+            "audit write failed for org=%s op=%s: %s",
+            org_id, operation, exc,
+        )
 
 
 # ── Per-org Event Log (tenant replay surface, #692) ────────────

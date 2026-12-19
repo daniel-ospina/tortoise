@@ -864,21 +864,23 @@ def test_interactive_mcp_writes_complete_under_capture_saturation(
         for _ in range(executor._max_workers):
             parked.append(executor.submit(release_capture.wait))
 
-    # 2) A capture worker stalled in SLOW RECORD WRITE while creating the SAME
-    #    Object name (pre-fix: entity_create_lock held across _emit_event).
+    # 2) A capture worker stalled in SLOW RECORD PROJECTION while creating the
+    #    SAME Object name. The per-(label,name) lock is held through the journal
+    #    append (truth commit point) and released BEFORE the slow record write,
+    #    so the interactive create must not wait for that record I/O.
     capture_in_emit = threading.Event()
     release_capture_emit = threading.Event()
-    real_emit = sdk._emit_event
+    real_record_write = sdk._write_record_projection
     capture_ident: list[int] = []
 
-    def _slow_emit(type_, *args, **kwargs):
+    def _slow_record_write(record, seq, *args, **kwargs):
         if (threading.get_ident() in capture_ident
-                and type_ == "ObjectRegistered"):
+                and record.get("type") == "ObjectRegistered"):
             capture_in_emit.set()
             release_capture_emit.wait(30)
-        return real_emit(type_, *args, **kwargs)
+        return real_record_write(record, seq, *args, **kwargs)
 
-    monkeypatch.setattr(sdk, "_emit_event", _slow_emit)
+    monkeypatch.setattr(sdk, "_write_record_projection", _slow_record_write)
 
     def _capture_object_create():
         capture_ident.append(threading.get_ident())
@@ -1381,3 +1383,65 @@ def test_commit_session_runs_off_capture_and_default_executors(
                 ex.shutdown(wait=True)
 
     asyncio.run(_run())
+
+
+
+def test_create_point_dedup_hit_does_not_reencode_embedding(tmp_path, monkeypatch):
+    """#16804 review: a dedup/key hit must not pay a real embedding encode (and
+    meter it) before the dedup resolution returns the existing Point."""
+    calls: list[int] = []
+
+    def _count_encode(text, *a, **kw):
+        calls.append(1)
+        return [0.25] * 8
+
+    import tortoise.embeddings as embeddings
+    monkeypatch.setattr(embeddings, "encode_for_row", _count_encode)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "dedup-embed.db"))
+    try:
+        p1 = sdk._create_point("statement", "dedup embedding point")
+        assert calls, "the fresh create never encoded its truth vector"
+        after_first = len(calls)
+        p2 = sdk._create_point("statement", "dedup embedding point")
+        assert p2["id"] == p1["id"]
+        assert len(calls) == after_first, (
+            "a dedup hit re-encoded/metred an embedding whose vector is discarded"
+        )
+    finally:
+        sdk.close()
+
+
+def test_async_audit_bound_returns_while_slow_append_continues(monkeypatch):
+    """#16804 review: a slow/wedged audit append must not hold a committed route
+    past the transport wait bound; the submitted audit still completes."""
+    assert hosted_api.audit_offload_timeout_s() < mcp_auth._TRANSPORT_WAIT_BOUND_S
+    monkeypatch.setattr(hosted_api, "audit_offload_timeout_s", lambda: 0.05)
+    gate = threading.Event()
+    appended: list[dict] = []
+
+    def _append(**kw):
+        gate.wait(5.0)
+        appended.append(kw)
+
+    monkeypatch.setattr(hosted_api._audit_logger, "append", _append)
+    fake_req = SimpleNamespace(
+        state=SimpleNamespace(client_ip="127.0.0.1"),
+        headers={"user-agent": "test-16804"}, client=None)
+
+    async def _run():
+        await asyncio.wait_for(
+            hosted_api._async_audit(
+                fake_req, "org_16804", "audit_bound_test"),
+            timeout=2.0)
+        assert not appended, "the bound returned before the blocked append"
+
+    try:
+        asyncio.run(_run())
+        gate.set()
+        for _ in range(100):
+            if appended:
+                break
+            time.sleep(0.02)
+        assert len(appended) == 1, "the slow audit append was dropped at the bound"
+    finally:
+        gate.set()
