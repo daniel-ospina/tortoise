@@ -32392,6 +32392,18 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                             raise _task_exc from None
                     _joined = _NO_JOIN
                 except asyncio.CancelledError:
+                    # `shield` mirrors the INNER task's cancellation here too, so
+                    # a cancelled extraction task (the pre-submit slot deadline,
+                    # #16893) is NOT a request disconnect: read it as the
+                    # deadline failure instead of re-raising a cancellation the
+                    # request never asked for (no response would be sent).
+                    _cur = asyncio.current_task()
+                    if (task.cancelled() and _cur is not None
+                            and _cur.cancelling() <= 0):
+                        raise TimeoutError(
+                            "capture task was cancelled before reaching "
+                            "extraction (pre-submit slot deadline, #16893)"
+                        ) from None
                     # The REQUEST went away mid-join. Cancel the extraction
                     # coroutine so it cannot submit further status writes; the
                     # attempt's completion boundary waits for its tracked writes

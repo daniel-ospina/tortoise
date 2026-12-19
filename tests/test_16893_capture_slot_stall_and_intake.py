@@ -689,3 +689,46 @@ def test_stalled_vocab_compile_deferred_capture_propagates_timeout(
         asyncio.run(_run())
     finally:
         _release_parked(pool, gate, blocker)
+
+
+def test_pre_submit_deadline_inside_grace_join_is_not_a_client_disconnect(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#16899 R3 review P2: `_expire_pre_submit` cancels the extraction task when
+    the pre-submit deadline elapses. While the request is still inside the
+    `_grace` join, `asyncio.shield` surfaces that INNER cancellation as
+    `CancelledError` — it must not be read as "the REQUEST went away" (that arm
+    re-raises, the request task ends cancelled and NO response is sent). It
+    surfaces as `TimeoutError`, like the other deadline arms."""
+    _install_pre_vocab_stubs(monkeypatch)
+    monkeypatch.setenv("TORTOISE_CAPTURE_WORKER_DEADLINE_S", "0.05")
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 2.0)
+    session_key = "org_16893:deferred:sess_pre_submit_grace"
+    ha._CAPTURE_SESSIONS.pop(session_key, None)
+    baseline = ha._capture_in_flight_count()
+    pool, gate, blocker = _park_capture_executor(monkeypatch)
+
+    async def _run() -> None:
+        slot = ha._reserve_capture_slot(session_key)
+        assert ha._capture_in_flight_count() == baseline + 1
+        try:
+            with pytest.raises(TimeoutError):
+                await ha._capture_session_impl(
+                    _body(4), object(), _org_16893(), slot=slot, state={})
+        finally:
+            slot.release()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if (ha._capture_in_flight_count() == baseline
+                    and session_key not in ha._CAPTURE_SESSIONS):
+                break
+            await asyncio.sleep(0.01)
+        assert ha._capture_in_flight_count() == baseline, (
+            "pre-submit deadline inside the grace join pinned the capture slot")
+        assert session_key not in ha._CAPTURE_SESSIONS, (
+            "pre-submit deadline inside the grace join pinned the session key")
+
+    try:
+        asyncio.run(_run())
+    finally:
+        _release_parked(pool, gate, blocker)
