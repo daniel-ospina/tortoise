@@ -173,6 +173,42 @@ def test_record_served_entity_door_grades_the_answer_label_set(
     assert plain.get("servedFrom") == "record", plain
 
 
+def test_record_served_entity_withholds_a_source_rows_payload(
+        tmp_path, monkeypatch):
+    """A record-served `:Source` row withholds `text` while keeping declared fields.
+
+    Source is not in today's served union (its parity is still open), so the
+    union is widened for this arm; the real `serve_entity` record read,
+    `ServedAnswer.labels` and the SDK grading all run end-to-end. The label set
+    is what makes the difference — deleting the grading publishes `text`.
+    """
+    from tests.test_13093_entity_door import TENANT, _opener, _TableConn
+
+    monkeypatch.setenv(rs.RECORD_SERVE_ENV, rs.MODE_PREFER)
+    monkeypatch.setattr(
+        rs, "ENTITY_UNION_LABELS",
+        ("Point", "Subject", "Object", "Source"))
+    conn = _TableConn({"source": [{
+        "id": "src-14655",
+        "url": "https://example.test/src-14655",
+        "props": {"text": SECRET, "name": "SOURCE-14655"},
+    }]})
+    monkeypatch.setattr(rs, "open_record", _opener(conn))
+    sdk = _sdk(tmp_path)
+    sdk._record_tenant = TENANT
+    try:
+        out = sdk.get_entity("src-14655")
+    finally:
+        sdk.close()
+
+    assert out.get("id") == "src-14655", out
+    assert out.get("url") == "https://example.test/src-14655", out
+    assert out.get("servedFrom") == "record", out
+    assert out.get("fallbackReason") is None, out
+    assert "text" not in out, out
+    assert SECRET not in repr(out), out
+
+
 def test_serve_entity_carries_labels_internally_and_wire_shape_is_unchanged():
     """The record reader populates `labels`, and the wire helpers never emit it."""
     from tests.test_13093_entity_door import TENANT, _opener, _TableConn
