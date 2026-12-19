@@ -23839,9 +23839,12 @@ class TortoiseSDK:
         from .dedup_service import claim_write_lock
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
-        if not _folds:
+        if not _folds or not isinstance(content, str):
             # No check-then-create window: a journal kind or an explicit
             # `dedup=False` MINTS by definition, so nothing must be serialised.
+            # Non-str content is refused by `_create_point_locked`'s own
+            # `#9167` type check; it must reach that check before
+            # `_content_hash` derives the lock identity (#16023).
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class, **props)
