@@ -1,11 +1,13 @@
 ---
 title: "Fleet Orchestration, Worktree Reports, and JEV Decision Seam"
 type: engineering
-domain: developer-experience
+domain: platform
 doc_status: live
 created: 2026-12-19
 ownedBy: epistemic-team
 subjects.team: epistemic-team
+aboutSubjects: fleet orchestration, worktree report, dispatch delivery, JEV decision seam
+aboutObjects: "orchestrator MCP tools, tools/worktree_report.py, tools/cmux_dispatch.py, tortoise/s2_decision_seam.py, docs/architecture/S2-DECISION-SEAM.md"
 ---
 
 # Fleet Orchestration, Worktree Reports, and JEV Decision Seam
@@ -71,4 +73,4 @@ grep -rn 'JEV_MODEL =' ~/.pi/agent/scripts/turn-classify.py ~/.pi/agent/scripts/
 ```
 
 - **The model labels; calling code does only mechanics** — pre-filter, batching, thresholds, caching, fail-closed degradation. A caller may not let the model's probability *be* the verdict.
-- The previous use in `tools/collision_preflight.py` is deliberately gone (`#8175`): the claim gate now decides mechanically from the **holder** (`refs/claims` + pid liveness), never from comment prose; there is no `COLLISION_PREFLIGHT_JEV*` seam.
+- The previous use in `tools/collision_preflight.py` is deliberately gone (`#8175`): the claim gate now decides mechanically from the **holder** — the fleet board's (`tools/fleet_state.py`) mechanical attribution (branch slug, worktree path, the lane's own first user message) plus that lane's own `pid_alive` — never from comment prose; there is no `COLLISION_PREFLIGHT_JEV*` seam.

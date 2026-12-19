@@ -1,11 +1,13 @@
 ---
 title: "Testing Lanes, Disposable Tenants, and Write-Credential Preflight"
 type: engineering
-domain: developer-experience
+domain: platform
 doc_status: live
 created: 2026-12-19
 ownedBy: epistemic-team
 subjects.team: epistemic-team
+aboutSubjects: test lanes, disposable tenants, credential preflight, container lifetime
+aboutObjects: tools/test_lane.py, tools/scratch_tenant.py, tools/gh_write_preflight.py, #1647, #8180, #15446
 ---
 
 # Testing Lanes, Disposable Tenants, and Write-Credential Preflight
@@ -92,12 +94,14 @@ It proves the write by **doing** it: push the commit at `HEAD` onto a namespaced
 | `1` | `GH-WRITE-UNAVAILABLE(<reason>)` | Read the reason class below; the marker goes to stderr. |
 | `2` | — | argparse usage error, never a verdict. |
 
-`REASONS` is a **closed set of ten** tokens in three groups:
+`REASONS` is a **closed set of ten** tokens in three groups — plus one litter token (`delete-failed`) that reads like a refusal and is not:
 
 - **refusal — `push-refused`.** Only ONE of its causes is the credential: branch protection / a ruleset, no network, a transport failure, or a push that exited 0 without a ref update are NOT "re-mint the credential". Read the detail; if git reports protection evidence (`protected branch`, `policy prohibits`, `GH006`/`GH013`), re-run once with `--probe-ref-prefix <a namespace the ruleset allows>` before concluding read-only.
 - **NO VERDICT, re-run — never "read-only":** `push-unknown` (push did not complete), `internal-error` (probe itself failed), `remote-unreachable` (reachability read failed), `verify-mismatch` (push claimed success but `ls-remote` did not show the ref at our sha).
 - **environment, not the credential:** `git-absent`, `not-a-repo`, `no-remote`, `no-head`.
 - **`delete-failed` is litter, not capability** — the push already succeeded. A re-run mints a NEW ref; delete the survivor named as `PROBE REF SURVIVED on <remote>: refs/heads/<ref>` (`probe_ref` under `--json`), then re-run.
+
+⛔ **A probe killed by `SIGTERM`** (what a fleet watchdog sends) runs no cleanup, can leave the probe ref behind, and prints no verdict. After a killed run, check `git ls-remote <remote> 'refs/heads/<prefix>/*'` using the `--remote` and `--probe-ref-prefix` actually run (defaults `origin` / `gh-write-preflight`), and delete any survivor.
 
 ⛔ **What this proves — `Contents: write` and nothing else.** It does not probe `Issues: write` or `Pull requests: write` (a token can have `Contents` and lack the others, and a PR comment can 403 on a token whose contents half is fine). If the lane LANDS (comments evidence, closes constituents/issues), prove those surfaces by the operation itself. It also measures only `origin`'s push URL — not `remote.pushDefault` / `branch.<b>.pushRemote` — and a push target that consults no credential (local path, `file://`, `insteadOf` mirror) is UNMEASURED, not a PASS. A lane whose HEAD touches `.github/workflows/*` must read git's own error text (a missing `workflow` scope surfaces as `push-refused`).
 

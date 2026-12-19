@@ -1,11 +1,13 @@
 ---
 title: "agent-infra Setup and Farm-Drift Checks"
 type: engineering
-domain: developer-experience
+domain: platform
 doc_status: live
 created: 2026-12-19
 ownedBy: epistemic-team
 subjects.team: epistemic-team
+aboutSubjects: agent-infra setup, scripts symlink, farm drift, harness pin
+aboutObjects: tools/link_agent_infra_scripts.py, AGENTS.md, premise-labs/agent-infra
 ---
 
 # `agent-infra` Setup and Farm-Drift Checks
