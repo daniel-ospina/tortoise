@@ -510,6 +510,62 @@ def test_mention_only_proposal_in_recovered_relation_shapes_is_refused(
         assert _containment_edges(sdk) == set()
 
 
+def test_non_containment_predicate_over_hierarchy_kinds_is_gated(sdk, monkeypatch):
+    """A non-containment predicate cannot bypass the gate by riding a declared
+    containment HIERARCHY pair: `plan_relation_edges` re-predicates ANY verb on
+    `product -> feature` to `hasPart`, so mention-only prose must refuse it."""
+    proposal = [{"src": "Harbor", "dst": "Quickstart",
+                 "predicate": "dependsOn"}]
+    res = _capture_with(sdk, monkeypatch, _mention_only_embed(proposal),
+                        [{"role": "user", "content": MENTION_ONLY_TEXT}])
+    assert res.get("errors") == [], res.get("errors")
+    assert _containment_edges(sdk) == set()
+    rg = res["relation_grounding"]
+    assert rg["applied"] is True, rg
+    assert rg["containment_proposals"] == 1, rg
+    assert rg["containment_refused"] == 1, rg
+    assert rg["containment_kept"] == 0, rg
+    assert "not containment evidence" in rg["refused"][0]["reason"], rg
+    assert res["stats"]["relation_grounding_refused"] == 1, res["stats"]
+
+
+def test_grounded_non_containment_predicate_over_hierarchy_kinds_is_kept(
+        sdk, monkeypatch):
+    """The mirrored positive: a grounded containment sentence keeps the
+    hierarchy-pair proposal, which lands the declared `hasPart` edge."""
+    embed = _single_sentence_embed(
+        "Harbor contains Quickstart.",
+        [{"src": "Harbor", "dst": "Quickstart", "predicate": "related"}])
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user",
+                          "content": "Harbor contains Quickstart. "
+                                     "Harbor is the catalog product."}])
+    assert res.get("errors") == [], res.get("errors")
+    assert _containment_edges(sdk) == {("Harbor", "Quickstart")}
+    rg = res["relation_grounding"]
+    assert rg["containment_kept"] == 1, rg
+    assert rg["containment_refused"] == 0, rg
+
+
+def test_malformed_relations_are_not_counted_as_containment_proposals(
+        sdk, monkeypatch):
+    """Rows `_assemble_relations` drops for shape or an undeclared predicate
+    are not containment candidates and must not inflate the refusal receipt."""
+    proposal = [
+        {"src": "", "dst": "Harbor", "predicate": "hasPart"},
+        {"src": "Quickstart", "dst": "", "predicate": "hasPart"},
+        {"src": "Quickstart", "dst": "Harbor", "predicate": "bogusHasPart"},
+    ]
+    res = _capture_with(sdk, monkeypatch, _mention_only_embed(proposal),
+                        [{"role": "user", "content": MENTION_ONLY_TEXT}])
+    rg = res["relation_grounding"]
+    assert rg["applied"] is True, rg
+    assert rg["containment_proposals"] == 0, rg
+    assert rg["containment_refused"] == 0, rg
+    assert rg["refused"] == [], rg
+    assert _containment_edges(sdk) == set()
+
+
 def test_mention_only_proposal_is_refused_with_preseeded_catalog(sdk, monkeypatch):
     """The same refusal holds when both endpoints already exist in the graph."""
     sdk.create_entity("object", "Harbor",

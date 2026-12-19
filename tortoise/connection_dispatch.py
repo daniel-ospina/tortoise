@@ -1646,7 +1646,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
 
     So a cue counts only in ONE sentence that also names the candidate container
     (or, in the part's OWN item, an object pronoun right after the cue: "inside
-    it"), with the ends on the side the cue states. Direction: prepositional
+    it", unless ``require_named_container`` is set — then the container must be
+    named in the cue's sentence), with the ends on the side the cue states.
+    Direction: prepositional
     cues (`inside`/`within`/`contained`/`part of`/`belongs to`) put the container
     AFTER the cue; verb cues (`contains`/`includes`/`hasPart`/…) put the
     container BEFORE it and the part AFTER it.
@@ -1959,6 +1961,42 @@ def _canonical_containment_semantics(value: str | None) -> str | None:
     return folded.get(sem.casefold())
 
 
+def _matches_declared_hierarchy(src_kind: str, dst_kind: str) -> bool:
+    """Do these endpoint kinds match a declared STRUCTURAL hierarchy row?
+
+    ``relation_write.plan_relation_edges``' hierarchy arm calls
+    ``plan_hierarchy_edges`` on the endpoint KINDS alone and re-predicates ANY
+    stated verb on a declared pair to the hierarchy's structural predicate
+    (e.g. ``dependsOn`` over ``product-strategy:product -> ...:feature`` lands
+    ``hasPart``). A proposal over such a pair is therefore containment-class
+    for the evidence gate even when its stated predicate is not — otherwise a
+    one-word predicate change bypasses the gate and writes an ungrounded
+    ``hasPart`` edge. Both orientations count: the gate itself orients a
+    reversed proposal to the declared container/part direction before
+    checking.
+
+    Fail-open on an unreadable hierarchy (the same direction as an unreadable
+    declaration read): no extra pair is claimed containment-class.
+    """
+    if not (src_kind and dst_kind):
+        return False
+    try:
+        from .pack_hierarchy import HIERARCHY_STRUCTURAL, declared_hierarchy
+
+        rows = declared_hierarchy()
+    except Exception:  # noqa: BLE001, RUF100 — unreadable hierarchy gates nothing
+        return False
+    for h in rows:
+        if h.write_path != HIERARCHY_STRUCTURAL:
+            continue
+        if ((_declaration_kind_eq(src_kind, h.from_kind)
+                and _declaration_kind_eq(dst_kind, h.to_kind))
+                or (_declaration_kind_eq(src_kind, h.to_kind)
+                    and _declaration_kind_eq(dst_kind, h.from_kind))):
+            return True
+    return False
+
+
 def containment_proposal_grounding(
     embed_list: Mapping,
     *,
@@ -1979,16 +2017,20 @@ def containment_proposal_grounding(
 
     * membership aliases are normalised exactly as ``_assemble_relations``
       does (``memberOf``/``hasMember`` -> effective ``hasPart``);
-    * applicability is decided by the PREDICATE: a non-``hasPart`` semantics
+    * applicability is decided by the PREDICATE — or by a declared containment
+      HIERARCHY kind pair, because the write path's hierarchy arm re-predicates
+      ANY verb on those kinds to the structural predicate (so a non-containment
+      verb there still lands a ``hasPart`` edge). A non-``hasPart`` semantics
       gloss on a containment predicate does not exempt it (the structural
       writer still lands that edge), and only the alias semantics the write
       path routes away from containment are exempt — ``uses`` -> ``access``,
       and the ``#15642`` ``hasPart`` + ``semantics: access`` meaning;
       ``memberOf``/``hasMember`` normalise to ``hasPart`` and are judged;
     * the declared container/part orientation comes from
-      :func:`containment_declarations` via :func:`_pair_matches` (forward or
-      reversed), falling back to the stated predicate's direction when kinds
-      are missing or ambiguous — ONE direction is checked, never both.
+      :func:`containment_declarations` via :func:`_declaration_kind_eq`
+      (forward or reversed, the write path's strict kind rule), falling back
+      to the stated predicate's direction when kinds are missing or ambiguous
+      — ONE direction is checked, never both.
 
     Returns ``{applicable, grounded, container, part, container_kind,
     part_kind, declared_predicate, cue, reason}``. ``applicable=False`` when
@@ -2016,24 +2058,33 @@ def containment_proposal_grounding(
     if not uses_alias and not membership_alias:
         eff_sem = _canonical_containment_semantics(eff_sem)
 
+    src_name = str(src or "").strip()
+    dst_name = str(dst or "").strip()
+    s_kind = str(src_kind or "").strip()
+    d_kind = str(dst_kind or "").strip()
     decls = (list(declarations) if declarations is not None
              else containment_declarations())
     decl_preds = {
         str(d.predicate or "").strip().casefold() for d in decls}
     containment_preds = {
         p.casefold() for p in CONTAINMENT_DIRECTION} | decl_preds
-    # Applicability is decided by the PREDICATE: `_assemble_relations` keeps a
-    # containment predicate under a non-`hasPart` semantics gloss and the
-    # structural writer still lands that edge, so a gloss must not exempt an
-    # ungrounded proposal. The one exemption is the `#15642` `access` meaning
-    # (`hasPart` + `semantics: access`), which the owner ruling defines as an
-    # access relation, not containment.
+    # Applicability is decided by the PREDICATE — or by a declared containment
+    # HIERARCHY kind pair, which the write path's hierarchy arm re-predicates
+    # to the structural predicate regardless of the stated verb. `_assemble_
+    # relations` keeps a containment predicate under a non-`hasPart` semantics
+    # gloss and the structural writer still lands that edge, so a gloss must
+    # not exempt an ungrounded proposal. The one exemption is the `#15642`
+    # `access` meaning (`hasPart` + `semantics: access`), which the owner
+    # ruling defines as an access relation, not containment.
     access_meaning = (
         eff_pred.casefold() == "haspart"
         and eff_sem is not None
         and eff_sem.strip().casefold() == "access"
     )
-    if not (eff_pred.casefold() in containment_preds and not access_meaning):
+    containment_class = (
+        eff_pred.casefold() in containment_preds
+        or _matches_declared_hierarchy(s_kind, d_kind))
+    if not (containment_class and not access_meaning):
         return {
             "applicable": False, "grounded": False,
             "container": "", "part": "",
@@ -2043,11 +2094,6 @@ def containment_proposal_grounding(
                 f"not a containment-class relation (predicate={pred!r}, "
                 f"semantics={eff_sem!r}) — no containment evidence gate"),
         }
-
-    src_name = str(src or "").strip()
-    dst_name = str(dst or "").strip()
-    s_kind = str(src_kind or "").strip()
-    d_kind = str(dst_kind or "").strip()
     decl: ContainmentDeclaration | None = None
     decl_is_forward = False
     if s_kind and d_kind:

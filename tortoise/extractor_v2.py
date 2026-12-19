@@ -20899,6 +20899,10 @@ def _ground_model_containment_proposals(
         if k:
             kinds_by_name.setdefault(nm, set()).add(k)
     folded_names = _endpoint_fold_index(entity_names)
+    _declared_predicates = _declared_relation_predicates()
+    folded_declared_preds = (
+        {str(v).strip().casefold() for v in _declared_predicates}
+        if _declared_predicates is not None else None)
 
     def _endpoint_kind(name: object) -> str:
         ref = str(name or "").strip()
@@ -20916,11 +20920,40 @@ def _ground_model_containment_proposals(
         if not isinstance(rel, Mapping):
             kept.append(rel)
             continue
-        src = str(rel.get("src") or "")
-        dst = str(rel.get("dst") or "")
-        predicate = str(rel.get("predicate") or "")
+        raw_predicate = rel.get("predicate")
+        # Mirror `_assemble_relations`' SHAPE gates before counting: a row it
+        # would drop for shape (missing src/dst/predicate, or a non-string
+        # predicate) was never a containment candidate, so counting it as a
+        # proposal/refusal would inflate the receipt with non-candidates.
+        if raw_predicate is not None and not isinstance(raw_predicate, str):
+            kept.append(rel)
+            continue
+        src = str(rel.get("src") or "").strip()
+        dst = str(rel.get("dst") or "").strip()
+        predicate = str(raw_predicate or "").strip()
+        if not (src and dst and predicate):
+            kept.append(rel)
+            continue
         raw_semantics = rel.get("semantics")
         semantics = raw_semantics if isinstance(raw_semantics, str) else None
+        # Mirror `_assemble_relations`' alias normalisation + declared-
+        # vocabulary gate: `uses` -> access and `memberOf`/`hasMember` ->
+        # hasPart, then a verb no pack declares (e.g. `bogusHasPart`) is
+        # dropped there for vocabulary, not judged as a containment proposal.
+        _pred_fold = predicate.casefold()
+        _sem_fold = (semantics.strip().casefold()
+                     if isinstance(semantics, str) and semantics.strip()
+                     else "")
+        _normalised_pred = predicate
+        if _pred_fold == "uses" or _sem_fold == "uses":
+            _normalised_pred = "access"
+        if (_pred_fold == "memberof" or _sem_fold == "memberof"
+                or _pred_fold == "hasmember" or _sem_fold == "hasmember"):
+            _normalised_pred = "hasPart"
+        if (folded_declared_preds is not None
+                and _normalised_pred.casefold() not in folded_declared_preds):
+            kept.append(rel)
+            continue
         outcome = containment_proposal_grounding(
             surface,
             src=src, dst=dst, predicate=predicate,
@@ -21815,22 +21848,23 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 _ground_model_containment_proposals(complete_list, edus))
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
-            if not isinstance(e, DocumentBudgetStopped):
-                errors.append(
-                    f"relation grounding failed: {type(e).__name__}: {e} — "
-                    "kept every relation (fail-open)")
-                _bump_census_class(error_census, "relation_grounding_failed")
-                relation_grounding = {
-                    "applied": False,
-                    "containment_proposals": 0,
-                    "containment_kept": 0,
-                    "containment_refused": 0,
-                    "refused": [],
-                    "warnings": [
-                        f"relation grounding failed: {type(e).__name__}: {e} "
-                        "— kept every relation (fail-open)"],
-                    "error": f"{type(e).__name__}: {e}",
-                }
+            if isinstance(e, DocumentBudgetStopped):
+                raise
+            errors.append(
+                f"relation grounding failed: {type(e).__name__}: {e} — "
+                "kept every relation (fail-open)")
+            _bump_census_class(error_census, "relation_grounding_failed")
+            relation_grounding = {
+                "applied": False,
+                "containment_proposals": 0,
+                "containment_kept": 0,
+                "containment_refused": 0,
+                "refused": [],
+                "warnings": [
+                    f"relation grounding failed: {type(e).__name__}: {e} "
+                    "— kept every relation (fail-open)"],
+                "error": f"{type(e).__name__}: {e}",
+            }
 
     # ── batch normalisation (#14910 stage 1) — the "both new" fix ────────
     # The batch is ONE DOCUMENT (`batch_normalise.BATCH_BOUNDARY`). Before the

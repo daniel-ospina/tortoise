@@ -1968,13 +1968,36 @@ class TestCoMentionIsNotContainment:
         assert mixed_positive["applicable"] is True, mixed_positive
         assert mixed_positive["grounded"] is True, mixed_positive
 
+        # A non-containment predicate over kinds with NO declared hierarchy
+        # passes through untouched…
         for predicate in ("dependsOn", "serves", "realises", "related"):
             res = containment_proposal_grounding(
+                _text("checkout api and checkout database were both mentioned."),
+                src="checkout api", dst="checkout database",
+                predicate=predicate,
+                src_kind="dev:api", dst_kind="dev:database")
+            assert res["applicable"] is False, (predicate, res)
+        # …but over a declared containment HIERARCHY pair it is containment-
+        # class: the write path's hierarchy arm re-predicates ANY verb on those
+        # kinds to the declared structural `hasPart`, so an ungrounded
+        # `dependsOn`/`related` proposal would still land an ungrounded edge.
+        for predicate in ("dependsOn", "related"):
+            ungrounded = containment_proposal_grounding(
                 _text("Harbor and Quickstart were both mentioned."),
                 src="Harbor", dst="Quickstart", predicate=predicate,
                 src_kind="product-strategy:product",
                 dst_kind="product-strategy:feature")
-            assert res["applicable"] is False, (predicate, res)
+            assert ungrounded["applicable"] is True, (predicate, ungrounded)
+            assert ungrounded["grounded"] is False, (predicate, ungrounded)
+            grounded = containment_proposal_grounding(
+                _text("Harbor contains Quickstart."),
+                src="Harbor", dst="Quickstart", predicate=predicate,
+                src_kind="product-strategy:product",
+                dst_kind="product-strategy:feature")
+            assert grounded["applicable"] is True, (predicate, grounded)
+            assert grounded["grounded"] is True, (predicate, grounded)
+            assert grounded["container"] == "Harbor", (predicate, grounded)
+            assert grounded["part"] == "Quickstart", (predicate, grounded)
 
         # Membership aliases orient member -> group onto group ⊃ member, with
         # kinds present and with kinds missing (ONE direction only).
