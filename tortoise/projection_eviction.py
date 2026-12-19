@@ -1530,9 +1530,10 @@ def _scan_label(
             # Preserve positions (None included): the resolver maps index to scheme.
             entries.append((value, tuple(_text(raw) for raw in raw_kinds)))
         scanned += len(page)
-        if len(page) != step:
-            # A short page ends the label; an over-long page is a malformed reply
-            # (LIMIT not honoured), so fail safe by resetting the cursor.
+        if len(page) < step:
+            # A short page is the tail of the label, so the cursor resets. An
+            # over-long page (a reply that ignored LIMIT) is treated as consumed:
+            # its rows are real, so advancing by len(page) skips nothing.
             exhausted = True
             break
     if exhausted:
