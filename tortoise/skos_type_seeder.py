@@ -106,6 +106,18 @@ _SHIPPED_PACK_NAMESPACES: frozenset[str] = frozenset({
     "venture",
 })
 
+#: Core ``core:objectTypes`` kinds retired from active extraction menus (#16895).
+#: ``tag`` retired in Phase 3 (#15783); ``user`` retired by decision
+#: ``1a28e893245-9f5786e1b52e`` (Subject-vs-Object boundary — bulk individual
+#: end-users stay in external systems of record). Both remain seeded and
+#: readable/resolvable with ``status: deprecated`` for historical rows.
+_DEPRECATED_CORE_OBJECT_KINDS: frozenset[str] = frozenset({"tag", "user"})
+
+
+def deprecated_core_object_slugs() -> frozenset[str]:
+    """Full slugs of core Object kinds retired from active extraction menus."""
+    return frozenset(f"core:{kind}" for kind in _DEPRECATED_CORE_OBJECT_KINDS)
+
 # CORE_DOCUMENT_GENRES_SCHEME is deliberately omitted so top-level document
 # genres and pack documentKinds without overrides remain rootless (broader=[])
 # and never leak into core:Document entity-kind expansion / read_filter_kinds.
@@ -461,10 +473,19 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         ),
         "standard": "A formalized consensus specification or benchmark (distinct from core:rule).",
         "tag": "Retired legacy object tag kind (deprecated in Phase 3).",
+        "user": (
+            "Retired legacy object user kind (deprecated #16895): bulk individual "
+            "end-users, leads, and contact rows stay in external systems of record "
+            "and are referenced via Source provenance anchors and Indicator "
+            "readings. Use product-strategy:customerSegment, gtm:icp, or "
+            "marketing:audience for market/demand groupings; product-strategy:customer, "
+            "core:naturalPerson, or core:role with externalIds for material "
+            "commercial actors. Historical user nodes remain readable."
+        ),
     }
     for kind in sorted(core_object_kinds):
         slug = f"core:{kind}"
-        status = "deprecated" if kind == "tag" else "live"
+        status = "deprecated" if kind in _DEPRECATED_CORE_OBJECT_KINDS else "live"
         alts = list(core_obj_alts.get(kind, (kind,)))
         obj_bhv: dict[str, Any] = {}
         if kind in core_obj_altitudes:

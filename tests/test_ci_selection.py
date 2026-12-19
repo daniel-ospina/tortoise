@@ -15650,6 +15650,11 @@ ROWED_BY_THIS_FOLD = (
     # with its flat-default `durations:` row in the same commit; listed here so
     # the entry-rule pin sees it and a later edit cannot drop its row silently.
     "test_16586_rank_options_perf.py",
+    # #14655 — the source-filter read doors suite. A file this PR ADDS,
+    # registered on `core` + `api` with its flat-default `durations:` row in the
+    # same commit; listed here so the entry-rule pin sees it and a later edit
+    # cannot drop its row silently.
+    "test_14655_source_filter_read_doors.py",
 )
 
 

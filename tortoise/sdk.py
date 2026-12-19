@@ -12679,6 +12679,76 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _point_content_revision(proj, point_id: str, props: dict
+                            ) -> tuple[dict, dict, bool]:
+    """Apply a `:Point` content revision's derived fields to `props`.
+
+    The property bag behind `update_knowledge(id, content=...)` updates a Point
+    through `_update_entity`, not through the dedicated `_update_point` door.
+    A content edit therefore has to carry the same three derived values and the
+    same record payload the dedicated door does (#15103):
+
+    * `content_hash` is a pure function of `content` (#2795 D2 / #1904), so a
+      stale hash after a content edit is wrong by definition;
+    * the derived `embedding` is re-encoded from the new text (#4208) — a vector
+      for the previous text is worse than no vector;
+    * the derived identifier aliases in `search_keys` are revised (#10203), and
+      the record is given a `PointRevised` carrying `new_content` so the
+      Postgres row (the system of record, §2.0) observes the revision.
+
+    Returns `(props, journal_extra, derived_embedding)`.
+    `props` is a COPY when the content key is present; `journal_extra` is the
+    payload fragment (`new_content`, `updatedAt`) for the `PointRevised`
+    record, and `derived_embedding` flags whether the vector must be written
+    through the typed clear-then-set seam rather than the bare map-merge.
+
+    `content=None` is the #5240 no-op boundary (no content edit), and a
+    non-`str` content is refused here rather than crashing a frame away. Calls
+    with no content key pay nothing and return the caller's dict unchanged.
+    """
+    if "content" not in props:
+        return props, {}, False
+    content = props["content"]
+    if content is None:
+        return {k: v for k, v in props.items() if k != "content"}, {}, False
+    if not isinstance(content, str):
+        raise TypeError(
+            "update_knowledge: content must be a str (or None for no content "
+            f"edit), got {type(content).__name__}")
+    out = dict(props)
+    out["content_hash"] = _content_hash(content)
+    if (_identifier_tokens_enabled()
+            and not ("search_keys" in out and out["search_keys"] is None)):
+        from .concept_cache import _ro_query
+        prev = _ro_query(proj.g)(
+            "MATCH (n:Point {id:$id}) RETURN n.content, n.search_keys",
+            params={"id": point_id},
+        ).result_set
+        old_content, old_keys = prev[0] if prev else (None, None)
+        out["search_keys"] = _revise_identifier_aliases(
+            new_content=content,
+            old_content=old_content,
+            old_search_keys=old_keys,
+            caller_search_keys=out.get("search_keys"),
+        )
+    derived_embedding_flag = False
+    if "embedding" not in out:
+        try:
+            out["embedding"] = (
+                derived_embedding.encode(
+                    content, proj.required_embedding_dim, bounded=True)
+                if content else None)
+        except Exception:
+            out["embedding"] = None
+        derived_embedding_flag = True
+        out["embedding_verbatim"] = None
+        out["embeddingText"] = None
+    updated_at = _now_iso()
+    out["updatedAt"] = updated_at
+    return out, {"new_content": content, "updatedAt": updated_at}, \
+        derived_embedding_flag
+
+
 def _content_candidate_resolution(cands, content: str,
                                   kind: str
                                   ) -> tuple[str | None, bool, frozenset[str]]:
@@ -23848,9 +23918,12 @@ class TortoiseSDK:
         from .dedup_service import claim_write_lock
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
-        if not _folds:
+        if not _folds or not isinstance(content, str):
             # No check-then-create window: a journal kind or an explicit
             # `dedup=False` MINTS by definition, so nothing must be serialised.
+            # Non-str content is refused by `_create_point_locked`'s own
+            # `#9167` type check; it must reach that check before
+            # `_content_hash` derives the lock identity (#16023).
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class, **props)
@@ -27413,6 +27486,9 @@ class TortoiseSDK:
         # per-decision reliability row has one place to read.
         resp["admission"] = meta.get("admission") or {}
         resp["connection_dispatch"] = meta.get("connection_dispatch") or {}
+        # #14910 Comment 25: the pre-stage-1 containment grounding receipt
+        # (proposals kept/refused with reasons). Additive and always present.
+        resp["relation_grounding"] = meta.get("relation_grounding") or {}
         # W5 Phase C (#2104, indicator 3): EP-on-ingest — at the END of the
         # capture write path (after provenance stamp + operators wired) the
         # extracted claims are promoted draft→live and the BOUNDED ingest EP
@@ -28279,6 +28355,7 @@ class TortoiseSDK:
                 "stats": {},
                 "sources_attached": len(_folded.get("sources_attached") or ()),
                 "admission": {}, "connection_dispatch": {},
+                "relation_grounding": {},
                 "source_change_notices": [],
             }
 
@@ -28374,6 +28451,7 @@ class TortoiseSDK:
                 "budget_unmeasured": bool(budget.unmeasured),
                 "admission": out.get("admission") or {},
                 "connection_dispatch": out.get("connection_dispatch") or {},
+                "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
         # #5516: the write-time source-change notices produced by THIS capture's
@@ -29624,6 +29702,7 @@ class TortoiseSDK:
             # row reads the band/rung out of `connection_dispatch`.
             "admission": out.get("admission") or {},
             "connection_dispatch": out.get("connection_dispatch") or {},
+            "relation_grounding": out.get("relation_grounding") or {},
             # #16034: additive document-mode extraction surface.
             "entities_written": len(entity_index),
             "budget_exhausted": bool(budget and budget.exhausted),
@@ -39630,16 +39709,46 @@ class TortoiseSDK:
                 _proj.append(self._get_proj())
             return _proj[0]
 
-        def _cache_answer() -> dict | None:
-            """The cache's answer: ``None`` for a miss (the seam's vocabulary)."""
+        def _cache_read() -> tuple[dict | None, tuple[str, ...]]:
+            """The cache's answer and its label SET (``None`` for a miss).
+
+            #14655: the caller-facing door must grade the stored map through
+            ``publishable_payload(props, labels)`` — a hybrid ``(:Point:Source)``
+            withholds its undeclared ``:Source`` payload through this door too,
+            exactly as ``_get_entity`` does. The label set is the WHOLE
+            ``labels(n)``, never a single branch label. A one-column handle (an
+            older/fake graph that returns ``properties(n)`` alone) falls back to
+            the ``Point`` label the MATCH is anchored on — the same compatibility
+            rule ``_resolve_entity`` applies to its pre-#14593 column set — while
+            a present-but-empty label column fails CLOSED with ``()``.
+            """
             rows = _cache_handle().g.query(
-                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                "MATCH (n:Point {id:$id}) RETURN properties(n), labels(n)",
                 params={"id": id},
             ).result_set
-            return dict(rows[0][0]) if rows else None
+            if not rows:
+                return None, ()
+            row = rows[0]
+            if len(row) >= 2 and isinstance(row[0], dict):
+                props, raw_labels = row[0], row[1]
+            elif len(row) >= 2 and isinstance(row[1], dict):
+                props, raw_labels = row[1], row[0]
+            elif row and isinstance(row[0], dict):
+                props, raw_labels = row[0], ["Point"]
+            else:
+                return None, ()
+            labels = tuple(
+                str(lbl) for lbl in (raw_labels or ())
+                if isinstance(lbl, str) and lbl
+            )
+            return dict(props), labels
+
+        def _cache_answer() -> dict | None:
+            """The cache's answer: ``None`` for a miss (the seam's vocabulary)."""
+            return _cache_read()[0]
 
         if served_out is None:
-            props = _cache_answer()
+            props, _labels = _cache_read()
             # #7983: NOT recorded, deliberately. `get_point` is the SDK's INTERNAL
             # accessor: write paths call it to build events (`_emit_event("PointAdded",
             # point=self.get_point(mid))`) and to check dedupe/promote/approval state,
@@ -39674,11 +39783,29 @@ class TortoiseSDK:
 
         mode = serve_mode()
         coordinate = f"Point:{id}"
+
+        def _published(props: dict | None, labels) -> dict:
+            """One caller-facing answer under the shared #3998 rule (#14655).
+
+            ``publishable_payload`` composes the ONE decision
+            (``label_set_publishable``) and the ONE filter
+            (``filter_source_props``); grading the whole label set means a
+            hybrid ``(:Point:Source)`` withholds its undeclared payload while a
+            plain ``:Point`` keeps its own body. Empty/unknown labels fail CLOSED.
+            """
+            from .projection.entities import publishable_payload
+
+            if not props:
+                return {}
+            return strip_internal_ep_props(
+                publishable_payload(dict(props), labels))
+
         if mode == MODE_OFF:
             # OFF consults no record, so an empty answer can only be marked, never
             # repaired: the marker says "this store cannot see it", which is all a
             # partial cache (or an armed deployment) can honestly say.
-            props = _cache_answer() or {}
+            props, labels = _cache_read()
+            props = props or {}
             marker = point_residency(_cache_handle().g, found=bool(props), key=id)
             # ⛔ OFF emits NO attribution — that is the pre-#12941 shape, and the
             # `servedFrom`/`fallbackReason` pair is the ARMED read's statement
@@ -39686,10 +39813,11 @@ class TortoiseSDK:
             # states the same rule for the same reason). The marker is the one
             # thing that CAN be said here, and it is carried on the answer itself
             # as well as in the sink, so a caller reading only props still sees it.
+            published = _published(props, labels)
             if marker:
                 served_out[RESIDENCY_FIELD] = marker
-                return {**strip_internal_ep_props(props), RESIDENCY_FIELD: marker}
-            return strip_internal_ep_props(props)
+                return {**published, RESIDENCY_FIELD: marker}
+            return published
 
         # The tenant is the SDK's OWN carried pair first and the ambient
         # scope/env second — the same resolution the record WRITE seam uses
@@ -39706,10 +39834,12 @@ class TortoiseSDK:
                 raise RecordServeError(
                     "this SDK carries no record tenant, so the read cannot be "
                     "served from the record — absence is NOT established")
+            _cprops, _clabels = _cache_read()
             answer = answered_by_cache(
                 read=READ_POINT_BY_ID, coordinate=coordinate,
-                props=_cache_answer(),
-                reason=FALLBACK_RECORD_TENANT_UNRESOLVED)
+                props=_cprops,
+                reason=FALLBACK_RECORD_TENANT_UNRESOLVED,
+                labels=_clabels)
         else:
             # ⛔ ONE BOUND FOR ALL THREE DOORS (#12947 finding 1, P1). The hosted
             # route already submits this same call to
@@ -39734,9 +39864,10 @@ class TortoiseSDK:
                 `hosted_api.get_point` makes, and the reason `cache_answer=None`
                 is passed below for `prefer`.
                 """
+                _cprops, _clabels = _cache_read()
                 return answered_by_cache(
                     read=READ_POINT_BY_ID, coordinate=coordinate,
-                    props=_cache_answer(), reason=reason)
+                    props=_cprops, reason=reason, labels=_clabels)
 
             try:
                 answer = serve_point_bounded(
@@ -39792,7 +39923,26 @@ class TortoiseSDK:
                 **strip_internal_ep_props(answer.props or {}),
                 RESIDENCY_FIELD: RESIDENCY_NOT_HOT,
             }
-        return strip_internal_ep_props(dict(answer.props)) if answer.props else {}
+        if answer.props:
+            props = dict(answer.props)
+            if answer.served_from == "record" and isinstance(
+                    props.get("content"), str):
+                # #2795 D2: `content_hash` is refused as a stored column (a pure
+                # function of `content`), so the record-served door re-derives
+                # it with the writer's own function — the same rule the hosted
+                # REST route applies (`hosted_api.get_point`). Without it a
+                # record answer loses the field to the carve-out while a cache
+                # answer carries it.
+                props["content_hash"] = _content_hash(props["content"])
+            # #14655: a record-served answer is graded by the label set the
+            # record carried on the ServedAnswer (never serialized); a cache
+            # answer was already graded by `_get_entity` / `_cache_read`. A
+            # record answer with no labels falls back to its matched label (and,
+            # with neither, fails closed through `publishable_payload(props, ())`).
+            _labels = answer.labels or (
+                (answer.matched_label,) if answer.matched_label else ())
+            return _published(props, _labels)
+        return {}
 
     # ── #4282 Phase 2 read/query containers (#11609) ──────────────
     #
@@ -74234,6 +74384,20 @@ class TortoiseSDK:
                         if point_props is props:
                             point_props = dict(props)
                         point_props["confidence"] = None
+                    # #15103: a `:Point` content edit through THIS door must
+                    # recompute the content-derived fields (#1904 hash, #4208
+                    # vector, #10203 aliases) and JOURNAL a PointRevised carrying
+                    # `new_content` — the dedicated `_update_point` door already
+                    # does, and without it the live cache kept the creation hash
+                    # while the Postgres record (the truth store) never saw the
+                    # revision, so `get_entity(servedFrom=record)` answered the
+                    # PREVIOUS content and updatedAt. `updatedAt` is stamped in
+                    # the same revision so the record and cache agree on when the
+                    # write happened.
+                    _pt_content_journal: dict = {}
+                    _pt_derived_embedding = False
+                    point_props, _pt_content_journal, _pt_derived_embedding = \
+                        _point_content_revision(proj, id_val, point_props)
                     # #11702 cycle 32: the belief props this door APPLIES must
                     # also be the ones it JOURNALS. `journaled_updates` above is
                     # the annotator set plus `mentions`; neither the caller's
@@ -74281,11 +74445,32 @@ class TortoiseSDK:
                     _pt_kcid = point_props.get("kindConceptId") or point_props.get("kind_concept_id")
                     if isinstance(_pt_kcid, str) and _pt_kcid.strip():
                         journaled_updates["kindConceptId"] = _pt_kcid
+                    _pt_write_props = point_props
+                    _pt_embed_clear = ""
+                    _pt_embed_set = ""
+                    _pt_write_params: dict = {"id": id_val, "p": _pt_write_props}
+                    if _pt_derived_embedding:
+                        # The derived vector is SERVER-owned: keep it out of the
+                        # bare map-merge and write it atomically in the SAME
+                        # query via the typed clear-then-set seam (#4520 / #4208).
+                        _pt_write_props = {
+                            k: v for k, v in point_props.items()
+                            if k != EMBEDDING_PROPERTY}
+                        _pt_embed_clear = clear_then_set_prefix("n")
+                        _pt_embed_set = ", " + set_embedding_clause(
+                            "n", preserve_on_null=False)
+                        _pt_write_params = {
+                            "id": id_val,
+                            "p": _pt_write_props,
+                            EMBEDDING_PROPERTY:
+                                point_props.get(EMBEDDING_PROPERTY),
+                        }
                     for match_prop in id_keys:
                         res = proj.g.query(
-                            f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $p "
+                            f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                            f"{_pt_embed_clear}SET n += $p{_pt_embed_set} "
                             "RETURN count(n)",
-                            params={"id": id_val, "p": point_props},
+                            params=_pt_write_params,
                         )
                         if res.result_set and res.result_set[0][0]:
                             break
@@ -74366,11 +74551,16 @@ class TortoiseSDK:
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).
-                    if ((journaled_updates or belief_updates) and res.result_set
-                            and res.result_set[0][0]):
+                    if ((journaled_updates or belief_updates or _pt_content_journal)
+                            and res.result_set and res.result_set[0][0]):
+                        _pt_event_kwargs = {
+                            **journaled_updates,
+                            **belief_updates,
+                            **_pt_content_journal,
+                        }
                         self._emit_event("PointRevised", id=_journal_id,
                                          _skos_inferred=["kind"] if _rk_pt_cid else None,
-                                         **journaled_updates, **belief_updates)
+                                         **_pt_event_kwargs)
                     # #15708: a Point's `aliases` is the ONE prop this door writes
                     # that `PointRevised` does not fold, so without this the value
                     # landed LIVE and a rebuild dropped it — the `#7951` class, on
@@ -82384,6 +82574,25 @@ class TortoiseSDK:
         # that reader's other arm. Idempotent when the cache side already
         # answered in record form.
         payload = _decode_entity_json_record_props(dict(answer.props))
+        if answer.served_from == "record":
+            if answer.matched_label == "Point" \
+                    and isinstance(payload.get("content"), str):
+                # #2795 D2: same derived-on-read rule the point door applies —
+                # the record refuses `content_hash` as a stored column, so a
+                # record answer re-derives it from the content it is serving.
+                payload["content_hash"] = _content_hash(payload["content"])
+            # #14655: the #3998 read rule at the record-served arm. The record
+            # answer carries its label set on `ServedAnswer.labels` (internal,
+            # never serialized — `as_wire()`/`absent_wire()` are untouched); grade
+            # the WHOLE set through the shared composition, exactly as
+            # `_get_entity` does, so a `:Source`/hybrid record answer withholds
+            # its undeclared payload. A cache fallback was already graded by
+            # `_get_entity` (the union's cache side is that one accessor).
+            from .projection.entities import publishable_payload
+
+            _labels = answer.labels or (
+                (answer.matched_label,) if answer.matched_label else ())
+            payload = publishable_payload(payload, _labels)
         if not _payload_visible(payload):
             return {}
         if (tenant is not None and answer.served_from == "record"

@@ -2489,6 +2489,20 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                     self._cache[token] = (now, org, limits)
                     self._cache_epochs[token] = (resolve_epoch, ext_epoch)
         _current_org_id.set(org["org_id"])
+        # #16894: bind the hosted org onto the active retrieval tally — the
+        # hosted /mcp route is wrapped by RetrievalMeteringMiddleware, whose
+        # finally flush reads the tally's bound org because this ASGI layer
+        # never publishes scope["state"]["org_id"]. Without this every hosted
+        # MCP read is dropped as an UNMETERED INCREMENT (#3981, lane=retrieval).
+        # Lazy import keeps mcp_auth's documented import contract. Every org
+        # reaching this line is hosted: TransportModeMiddleware (the selfhost
+        # lane) never enters OrgResolutionMiddleware, and a tenant-mode org
+        # whose raw id happens to be "selfhost" is legal and must bind (the
+        # selfhost exemption here is the transport lane, not the org value;
+        # see tortoise/transport.py).
+        if org["org_id"]:
+            from tortoise import retrieval_metering as _retrieval_metering
+            _retrieval_metering.bind_org(org["org_id"])
         _current_org_limits.set(limits)
         # #2600: canonical actor_user_id ContextVar — the org dict is
         # already aliased before it was cached (cache-miss) or is carrying

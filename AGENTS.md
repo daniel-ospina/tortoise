@@ -962,7 +962,13 @@ Public repository that houses:
 
 ### Dogfood Tortoise for Decisions
 
-- **Record decisions and reasoning in Tortoise** instead of bare prose "user rulings" with no rationale. Every meaningful decision should capture the question, options considered, evidence, **why** the option was chosen, mitigations, and boundary conditions — using the `tortoise-decide` workflow (`tortoise_choices` for mutually exclusive options, `tortoise_link_entities` for `supports`/`refutes`/`selectedIn`/`consideredIn`, `tortoise_adjust_relationship` for mitigations and relevance modifiers, and `tortoise_record_decision` when human approval applies) and linking back to the relevant GitHub issues and graph objects.
+- **Read the mandatory skills before any graph write:** read `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` in full before **any** graph write, and `plugins/tortoise/skills/tortoise-decide/SKILL.md` when recording or comparing decisions.
+- **Record decisions using the canonical state-centric model (`docs/ONTOLOGY.md` §2)** instead of bare prose "user rulings" with no rationale:
+  - A **decision** is an `:Event` (`eventKind: "decision"`), never a `:Point` — it holds the candidate menu (`consideredIn`, and `tortoise_choices` for mutually exclusive option sets), the selection (`selectedIn`), and its lifecycle (`startedAt`/`endedAt`).
+  - **Options** are ordinary entities (`draft` `:Object` if new, or existing entity ID) — never `pointKind: "option"`.
+  - **Criteria and findings** are `statement` `:Point`s (with `credibility` and `:Source` provenance via the `extractedFrom` prop, never `"criterion"` or `"evidence"` kinds) and attach to the **options** via `IMPL`/`NAND` operators (`tortoise_link_entities(..., operator=True)`), never to the decision Event (*"this state is based on these reasons"*).
+  - Express fit, caveats, or source strength using **relevance modifiers** (`tortoise_adjust_relationship` with `reason`, `magnitude`, `charge="decrease"|"increase"`) or **operator ratings** (`bias`, `precision`, `consistency`, `directness`) on the operator — never `NAND` an option or criterion for bad fit.
+  - Rank read-only with `tortoise_rank_options(decision=<decision_id>)`; close a decision with TWO calls — the selection edge via `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)` (`selectedIn` is a structural edge, not a property; `tortoise_update_knowledge`'s `props` arm cannot write it) and `endedAt` via `tortoise_update_knowledge(id=<decision_id>, props={"endedAt": <iso_utc>})` (`tortoise_record_decision` is only for human artifact-approval `approvedBy` records). Link back to relevant GitHub issues and graph objects.
 - **File product friction.** If Tortoise itself blocks, times out, or forces awkward steps during dogfooding, file or update a GitHub issue with the exact tool output rather than silently routing around it.
 - *(See the managed `tortoise:mcp-first` block at the bottom of this file for the read-via-MCP rule.)*
 
@@ -1011,19 +1017,23 @@ Do **not** propose replacing this with a GitHub ruleset, `CODEOWNERS`, a require
 or a separate automation identity — the owner **rejected** that direction on #4282 as
 over-engineering.
 
-### Lean Tests — Triage Process
+### Lean Tests — Goal, Hard Rules, and Heuristics
 
-Prefer fewer, coarser, behavior-level tests over many granular design-shaped checks. Use this 3-step triage process whenever writing, reviewing, or repairing a test:
-
-1. **Shape-pin check:** *Would a better implementation of the same behavior fail this test?* If **yes**, it pins internal design rather than behavior — **delete or collapse it** instead of reverting the improvement.
-2. **Artifact check:** *Does it only inspect documentation, comments, line numbers, citations, or another test's plumbing?* If **yes**, **delete it**.
-3. **Behavior check:** *Does it verify a user-visible output, contract, or data/security invariant?* If **yes**, **keep it** — and collapse duplicate granular tests for that same behavior into one broader test.
+- **Goal:** Keep the test suite small, fast, and focused on real user-visible behavior; prefer deleting noise and collapsing granular tests.
+- **Hard Rules (Protected — never delete):**
+  - **Governance & ontology guards** protecting canonical specs from rogue edits (for example, `docs/ONTOLOGY.md` approval/anti-drift guards and doc-affiliation checks).
+  - **Customer contract surfaces** (public MCP tools and public SDK methods via `config/surface-manifest.yml` / `tools/surface-guard.py`, the write path, search, onboarding, billing, and auth).
+  - **Data-loss, security, and tenant/permission isolation invariants.**
+- **Heuristics (for everything else):**
+  1. **Artifact check:** tests only docs prose, line numbers, citations, or another test's plumbing → **delete**.
+  2. **Shape-pin check:** *would a better implementation of the same behavior fail this test?* → **delete or rewrite at the output boundary** (never revert an improvement to satisfy it).
+  3. **Granularity check:** 3+ micro-tests asserting facets of one behavior → **collapse into one coarser behavior test**.
 
 Additional Tortoise rules:
 
 - **Before deleting a test, read `docs/ONTOLOGY.md`.** Some tests hold the ontology rather than pinning design; those stay. If a test and the doc disagree, research which one is right.
-- **Measuring the artifact is not measuring the product — delete it.** Cite docs by **document and section heading**, never a line number or row ordinal, and do not write a test asserting a heading or row exists (`#15350`). A manifest row or registry entry counts here only where it restates documentation; the MCP/SDK surface baseline (`config/surface-manifest.yml`, tool-registry membership) is a customer-contract surface → **Keep**.
-- **If you were dispatched because a check went red, classify the test before repairing it:** real product assertion → fix the code; shape-pin → delete or collapse it, never revert the improvement; artifact test → delete it and say so in the PR body; if unsure, read `docs/ONTOLOGY.md` first.
+- **Cite docs by document and section heading**, never a line number or row ordinal, and do not write a test asserting a heading or row exists (`#15350`). A manifest row or registry entry counts as an artifact only where it restates documentation; the MCP/SDK surface baseline (`config/surface-manifest.yml`, tool-registry membership) is a customer-contract surface → **Keep**.
+- **If you were dispatched because a check went red, classify the test before repairing it:** protected guard or real product assertion → fix the code; shape-pin → delete or collapse it, never revert the improvement; artifact test → delete it and say so in the PR body; if unsure, read `docs/ONTOLOGY.md` first.
 
 ### Core Engineering & Repo Safety
 

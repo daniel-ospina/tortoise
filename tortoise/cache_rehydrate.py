@@ -42,6 +42,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+from .env_truthy import FALSY, TRUTHY
+
 _logger = logging.getLogger(__name__)
 
 #: Module-local monotonic clock — tests patch this binding instead of the
@@ -64,9 +66,6 @@ _DEFAULT_COOLDOWN_S = 60.0
 _DEFAULT_MAX_NEIGHBORS = 50
 _DEFAULT_TIMEOUT_S = 1.5
 _DEFAULT_RESIDENT_TTL_S = 3600.0
-
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
-_FALSY = frozenset({"0", "false", "no", "off"})
 
 #: Bounded admission state: never grows without limit under scan traffic.
 _MAX_TRACKED_KEYS = 4096
@@ -120,9 +119,9 @@ def enabled() -> bool:
         raw = os.environ.get(REHYDRATE_ENV)
         if raw is not None:
             token = str(raw).strip().lower()
-            if token in _TRUTHY:
+            if token in TRUTHY:
                 return True
-            if token in _FALSY:
+            if token in FALSY:
                 return False
         from . import projection_eviction
         from .residency import residency_enabled

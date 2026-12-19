@@ -11187,11 +11187,15 @@ def filter_source_props(props: dict) -> tuple[dict, list[str]]:
 #: is shared by the REST by-id routes, the ``/belief`` provenance arm, the SDK
 #: entity accessor (``TortoiseSDK._get_entity``) and the MCP auto-detect arm
 #: (``mcp_server._get_auto_detect``); a second copy is a second rule.
-#: ⛔ NOT every door that can answer an entity: ``TortoiseSDK.get_entity`` on an
-#: ARMED ``prefer``/``record`` deployment takes ``_get_entity_served``, which
-#: returns the record row's map without calling this predicate —
-#: ``record_serve.ServedAnswer`` carries props but no label set to grade with. That
-#: arm is an open residual, so the list above names the doors that DO call it.
+#: ⛔ The RECORD-served arm (``TortoiseSDK.get_entity`` → ``_get_entity_served``
+#: in an ARMED ``prefer``/``record`` deployment) is graded through the same
+#: predicate: ``record_serve.ServedAnswer`` carries the answer's ``labels``
+#: (internal only — never serialized by ``as_wire()``/``absent_wire()``) and the
+#: door applies :func:`publishable_payload` before publishing (#14655). The
+#: typed point door (``TortoiseSDK._get_point`` on its caller-facing
+#: ``served_out`` arm) fetches ``labels(n)`` alongside ``properties(n)`` and
+#: grades the same way; its INTERNAL accessor (``served_out=None``) stays raw for
+#: mid-write callers.
 #: ⛔ ``Session`` is in the set because it is a READ ROOT and its props are not a
 #: payload. ``navigation._ROOT_BRANCHES`` carries it as "the one deliberate
 #: addition (a legacy root outside ``_CANONICAL_ENTITY_ID_PROPS``)", so

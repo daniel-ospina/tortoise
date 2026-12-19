@@ -40,6 +40,7 @@ from tortoise.connection_dispatch import (
     _refutation_cues_in,
     admissible_predicates,
     containment_declarations,
+    containment_proposal_grounding,
     dispatch_connections,
     part_of_candidates,
     question_scope,
@@ -1400,6 +1401,25 @@ class TestCoMentionIsNotContainment:
             # A long contrast phrase before the container still excludes it.
             "Unlike the older enterprise products in our portfolio like Harbor, "
             "Acme contains Quickstart.",
+            # Possessive `has`/`have` must not accept auxiliary/perfect, role/
+            # comparison, negated or non-subject prose.
+            "Harbor has been mentioned with Quickstart.",
+            "Harbor has Quickstart as a customer.",
+            "Harbor has Quickstart as a client.",
+            "Quickstart has search and export.",
+            "Harbor has no Quickstart.",
+            "If Harbor has Quickstart.",
+            "When Harbor has Quickstart.",
+            "Unless Harbor has Quickstart.",
+            "Harbor may have Quickstart.",
+            "Harbor could have Quickstart.",
+            "Harbor should have Quickstart.",
+            "Harbor has Quickstart, a customer.",
+            "Harbor has Quickstart being used as a customer.",
+            "Harbor has the Quickstart problem.",
+            "Harbor has Quickstart, which is a customer.",
+            "Harbor has Quickstart which is a customer.",
+            "Harbor has Quickstart, which is a client of Acme.",
         ):
             out = dispatch_connections(_batch(part_text))
             assert out["relations"] == [], (part_text, out["relations"])
@@ -1431,6 +1451,7 @@ class TestCoMentionIsNotContainment:
             "Harbor includes search and Quickstart for users.",
             "Harbor's offerings include Quickstart.",
             "Harbor's offering includes Quickstart.",
+            "Harbor has Quickstart as a feature.",
             "Harbor's own features include Quickstart.",
             "Harbor's core capabilities include Quickstart.",
             "Harbor's key capabilities include Quickstart.",
@@ -1497,6 +1518,24 @@ class TestCoMentionIsNotContainment:
         })
         assert _edges(container_only) == {("Harbor", "Quickstart")}, (
             container_only["relations"])
+
+        # A clear IMPLIED statement through the guarded possessive (`has` +
+        # direct object) still binds the declared container.
+        login_batch = {
+            "entities": [
+                {"name": "Product Y", "kind": "product-strategy:product"},
+                {"name": "login", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Product Y is the product.",
+                 "about_entities": ["Product Y"]},
+                {"content": "Product Y has a login feature.",
+                 "about_entities": ["login"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(login_batch)) == {
+            ("Product Y", "login")}, login_batch
 
         # The single candidate still reaches the closed choice over
         # `[candidate, none]` — answered NONE holds truthfully, answered
@@ -1730,6 +1769,337 @@ class TestCoMentionIsNotContainment:
         assert len(drops) == 1, drops
         assert "partOfSprint" in drops[0].reason and "one_to_many" in drops[0].reason, (
             drops[0].reason)
+
+    def test_containment_proposal_grounding_requires_text_evidence(self) -> None:
+        """`#14910` Comment 25: a compatible kind pair is not containment evidence.
+
+        `containment_proposal_grounding` reuses the anchored `_states_containment`
+        check for CONTAINMENT-class proposals only, across every declared row
+        (not a hard-coded product/feature list), and leaves non-containment and
+        non-`hasPart`-semantics relations untouched.
+        """
+
+        def _text(text: str) -> dict:
+            return {"points": [{"content": text, "about_entities": []}],
+                    "events": []}
+
+        # Mention-only, in BOTH proposed directions, is refused for the declared
+        # Harbor ⊃ Quickstart orientation and names the refusal truthfully.
+        for src, dst in (("Quickstart", "Harbor"), ("Harbor", "Quickstart")):
+            res = containment_proposal_grounding(
+                _text("Harbor and Quickstart were both mentioned."),
+                src=src, dst=dst, predicate="hasPart",
+                src_kind="product-strategy:feature"
+                if src == "Quickstart" else "product-strategy:product",
+                dst_kind="product-strategy:product"
+                if dst == "Harbor" else "product-strategy:feature")
+            assert res["applicable"] is True, res
+            assert res["grounded"] is False, res
+            assert res["container"] == "Harbor", res
+            assert res["part"] == "Quickstart", res
+            assert "Harbor" in res["reason"] and "Quickstart" in res["reason"], res
+            assert "not containment evidence" in res["reason"], res
+
+        # Explicit / clearly-implied positives pass in either proposed order.
+        for sentence in (
+            "Harbor contains Quickstart.",
+            "Quickstart is part of Harbor.",
+            "Harbor ships Quickstart as part of its offering.",
+            "Harbor has Quickstart as a feature.",
+            "The newest capability inside Harbor is Quickstart.",
+        ):
+            for src, dst in (("Harbor", "Quickstart"),
+                             ("Quickstart", "Harbor")):
+                res = containment_proposal_grounding(
+                    _text(sentence), src=src, dst=dst, predicate="hasPart",
+                    src_kind="product-strategy:product"
+                    if src == "Harbor" else "product-strategy:feature",
+                    dst_kind="product-strategy:feature"
+                    if dst == "Quickstart" else "product-strategy:product")
+                assert res["applicable"] is True, (sentence, src, res)
+                assert res["grounded"] is True, (sentence, src, res)
+                assert res["container"] == "Harbor", (sentence, res)
+                assert res["part"] == "Quickstart", (sentence, res)
+
+        possessive = containment_proposal_grounding(
+            _text("Product Y has a login feature."),
+            src="Product Y", dst="login", predicate="hasPart",
+            src_kind="core:Product", dst_kind="product-strategy:feature")
+        assert possessive["applicable"] is True, possessive
+        assert possessive["grounded"] is True, possessive
+        assert possessive["container"] == "Product Y", possessive
+        assert possessive["part"] == "login", possessive
+        # Two namespaced kinds are NOT the same kind to the writer
+        # (`relation_write._containment_kind_eq`): a reversed proposal over
+        # `core:Product` cannot be re-oriented downstream, so the gate must not
+        # claim it is grounded in the reversed direction.
+        cross_ns_reversed = containment_proposal_grounding(
+            _text("Product Y has a login feature."),
+            src="login", dst="Product Y", predicate="hasPart",
+            src_kind="product-strategy:feature", dst_kind="core:Product")
+        assert cross_ns_reversed["applicable"] is True, cross_ns_reversed
+        assert cross_ns_reversed["grounded"] is False, cross_ns_reversed
+        cross_ns_forward = containment_proposal_grounding(
+            _text("Product Y has a login feature."),
+            src="Product Y", dst="login", predicate="hasPart",
+            src_kind="core:Product", dst_kind="product-strategy:feature")
+        assert cross_ns_forward["grounded"] is True, cross_ns_forward
+
+        # Negated / contrastive / inverse prose stays held even for a matching
+        # or flipped proposal.
+        for sentence in (
+            "Harbor does not contain Quickstart.",
+            "Quickstart is not part of Harbor.",
+            "Harbor includes search and export, unlike Quickstart.",
+            "If Harbor contains Quickstart, then it is a product.",
+            "Quickstart includes search and export.",
+            "Quickstart contains Harbor.",
+            "Quickstart includes Harbor.",
+            "Harbor has been mentioned with Quickstart.",
+            "Harbor has Quickstart as a customer.",
+            "Harbor has no Quickstart.",
+            "If Harbor has Quickstart.",
+            "When Harbor has Quickstart.",
+            "Unless Harbor has Quickstart.",
+            "Harbor may have Quickstart.",
+            "Harbor could have Quickstart.",
+            "Harbor should have Quickstart.",
+            "Harbor has Quickstart, a customer.",
+            "Harbor has Quickstart being used as a customer.",
+            "Harbor has the Quickstart problem.",
+            "Harbor has Quickstart, which is a customer.",
+            "Harbor has Quickstart which is a customer.",
+            "Harbor has Quickstart, which is a client of Acme.",
+            # An unresolved anaphor names no container (the gate surface has
+            # no entity annotations, so `it` cannot be the proposed container).
+            "Quickstart is part of it.",
+            "Quickstart is contained in it.",
+            "Quickstart belongs to it.",
+            "The newest capability inside it is Quickstart.",
+        ):
+            for src, dst, s_kind, d_kind in (
+                ("Quickstart", "Harbor", "product-strategy:feature",
+                 "product-strategy:product"),
+                ("Harbor", "Quickstart", "product-strategy:product",
+                 "product-strategy:feature"),
+            ):
+                res = containment_proposal_grounding(
+                    _text(sentence), src=src, dst=dst, predicate="hasPart",
+                    src_kind=s_kind, dst_kind=d_kind)
+                assert res["applicable"] is True, (sentence, res)
+                assert res["grounded"] is False, (sentence, res)
+                assert res["container"] == "Harbor", (sentence, res)
+                assert res["part"] == "Quickstart", (sentence, res)
+
+        # `hasPart` with a non-containment semantics is untouched, as are
+        # non-containment predicates.
+        access = containment_proposal_grounding(
+            _text("Harbor contains Quickstart."),
+            src="Harbor", dst="Quickstart", predicate="hasPart",
+            src_kind="product-strategy:product",
+            dst_kind="product-strategy:feature", semantics="access")
+        assert access["applicable"] is False, access
+        # A VALID non-`hasPart` semantics gloss does not exempt a containment
+        # predicate: the structural writer still lands the `hasPart` edge, so
+        # an ungrounded proposal must be refused (and a grounded one kept).
+        # The writer does NOT run `_containment_orientation` for that gloss, so
+        # a reversed proposal is NOT re-oriented: the gate must judge the stated
+        # direction the writer actually lands (Quickstart ⊃ Harbor).
+        for valid_sem in ("related", "dependsOn", "supports"):
+            ungrounded = containment_proposal_grounding(
+                _text("Harbor and Quickstart were both mentioned."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=valid_sem)
+            assert ungrounded["applicable"] is True, (valid_sem, ungrounded)
+            assert ungrounded["grounded"] is False, (valid_sem, ungrounded)
+            assert ungrounded["container"] == "Quickstart", (
+                valid_sem, ungrounded)
+            assert ungrounded["part"] == "Harbor", (valid_sem, ungrounded)
+            flipped = containment_proposal_grounding(
+                _text("Harbor contains Quickstart."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=valid_sem)
+            assert flipped["applicable"] is True, (valid_sem, flipped)
+            assert flipped["grounded"] is False, (valid_sem, flipped)
+            grounded = containment_proposal_grounding(
+                _text("Quickstart contains Harbor."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=valid_sem)
+            assert grounded["applicable"] is True, (valid_sem, grounded)
+            assert grounded["grounded"] is True, (valid_sem, grounded)
+            assert grounded["container"] == "Quickstart", (
+                valid_sem, grounded)
+            assert grounded["part"] == "Harbor", (valid_sem, grounded)
+        # The `#15642` exemption is scoped to `hasPart` + `semantics: access`;
+        # another containment predicate keeps its containment meaning.
+        contains_access = containment_proposal_grounding(
+            _text("Harbor and Quickstart were both mentioned."),
+            src="Harbor", dst="Quickstart", predicate="contains",
+            src_kind="product-strategy:product",
+            dst_kind="product-strategy:feature", semantics="access")
+        assert contains_access["applicable"] is True, contains_access
+        assert contains_access["grounded"] is False, contains_access
+        # An out-of-vocabulary semantics token is DROPPED by `_assemble_relations`
+        # while the relation is kept — so it is still a containment relation the
+        # gate must judge.
+        for bad_sem in ("banana", "not-a-meaning"):
+            bad = containment_proposal_grounding(
+                _text("Harbor and Quickstart were both mentioned."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=bad_sem)
+            assert bad["applicable"] is True, (bad_sem, bad)
+            assert bad["grounded"] is False, (bad_sem, bad)
+            bad_positive = containment_proposal_grounding(
+                _text("Harbor contains Quickstart."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=bad_sem)
+            assert bad_positive["grounded"] is True, (bad_sem, bad_positive)
+
+        # `uses` and membership aliases apply independently in the extractor,
+        # with membership overriding `uses`; the gate must agree.
+        for predicate, semantics, src, dst in (
+            ("memberOf", "uses", "Quickstart", "Harbor"),
+            ("uses", "memberOf", "Quickstart", "Harbor"),
+            ("hasMember", "uses", "Harbor", "Quickstart"),
+            ("uses", "hasMember", "Harbor", "Quickstart"),
+        ):
+            res = containment_proposal_grounding(
+                _text("Harbor and Quickstart were both mentioned."),
+                src=src, dst=dst, predicate=predicate, semantics=semantics,
+                src_kind="product-strategy:feature" if src == "Quickstart"
+                else "product-strategy:product",
+                dst_kind="product-strategy:product" if dst == "Harbor"
+                else "product-strategy:feature")
+            assert res["applicable"] is True, (predicate, semantics, res)
+            assert res["grounded"] is False, (predicate, semantics, res)
+            assert res["container"] == "Harbor", (predicate, semantics, res)
+            assert res["part"] == "Quickstart", (predicate, semantics, res)
+        mixed_positive = containment_proposal_grounding(
+            _text("Harbor contains Quickstart."),
+            src="Quickstart", dst="Harbor", predicate="memberOf",
+            semantics="uses", src_kind="product-strategy:feature",
+            dst_kind="product-strategy:product")
+        assert mixed_positive["applicable"] is True, mixed_positive
+        assert mixed_positive["grounded"] is True, mixed_positive
+
+        # A non-containment predicate over kinds with NO declared hierarchy
+        # passes through untouched…
+        for predicate in ("dependsOn", "serves", "realises", "related"):
+            res = containment_proposal_grounding(
+                _text("checkout api and checkout database were both mentioned."),
+                src="checkout api", dst="checkout database",
+                predicate=predicate,
+                src_kind="dev:api", dst_kind="dev:database")
+            assert res["applicable"] is False, (predicate, res)
+        # …but over a declared containment HIERARCHY pair it is containment-
+        # class: the write path's hierarchy arm re-predicates ANY verb on those
+        # kinds to the declared structural `hasPart`, so an ungrounded
+        # `dependsOn`/`related` proposal would still land an ungrounded edge.
+        for predicate in ("dependsOn", "related"):
+            ungrounded = containment_proposal_grounding(
+                _text("Harbor and Quickstart were both mentioned."),
+                src="Harbor", dst="Quickstart", predicate=predicate,
+                src_kind="product-strategy:product",
+                dst_kind="product-strategy:feature")
+            assert ungrounded["applicable"] is True, (predicate, ungrounded)
+            assert ungrounded["grounded"] is False, (predicate, ungrounded)
+            grounded = containment_proposal_grounding(
+                _text("Harbor contains Quickstart."),
+                src="Harbor", dst="Quickstart", predicate=predicate,
+                src_kind="product-strategy:product",
+                dst_kind="product-strategy:feature")
+            assert grounded["applicable"] is True, (predicate, grounded)
+            assert grounded["grounded"] is True, (predicate, grounded)
+            assert grounded["container"] == "Harbor", (predicate, grounded)
+            assert grounded["part"] == "Quickstart", (predicate, grounded)
+
+        # …in the declared FORWARD order ONLY: `plan_hierarchy_edges` matches
+        # `(from_kind, to_kind)` exactly, so a REVERSED pair (feature ->
+        # product) is never re-predicated by the hierarchy arm and a stated
+        # non-containment relation there passes the gate untouched.
+        for predicate in ("dependsOn", "related"):
+            reversed_pair = containment_proposal_grounding(
+                _text("Quickstart relates to Harbor."),
+                src="Quickstart", dst="Harbor", predicate=predicate,
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product")
+            assert reversed_pair["applicable"] is False, (
+                predicate, reversed_pair)
+
+        # Membership aliases orient member -> group onto group ⊃ member, with
+        # kinds present and with kinds missing (ONE direction only).
+        for predicate, src, dst in (
+            ("memberOf", "Quickstart", "Harbor"),
+            ("hasMember", "Harbor", "Quickstart"),
+        ):
+            res = containment_proposal_grounding(
+                _text("Quickstart is part of Harbor."),
+                src=src, dst=dst, predicate=predicate,
+                src_kind="product-strategy:feature" if src == "Quickstart"
+                else "product-strategy:product",
+                dst_kind="product-strategy:product" if dst == "Harbor"
+                else "product-strategy:feature")
+            assert res["applicable"] is True, res
+            assert res["grounded"] is True, res
+            assert res["container"] == "Harbor", (predicate, res)
+            assert res["part"] == "Quickstart", (predicate, res)
+        no_kinds = containment_proposal_grounding(
+            _text("Quickstart is part of Harbor."),
+            src="Quickstart", dst="Harbor", predicate="memberOf")
+        assert no_kinds["grounded"] is True, no_kinds
+        assert no_kinds["container"] == "Harbor", no_kinds
+        assert no_kinds["part"] == "Quickstart", no_kinds
+        inverted_no_kinds = containment_proposal_grounding(
+            _text("Quickstart is part of Harbor."),
+            src="Harbor", dst="Quickstart", predicate="memberOf")
+        assert inverted_no_kinds["grounded"] is False, inverted_no_kinds
+
+        # `partOf` is PART_FIRST regardless of the predicate's casing: the
+        # direction lookup must fold like the applicability check does.
+        for predicate in ("partOf", "partof", "PARTOF"):
+            res = containment_proposal_grounding(
+                _text("Quickstart is part of Harbor."),
+                src="Quickstart", dst="Harbor", predicate=predicate)
+            assert res["applicable"] is True, (predicate, res)
+            assert res["grounded"] is True, (predicate, res)
+            assert res["container"] == "Harbor", (predicate, res)
+            assert res["part"] == "Quickstart", (predicate, res)
+        inverted_partof = containment_proposal_grounding(
+            _text("Quickstart is part of Harbor."),
+            src="Harbor", dst="Quickstart", predicate="partof")
+        assert inverted_partof["grounded"] is False, inverted_partof
+
+        # Every declared containment row is covered (not just product/feature).
+        explicit_sentences = {
+            "haspart": "Alpha hasPart Beta.",
+            "contains": "Alpha contains Beta.",
+            "decomposesinto": "Alpha decomposes into Beta.",
+            "partofsprint": "Alpha partOfSprint Beta.",
+        }
+        for decl in containment_declarations():
+            res = containment_proposal_grounding(
+                _text("Alpha and Beta were both mentioned."),
+                src="Beta", dst="Alpha", predicate=decl.predicate,
+                src_kind=decl.part_kind, dst_kind=decl.container_kind)
+            assert res["applicable"] is True, decl
+            assert res["grounded"] is False, decl
+            if decl.container_kind.casefold() != decl.part_kind.casefold():
+                assert res["container"] == "Alpha", (decl, res)
+                assert res["part"] == "Beta", (decl, res)
+            sentence = explicit_sentences[decl.predicate.casefold()]
+            positive = containment_proposal_grounding(
+                _text(sentence),
+                src="Alpha", dst="Beta", predicate=decl.predicate,
+                src_kind=decl.container_kind, dst_kind=decl.part_kind)
+            assert positive["applicable"] is True, (decl, positive)
+            assert positive["grounded"] is True, (decl, sentence, positive)
+            assert positive["container"] == "Alpha", (decl, positive)
+            assert positive["part"] == "Beta", (decl, positive)
 
     def test_dispatch_mitigation_counts_eligible_operators_past_mitigates(self) -> None:
         """#16261: MAX_PAIRS_PER_FAMILY (24) in mitigation dispatch counts eligible

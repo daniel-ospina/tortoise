@@ -740,6 +740,19 @@ EVICTION_ARMED_ENV = "TORTOISE_PROJECTION_EVICTION_ARMED"
 EVICTION_TIME_BUDGET_ENV = "TORTOISE_EVICTION_TIME_BUDGET_S"
 DEFAULT_TIME_BUDGET_S = 4.0
 
+#: Maximum fraction of the remaining pass budget handed to the resident-key
+#: scan (`rank_from_usage_signal`) inside `_run_production_pass` (#16061).
+#: Reserving the remainder for `_read_pins`, `_open_record_probe`,
+#: `measure_org`, and `make_room` prevents a slow multi-label scan from
+#: spending the entire pass deadline before a single node can be evicted.
+SCAN_BUDGET_FRACTION = 0.4
+
+#: Maximum rows requested per Cypher query in `_scan_label` when a `deadline`
+#: is active (#16061). Matches `DEFAULT_BATCH` so one dense or slow label
+#: checks the scan sub-deadline between bounded chunks rather than spending
+#: the whole budget inside a single `LIMIT 1000..5000` scan.
+SCAN_PAGE_CHUNK = 250
+
 #: No second pass for the same `(org, graph)` inside this window. A write storm
 #: over one full projection must not pay an eviction per request. ⛔ The
 #: COOLDOWN is per `(org, graph)` and the LOCK is per org — two keys, because the
@@ -1403,7 +1416,13 @@ def _effective_signal_tenant(reading: Any, tenant: str | None) -> str | None:
 
 
 def _scan_label(
-    graph: Any, label: str, limit: int, offsets: dict[str, int]
+    graph: Any,
+    label: str,
+    limit: int,
+    offsets: dict[str, int],
+    *,
+    deadline: float | None = None,
+    chunk_size: int = SCAN_PAGE_CHUNK,
 ) -> tuple[list[tuple[str, tuple[Any, ...]]], int]:
     """A BOUNDED read of resident keys + kind candidates for ONE graph label.
 
@@ -1418,40 +1437,24 @@ def _scan_label(
 
     A fake/older reply carrying only the key column is accepted: kinds default
     to ``()`` (altitude booster 1.0), so existing callers stay valid.
+
+    With ``deadline`` set, the label is scanned in pages of at most
+    ``chunk_size`` rows and stops once the deadline is reached; ``chunk_size``
+    is ignored when ``deadline`` is ``None`` (the single-query contract).
     """
     from .graph_key_restore import _quote_identifier
 
     quoted_label = _quote_identifier(graph_label(label))
     quoted_prop = _quote_identifier(key_prop_for(label))
     start = offsets.get(label, 0)
-    # ⛔ ONE projection (`collect([key, kind])`), never two parallel `collect()`s:
-    # Cypher `collect()` DROPS nulls, so a single node with no kind property would
-    # shorten the kind list and shift every later node's altitude onto the wrong
-    # key. A list literal is non-null even when its kind element is null.
-    result = _graph_query(
-        graph,
-        f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
-        f"WITH n SKIP $start LIMIT $limit "
-        f"RETURN collect([n.{quoted_prop}, n.genreConceptId, n.documentKind, "
-        f"n.kindConceptId, coalesce(n.objectKind, n.subjectKind, n.pointKind, "
-        f"n.eventKind, n.sourceKind)])",
-        {"start": start, "limit": int(limit)},
+    target = int(limit)
+    if target <= 0:
+        return [], 0
+    step_cap = (
+        max(1, int(chunk_size))
+        if deadline is not None and chunk_size is not None and int(chunk_size) > 0
+        else target
     )
-    rows = getattr(result, "result_set", None) or []
-    # Keep the page intact under RESULTSET_SIZE. A truncated short page
-    # would continually reset the scan ahead of an eligible tail.
-    if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
-        raise ProjectionPolicyError("missing resident scan page")
-    page = rows[0][0]
-    # Legacy/fake two-column shape (separate key and kind lists). Guard against
-    # length mismatch so malformed replies fail safe to 1.0 instead of shifting.
-    legacy_kinds = (
-        rows[0][1]
-        if (len(rows[0]) > 1 and isinstance(rows[0][1], list)
-            and len(rows[0][1]) == len(page))
-        else None
-    )
-    entries: list[tuple[str, tuple[Any, ...]]] = []
 
     def _text(raw: Any) -> str | None:
         if isinstance(raw, (bytes, bytearray)):
@@ -1464,35 +1467,80 @@ def _scan_label(
         cleaned = raw.strip()
         return cleaned or None
 
-    for index, item in enumerate(page):
-        if isinstance(item, (list, tuple)):
-            value = item[0] if item else None
-            # Candidate list: genreConceptId, documentKind, kindConceptId, raw.
-            raw_kinds = tuple(item[1:]) if len(item) > 1 else ()
-        else:
-            value = item
-            legacy = (
-                legacy_kinds[index]
-                if legacy_kinds is not None and index < len(legacy_kinds)
-                else None
-            )
-            raw_kinds = (legacy,) if legacy is not None else ()
-        if value is None:
-            continue
-        # A node key is a string in the record's identity contract. A non-string
-        # is a shape nothing here can order or delete by, so it is skipped rather
-        # than coerced into a key that matches nothing.
-        if isinstance(value, (bytes, bytearray)):
-            try:
-                value = value.decode("utf-8")
-            except UnicodeDecodeError:
+    entries: list[tuple[str, tuple[Any, ...]]] = []
+    scanned = 0
+    exhausted = False
+    while scanned < target:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        step = min(step_cap, target - scanned)
+        cursor = start + scanned
+        # ⛔ ONE projection (`collect([key, kind])`), never two parallel `collect()`s:
+        # Cypher `collect()` DROPS nulls, so a single node with no kind property would
+        # shorten the kind list and shift every later node's altitude onto the wrong
+        # key. A list literal is non-null even when its kind element is null.
+        result = _graph_query(
+            graph,
+            f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
+            f"WITH n SKIP $start LIMIT $limit "
+            f"RETURN collect([n.{quoted_prop}, n.genreConceptId, n.documentKind, "
+            f"n.kindConceptId, coalesce(n.objectKind, n.subjectKind, n.pointKind, "
+            f"n.eventKind, n.sourceKind)])",
+            {"start": cursor, "limit": step},
+        )
+        rows = getattr(result, "result_set", None) or []
+        # Keep the page intact under RESULTSET_SIZE. A truncated short page
+        # would continually reset the scan ahead of an eligible tail.
+        if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
+            raise ProjectionPolicyError("missing resident scan page")
+        page = rows[0][0]
+        # Legacy/fake two-column shape (separate key and kind lists). Guard against
+        # length mismatch so malformed replies fail safe to 1.0 instead of shifting.
+        legacy_kinds = (
+            rows[0][1]
+            if (len(rows[0]) > 1 and isinstance(rows[0][1], list)
+                and len(rows[0][1]) == len(page))
+            else None
+        )
+        for index, item in enumerate(page):
+            if isinstance(item, (list, tuple)):
+                value = item[0] if item else None
+                # Candidate list: genreConceptId, documentKind, kindConceptId, raw.
+                raw_kinds = tuple(item[1:]) if len(item) > 1 else ()
+            else:
+                value = item
+                legacy = (
+                    legacy_kinds[index]
+                    if legacy_kinds is not None and index < len(legacy_kinds)
+                    else None
+                )
+                raw_kinds = (legacy,) if legacy is not None else ()
+            if value is None:
                 continue
-        if not isinstance(value, str) or not value:
-            continue
-        # Preserve positions (None included): the resolver maps index to scheme.
-        entries.append((value, tuple(_text(raw) for raw in raw_kinds)))
-    offsets[label] = start + len(page) if len(page) == limit else 0
-    return entries, len(page)
+            # A node key is a string in the record's identity contract. A non-string
+            # is a shape nothing here can order or delete by, so it is skipped rather
+            # than coerced into a key that matches nothing.
+            if isinstance(value, (bytes, bytearray)):
+                try:
+                    value = value.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+            if not isinstance(value, str) or not value:
+                continue
+            # Preserve positions (None included): the resolver maps index to scheme.
+            entries.append((value, tuple(_text(raw) for raw in raw_kinds)))
+        scanned += len(page)
+        if len(page) < step:
+            # A short page is the tail of the label, so the cursor resets. An
+            # over-long page (a reply that ignored LIMIT) is treated as consumed:
+            # its rows are real, so advancing by len(page) skips nothing.
+            exhausted = True
+            break
+    if exhausted:
+        offsets[label] = 0
+    elif scanned > 0:
+        offsets[label] = start + scanned
+    return entries, scanned
 
 
 def rank_from_usage_signal(
@@ -1630,7 +1678,8 @@ def rank_from_usage_signal(
                 break
             # Reserve a share for every later label. Unused slots flow on.
             share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
-            page_entries, count = _scan_label(graph, label, share, offsets)
+            page_entries, count = _scan_label(
+                graph, label, share, offsets, deadline=deadline)
             remaining -= count
             family = _family(label)
             boost, classified = booster_for(family)
@@ -2521,8 +2570,9 @@ def _run_production_pass(
     # outside the bound by construction: this is a bound on how long a write door
     # may spend DELETING, not a hard wall-clock cap on the call (review cycle 3,
     # P3 — the previous wording claimed more than the code delivers).
-    # The budget is read once, here, and the remainder is handed to both the
-    # ranking and the pass.
+    # The budget is read once, here; resident-key scanning receives at most
+    # SCAN_BUDGET_FRACTION of the remaining window so the eviction pass itself
+    # is not starved (#16061).
     budget_s = _env_seconds(EVICTION_TIME_BUDGET_ENV, DEFAULT_TIME_BUDGET_S)
     deadline = time.monotonic() + budget_s
 
@@ -2595,9 +2645,16 @@ def _run_production_pass(
         key = (org_id, name)
         offset, pages = _NEXT_CANDIDATE.get(key, (0, {}))
         next_pages = pages.copy()
+        scan_now = time.monotonic()
+        if scan_now >= deadline:
+            break
+        # Reserve at most SCAN_BUDGET_FRACTION of the remaining pass budget for
+        # resident-key scanning (#16061) so pins, the record probe, and make_room
+        # still have time to run instead of aborting at the pre-pass deadline check.
+        scan_deadline = scan_now + (deadline - scan_now) * SCAN_BUDGET_FRACTION
         ranked = rank_from_usage_signal(
             handle, usage, tenant=org_id, scan_limit=5000 // len(names),
-            deadline=deadline, scan_offsets=next_pages)
+            deadline=scan_deadline, scan_offsets=next_pages)
         if not ranked:
             # A successful page may contain only malformed keys. A refused
             # ranking or a failed scan publishes no new offsets.
