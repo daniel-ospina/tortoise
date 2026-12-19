@@ -126,8 +126,9 @@ class TestSearchPoints:
         ids = [r["id"] for r in result]
         # p1 or p3 should be top (most similar to "quantum physics")
         assert ids[0] in ("p1", "p3")
-        # p2 should be last (least relevant)
-        assert ids[-1] == "p2"
+        # #15555/#16914: a zero-similarity row (no lexical overlap) is pruned
+        # before the limit cut rather than padding the page.
+        assert "p2" not in ids
         assert all("id" in r and "content" in r and "similarity" in r
                    and "snippet" in r for r in result)
 
@@ -155,10 +156,10 @@ class TestSearchPoints:
         """Snippet is truncated to 200 characters (line 157)."""
         from tortoise.embeddings import search_points
 
-        long_content = "x" * 300
+        long_content = "hello " + "x" * 294  # 300 chars, positive match
         points = [{"id": "p1", "content": long_content}]
 
-        result = search_points("x", points, threshold=0.0, limit=5)
+        result = search_points("hello", points, threshold=0.0, limit=5)
 
         assert len(result) == 1
         assert len(result[0]["snippet"]) == 200

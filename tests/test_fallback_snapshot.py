@@ -147,7 +147,8 @@ def test_fallback_snapshot_status_and_kind_semantics(sdk):
     assert b["id"] not in ids_ex and a["id"] in ids_ex
 
 
-def test_fallback_snapshot_turn_echo_exclusion_is_pre_ranking(sdk):
+def test_fallback_snapshot_turn_echo_exclusion_is_pre_ranking(
+        sdk, monkeypatch, force_sparse_tfidf):
     """#4509: the degraded fallback honours the same OPT-IN turn-echo exclusion
     as the primary path — the capture's own turn echoes are dropped from the
     CORPUS before ranking (so they cannot consume the window), and naming
@@ -155,12 +156,16 @@ def test_fallback_snapshot_turn_echo_exclusion_is_pre_ranking(sdk):
 
     FALSIFIER — (1) *what value makes this test fail?* Whether ``fb_t0`` is in
     the excluded result and whether ``fb_real`` survives. (2) *reachable?* Yes:
-    the fallback returns the whole corpus on a non-matching query, so all four
+    the fallback ranks the seeded corpus positively for the query, so all four
     rows are in the window; only the corpus filter can remove the echoes."""
+    import tortoise.search_engine as se
+
     for i in range(3):
-        sdk._create_point("event", f"[user] unrelated filler {i}",
+        sdk._create_point("event", f"[user] qqqzxwv filler {i}",
                          id=f"fb_t{i}", is_episodic=True)
-    sdk._create_point("statement", "unrelated filler prior", id="fb_real")
+    sdk._create_point("statement", "qqqzxwv filler prior", id="fb_real")
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(se, "degradation_chain", lambda *a, **k: {})
 
     default = [r["id"] for r in _no_match_query(sdk)]
     assert {"fb_t0", "fb_t1", "fb_t2", "fb_real"} <= set(default), default
@@ -1383,7 +1388,8 @@ def test_a_write_opens_a_concurrent_build_which_is_the_stated_concurrency_bound(
     assert fs._FLIGHTS == {}, "no flight may leak"
 
 
-def test_degraded_read_with_claim_class_never_uses_the_snapshot(sdk, monkeypatch):
+def test_degraded_read_with_claim_class_never_uses_the_snapshot(
+        sdk, monkeypatch, force_sparse_tfidf):
     """#2351 must survive the #10602 reshape (review round 2, P3).
 
     The snapshot is a LEAN projection with no class column, so a claim-class
@@ -1392,7 +1398,11 @@ def test_degraded_read_with_claim_class_never_uses_the_snapshot(sdk, monkeypatch
     ``get_or_build`` first would silently break the pre-truncation class filter
     with every other test green.
     """
-    sdk._create_point("statement", "alpha beta gamma delta")
+    import tortoise.search_engine as se
+
+    sdk._create_point("statement", "qqqzxwv alpha beta gamma delta")
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(se, "degradation_chain", lambda *a, **k: {})
     called = []
     real = fs.get_or_build
 

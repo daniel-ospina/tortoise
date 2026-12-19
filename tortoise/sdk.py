@@ -60055,6 +60055,12 @@ class TortoiseSDK:
         graph_ranker=None,
         limit: int = 10,
         threshold: float = 0.0,
+        # #16914: INTERNAL per-arm raw-score floors evaluated on the raw
+        # vector/FTS leg scores before RRF fusion — e.g. {"vector": 0.5,
+        # "fts": 1.0}. Supported keys are exactly "vector" and "fts"; anything
+        # else raises ValueError. Public surface amendment is proposed
+        # separately (not wired here).
+        min_scores: dict | None = None,
         relationship_filter: str | None = None,
         traversal_path: str | None = None,
         exclude_status: list[str] | None = None,
@@ -60342,7 +60348,7 @@ class TortoiseSDK:
         it were their answer. The refusal is a CLOSED LIST, and it names EVERY
         retrieval keyword the normal path uses to shrink, expand, re-rank,
         re-weight, time-scope or enrich the row set: `query`, `threshold`,
-        `min_confidence`, `order_by`, `relationship_filter`, `traversal_path`,
+        `min_scores`, `min_confidence`, `order_by`, `relationship_filter`, `traversal_path`,
         `claim_class`, `exclude_status`, `exclude_turn_echo_session`, `graph_ranker`,
         `structural_kind`, `structural_hops`, `pool_size`, `fusion_weights`,
         `fusion_k`, `recency_field`, `recency_boost`, `query_date`, `time_aware`,
@@ -60446,6 +60452,14 @@ class TortoiseSDK:
         stay the structural edge-ratio family (a different quantity). Non-Point
         entities skip EP annotation. min_confidence filters on
         confidence_mean (belief); defaults to 0.0 (no filter).
+
+        min_scores (#16914): internal per-arm raw-score floors applied to the
+            raw ``vector`` (cosine similarity) and ``fts`` (lexical) leg scores
+            BEFORE RRF fusion, each only to its own arm. Supported keys are
+            ``"vector"`` and ``"fts"``; unsupported keys (``rrf``, ``final``,
+            ``reranker``, ``structural``, …) raise ``ValueError`` rather than
+            being silently ignored. ``None`` (default) leaves the read
+            unchanged.
 
         relationship_filter: 'predicate:target_id' — only return points connected to
             target_id via an operator with label=predicate (e.g., 'addresses:customerSegment-1').
@@ -60702,6 +60716,7 @@ class TortoiseSDK:
                 name for name, _supplied in (
                     ("query", query is not None),
                     ("threshold", threshold not in (0.0, 0)),
+                    ("min_scores", min_scores is not None),
                     ("min_confidence", min_confidence not in (0.0, 0)),
                     ("order_by", order_by != "relevance"),
                     ("relationship_filter", relationship_filter is not None),
@@ -60955,6 +60970,7 @@ class TortoiseSDK:
                 )
         from .search_engine import (  # noqa: I001
             QueryCapExceededError,
+            validate_min_scores, apply_min_scores,
             classify_query, degradation_chain, rrf_fusion,
             _POINT_IDENTITY, annotate_ep_batch, get_relationships_bounded,
             fetch_point_epistemic_state, fallback_tfidf,
@@ -61019,6 +61035,10 @@ class TortoiseSDK:
                 f"recency_boost must be 0.0-10.0, got {recency_boost!r}")
         if order_by not in ("relevance", "confidence", "graph"):
             raise ValueError(f"order_by must be 'relevance', 'confidence', or 'graph', got {order_by!r}")
+        # #16914: per-arm raw-score floors are a caller INPUT; validate BEFORE
+        # any retrieval work so an unsupported key fails loud rather than
+        # silently reading as "no floor".
+        _min_scores = validate_min_scores(min_scores)
         # #2351: the claim class is a caller INPUT, so it fails loud BEFORE any
         # retrieval work — a typo'd class must not silently read as "no filter"
         # (which would return claims the caller asked to exclude). The validated
@@ -62489,6 +62509,15 @@ class TortoiseSDK:
             _required_text_failed = True
             _lost_legs.add("fts")
 
+        # #16914: per-arm floors act on raw leg scores BEFORE RRF fusion, so a
+        # floored-out row never consumes a rank slot. Each floor prunes only
+        # its own arm; empty arms are dropped and tracked like the #4028 floor.
+        _min_scores_pruned: set[str] = set()
+        if _min_scores:
+            raw_results, _min_scores_pruned = apply_min_scores(
+                raw_results, _min_scores)
+            _floored_legs |= _min_scores_pruned
+
         if not raw_results:
             _keyword_miss = _record_points and status_trace is not None and any(
                 entry.get("leg") == "fts" and entry.get("reason") == "empty_results"
@@ -62507,8 +62536,9 @@ class TortoiseSDK:
                 _fold_decision_trunc(include_point_pool=False)
                 _mark_read_stage(STAGE_RESPONSE)
                 return _with_read_status(list(_decision_rows[:limit]))
-            if _keyword_miss or "vector" in _floored_legs:
-                if leg_trace is not None and "vector" in _floored_legs:
+            if _keyword_miss or "vector" in _floored_legs or _min_scores_pruned:
+                if leg_trace is not None and (
+                        "vector" in _floored_legs or _min_scores_pruned):
                     leg_trace.append(_trace_entry(
                         "fallback", ran=False, degraded=False,
                         reason="relevance_floor_empty", count=0))
@@ -62567,6 +62597,13 @@ class TortoiseSDK:
                         # capture's own transcript echoes as S3 priors.
                         exclude_turn_echo_session=exclude_turn_echo_session,
                     )
+                    _mins_fts = _min_scores.get("fts")
+                    if _mins_fts is not None:
+                        snap_hits = [
+                            h for h in snap_hits
+                            if float((h.get("scores") or {}).get("fts") or 0.0)
+                            >= _mins_fts
+                        ]
                     if status_trace is not None:
                         status_trace.append(_trace_entry(
                             "fallback", ran=True, degraded=True,
@@ -62674,6 +62711,13 @@ class TortoiseSDK:
                         points = [p for p in points
                                   if p.get("id") in allowed_ids]
                 legacy_hits = fallback_tfidf(query, points, limit=limit)
+                _mins_fts = _min_scores.get("fts")
+                if _mins_fts is not None:
+                    legacy_hits = [
+                        h for h in legacy_hits
+                        if float((h.get("scores") or {}).get("fts") or 0.0)
+                        >= _mins_fts
+                    ]
                 # #8447 (review rounds 1+2): this arm DROPS rows at ``limit``, so
                 # it must mark. The pre-cap MATCH count is not exposed by the
                 # scorer (``search_points`` ranks the whole corpus and slices), so
@@ -62909,6 +62953,19 @@ class TortoiseSDK:
                     _trunc["incomplete"] = True
                 raw_results["fts"] = [(key, score) for key, score in raw_results["fts"]
                                       if key not in prior_ids or key in current]
+
+        # #16914: re-apply per-arm floors before RRF so rows introduced by the
+        # additive expansion passes are floored too.
+        if _min_scores:
+            raw_results, _min_scores_pruned_more = apply_min_scores(
+                raw_results, _min_scores)
+            _floored_legs |= _min_scores_pruned_more
+        if not raw_results:
+            # A per-arm floor emptied every arm: an authoritative relevance
+            # empty, never the TF-IDF fallback.
+            _trunc["incomplete"] |= bool(_lost_legs)
+            _mark_read_stage(STAGE_RESPONSE)
+            return _with_read_status([])
 
         # 4. Fuse via RRF (skip if single strategy or full-scan)
         if is_full_scan or len(raw_results) == 1:

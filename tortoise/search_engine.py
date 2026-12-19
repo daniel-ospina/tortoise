@@ -16,7 +16,7 @@ from fractions import Fraction
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, asdict, field
 from typing import Any, Literal
 
@@ -350,6 +350,83 @@ class SearchScores:
     vector: float | None = None
     structural: float | None = None
     rrf: float = 0.0
+
+
+#: Per-arm raw-score floors accepted by :func:`validate_min_scores` (#16914).
+#: ``structural`` scores a constant (no relevance signal) and ``rrf`` is the
+#: fused rank score — neither is a raw per-arm floor.
+MIN_SCORE_ARMS = frozenset({"vector", "fts"})
+
+
+def validate_min_scores(min_scores: Mapping[str, object] | None) -> dict[str, float]:
+    """Validate internal per-arm raw-score floors (#16914).
+
+    Floors name raw arm scores (``vector`` cosine similarity, ``fts`` lexical
+    score). Unsupported keys are refused with ``ValueError`` rather than
+    silently ignored, matching the strict floor contract of the per-arm search
+    surfaces. ``None`` (the default) returns an empty floor map so existing
+    callers are unchanged. A ``None`` value for a supported arm is treated as
+    unset.
+    """
+    if min_scores is None:
+        return {}
+    if not isinstance(min_scores, Mapping):
+        raise ValueError(
+            "min_scores must be a mapping of arm name to a numeric floor, "
+            f"got {type(min_scores).__name__}")
+    unknown = sorted(str(k) for k in min_scores if k not in MIN_SCORE_ARMS)
+    if unknown:
+        raise ValueError(
+            f"unsupported min_scores key(s): {', '.join(unknown)}; supported "
+            "keys are 'vector' and 'fts' (#16914)")
+    floors: dict[str, float] = {}
+    for arm in sorted(MIN_SCORE_ARMS):
+        if arm not in min_scores:
+            continue
+        raw = min_scores[arm]
+        if raw is None:
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(
+                f"min_scores[{arm!r}] must be a finite non-negative number, "
+                f"got {raw!r}")
+        floor = float(raw)
+        if not math.isfinite(floor) or floor < 0.0:
+            raise ValueError(
+                f"min_scores[{arm!r}] must be a finite non-negative number, "
+                f"got {raw!r}")
+        floors[arm] = floor
+    return floors
+
+
+def apply_min_scores(
+    raw_results: Mapping[str, Sequence[tuple[str, float]]],
+    min_scores: Mapping[str, object] | None,
+) -> tuple[dict[str, list[tuple[str, float]]], set[str]]:
+    """Prune raw leg lists by per-arm floors before RRF fusion (#16914).
+
+    Each floor prunes only its OWN arm; a candidate rejected by one arm still
+    survives through any other arm. Empty arms are dropped (the degradation
+    chain's non-empty-leg invariant), and the set of arms a floor emptied is
+    returned so the caller can treat that as a relevance verdict rather than a
+    leg failure.
+    """
+    floors = validate_min_scores(min_scores)
+    if not floors:
+        return {name: list(rows) for name, rows in raw_results.items()}, set()
+    filtered: dict[str, list[tuple[str, float]]] = {}
+    pruned: set[str] = set()
+    for arm, rows in raw_results.items():
+        floor = floors.get(arm)
+        if floor is None:
+            filtered[arm] = list(rows)
+            continue
+        kept = [(pid, score) for pid, score in rows if score >= floor]
+        if kept:
+            filtered[arm] = kept
+        else:
+            pruned.add(arm)
+    return filtered, pruned
 
 
 # ── #3276: honest EP measurement state ──────────────────────────────────
@@ -3381,8 +3458,11 @@ def run_fts_query(
                 logger.warning("%s", format_cap_error(
                     "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
                     hint="narrow the query/kind/scope or raise timeout_ms"))
+            rows = [row for row in rows if float(row[1]) > 0.0]
             _breaker_record("fts", True)
-            _record(ran=True, degraded=False, reason="ok", count=len(rows))
+            _record(ran=True, degraded=False,
+                    reason=("ok" if rows else "empty_results"),
+                    count=len(rows))
             return [(row[0], float(row[1])) for row in rows]
         except Exception as e:
             logger.warning("Operator FTS query failed: %s", e)
@@ -3481,6 +3561,10 @@ def run_fts_query(
                     residency_source=_why_from,
                     residency_declaration_read=_why_read))
             return None
+        # #16914/#15555: zero-score lexical rows are not matches and never
+        # enter the paginated arm.
+        rows = [(pid, float(score)) for pid, score in rows
+                if float(score) > 0.0]
         if leg_trace is not None:
             leg_trace.append(_trace_entry(
                 "fts", ran=True, degraded=False,
@@ -3647,6 +3731,9 @@ def run_fts_query(
         _breaker_record("fts", True)
         # R3 (#1542) D4: a clean zero-hit run is ``empty_results`` (the leg
         # RAN and found nothing) — distinct from ``index_missing`` below.
+        # #16914/#15555: prune zero-score lexical rows before handing the arm
+        # to fusion (no non-match consumes a rank slot).
+        rows = [row for row in rows if float(row[1]) > 0.0]
         _record(ran=True, degraded=False,
                 reason=("ok" if rows else "empty_results"), count=len(rows))
         return [(row[0], float(row[1])) for row in rows]
@@ -4118,6 +4205,8 @@ def run_bm25_query(
         ranked = bm25_rank(
             query, docs, limit=limit, keep_numeric=keep_numeric,
             recency=recency)
+        # #16914/#15555: zero-score rows never enter the ranked arm.
+        ranked = [(pid, score) for pid, score in ranked if score > 0.0]
         _breaker_record("bm25", True)
         _record(ran=True, degraded=False,
                 reason=("ok" if ranked else "empty_results"),
@@ -9227,6 +9316,12 @@ def fallback_tfidf(query: str, points: list[dict], limit: int = 10,
         ]
         results = search_points(query, indexed, threshold=0.0, limit=limit,
                                 force_sparse=force_sparse)
+        # #16914/#15555: zero-score TF-IDF rows are not matches and must not
+        # pad the result page; prune them before the caller's limit.
+        results = [
+            r for r in results
+            if float(r.get("similarity") or 0.0) > 0.0
+        ][:limit]
         for r in results:
             r["content"] = real_content.get(r["id"], r["content"])
         return [
@@ -9234,7 +9329,8 @@ def fallback_tfidf(query: str, points: list[dict], limit: int = 10,
                 id=r["id"],
                 content=r["content"],
                 point_kind=meta.get(r["id"], {}).get("pointKind", ""),
-                scores=SearchScores(fts=None, vector=None, structural=None, rrf=r["similarity"]),
+                scores=SearchScores(fts=r["similarity"], vector=None,
+                                    structural=None, rrf=r["similarity"]),
                 match_source="tfidf",
                 ep=None,
                 # A5 (#2070): the ask-lane evidence-boost mark rides the

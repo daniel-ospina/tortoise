@@ -125,11 +125,12 @@ def test_search_points_threshold():
 
 
 def test_search_points_snippet():
-    pts = [{"id": "a", "content": "x" * 300}]
+    content = "test " + "x" * 295  # 300 chars, positive similarity for "test"
+    pts = [{"id": "a", "content": content}]
     results = search_points("test", pts, threshold=0.0)
     assert len(results) == 1
     assert len(results[0]["snippet"]) <= 200
-    assert results[0]["snippet"] == "x" * 200
+    assert results[0]["snippet"] == content[:200]
 
 
 # ── SDK integration (with DB, Phase 0: tortoise_fts_query) ─────────

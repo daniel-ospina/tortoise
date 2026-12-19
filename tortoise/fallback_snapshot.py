@@ -945,7 +945,9 @@ def search_snapshot(
                 {"id": points[i]["id"], "content": points[i]["content"],
                  "similarity": float(sims[i])}
                 for i in order
-                if sims[i] >= threshold
+                # #16914/#15555: zero-similarity rows are non-matches and are
+                # pruned before the limit cut.
+                if sims[i] > 0.0 and sims[i] >= threshold
             ][:limit]
         except Exception:  # noqa: BLE001, RUF100
             vectors_failed = True
@@ -961,6 +963,10 @@ def search_snapshot(
             for p in points
         ]
         scored = search_points(query, indexed, threshold=threshold, limit=limit)
+        scored = [
+            r for r in scored
+            if float(r.get("similarity") or 0.0) > 0.0
+        ][:limit]
         for r in scored:
             r["content"] = real_content.get(r["id"], r["content"])
 
@@ -970,7 +976,8 @@ def search_snapshot(
             id=r["id"],
             content=r["content"],
             point_kind=meta.get(r["id"], {}).get("pointKind", ""),
-            scores=SearchScores(fts=None, vector=None, structural=None, rrf=r["similarity"]),
+            scores=SearchScores(fts=r["similarity"], vector=None,
+                                structural=None, rrf=r["similarity"]),
             match_source="tfidf",
             ep=None,
             # A5 (#2070): stored evidence mark rides the snapshot hits

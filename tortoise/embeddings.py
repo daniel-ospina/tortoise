@@ -3027,7 +3027,9 @@ def search_points(
 
     results = []
     for i, sim in enumerate(sims):
-        if sim < threshold:
+        # #16914/#15555: a zero-similarity row is not a match — prune it before
+        # the limit cut so non-matches never pad a page.
+        if sim <= 0.0 or sim < threshold:
             continue
         content = texts[i]
         results.append({
