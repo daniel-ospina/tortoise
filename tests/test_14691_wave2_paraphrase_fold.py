@@ -454,8 +454,18 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                        "invoice approved yesterday",
                        "order approved last week",
                        "delivery completed successfully",
+                       "order approved two weeks ago",
+                       "invoice approved 3 times",
+                       "order approved last 2 days",
+                       "invoice paid Tuesday",
+                       "Order Approved Tuesday",
+                       "Delivery Scheduled Tuesday",
                        "no changes made", "no results found",
                        "no records kept", "no harm done", "no stock left",
+                       "no seats left", "no time left", "no calls made",
+                       "no claims made", "no bids made", "no deposits held",
+                       "no deadline set", "no offers held", "no money left",
+                       "no rooms left",
                        "capital spend approved", "delivery slot approved",
                        "ColdPath Logistics offers a 9pm cutoff"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name

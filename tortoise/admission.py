@@ -726,20 +726,13 @@ _CLAIM_TITLE_NOUN_HOMOGRAPHS: frozenset[str] = frozenset({
     "set", "left", "found", "lost", "run", "put", "built", "made",
     "done", "bound", "held", "kept",
 })
-#: Result/affected nouns that turn a lowercase `<negator> <noun> <homograph
-#: participle>` into a clause (`no changes made`, `no results found`,
-#: `no stock left`) rather than a declared name (`no frills made`).
-_CLAIM_PASSIVE_SUBJECT_NOUNS: frozenset[str] = frozenset({
-    "change", "changes", "result", "results", "record", "records",
-    "harm", "damage", "loss", "losses", "stock", "stocks",
-    "payment", "payments", "work", "progress", "decision", "decisions",
-    "error", "errors", "issue", "issues", "update", "updates",
-    "modification", "modifications", "adjustment", "adjustments",
-    "order", "orders", "shipment", "shipments", "delivery", "deliveries",
-    "booking", "bookings", "request", "requests", "item", "items",
-    "action", "actions", "spend", "budget", "plan", "plans", "report",
-    "reports", "file", "files", "data", "entry", "entries", "ticket",
-    "tickets", "invoice", "invoices", "task", "tasks",
+#: Declared lowercase name phrases whose final homograph participle is a noun head,
+#: not a clause predicate (`no frills made` vs `no changes made`).
+_CLAIM_NAME_HOMOGRAPH_PHRASES: frozenset[str] = frozenset({
+    "no frills clothing set",
+    "will call set",
+    "can opener set",
+    "no frills made",
 })
 #: Temporal/adverbial complements after a short participle make the predicate
 #: reading (`delivery scheduled tomorrow`, `order approved last week`,
@@ -749,7 +742,15 @@ _CLAIM_ADVERBIAL_COMPLEMENTS: frozenset[str] = frozenset({
     "today", "tomorrow", "yesterday", "tonight", "now", "soon", "later",
     "already", "yet", "still", "daily", "weekly", "monthly",
     "quarterly", "yearly", "annually", "hourly", "immediately",
-    "early", "late",
+    "early", "late", "ago",
+})
+_CLAIM_TIME_COMPLEMENTS: frozenset[str] = frozenset({
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+    "sunday", "mon", "tue", "wed", "thu", "fri", "sat", "sun",
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
+    "sept", "oct", "nov", "dec",
 })
 _CLAIM_LY_NOUNS: frozenset[str] = frozenset({
     "family", "supply", "assembly", "reply", "ally", "jelly", "belly",
@@ -852,7 +853,7 @@ def _claim_body_after_leading(tokens: list[str]) -> bool:
         return True
     last = tokens[-1]
     if last in _CLAIM_TITLE_NOUN_HOMOGRAPHS:
-        return any(t in _CLAIM_PASSIVE_SUBJECT_NOUNS for t in tokens[1:-1])
+        return " ".join(tokens) not in _CLAIM_NAME_HOMOGRAPH_PHRASES
     return bool(last in _CLAIM_REGULAR_PARTICIPLES
                 or last in _CLAIM_IRREGULAR_PARTICIPLES)
 
@@ -1002,12 +1003,17 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             nxt = tokens[i + 1]
             if (nxt in _STOPWORDS
                     or nxt in _CLAIM_ADVERBIAL_COMPLEMENTS
+                    or nxt in _CLAIM_TIME_COMPLEMENTS
+                    or nxt.isdigit()
+                    or nxt in _NUMBER_WORDS
                     or (nxt.endswith("ly") and len(nxt) > 4
                         and nxt not in _CLAIM_LY_NOUNS)):
                 return True
             if (nxt in {"last", "next", "this", "past"}
                     and i + 2 < len(tokens)
-                    and tokens[i + 2] in _PHRASE_QUANTITY_WORDS):
+                    and (tokens[i + 2] in _PHRASE_QUANTITY_WORDS
+                         or tokens[i + 2].isdigit()
+                         or tokens[i + 2] in _NUMBER_WORDS)):
                 return True
     # A capitalised subject followed by a lowercase lexical predicate
     # (`Marta Reyes owns delivery scheduling`) or a third-person-singular verb
