@@ -621,6 +621,36 @@ def test_create_operator_addresses_a_dual_key_event_by_its_eventId(lane):
         o=deduped["id"])
     assert inputs == [[0, other], [1, node_id]], inputs
 
+    # #16919: an OperatorAdded record naming the dual-key :Event's eventId alias
+    # directly (e.g. from EventAPI.add_operator / replay) still wires both edges
+    # to the canonical node — coalesce(id, eventId) would drop it silently.
+    from tortoise.projection import _replay_write_scope
+    alias_op_id = "op-dual-key-alias-replay"
+    with _replay_write_scope():
+        lane.sdk._get_proj().apply({
+            "type": "OperatorAdded",
+            "point": {
+                "id": alias_op_id,
+                "is_operator": True,
+                "op_type": "NAND",
+                "direction": "unidirectional",
+                "operator": {
+                    "op_type": "NAND",
+                    "inputs": [alias_id, claim],
+                },
+            },
+        })
+    replayed_edges = lane.cypher(
+        "MATCH (o:Point {id:$o})-[r:NAND]->(p) "
+        "RETURN r.idx, coalesce(p.id, p.eventId) ORDER BY r.idx",
+        o=alias_op_id)
+    replayed_inputs = lane.cypher(
+        "MATCH (p)-[r:INPUT]->(o:Point {id:$o}) "
+        "RETURN r.idx, coalesce(p.id, p.eventId) ORDER BY r.idx",
+        o=alias_op_id)
+    assert replayed_edges == [[0, node_id], [1, claim]], replayed_edges
+    assert replayed_inputs == [[0, node_id], [1, claim]], replayed_inputs
+
 
 def test_a_dual_key_event_retires_and_cascades_by_its_eventId_alias(lane):
     """#16919: a dual-key :Event (id=X, eventId=Y) addressed by its eventId is

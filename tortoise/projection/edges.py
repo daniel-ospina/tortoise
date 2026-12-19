@@ -2042,7 +2042,7 @@ class _EdgeHandlers:
                 # Known op_type → typed edge + reverse INPUT
                 self.g.query(
                     f"MATCH (o:Point {{id:$oid}}), (s) "
-                    f"WHERE {_epi_s} AND coalesce(s.id, s.eventId) = $sid "
+                    f"WHERE {_epi_s} AND (s.id = $sid OR s.eventId = $sid) "
                     "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                     f"MERGE (o)-[:{rel_type} {{idx:$idx}}]->(s) "
                     f"MERGE (s)-[:INPUT {{idx:$idx}}]->(o)",
@@ -2107,7 +2107,7 @@ class _EdgeHandlers:
                         and has_usable_mitigation_strength(p)):
                     self.g.query(
                         "MATCH (o:Point {id:$oid}), (s) "
-                        "WHERE " + _epi_s + " AND coalesce(s.id, s.eventId) = $sid "
+                        "WHERE " + _epi_s + " AND (s.id = $sid OR s.eventId = $sid) "
                         "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                         "MERGE (s)-[:mitigated_by]->(o)",
                         params={"oid": p["id"], "sid": src},
@@ -2116,7 +2116,7 @@ class _EdgeHandlers:
                 # Unknown op_type → INPUT edge only (convention: source → operator)
                 self.g.query(
                     "MATCH (o:Point {id:$oid}), (s) "
-                    "WHERE " + _epi_s + " AND coalesce(s.id, s.eventId) = $sid "
+                    "WHERE " + _epi_s + " AND (s.id = $sid OR s.eventId = $sid) "
                     "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                     "MERGE (s)-[:INPUT {idx:$idx}]->(o)",
                     params={"oid": p["id"], "sid": src, "idx": idx},
