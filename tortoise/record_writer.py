@@ -3938,7 +3938,7 @@ def provision_graph_record(*, org_id: str, graph_id: str,
 
 SKOS_BACKFILL_WORKER_NAME = "skos_backfill"
 _SKOS_BACKFILL_LOCK = threading.Lock()
-_SKOS_BACKFILL_PENDING: set[tuple[str, str]] = set()
+_SKOS_BACKFILL_PENDING: dict[tuple[str, str], object] = {}
 _SKOS_BACKFILL_DONE: set[tuple[str, str, str]] = set()
 
 
@@ -3947,6 +3947,15 @@ def _reset_skos_backfill_state() -> None:
     with _SKOS_BACKFILL_LOCK:
         _SKOS_BACKFILL_PENDING.clear()
         _SKOS_BACKFILL_DONE.clear()
+
+
+def _release_skos_backfill_pending(key: tuple[str, str], token: object) -> None:
+    """Release ``key`` only if it still belongs to this submission's token."""
+    if token is None:
+        return
+    with _SKOS_BACKFILL_LOCK:
+        if _SKOS_BACKFILL_PENDING.get(key) is token:
+            _SKOS_BACKFILL_PENDING.pop(key, None)
 
 
 def _open_skos_backfill_connection(dsn: str) -> Any:
@@ -3961,6 +3970,7 @@ def _run_skos_relation_backfill(
     *,
     live_conn: Any = None,
     batch_size: int = 2000,
+    pending_token: object = None,
 ) -> None:
     """Background worker body for bounded SKOS HAS_KIND/HAS_GENRE repair (#16892)."""
     key = (org_id, graph_id)
@@ -4011,8 +4021,7 @@ def _run_skos_relation_backfill(
                 close = getattr(bg_conn, "close", None)
                 if callable(close):
                     close()
-        with _SKOS_BACKFILL_LOCK:
-            _SKOS_BACKFILL_PENDING.discard(key)
+        _release_skos_backfill_pending(key, pending_token)
 
 
 def _schedule_skos_relation_backfill(
@@ -4036,10 +4045,11 @@ def _schedule_skos_relation_backfill(
         return False
     key = (org_id, graph_id)
     done_key = (dsn, org_id, graph_id)
+    token = object()
     with _SKOS_BACKFILL_LOCK:
         if key in _SKOS_BACKFILL_PENDING or done_key in _SKOS_BACKFILL_DONE:
             return False
-        _SKOS_BACKFILL_PENDING.add(key)
+        _SKOS_BACKFILL_PENDING[key] = token
     try:
         from .monitoring import daemon_worker
 
@@ -4047,6 +4057,7 @@ def _schedule_skos_relation_backfill(
             lambda: _run_skos_relation_backfill(
                 dsn, org_id, graph_id,
                 live_conn=live_conn, batch_size=batch_size,
+                pending_token=token,
             )
         )
         # ``_SingleSlotWorker.submit`` attaches ``_WorkerBacklogFull`` to the
@@ -4061,8 +4072,7 @@ def _schedule_skos_relation_backfill(
                 raise exc
         return True
     except Exception as exc:
-        with _SKOS_BACKFILL_LOCK:
-            _SKOS_BACKFILL_PENDING.discard(key)
+        _release_skos_backfill_pending(key, token)
         _logger.warning(
             "could not schedule background SKOS HAS_KIND/HAS_GENRE backfill "
             "for %s/%s (%s: %s) — live writes are unaffected; run "

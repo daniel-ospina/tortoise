@@ -35,6 +35,10 @@ ORG_A = "org-16839-a"
 GRAPH_A = "graph-16839-a"
 RECORD = {"type": "PointCreated", "id": "p_16839", "content": "Live fact"}
 
+# Captured at import time, before the autouse `_skos_backfill_isolation` fixture
+# stubs the scheduler: tests exercising the real background path restore this.
+_REAL_SCHEDULE_SKOS_RELATION_BACKFILL = rw._schedule_skos_relation_backfill
+
 
 class _PgError(Exception):
     def __init__(self, pgcode: str, message: str = "pg error") -> None:
@@ -650,6 +654,50 @@ def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
     assert len(lock_sqls) == 7
 
 
+def test_chunked_backfill_row_fallbacks_never_raise_or_loop_forever() -> None:
+    """#16892: minimal cursor doubles whose ``fetchone`` returns a 1-tuple
+    (``(True,)`` / ``(ORG_A,)``) or ``None`` fall back to ``rowcount`` for
+    inserted rows and still terminate after one chunk even when
+    ``rowcount >= batch_size``."""
+
+    class _FallbackCursor:
+        def __init__(self, conn: _FallbackConn, row: object) -> None:
+            self._conn = conn
+            self._row = row
+            self.rowcount = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql: str, params=None) -> None:
+            self._conn.chunks += 1
+            if self._conn.chunks > 24:
+                raise AssertionError("chunked backfill failed to terminate")
+            self.rowcount = 2
+
+        def fetchone(self):
+            return self._row
+
+    class _FallbackConn:
+        def __init__(self, row: object) -> None:
+            self._row = row
+            self.chunks = 0
+
+        def cursor(self) -> _FallbackCursor:
+            return _FallbackCursor(self, self._row)
+
+    for row in ((True,), (ORG_A,), None):
+        conn = _FallbackConn(row)
+        inserted = seeder.backfill_kind_concept_relations(
+            conn, org_id=ORG_A, graph_id=GRAPH_A, batch_size=2,
+        )
+        assert inserted == 12  # 6 specs * rowcount=2, one chunk each
+        assert conn.chunks == 6
+
+
 def test_chunked_backfill_continues_after_on_conflict_do_nothing_skip() -> None:
     """#16892 P2: a full candidate batch whose INSERT inserted fewer rows because
     of ON CONFLICT DO NOTHING must continue to the next chunk. Termination keys
@@ -693,6 +741,10 @@ def test_background_backfill_schedule_recovers_after_worker_backlog_full(
     _schedule_skos_relation_backfill so the pending key is discarded and a
     later retry succeeds instead of leaking _SKOS_BACKFILL_PENDING forever."""
     _reset_state(monkeypatch)
+    monkeypatch.setattr(
+        rw, "_schedule_skos_relation_backfill",
+        _REAL_SCHEDULE_SKOS_RELATION_BACKFILL,
+    )
     key = (ORG_A, GRAPH_A)
 
     class _FakeWorker:
@@ -730,6 +782,10 @@ def test_live_write_schedules_coalesced_background_backfill_without_blocking(
     using its own short-lived connection without blocking the live write."""
     _reset_state(monkeypatch)
     monkeypatch.setattr(
+        rw, "_schedule_skos_relation_backfill",
+        _REAL_SCHEDULE_SKOS_RELATION_BACKFILL,
+    )
+    monkeypatch.setattr(
         live_write, "replay_seed_events",
         lambda events, conn, *, org_id="", graph_id="": len(events),
     )
@@ -759,33 +815,38 @@ def test_live_write_schedules_coalesced_background_backfill_without_blocking(
     monkeypatch.setattr(rw, "_default_connect", lambda _dsn: live_conn)
     monkeypatch.setattr(rw, "_open_skos_backfill_connection", lambda _dsn: bg_conn)
 
-    # Live write must return immediately even while the background worker is blocked.
-    res = rw.write_live_record(
-        RECORD, tenant=(ORG_A, GRAPH_A), seq=1, allocate=False,
-    )
-    assert res is not None and res.applied
-    assert bg_started.wait(timeout=5.0), "background backfill was not scheduled"
-    # Duplicate trigger while in-flight is coalesced to a no-op.
-    assert rw._schedule_skos_relation_backfill(
-        dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A, live_conn=live_conn,
-    ) is False
+    try:
+        # Live write must return immediately even while the background worker is blocked.
+        res = rw.write_live_record(
+            RECORD, tenant=(ORG_A, GRAPH_A), seq=1, allocate=False,
+        )
+        assert res is not None and res.applied
+        assert bg_started.wait(timeout=5.0), "background backfill was not scheduled"
+        # Duplicate trigger while in-flight is coalesced to a no-op.
+        assert rw._schedule_skos_relation_backfill(
+            dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A, live_conn=live_conn,
+        ) is False
 
-    # Unblock and wait for completion.
-    bg_release.set()
-    assert bg_finished.wait(timeout=5.0), "background backfill did not finish"
-    monitoring.daemon_worker(rw.SKOS_BACKFILL_WORKER_NAME).drain(timeout=5.0)
+        # Unblock and wait for completion.
+        bg_release.set()
+        assert bg_finished.wait(timeout=5.0), "background backfill did not finish"
+        monitoring.daemon_worker(rw.SKOS_BACKFILL_WORKER_NAME).drain(timeout=5.0)
 
-    assert bg_calls == [(ORG_A, GRAPH_A, 1)]
-    assert bg_conn.committed == 6
-    assert bg_conn.closed == 1
-    # Duplicate trigger after completion for the same (dsn, org_id, graph_id) is also coalesced.
-    assert rw._schedule_skos_relation_backfill(
-        dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A, live_conn=live_conn,
-    ) is False
-    # Missing / non-Postgres DSN is a clean no-op.
-    assert rw._schedule_skos_relation_backfill(
-        dsn="", org_id=ORG_A, graph_id="other-graph",
-    ) is False
-    assert rw._schedule_skos_relation_backfill(
-        dsn="sqlite:///:memory:", org_id=ORG_A, graph_id="other-graph",
-    ) is False
+        assert bg_calls == [(ORG_A, GRAPH_A, 1)]
+        assert bg_conn.committed == 6
+        assert bg_conn.closed == 1
+        # Duplicate trigger after completion for the same (dsn, org_id, graph_id) is also coalesced.
+        assert rw._schedule_skos_relation_backfill(
+            dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A, live_conn=live_conn,
+        ) is False
+        # Missing / non-Postgres DSN is a clean no-op.
+        assert rw._schedule_skos_relation_backfill(
+            dsn="", org_id=ORG_A, graph_id="other-graph",
+        ) is False
+        assert rw._schedule_skos_relation_backfill(
+            dsn="sqlite:///:memory:", org_id=ORG_A, graph_id="other-graph",
+        ) is False
+    finally:
+        bg_release.set()
+        monitoring.daemon_worker(rw.SKOS_BACKFILL_WORKER_NAME).drain(timeout=5.0)
+        rw._reset_skos_backfill_state()

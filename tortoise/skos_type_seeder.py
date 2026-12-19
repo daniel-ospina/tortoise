@@ -1875,7 +1875,8 @@ def backfill_kind_concept_relations(
     When ``batch_size`` is ``None`` (default), each of the 6 entity tables runs
     as one unbounded ``INSERT ... SELECT`` statement on the caller's
     transaction. When ``batch_size`` is a positive integer, each table loops
-    with ``LIMIT %s`` until fewer than ``batch_size`` rows are inserted.
+    with ``LIMIT %s`` until fewer than ``batch_size`` candidate rows remain
+    (or a chunk inserts 0 rows).
     """
     if batch_size is not None and batch_size <= 0:
         raise ValueError("batch_size must be a positive integer")
@@ -1969,22 +1970,25 @@ def backfill_kind_concept_relations(
                 cur.execute(sql, params)
                 fetchone = getattr(cur, "fetchone", None)
                 row = fetchone() if callable(fetchone) else None
-                if row is None:
-                    # Minimal doubles without a fetchone row: fall back to
-                    # rowcount and treat it as a drained single chunk.
-                    rc = (
-                        int(cur.rowcount)
-                        if getattr(cur, "rowcount", None) and cur.rowcount > 0
-                        else 0
-                    )
-                    batch_count = rc
-                    ins_count = rc
-                elif isinstance(row, Mapping):
+                if isinstance(row, Mapping):
                     batch_count = int(row.get("batch_count") or 0)
                     ins_count = int(row.get("ins_count") or 0)
-                else:
+                elif isinstance(row, (tuple, list)) and len(row) >= 2:
                     batch_count = int(row[0] or 0)
                     ins_count = int(row[1] or 0)
+                else:
+                    # Minimal doubles without a 2-column CTE row (``row is
+                    # None`` or a 1-tuple like ``(True,)``): fall back to
+                    # rowcount for inserted rows and treat it as a drained
+                    # single chunk. ``batch_count = 0`` guarantees termination
+                    # even when ``rowcount >= batch_size``.
+                    try:
+                        raw_rc = getattr(cur, "rowcount", 0)
+                        rc = int(raw_rc) if raw_rc and raw_rc > 0 else 0
+                    except (TypeError, ValueError):
+                        rc = 0
+                    batch_count = 0
+                    ins_count = rc
             inserted += ins_count
             if _after_chunk is not None:
                 _after_chunk(ins_count)
