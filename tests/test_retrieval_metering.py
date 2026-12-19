@@ -404,6 +404,133 @@ class TestMiddleware:
         assert rm.current_tally() is None
 
 
+class TestHostedMcpOrgBinding:
+    """#16894: hosted MCP reads bind their org onto the middleware's tally.
+
+    ``RetrievalMeteringMiddleware`` wraps ``/mcp`` too, but MCP auth keeps the
+    org in ``mcp_auth._current_org_id`` rather than ``scope['state']``. Before
+    the fix every hosted MCP retrieval flushed with no resolvable org, dropped
+    its ledger row and fired an UNMETERED INCREMENT on the retrieval lane.
+    """
+
+    @staticmethod
+    def _app(*extra_middleware):
+        from starlette.applications import Starlette
+        from starlette.middleware import Middleware
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        async def _mcp_read(request):
+            # Stands in for a hosted MCP retrieval tool hitting the read funnel.
+            rm.note_query(wall_ms=2.0)
+            return JSONResponse({"ok": True})
+
+        return Starlette(
+            routes=[Route("/mcp", _mcp_read, methods=["POST"])],
+            middleware=[Middleware(rm.RetrievalMeteringMiddleware),
+                        *extra_middleware],
+        )
+
+    def test_hosted_mcp_read_binds_org_and_reports_no_unmetered(
+            self, monkeypatch, reg_org):
+        from starlette.middleware import Middleware
+        from starlette.testclient import TestClient
+
+        from tortoise import abuse
+        from tortoise.mcp_auth import OrgResolutionMiddleware
+
+        sdk, org_id = reg_org
+        key = sdk._apikey_create(org_id, "retrieval-mcp")["api_key"]
+        monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+        monkeypatch.setattr(abuse, "abuse_disabled", lambda: True)
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+
+        app = self._app(
+            Middleware(OrgResolutionMiddleware, registry_sdk=sdk))
+        with TestClient(app) as tc:
+            for _ in range(2):  # a fresh tally per HTTP request (no leakage)
+                r = tc.post("/mcp",
+                            headers={"Authorization": f"Bearer {key}"})
+                assert r.status_code == 200, r.text
+
+        assert [(c["org_id"], c["queries"]) for c in calls] == [
+            (org_id, 1), (org_id, 1)]
+        assert alerts == []
+
+    def test_unauthenticated_mcp_read_stays_unbound(
+            self, monkeypatch, reg_org):
+        from starlette.middleware import Middleware
+        from starlette.testclient import TestClient
+
+        from tortoise.mcp_auth import OrgResolutionMiddleware
+
+        sdk, _ = reg_org
+        monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+
+        app = self._app(
+            Middleware(OrgResolutionMiddleware, registry_sdk=sdk))
+        with TestClient(app) as tc:
+            r = tc.post("/mcp")
+        assert r.status_code == 401, r.text
+        assert calls == [] and alerts == []
+
+    def test_selfhost_mcp_read_stays_unbound(self, monkeypatch):
+        from starlette.middleware import Middleware
+        from starlette.testclient import TestClient
+
+        from tortoise.mcp_auth import TransportModeMiddleware
+
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+        app = self._app(Middleware(TransportModeMiddleware))
+        with TestClient(app) as tc:
+            r = tc.post("/mcp")
+        assert r.status_code == 200, r.text
+        assert calls == []
+        assert [a["lane"] for a in alerts] == ["retrieval"]
+
+    def test_the_mcp_tool_dispatch_also_binds_hosted_org(self, monkeypatch):
+        """Even without the auth middleware, the single dispatch seam binds."""
+        from tortoise import mcp_auth, mcp_server
+
+        calls = _capture_writer(monkeypatch)
+        monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+
+        async def _noop_async(*a, **kw):
+            return None
+
+        async def _fake_original(name, arguments, *, version=None,
+                                 run_middleware=True):
+            rm.note_query(wall_ms=1.0)
+            raise RuntimeError("probe")
+
+        monkeypatch.setattr(mcp_server, "_check_mcp_op_budget", _noop_async)
+        monkeypatch.setattr(mcp_server, "_enforce_mcp_tool_scope",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(mcp_server, "maybe_record_mcp_read",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(mcp_server, "_emit_mcp_tool_call_telemetry",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(mcp_server, "_original_call_tool",
+                            _fake_original)
+        tok = mcp_auth._current_org_id.set(ORG)
+        tally = rm.arm()
+        try:
+            async def _run():
+                with pytest.raises(RuntimeError, match="probe"):
+                    await mcp_server._wrapped_call_tool(
+                        "tortoise_search_knowledge", {})
+            asyncio.run(_run())
+        finally:
+            mcp_auth._current_org_id.reset(tok)
+        assert tally.org_id == ORG
+        rm.flush()
+        assert calls and calls[0]["org_id"] == ORG
+
+
 class _noop_ctx:
     def __enter__(self):
         return None
