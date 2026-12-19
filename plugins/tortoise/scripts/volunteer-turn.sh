@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 14
+# tortoise-hook-version: 15
 # Tortoise per-turn volunteering-memory injection (epic #2080 end-state seams).
 #
 # UserPromptSubmit-style hook for the Claude-hooks-compatible harness family
