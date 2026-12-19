@@ -30,6 +30,7 @@ import os
 import re
 import threading
 import time
+import traceback
 import unicodedata
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Hashable
@@ -6438,6 +6439,155 @@ def _watcher_expected_on_this_host() -> bool:
     return bool(os.environ.get("FLY_APP_NAME"))
 
 
+_NO_SOURCE_TRACEBACK_LOGGERS: tuple[str, ...] = (
+    "uvicorn",
+    "uvicorn.error",
+    "uvicorn.access",
+    "tortoise",
+    "tortoise.api",
+)
+
+
+def _format_exception_without_source_lines(ei: Any) -> str:
+    """Render an ``exc_info`` tuple without reading Python source files (#16972).
+
+    Stdlib ``logging.Formatter.formatException`` calls ``traceback.print_exception``
+    which reads source files via ``linecache.getline`` -> ``linecache.updatecache``
+    -> ``tokenize.open`` synchronously on the event-loop thread. In Python 3.12,
+    ``TracebackException(..., lookup_lines=False)`` only defers that lookup until
+    ``.format()`` accesses ``FrameSummary.line``; rebuilding each frame with
+    ``line=""`` keeps full file/line/function/cause/context/group formatting while
+    preventing all ``linecache`` / ``tokenize`` reads. Never raises out of logging.
+    """
+    try:
+        if not isinstance(ei, tuple) or len(ei) < 3:
+            return ""
+        exc_type, exc_value, exc_tb = ei[0], ei[1], ei[2]
+        if exc_type is None and exc_value is None and exc_tb is None:
+            return ""
+        te = traceback.TracebackException(
+            exc_type, exc_value, exc_tb, lookup_lines=False
+        )
+        seen: set[int] = set()
+        queue: list[traceback.TracebackException] = [te]
+        while queue:
+            node: traceback.TracebackException = queue.pop()
+            node_id = id(node)
+            if node_id in seen:
+                continue
+            seen.add(node_id)
+            if node.stack:
+                node.stack = traceback.StackSummary(
+                    traceback.FrameSummary(
+                        frame.filename,
+                        frame.lineno,
+                        frame.name,
+                        lookup_line=False,
+                        line="",
+                    )
+                    for frame in node.stack
+                )
+            if node.__cause__ is not None:
+                queue.append(node.__cause__)
+            if node.__context__ is not None:
+                queue.append(node.__context__)
+            if node.exceptions:
+                queue.extend(node.exceptions)
+        return "".join(te.format()).rstrip("\n")
+    except Exception:
+        try:
+            exc_type = ei[0] if isinstance(ei, tuple) and len(ei) > 0 else None
+            exc_value = ei[1] if isinstance(ei, tuple) and len(ei) > 1 else ei
+            name = (
+                getattr(exc_type, "__qualname__", None)
+                or type(exc_value).__qualname__
+            )
+            return f"{name}: {exc_value}"
+        except Exception:
+            return "<unformattable exception>"
+
+
+class _NoSourceLinesFormatter(logging.Formatter):
+    """Delegating ``logging.Formatter`` that suppresses source-file reads (#16972)."""
+
+    _tortoise_no_source_lines = True
+
+    def __init__(self, inner: logging.Formatter | None) -> None:
+        base: logging.Formatter = inner if inner is not None else logging.Formatter()
+        super().__init__(datefmt=getattr(base, "datefmt", None))
+        self._inner: logging.Formatter = base
+        if hasattr(base, "_style"):
+            self._style = base._style
+        if hasattr(base, "_fmt"):
+            self._fmt = base._fmt
+
+    def usesTime(self) -> bool:
+        return self._inner.usesTime()
+
+    def formatTime(
+        self, record: logging.LogRecord, datefmt: str | None = None
+    ) -> str:
+        effective_datefmt = (
+            datefmt
+            if datefmt is not None
+            else getattr(self._inner, "datefmt", None)
+        )
+        return self._inner.formatTime(record, effective_datefmt)
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        return self._inner.formatMessage(record)
+
+    def formatStack(self, stack_info: str) -> str:
+        return self._inner.formatStack(stack_info)
+
+    def formatException(self, ei: Any) -> str:
+        return _format_exception_without_source_lines(ei)
+
+    def format(self, record: logging.LogRecord) -> str:
+        if type(self._inner).format is logging.Formatter.format:
+            return super().format(record)
+        if record.exc_info and not record.exc_text:
+            rendered = self.formatException(record.exc_info)
+            if rendered:
+                record.exc_text = rendered
+        return self._inner.format(record)
+
+
+def _disable_event_loop_traceback_source_reads() -> int:
+    """Wrap hosted logging formatters so exception formatting never reads source files.
+
+    Idempotent: handlers already wrapped (``_tortoise_no_source_lines``) and
+    pytest runner handlers (``_pytest*`` / ``pytest*``) are skipped. Also wraps
+    ``logging.lastResort`` because Uvicorn's ``LOGGING_CONFIG`` leaves root and
+    ``tortoise.*`` without explicit handlers in production.
+    """
+    candidates: list[logging.Handler] = []
+    for logger in (
+        logging.getLogger(),
+        *(logging.getLogger(name) for name in _NO_SOURCE_TRACEBACK_LOGGERS),
+    ):
+        candidates.extend(logger.handlers)
+    if isinstance(logging.lastResort, logging.Handler):
+        candidates.append(logging.lastResort)
+
+    seen_ids: set[int] = set()
+    wrapped = 0
+    for handler in candidates:
+        hid = id(handler)
+        if hid in seen_ids:
+            continue
+        seen_ids.add(hid)
+        module_name = type(handler).__module__ or ""
+        if module_name.startswith(("_pytest", "pytest")):
+            continue
+        existing = handler.formatter
+        if getattr(existing, "_tortoise_no_source_lines", False):
+            continue
+        handler.setFormatter(_NoSourceLinesFormatter(existing))
+        wrapped += 1
+    return wrapped
+
+
 @asynccontextmanager
 async def _lifespan(app):
     """Compose the FastMCP sub-app's lifespan (session manager init) into
@@ -6532,6 +6682,11 @@ async def _lifespan(app):
     # synchronous/cheap — they cannot delay uvicorn's bind, and they mean the
     # machine reports its true liveness from the first millisecond.
     _start_liveness(app)
+    # ── #16972: disable synchronous linecache source-file reads during
+    # exception formatting on hosted loggers (including uvicorn.error and
+    # logging.lastResort) so a traceback through 65k-line hosted_api.py
+    # never stalls the asyncio event loop under CPU steal.
+    _disable_event_loop_traceback_source_reads()
 
     # ── #2444: optional Sentry activation for the hosted API (no-op without
     # SENTRY_DSN). Initialize before the app starts serving so captures are
