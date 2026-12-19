@@ -3557,7 +3557,10 @@ async def _capture_intake_sweep(interval: float) -> None:
                 _CAPTURE_INTAKE_COUNTERS.bump("deferred")
             if trickle_pick is not None:
                 _, t_key, t_org, t_graph = trickle_pick
-                _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE[t_key] = now
+                # #16893 review P2: no premature stamp here — the drain's
+                # `_capture_intake_trickle_claim` stamps LAST_TRICKLE atomically
+                # when the trickle is actually claimed (a kick that never claims
+                # would otherwise burn this tenant's trickle window).
                 try:
                     _capture_intake_kick(t_org, t_graph, trickle=True)
                 except Exception:  # noqa: BLE001, RUF100 - one tenant must not end the sweep
@@ -4600,6 +4603,13 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
         if slot is not None:
             slot.worker_done()
         raise
+    # #16893 review P1: True when `_expire_slot` CANCELLED a still-queued future
+    # (its worker never started). `asyncio.wrap_future` surfaces that as a
+    # `CancelledError` (`BaseException`), which would crash the inline MCP capture
+    # unhandled and make the intake drain read a deadline eviction as lifespan
+    # shutdown. The deadline arm converts exactly that into `TimeoutError`.
+    _evicted_by_deadline = False
+    _deadline = 0.0
     if slot is not None:
         slot.hand_off()  # before any await: only the worker frees it now
         # #14232: the flag and the callback are set together — see
@@ -4619,9 +4629,12 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
             _loop = asyncio.get_running_loop()
 
             def _expire_slot(_slot=slot, _f=cfut, _d=_deadline):
+                nonlocal _evicted_by_deadline
                 if _f.done():
                     return
                 _cancelled_queued = _f.cancel()
+                if _cancelled_queued:
+                    _evicted_by_deadline = True
                 _logger.warning(
                     "capture worker exceeded its %.1fs deadline — releasing "
                     "the in-flight slot so capacity cannot stay pinned "
@@ -4630,12 +4643,30 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
                 _slot.worker_done()
 
             _handle = _loop.call_later(_deadline, _expire_slot)
-            # `cfut`'s done callbacks run on the WORKER thread; a TimerHandle
-            # must be cancelled through the owning loop (#16893 review P2).
-            cfut.add_done_callback(
-                lambda _f, _h=_handle, _lp=_loop:
-                _lp.call_soon_threadsafe(_h.cancel))
-    return await asyncio.wrap_future(cfut)
+
+            def _cancel_deadline_handle(_f, _h=_handle, _lp=_loop):
+                # `cfut`'s done callbacks run on the WORKER thread; a TimerHandle
+                # must be cancelled through the owning loop — and the loop may
+                # already be closed during process teardown (#16893 review P2).
+                with contextlib.suppress(RuntimeError):
+                    if not _lp.is_closed():
+                        _lp.call_soon_threadsafe(_h.cancel)
+
+            cfut.add_done_callback(_cancel_deadline_handle)
+    try:
+        return await asyncio.wrap_future(cfut)
+    except asyncio.CancelledError:
+        # #16893 review P1: a deadline eviction of a QUEUED future is a timeout,
+        # not a cancellation of the capture. Keep a REAL external cancellation
+        # (this task is being cancelled) as `CancelledError` so the endpoint's
+        # request-gone arm and the lifespan shutdown still see what they expect.
+        _cur = asyncio.current_task()
+        if _evicted_by_deadline and not (
+                _cur is not None and _cur.cancelling() > 0):
+            raise TimeoutError(
+                f"capture worker exceeded its {_deadline}s deadline while "
+                "queued (#16893)") from None
+        raise
 
 
 def _anchor_usable(anchor: TortoiseSDK, db_path: str) -> bool:
@@ -32345,6 +32376,20 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # doctrine — the bound abandons the AWAIT, never the worker).
                     _joined = await asyncio.wait_for(asyncio.shield(task), _grace)
                 except TimeoutError:
+                    # #16893 review P1: on Python 3.11+ `asyncio.TimeoutError` IS
+                    # the builtin `TimeoutError`, so this arm also catches a
+                    # `TimeoutError` the extraction TASK raised itself (e.g. the
+                    # stalled `build_master_list` compile). Answering the deferred
+                    # ACK there would report a false `accepted` over work that
+                    # already failed. Only a task that actually raised a
+                    # TimeoutError re-raises: `task.done()` alone is NOT enough —
+                    # the join's own timer can fire in the same turn the task
+                    # finished (with a result, or another exception) and the
+                    # shield's propagation lands behind it (#16899 R2 review P2).
+                    if task.done() and not task.cancelled():
+                        _task_exc = task.exception()
+                        if isinstance(_task_exc, TimeoutError):
+                            raise _task_exc from None
                     _joined = _NO_JOIN
                 except asyncio.CancelledError:
                     # The REQUEST went away mid-join. Cancel the extraction

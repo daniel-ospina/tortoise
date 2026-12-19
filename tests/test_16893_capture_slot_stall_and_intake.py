@@ -132,11 +132,31 @@ def test_queued_extraction_future_evicted_on_worker_deadline_and_single_decremen
         async def _run() -> None:
             slot = ha._reserve_capture_slot(None)
             assert ha._capture_in_flight_count() == baseline + 1
-            with pytest.raises(asyncio.CancelledError):
+            # #16893 review P1: a deadline eviction of a QUEUED future is a
+            # TimeoutError, never an unhandled CancelledError.
+            with pytest.raises(TimeoutError):
                 await ha._run_capture_bounded(slot, _queued_work)
             # Racing duplicate worker_done() calls must be strictly idempotent.
             slot.worker_done()
             slot.worker_done()
+            assert ha._capture_in_flight_count() == baseline
+
+            # A REAL external cancellation must still propagate CancelledError
+            # (the endpoint's request-gone arm and lifespan shutdown read it).
+            # Open the deadline so the cancel below is never raced by eviction.
+            monkeypatch.setenv("TORTOISE_CAPTURE_WORKER_DEADLINE_S", "30")
+            slot2 = ha._reserve_capture_slot(None)
+            assert ha._capture_in_flight_count() == baseline + 1
+            task = asyncio.create_task(
+                ha._run_capture_bounded(slot2, _queued_work))
+            await asyncio.sleep(0.005)  # still queued, deadline not elapsed
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            deadline = time.monotonic() + 2.0
+            while (time.monotonic() < deadline
+                   and ha._capture_in_flight_count() != baseline):
+                await asyncio.sleep(0.01)
             assert ha._capture_in_flight_count() == baseline
 
         asyncio.run(_run())
@@ -333,6 +353,15 @@ def test_concurrent_overdue_trickles_admit_at_most_one_tenant(
 
     q = ha._CaptureIntakeQueue(store=store, counters=counters,
                                stage_root=lambda: str(staging))
+    # Deterministic FIFO ids: `item_id_for` appends a random 12-hex suffix, so
+    # two accepts in the same millisecond sort arbitrarily and the SHARED
+    # `MemoryIntakeStore` would hand the admitted tenant whichever row sorted
+    # first — a coin flip on which payload the test sees (found by the VGATE
+    # verifier: ~50% when both accepts share a ms).
+    _item_ids = iter(range(1, 100))
+    monkeypatch.setattr(
+        ci, "item_id_for",
+        lambda now=None: f"ci_{next(_item_ids):013d}_000000000000")
     for idx, org_id in enumerate(("org_a", "org_b")):
         q.accept(org_id=org_id, graph=None,
                  session_id=f"{org_id}_session",
@@ -396,3 +425,267 @@ class _DummySDK:
 
     def close(self):
         return None
+
+
+# ── #16893 review P2: stalled `build_master_list` inside the REAL impl ────
+
+
+def _install_pre_vocab_stubs(monkeypatch: pytest.MonkeyPatch):
+    """Stub the capture gates + record phase so the REAL `_capture_session_impl`
+    reaches the v2 tenant-vocabulary compile (`build_master_list`) without a
+    graph. The compile itself is what the tests park and time out."""
+    from tortoise import cohort_cost as cohort_mod
+    from tortoise import quota as quota_mod
+
+    monkeypatch.setattr(ha, "_CAPTURE_MAX_IN_FLIGHT", 16)
+    monkeypatch.delenv("TORTOISE_CAPTURE_WORKER_DEADLINE_S", raising=False)
+    monkeypatch.delenv("TORTOISE_SESSION_EXTRACTOR", raising=False)
+    # Make sure the v2 lane is chosen and extraction is enabled.
+    monkeypatch.setattr(ha, "_capture_extract_enabled", lambda _org, _st: True)
+
+    async def _recording_ok(_org):
+        return (True, None, {})
+
+    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop",
+                        _recording_ok)
+    monkeypatch.setattr(ha, "_llm_provider_available", lambda: True)
+
+    class _FakeSDK:
+        _journal_write_failures = 0
+        _record_tenant = None
+
+        def _get_event_log(self):
+            return None
+
+        def _create_event(self, *_a, **_k):
+            return {"id": "ev_16893"}
+
+        def _materialize_session_source(self, *_a, **_k):
+            return None
+
+    class _FakeProj:
+        required_embedding_dim = 8
+
+    fake_sdk = _FakeSDK()
+    fake_proj = _FakeProj()
+
+    async def _probe(_org, _sid):
+        # fresh session: (exists, capture_ok, extractor, harness, diagnostics)
+        return (fake_sdk, fake_proj, (None, None, None, None, None))
+
+    monkeypatch.setattr(ha, "_capture_session_probe_off_loop", _probe)
+
+    async def _direct_offload(fn, *, op="", timeout=None):
+        return fn()
+
+    monkeypatch.setattr(ha, "_graph_offload", _direct_offload)
+    monkeypatch.setattr(quota_mod, "count_org_usage", lambda *_a, **_k: 0)
+
+    class _Admission:
+        allowed = True
+
+    monkeypatch.setattr(quota_mod, "commit_ingest_admit",
+                        lambda *_a, **_k: _Admission())
+    monkeypatch.setattr(cohort_mod, "enforce_cohort_cost_cap",
+                        lambda _org: None)
+
+    async def _limits_ok(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(ha, "_check_capture_limits_off_loop", _limits_ok)
+    # Record-phase writes and phase bookkeeping are not under test here.
+    monkeypatch.setattr(
+        ha, "_write_session_and_turns",
+        lambda *_a, **_k: {"turn_texts": [], "redacted_total": 0})
+    monkeypatch.setattr(ha, "_write_capture_phase", lambda *_a, **_k: None)
+    monkeypatch.setattr(ha, "_clear_capture_phase", lambda *_a, **_k: None)
+    return fake_sdk, fake_proj
+
+
+def _park_capture_executor(monkeypatch: pytest.MonkeyPatch):
+    """A 1-worker `_CAPTURE_EXECUTOR` whose only worker is parked on an Event,
+    so `build_master_list` (submitted there) is QUEUED and never runs."""
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(ha, "_CAPTURE_EXECUTOR", pool)
+    gate = threading.Event()
+    started = threading.Event()
+
+    def _blocker():
+        started.set()
+        gate.wait(timeout=10.0)
+
+    blocker = pool.submit(_blocker)
+    assert started.wait(timeout=2.0)
+    return pool, gate, blocker
+
+
+def _release_parked(pool, gate, blocker) -> None:
+    gate.set()
+    blocker.result(timeout=5.0)
+    pool.shutdown(wait=True)
+
+
+def _org_16893() -> dict:
+    return {"org_id": "org_16893", "team_id": "team_16893",
+            "tier": "free", "max_points": 1_000_000}
+
+
+def test_stalled_vocab_compile_inline_capture_raises_timeout_releases_slot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#16893 review P2: a stalled `build_master_list` inside the inline
+    `_capture_session_impl` lane (`request is None`, the MCP path) surfaces as
+    `TimeoutError` (never `CancelledError`) and leaves no pinned slot or session
+    key behind."""
+    _install_pre_vocab_stubs(monkeypatch)
+    monkeypatch.setattr(ha, "_CAPTURE_VOCAB_TIMEOUT_S", 0.05)
+    session_key = "org_16893:inline:sess_vocab_stall"
+    ha._CAPTURE_SESSIONS.pop(session_key, None)
+    baseline = ha._capture_in_flight_count()
+    pool, gate, blocker = _park_capture_executor(monkeypatch)
+
+    async def _run() -> None:
+        slot = ha._reserve_capture_slot(session_key)
+        assert ha._capture_in_flight_count() == baseline + 1
+        try:
+            with pytest.raises(TimeoutError):
+                await ha._capture_session_impl(
+                    _body(1), None, _org_16893(), slot=slot, state={})
+        finally:
+            # The MCP tool's own teardown releases the request side.
+            slot.release()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if (ha._capture_in_flight_count() == baseline
+                    and session_key not in ha._CAPTURE_SESSIONS):
+                break
+            await asyncio.sleep(0.01)
+        assert ha._capture_in_flight_count() == baseline, (
+            "stalled vocab compile pinned the capture slot")
+        assert session_key not in ha._CAPTURE_SESSIONS, (
+            "stalled vocab compile pinned the session key")
+
+    try:
+        asyncio.run(_run())
+    finally:
+        _release_parked(pool, gate, blocker)
+
+
+def test_inline_capture_deadline_eviction_raises_timeout_not_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#16893 review P1 #1 (+ R2 review P2): on the inline (`request=None`, MCP)
+    lane a deadline eviction of the QUEUED extraction future must surface as
+    `TimeoutError` (never an unhandled `CancelledError`) and the deadline arm
+    itself must release the slot capacity.
+
+    Discrimination: pre-fix `_run_capture_bounded` raised `CancelledError` out of
+    `asyncio.wrap_future(cfut)` here, so `pytest.raises(TimeoutError)` reds."""
+    fake_sdk, _fake_proj = _install_pre_vocab_stubs(monkeypatch)
+    monkeypatch.setattr(ha, "_CAPTURE_VOCAB_TIMEOUT_S", 30.0)
+    # First call is the vocab-compile bound (no timeout here); the second is
+    # `_run_capture_bounded`'s worker deadline, which evicts the queued future.
+    _deadlines = iter([30.0, 0.05])
+    monkeypatch.setattr(ha, "_capture_worker_deadline_s",
+                        lambda: next(_deadlines, 0.05))
+    session_key = "org_16893:inline:sess_extract_evict"
+    ha._CAPTURE_SESSIONS.pop(session_key, None)
+    baseline = ha._capture_in_flight_count()
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(ha, "_CAPTURE_EXECUTOR", pool)
+    gate = threading.Event()
+    blocker: dict = {}
+
+    def _blocker():
+        gate.wait(timeout=10.0)
+
+    def _vocab_then_park(sdk=None):
+        # Queue the blocker BEFORE returning: when this stub's worker becomes
+        # free it picks the blocker up, so the extraction future
+        # `_run_capture_bounded` submits next is QUEUED behind it, never run.
+        blocker["fut"] = pool.submit(_blocker)
+        return None
+
+    monkeypatch.setattr(
+        "tortoise.extractor_v2.build_master_list", _vocab_then_park)
+    extracted: list = []
+
+    def _extract_v2(*_a, **_k):
+        extracted.append(1)
+        return ([], {"errors": [], "warnings": [], "provider": None,
+                     "route": None, "failover_used": False, "mode": "v2",
+                     "stats": {}})
+
+    monkeypatch.setattr(fake_sdk, "_extract_session_v2", _extract_v2,
+                        raising=False)
+
+    async def _run() -> None:
+        slot = ha._reserve_capture_slot(session_key)
+        assert ha._capture_in_flight_count() == baseline + 1
+        try:
+            with pytest.raises(TimeoutError):
+                await ha._capture_session_impl(
+                    _body(3), None, _org_16893(), slot=slot, state={})
+            # Released by the DEADLINE arm's `worker_done`, before any caller
+            # teardown: the caller's `slot.release()` runs in the finally below.
+            assert ha._capture_in_flight_count() == baseline, (
+                "deadline eviction did not release the capture slot")
+        finally:
+            slot.release()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if session_key not in ha._CAPTURE_SESSIONS:
+                break
+            await asyncio.sleep(0.01)
+        assert session_key not in ha._CAPTURE_SESSIONS
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate.set()
+        if blocker.get("fut") is not None:
+            blocker["fut"].result(timeout=5.0)
+        pool.shutdown(wait=True)
+    assert not extracted, "the evicted queued extraction future ran"
+
+
+def test_stalled_vocab_compile_deferred_capture_propagates_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#16893 review P2 (P1 #2's arm): on the deferred REST lane the extraction
+    task's own `TimeoutError` arrives INSIDE the `_grace` join. It must propagate
+    instead of being read as the join's own expiry and turned into a false
+    `accepted` HTTP 200."""
+    _install_pre_vocab_stubs(monkeypatch)
+    monkeypatch.setattr(ha, "_CAPTURE_VOCAB_TIMEOUT_S", 0.05)
+    # A real grace window: the task raises its TimeoutError well inside it, and
+    # the join is NOT what expired.
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 2.0)
+    session_key = "org_16893:deferred:sess_vocab_stall"
+    ha._CAPTURE_SESSIONS.pop(session_key, None)
+    baseline = ha._capture_in_flight_count()
+    pool, gate, blocker = _park_capture_executor(monkeypatch)
+
+    async def _run() -> None:
+        slot = ha._reserve_capture_slot(session_key)
+        assert ha._capture_in_flight_count() == baseline + 1
+        try:
+            with pytest.raises(TimeoutError):
+                await ha._capture_session_impl(
+                    _body(2), object(), _org_16893(), slot=slot, state={})
+        finally:
+            slot.release()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if (ha._capture_in_flight_count() == baseline
+                    and session_key not in ha._CAPTURE_SESSIONS):
+                break
+            await asyncio.sleep(0.01)
+        assert ha._capture_in_flight_count() == baseline
+        assert session_key not in ha._CAPTURE_SESSIONS
+
+    try:
+        asyncio.run(_run())
+    finally:
+        _release_parked(pool, gate, blocker)
