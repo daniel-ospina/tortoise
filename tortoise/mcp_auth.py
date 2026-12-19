@@ -431,7 +431,10 @@ _GRAPH_TYPE_REFUSAL = (
 #: The `graph` id of the workspace-default graph in BOTH readers
 #: (`supabase_control.graph_metadata` derives the default row with
 #: `graph_id: "default"`; the registry lane carries the same literal). Naming
-#: it is a NO-OP that needs no lookup at all — see :func:`plan_graph_target`.
+#: it is a NO-OP for an unbound credential — see :func:`plan_graph_target`.
+#: For a graph-BOUND credential it still consults the workspace's reachable
+#: rows (hosted orgs only) to confirm the bound graph IS the default one
+#: (#16890); a credential bound to a different graph is refused.
 _DEFAULT_GRAPH_ID = "default"
 
 
@@ -451,12 +454,14 @@ class GraphTargetError(ValueError):
 
 
 def _is_default_graph_ref(ref: Any) -> bool:
-    """True when `ref` names the workspace DEFAULT graph, which needs no lookup.
+    """True when `ref` names the workspace DEFAULT graph.
 
     Only the exact id (stripped, case-insensitively) qualifies. A *name* is not
     accepted here: a workspace may rename its default graph (`graph_metadata`
     reads `graphs.name` for it), so a name can only be resolved against the
-    workspace's own rows.
+    workspace's own rows. An unbound credential's default ref needs no lookup
+    at all; a graph-BOUND credential still reads the workspace rows to confirm
+    its bound graph is that default (#16890) — see :func:`plan_graph_target`.
     """
     return isinstance(ref, str) and ref.strip().casefold() == _DEFAULT_GRAPH_ID
 
@@ -610,6 +615,32 @@ def resolve_graph_target(org_id: str, ref: str, *,
         f"Reachable graphs: {names}.")
 
 
+def _row_matches_bound_graph(
+    row: dict,
+    bound_graph_id: str,
+    bound_namespace: str | None,
+) -> bool:
+    """True when *row* is the same graph this credential is bound to (#16890).
+
+    A graph-bound credential may hold a row's ``stable_id`` while
+    ``graph_metadata()`` publishes the ``"default"`` sentinel in ``graph_id``
+    for the workspace default row. Matching ``graph_id``, ``stable_id``, and
+    (only for an id-less default row) ``namespace`` lets a credential restate
+    its own bound graph as a no-op without widening reachability.
+    """
+    if row.get("graph_id") == bound_graph_id:
+        return True
+    stable_id = row.get("stable_id")
+    if stable_id and stable_id == bound_graph_id:
+        return True
+    return bool(
+        (row.get("kind") or "") == _DEFAULT_GRAPH_ID
+        and not stable_id
+        and bound_namespace
+        and row.get("namespace") == bound_namespace
+    )
+
+
 def plan_graph_target(ref: Any) -> dict | None:
     """Resolve + authorise a `graph` argument — and DO the I/O, changing nothing.
 
@@ -653,6 +684,19 @@ def plan_graph_target(ref: Any) -> dict | None:
         # exists to prevent.
         bound = _current_graph_id.get()
         if bound and bound != _DEFAULT_GRAPH_ID:
+            org_id = _current_org_id.get()
+            if org_id and org_id != SELFHOST_ORG_ID:
+                bound_ns = _current_graph_namespace.get()
+                try:
+                    rows = reachable_graph_rows(org_id)
+                except Exception:
+                    rows = []
+                if any(
+                    (r.get("kind") or "") == _DEFAULT_GRAPH_ID
+                    and _row_matches_bound_graph(r, bound, bound_ns)
+                    for r in rows
+                ):
+                    return None
             raise _retarget_refusal("the workspace default graph")
         return None
     org_id = _current_org_id.get()
@@ -667,7 +711,9 @@ def plan_graph_target(ref: Any) -> dict | None:
             "default graph.")
     row = resolve_graph_target(org_id, ref)
     bound = _current_graph_id.get()
-    if bound and bound != row.get("graph_id"):
+    if bound and not _row_matches_bound_graph(
+        row, bound, _current_graph_namespace.get()
+    ):
         # A graph-bound API key is ALREADY narrowed to one graph. Honouring a
         # `graph` argument here would widen a credential past its mint — and
         # this check comes BEFORE the default-graph early return, because
@@ -745,14 +791,12 @@ def record_tenant_for_graph(plan: dict | None) -> tuple[str, str] | None:
       with an auth-time self-heal) and every credential resolver stamps that
       row's id — `resolve_api_key` since #10025, `hosted_api._session_user_org`
       and :func:`tortoise.oauth.resolve_oauth_access_token` since #10046.
-    * a ``kind='default'`` PLAN — which ``graph="default"`` never produces:
-      :func:`plan_graph_target` answers that ref with ``None``, and refuses it
-      whenever ``_current_graph_id`` is set, because its default-ref branch
-      compares the bound id against the ``"default"`` SENTINEL
-      (`_DEFAULT_GRAPH_ID`, the module constant) while a resolved credential
-      carries a real ``public.graphs`` id. A bound credential is therefore
-      REFUSED there rather than resolved, INCLUDING one bound to the default
-      graph's own row (pinned by ``test_9340_graph_tool_argument.py``::
+    * a ``kind='default'`` PLAN — which ``graph="default"`` answers with
+      ``None`` (not a plan) for an unbound credential and for a credential
+      bound to the default graph's OWN row (#16890, matched by
+      ``_row_matches_bound_graph`` across graph_id/stable_id/namespace). A
+      credential bound to a DIFFERENT graph is still REFUSED there rather
+      than resolved (pinned by ``test_9340_graph_tool_argument.py``::
       ``test_a_bound_credential_cannot_ask_for_the_default_graph``). So the
       ``kind='default'`` row handled below reaches this function only for a
       credential bound to that very row, or for one with no binding at all —

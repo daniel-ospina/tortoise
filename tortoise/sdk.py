@@ -366,6 +366,15 @@ import threading
 from datetime import UTC
 
 
+class _QueryVecDeclined:
+    """Sentinel caching a budget-declined dense query encode within one read (#16154)."""
+
+    __slots__ = ("reason",)
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+
 def _point_drop_hold() -> frozenset[str]:
     """The labels whose GRAPH vector this door must not retire yet (`#14560` review, P1).
 
@@ -3182,8 +3191,9 @@ def _redact_turn_contents(
     with no ``_CAPTURE_TURN_CAP`` in front of it. That is a deliberate trade
     and not an oversight: the owner's ruling on #14936 is "piece it, discard
     nothing", the downstream bound is per PIECE
-    (``extract_session_v2``'s ``piece_chars``, floor 500, floored again at the
-    splitter), and clipping the body here would throw away document text before
+    (``extract_session_v2``'s ``piece_tokens``, default 1,500 estimated
+    tokens, floored again at the splitter; ``piece_chars`` remains a legacy
+    optional override), and clipping the body here would throw away document text before
     the splitter ever saw it — a silent loss to buy CPU the ruling refuses to
     buy. The bound this path therefore has is "one scan of the document the
     caller handed in", which is honest for a direct caller and NOT a size bound:
@@ -28129,7 +28139,7 @@ class TortoiseSDK:
         force_reextract: bool = False,
         document_fingerprint: bool | None = None,
         extract_mode: str = "session",
-        piece_chars: int = 6000,
+        piece_chars: int | None = None,
         source_url: str | None = None,
         model_override: object = None,
         token_budget: int | None = None,
@@ -28184,7 +28194,8 @@ class TortoiseSDK:
         #14936: ``extract_mode`` / ``piece_chars`` are the DOCUMENT front, threaded
         straight through to ``extract_session_v2`` — ``"session"`` (the default)
         is every existing caller's behaviour unchanged, ``"document"`` cuts a
-        prose document into length-bounded pieces, maps each piece directly (no
+        prose document into pieces (#16916: token-budget default; an explicit
+        ``piece_chars`` keeps the legacy character bound), maps each piece directly (no
         S1 narrative) and merges the pieces' lists. It is a keyword with a
         default on purpose: this method has callers on both capture lanes, and a
         mode is a caller's choice, never something inferred here.
@@ -28427,8 +28438,9 @@ class TortoiseSDK:
         #
         # #14936: In document mode, `clip_content=False` keeps role coercion
         # + capping (#5445/#5775) and content coercion active while leaving the
-        # document body unclipped so `_split_document_pieces` (`piece_chars`,
-        # default 6,000) receives documents >5,000 chars intact.
+        # document body unclipped so `_split_document_pieces` (#16916: token
+        # budget default; explicit `piece_chars` keeps the legacy char bound)
+        # receives documents >5,000 chars intact.
         conversation = _capture_turn_window(
             conversation, clip_content=(extract_mode != "document"))
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
@@ -60292,8 +60304,9 @@ class TortoiseSDK:
         # encoded vector between the two legs keeps a single read to ONE
         # embed-seam encode instead of submitting the identical text twice.
         # Created per top-level call (never global), keyed by the dense query
-        # text, and holds successful vectors only.
-        _query_vec_cache: dict[str, list[float]] | None = None,
+        # text, and holds both successful query vectors and ``_QueryVecDeclined``
+        # sentinels (so a budget-declined encode refuses every leg once).
+        _query_vec_cache: dict[str, list[float] | _QueryVecDeclined] | None = None,
         _disable_structural: bool = False,
         pool_size: int | None = None,
         leg_trace: list[dict] | None = None,
@@ -61966,9 +61979,9 @@ class TortoiseSDK:
         query_vec = None
         _vec_reason: str | None = None
         # #16532: reuse a dense vector this read already encoded (the decision
-        # leg above runs first and shares this per-read cache). Successes only:
-        # a declined encode is not cached, so the per-backing decline path below
-        # runs unchanged rather than replaying a failure.
+        # leg above runs first and shares this per-read cache). #16154: also
+        # cache budget-exceeded declines so a saturated seam never burns
+        # QUERY_EMBED_BUDGET_S twice on one read (decision leg + outer point leg).
         _cached_vec = (
             _query_vec_cache.get(_dense_query)
             if _query_vec_cache and _dense_query else None)
@@ -61985,7 +61998,17 @@ class TortoiseSDK:
             _read_refusal = _current_read_signal()
             if _read_refusal is not None and _read_refusal.refused():
                 raise _QueryOmitted()
-            query_vec = _cached_vec
+            if isinstance(_cached_vec, _QueryVecDeclined):
+                query_vec = None
+                _vec_reason = _cached_vec.reason
+                if _embed_seam.resolve_backing() != _embed_seam.BACKING_INPROCESS:
+                    from .embeddings import EmbeddingModel
+
+                    EmbeddingModel._unavailable(
+                        context="read: the configured embed backing declined",
+                        kind=EmbeddingModel.absent_reason())
+            else:
+                query_vec = _cached_vec
         # ── #14186: WHICH BACKING ENCODES THIS QUERY ────────────────────────
         # The acquire ladder below is a bound on a LOCAL model LOAD (`#13528`):
         # it waits at most `READ_EMBED_BUDGET_S`, then declines so the read's
@@ -62024,6 +62047,9 @@ class TortoiseSDK:
                 # (#13108: never a silent keyword-only fallback).
                 _declined = True
                 _declined_reason = QUERY_EMBED_BUDGET_EXCEEDED
+                if _query_vec_cache is not None and _dense_query:
+                    _query_vec_cache[_dense_query] = _QueryVecDeclined(
+                        QUERY_EMBED_BUDGET_EXCEEDED)
             except Exception:  # noqa: BLE001, RUF100
                 _declined = True
             if _declined:
@@ -62137,6 +62163,9 @@ class TortoiseSDK:
                     raise
                 except _embed_seam.QueryEmbedBudgetExceeded:
                     _vec_reason = QUERY_EMBED_BUDGET_EXCEEDED
+                    if _query_vec_cache is not None and _dense_query:
+                        _query_vec_cache[_dense_query] = _QueryVecDeclined(
+                            QUERY_EMBED_BUDGET_EXCEEDED)
                 except Exception:  # noqa: BLE001, RUF100
                     _vec_reason = "encode_failed"
         if (query_vec is not None and _query_vec_cache is not None
@@ -62694,8 +62723,33 @@ class TortoiseSDK:
                 # note on ``get_or_build``.
                 from tortoise.fallback_snapshot import (  # noqa: I001
                     _store as _fb_store, snapshot_key, get_or_build,
-                    search_snapshot,
+                    search_snapshot, skip_neural_snapshot,
                 )
+                from . import mcp_auth as _fb_mcp_auth
+                from . import read_stages as _fb_read_stages
+
+                # Near-deadline check MUST precede the snapshot tier too: an
+                # uncached build_snapshot can spend up to 2 x 1.5s queries (or
+                # block in get_or_build's unbounded flight wait).
+                _fb_stages = _fb_read_stages.current_stages()
+                if _fb_stages is not None:
+                    _fb_bound = float(
+                        getattr(_fb_mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
+                    )
+                    if (_fb_bound - _fb_stages.elapsed_s()) < 1.5:
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "fallback", ran=False, degraded=True,
+                                reason="budget_exhausted", count=0))
+                        _trunc["incomplete"] = True
+                        _out_rows: list[dict] = []
+                        if _arm_decision_leg:
+                            _dc, _, _di = _decision_leg_trunc_stats()
+                            _trunc["candidates"] += _dc
+                            _trunc["incomplete"] |= _di
+                            _out_rows = _merge_point_and_decision_rows(_out_rows)
+                        _mark_read_stage(STAGE_RESPONSE)
+                        return _with_read_status(_out_rows)
                 _key = snapshot_key(proj, getattr(self, "_namespace", None))
                 # #2351: the snapshot is a deliberately LEAN projection (it
                 # carries no class column), so it cannot honour a claim-class
@@ -62711,20 +62765,33 @@ class TortoiseSDK:
                     resolve_visible_ids as _fb_resolve_visible_ids,
                 )
                 _fb_vis_ids = _fb_resolve_visible_ids()
+                _fb_skip_neural = (
+                    _vec_reason == QUERY_EMBED_BUDGET_EXCEEDED
+                )
                 if claim_class is not None or _fb_vis_ids is not None:
                     _snap = None
                 else:
-                    _snap = get_or_build(proj, _key, store=_fb_store)
+                    with skip_neural_snapshot(_fb_skip_neural):
+                        _snap = get_or_build(proj, _key, store=_fb_store)
                 if _snap is not None:
-                    snap_hits = search_snapshot(
-                        query, _snap, limit=limit, kind=kind,
-                        exclude_status=exclude_status,
-                        include_terminal=include_terminal,
-                        # #4509: parity with the primary path's pre-truncation
-                        # turn-echo exclusion — a degraded read must not leak a
-                        # capture's own transcript echoes as S3 priors.
-                        exclude_turn_echo_session=exclude_turn_echo_session,
-                    )
+                    # The skip context must cover the SCORING call too: a
+                    # cached neural snapshot (``model_id`` set — built by a
+                    # healthy read within the 60s TTL) makes
+                    # ``search_snapshot`` -> ``_encode_query`` run
+                    # ``model.encode()`` synchronously on the request thread,
+                    # off the embed-seam budget. Wrapping only ``get_or_build``
+                    # left that path open, so a budget-declined read could
+                    # still block on a neural encode (#16908 review P2).
+                    with skip_neural_snapshot(_fb_skip_neural):
+                        snap_hits = search_snapshot(
+                            query, _snap, limit=limit, kind=kind,
+                            exclude_status=exclude_status,
+                            include_terminal=include_terminal,
+                            # #4509: parity with the primary path's pre-truncation
+                            # turn-echo exclusion — a degraded read must not leak a
+                            # capture's own transcript echoes as S3 priors.
+                            exclude_turn_echo_session=exclude_turn_echo_session,
+                        )
                     # #16914: the degraded snapshot row carries its raw score
                     # on the arm that produced it (``vector`` for dense
                     # embedder cosine, ``fts`` for sparse lexical); each floor
@@ -77759,12 +77826,21 @@ class TortoiseSDK:
         # per call, so it cannot grow across writes.
         written_seqs: dict[str, tuple[list[str], frozenset[str]]] = {}
         try:
-            rows = self._get_proj().g.query(
+            _conn_cypher = (
                 "MATCH (n:Point) WHERE NOT n.id IN $ex "
                 "RETURN n.id, n.content, n.name, n.label, n.is_operator "
-                "LIMIT 400",
-                params={"ex": sorted(excluded)},
-            ).result_set
+                "LIMIT 400"
+            )
+            _conn_params = {"ex": sorted(excluded)}
+            _conn_gq = self._get_proj().g.query
+            try:
+                rows = _conn_gq(
+                    _conn_cypher, params=_conn_params, timeout=500,
+                ).result_set
+            except TypeError:
+                rows = _conn_gq(
+                    _conn_cypher, params=_conn_params,
+                ).result_set
         except Exception as exc:  # noqa: BLE001, RUF100 — advisory never fails a write
             report["stored"]["checked"]["reason"] = (
                 f"the stored graph could not be read ({exc.__class__.__name__}), "
@@ -84234,7 +84310,7 @@ class TortoiseSDK:
         topics: list[str] | None = None,
         summary: str | None = None,
         point_model: object = None,
-        piece_chars: int = 6000,
+        piece_chars: int | None = None,
         token_budget: int | None = None,
         on_usage=None,
     ) -> dict:

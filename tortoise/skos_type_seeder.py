@@ -1542,7 +1542,15 @@ _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
 #: immediate subsequent live writes skip seeding until the deadline expires
 #: rather than burning the live statement timeout on every write.
 RECORD_SEED_FAILURE_COOLDOWN_SECONDS: float = 60.0
+RECORD_SEED_FAILURE_COOLDOWN_MAX_SECONDS: float = 600.0
+#: Saturate the backoff exponent BEFORE the multiplication: `2 ** (streak - 1)`
+#: is an unbounded int and raises `OverflowError` converting to float from
+#: streak >= 1025, which would replace the real seed exception and leave the
+#: cooldown unset (every later live write then retries with no backoff at
+#: all). The cap (600s) is reached at streak 5, so 10 is already generous.
+_RECORD_SEED_MAX_BACKOFF_EXPONENT: int = 10
 _RECORD_SEED_COOLDOWN_UNTIL: dict[tuple[str, str, str], float] = {}
+_RECORD_SEED_FAILURE_STREAK: dict[tuple[str, str, str], int] = {}
 _RESPECT_RECORD_SEED_COOLDOWN: ContextVar[bool] = ContextVar(
     "skos_respect_record_seed_cooldown", default=False)
 #: #16892: when active (interactive record writes via ``RecordWriter.write``),
@@ -1634,14 +1642,20 @@ def _note_record_seed_failure(key: tuple[str, str, str]) -> None:
     if RECORD_SEED_FAILURE_COOLDOWN_SECONDS <= 0.0:
         return
     with _RECORD_SEED_LOCK:
-        _RECORD_SEED_COOLDOWN_UNTIL[key] = (
-            time.monotonic() + RECORD_SEED_FAILURE_COOLDOWN_SECONDS
+        streak = _RECORD_SEED_FAILURE_STREAK.get(key, 0) + 1
+        _RECORD_SEED_FAILURE_STREAK[key] = streak
+        delay = min(
+            RECORD_SEED_FAILURE_COOLDOWN_SECONDS
+            * (2 ** min(streak - 1, _RECORD_SEED_MAX_BACKOFF_EXPONENT)),
+            RECORD_SEED_FAILURE_COOLDOWN_MAX_SECONDS,
         )
+        _RECORD_SEED_COOLDOWN_UNTIL[key] = time.monotonic() + delay
 
 
 def _clear_record_seed_failure(key: tuple[str, str, str]) -> None:
     with _RECORD_SEED_LOCK:
         _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
+        _RECORD_SEED_FAILURE_STREAK.pop(key, None)
 
 
 def record_type_schemes_seed_in_cooldown(
@@ -2673,6 +2687,7 @@ def mark_record_type_schemes_seeded(
     with _RECORD_SEED_LOCK:
         _SEEDED_RECORD_TENANTS.add(key)
         _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
+        _RECORD_SEED_FAILURE_STREAK.pop(key, None)
 
 
 def record_type_schemes_seeded(

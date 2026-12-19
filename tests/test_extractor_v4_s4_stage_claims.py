@@ -348,11 +348,12 @@ def _empty_conversation_returns(fn: ast.FunctionDef) -> list[ast.stmt]:
 
 def _entry_validation_raises(fn: ast.FunctionDef) -> list[ast.stmt]:
     """Entry-point ``ValueError`` checks before any stage runs (invalid
-    ``extract_mode`` or ``piece_chars < 500``; #14936)."""
+    ``extract_mode`` or legacy ``piece_chars < 500``; #14936/#16916)."""
     raises: list[ast.stmt] = []
     allowed_tests = {
         "extract_mode not in ('session', 'document')",
-        "piece_chars < 500",
+        "piece_chars is not None and piece_chars < 500",
+        "piece_chars is not None and piece_tokens is not None",
     }
     for node in _own_ifs(fn.body):
         if ast.unparse(node.test) in allowed_tests:
