@@ -63979,6 +63979,33 @@ class TortoiseSDK:
             _head_ids = result_ids[:_exp_width]
             _tail_ids = result_ids[_exp_width:]
 
+            # #14344: the query's haystack session dates — the census
+            # date-qualifies each anchor span against this map ({session_id:
+            # date} over the HAYSTACK, not only the retrieved head: an
+            # in-window span session sitting outside the pool would otherwise
+            # be dropped as "unprovable" and the loop could never fire for
+            # it; with no dated pool hit the map was None and the bound was
+            # skipped altogether).
+            _haystack_dates: dict[str, str] = {}
+
+            def _load_haystack_session_dates() -> None:
+                try:
+                    _sd_rows = graph.ro_query(
+                        "MATCH (s:Session) "
+                        "WHERE s.id IS NOT NULL AND s.id <> '' "
+                        "AND s.created_at IS NOT NULL AND s.created_at <> '' "
+                        "RETURN s.id, s.created_at",
+                        timeout=_leg_budget_ms,
+                    ).result_set
+                except Exception:
+                    _logger.warning(
+                        "#14344 haystack session dates read failed — pass-through (fail-open)",
+                        exc_info=True)
+                    return
+                for _r in _sd_rows or ():
+                    if _r and _r[0] and _r[1]:
+                        _haystack_dates.setdefault(str(_r[0]), str(_r[1]))
+
             def _fetch_session_meta(ids: list[str]) -> dict[str, dict]:
                 if not ids:
                     return {}
@@ -64011,6 +64038,31 @@ class TortoiseSDK:
                             "session_date": _sdate,
                             "point_kind": str(_r[4] or ""),
                         }
+                _cold_ids = [pid for pid in ids if pid not in _meta]
+                if _cold_ids and _record_points:
+                    # #14344: on the record-backed point read a hit the graph
+                    # does not hold (cold/demoted, or not yet projected) is
+                    # resolved from the record — its content/session/date/
+                    # point_kind metadata lives there, not in the graph. An
+                    # empty stub here silently disabled both levers on the
+                    # hosted primary path.
+                    load_cold_props(_cold_ids)
+                    for _pid in _cold_ids:
+                        _props = _hit_props.get(_pid)
+                        if not _props:
+                            continue
+                        _sid = (_safe_session_tag(_props.get("sessionId"))
+                                or _safe_session_tag(_props.get("session_id")))
+                        _meta[_pid] = {
+                            "id": _pid,
+                            "content": str(_props.get("content") or ""),
+                            "session_id": _sid,
+                            "session_date": str(_props.get("validFrom") or ""),
+                            "point_kind": str(_props.get("pointKind") or ""),
+                        }
+                for _m in _meta.values():
+                    if _m.get("session_id") and not _m.get("session_date"):
+                        _m["session_date"] = _haystack_dates.get(_m["session_id"], "")
                 return _meta
 
             _meta_ok = False
@@ -64018,17 +64070,17 @@ class TortoiseSDK:
             _pool_hits: list[dict] = []
             _session_dates: dict[str, str] | None = None
             try:
+                _load_haystack_session_dates()
                 _pool_meta = _fetch_session_meta(_head_ids)
                 _pool_hits = [
                     _pool_meta.get(pid, {"id": pid, "content": "", "session_id": "",
                                          "session_date": "", "point_kind": ""})
                     for pid in _head_ids
                 ]
-                _session_dates = {
-                    h["session_id"]: h["session_date"]
-                    for h in _pool_hits
-                    if h.get("session_id") and h.get("session_date")
-                } or None
+                for h in _pool_hits:
+                    if h.get("session_id") and h.get("session_date"):
+                        _haystack_dates.setdefault(h["session_id"], h["session_date"])
+                _session_dates = dict(_haystack_dates) or None
                 _meta_ok = True
             except Exception:
                 _logger.warning(
@@ -64082,11 +64134,13 @@ class TortoiseSDK:
                                     "coverage_loop", ran=True, degraded=False,
                                     reason="no_gap", count=0))
                         else:
+                            _cl_exp_trace: list[dict] = []
                             _exp = _cl.loop_expansion_pass(
                                 self._get_proj(), query, _missing,
                                 limit=str_limit,
                                 keep_numeric=keep_numeric,
                                 excluded_statuses=() if include_terminal else None,
+                                leg_trace=_cl_exp_trace,
                                 timeout_ms=_leg_budget_ms,
                             )
                             _exp_ids = [
@@ -64117,16 +64171,23 @@ class TortoiseSDK:
                                 _merged_set = set(_head_ids)
                                 _tail_ids = [pid for pid in _tail_ids if pid not in _merged_set]
                                 result_ids = _head_ids + _tail_ids
-                                _session_dates = {
-                                    h["session_id"]: h["session_date"]
-                                    for h in _pool_hits
-                                    if h.get("session_id") and h.get("session_date")
-                                } or _session_dates
+                                for h in _pool_hits:
+                                    if h.get("session_id") and h.get("session_date"):
+                                        _haystack_dates.setdefault(h["session_id"], h["session_date"])
+                                _session_dates = dict(_haystack_dates) or None
+                            _exp_failed = _exp.get("reason") == "failed" or (
+                                not _exp_ids
+                                and any(e.get("degraded") for e in _cl_exp_trace))
                             if status_trace is not None:
-                                status_trace.append(_trace_entry(
-                                    "coverage_loop", ran=True, degraded=False,
-                                    reason="ok" if (_new_ids or _promoted) else "no_new_hits",
-                                    count=len(set(_new_ids) | set(_promoted))))
+                                if _exp_failed:
+                                    status_trace.append(_trace_entry(
+                                        "coverage_loop", ran=False, degraded=False,
+                                        reason="failed", count=0))
+                                else:
+                                    status_trace.append(_trace_entry(
+                                        "coverage_loop", ran=True, degraded=False,
+                                        reason="ok" if (_new_ids or _promoted) else "no_new_hits",
+                                        count=len(set(_new_ids) | set(_promoted))))
                 except Exception:
                     _logger.warning(
                         "#14344 coverage_loop failed — pass-through (fail-open)",

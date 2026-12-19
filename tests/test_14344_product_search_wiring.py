@@ -414,3 +414,126 @@ def test_temporal_leg_trace_reason_empty_and_guard_rejected(tmp_path, monkeypatc
     entries = [e for e in trace_guard if e.get("leg") == "temporal_leg"]
     assert len(entries) == 1
     assert entries[0]["reason"] == "non_eviction_guard"
+
+
+def test_coverage_loop_date_qualified_span_uses_haystack_session_dates(tmp_path):
+    """A date-bounded query must qualify the span against the HAYSTACK's
+    session dates, not only the retrieved head: the in-window cross-session
+    evidence sitting outside the pool must still be recoverable."""
+    sdk = _make_sdk(tmp_path, "cl_date_haystack")
+    proj = sdk._get_proj()
+    proj._upsert_object({"id": "obj_harbor", "name": "harbor", "object_kind": "core:other"})
+    proj.g._query("MERGE (:Session {id: 'sess_a', created_at: '2026-05-01T10:00:00Z'})")
+    proj.g._query("MERGE (:Session {id: 'sess_b', created_at: '2026-05-05T10:00:00Z'})")
+    p1 = sdk._create_point("statement", "harbor deployment checklist requires blue green rollout")["id"]
+    p2 = sdk._create_point("statement", "harbor latency spike came from cold pool connections")["id"]
+    p3 = sdk._create_point(
+        "statement", "coldstart canary fallback metric alert verified in staging")["id"]
+    proj.g._query(
+        "MATCH (sa:Session {id: 'sess_a'}), (sb:Session {id: 'sess_b'}), "
+        "(o:Object {id: 'obj_harbor'}), "
+        "(p1:Point {id: $p1}), (p2:Point {id: $p2}), (p3:Point {id: $p3}) "
+        "MERGE (sa)-[:CONTAINS]->(p1) MERGE (sa)-[:CONTAINS]->(p2) "
+        "MERGE (sb)-[:CONTAINS]->(p3) MERGE (p1)-[:aboutObject]->(o) "
+        "MERGE (p2)-[:aboutObject]->(o) MERGE (p3)-[:aboutObject]->(o) "
+        "SET p3.search_keys = 'harbor-canary coldstart canary'",
+        params={"p1": p1, "p2": p2, "p3": p3},
+    )
+    query = "between 2026-05-01 and 2026-05-31 harbor deployment latency"
+    base_ids = [r["id"] for r in sdk._tortoise_fts_query(query, limit=2)]
+    assert p3 not in base_ids, "premise: the recovery point sits outside the base page"
+    trace: list[dict] = []
+    armed = sdk._tortoise_fts_query(
+        query, limit=2, coverage_loop=True, leg_trace=trace)
+    cl_entries = [e for e in trace if e.get("leg") == "coverage_loop"]
+    assert len(cl_entries) == 1
+    assert cl_entries[0]["reason"] == "ok"
+    assert p3 in [r["id"] for r in armed]
+
+
+def test_coverage_loop_expansion_failure_is_reported_as_failed(tmp_path, monkeypatch):
+    """An expansion pass that fails -- raises or answers with a degraded FTS
+    leg -- is a failure trace, not a genuine no-new-hit run."""
+    import tortoise.search_engine as _se
+    sdk = _make_sdk(tmp_path, "cl_exp_fail")
+    _seed_contains_fixture(sdk, other_kind="statement")
+    real = _se.run_fts_query
+
+    def denied(g, query, *args, **kwargs):
+        if kwargs.get("expansion_terms"):
+            raise RuntimeError("expansion boom")
+        return real(g, query, *args, **kwargs)
+
+    monkeypatch.setattr(_se, "run_fts_query", denied)
+    trace: list[dict] = []
+    rows = sdk._tortoise_fts_query(
+        "harbor deployment latency", limit=2, coverage_loop=True, leg_trace=trace)
+    assert len(rows) == 2
+    cl_entries = [e for e in trace if e.get("leg") == "coverage_loop"]
+    assert len(cl_entries) == 1
+    assert cl_entries[0]["ran"] is False
+    assert cl_entries[0]["reason"] == "failed"
+
+    def degraded(g, query, *args, **kwargs):
+        if kwargs.get("expansion_terms"):
+            lt = kwargs.get("leg_trace")
+            if lt is not None:
+                lt.append(_se._trace_entry(
+                    "fts", ran=True, degraded=True, reason="query_failed", count=0))
+            return []
+        return real(g, query, *args, **kwargs)
+
+    monkeypatch.setattr(_se, "run_fts_query", degraded)
+    trace2: list[dict] = []
+    sdk._tortoise_fts_query(
+        "harbor deployment latency", limit=2, coverage_loop=True, leg_trace=trace2)
+    cl_entries2 = [e for e in trace2 if e.get("leg") == "coverage_loop"]
+    assert len(cl_entries2) == 1
+    assert cl_entries2[0]["reason"] == "failed"
+
+
+def test_temporal_leg_reads_record_metadata_for_cold_hits(tmp_path, monkeypatch):
+    """On the record-backed point read a graph-absent (cold) hit's session,
+    date and content come from the record, so the temporal leg can target it."""
+    import tortoise.record_lexical as _rl
+    sdk = _make_sdk(tmp_path, "tl_record_meta")
+    cold = [f"cold_{i}" for i in range(4)]
+    contents = [
+        "unrelated filler note zero",
+        "unrelated filler note one",
+        "unrelated filler note two",
+        "routine kennel note about dog bed Max schedule",
+    ]
+    props = {
+        cid: {
+            "content": contents[i],
+            "pointKind": "statement",
+            "sessionId": f"sess_cold_{i}",
+            "session_id": None,
+            "validFrom": f"2026-06-0{i + 1}",
+        }
+        for i, cid in enumerate(cold)
+    }
+
+    def searcher(entity_type, query, limit, excluded_statuses=None, *,
+                 keep_numeric=False, expansion_terms=None):
+        return [(cid, 1.0) for cid in cold]
+
+    searcher.residency_reason = "residency-miss"
+    searcher.residency_source = "arming:TORTOISE_RECORD_TEXT_LEG"
+    searcher.residency_declaration_read = "unassessed"
+    monkeypatch.setattr("tortoise.sdk._record_lexical_searcher",
+                        lambda *a, **k: searcher)
+    monkeypatch.setattr(
+        _rl, "_read_hit_props",
+        lambda entity_type, ids, *, carried=None, timeout_ms=None: {
+            pid: props[pid] for pid in ids if pid in props})
+
+    trace: list[dict] = []
+    sdk._tortoise_fts_query(
+        "Which item did I purchase first, the dog bed for Max or the training pads?",
+        limit=2, temporal_leg=True, leg_trace=trace)
+    tl = [e for e in trace if e.get("leg") == "temporal_leg"]
+    assert len(tl) == 1
+    assert tl[0]["reason"] == "ok", tl
+    assert tl[0]["count"] == 1
