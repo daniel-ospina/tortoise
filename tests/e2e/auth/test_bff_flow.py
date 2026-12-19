@@ -1276,10 +1276,17 @@ def test_dead_refresh_token_401s_consistently(stack):
     answering 200 — permanently. Both endpoints were describing one session
     differently, and `/api/session` is documented as the "single source of
     session truth".
+
+    Provider rejection also positively revokes the D1 row (#16270 part 2), so
+    the read-only GET keeps the browser cookie and a later read cannot
+    resurrect the former user after the provider recovers or fails.
     """
+    import sqlite3
+
     j = Jar()
     j.get(f"{APP}/auth/start")
-    assert j.cookie("__Host-session"), "need a session first"
+    handle = j.cookie("__Host-session")
+    assert handle, "need a session first"
 
     # Force the session's refresh token to be unusable.
     _fault(refreshDead=True)
@@ -1287,8 +1294,6 @@ def test_dead_refresh_token_401s_consistently(stack):
         s1, _b1, _ = j.get(f"{APP}/api/session")
         # Clear the cached access token so the next call must refresh into the
         # dead-token path rather than serving from the D1 cache.
-        import sqlite3
-
         for db in d1_sqlite_files(DASHBOARD_DIR):
             try:
                 con = sqlite3.connect(db)
@@ -1299,7 +1304,7 @@ def test_dead_refresh_token_401s_consistently(stack):
                 con.close()
             except Exception:
                 pass
-        s2, b2, _ = j.get(f"{APP}/api/session")
+        s2, b2, h2 = j.get(f"{APP}/api/session")
     finally:
         _fault(refreshDead=False)
 
@@ -1307,6 +1312,41 @@ def test_dead_refresh_token_401s_consistently(stack):
         f"a dead refresh token means the session is UNUSABLE — /api/session must "
         f"answer 401, got {s2} {b2} (it answered {s1} before)"
     )
+    assert json.loads(b2)["error"] == "not_signed_in", b2
+    assert "__Host-session=" not in h2.get("Set-Cookie", ""), (
+        "a provider-rejected refresh that revokes D1 is a read-only rejection: "
+        f"GET must not set the cookie, got {h2.get('Set-Cookie')!r}"
+    )
+    assert "no-store" in h2.get("Cache-Control", "")
+
+    row = None
+    found = False
+    for db in d1_sqlite_files(DASHBOARD_DIR):
+        try:
+            con = sqlite3.connect(db)
+            candidate = con.execute(
+                "SELECT revoked, access_token, access_token_expires_at "
+                "FROM sessions WHERE handle = ?1",
+                (handle,),
+            ).fetchone()
+            con.close()
+            if candidate is not None:
+                row = candidate
+                found = True
+        except Exception:
+            pass
+    assert found, "the session row was not found in real D1"
+    assert row[0] == 1, f"provider-rejected refresh must revoke the row, got {row!r}"
+    assert row[1] is None and row[2] is None, (
+        f"the revoked row must clear cached tokens, got {row!r}"
+    )
+
+    # With the provider fault cleared, the revoked handle must still be 401:
+    # the former user must never be resurrected by a later provider outage.
+    s3, b3, h3 = j.get(f"{APP}/api/session")
+    assert s3 == 401, f"the revoked session must stay 401, got {s3} {b3}"
+    assert json.loads(b3)["error"] == "not_signed_in", b3
+    assert "__Host-session=" not in h3.get("Set-Cookie", "")
 
 
 def test_expired_session_is_401_on_both_endpoints(stack):
