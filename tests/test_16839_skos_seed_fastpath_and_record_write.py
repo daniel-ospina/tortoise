@@ -20,9 +20,10 @@ Behavioural regressions covering:
 """
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
-from tortoise import live_write
+from tortoise import live_write, monitoring
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
 from tortoise import skos_type_seeder as seeder
@@ -85,6 +86,7 @@ def _reset_state(monkeypatch) -> None:
     seeder._SEEDED_RECORD_TENANTS.clear()
     seeder._RECORD_SEED_COOLDOWN_UNTIL.clear()
     seeder._SEED_KEY_LOCKS.clear()
+    rw._reset_skos_backfill_state()
     monkeypatch.setattr(rw, "record_dsn", lambda dsn=None: DSN)
     monkeypatch.setattr(rw, "record_live_allocate", lambda: False)
     monkeypatch.setattr(rw, "_measure_written_bytes", lambda *a, **kw: None)
@@ -446,3 +448,251 @@ def test_explicit_seed_type_schemes_to_store_preserves_lock_order_and_relation_b
     assert not any(sql.startswith("INSERT INTO public.relation") for sql in conn3.trace)
     assert summary3 is not None and summary3["backfilled_relations"] == 0
     assert (DSN, ORG_A, GRAPH_A) in seeder._SEEDED_RECORD_TENANTS
+
+
+def test_explicit_backfill_runs_even_after_live_write_core_seed_and_probe_hit(
+    monkeypatch,
+) -> None:
+    """#16892 P2: explicit ``ensure_record_type_schemes_seeded(..., backfill_relations=True)``
+    still acquires the #16191 exclusive advisory lock under ``scope_connection``
+    and runs ``backfill_kind_concept_relations`` (without replaying ~300 seed
+    events) both when cached in ``_SEEDED_RECORD_TENANTS`` and after cache clear
+    with ``probe_present=True``."""
+    _reset_state(monkeypatch)
+    replay_calls: list[int] = []
+
+    def _fake_replay_seed(events, conn, *, org_id="", graph_id=""):
+        replay_calls.append(len(events))
+        return len(events)
+
+    monkeypatch.setattr(live_write, "replay_seed_events", _fake_replay_seed)
+    # Keep live write from running a background worker in this test.
+    monkeypatch.setattr(rw, "_schedule_skos_relation_backfill", lambda **kw: False)
+
+    # Step 1: live write core-seeds the tenant and marks _SEEDED_RECORD_TENANTS.
+    live_conn = _ScopedProbeConn(probe_present=False)
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: live_conn)
+    res = rw.write_live_record(
+        RECORD, tenant=(ORG_A, GRAPH_A), seq=1, allocate=False,
+    )
+    assert res is not None and res.applied
+    assert (DSN, ORG_A, GRAPH_A) in seeder._SEEDED_RECORD_TENANTS
+    assert len(replay_calls) == 1
+
+    # Step 2 (in-process cache hit): explicit backfill_relations=True MUST NOT
+    # short-circuit; it skips replay_seed_events, acquires the #16191 lock under
+    # scope_connection, and runs all 6 backfill_kind_concept_relations queries.
+    conn_cached = _ScopedProbeConn(probe_present=True, relation_rowcount=2)
+    summary_cached = seeder.ensure_record_type_schemes_seeded(
+        conn_cached, org_id=ORG_A, graph_id=GRAPH_A, cache_key=DSN,
+        backfill_relations=True,
+    )
+    assert summary_cached is not None
+    assert summary_cached["applied"] == 0
+    assert summary_cached["backfilled_relations"] == 12
+    assert len(replay_calls) == 1  # no redundant replay_seed_events
+    assert conn_cached.current_org_id == ORG_A
+    lock_idx_c = next(
+        i for i, sql in enumerate(conn_cached.trace)
+        if "pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))" in sql
+    )
+    backfill_idxs_c = [
+        i for i, sql in enumerate(conn_cached.trace)
+        if sql.startswith("INSERT INTO public.relation")
+    ]
+    assert len(backfill_idxs_c) == 6
+    assert all(idx > lock_idx_c for idx in backfill_idxs_c)
+
+    # Step 3 (cache cleared, DB probe_present=True): explicit backfill_relations=True
+    # STILL acquires the #16191 lock and runs backfill without replaying seed events.
+    seeder._SEEDED_RECORD_TENANTS.clear()
+    conn_probed = _ScopedProbeConn(probe_present=True, relation_rowcount=3)
+    summary_probed = seeder.ensure_record_type_schemes_seeded(
+        conn_probed, org_id=ORG_A, graph_id=GRAPH_A, cache_key=DSN,
+        backfill_relations=True,
+    )
+    assert summary_probed is not None
+    assert summary_probed["applied"] == 0
+    assert summary_probed["backfilled_relations"] == 18
+    assert len(replay_calls) == 1  # still no redundant replay_seed_events
+    assert any("exp_scheme" in sql for sql in conn_probed.trace)
+    lock_idx_p = next(
+        i for i, sql in enumerate(conn_probed.trace)
+        if "pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))" in sql
+    )
+    backfill_idxs_p = [
+        i for i, sql in enumerate(conn_probed.trace)
+        if sql.startswith("INSERT INTO public.relation")
+    ]
+    assert len(backfill_idxs_p) == 6
+    assert all(idx > lock_idx_p for idx in backfill_idxs_p)
+    assert (DSN, ORG_A, GRAPH_A) in seeder._SEEDED_RECORD_TENANTS
+
+
+class _ChunkedBackfillCursor(_ScopedProbeCursor):
+    def __init__(self, conn: _ChunkedBackfillConn) -> None:
+        super().__init__(conn)
+        self._chunk_conn = conn
+        self._rows: list[tuple[object, ...]] = []
+
+    def execute(self, sql: str, params=None) -> None:
+        self._chunk_conn.statements.append((sql, params))
+        self._chunk_conn.trace.append(sql)
+        self.rowcount = 0
+        if sql == rp.TENANT_GUC_SQL and params:
+            self._chunk_conn.current_org_id = str(params[0])
+            self._next_row = (self._chunk_conn.current_org_id,)
+        elif sql == rp.TENANT_SCOPE_SQL:
+            self._next_row = (self._chunk_conn.current_org_id, False)
+        elif sql == rp.TENANT_SCOPE_VERIFY_SQL:
+            self._next_row = (self._chunk_conn.current_org_id,)
+        elif "FROM public.record_cursor" in sql:
+            self._rows = list(self._chunk_conn.cursor_rows)
+            self._next_row = self._rows[0] if self._rows else ()
+        elif sql.startswith("INSERT INTO public.relation"):
+            # Pop next scripted rowcount for the target table (default 0).
+            table = next(
+                (t for t, _, _, _ in seeder._BACKFILL_REL_SPECS
+                 if f"FROM public.{t} e" in sql),
+                "",
+            )
+            queue = self._chunk_conn.table_rowcounts.get(table)
+            self.rowcount = queue.pop(0) if queue else 0
+            self._next_row = ()
+        else:
+            self._next_row = (True,)
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _ChunkedBackfillConn(_ScopedProbeConn):
+    def __init__(
+        self,
+        *,
+        table_rowcounts: dict[str, list[int]] | None = None,
+        cursor_rows: list[tuple[str, str]] | None = None,
+    ) -> None:
+        super().__init__(probe_present=True)
+        self.table_rowcounts: dict[str, list[int]] = {
+            k: list(v) for k, v in (table_rowcounts or {}).items()
+        }
+        self.cursor_rows = list(cursor_rows or [])
+
+    def cursor(self) -> _ChunkedBackfillCursor:
+        return _ChunkedBackfillCursor(self)
+
+
+def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
+    """#16892 P1: ``backfill_kind_concept_relations(..., batch_size=N)`` loops
+    with ``LIMIT %s`` before ``FOR KEY SHARE OF c`` until ``rowcount < N``, and
+    ``backfill_record_kind_relations`` reaches already-core-seeded graphs (no
+    ``NOT EXISTS (concept_scheme)`` gate) and locks + commits per chunk."""
+    # (a) Direct chunked backfill_kind_concept_relations
+    conn1 = _ChunkedBackfillConn(table_rowcounts={"point": [2, 2, 1], "object": [1]})
+    inserted = seeder.backfill_kind_concept_relations(
+        conn1, org_id=ORG_A, graph_id=GRAPH_A, batch_size=2,
+    )
+    assert inserted == 6
+    insert_stmts = [
+        (sql, params) for sql, params in conn1.statements
+        if sql.startswith("INSERT INTO public.relation")
+    ]
+    # point ran 3 chunks (2, 2, 1); the other 5 tables ran 1 chunk each = 8 total.
+    assert len(insert_stmts) == 8
+    for sql, params in insert_stmts:
+        assert "LIMIT %s FOR KEY SHARE OF c" in sql
+        assert params[-1] == 2
+
+    # (b) backfill_record_kind_relations discovers all org graphs from record_cursor
+    # without gating on NOT EXISTS (concept_scheme), and locks + commits per chunk.
+    conn2 = _ChunkedBackfillConn(
+        table_rowcounts={"point": [2, 1]},
+        cursor_rows=[(ORG_A, GRAPH_A)],
+    )
+    summary = seeder.backfill_record_kind_relations(
+        conn2, org_id=ORG_A, graph_id=None, batch_size=2,
+    )
+    assert summary["graphs"] == 1
+    assert summary["backfilled_relations"] == 3
+    assert summary["backfilled"] == [(ORG_A, GRAPH_A)]
+    # 7 chunks total: 2 for point (2, 1) + 1 each for the other 5 specs.
+    assert summary["chunks"] == 7
+    assert conn2.committed == 7
+    cursor_sqls = [sql for sql in conn2.trace if "FROM public.record_cursor" in sql]
+    assert len(cursor_sqls) == 1
+    assert "concept_scheme" not in cursor_sqls[0]
+    lock_sqls = [
+        sql for sql in conn2.trace
+        if "pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))" in sql
+    ]
+    assert len(lock_sqls) == 7
+
+
+def test_live_write_schedules_coalesced_background_backfill_without_blocking(
+    monkeypatch,
+) -> None:
+    """#16892 P1: committing a live-write core seed triggers a best-effort,
+    coalesced per-(org_id, graph_id) background backfill on ``skos_backfill``
+    using its own short-lived connection without blocking the live write."""
+    _reset_state(monkeypatch)
+    monkeypatch.setattr(
+        live_write, "replay_seed_events",
+        lambda events, conn, *, org_id="", graph_id="": len(events),
+    )
+
+    live_conn = _ScopedProbeConn(probe_present=False)
+    bg_conn = _ChunkedBackfillConn(table_rowcounts={"point": [1]})
+    bg_started = threading.Event()
+    bg_release = threading.Event()
+    bg_finished = threading.Event()
+    bg_calls: list[tuple[str, str, int]] = []
+
+    real_backfill = seeder.backfill_record_kind_relations
+
+    def _tracked_backfill(conn, *, org_id, graph_id=None, batch_size=2000):
+        bg_started.set()
+        assert bg_release.wait(timeout=5.0), "background worker was not released"
+        try:
+            res = real_backfill(
+                conn, org_id=org_id, graph_id=graph_id, batch_size=batch_size,
+            )
+            bg_calls.append((org_id, str(graph_id), res["backfilled_relations"]))
+            return res
+        finally:
+            bg_finished.set()
+
+    monkeypatch.setattr(seeder, "backfill_record_kind_relations", _tracked_backfill)
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: live_conn)
+    monkeypatch.setattr(rw, "_open_skos_backfill_connection", lambda _dsn: bg_conn)
+
+    # Live write must return immediately even while the background worker is blocked.
+    res = rw.write_live_record(
+        RECORD, tenant=(ORG_A, GRAPH_A), seq=1, allocate=False,
+    )
+    assert res is not None and res.applied
+    assert bg_started.wait(timeout=5.0), "background backfill was not scheduled"
+    # Duplicate trigger while in-flight is coalesced to a no-op.
+    assert rw._schedule_skos_relation_backfill(
+        dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A, live_conn=live_conn,
+    ) is False
+
+    # Unblock and wait for completion.
+    bg_release.set()
+    assert bg_finished.wait(timeout=5.0), "background backfill did not finish"
+    monitoring.daemon_worker(rw.SKOS_BACKFILL_WORKER_NAME).drain(timeout=5.0)
+
+    assert bg_calls == [(ORG_A, GRAPH_A, 1)]
+    assert bg_conn.committed == 6
+    assert bg_conn.closed == 1
+    # Duplicate trigger after completion for the same (dsn, org_id, graph_id) is also coalesced.
+    assert rw._schedule_skos_relation_backfill(
+        dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A, live_conn=live_conn,
+    ) is False
+    # Missing / non-Postgres DSN is a clean no-op.
+    assert rw._schedule_skos_relation_backfill(
+        dsn="", org_id=ORG_A, graph_id="other-graph",
+    ) is False
+    assert rw._schedule_skos_relation_backfill(
+        dsn="sqlite:///:memory:", org_id=ORG_A, graph_id="other-graph",
+    ) is False

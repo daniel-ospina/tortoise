@@ -546,6 +546,7 @@ class RecordWrite:
     written_bytes: int = 0
     written_rows: int = 0
     seed_cache_key: str = field(default="", repr=False)
+    seed_backfill_needed: bool = field(default=False, repr=False)
     #: WHY an ARMED call did not write — one of the tokens
     #: ``monitoring.metrics()["record_write_failures"]`` / ``["record_non_journal_skips"]``
     #: is counted under (``malformed_dsn``, ``no_durable_journal``, ``no_tenant``,
@@ -2390,6 +2391,7 @@ class RecordWriter:
                     lock_timeout_ms=lock_timeout_ms,
                 )
             seeded_cache_key = ""
+            seed_backfill_needed = False
             # Seeding shares the record transaction (#15783), but is isolated
             # in a PostgreSQL SAVEPOINT (`tortoise_skos_seed`) so a best-effort
             # seed SQL failure cannot abort the enclosing transaction and lose
@@ -2479,7 +2481,7 @@ class RecordWriter:
                         # get their own HAS_KIND/HAS_GENRE edges via record_projection + DB
                         # triggers once public.concept rows exist.
                         with cooldown_cm, _skip_record_seed_backfill():
-                            ensure_record_type_schemes_seeded(
+                            seed_summary = ensure_record_type_schemes_seeded(
                                 target, org_id=org_id, graph_id=graph_id,
                                 cache_key=seed_cache_key,
                                 defer_mark=True,
@@ -2532,6 +2534,8 @@ class RecordWriter:
                                 target, rollback=False,
                                 org_id=org_id, graph_id=graph_id):
                             seeded_cache_key = seed_cache_key
+                            if seed_summary is not None:
+                                seed_backfill_needed = True
                 finally:
                     # #13722 Fix 5.5: publish the seed stage's latency on the
                     # write-path metrics (`/health.write_stages`), best-effort.
@@ -2657,6 +2661,7 @@ class RecordWriter:
             written_bytes=written.row_bytes if written is not None else 0,
             written_rows=written.rows if written is not None else 0,
             seed_cache_key=seeded_cache_key,
+            seed_backfill_needed=seed_backfill_needed,
         )
 
 
@@ -3929,6 +3934,134 @@ def provision_graph_record(*, org_id: str, graph_id: str,
                 connection.rollback()
             with contextlib.suppress(Exception):
                 connection.close()
+
+
+SKOS_BACKFILL_WORKER_NAME = "skos_backfill"
+_SKOS_BACKFILL_LOCK = threading.Lock()
+_SKOS_BACKFILL_PENDING: set[tuple[str, str]] = set()
+_SKOS_BACKFILL_DONE: set[tuple[str, str, str]] = set()
+
+
+def _reset_skos_backfill_state() -> None:
+    """Clear in-process SKOS background backfill coalescing state (tests)."""
+    with _SKOS_BACKFILL_LOCK:
+        _SKOS_BACKFILL_PENDING.clear()
+        _SKOS_BACKFILL_DONE.clear()
+
+
+def _open_skos_backfill_connection(dsn: str) -> Any:
+    """Open a short-lived record connection for out-of-band SKOS backfill."""
+    return _default_connect(dsn)
+
+
+def _run_skos_relation_backfill(
+    dsn: str,
+    org_id: str,
+    graph_id: str,
+    *,
+    live_conn: Any = None,
+    batch_size: int = 2000,
+) -> None:
+    """Background worker body for bounded SKOS HAS_KIND/HAS_GENRE repair (#16892)."""
+    key = (org_id, graph_id)
+    done_key = (dsn, org_id, graph_id)
+    bg_conn: Any = None
+    close_bg = False
+    try:
+        bg_conn = _open_skos_backfill_connection(dsn)
+        if bg_conn is None or bg_conn is live_conn:
+            return
+        close_bg = True
+        from .skos_type_seeder import (
+            _has_driver_identity,
+            backfill_record_kind_relations,
+        )
+
+        if not _has_driver_identity(bg_conn):
+            return
+        backfill_record_kind_relations(
+            bg_conn,
+            org_id=org_id,
+            graph_id=graph_id,
+            batch_size=batch_size,
+        )
+        with _SKOS_BACKFILL_LOCK:
+            _SKOS_BACKFILL_DONE.add(done_key)
+    except Exception as exc:
+        if close_bg and bg_conn is not None:
+            with contextlib.suppress(Exception):
+                rollback = getattr(bg_conn, "rollback", None)
+                if callable(rollback):
+                    rollback()
+        _logger.warning(
+            "background SKOS HAS_KIND/HAS_GENRE backfill failed for %s/%s "
+            "(%s: %s) — live writes are unaffected; run "
+            "backfill_record_kind_relations(conn, org_id=%r, graph_id=%r) "
+            "to repair out of band",
+            org_id, graph_id, type(exc).__name__, _bounded_cause(exc),
+            org_id, graph_id,
+        )
+    finally:
+        if close_bg and bg_conn is not None:
+            with contextlib.suppress(Exception):
+                rollback = getattr(bg_conn, "rollback", None)
+                if callable(rollback):
+                    rollback()
+            with contextlib.suppress(Exception):
+                close = getattr(bg_conn, "close", None)
+                if callable(close):
+                    close()
+        with _SKOS_BACKFILL_LOCK:
+            _SKOS_BACKFILL_PENDING.discard(key)
+
+
+def _schedule_skos_relation_backfill(
+    *,
+    dsn: str,
+    org_id: str,
+    graph_id: str,
+    live_conn: Any = None,
+    batch_size: int = 2000,
+) -> bool:
+    """Schedule best-effort, coalesced per-(org_id, graph_id) background SKOS backfill.
+
+    Triggered after a live write commits core SKOS vocabulary with historical
+    backfill skipped (#16892). Opens its own short-lived connection on
+    ``monitoring.daemon_worker("skos_backfill")`` — never reusing the live
+    request's connection or blocking the request. Missing/non-Postgres DSNs
+    and test doubles are clean no-ops; errors are logged at WARNING and never
+    propagate.
+    """
+    if not dsn or not dsn.startswith(_DSN_SCHEMES) or not org_id or not graph_id:
+        return False
+    key = (org_id, graph_id)
+    done_key = (dsn, org_id, graph_id)
+    with _SKOS_BACKFILL_LOCK:
+        if key in _SKOS_BACKFILL_PENDING or done_key in _SKOS_BACKFILL_DONE:
+            return False
+        _SKOS_BACKFILL_PENDING.add(key)
+    try:
+        from .monitoring import daemon_worker
+
+        daemon_worker(SKOS_BACKFILL_WORKER_NAME).submit(
+            lambda: _run_skos_relation_backfill(
+                dsn, org_id, graph_id,
+                live_conn=live_conn, batch_size=batch_size,
+            )
+        )
+        return True
+    except Exception as exc:
+        with _SKOS_BACKFILL_LOCK:
+            _SKOS_BACKFILL_PENDING.discard(key)
+        _logger.warning(
+            "could not schedule background SKOS HAS_KIND/HAS_GENRE backfill "
+            "for %s/%s (%s: %s) — live writes are unaffected; run "
+            "backfill_record_kind_relations(conn, org_id=%r, graph_id=%r) "
+            "to repair out of band",
+            org_id, graph_id, type(exc).__name__, _bounded_cause(exc),
+            org_id, graph_id,
+        )
+        return False
 
 
 def _live_write_verdict(
@@ -5309,6 +5442,13 @@ def write_live_record(record: Mapping[str, Any], *,
                 mark_record_type_schemes_seeded(
                     org_id=org_id, graph_id=graph_id, cache_key=write.seed_cache_key,
                 )
+                if getattr(write, "seed_backfill_needed", False):
+                    _schedule_skos_relation_backfill(
+                        dsn=write.seed_cache_key,
+                        org_id=org_id,
+                        graph_id=graph_id,
+                        live_conn=connection,
+                    )
             # AFTER the commit, and only when the seam's OWN connection
             # committed: this is the record's positive channel (#9548). Every
             # other record counter is a failure/decline channel, so without
