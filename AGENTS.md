@@ -966,6 +966,17 @@ Public repository that houses:
 - **File product friction.** If Tortoise itself blocks, times out, or forces awkward steps during dogfooding, file or update a GitHub issue with the exact tool output rather than silently routing around it.
 - *(See the managed `tortoise:mcp-first` block at the bottom of this file for the read-via-MCP rule.)*
 
+### DECISION RELAY: the answer is recorded where the work is gated
+
+When the owner answers a question, the answer is **relayed to the artifact the next lane reads** — never left in a conversation. An answer that survives only in a chat is invisible to the lane that must obey it, which is the same failure the `OVERRIDES:` marker above exists to prevent. Relay it into one of the recorded homes, and say which one:
+
+- **a comment on the decision issue** — the default; the issue is what a lane actually reads;
+- **the decision section of the plan doc** that governs the work;
+- **a Tortoise point** carrying the decision, when it outlives the issue;
+- **the gate's own record**, where the work is gated by a manifest: the MCP/SDK surface rule records the owner's approval in `docs/product/canonical-mcp-tools.md` (a PR number and Daniel's handle), which the next `tools/surface_manifest.py cut` copies into `config/surface-manifest.yml` (the manifest is a committed snapshot, never a live reader) — `CONTRIBUTING.md` → "The MCP tool surface and public SDK methods cannot grow by accident" is the procedure this rule is cited from.
+
+The relay is the point. A decision that is not recorded on the artifact is not a decision — it is a default that holds until the next lane re-decides it.
+
 ### Product-Level Gates (Harmonized)
 
 Check with Daniel before changing any of the following:
