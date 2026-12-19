@@ -650,22 +650,21 @@ VALUE_FIDELITY_RULE = (
 OPERATOR_SEMANTICS_RULE = (
     "OPERATOR STRUCTURE (direction, relevance, supersede — #2552):\n"
     "- NAND IS DIRECTED (extraction default #909 — new-claim-attacks-existing):\n"
-    "  src = the ATTACKING counter-claim, dst = the claim under attack. When a\n"
-    "  LATER claim contradicts an EARLIER one, the newer counter-claim is src\n"
-    "  and the older claim is dst — NAND points AT what it refutes. An explicit\n"
-    "  negation in a later turn ('the flag did not cause the duplicates') marks\n"
-    "  THAT later claim as the attacker. Never put the claim under attack first.\n"
+    "  src = the ATTACKING counter-claim, dst = the claim under attack —\n"
+    "  NAND points AT what it refutes. An explicit negation\n"
+    "  ('the flag did not cause the duplicates') marks its own claim as the\n"
+    "  attacker. Never put the claim under attack first.\n"
     "- A THEORY THE CONVERSATION DISPLACES IS THE CLAIM UNDER ATTACK (#8503):\n"
     "  in a retrospective or incident review, the finding that explains what\n"
     "  really happened (the root cause, the evidence that settled it) REFUTES\n"
-    "  the theory an earlier turn recorded — 'the initial investigation blamed\n"
+    "  the displaced theory — 'the initial investigation blamed\n"
     "  the search index' is dst, the root-cause claim is src. A finding does\n"
     "  not IMPL the theory it displaced: never wire IMPL (support) between a\n"
     "  root cause and the theory it refuted — that is a truth attack\n"
     "  (ONTOLOGY §3.1 'A contradicts B'), so its kind is NAND.\n"
     "- RISK/RELEVANCE CLAIMS ARE DURABLE POINTS: a risk or concern claim\n"
     "  ('clock skew between regions can make lease expiry unsafe') is its OWN\n"
-    "  point — never fuse it into the point/event for the action that later\n"
+    "  point — never fuse it into the point/event for the action that\n"
     "  closes it. A risk claim changes future decisions (it motivates a\n"
     "  mitigation), so it is NOT a routine aside under the ANTI-ROUTINE gate.\n"
     "- MITIGATES = graded relevance dampener ON AN OPERATOR edge (F1): when a\n"
@@ -694,12 +693,12 @@ OPERATOR_SEMANTICS_RULE = (
     "  a write'). Each such claim is a separate point, so each gets its own\n"
     "  dampener against the claim it bears on; wiring only the decision\n"
     "  leaves the forecast and the safeguard unexpressed.\n"
-    "- POINT-LEVEL SUPERSEDE (cross-session reversal — F2): when a new point\n"
-    "  REPLACES a claim or decision from an EARLIER session, set its\n"
-    "  \"supersedes\" to the existing point's id or EXACT content copied from\n"
-    "  the graph search results — the write path folds a point-level CORRECTS\n"
-    "  supersession (the old point is marked outdated). Same-session\n"
-    "  reversals are state/validity semantics — never a point supersede.\n"
+    "- POINT-LEVEL SUPERSEDE (explicit reversal — F2): when a point EXPLICITLY\n"
+    "  corrects or reverses a claim or decision found in the graph search\n"
+    "  results, set its \"supersedes\" to the existing point's id or EXACT\n"
+    "  content copied from the graph search results — the write path folds a\n"
+    "  point-level CORRECTS supersession (the replaced point is marked\n"
+    "  outdated). A restatement or an incompatible claim is not a supersede.\n"
     "  Never invent an id or content: resolve against the search results only.\n"
     "  An ENTITY-level supersede is NOT this channel: it produces NO\n"
     "  reversal edge. An entity's own \"supersedes\" (with any lifecycle\n"
@@ -709,7 +708,7 @@ OPERATOR_SEMANTICS_RULE = (
     "  REFUSED either way (with a ref: direction ambiguous; with none:\n"
     "  nothing to express). The edge exists only\n"
     "  when a statement POINT states the replacement and that point's\n"
-    "  \"supersedes\" names the earlier decision. So when the reversal must\n"
+    "  \"supersedes\" names the reversed decision. So when the reversal must\n"
     "  appear as this edge, say it as a point."
 )
 
@@ -1928,7 +1927,7 @@ def _render_master_core_only(master: dict, rng=None) -> str:
     lines = [
         "MASTER LIST — the closed vocabulary (CORE ONLY). EVERY kind you "
         "emit MUST come from this list (namespaced or bare form) or be "
-        "\"unclassified\" (pack-domain content is typed by a later stage). "
+        "\"unclassified\" (pack-domain content is typed by a post-extraction stage). "
         "Do NOT mint kinds: \"worktree\", \"test suite\", \"approach\" are "
         "NOT kinds — re-map to the nearest listed kind or drop the item.",
     ]
@@ -2855,7 +2854,7 @@ OUTPUT_CONTRACT = """{
               "tier": "A|B",            # Tier-A state-value marker (E2); omit = Tier-B
               "quote": str|null,          # verbatim source text, <=200 chars (E3)
               "search_keys": [str, ...],  # 2-4 aliases + verbatim value tokens (E3)
-              "supersedes": "existing-id|content|null",  # replaces a prior-session point found in search (CORRECTS fold; omit = none)
+              "supersedes": "existing-id|content|null",  # replaces a point found in the search results (CORRECTS fold; omit = none)
               "source_turn_id": int|null}],  # {index}: turn in the SOURCE TRANSCRIPT (E3)
   "operators": [
     # ⛔ src/dst ORDER IS PART OF THE MEANING for all three mechanisms and is NOT
@@ -3108,11 +3107,9 @@ CONDENSED SEMANTIC CORE (from the how-to-use-tortoise skill)
 - Edge types: IMPL = supports/implies; NAND = contradicts.
 - NAND DIRECTION (#909 extraction default — new-claim-attacks-existing):
   NAND is a DIRECTED attack — src = the ATTACKING counter-claim, dst = the
-  claim under attack. When a LATER claim contradicts an EARLIER one, the
-  newer counter-claim is src and the older claim is dst (NAND points AT
-  what it refutes; the execution fold canonicalizes this order). An
-  explicit negation in a later turn ("the flag did not cause it") marks
-  that later claim as the attacker — never put the attacked claim first.
+  claim under attack (NAND points AT what it refutes). An explicit
+  negation ("the flag did not cause it") marks its own claim as the
+  attacker — never put the attacked claim first.
 - TRUTH vs WEIGHT — two different tools for two different problems:
   * A claim that is FACTUALLY WRONG → NAND the Point directly (truth attack).
     Truth lives on the POINT.
@@ -3129,18 +3126,18 @@ CONDENSED SEMANTIC CORE (from the how-to-use-tortoise skill)
   * changed     = updates an existing item — carry "supersedes": "existing-id"
     when you know the id, else null.
   * unchanged   = already exists — connect only, do NOT re-create.
-  * superseded  = this item is being replaced by a newer one.
+  * superseded  = this item is being replaced by another item.
 - SUPERSESSION (state objects/subjects — the state-centric lifecycle): when
   the conversation shows an entity being REPLACED — adopted B over A, "drop
-  the old approach for X", "the new strategy supersedes the old one" — emit
-  the NEW entity (lifecycle created) with "supersedes" set to the superseded
+  the old approach for X", "strategy B supersedes strategy A" — emit
+  the replacing entity (lifecycle created) with "supersedes" set to the superseded
   item's NAME when identifiable ("strategy-A"), else null. The existing
-  graph id is filled later by the gap-review/search stage — never invent an
-  id here. The OLD entity is NOT re-created — supersede, don't duplicate.
+  graph id is filled by the gap-review/search stage — never invent an
+  id here. The replaced entity is NOT re-created — supersede, don't duplicate.
   Anaphora resolves to the existing graph item: "the old strategy" / "the
-  previous approach" refers to the existing entity of that kind. Emit ONE
+  replaced approach" refers to the existing entity of that kind. Emit ONE
   statement point capturing the replacement ("strategy-B supersedes
-  strategy-A") with about_entities listing BOTH the new and the superseded
+  strategy-A") with about_entities listing BOTH the replacing and the replaced
   entity — that point is the graph-visible record.
 - DECISION EVENTS — ONLY when real: emit a decision event ONLY when the
   conversation contains a genuine commitment with reasons ("we decided",
@@ -3268,7 +3265,7 @@ so a claim the ASSISTANT asserts is recorded exactly like one the user
 asserts — a diagnosis, a hypothesis ("the sidebar feature is the prime
 suspect"), a derived conclusion, an estimate ("a ten-minute TTL cache will
 absorb nearly all of the repeat traffic"), or a proposed direction is a
-statement Point of its own. A hypothesis the graph can later NAND is a
+statement Point of its own. A hypothesis the graph can refute is a
 BELIEF, and only a Point carries one: dropping an assistant-asserted claim
 because the assistant spoke it deletes beliefs, not chatter. What IS excluded
 is the assistant's PROCESS CHATTER and BARE OFFERS ("I'll fix that now",
@@ -3312,7 +3309,7 @@ S2_TMPL_CORE_ONLY = S2_TMPL.replace(
     "PACK-DOMAIN CONTENT → UNCLASSIFIED: content whose kind would be a PACK kind\n"
     "({pack_namespaces}) is NOT in the\n"
     "vocabulary above. For such content emit kind/eventKind/pointKind: \"unclassified\"\n"
-    "— a later deterministic stage assigns the pack kind. Core kinds are in-context:\n"
+    "— a post-extraction deterministic stage assigns the pack kind. Core kinds are in-context:\n"
     "emit them directly. NEVER mint a pack kind name you cannot see in the list.\n\n"
     "CONDENSED SEMANTIC CORE",
 ).replace(
@@ -6199,19 +6196,18 @@ Rules:
   already exist (lifecycle changed/unchanged + supersedes = the existing id).
 - SUPERSESSION (state objects/subjects): when the story shows an entity
   REPLACED ("adopted B over A", "drop the old approach") and the search
-  results contain the superseded item, emit the NEW entity with
-  "supersedes": "<existing-id>"; the old entity is NOT re-created; anaphora
+  results contain the replaced item, emit the replacing entity with
+  "supersedes": "<existing-id>"; the replaced entity is NOT re-created; anaphora
   ("the old strategy") resolves to the existing item. Emit ONE statement
   point capturing the replacement wired to BOTH entities (about_entities =
-  [new, superseded]).
-- DECISION/CLAIM REVERSAL — POINT-LEVEL SUPERSEDE (cross-session only,
-  #2552): when this conversation OVERTURNS a decision or claim made in an
-  EARLIER session and the search results contain that existing point, emit
-  the new decision as its own point AND set its "supersedes" to the
-  existing point's id or EXACT content — the write path folds a point-level
-  CORRECTS supersession (the old point is marked outdated). Never point
-  "supersedes" at an in-session claim (same-session reversals are
-  state/validity semantics, not CORRECTS) and never invent an id or
+  [replacing, replaced]).
+- DECISION/CLAIM REVERSAL — POINT-LEVEL SUPERSEDE (#2552): when this
+  conversation EXPLICITLY CORRECTS or REVERSES a decision or claim present in
+  the search results, emit the reversing claim as its own point AND set its
+  "supersedes" to the existing point's id or EXACT content — the write path
+  folds a point-level CORRECTS supersession (the replaced point is marked
+  outdated). Only an explicit reversal or replacement qualifies; a restatement
+  or a merely incompatible claim is not a supersede. Never invent an id or
   content — copy from the search results only.
 - DECISION EVENTS only when a real decision exists — never fabricate one for
   a supersession or completion.
@@ -6263,20 +6259,20 @@ Rules:
   src = the action point's exact content, target_edge = the edge whose
   relevance the action dampens (a risk claim the action closes stays its
   OWN point, never fused into the action). NAND: truth attack on a
-  FACTUALLY WRONG point — src = the attacking counter-claim (the NEWER
-  claim), dst = the claim under attack (NAND points AT what it refutes).
+  FACTUALLY WRONG point — src = the attacking counter-claim,
+  dst = the claim under attack (NAND points AT what it refutes).
   Golden rule: relevance lives on the OPERATOR, truth lives on the POINT.
   Never NAND an option/criterion for being a bad fit.
-- RETRACTIONS (E7): when the conversation explicitly WITHDRAWS a previously-
-  stated fact ("forget my gym schedule", "scratch that", "that is no longer
+- RETRACTIONS (E7): when the conversation explicitly WITHDRAWS a stated
+  fact ("forget my gym schedule", "scratch that", "that is no longer
   true"), add {"content": "<the exact prior claim>"} or {"id": "<existing-id>"}
   to the top-level "retractions" array. Additive — emit nothing when nothing
   is withdrawn. Never retract from ambiguity — only explicit withdrawals.
 - chain_notes: flag violations, TRY TO REPAIR toward the nearest valid chain
   position, never invent entities.
 - link_before_create: record what you searched / what the graph already had.
-- RETRACTIONS (E7): when the conversation explicitly WITHDRAWS a previously-
-  stated fact ("forget my gym schedule", "scratch that", "that is no longer
+- RETRACTIONS (E7): when the conversation explicitly WITHDRAWS a stated
+  fact ("forget my gym schedule", "scratch that", "that is no longer
   true"), add {"content": "<the exact prior claim>"} or {"id": "<existing-id>"}
   to the top-level "retractions" array. Additive — emit nothing when nothing
   is withdrawn. Never retract from ambiguity — only explicit withdrawals.
@@ -7656,6 +7652,45 @@ def _frame_tokens(content: str) -> set[str]:
     return {t for t in words if t and t not in _FRAME_STOPWORDS}
 
 
+def _canonical_number_tokens(content: str) -> list[str]:
+    """Whitespace tokens with English number words collapsed to digits.
+
+    Keeps "twenty-four jars" and "24 jars" one value on the frame comparison;
+    compound two-word numbers are one value too.
+    """
+    seq = [t.strip(".,;:!?\"'()[]{}") for t in _norm(content).split()]
+    out: list[str] = []
+    i = 0
+    while i < len(seq):
+        tok = seq[i]
+        if not tok:
+            i += 1
+            continue
+        if any(c.isdigit() for c in tok):
+            out.append(tok)
+            i += 1
+            continue
+        v = _num_word_value(tok)
+        if v is not None and i + 1 < len(seq):
+            two = _num_word_value(tok + " " + seq[i + 1])
+            if two is not None:
+                out.append(str(two))
+                i += 2
+                continue
+        if v is not None:
+            out.append(str(v))
+        else:
+            out.append(tok)
+        i += 1
+    return out
+
+
+def _normalized_frame_tokens(content: str) -> set[str]:
+    """`_frame_tokens` after number-word spelling is canonicalized to digits."""
+    return {t for t in _canonical_number_tokens(content)
+            if t and t not in _FRAME_STOPWORDS}
+
+
 def _fact_value_contradiction(content: str, about_entities: list[str] | None,
                               existing: dict, *, when: str | None = None) -> bool:
     """Entity-grounded fact-value contradiction (E5 #1537, DD-2).
@@ -7685,8 +7720,8 @@ def _fact_value_contradiction(content: str, about_entities: list[str] | None,
     if entities and not any(e in old_norm for e in entities):
         return False
     # 2. attribute frame on the LONGER side
-    t_new = _frame_tokens(content)
-    t_old = _frame_tokens(old_content)
+    t_new = _normalized_frame_tokens(content)
+    t_old = _normalized_frame_tokens(old_content)
     if not t_new or not t_old:
         return False
     shared = t_new & t_old
@@ -10862,6 +10897,39 @@ def _date_is_later_or_undated(current_date: str | None, prior: dict) -> bool:
     except (TypeError, ValueError):
         pass
     return True
+
+
+def _same_origin_source(new_item: object, prior: object) -> bool:
+    """Both sides state the same origin, or no difference is established.
+
+    Decision A (#14198): different people/sources never replace each other
+    (#14924); a comparison that states no identity on either side is not
+    evidence of difference. Both stated and unequal is the only refusal.
+    """
+    src_new = _extract_source_identity(new_item) if isinstance(new_item, Mapping) else ""
+    src_old = _extract_source_identity(prior) if isinstance(prior, Mapping) else ""
+    if src_new and src_old:
+        return src_new == src_old
+    return True
+
+
+def _repeats_prior_value(candidate: object, prior: object) -> bool:
+    """True when the candidate repeats the prior's own value in its slot.
+
+    Decision A (#14198): a repeat is not a reversal. A restatement of the same
+    value (including a numeric spelling such as "twenty-four" / "24") must not
+    retire the claim it repeats; only a value that actually changes can.
+    """
+    cand = str(candidate or "")
+    old = str(prior or "")
+    if not cand or not old:
+        return False
+    if _norm(cand) == _norm(old):
+        return True
+    prior_bindings = set(_value_bindings(old))
+    if not prior_bindings:
+        return False
+    return prior_bindings <= set(_value_bindings(cand))
 
 
 # ── D12/O4 — the never-across boundary (#5080) ─────────────────────────────
@@ -14222,8 +14290,10 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         if both_sigs:
             value_differs = not sig_equal
         else:
-            value_differs = bool(_frame_tokens(content)
-                                 - _frame_tokens(old_content))
+            value_differs = bool(_normalized_frame_tokens(content)
+                                 - _normalized_frame_tokens(old_content))
+        if value_differs and _repeats_prior_value(content, old_content):
+            value_differs = False
         later = _date_is_later_or_undated(current_date, p)
         # D12/O4 (#5080): the boundary guards every decision that would
         # destroy the prior, not only the fold.  ``identity`` is the full set
@@ -14264,7 +14334,8 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                                  else fold_difference))
         priors_scanned += 1
         # 2) UPDATE — priority over NOOP
-        if gate and later and value_differs and not identity:
+        if (gate and later and value_differs and not identity
+                and _same_origin_source(point, p)):
             band_ok = ov >= REVISES_MIN_OVERLAP
             contradiction = _fact_value_contradiction(
                 content, mentions, p, when=current_date)
@@ -16301,7 +16372,7 @@ def _resolve_dispatch_supersessions(payload_points: list, pairs,
         out.append({
             "superseded": old, "supersedes_by": new,
             "evidence": str(pair.get("reason") or
-                            "state change (later value replaces the earlier one)")})
+                            "explicit state change (replaced value)")})
     return out
 
 
@@ -16969,6 +17040,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # records, deduped against the UPDATE-fold records below.
     point_supersede_refs: list[dict] = []
     pt_record_pairs: set[tuple[str, str]] = set()
+    #: Provenance of THIS capture's points, keyed by id and by normalized content —
+    #: the Decision A / #14924 policy checks in execute_embed read these instead of
+    #: trusting the pair classifier's source guard alone.
+    _point_source_by_id: dict[str, str] = {}
+    _point_source_by_norm: dict[str, str] = {}
 
     # #9906: a FOLDED point's ``supersedes`` ref must not die at the fold.
     # Every non-emitting outcome in the loop below resolves a SURVIVOR graph id
@@ -17001,7 +17077,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "surviving point id — skipped (fail-open; the reversal is "
                 "NAMED here rather than lost silently)")
             return
-        point_supersede_refs.append({"point_id": survivor_id, "ref": ref})
+        point_supersede_refs.append({
+            "point_id": survivor_id, "ref": ref,
+            "source": _extract_source_identity(p),
+            "content": str(p.get("content") or "")})
 
     for p in embed_list.get("points", []) or []:
         if not isinstance(p, dict):
@@ -17369,9 +17448,14 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # SURVIVOR through ``_carry_fold_supersede`` above, and the two drop
         # doors (non-dict entry, empty content) warn. Counting only NEW/REVISES
         # is what made a folded reversal vanish with no line in ``warnings``.
+        _pt_source = _extract_source_identity(p)
+        _point_source_by_id[pid] = _pt_source
+        _point_source_by_norm[_norm(content)] = _pt_source
         supersede_ref = str(p.get("supersedes") or "").strip()
         if supersede_ref and supersede_ref not in ("null", "None"):
-            point_supersede_refs.append({"point_id": pid, "ref": supersede_ref})
+            point_supersede_refs.append({
+                "point_id": pid, "ref": supersede_ref,
+                "source": _pt_source, "content": content})
         point_ids[n] = pid
         turn_idx = _resolve_source_turn(p, edus, warnings=warnings)
         pt_entry = {
@@ -17432,6 +17516,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # EARLIER-session claim by construction (same-session reversals are
     # state/validity semantics, never a CORRECTS record — F2). Deduped
     # against the UPDATE-fold records above.
+    _refused_supersede_conflicts: list[tuple[str, str]] = []
     for sr in point_supersede_refs:
         pid = sr["point_id"]
         ref = sr["ref"]
@@ -17445,19 +17530,69 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             continue
         if (old_id, pid) in pt_record_pairs:
             continue
+        _cand_content = str(sr.get("content") or "")
+        _prior_content = str(prior.get("content") or "")
+        if _repeats_prior_value(_cand_content, _prior_content):
+            warnings.append(
+                f"point supersedes={ref[:60]!r} repeats prior {old_id[:20]!r} "
+                "— skipped (a repeat is not an explicit reversal)")
+            continue
+        _src_new = str(sr.get("source") or "")
+        _src_old = _extract_source_identity(prior)
+        if ((_src_new and _src_old and _src_new != _src_old) or (
+                not _src_new and not _src_old
+                and bool(embed_list.get("_multi_source")))):
+            warnings.append(
+                f"point supersedes={ref[:60]!r} is across different sources "
+                f"({_src_new!r} vs {_src_old!r}) — supersession refused "
+                "(#14924); competing evidence kept")
+            _refused_supersede_conflicts.append((pid, old_id))
+            continue
         pt_record_pairs.add((old_id, pid))
         supersessions.append({
             "superseded": old_id, "supersedes_by": pid,
-            "evidence": "point-level supersede ref (claim/decision "
-                        "reversal; cross-session correction)"})
+            "evidence": "point-level supersede ref (explicit reversal of a "
+                        "prior claim; CORRECTS fold)"})
         link_before_create.append({
             "searched_for": f"point '{str(prior.get('content') or '')[:60]}'",
             "found": True,
             "note": f"superseded by new point {pid} — CORRECTS fold"})
 
     # ── the DISPATCH's state-change verdicts → CORRECTS (#14924) ──────────
+    _payload_id_by_norm = {
+        _norm(str(pt.get("content") or "")[: _MAX_CONTENT]): str(pt.get("id") or "")
+        for pt in payload_points if isinstance(pt, Mapping) and pt.get("id")}
+    _valid_supersede_pairs: list[dict] = []
+    for _pair in embed_list.get("supersede_pairs") or ():
+        if not isinstance(_pair, Mapping):
+            _valid_supersede_pairs.append(_pair)
+            continue
+        _old_c = _norm(str(_pair.get("superseded_content") or "")[: _MAX_CONTENT])
+        _new_c = _norm(str(_pair.get("supersedes_by_content") or "")[: _MAX_CONTENT])
+        if _repeats_prior_value(
+                str(_pair.get("supersedes_by_content") or ""),
+                str(_pair.get("superseded_content") or "")):
+            warnings.append(
+                "connection dispatch: a state-change pair repeats the same "
+                "value — skipped (a repeat is not an explicit reversal)")
+            continue
+        _osrc = _point_source_by_norm.get(_old_c, "")
+        _nsrc = _point_source_by_norm.get(_new_c, "")
+        if ((_osrc and _nsrc and _osrc != _nsrc) or (
+                not _osrc and not _nsrc
+                and bool(embed_list.get("_multi_source")))):
+            warnings.append(
+                "connection dispatch: state-change pair across different "
+                f"sources ({_osrc!r} vs {_nsrc!r}) — supersession refused "
+                "(#14924); competing evidence kept")
+            _old_id = _payload_id_by_norm.get(_old_c, "")
+            _new_id = _payload_id_by_norm.get(_new_c, "")
+            if _old_id and _new_id and _old_id != _new_id:
+                _refused_supersede_conflicts.append((_new_id, _old_id))
+            continue
+        _valid_supersede_pairs.append(_pair)
     supersessions.extend(_resolve_dispatch_supersessions(
-        payload_points, embed_list.get("supersede_pairs") or (),
+        payload_points, _valid_supersede_pairs,
         pt_record_pairs, warnings))
 
     # ── operators (dependency order 4) — TWO-PASS ─────────────────────────
@@ -18073,347 +18208,21 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             continue
         _dropped_ids.add(_oid)
         _all_ops.append(_held_op)
-    # ── #14198: a DECLARED contradiction whose OLDER side is in a PRIOR
-    # capture CLOSES that claim's interval. ────────────────────────────────
-    # The model has already made the call the ontology assigns to it (#14198:
-    # "the model labels, code does the arithmetic"): a NAND is its declared
-    # contradiction (#2552), not a lexical verdict, so no `_boundary` rule is
-    # involved. The arithmetic rides the SAME channel a declared point-level
-    # `supersedes` ref uses (above): a `supersessions` record, whose consumer
-    # `commit_ops.apply_supersessions` → `sdk._supersede_point` writes the
-    # CORRECTS edge, stamps the older claim's `validTo` from the successor's
-    # window start and its `expiredAt` from ingestion time, and RETAINS the
-    # older claim as terminal (§2.0: the record is truth — a closed interval,
-    # never a deletion, never a merge).
-    #
-    # WHY IT IS NEEDED AT ALL (measured, #14592): a NAND whose older side lives
-    # in a prior capture cannot resolve through `_resolve`, which reads only
-    # THIS capture's `point_ids`/`event_ids` — so doc-05's refutation of
-    # doc-01's certificate claim was HELD (#10997: the lookup was `partial`, and
-    # `hold_store` is None on the shipping path so nothing was persisted) and
-    # then dropped, and the two rival claims sat in the graph with no interval
-    # closed between them (`supersessions: 0`).
-    #
-    # ⛔ NOTHING IS INVENTED, and the arm's reach is deliberately narrow:
-    #   * `NAND` only — an IMPL or MITIGATES naming a prior claim is support /
-    #     edge-relevance, not a reversal, and still drops;
-    #   * the NEWER side must be a point of THIS capture (a contradiction is
-    #     closed by the claim that supersedes, never by one it merely cites);
-    #   * the older side must be a point this capture did NOT emit;
-    #   * the ref resolves through the never-guess `_resolve_point_supersede`
-    #     discipline (unique id / exact content / edge-trimmed equality; 0 or
-    #     2+ candidates warn and fail open).
-    # A corpus that declares no contradiction therefore gains none, and a
-    # same-capture NAND (the ordinary two-rivals-in-tension shape) is untouched.
-    _capture_ids: set[str] = {str(p.get("id") or "") for p in payload_points}
-    for _ev in payload_events:
-        _capture_ids.add(str(_ev.get("id") or ""))
-    _capture_ids.discard("")
-    #: The points of THIS capture, and each one's WORLD-TIME start. The
-    #: supersession's direction is decided from these, never from capture
-    #: membership alone — see `_close_prior_contradiction`.
-    _capture_point_when: dict[str, str] = {
-        str(p.get("id") or ""): str(p.get("when") or "")
-        for p in payload_points if p.get("id")}
-    #: The points this capture will actually WRITE as superseders: real `points`
-    #: entries MINUS the `#2552` mint-before-wire materializations.
-    #:
-    #: ⛔ THE MINT IS LOAD-BEARING AND WAS A LIVE P1 (review of #14794). When
-    #: the newer side is named only inside the edge, the mint pre-pass
-    #: materializes it — and the prune below deletes every minted endpoint that
-    #: no surviving payload operator references. This arm SUPPRESSES the
-    #: operator, so in that shape the minted successor is pruned, the record
-    #: then names a point that was never written, `apply_supersessions` skips
-    #: it ("No point …"), and the document's OWN claim — the only thing it
-    #: asserted — is gone from the payload while the extractor's warning claims
-    #: the interval was closed. Silent destruction reported as success. So the
-    #: precondition is "will the successor EXIST in the write", never "did this
-    #: capture mention the id", and the arm DECLINES otherwise (today's
-    #: behaviour: the mint, the edge, no closure). ⚠️ Deliberately CONSERVATIVE
-    #: in one direction: a minted endpoint that SURVIVES the prune (another
-    #: surviving operator still references it) is excluded here too, so a
-    #: closable closure is declined. Safe direction — a lost closure shows up as
-    #: two live claims, a lost claim does not — and narrowing it needs the
-    #: prune's own reachability computation, which runs after this pass.
+    # ── Decision A (#14198): the points of THIS capture that will actually
+    # be WRITTEN, and the graph ids the PRIOR SET names. A declared
+    # contradiction never supersedes (implicit contradiction stays competing
+    # evidence), but a cross-capture NAND endpoint may wire to a prior point
+    # when that id resolves — the drop route reads both sets below.
     _minted_point_ids: frozenset[str] = frozenset(minted_endpoints)
     _written_point_ids: set[str] = {
         str(p.get("id") or "") for p in payload_points
         if str(p.get("id") or "") not in _minted_point_ids}
     _written_point_ids.discard("")
-    #: One closure per older claim. A second refuter is still EVIDENCE:
-    #: `apply_supersessions` treats a terminal target as an idempotent no-op and
-    #: skips it SILENTLY, so suppressing its operator too would erase that
-    #: attack from the graph with nothing said (review of #14794).
-    _closed_prior_ids: set[str] = set()
-    #: Every id the PRIOR SET actually names. "Not an id this capture emits" is
-    #: NOT this property — see the guard in `_close_prior_contradiction`.
     _prior_graph_ids: set[str] = {
         str(r.get("id") or "").strip()
         for r in (search or {}).get("points") or []
         if isinstance(r, dict) and str(r.get("id") or "").strip()
     }
-
-    def _instant_key(value: str) -> tuple:
-        """The ORDER the write path itself uses (``search_engine._created_sort_key``).
-
-        Imported lazily and degrading to the unparseable bucket: this helper
-        exists to AGREE with `sdk._supersede_window_end`, and an import that
-        failed would otherwise turn an ordering question into a raise. A
-        ``(1, …)`` bucket means "no instant", which the caller reads as "this
-        pair cannot be ORDERED here" and DECLINES on — never as a licence to
-        fall back to arrival order, which the write path can contradict (see the
-        gate in `_close_prior_contradiction`).
-        """
-        try:
-            from tortoise.search_engine import _created_sort_key
-            return _created_sort_key(value)
-        except Exception:  # ordering must not raise here
-            return (1, str(value or ""))
-
-    def _prior_start(prior_id: str, prior_row: dict | None) -> str:
-        """The prior claim's world-time window start, '' when unknown.
-
-        On the DROP route the resolved row already carries it (S3's
-        `_enrich_point_priors` copies the stored `p.when`), so no read is
-        added. On the WIRING route the older id is the fold's own graph id and
-        the row was not kept — but the same prior set is in `search`, so the
-        start is read from there rather than re-queried. Both are best-effort:
-        an empty answer is a fact about the input, and the caller DECLINES on it
-        rather than ordering by capture membership.
-        """
-        if isinstance(prior_row, dict) and prior_row.get("when"):
-            return str(prior_row.get("when") or "")
-        for _row in (search or {}).get("points") or []:
-            if isinstance(_row, dict) and str(_row.get("id") or "") == prior_id:
-                return str(_row.get("when") or "")
-        return ""
-
-    def _close_prior_contradiction(new_id: str, older_id: str,
-                                   older_content: str, where: str,
-                                   older_row: dict | None = None) -> bool:
-        """Append the supersession that closes the older claim; True when one
-        was recorded (or already was). The older claim is never deleted.
-
-        ⛔ THREE GATES, each measured against a corpus shape (review of #14794):
-        * the EMITTED side must be a point THIS CAPTURE WILL WRITE
-          (`_written_point_ids` — the authority; a `pt_` test here would be
-          inert because every payload point id starts with `pt_`). `_resolve`
-          hands back `event_ids` as readily as `point_ids`, and an Event is a
-          legal NAND endpoint — but there is no point-supersede channel to an
-          Event successor: the consumer dispatches on the `pt_` prefix of the
-          OLD id and then refuses the successor (`_assert_lifecycle_guard`), so
-          emitting the record would lose the closure *and* claim it was
-          recorded. An event side falls through to the drop warning instead.
-        * the direction is decided by WORLD TIME, not by which side happened to
-          be in this capture (#14198's recorded decision: "Facts are compared
-          on world-time dates, not arrival order", which is also what
-          Zep/Graphiti do — the edge with the earlier `valid_at` is retired).
-          Capture membership alone emitted `superseded = prior,
-          supersedes_by = new` for a BACKFILL (a later capture carrying an
-          earlier world date); `sdk._supersede_point` refuses that inverted
-          window (#4021), so the fold failed and BOTH claims stayed live — the
-          #14198 defect through the backfill door, warned as a generic failure.
-          With no instant established on BOTH sides there is nothing this
-          pass can order on, and ARRIVAL ORDER IS NOT A SAFE FALLBACK: the
-          write path resolves the successor's start from sources this pass
-          cannot see (an asserted date in the content, or a dedup hit keeping
-          the canonical's stored start), so arrival order can emit a window
-          the consumer refuses as inverted — and because the operator is
-          suppressed, that loses the declaration from BOTH representations
-          while the receipt claims a closure (#14794 review, P2). So that
-          shape DECLINES too, and says so; a tie still closes, since a
-          zero-length predecessor window is legal.
-          ⛔ The backfill DIRECTION is now DECLINED rather than emitted (see the
-          branch below): the record's `superseded` side must already be a graph
-          id, so this channel cannot carry it, and emitting it anyway produced a
-          fail-open skip with a warning that claimed success.
-        """
-        if not new_id or not older_id or new_id == older_id:
-            return False
-        if older_id in _capture_ids:
-            return False
-        # …and it must name a row of the PRIOR SET, not merely something this
-        # capture did not emit (#14198 review 3, P2). "Not in this capture" is
-        # NOT the same property: consolidation step 1 folds onto a content-
-        # addressed PAYLOAD id when a prior row carries no `id` (:9321-9346
-        # iterates `for p in priors` with no id filter, while the UPDATE loop
-        # below it skips id-less priors — the ladder is asymmetric), so a
-        # fallback id would land on `superseded` and `apply_supersessions` would
-        # skip the record fail-open. `:11626` already names this id class: it
-        # "names NO graph point — never emit a record onto it".
-        if older_id not in _prior_graph_ids:
-            return False
-        # The superseder must be a point this capture will WRITE — and this ONE
-        # guard is the authority (review of #14794, cycle 3). `_written_point_ids`
-        # is `payload_points` minus the `#2552` mints, so it already implies
-        # every shape the arm must refuse: an EVENT is not in it (no point
-        # lifecycle), a MINTED endpoint is not in it (the prune can delete it),
-        # and a folded PRIOR id is not in it (a claim that predates this capture
-        # can never be its successor — a supersession between two prior ids can
-        # carry a successor window that sorts before its predecessor's, the
-        # #4021 refusal).
-        # ⛔ The earlier cut ALSO carried `new_id not in _capture_ids` and a
-        # `startswith("pt_")` test. Both were INERT: every payload point id is in
-        # `_capture_ids` and starts with `pt_`, so neither could ever be the
-        # operative refusal (measured: deleting either left every case green),
-        # and the comment between them claimed a failure mode the guard below
-        # already refuses. An inert guard reads as protection while protecting
-        # nothing, so they are gone and the comment names the live one.
-        if new_id not in _written_point_ids:
-            return False
-        if older_id in _closed_prior_ids:
-            # SILENT on purpose: this ARM already closed the prior in this
-            # payload, so the pair's NAND is kept as the evidence of the second
-            # refutation and saying it twice would be noise.
-            return False
-        # ⛔ BUT A PRIOR CLOSED BY *ANOTHER* PRODUCER IS NOT THIS ARM'S BUDGET
-        # (#14198 review 4, P1 — measured, silent loss of evidence). The
-        # payload's `supersessions` already holds records from the UPDATE fold
-        # and from a `supersedes` ref, and `apply_supersessions` treats a
-        # terminal target as a bare `continue` — no warning, not even a
-        # `skipped` entry. So appending a SECOND record for the same prior and
-        # then `continue`ing (suppressing the operator) deleted the declared
-        # contradiction from BOTH representations: no NAND edge, no CORRECTS
-        # edge to this claim, nothing in the census to notice it, and a warning
-        # that attributed the closure to this pair. Measured: payload
-        # `supersessions` gained (CERT, AUDIT), `operators` went `[NAND]` → `[]`,
-        # while the graph's CORRECTS predecessor was the OTHER producer's
-        # successor. Declining instead keeps the NAND as evidence and says who
-        # closed the claim — the second-refuter rationale, one producer over.
-        closed_by = {str(r.get("superseded") or ""): str(r.get("supersedes_by") or "")
-                     for r in supersessions}
-        if older_id in closed_by:
-            warnings.append(
-                f"operator endpoint is an EARLIER-CAPTURE claim (#14198): {where} "
-                f"resolved to prior point {older_id[:20]!r}, whose interval is "
-                f"ALREADY closed by {closed_by[older_id][:20]!r} in this capture "
-                "— so no second supersession is recorded (the consumer would "
-                "skip it as an idempotent no-op, silently). The declared edge "
-                "is handled exactly as it would be WITHOUT this arm: emitted "
-                "when the older side resolves (the wiring route), dropped with "
-                "the line below when it does not (the hold route) — this arm "
-                "neither keeps nor consumes it")
-            return False
-        new_when = str(_capture_point_when.get(new_id) or "")
-        older_when = _prior_start(older_id, older_row)
-        # ⛔ THE SAME MEASURE THE WRITE PATH REFUSES ON (review of #14794, P2).
-        # The DATE-PREFIX comparison this gate first used disagreed with
-        # `sdk._supersede_window_end`, which decides the #4021 inverted window on
-        # INSTANTS (`search_engine._created_sort_key`): a same-day pair
-        # (`18:00Z` vs `09:00Z`) TIES on the date, and a cross-offset pair
-        # (`2026-03-05T23:00:00-05:00` = 04:00Z on 03-06 vs
-        # `2026-03-06T01:00:00Z`) compares BACKWARDS. Both errors land on THIS
-        # gate, and it is now the gate that DECLINES: a date-prefix tie sent a
-        # genuine backfill down the arrival branch, which emitted a record whose
-        # successor start precedes its predecessor — refused by the consumer,
-        # both claims live, warning claiming closure; and a date-prefix
-        # inversion DECLINED a closure that was perfectly carryable. Ordering on
-        # the consumer's own instants removes both.
-        k_new = _instant_key(new_when)
-        k_old = _instant_key(older_when)
-        if k_new[0] != 0 or k_old[0] != 0:
-            # ⛔ NO INSTANT ON (AT LEAST) ONE SIDE — and ARRIVAL ORDER IS NOT A
-            # SAFE SUBSTITUTE (#14794 review, P2, MEASURED). This used to fall
-            # through to the arrival branch, on the reasoning that "with no
-            # parseable start there is no instant to compare". That premise is
-            # false about the WRITE side: `sdk._supersede_window_end` compares
-            # the predecessor's STORED `validFrom` against the successor's
-            # RESOLVED start, and two documented routes give the successor a
-            # start this arm cannot see —
-            #   * `sdk.py` `_asserted = asserted_date(content)`: a payload point
-            #     with NO `when` whose content says "as of 2026-01-01 …" is
-            #     created with `validFrom = 2026-01-01`;
-            #   * a dedup hit (in-capture fold or graph-level resolution) writes
-            #     NONE of those props — the `validFrom` fold rides the CREATE
-            #     branch only — so a restated claim keeps its OLDER stored start.
-            # In both shapes the arm emitted the record on arrival order, the
-            # consumer's window check then refused it as inverted (#4021), and
-            # because the operator is suppressed below the declaration survived
-            # in NO representation at all: 0 NAND edges, 0 CORRECTS edges, both
-            # claims live, while the receipt beside them claimed the interval
-            # was closed. That was WORSE than the pre-arm behaviour on the same
-            # payload (which kept the NAND), so this gate DECLINES instead —
-            # the same "a truthful non-closure beats a false closure" rule the
-            # backfill branch below states. The declared edge is handled exactly
-            # as it would be without this arm.
-            warnings.append(
-                "NAND contradiction ACROSS CAPTURES not closed (#14198): this "
-                "arm can order the two rivals by world time only when BOTH "
-                f"starts name an instant ({new_when!r} vs the prior's "
-                f"{older_when!r}; this capture's point {new_id[:20]!r} against "
-                f"prior {older_id[:20]!r}), and the write path resolves the "
-                "successor's start from sources this pass cannot see (an "
-                "asserted date in the content, or a dedup hit that keeps the "
-                "canonical's stored start). Closing on arrival order there "
-                "emits a window the consumer refuses as inverted, which would "
-                "leave the declaration in NO representation while this receipt "
-                "claimed a closure. No interval is closed; the declared edge "
-                "is emitted when the older side resolves (the wiring route) "
-                "and dropped with the active decision when it does not "
-                "(the hold route)")
-            return False
-        if k_new < k_old:
-            # BACKFILL, and this channel CANNOT express it (#14198 review 2).
-            # World time says the PRIOR is the newer fact, so the closure would
-            # have to read `superseded = <this capture's claim>, supersedes_by =
-            # <prior>`. `superseded` is a GRAPH id BY CONTRACT —
-            # `commit_ops.remap_supersession_point_refs` remaps only
-            # `supersedes_by`, and says why ("`superseded` … is already a graph
-            # id"; it is also the record's LANE DISCRIMINATOR, so mapping a
-            # `pt_` payload id onto a non-`pt_` node would flip the record into
-            # the entity fold). A payload id on that side therefore names NO
-            # node: `apply_supersessions` skips it fail-open
-            # (`point supersession ref … not found — skipped (fail-open)`),
-            # both claims stay live, and — measured on the capture seam — the
-            # extractor's own warning would still have claimed the interval was
-            # closed. That is the false-success class this arm exists to
-            # remove, so the arm DECLINES and says so instead: the declared
-            # NAND is emitted (or dropped) exactly as before, and no interval
-            # is closed. A truthful non-closure beats a false closure; the
-            # backfill direction needs a producer of the other shape (a
-            # graph-id `superseded`), which is a different change.
-            warnings.append(
-                "NAND contradiction ACROSS CAPTURES not closed (#14198): world "
-                f"time says the prior point {older_id[:20]!r} is the NEWER fact "
-                f"({older_when!r} vs this capture's {new_when!r}), and "
-                "the point-supersede channel cannot express that direction — "
-                "`superseded` must already be a graph id, so this capture's "
-                "claim cannot be the closed side. No interval is closed; the "
-                "declared edge is handled exactly as it would be without this "
-                "arm — emitted when the older side resolves, dropped when it "
-                "does not, which the adjacent warning states")
-            return False
-        # ⛔ THE BUDGET IS SPENT ONLY BY A RECORD THAT IS ACTUALLY WRITTEN
-        # (#14198 review 3, P1): this used to run before the backfill test, so a
-        # DECLINED pair consumed the one-closure-per-prior slot — and a LATER,
-        # closable refuter of the same prior then returned above with no record
-        # AND no warning, leaving the #14198 defect (two live truths) in a shape
-        # where everything needed to close it was present. The only line in the
-        # payload about that prior was the decline's, which asserts the prior is
-        # the newer fact — false for the refuter it silently skipped.
-        _closed_prior_ids.add(older_id)
-        # Only ONE direction reaches here, so the record is written once and
-        # says exactly that: no `order` variable, because a field that can only
-        # ever hold one value reads as if the other direction existed.
-        if (older_id, new_id) not in pt_record_pairs:
-            pt_record_pairs.add((older_id, new_id))
-            supersessions.append({
-                "superseded": older_id, "supersedes_by": new_id,
-                "evidence": "declared NAND contradiction across captures — "
-                            "the older claim's interval is closed (retained, "
-                            "never deleted)"})
-            link_before_create.append({
-                "searched_for": f"prior claim '{older_content[:60]}'",
-                "found": True,
-                "note": f"contradicted by point {new_id} — the older claim's "
-                        "interval is closed (CORRECTS, retained)"})
-        warnings.append(
-            f"operator endpoint is an EARLIER-CAPTURE claim (#14198): {where} "
-            f"resolved to prior point {older_id[:20]!r} outside this capture — "
-            f"the contradiction is recorded as a supersession (closed interval "
-            f"{older_id[:20]!r} ← {new_id[:20]!r}), so the older claim is "
-            "retained and closed rather than left as a second live truth")
-        return True
 
     for op in _all_ops:
         if not isinstance(op, dict):
@@ -18427,94 +18236,40 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         src = _resolve(str(o.get("src", "")))
         dst = _resolve(str(o.get("dst", "")))
         if not src or not dst or src == dst:
-            # ── #14198: a DECLARED contradiction whose OLDER side is in a PRIOR
-            # capture CLOSES that claim's interval instead of being dropped.
-            # `_resolve` reads only THIS capture's ids, so the older side of a
-            # cross-capture NAND cannot resolve here.
-            #
-            # ⛔ SYMMETRIC (review F3 of #14794): EXACTLY ONE side resolved, and
-            # the unresolved side is the prior candidate. The first cut keyed on
-            # `src` alone, so the model's other emission order (older claim
-            # first) left `src` empty, the guard was false, and the operator
-            # fell through to `operator dropped: src/dst did not resolve` — the
-            # contradiction lost on a corpus whose only difference is emission
-            # order. `_canonicalize_nand_direction` cannot repair it (it returns
-            # None for an existing-graph endpoint, which a cross-capture NAND
-            # always has), and the receipt this PR replays carries two
-            # `NAND direction canonicalized` lines from the same corpus.
+            # ── #14198 / Decision A: a DECLARED contradiction whose OLDER
+            # side is in a PRIOR capture remains COMPETING EVIDENCE. It is NOT
+            # turned into a supersession: an implicit contradiction never
+            # supersedes; only an explicit same-person reversal does. The
+            # operator is wired to the prior point's graph id when that id
+            # resolves (the endpoint cannot resolve in-capture by construction).
             if op_type == "NAND" and bool(src) != bool(dst):
                 prior_side = "dst" if src else "src"
                 prior_ref = str(o.get(prior_side, "") or "")
-                # ⛔ A LOCAL SINK (#14198 review 3, P2): `_resolve_point_supersede`
-                # writes "point supersedes=… matches no S3 prior — skipped
-                # (fail-open)", and the eval runner counts that marker as the
-                # REPLACE channel dropping a CORRECTS/supersession record. Here
-                # the model declared a NAND, not a `supersedes` ref, so letting
-                # it through mints a replace-channel loss that did not happen —
-                # on the very corpus this PR measures, 2 of doc-05's 3 drops
-                # would be re-attributed. The NAND-shaped fall-through warning
-                # below (`operator dropped: …`) already says what happened.
-                # ⚠️ The sink must NOT swallow the resolver's SUCCESS line too
-                # (review 4, P2): `#8503`'s recall-band disclosure says a closure
-                # was decided on a NON-EXACT match ("the same claim once frame
-                # words at its edges are disregarded"), and that is the only
-                # audit trail for terminalising a live belief — in a module whose
-                # own docstring notes there is no un-supersede API. Its line is
-                # `point-supersede recall band (#8503): ref …` — a DIFFERENT
-                # shape from the `point supersedes=` refusals (hyphenated, no
-                # `=`), so it is forwarded by its own words; the refusals stay
-                # dropped, and this
-                # warning path's `0 or 2+ candidates` detail is therefore DROPPED
-                # deliberately — the fall-through drop warning is a fixed
-                # template (`operator dropped: src/dst did not resolve …`) that
-                # carries no candidate count, so an AMBIGUOUS prior (2+ tie) and
-                # an ABSENT one reach the receipt as the same line. Stated rather
-                # than implied: a mis-drop caused by ambiguity is not
-                # distinguishable from a legitimate fail-open here.
                 _resolver_said: list[str] = []
                 prior_row = _resolve_point_supersede(
                     prior_ref, search, warnings=_resolver_said)
                 warnings.extend(w for w in _resolver_said
                                 if "recall band" in w)
-                if _close_prior_contradiction(
-                        src or dst,
-                        str((prior_row or {}).get("id") or "").strip(),
-                        str((prior_row or {}).get("content") or ""),
-                        f"NAND {prior_side} {prior_ref[:60]!r}",
-                        prior_row):
+                _prior_id = str((prior_row or {}).get("id") or "").strip()
+                _new_id = src or dst
+                if (_prior_id and _prior_id != _new_id
+                        and _prior_id in _prior_graph_ids
+                        and _new_id in _written_point_ids):
+                    if (_new_id, _prior_id, "NAND") not in emitted_edges:
+                        payload_operators.append({
+                            "src": _new_id, "dst": _prior_id,
+                            "op_type": "NAND", "direction": "unidirectional"})
+                        emitted_edges.add((_new_id, _prior_id, "NAND"))
+                    warnings.append(
+                        "operator endpoint is a PRIOR-CAPTURE claim (#14198): "
+                        f"NAND {prior_side} {prior_ref[:60]!r} resolved to "
+                        f"prior point {_prior_id[:20]!r} outside this capture "
+                        "— implicit contradiction kept as competing evidence "
+                        "(no supersession; both claims stay live)")
                     continue
             warnings.append(f"operator dropped: src/dst did not resolve to an "
                             f"emitted point/event ({o.get('src')!r} → {o.get('dst')!r})")
             continue
-        if op_type == "NAND" and src != dst:
-            # The OTHER lookup state (measured on the same receipt): a RESOLVED
-            # lookup folds the older ref onto its graph id (#4716 mint-vs-E7),
-            # so the edge WIRES instead of dropping and both claims stay live.
-            # The declaration is not lost there, but the reader still gets two
-            # live truths, so the same closure applies (and, as on the drop
-            # route, the operator is not also emitted — see the `continue`).
-            _older = (dst if dst not in _capture_ids
-                      else src if src not in _capture_ids else "")
-            _newer = src if _older == dst else dst if _older else ""
-            # The EVIDENCE TRAIL must name the side the direction actually
-            # chose (review 2): the two orders put the prior in different
-            # fields, and labelling both `dst` reported the in-capture claim as
-            # the prior that was searched for — two audit rows in one payload
-            # then said the same text was "not found, created" AND "found as a
-            # prior", with a note that a claim was contradicted by itself.
-            _older_ref = (str(o.get("dst") or "") if _older == dst
-                          else str(o.get("src") or ""))
-            _older_side = "dst" if _older == dst else "src"
-            if _older and _newer and _close_prior_contradiction(
-                    _newer, _older, _older_ref[:120],
-                    f"NAND {_older_side} {_older_ref[:60]!r}"):
-                # The edge is NOT also emitted: `_supersede_point` re-points
-                # (or, for a self-edge, DELETES) the incident IMPL/NAND rows
-                # when the predecessor is terminalised — measured shape of the
-                # `tid == new_id` branch — so emitting it would declare an edge
-                # the commit then removes, and would hand the door a repoint it
-                # can refuse. The CORRECTS edge is the representation.
-                continue
         if op_type in ("IMPL", "NAND", "COHERENCE"):
             if op_type == "NAND":
                 # #2552 (op_02): canonicalize the NAND direction so the
@@ -18628,6 +18383,15 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "target": {"src": t_src, "dst": t_dst,
                        "op_type": _target_mech},
             "strength": round(strength, 2)})
+
+    # ── refused cross-source supersessions stay as competing evidence ──────
+    for _new_id, _old_id in _refused_supersede_conflicts:
+        if (_new_id and _old_id and _new_id != _old_id
+                and (_new_id, _old_id, "NAND") not in emitted_edges):
+            payload_operators.append({
+                "src": _new_id, "dst": _old_id,
+                "op_type": "NAND", "direction": "unidirectional"})
+            emitted_edges.add((_new_id, _old_id, "NAND"))
 
     # ── minted-endpoint prune (#2552 code-review P2) ──────────────────────
     # A mint happens BEFORE the operator is known to survive, so an operator
