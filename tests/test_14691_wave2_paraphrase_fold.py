@@ -86,6 +86,7 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
     refusals = [
         ("the plan is approved", "our plan is approved"),
         ("the plan is approved", "our plan is approved in staging"),
+        ("the plan is approved", "our plan is approved by the board"),
         ("the plan is not approved", "our plan is not approved"),
         ("the plan is not approved 5 times",
          "our plan is not approved 5 times"),
@@ -224,6 +225,7 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         assert record.decision != "NOOP", (prior, record.decision)
 
     for prior, candidate in (
+        ("the plan is approved", "our plan is approved by the board"),
         ("the plan is not approved", "our plan is not approved"),
         ("the plan is not approved 5 times",
          "our plan is not approved 5 times"),
@@ -448,6 +450,12 @@ def test_admission_phrase_order_and_claim_shape_gate() -> None:
                        "Are we shipping", "Did the deploy fail",
                        "Marta Reyes owns delivery scheduling",
                        "delivery scheduled for tomorrow",
+                       "delivery scheduled tomorrow",
+                       "invoice approved yesterday",
+                       "order approved last week",
+                       "delivery completed successfully",
+                       "no changes made", "no results found",
+                       "no records kept", "no harm done", "no stock left",
                        "capital spend approved", "delivery slot approved",
                        "ColdPath Logistics offers a 9pm cutoff"):
         assert admission.is_claim_shaped_entity_name(claim_name) is True, claim_name
