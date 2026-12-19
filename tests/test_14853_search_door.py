@@ -756,7 +756,7 @@ def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
     box = {"limit": 0}
     real = search_engine.fetch_point_epistemic_state
 
-    def _counting(graph, ids):
+    def _counting(graph, ids, **kwargs):
         calls.append((len(ids), box["limit"]))
         return real(graph, ids)
 

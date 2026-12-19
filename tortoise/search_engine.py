@@ -8914,6 +8914,7 @@ def fetch_point_epistemic_state(
     *,
     snapshots: dict[str, tuple] | None = None,
     visible_ids: set[str] | frozenset[str] | None = None,
+    outcome: dict | None = None,
 ) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
@@ -8951,7 +8952,17 @@ def fetch_point_epistemic_state(
 
     Chained OPTIONAL MATCHes can cartesian — deduped in Python. Rows are small
     (per-point CORRECTS/subject counts are low-volume).
+
+    ``outcome`` is a caller-owned optional sink for the read's execution fact.
+    When supplied it receives ``executed`` (the graph query completed and its
+    answer is authoritative — possibly an empty map) and ``failed`` (the query
+    raised, so the answer is NOT authoritative). An empty map alone cannot tell
+    "no applicable rows" apart from "the read failed", which is why this
+    distinction is explicit rather than inferred.
     """
+    if outcome is not None:
+        outcome["executed"] = False
+        outcome["failed"] = False
     if not point_ids:
         return {}
 
@@ -9183,7 +9194,13 @@ def fetch_point_epistemic_state(
                 st["subject"] = {"id": es_id, "name": es_name or "",
                                  "kind": es_kind or "",
                                  "status": status_as_reported(es_status)}
+        if outcome is not None:
+            outcome["executed"] = True
+            outcome["failed"] = False
     except Exception:
+        if outcome is not None:
+            outcome["executed"] = False
+            outcome["failed"] = True
         logger.warning("Epistemic-state fetch failed", exc_info=True)
 
     return out
