@@ -694,6 +694,8 @@ _REFUSED_BESIDE_ENDED_SCOPE = (
     ("search_keys_prf", {"search_keys_prf": True}),
     ("entity_key_expansion", {"entity_key_expansion": True}),
     ("w4_enrich", {"w4_enrich": False}),
+    ("coverage_loop", {"coverage_loop": True}),
+    ("temporal_leg", {"temporal_leg": True}),
 )
 
 

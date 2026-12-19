@@ -69,6 +69,19 @@ logger = logging.getLogger(__name__)
 #: beyond the one-shot pass (§7 iteration-cost-creep guard; §8 census).
 LOOP_MAX_EXTRA_PASSES = 1
 
+#: Product-path opt-in gate (#14344). Fail-safe OFF until measured.
+COVERAGE_LOOP_ENV = "TORTOISE_COVERAGE_LOOP"
+
+
+def coverage_loop_enabled(flag: bool | None = None) -> bool:
+    """Resolve the product coverage-loop gate (#14344), fail-safe OFF."""
+    if flag is not None:
+        return bool(flag)
+    import os
+
+    from tortoise.env_truthy import is_truthy
+    return is_truthy(os.environ.get(COVERAGE_LOOP_ENV))
+
 #: The top-k guard window the loop protects (the all-or-nothing recall
 #: window the official binary grades; the eval's ``ks`` starts at 5).
 DEFAULT_LOOP_GUARD_WINDOW = 5
@@ -363,9 +376,20 @@ def facet_census(proj: Any, query: str, *,
         rows = proj.g.query(
             "MATCH (o:Object) WHERE o.id IN $ids "
             "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
+            "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(p) "
             "RETURN o.id, o.name, "
-            "       collect(DISTINCT coalesce(p.session_id, '')), "
-            "       collect(coalesce(p.search_keys, ''))",
+            "       collect(DISTINCT CASE "
+            "         WHEN p.sessionId IS NOT NULL AND p.sessionId <> '' THEN p.sessionId "
+            "         WHEN p.session_id IS NOT NULL AND p.session_id <> '' THEN p.session_id "
+            "         ELSE coalesce(sess.id, '') END), "
+            "       collect(DISTINCT coalesce(p.search_keys, '')), "
+            "       collect(DISTINCT [ "
+            "         CASE WHEN p.sessionId IS NOT NULL AND p.sessionId <> '' THEN p.sessionId "
+            "              WHEN p.session_id IS NOT NULL AND p.session_id <> '' THEN p.session_id "
+            "              ELSE coalesce(sess.id, '') END, "
+            "         CASE WHEN p.validFrom IS NOT NULL AND p.validFrom <> '' THEN p.validFrom "
+            "              WHEN p.createdAt IS NOT NULL AND p.createdAt <> '' THEN p.createdAt "
+            "              ELSE coalesce(sess.created_at, '') END])",
             params={"ids": anchor_ids},
         ).result_set
     except Exception:  # noqa: BLE001, RUF100
@@ -402,7 +426,26 @@ def facet_census(proj: Any, query: str, *,
         if not sessions:
             # no session-linked content → nothing countable to cover
             continue
-        span = _span_in_window(frozenset(sessions), session_dates,
+        # The caller's session_dates map is the haystack contract; the harvest
+        # itself also carries each linked point's own date (validFrom/
+        # createdAt/session created_at). Filling a missing span session from
+        # that row keeps a point-dated graph from dropping the session as
+        # "unprovable" while a caller-supplied date always wins.
+        _facet_dates = session_dates
+        for _pair in (row[4] if len(row) > 4 and row[4] else ()):
+            if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                continue
+            _sid_v = str(_pair[0] or "").strip()
+            _date_v = str(_pair[1] or "").strip()
+            if not _sid_v or not _date_v:
+                continue
+            if _facet_dates is None:
+                _facet_dates = {}
+            if not _facet_dates.get(_sid_v):
+                if _facet_dates is session_dates:
+                    _facet_dates = dict(session_dates)
+                _facet_dates[_sid_v] = _date_v
+        span = _span_in_window(frozenset(sessions), _facet_dates,
                                date_kind, date_start, date_end)
         if not span:
             continue
@@ -516,6 +559,7 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
                         keep_numeric: bool = False,
                         excluded_statuses: tuple | None = None,
                         leg_trace: list[dict] | None = None,
+                        timeout_ms: int = 500,
                         ) -> dict:
     """The EXPAND step (step 3 over the graph): ONE targeted second sparse
     pass for the missing facets' vocabulary (hard ``LOOP_MAX_EXTRA_PASSES``
@@ -540,7 +584,8 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
     """
     if limit < 1 or not facets:
         return {"facet_keys": [f.key for f in facets],
-                "expanded_ids": None, "iterations": 0}
+                "expanded_ids": None, "iterations": 0,
+                "reason": "no_facets"}
     from tortoise.sdk import _ENTITY_ALIAS_MAX
     # union the missing facets' vocabulary (anchor names first, then keys)
     # — one deterministic, capped alias pool for the single pass.
@@ -561,12 +606,14 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
         # an alias pool that tokenizes to only the query's own tokens cannot
         # add recall — no wasted identical second pass (C2's guard).
         return {"facet_keys": [f.key for f in facets],
-                "expanded_ids": None, "iterations": 0}
+                "expanded_ids": None, "iterations": 0,
+                "reason": "no_additive_alias"}
     from tortoise.search_engine import run_fts_query
     _trace: list[dict] = []
     try:
         expanded = run_fts_query(
             proj.g, query, entity_type="point", limit=limit,
+            timeout_ms=timeout_ms,
             excluded_statuses=excluded_statuses,
             keep_numeric=keep_numeric,
             expansion_terms=aliases,
@@ -577,15 +624,18 @@ def loop_expansion_pass(proj: Any, query: str, facets: list[LoopFacet], *,
             "C3-1 loop expansion pass failed — keeping the original pool "
             "(fail-open)", exc_info=True)
         return {"facet_keys": [f.key for f in facets],
-                "expanded_ids": None, "iterations": 0}
+                "expanded_ids": None, "iterations": 0,
+                "reason": "failed"}
     if leg_trace is not None:
         leg_trace.extend(_trace)
     if not expanded:
         return {"facet_keys": [f.key for f in facets],
-                "expanded_ids": None, "iterations": 1}
+                "expanded_ids": None, "iterations": 1,
+                "reason": "empty_results"}
     return {"facet_keys": [f.key for f in facets],
             "expanded_ids": [pid for pid, _s in expanded],
-            "iterations": 1}
+            "iterations": 1,
+            "reason": "ok"}
 
 
 def merge_expansion_order(pool: list[dict], added: list[dict],

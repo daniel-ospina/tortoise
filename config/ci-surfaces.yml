@@ -10356,6 +10356,7 @@ surfaces:
   - test_retired_tools.py  # #3883: a retired MCP name resolves and WARNS (16 names retired, #3863)
   - test_coverage_loop.py  # #2567: evidence-completeness loop E2E (C3-1, docker-lane)
   - test_coverage_loop_rules.py  # #2567: evidence-completeness loop hermetic rules
+  - test_14344_product_search_wiring.py  # #14344: coverage_loop/temporal_leg product wiring — default-OFF byte-identity, fail-open, filter skip, guard geometry (hermetic, embedded DB)
   - test_window_reconciliation_rules.py  # #2570: stratified window reconciliation (C3-4/P3) hermetic rules + labeled-variant invariance
   - test_session_reinjection_rules.py  # #2517: source-session re-injection hermetic rules (C4)
   - test_build_cohorts_2517.py  # #2517: cohort-builder selectors + digest refusal + provenance sidecar (hermetic)
@@ -13549,6 +13550,7 @@ surfaces:
   - test_temporal_constraint.py
   - test_terminal_dedup_nullhash.py  # #2971: _find_terminal_dedup_hit A10 hash-less fallback (rebuild-durable terminal guard)
   - test_temporal_leg_2976.py  # #2976: temporal retrieval leg — detector shapes, anchor co-presence + date spread, additive-fusion no-op (hermetic, no DB)
+  - test_14344_product_search_wiring.py  # #14344: temporal_leg/coverage_loop product-path wiring — pin temporal_leg.py changes select the wiring suite too
   - test_temporal_leg_date_window_10538.py  # #10538: a DATE-RANGE question widens the candidate set by session — window-as-target gating (session clustering), head-slice exclusion of the sessions the reader already holds, fused tail placement (hermetic, no DB)
   - test_window_arm_baseline_10538.py  # #10538: the window arm's RETENTION baseline — where a pick lands vs the graded top 5, whether the visible evidence-session SET widened or merely changed (net), and whether a displaced slot was a session's sole visible representative; pins the committed instrument receipt (hermetic, no DB/dataset/network)
   - test_temporal_leg_non_eviction_10538.py  # #10538: the NON-EVICTION GUARD (owner ruling 2026-11-07) — dedupe to unique sessions, the per-session cap and never-crop-the-anchor as three separately-discriminating cases, the env off-switch, and the declared scope (the #2976 anchor arm and the head counterfactual are deliberately unguarded) (hermetic, no DB/network/dataset)
