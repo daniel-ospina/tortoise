@@ -2488,6 +2488,7 @@ class RecordWriter:
                                 defer_mark=True,
                             )
                     except _SeedCooldownActive:
+                        seed_outcome = "cooldown_skipped"
                         if savepoint_open:
                             _close_skos_seed_savepoint(
                                 target, rollback=False,

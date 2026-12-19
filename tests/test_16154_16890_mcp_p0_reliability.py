@@ -338,6 +338,22 @@ def test_fallback_snapshot_skips_neural_encode_on_large_or_skipped_corpus(
     assert snap_skip["model_id"] is None
     assert encode_calls == []
 
+    # 3. A skipped-neural build must never publish into the shared cache.
+    store = fallback_snapshot.FallbackSnapshotStore()
+    key = ("16154-graph", ("file", "/tmp/16154"), None)
+    encode_calls.clear()
+    with fallback_snapshot.skip_neural_snapshot(True):
+        snap_uncached = fallback_snapshot.get_or_build(
+            proj, key, store=store)
+    assert snap_uncached is not None
+    assert snap_uncached["model_id"] is None
+    assert store._store.get(key) is None
+    assert encode_calls == []
+    snap_healthy = fallback_snapshot.get_or_build(proj, key, store=store)
+    assert snap_healthy is not None
+    assert snap_healthy["model_id"] == "fake-bge"
+    assert store._store.get(key) is snap_healthy
+
 
 def test_budget_declined_read_skips_neural_snapshot_and_near_deadline_fallback(
     sdk_factory, monkeypatch,
@@ -391,7 +407,8 @@ def test_budget_declined_read_skips_neural_snapshot_and_near_deadline_fallback(
     sdk = sdk_factory()
     try:
         sdk._create_point("statement", "unrelated stored content omega omega")
-        monkeypatch.setattr(fallback_snapshot, "get_or_build", lambda *a, **k: None)
+        encode_calls.clear()
+        snaps_before = len(captured_snaps)
         legacy_calls: list[int] = []
         monkeypatch.setattr(
             sdk, "_query", lambda *a, **k: legacy_calls.append(1) or [])
@@ -405,11 +422,15 @@ def test_budget_declined_read_skips_neural_snapshot_and_near_deadline_fallback(
                 read_status_out=status, _truncation_out=trunc)
         assert rows == []
         assert legacy_calls == []
+        assert len(captured_snaps) == snaps_before
+        assert encode_calls == []
         assert any(
             e.get("leg") == "fallback"
             and e.get("reason") == "budget_exhausted"
             and e.get("degraded") is True
             for e in trace), trace
+        assert not any(
+            e.get("reason") == "tfidf_snapshot" for e in trace), trace
         assert trunc.get("truncated") is True, trunc
     finally:
         sdk.close()
@@ -554,6 +575,25 @@ def test_mcp_bulkheads_clamp_to_deadline_and_read_refusal_shape(monkeypatch):
     assert write_call["op"] == "mcp.write.tortoise_choices"
     assert read_call["timeout"] is not None and read_call["timeout"] <= 0.6, read_call
     assert write_call["timeout"] is not None and write_call["timeout"] <= 0.6, write_call
+
+    # An already-expired deadline still clamps both lanes to the minimal floor.
+    calls.clear()
+
+    async def _run_past_deadline():
+        tok_mode = mcp_auth._transport_mode.set("http")
+        tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() - 1.0)
+        try:
+            await read_tool.run({})
+            await write_tool.run({})
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
+            mcp_auth._transport_mode.reset(tok_mode)
+
+    asyncio.run(_run_past_deadline())
+    read_past = next(c for c in calls if c["pool"] == "read")
+    write_past = next(c for c in calls if c["pool"] == "write")
+    assert 0.4 <= read_past["timeout"] <= 0.6, read_past
+    assert 0.4 <= write_past["timeout"] <= 0.6, write_past
 
     async def _raise_offload(fn, *, op, pool="auth", timeout=None, **kw):
         raise monitoring.ControlPlaneOffloadError("read bound expired")
@@ -711,6 +751,25 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
     assert ("skos_seed", "error") in stage_events
     assert seeder._seed_cooldown_remaining((dsn, org_id, graph_id)) == pytest.approx(60.0)
 
+    # The _SeedCooldownActive race path records its own skip outcome.
+    with monkeypatch.context() as m:
+        m.setattr(
+            seeder, "record_type_schemes_seed_in_cooldown",
+            lambda *a, **kw: False)
+
+        def _raise_seed_cooldown(*a, **kw):
+            raise seeder._SeedCooldownActive("active")
+
+        m.setattr(
+            seeder, "ensure_record_type_schemes_seeded",
+            _raise_seed_cooldown)
+        stage_events.clear()
+        res_cd = rw.write_live_record(
+            record, tenant=(org_id, graph_id), seq=1, allocate=False)
+        assert res_cd is not None and res_cd.applied
+        assert ("skos_seed", "cooldown_skipped") in stage_events
+        assert backfill_flags == [False]
+
     # Advance past first cooldown; Attempt 2 fails -> 120s cooldown.
     clock["now"] += 61.0
     res2 = rw.write_live_record(record, tenant=(org_id, graph_id), seq=2, allocate=False)
@@ -834,3 +893,53 @@ def test_http_onboarding_offloads_and_write_timeout_salvages_and_tracks(monkeypa
     pending_fut.set_result({"node": {"id": "ev_late"}})
     assert outcomes == [(
         monitoring.WAIT_BOUND_SURFACE_MCP, "landed", "tortoise_create_entity")]
+    mcp_server._onboarding_jobs_inflight.pop(org_id, None)
+
+
+def test_http_onboarding_dedupes_inflight_jobs_and_coalesces_decision(monkeypatch):
+    """#16154: concurrent HTTP onboarding jobs coalesce per tenant onto one metering job."""
+    org_id = "org_16154_onboard_dedupe"
+    mcp_server._onboarding_state_cache.pop(org_id, None)
+    mcp_server._onboarding_jobs_inflight.pop(org_id, None)
+    queued_ops: list[tuple[str, str]] = []
+    submitted: list = []
+    ran: list[tuple[str, bool]] = []
+    stage_outcomes: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(
+        mcp_server, "_run_onboarding_auto_complete_sync",
+        lambda oid, dec: ran.append((oid, dec)),
+    )
+
+    def _fake_submit(fn, *, pool, op, on_refused=None):
+        queued_ops.append((pool, op))
+        submitted.append(fn)
+        return True
+
+    monkeypatch.setattr(
+        monitoring, "submit_control_plane_best_effort", _fake_submit)
+    monkeypatch.setattr(
+        monitoring, "record_write_stage",
+        lambda stage, elapsed, *, op="", outcome="ok": stage_outcomes.append(
+            (stage, outcome)),
+    )
+    tok_org = mcp_auth._current_org_id.set(org_id)
+    tok_mode = mcp_auth._transport_mode.set("http")
+    try:
+        mcp_server._maybe_onboarding_auto_complete(decision_observed=False)
+        mcp_server._maybe_onboarding_auto_complete(decision_observed=True)
+        assert queued_ops == [("metering", "mcp.onboarding_auto_complete")]
+        assert stage_outcomes == [
+            ("onboarding", "queued"), ("onboarding", "deduped")]
+        assert ran == []
+        submitted[0]()
+        assert ran == [(org_id, False), (org_id, True)]
+        assert org_id not in mcp_server._onboarding_jobs_inflight
+        mcp_server._maybe_onboarding_auto_complete(decision_observed=False)
+        assert len(queued_ops) == 2
+        submitted[1]()
+        assert ran[-1] == (org_id, False)
+    finally:
+        mcp_auth._transport_mode.reset(tok_mode)
+        mcp_auth._current_org_id.reset(tok_org)
+        mcp_server._onboarding_jobs_inflight.pop(org_id, None)

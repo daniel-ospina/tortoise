@@ -62563,6 +62563,31 @@ class TortoiseSDK:
                     _store as _fb_store, snapshot_key, get_or_build,
                     search_snapshot, skip_neural_snapshot,
                 )
+                from . import mcp_auth as _fb_mcp_auth
+                from . import read_stages as _fb_read_stages
+
+                # Near-deadline check MUST precede the snapshot tier too: an
+                # uncached build_snapshot can spend up to 2 x 1.5s queries (or
+                # block in get_or_build's unbounded flight wait).
+                _fb_stages = _fb_read_stages.current_stages()
+                if _fb_stages is not None:
+                    _fb_bound = float(
+                        getattr(_fb_mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
+                    )
+                    if (_fb_bound - _fb_stages.elapsed_s()) < 1.5:
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "fallback", ran=False, degraded=True,
+                                reason="budget_exhausted", count=0))
+                        _trunc["incomplete"] = True
+                        _out_rows: list[dict] = []
+                        if _arm_decision_leg:
+                            _dc, _, _di = _decision_leg_trunc_stats()
+                            _trunc["candidates"] += _dc
+                            _trunc["incomplete"] |= _di
+                            _out_rows = _merge_point_and_decision_rows(_out_rows)
+                        _mark_read_stage(STAGE_RESPONSE)
+                        return _with_read_status(_out_rows)
                 _key = snapshot_key(proj, getattr(self, "_namespace", None))
                 # #2351: the snapshot is a deliberately LEAN projection (it
                 # carries no class column), so it cannot honour a claim-class
@@ -62662,28 +62687,6 @@ class TortoiseSDK:
                         _decorated = _order_served_page(_decorated)
                     _mark_read_stage(STAGE_RESPONSE)
                     return _with_read_status(_decorated)
-                from . import mcp_auth as _fb_mcp_auth
-                from . import read_stages as _fb_read_stages
-
-                _fb_stages = _fb_read_stages.current_stages()
-                if _fb_stages is not None:
-                    _fb_bound = float(
-                        getattr(_fb_mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
-                    )
-                    if (_fb_bound - _fb_stages.elapsed_s()) < 1.5:
-                        if status_trace is not None:
-                            status_trace.append(_trace_entry(
-                                "fallback", ran=False, degraded=True,
-                                reason="budget_exhausted", count=0))
-                        _trunc["incomplete"] = True
-                        _out_rows: list[dict] = []
-                        if _arm_decision_leg:
-                            _dc, _, _di = _decision_leg_trunc_stats()
-                            _trunc["candidates"] += _dc
-                            _trunc["incomplete"] |= _di
-                            _out_rows = _merge_point_and_decision_rows(_out_rows)
-                        _mark_read_stage(STAGE_RESPONSE)
-                        return _with_read_status(_out_rows)
                 points = self._query(kind=kind,
                                     include_retracted=include_terminal,
                                     # #7983: these hits are recorded ONCE, by

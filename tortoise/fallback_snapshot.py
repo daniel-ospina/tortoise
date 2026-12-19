@@ -603,7 +603,9 @@ def get_or_build(proj, key: tuple, *, store: FallbackSnapshotStore | None = None
         # STALENESS above). The compare and the insert are ONE hold of the store
         # lock, so a write landing between them cannot be undone by this put
         # (review round 2); the comparison is PER-KEY (review round 4, P1).
-        if built is not None:
+        # A snapshot built under skip_neural_snapshot(True) is TF-IDF only;
+        # never publish it into the shared cache healthy readers use.
+        if built is not None and not _SKIP_NEURAL_SNAPSHOT.get():
             store.put_if_generation(key, built, generation)
         return built
 

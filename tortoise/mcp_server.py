@@ -11632,6 +11632,10 @@ _ONBOARDING_TOOL_NAMES: frozenset[str] = frozenset({
 # surface cosmetics and already fails open.
 _onboarding_state_cache: dict[str, tuple[float, bool]] = {}
 _ONBOARDING_STATE_TTL = 60.0
+# One in-flight metering job per org: bursts of writes must not queue duplicate
+# onboarding jobs ahead of the per-write `_bill_write_op` increments.
+_onboarding_jobs_inflight: dict[str, dict[str, Any]] = {}
+_onboarding_jobs_lock = threading.Lock()
 
 # #3916: the two documented decide protocols file the SAME node (the option
 # set) under two different labels, so the `decide-completed` observation must
@@ -12617,6 +12621,27 @@ def _run_onboarding_auto_complete_sync(org_id: str,
         return
 
 
+def _run_queued_onboarding_job(org_id: str, decision_observed: bool,
+                               state: dict[str, Any]) -> None:
+    """Run one deduplicated onboarding job, coalescing decision observations."""
+    try:
+        while True:
+            _run_onboarding_auto_complete_sync(org_id, decision_observed)
+            with _onboarding_jobs_lock:
+                if (not decision_observed
+                        and state.get("pending_decision")):
+                    decision_observed = True
+                    state["pending_decision"] = False
+                    continue
+                if _onboarding_jobs_inflight.get(org_id) is state:
+                    _onboarding_jobs_inflight.pop(org_id, None)
+                return
+    finally:
+        with _onboarding_jobs_lock:
+            if _onboarding_jobs_inflight.get(org_id) is state:
+                _onboarding_jobs_inflight.pop(org_id, None)
+
+
 def _maybe_onboarding_auto_complete(*,
                                     decision_observed: bool = False) -> None:
     """After a successful agent write, record the onboarding facts that
@@ -12689,11 +12714,29 @@ def _maybe_onboarding_auto_complete(*,
         # #16154: post-commit onboarding is advisory bookkeeping — offload it
         # on hosted HTTP MCP (matching metering/abuse in #16700) so a slow
         # control plane never pushes an already-committed write past the 10s
-        # transport wait bound. If the bounded lane REFUSES the submission,
-        # fall through to the inline path instead of dropping the observed
-        # onboarding facts while the stage metric claims they were queued.
+        # transport wait bound. Coalesce concurrent writes per tenant onto one
+        # in-flight job so a burst cannot queue duplicates ahead of metering
+        # increments. If the bounded lane REFUSES the submission, fall through
+        # to the inline path instead of dropping the observed onboarding facts
+        # while the stage metric claims they were queued.
+        with _onboarding_jobs_lock:
+            state = _onboarding_jobs_inflight.get(org_id)
+            if state is not None:
+                if decision_observed:
+                    state["pending_decision"] = True
+                deduped = True
+            else:
+                state = {"pending_decision": False}
+                _onboarding_jobs_inflight[org_id] = state
+                deduped = False
+        if deduped:
+            monitoring.record_write_stage(
+                "onboarding", _time.perf_counter() - _o0,
+                op="onboarding_auto_complete", outcome="deduped")
+            return
         _submitted = monitoring.submit_control_plane_best_effort(
-            lambda: _run_onboarding_auto_complete_sync(org_id, decision_observed),
+            lambda: _run_queued_onboarding_job(
+                org_id, decision_observed, state),
             pool="metering",
             op="mcp.onboarding_auto_complete",
         )
@@ -12702,6 +12745,12 @@ def _maybe_onboarding_auto_complete(*,
                 "onboarding", _time.perf_counter() - _o0,
                 op="onboarding_auto_complete", outcome="queued")
             return
+        with _onboarding_jobs_lock:
+            if _onboarding_jobs_inflight.get(org_id) is state:
+                _onboarding_jobs_inflight.pop(org_id, None)
+            decision_observed = (
+                decision_observed or bool(state.get("pending_decision")))
+            state["pending_decision"] = False
     _outcome = "ok"
     try:
         _run_onboarding_auto_complete_sync(org_id, decision_observed)
@@ -16033,8 +16082,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 _deadline = _WAIT_BOUND_DEADLINE.get()
                 if _deadline is not None:
                     _rem = _deadline - time.monotonic()
-                    if _rem > 0.0:
-                        bound = min(bound, max(0.5, _rem - 0.5))
+                    bound = min(bound, max(0.5, _rem - 0.5))
             else:
                 bound = 300.0
             try:
