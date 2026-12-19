@@ -20,7 +20,9 @@ Behavioural regressions covering:
 """
 from __future__ import annotations
 
+import concurrent.futures
 import threading
+from collections.abc import Mapping
 from types import SimpleNamespace
 
 from tortoise import live_write, monitoring
@@ -321,6 +323,9 @@ def test_live_write_seeds_core_vocabulary_and_marks_seeded_without_relation_back
     release the savepoint, and mark the tenant seeded without invoking the
     unbounded 6-table backfill or taking the org-wide exclusive advisory lock."""
     _reset_state(monkeypatch)
+    # Keep the real daemon worker from racing conn2 or running _default_connect
+    # after test teardown.
+    monkeypatch.setattr(rw, "_schedule_skos_relation_backfill", lambda **kw: False)
     assert seeder._SKIP_RECORD_SEED_BACKFILL.get() is False
 
     replay_calls: list[tuple[int, str, str]] = []
@@ -549,16 +554,30 @@ class _ChunkedBackfillCursor(_ScopedProbeCursor):
         elif "FROM public.record_cursor" in sql:
             self._rows = list(self._chunk_conn.cursor_rows)
             self._next_row = self._rows[0] if self._rows else ()
-        elif sql.startswith("INSERT INTO public.relation"):
-            # Pop next scripted rowcount for the target table (default 0).
+        elif sql.startswith("WITH batch AS"):
+            # Pop next scripted (batch_count, ins_count) row for the target
+            # table (default (0, 0)). Plain ints mean both counts equal.
             table = next(
                 (t for t, _, _, _ in seeder._BACKFILL_REL_SPECS
                  if f"FROM public.{t} e" in sql),
                 "",
             )
             queue = self._chunk_conn.table_rowcounts.get(table)
-            self.rowcount = queue.pop(0) if queue else 0
-            self._next_row = ()
+            entry = queue.pop(0) if queue else 0
+            if isinstance(entry, Mapping):
+                self._next_row = dict(entry)
+                ins_count = int(entry.get("ins_count") or 0)
+            elif isinstance(entry, tuple):
+                self._next_row = (int(entry[0] or 0), int(entry[1] or 0))
+                ins_count = self._next_row[1]
+            else:
+                value = int(entry or 0)
+                self._next_row = (value, value)
+                ins_count = value
+            self.rowcount = ins_count
+        elif sql.startswith("INSERT INTO public.relation"):
+            self.rowcount = 0
+            self._next_row = (True,)
         else:
             self._next_row = (True,)
 
@@ -585,9 +604,10 @@ class _ChunkedBackfillConn(_ScopedProbeConn):
 
 def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
     """#16892 P1: ``backfill_kind_concept_relations(..., batch_size=N)`` loops
-    with ``LIMIT %s`` before ``FOR KEY SHARE OF c`` until ``rowcount < N``, and
-    ``backfill_record_kind_relations`` reaches already-core-seeded graphs (no
-    ``NOT EXISTS (concept_scheme)`` gate) and locks + commits per chunk."""
+    with ``LIMIT %s`` before ``FOR KEY SHARE OF c`` until the candidate batch is
+    smaller than N, and ``backfill_record_kind_relations`` reaches
+    already-core-seeded graphs (no ``NOT EXISTS (concept_scheme)`` gate) and
+    locks + commits per chunk."""
     # (a) Direct chunked backfill_kind_concept_relations
     conn1 = _ChunkedBackfillConn(table_rowcounts={"point": [2, 2, 1], "object": [1]})
     inserted = seeder.backfill_kind_concept_relations(
@@ -596,12 +616,13 @@ def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
     assert inserted == 6
     insert_stmts = [
         (sql, params) for sql, params in conn1.statements
-        if sql.startswith("INSERT INTO public.relation")
+        if sql.startswith("WITH batch AS")
     ]
     # point ran 3 chunks (2, 2, 1); the other 5 tables ran 1 chunk each = 8 total.
     assert len(insert_stmts) == 8
     for sql, params in insert_stmts:
         assert "LIMIT %s FOR KEY SHARE OF c" in sql
+        assert "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING" in sql
         assert params[-1] == 2
 
     # (b) backfill_record_kind_relations discovers all org graphs from record_cursor
@@ -627,6 +648,78 @@ def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
         if "pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))" in sql
     ]
     assert len(lock_sqls) == 7
+
+
+def test_chunked_backfill_continues_after_on_conflict_do_nothing_skip() -> None:
+    """#16892 P2: a full candidate batch whose INSERT inserted fewer rows because
+    of ON CONFLICT DO NOTHING must continue to the next chunk. Termination keys
+    on the candidate batch count, not the inserted count; mapping rows are
+    accepted as well as tuples."""
+    conn = _ChunkedBackfillConn(
+        table_rowcounts={
+            # point: full batch (2 candidates) with 1 skip -> must continue;
+            # next chunk repeats the shape; final candidate batch is short.
+            "point": [(2, 1), (2, 1), (1, 1)],
+            # object: mapping row shape, full batch with 1 skip then short.
+            "object": [
+                {"batch_count": 2, "ins_count": 1},
+                {"batch_count": 1, "ins_count": 1},
+            ],
+        },
+    )
+    inserted = seeder.backfill_kind_concept_relations(
+        conn, org_id=ORG_A, graph_id=GRAPH_A, batch_size=2,
+    )
+    # point: 1+1+1 = 3 inserted across 3 chunks (would have stopped after 1
+    # chunk if the loop keyed on rowcount < batch_size); object: 1+1 = 2 across
+    # 2 chunks; other four tables run one empty chunk each.
+    assert inserted == 5
+    point_stmts = [
+        (sql, params) for sql, params in conn.statements
+        if sql.startswith("WITH batch AS") and "FROM public.point e" in sql
+    ]
+    assert len(point_stmts) == 3
+    object_stmts = [
+        (sql, params) for sql, params in conn.statements
+        if sql.startswith("WITH batch AS") and "FROM public.object e" in sql
+    ]
+    assert len(object_stmts) == 2
+
+
+def test_background_backfill_schedule_recovers_after_worker_backlog_full(
+    monkeypatch,
+) -> None:
+    """#16892 P1: a done Future carrying _WorkerBacklogFull must surface from
+    _schedule_skos_relation_backfill so the pending key is discarded and a
+    later retry succeeds instead of leaking _SKOS_BACKFILL_PENDING forever."""
+    _reset_state(monkeypatch)
+    key = (ORG_A, GRAPH_A)
+
+    class _FakeWorker:
+        def __init__(self, future: concurrent.futures.Future) -> None:
+            self._future = future
+
+        def submit(self, fn):
+            return self._future
+
+    rejected = concurrent.futures.Future()
+    rejected.set_exception(
+        monitoring._WorkerBacklogFull("skos_backfill backlog full (32) — worker wedged")
+    )
+    monkeypatch.setattr(monitoring, "daemon_worker", lambda _name: _FakeWorker(rejected))
+    assert rw._schedule_skos_relation_backfill(
+        dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A,
+    ) is False
+    assert key not in rw._SKOS_BACKFILL_PENDING
+
+    # Backlog clears: the next schedule attempt succeeds and stays in flight.
+    accepted = concurrent.futures.Future()
+    monkeypatch.setattr(monitoring, "daemon_worker", lambda _name: _FakeWorker(accepted))
+    assert rw._schedule_skos_relation_backfill(
+        dsn=DSN, org_id=ORG_A, graph_id=GRAPH_A,
+    ) is True
+    assert key in rw._SKOS_BACKFILL_PENDING
+    rw._reset_skos_backfill_state()
 
 
 def test_live_write_schedules_coalesced_background_backfill_without_blocking(

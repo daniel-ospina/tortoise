@@ -1918,10 +1918,16 @@ def backfill_kind_concept_relations(
         return inserted
 
     for table, entity_label, rel_type, col in _BACKFILL_REL_SPECS:
+        # The chunk's outer SELECT returns BOTH the candidate batch size and the
+        # number of rows actually inserted. ``ON CONFLICT DO NOTHING`` skips
+        # can make ``rowcount`` smaller than the candidate batch even when the
+        # table still has more rows, so terminating on ``rowcount < batch_size``
+        # stopped early. Terminate on the candidate count instead.
         sql = (
-            "INSERT INTO public.relation "
-            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
-            f"SELECT e.org_id, e.graph_id, %s, %s, e.node_key, 'Concept', e.{col}, 0, '{{}}'::jsonb "
+            "WITH batch AS ("
+            "SELECT e.org_id, e.graph_id, %s AS rel_type, %s AS src_label, "
+            f"e.node_key AS src_key, 'Concept' AS tgt_label, e.{col} AS tgt_key, "
+            "0 AS idx, '{}'::jsonb AS props "
             f"FROM public.{table} e "
             "JOIN public.concept c "
             f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
@@ -1940,9 +1946,17 @@ def backfill_kind_concept_relations(
             # A custom Concept outside this seed can be deleted while
             # its node_identity survives. Hold the target until commit.
             f"{limit_clause}"
-            "FOR KEY SHARE OF c "
+            "FOR KEY SHARE OF c"
+            "), ins AS ("
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT org_id, graph_id, rel_type, src_label, src_key, tgt_label, "
+            "tgt_key, idx, props FROM batch "
             "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
-            "DO NOTHING"
+            "DO NOTHING RETURNING 1"
+            ") "
+            "SELECT (SELECT count(*) FROM batch) AS batch_count, "
+            "(SELECT count(*) FROM ins) AS ins_count"
         )
         params = (
             rel_type, entity_label, org_id, graph_id,
@@ -1953,15 +1967,32 @@ def backfill_kind_concept_relations(
                 _before_chunk()
             with record_conn.cursor() as cur:
                 cur.execute(sql, params)
-                rc = (
-                    int(cur.rowcount)
-                    if getattr(cur, "rowcount", None) and cur.rowcount > 0
-                    else 0
-                )
-            inserted += rc
+                fetchone = getattr(cur, "fetchone", None)
+                row = fetchone() if callable(fetchone) else None
+                if row is None:
+                    # Minimal doubles without a fetchone row: fall back to
+                    # rowcount and treat it as a drained single chunk.
+                    rc = (
+                        int(cur.rowcount)
+                        if getattr(cur, "rowcount", None) and cur.rowcount > 0
+                        else 0
+                    )
+                    batch_count = rc
+                    ins_count = rc
+                elif isinstance(row, Mapping):
+                    batch_count = int(row.get("batch_count") or 0)
+                    ins_count = int(row.get("ins_count") or 0)
+                else:
+                    batch_count = int(row[0] or 0)
+                    ins_count = int(row[1] or 0)
+            inserted += ins_count
             if _after_chunk is not None:
-                _after_chunk(rc)
-            if rc < batch_size:
+                _after_chunk(ins_count)
+            # Terminate on the CANDIDATE batch, not the inserted count: one
+            # ``ON CONFLICT DO NOTHING`` skip must not end the loop early.
+            # ``ins_count == 0`` is a safety stop so a non-advancing snapshot
+            # or mock cannot spin forever.
+            if batch_count < batch_size or ins_count == 0:
                 break
     return inserted
 

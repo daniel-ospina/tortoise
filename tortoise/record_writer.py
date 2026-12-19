@@ -4043,12 +4043,22 @@ def _schedule_skos_relation_backfill(
     try:
         from .monitoring import daemon_worker
 
-        daemon_worker(SKOS_BACKFILL_WORKER_NAME).submit(
+        future = daemon_worker(SKOS_BACKFILL_WORKER_NAME).submit(
             lambda: _run_skos_relation_backfill(
                 dsn, org_id, graph_id,
                 live_conn=live_conn, batch_size=batch_size,
             )
         )
+        # ``_SingleSlotWorker.submit`` attaches ``_WorkerBacklogFull`` to the
+        # returned Future instead of raising. Surface an immediate refusal here
+        # so the except branch discards the pending key (otherwise the tenant
+        # stays marked pending forever and never retries).
+        if future.done():
+            if future.cancelled():
+                raise RuntimeError("SKOS backfill worker submission was cancelled")
+            exc = future.exception()
+            if exc is not None:
+                raise exc
         return True
     except Exception as exc:
         with _SKOS_BACKFILL_LOCK:
