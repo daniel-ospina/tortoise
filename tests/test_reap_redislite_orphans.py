@@ -248,7 +248,7 @@ _NO_EMBEDDED_SERVER_JOBS = frozenset(
 # contract); a workflow that opts in with any of them runs URI-less embedded.
 # Read from the YAML, not an indent scan: workflows set it at STEP level
 # (`ci.yml::flip-gate`) AND at WORKFLOW level (`perf-lane.yml:68`,
-# `evals-on-demand.yml:110`), where every job inherits it. An indent scan sees
+# `perf-lane.yml`), where every job inherits it. An indent scan sees
 # neither the inheritance nor the jobs underneath it — it reads the workflow
 # `env:` block and the `on:` triggers as if they were JOBS.
 _CARVE_OUT = "TORTOISE_TEST_CARVE_OUT"
@@ -270,13 +270,13 @@ def _opts_in(value: object) -> bool:
     TWO spellings count, because both are in the tree:
 
     * a literal truthy spelling — `_truthy` above, which is how `ci.yml`,
-      `deploy-pages.yml`, `evals-on-demand.yml` and `perf-lane.yml` set it;
+      `deploy-pages.yml` and `perf-lane.yml` set it;
     * a non-empty EXPRESSION — `TORTOISE_TEST_CARVE_OUT: ${{ env.CARVE_OUT }}`,
       which is how `python-ci.yml`'s two matrix legs set it at step scope
       (`:1789` in `test`, `:2730` in `test-slow`): the variable is exported at
       step scope and is EMPTY on the docker lane, so the expression is all a text
       scan ever sees. (The JOIN-WIDEST embedded jobs are `test` and
-      `evals-on-demand.yml::evals`, and `evals` opts in with a literal — so this
+      `perf-lane.yml`, and it opts in with a literal — so this
       is the form used by the python-ci matrix, not the form the widest uses.)
 
     An expression is admitted DELIBERATELY, and the direction is fail-closed: a
@@ -393,7 +393,6 @@ def test_the_age_arm_clears_every_embedded_lane_job_outer_timeout(reaper):
             "ci.yml:flip-gate",
             "python-ci.yml:test-carve-out",
             "python-ci.yml:test-d14-hosted-api",
-            "evals-on-demand.yml:evals",
             "perf-lane.yml:perf-lane",
         }
     )
@@ -2503,7 +2502,7 @@ def test_every_reaper_call_site_states_the_real_population():
     not cosmetic: a maintainer recomputing the arm from the shipped comment
     derives it over the five callers, which happens to yield the same 90 today
     only because `python-ci.yml::test` is in both sets — while omitting
-    `evals-on-demand.yml::evals` (90) and `ci.yml::flip-gate` (30), the jobs this
+    `ci.yml::flip-gate` (30), the jobs this
     PR's widening exists for. The next job to move would then derive a false arm
     from a green tree (#10327 review, ISSUE 1 — raised at `32b56f99e` and again
     at `0bc5529c3`, and dropped by a fixer lane that read the head as clean).

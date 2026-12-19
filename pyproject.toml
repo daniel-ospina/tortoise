@@ -215,7 +215,7 @@ dev = [
 "tortoise.record_migrations" = "supabase/migrations"
 
 [tool.setuptools.packages.find]
-include = ["tortoise*", "benchmarks*", "battery*"]
+include = ["tortoise*", "benchmarks*"]
 
 [tool.setuptools.package-data]
 # #1395: ship the routing config with the wheel (packaged default for the
@@ -568,7 +568,7 @@ disable_error_code = [
 # `tests/e2e/auth/`, the auth-clickthrough pair, the legal+signup pair, the
 # keys/graphs pair, `tests/e2e/hosted/`), `welcome-e2e-monitor.yml`,
 # `python-ci.yml`'s carve-out shard, `deploy-pages.yml`'s legal leg, and
-# `evals-on-demand.yml` (whose `on_demand:` lane is resolved from
+# `eval-suite-manual.yml` (whose `on_demand:` lane is resolved from
 # `config/ci-surfaces.yml`: its long-standing member
 # `tests/eval/retrieval/test_integration.py` declares
 # `pytest.mark.timeout(600)`, and the #3992 perf-lane member declares 900, which

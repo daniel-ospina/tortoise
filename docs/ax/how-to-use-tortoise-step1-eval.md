@@ -14,7 +14,7 @@ aboutObjects: tortoise, how-to-use-tortoise
 
 > **Status: Step 1 complete — instrument, frozen gold, ten runs and the derived
 > failure list all landed.** Every number is read from the committed run records
-> in `eval/how-to-use-tortoise/step1/runs/`, with each agent's own `write.py`
+> in `premise-labs/evals/how-to-use-tortoise/step1/runs/`, with each agent's own `write.py`
 > beside it. Nothing here is a review verdict — the measurement is the artifact.
 > **Steps 2–3 (the rewrite) remain gated behind #4282 Phase 3.**
 
@@ -38,7 +38,7 @@ names, and writing against the 81 would document names about to be retired.
 
 ## What is frozen, and when
 
-`eval/how-to-use-tortoise/step1/inputs.json` holds ten representative inputs and
+`premise-labs/evals/how-to-use-tortoise/step1/inputs.json` holds ten representative inputs and
 their **gold structure**, frozen **before** any run. The gold is derived from
 `docs/ONTOLOGY.md` — the definitions owner (§4.1 Point, §4.2 Subject, §4.3
 Object, §4.5 Event, §4.6 Source, §5 state-centric vocabulary + the #7813 owner
@@ -102,11 +102,11 @@ Reproduce (one input, or all ten):
 # one input, standalone graph
 uv run python tools/ax_write_eval.py score \
     --db /tmp/ax-eval/portfolio_update.db \
-    --gold eval/how-to-use-tortoise/step1/inputs.json \
+    --gold premise-labs/evals/how-to-use-tortoise/step1/inputs.json \
     --id portfolio_update
 
 # the four incremental inputs need their before-graph first
-uv run python eval/how-to-use-tortoise/step1/setup.py \
+uv run python premise-labs/evals/how-to-use-tortoise/step1/setup.py \
     --id contradicting_claim --db /tmp/ax-eval/contradicting_claim.db --fresh
 ```
 
@@ -155,7 +155,7 @@ exactly — one command, no database:
 
 ```bash
 uv run python tools/ax_write_eval.py score \
-    --graph eval/how-to-use-tortoise/step1/runs/contradicting_claim/graph.json \
+    --graph premise-labs/evals/how-to-use-tortoise/step1/runs/contradicting_claim/graph.json \
     --id contradicting_claim --out /tmp/rescore
 ```
 

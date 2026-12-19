@@ -12,13 +12,10 @@ Coarse behavioural tests proving:
 3. Enforcing consumers (`extractor_v2.py::build_master_list` / S2 & S4 prompts
    and `sense_making.py` altitude helpers) cleanly distinguish Spine, Execution,
    and Ops.
-4. `evals/operating-model` Tier-0 grader scores all 6 bridges cleanly (`1.0`
-   declared_relations, coverage, noise_purity, walkability, 0 undeclared edges).
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
 
@@ -322,38 +319,3 @@ def test_extractor_master_list_and_sense_making_altitude_consumers():
         filter_entities_by_altitude(sample, "bogus")
 
 
-def test_operating_model_eval_tier0_reflects_six_bridges_cleanly(sdk_factory):
-    eval_dir = REPO / "evals" / "operating-model"
-    g_spec = importlib.util.spec_from_file_location("om_grader_16667", eval_dir / "grader.py")
-    r_spec = importlib.util.spec_from_file_location("om_run_16667", eval_dir / "run_eval.py")
-    assert g_spec and g_spec.loader and r_spec and r_spec.loader
-    grader = importlib.util.module_from_spec(g_spec)
-    g_spec.loader.exec_module(grader)
-    run_eval = importlib.util.module_from_spec(r_spec)
-    r_spec.loader.exec_module(run_eval)
-
-    spec = grader.load_spec()
-    positive_script = json.loads((eval_dir / "fixtures" / "scripted_positive.json").read_text())
-    sdk = sdk_factory()
-    try:
-        run_eval.seed_scripted(sdk, positive_script)
-        result = grader.grade_positive(sdk, spec, mcp_observations=[])
-    finally:
-        sdk.close()
-
-    assert result["scores"]["coverage"] == 1.0
-    assert result["scores"]["noise_purity"] == 1.0
-    assert result["scores"]["kind_compliance"] == 1.0
-    assert result["scores"]["declared_relations"] == 1.0
-    assert result["scores"]["query_walkability"] == 1.0
-    assert result["details"]["undeclared_edges"] == []
-    bridge_names = {b["bridge"] for b in result["details"]["bridges"]}
-    assert bridge_names == {
-        "Goals",
-        "Product",
-        "Marketing",
-        "Architecture",
-        "Work nesting",
-        "Governance & Strategy",
-    }
-    assert all(b["passed"] for b in result["details"]["bridges"])

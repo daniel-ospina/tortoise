@@ -31,24 +31,12 @@ file. No provider keys, no network.
 from __future__ import annotations
 
 import ast
-import os
 import random
 from pathlib import Path
 
 import pytest
 
 DIM = 384
-
-#: The server lane is the only lane where a bare overwrite is known to land.
-#: Read the env inside a helper (not a module-level `_URI…` capture) so the
-#: test-isolation lint (#221) is satisfied and the read stays at collect time.
-def _server_uri_set() -> bool:
-    return bool(os.environ.get("TORTOISE_DB_URI"))
-
-
-requires_server_lane = pytest.mark.skipif(
-    not _server_uri_set(), reason="needs a server FalkorDB lane (TORTOISE_DB_URI)")
-
 
 def _base_vector() -> list[float]:
     """A realistic-looking embedding: small components in [-0.05, 0.05]."""
@@ -207,87 +195,6 @@ def test_seam_separate_query_guard_lands_a_small_delta_overwrite(tmp_path):
         sdk.close()
 
 
-# ── the start-up probe: it must detect the discard by VALUE, not by typeof ──
-
-@pytest.mark.embedded_only
-def test_probe_accepts_the_embedded_store_through_the_seam(tmp_path):
-    """Embedded + the seam is TRUSTWORTHY — the probe must not refuse it.
-
-    Gating on the RAW engine would refuse every embedded store (the a4 real
-    lane's default target), so the probe checks the PRODUCT write path.
-    """
-    from battery.runner.retrieval_preflight import (
-        require_vector_overwrite_integrity,
-        vector_overwrite_available,
-    )
-    from tortoise.sdk import TortoiseSDK
-
-    sdk = TortoiseSDK(str(tmp_path / "probe_seam.db"))
-    try:
-        graph = sdk._get_proj().g
-        available, reason = vector_overwrite_available(graph)
-        assert available is True, (
-            "the seam makes the embedded engine land a small-Δ overwrite, so "
-            f"the probe must accept it (got: {reason})")
-        require_vector_overwrite_integrity(graph)  # must not raise
-        left = graph.query(
-            "MATCH (n:_TortoiseVectorProbe) RETURN count(n)").result_set[0][0]
-        assert left == 0
-    finally:
-        sdk.close()
-
-
-@pytest.mark.embedded_only
-def test_probe_refuses_when_the_write_path_discards(tmp_path, monkeypatch):
-    """When the clear-then-set guard is ineffective, the probe refuses BY VALUE.
-
-    Neutering the seam is exactly the "a writer bypassed it / the store cannot
-    land a guarded write" case, so the probe must detect the stale value (not a
-    ``typeof``) and refuse.
-    """
-    import tortoise.vector_write as vw
-    from battery.runner.retrieval_preflight import (
-        VectorOverwriteDiscarded,
-        require_vector_overwrite_integrity,
-        vector_overwrite_available,
-    )
-    from tortoise.sdk import TortoiseSDK
-
-    monkeypatch.setattr(vw, "clear_then_set_prefix", lambda alias, expr="$embedding": "")
-    sdk = TortoiseSDK(str(tmp_path / "probe_bad.db"))
-    try:
-        graph = sdk._get_proj().g
-        available, reason = vector_overwrite_available(graph)
-        assert available is False, "a bare overwrite discards on embedded"
-        assert reason and "did not land" in reason
-        with pytest.raises(VectorOverwriteDiscarded):
-            require_vector_overwrite_integrity(graph)
-        left = graph.query(
-            "MATCH (n:_TortoiseVectorProbe) RETURN count(n)").result_set[0][0]
-        assert left == 0
-    finally:
-        sdk.close()
-
-
-@requires_server_lane
-def test_probe_passes_on_the_server_lane(tmp_path):
-    """A store that lands the overwrite is accepted (no false refusal)."""
-    from battery.runner.retrieval_preflight import (
-        require_vector_overwrite_integrity,
-        vector_overwrite_available,
-    )
-    from tortoise.sdk import TortoiseSDK
-
-    sdk = TortoiseSDK(str(tmp_path / "probe_good.db"))
-    try:
-        graph = sdk._get_proj().g
-        available, reason = vector_overwrite_available(graph)
-        assert available is True, f"server lane must land the overwrite: {reason}"
-        require_vector_overwrite_integrity(graph)  # must not raise
-    finally:
-        sdk.close()
-
-
 # ── the migration is the seam's guarantee: the ENUMERATED writers import it ─
 
 def test_every_known_vector_writer_uses_the_seam():
@@ -326,8 +233,6 @@ def test_every_known_vector_writer_uses_the_seam():
         # Because this net is file-granular, that second write is invisible to
         # it; `test_vector_write_scope_claim_is_not_absolute` pins the scope.
         "graph-scripts/backfill_embeddings.py": ("clear_then_set_prefix",),
-        "battery/runner/setup.py": ("clear_then_set_prefix",),
-        "battery/runner/retrieval_preflight.py": ("clear_then_set_prefix",),
         # #4520 cycle-3: the eval seeder writes DIFFERENT vectors for the SAME
         # ids on a re-seed, so it is an overwrite the first migration missed.
         "benchmarks/synthetic_corpus.py": ("clear_then_set_prefix",),

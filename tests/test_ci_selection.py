@@ -15156,10 +15156,6 @@ ROWED_BY_THIS_FOLD = (
     # entry-rule pin sees it and a later edit cannot drop its `durations:` row
     # silently (the defect `#13110` and `#13826` each shipped).
     "test_relation_orientation_14304.py",
-    # #15565 — the mcp-SELECTION eval's gate. A file this fold ADDED, so it cannot have a
-    # row from anywhere else; named here so the entry-rule pin sees it and a later edit
-    # cannot drop its `durations:` row silently.
-    "test_mcp_selection_eval.py",
     # #15761 Slice 2 — the document + `url=` arms of `tortoise_ingest_knowledge`.
     # A file this lane ADDED, so it cannot have a row from anywhere else; named
     # here so a later edit cannot drop its `durations:` row silently.
@@ -22906,7 +22902,6 @@ _AUDIT_SOURCES = {
     "tortoise/sdk.py": "",
     "tortoise/ep.py": "",
     "tortoise/exceptions.py": "",
-    "battery/cli.py": "",
 }
 
 
@@ -22927,7 +22922,7 @@ def _audit_manifest(**surfaces: list[str]) -> dict:
     """A manifest carrying every surface the real one has (empty unless
     overridden) so assertions can address any surface."""
     base: dict[str, list[str]] = {
-        s: [] for s in ("api", "battery", "classify", "ci_tooling", "core", "ep",
+        s: [] for s in ("api", "classify", "ci_tooling", "core", "ep",
                         "eval", "onboarding", "sdk")}
     base.update(surfaces)
     return {"surfaces": base, "tier1": []}
@@ -22938,24 +22933,24 @@ def test_surface_audit_reports_unregistered_surface_pin_as_addition(tmp_path):
     # under it is an addition candidate, with the import as evidence
     repo = _audit_repo(tmp_path, {
         "tests/test_imports_api.py": "from tortoise.hosted_api import app\n"})
-    report = _audit(_audit_manifest(battery=["test_imports_api.py"]), repo)
+    report = _audit(_audit_manifest(ep=["test_imports_api.py"]), repo)
     api = {e["file"]: e for e in report["surfaces"]["api"]["addition"]}
     assert "test_imports_api.py" in api
     assert api["test_imports_api.py"]["evidence"] == ["tortoise/hosted_api.py"]
-    # ... and the same file is a battery removal candidate (pins nothing battery)
-    assert [e["file"] for e in report["surfaces"]["battery"]["removal"]] \
+    # ... and the same file is an ep removal candidate (pins nothing ep)
+    assert [e["file"] for e in report["surfaces"]["ep"]["removal"]] \
         == ["test_imports_api.py"]
 
 
 def test_surface_audit_reports_member_pinning_nothing_as_removal(tmp_path):
     repo = _audit_repo(tmp_path, {
-        "tests/test_stray_api.py": "from battery.cli import main\n"})
+        "tests/test_stray_api.py": "from tortoise.ranking import main\n"})
     report = _audit(_audit_manifest(api=["test_stray_api.py"]), repo)
     removal = report["surfaces"]["api"]["removal"]
     assert [e["file"] for e in removal] == ["test_stray_api.py"]
-    assert removal[0]["pins"] == {"battery": ["battery/cli.py"]}
-    # the reverse direction is reported too: not registered under battery
-    assert [e["file"] for e in report["surfaces"]["battery"]["addition"]] \
+    assert removal[0]["pins"] == {"ep": ["tortoise/ranking.py"]}
+    # the reverse direction is reported too: not registered under ep
+    assert [e["file"] for e in report["surfaces"]["ep"]["addition"]] \
         == ["test_stray_api.py"]
 
 
@@ -23002,11 +22997,11 @@ def test_surface_audit_catches_string_path_reference(tmp_path):
             "import subprocess\n"
             "\n"
             "def test_script():\n"
-            "    subprocess.run(['python', 'battery/cli.py'])\n"})
+            "    subprocess.run(['python', 'tortoise/ranking.py'])\n"})
     report = _audit(_audit_manifest(core=["test_string_ref.py"]), repo)
-    additions = {e["file"]: e for e in report["surfaces"]["battery"]["addition"]}
+    additions = {e["file"]: e for e in report["surfaces"]["ep"]["addition"]}
     assert "test_string_ref.py" in additions
-    assert additions["test_string_ref.py"]["evidence"] == ['"battery/cli.py"']
+    assert additions["test_string_ref.py"]["evidence"] == ['"tortoise/ranking.py"']
 
 
 def test_surface_audit_follows_tests_helper(tmp_path):
@@ -23015,7 +23010,7 @@ def test_surface_audit_follows_tests_helper(tmp_path):
     repo = _audit_repo(tmp_path, {
         "tests/_helper.py": "from tortoise.hosted_api import app\n",
         "tests/test_uses_helper.py": "from tests._helper import app\n"})
-    report = _audit(_audit_manifest(battery=["test_uses_helper.py"]), repo)
+    report = _audit(_audit_manifest(ep=["test_uses_helper.py"]), repo)
     additions = {e["file"]: e for e in report["surfaces"]["api"]["addition"]}
     assert "test_uses_helper.py" in additions
     assert additions["test_uses_helper.py"]["evidence"] \
@@ -23344,14 +23339,14 @@ def test_surface_audit_reports_no_surface_and_duplicates(tmp_path):
 def test_surface_audit_is_deterministic_and_non_mutating(tmp_path):
     repo = _audit_repo(tmp_path, {
         "tests/test_a.py": "from tortoise.hosted_api import app\n",
-        "tests/test_b.py": "from battery.cli import main\n"})
-    manifest = _audit_manifest(api=["test_b.py"], battery=["test_a.py"])
+        "tests/test_b.py": "from tortoise.ranking import main\n"})
+    manifest = _audit_manifest(api=["test_b.py"], ep=["test_a.py"])
     before = {s: list(f) for s, f in manifest["surfaces"].items()}
     report = _audit(manifest, repo)
     # non-vacuity: the audit actually found the two cross-surface additions
     assert [e["file"] for e in report["surfaces"]["api"]["addition"]] \
         == ["test_a.py"]
-    assert [e["file"] for e in report["surfaces"]["battery"]["addition"]] \
+    assert [e["file"] for e in report["surfaces"]["ep"]["addition"]] \
         == ["test_b.py"]
     first = render_surface_audit(report)
     second = render_surface_audit(_audit(manifest, repo))
@@ -23429,17 +23424,16 @@ def test_surface_audit_ignores_function_local_helper_import(tmp_path):
     # P1 (this fix): a helper module is IMPORTED, not called, so an import
     # nested in one of its function bodies never executes and must not become
     # a strong addition. The previous BFS followed `ast.walk`, fabricating 25
-    # battery additions from one call-time import in
+    # ranking additions from one call-time import in
     # tools/longmem_eval/report.py::build_methodology.
     repo = _audit_repo(tmp_path, {
-        "battery/parity/runner.py": "",
         "tests/_deferred.py":
             "def build():\n"
-            "    from battery.parity.runner import run\n"
+            "    from tortoise.ranking import run\n"
             "    return run\n",
         "tests/test_via_deferred.py": "from tests._deferred import build\n"})
     report = _audit(_audit_manifest(core=["test_via_deferred.py"]), repo)
-    assert report["surfaces"]["battery"]["addition"] == [], (
+    assert report["surfaces"]["ep"]["addition"] == [], (
         "a function-local import in a helper never runs on import")
     assert "test_via_deferred.py" not in {
         e["file"] for s in report["surfaces"].values()
@@ -23450,12 +23444,12 @@ def test_surface_audit_honors_module_level_helper_import(tmp_path):
     # complement of the test above: a MODULE-LEVEL import in a helper DOES
     # execute when the helper is imported, so it stays a strong pin.
     repo = _audit_repo(tmp_path, {
-        "tests/_eager.py": "from battery.cli import main\n",
+        "tests/_eager.py": "from tortoise.ranking import main\n",
         "tests/test_via_eager.py": "from tests._eager import main\n"})
     report = _audit(_audit_manifest(core=["test_via_eager.py"]), repo)
-    additions = {e["file"]: e for e in report["surfaces"]["battery"]["addition"]}
+    additions = {e["file"]: e for e in report["surfaces"]["ep"]["addition"]}
     assert additions["test_via_eager.py"]["evidence"] == [
-        "battery/cli.py (via tests/_eager.py)"]
+        "tortoise/ranking.py (via tests/_eager.py)"]
     assert additions["test_via_eager.py"]["strong"] is True
 
 
@@ -23465,12 +23459,12 @@ def test_surface_audit_honors_root_function_local_import(tmp_path):
     repo = _audit_repo(tmp_path, {
         "tests/test_deferred_own.py":
             "def test_x():\n"
-            "    from battery.cli import main\n"
+            "    from tortoise.ranking import main\n"
             "    assert main\n"})
     report = _audit(_audit_manifest(core=["test_deferred_own.py"]), repo)
     additions = {e["file"]: e
-                 for e in report["surfaces"]["battery"]["addition"]}
-    assert additions["test_deferred_own.py"]["evidence"] == ["battery/cli.py"]
+                 for e in report["surfaces"]["ep"]["addition"]}
+    assert additions["test_deferred_own.py"]["evidence"] == ["tortoise/ranking.py"]
     assert additions["test_deferred_own.py"]["strong"] is True
 
 
@@ -23498,7 +23492,7 @@ def test_surface_audit_string_only_pin_is_weak_and_labelled(tmp_path):
             "PATHS = ['tortoise/eval.py']\n"
             "def test_x(): assert PATHS\n",
         "tests/test_fixture_elsewhere.py":
-            "PATHS = ['battery/cli.py']\n"
+            "PATHS = ['tortoise/ranking.py']\n"
             "def test_y(): assert PATHS\n"})
     report = _audit(_audit_manifest(eval=["test_fixture_data.py"],
                                     core=["test_fixture_elsewhere.py"]), repo)
@@ -23512,10 +23506,10 @@ def test_surface_audit_string_only_pin_is_weak_and_labelled(tmp_path):
     assert "1 string-only pinnner(s), weak" in out
     # an UNREGISTERED string-only reference is a weak addition, not candidate
     weak = {e["file"]: e for e in
-            report["surfaces"]["battery"]["addition"] if not e["strong"]}
-    assert weak["test_fixture_elsewhere.py"]["evidence"] == ['"battery/cli.py"']
-    assert report["surfaces"]["battery"]["addition"] and all(
-        not e["strong"] for e in report["surfaces"]["battery"]["addition"])
+            report["surfaces"]["ep"]["addition"] if not e["strong"]}
+    assert weak["test_fixture_elsewhere.py"]["evidence"] == ['"tortoise/ranking.py"']
+    assert report["surfaces"]["ep"]["addition"] and all(
+        not e["strong"] for e in report["surfaces"]["ep"]["addition"])
     assert ("string-only references — weak evidence, not counted as pins"
             in out)
     # ... and a strong (import) pin in the SAME repo still claims the gap
@@ -23541,7 +23535,7 @@ def test_surface_audit_credits_pin_reached_through_repo_root_helper(tmp_path):
     # attribution: registered elsewhere, the sdk pin is an addition candidate
     # and the evidence names the helper chain
     additions = {e["file"]: e for e in
-                 _audit(_audit_manifest(battery=["test_via_tool.py"]), repo)
+                 _audit(_audit_manifest(ep=["test_via_tool.py"]), repo)
                  ["surfaces"]["sdk"]["addition"]}
     assert additions["test_via_tool.py"]["evidence"] == [
         "tortoise/retrieval.py (via tools/reach.py)"]
@@ -25568,7 +25562,7 @@ def test_the_lane_has_a_real_runner_and_reads_the_lane_from_config():
     # run while every guard reports green. Pin that the workflow exists, is
     # manual (it must NOT gate), and does not keep a SECOND copy of the list —
     # a second copy is a second place to forget, and the forgetting is silent.
-    wf = (REPO / ".github/workflows/evals-on-demand.yml").read_text()
+    wf = (REPO / ".github/workflows/eval-suite-manual.yml").read_text()
     import yaml
     doc = yaml.safe_load(wf)
     # `on:` parses as the boolean True key in YAML 1.1 — check both spellings
@@ -25577,9 +25571,9 @@ def test_the_lane_has_a_real_runner_and_reads_the_lane_from_config():
     assert list(triggers) == ["workflow_dispatch"], (
         f"the lane's runner must be manual only, got {list(triggers)}")
     assert "pull_request" not in triggers, "an on-demand runner must not gate a PR"
-    assert on_demand_files.__name__ in wf, (
-        "the workflow must resolve the lane through on_demand_files() — "
-        "hardcoding a second list here lets the two drift")
+    assert "--non-gating-subtree-files" in wf, (
+        "the workflow must resolve the lane through tools/ci_selection.py")
+    assert on_demand_files.__name__ in wf
 
 
 def test_the_perf_lane_runner_is_off_the_gate_and_reads_the_lane_from_config():
