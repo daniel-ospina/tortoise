@@ -2414,6 +2414,7 @@ class RecordWriter:
                 _respect_record_seed_cooldown,
                 _SeedConnectionUnsupported,
                 _SeedCooldownActive,
+                _skip_record_seed_backfill,
                 ensure_record_type_schemes_seeded,
                 record_type_schemes_seed_in_cooldown,
                 record_type_schemes_seeded,
@@ -2471,7 +2472,13 @@ class RecordWriter:
                             if use_seed_cooldown
                             else contextlib.nullcontext()
                         )
-                        with cooldown_cm:
+                        # #16892: on the record-write path, seed only the bounded shipped
+                        # scheme/concept/link vocabulary inside the savepoint — never run the
+                        # unbounded 6-table historical HAS_KIND/HAS_GENRE backfill scan (or take
+                        # the org-wide exclusive advisory lock) on interactive writes. New writes
+                        # get their own HAS_KIND/HAS_GENRE edges via record_projection + DB
+                        # triggers once public.concept rows exist.
+                        with cooldown_cm, _skip_record_seed_backfill():
                             ensure_record_type_schemes_seeded(
                                 target, org_id=org_id, graph_id=graph_id,
                                 cache_key=seed_cache_key,

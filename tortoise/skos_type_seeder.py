@@ -1524,6 +1524,13 @@ RECORD_SEED_FAILURE_COOLDOWN_SECONDS: float = 60.0
 _RECORD_SEED_COOLDOWN_UNTIL: dict[tuple[str, str, str], float] = {}
 _RESPECT_RECORD_SEED_COOLDOWN: ContextVar[bool] = ContextVar(
     "skos_respect_record_seed_cooldown", default=False)
+#: #16892: when active (interactive record writes via ``RecordWriter.write``),
+#: ``ensure_record_type_schemes_seeded`` seeds only the bounded shipped
+#: scheme/concept/link vocabulary (``backfill_relations=False``) and skips
+#: the unbounded 6-table ``backfill_kind_concept_relations`` scan + org-wide
+#: exclusive advisory lock inside the live-write savepoint.
+_SKIP_RECORD_SEED_BACKFILL: ContextVar[bool] = ContextVar(
+    "skos_skip_record_seed_backfill", default=False)
 
 
 @contextlib.contextmanager
@@ -1578,6 +1585,16 @@ def _respect_record_seed_cooldown():
         yield
     finally:
         _RESPECT_RECORD_SEED_COOLDOWN.reset(token)
+
+
+@contextlib.contextmanager
+def _skip_record_seed_backfill():
+    """Opt a live-write caller out of full-table HAS_KIND/HAS_GENRE backfill (#16892)."""
+    token = _SKIP_RECORD_SEED_BACKFILL.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_RECORD_SEED_BACKFILL.reset(token)
 
 
 def _seed_cooldown_remaining(key: tuple[str, str, str]) -> float:
@@ -2373,8 +2390,9 @@ def ensure_record_type_schemes_seeded(
     graph_id: str = "",
     cache_key: str = "",
     defer_mark: bool = False,
+    backfill_relations: bool | None = None,
 ) -> dict[str, int] | None:
-    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant.
+    """Seed Postgres SKOS Type Schemes (+ optional ``HAS_KIND``/``HAS_GENRE`` backfill) once per tenant.
 
     Coordination is PER-KEY (``(cache_key, org_id, graph_id)``) and held across
     DB I/O only for that one key plus a short registry lock for the cache set
@@ -2383,9 +2401,22 @@ def ensure_record_type_schemes_seeded(
     the current shipped vocabulary — content, not just IDs (#13722 Fix 2) — so
     a restart (or another process's seed) marks the tenant seeded after one
     probe, while a release that changes shipped SKOS content still re-seeds.
+
+    When ``backfill_relations`` is ``None``, the default follows
+    :data:`_SKIP_RECORD_SEED_BACKFILL`: live writes opt out via
+    :func:`_skip_record_seed_backfill` so they seed only the bounded shipped
+    vocabulary without running the 6-table historical relation scan or taking
+    the org-wide exclusive advisory lock inside the savepoint (#16892), while
+    explicit, provisioning, and pack-manifest callers preserve full ``#16191``
+    advisory-locked backfill.
     """
     if record_conn is None:
         return None
+    run_backfill = (
+        not _SKIP_RECORD_SEED_BACKFILL.get()
+        if backfill_relations is None
+        else bool(backfill_relations)
+    )
     key = (cache_key or str(id(record_conn)), org_id, graph_id)
     with _seed_key_lock(key):
         with _RECORD_SEED_LOCK:
@@ -2417,7 +2448,7 @@ def ensure_record_type_schemes_seeded(
                 record_conn=record_conn,
                 org_id=org_id,
                 graph_id=graph_id,
-                backfill_relations=True,
+                backfill_relations=run_backfill,
                 already_scoped=already_scoped,
             )
         except _SeedConnectionUnsupported:
