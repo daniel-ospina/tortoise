@@ -941,9 +941,13 @@ def search_snapshot(
             norms[norms == 0] = 1
             sims = (dense @ query_vec) / (norms[:, 0] * q_norm)
             order = np.argsort(-sims)
+            # #16914: the cached-vector cosine is the dense embedder arm when
+            # the snapshot was built by a model, and the lexical TF-IDF arm
+            # when it was built by the sklearn vectorizer.
+            score_arm = "vector" if snap.get("model_id") else "fts"
             scored = [
                 {"id": points[i]["id"], "content": points[i]["content"],
-                 "similarity": float(sims[i])}
+                 "similarity": float(sims[i]), "score_arm": score_arm}
                 for i in order
                 # #16914/#15555: zero-similarity rows are non-matches and are
                 # pruned before the limit cut.
@@ -976,8 +980,14 @@ def search_snapshot(
             id=r["id"],
             content=r["content"],
             point_kind=meta.get(r["id"], {}).get("pointKind", ""),
-            scores=SearchScores(fts=r["similarity"], vector=None,
-                                structural=None, rrf=r["similarity"]),
+            # #16914: the raw score rides the arm that produced it (dense
+            # embedder cosine → ``vector``; sparse lexical → ``fts``).
+            scores=SearchScores(
+                fts=(r["similarity"]
+                     if r.get("score_arm", "fts") == "fts" else None),
+                vector=(r["similarity"]
+                        if r.get("score_arm") == "vector" else None),
+                structural=None, rrf=r["similarity"]),
             match_source="tfidf",
             ep=None,
             # A5 (#2070): stored evidence mark rides the snapshot hits

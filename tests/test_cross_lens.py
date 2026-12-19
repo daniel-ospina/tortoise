@@ -260,8 +260,11 @@ def test_search_points_tfidf_legacy_fit_semantics():
     dn[dn == 0] = 1
     doc_n = doc_vecs / dn
     sims = doc_n @ q_vec_n.T
+    # #16914/#15555: zero-similarity rows are non-matches, pruned before the
+    # result list is built — the reference keeps only positive sims.
     expected = sorted(
-        [(docs[i]["id"], float(sims[i])) for i in range(len(docs))],
+        [(docs[i]["id"], float(sims[i])) for i in range(len(docs))
+         if sims[i] > 0.0],
         key=lambda r: r[1], reverse=True,
     )
 

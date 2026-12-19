@@ -60970,7 +60970,7 @@ class TortoiseSDK:
                 )
         from .search_engine import (  # noqa: I001
             QueryCapExceededError,
-            validate_min_scores, apply_min_scores,
+            validate_min_scores, apply_min_scores, filter_fallback_min_scores,
             classify_query, degradation_chain, rrf_fusion,
             _POINT_IDENTITY, annotate_ep_batch, get_relationships_bounded,
             fetch_point_epistemic_state, fallback_tfidf,
@@ -62597,13 +62597,12 @@ class TortoiseSDK:
                         # capture's own transcript echoes as S3 priors.
                         exclude_turn_echo_session=exclude_turn_echo_session,
                     )
-                    _mins_fts = _min_scores.get("fts")
-                    if _mins_fts is not None:
-                        snap_hits = [
-                            h for h in snap_hits
-                            if float((h.get("scores") or {}).get("fts") or 0.0)
-                            >= _mins_fts
-                        ]
+                    # #16914: the degraded snapshot row carries its raw score
+                    # on the arm that produced it (``vector`` for dense
+                    # embedder cosine, ``fts`` for sparse lexical); each floor
+                    # prunes only that arm.
+                    snap_hits = filter_fallback_min_scores(
+                        snap_hits, _min_scores)
                     if status_trace is not None:
                         status_trace.append(_trace_entry(
                             "fallback", ran=True, degraded=True,
@@ -62711,13 +62710,11 @@ class TortoiseSDK:
                         points = [p for p in points
                                   if p.get("id") in allowed_ids]
                 legacy_hits = fallback_tfidf(query, points, limit=limit)
-                _mins_fts = _min_scores.get("fts")
-                if _mins_fts is not None:
-                    legacy_hits = [
-                        h for h in legacy_hits
-                        if float((h.get("scores") or {}).get("fts") or 0.0)
-                        >= _mins_fts
-                    ]
+                # #16914: same per-arm floor as the snapshot tier above — the
+                # dense embedder fallback is filtered by min_scores["vector"]
+                # and the sparse lexical fallback by min_scores["fts"].
+                legacy_hits = filter_fallback_min_scores(
+                    legacy_hits, _min_scores)
                 # #8447 (review rounds 1+2): this arm DROPS rows at ``limit``, so
                 # it must mark. The pre-cap MATCH count is not exposed by the
                 # scorer (``search_points`` ranks the whole corpus and slices), so
@@ -62962,7 +62959,10 @@ class TortoiseSDK:
             _floored_legs |= _min_scores_pruned_more
         if not raw_results:
             # A per-arm floor emptied every arm: an authoritative relevance
-            # empty, never the TF-IDF fallback.
+            # empty, never the TF-IDF fallback. Fold the decision leg's own
+            # truncation before claiming completeness (#8447), as the sibling
+            # empty returns above do.
+            _fold_decision_trunc(include_point_pool=False)
             _trunc["incomplete"] |= bool(_lost_legs)
             _mark_read_stage(STAGE_RESPONSE)
             return _with_read_status([])

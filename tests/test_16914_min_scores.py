@@ -18,12 +18,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tortoise import search_engine as se  # noqa: E402
-from tortoise.embeddings import search_points  # noqa: E402
-from tortoise.fallback_snapshot import search_snapshot  # noqa: E402
-from tortoise.search_engine import (  # noqa: E402
+from tortoise import search_engine as se
+from tortoise.embeddings import search_points
+from tortoise.fallback_snapshot import search_snapshot
+from tortoise.search_engine import (
     apply_min_scores,
     fallback_tfidf,
+    filter_fallback_min_scores,
     validate_min_scores,
 )
 
@@ -161,5 +162,128 @@ class TestMinScoresInSearchRead:
             assert sdk._tortoise_fts_query(
                 "candidate", limit=5,
                 min_scores={"vector": 2.0, "fts": 2.0}) == []
+        finally:
+            sdk.close()
+
+
+class _FakeEmbedder:
+    """Deterministic 2-d embedder: query → [1, 0]; strong → cos ~0.99, weak → ~0.20."""
+
+    model_id = "fake-dense"
+
+    def encode(self, texts, show_progress_bar=False):
+        import numpy as np
+        rows = []
+        for text in texts:
+            tl = text.lower()
+            if "strong" in tl:
+                rows.append([0.99, 0.14])
+            elif "weak" in tl:
+                rows.append([0.2, 0.98])
+            else:
+                rows.append([1.0, 0.0])
+        return np.asarray(rows, dtype=np.float64)
+
+
+class TestDenseEmbedderFallbackArm:
+    """#16914: embedder-backed fallback scores ride the vector arm and floor
+    only by min_scores["vector"]; sparse lexical fallback keeps the fts arm."""
+
+    def test_dense_tfidf_fallback_uses_vector_arm(self, monkeypatch):
+        from tortoise.embeddings import EmbeddingModel
+        monkeypatch.setattr(
+            EmbeddingModel, "get",
+            classmethod(lambda cls, *a, **k: _FakeEmbedder()))
+        points = [
+            {"id": "strong", "content": "strong dense candidate",
+             "pointKind": "statement"},
+            {"id": "weak", "content": "weak dense candidate",
+             "pointKind": "statement"},
+        ]
+        hits = fallback_tfidf("query", points, limit=5)
+        by_id = {h["id"]: h for h in hits}
+        assert set(by_id) == {"strong", "weak"}
+        for h in hits:
+            assert h["scores"]["fts"] is None
+            assert h["scores"]["vector"] == pytest.approx(h["similarity"])
+        assert by_id["strong"]["scores"]["vector"] > (
+            by_id["weak"]["scores"]["vector"])
+
+        vector_floor = by_id["weak"]["scores"]["vector"] + 0.1
+        assert [h["id"] for h in filter_fallback_min_scores(
+            hits, {"vector": vector_floor})] == ["strong"]
+        assert filter_fallback_min_scores(hits, {"fts": 2.0}) == hits
+
+        # sparse lexical fallback still exposes the fts arm
+        sparse = fallback_tfidf("strong", points, limit=5, force_sparse=True)
+        assert [h["id"] for h in sparse] == ["strong"]
+        assert sparse[0]["scores"]["vector"] is None
+        assert sparse[0]["scores"]["fts"] == pytest.approx(
+            sparse[0]["similarity"])
+
+    def test_dense_snapshot_uses_vector_arm(self, monkeypatch):
+        import numpy as np
+
+        from tortoise.embeddings import EmbeddingModel
+        monkeypatch.setattr(
+            EmbeddingModel, "get",
+            classmethod(lambda cls, *a, **k: _FakeEmbedder()))
+        snap = {
+            "points": [
+                {"id": "strong", "content": "strong dense candidate",
+                 "pointKind": "statement", "status": "live"},
+                {"id": "weak", "content": "weak dense candidate",
+                 "pointKind": "statement", "status": "live"},
+            ],
+            "model_id": "fake-dense",
+            "vectorizer": None,
+            "doc_vecs": np.asarray([[0.99, 0.14], [0.2, 0.98]],
+                                   dtype=np.float64),
+        }
+        hits = search_snapshot("query", snap, limit=5)
+        by_id = {h["id"]: h for h in hits}
+        assert set(by_id) == {"strong", "weak"}
+        for h in hits:
+            assert h["scores"]["fts"] is None
+            assert h["scores"]["vector"] == pytest.approx(h["similarity"])
+        vector_floor = by_id["weak"]["scores"]["vector"] + 0.1
+        assert [h["id"] for h in filter_fallback_min_scores(
+            hits, {"vector": vector_floor})] == ["strong"]
+        assert filter_fallback_min_scores(hits, {"fts": 2.0}) == hits
+
+    def test_degraded_read_floors_dense_fallback_by_vector_arm(
+            self, tmp_path, monkeypatch):
+        from tortoise.embeddings import EmbeddingModel
+        from tortoise.sdk import TortoiseSDK
+
+        monkeypatch.setattr(
+            EmbeddingModel, "get",
+            classmethod(lambda cls, *a, **k: _FakeEmbedder()))
+        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+        monkeypatch.setattr(se, "degradation_chain", lambda *a, **k: {})
+        sdk = TortoiseSDK(
+            str(tmp_path / "ms_dense.db"),
+            namespace=f"msd_{os.urandom(6).hex()}",
+            _skip_embed_warmup=True,
+        )
+        try:
+            strong = sdk._create_point("statement", "strong dense candidate")
+            weak = sdk._create_point("statement", "weak dense candidate")
+            baseline = sdk._tortoise_fts_query("query", limit=5)
+            by_id = {h["id"]: h for h in baseline}
+            assert {strong["id"], weak["id"]} <= set(by_id)
+            assert by_id[strong["id"]]["scores"]["fts"] is None
+            assert by_id[strong["id"]]["scores"]["vector"] is not None
+
+            floor = by_id[weak["id"]]["scores"]["vector"] + 0.1
+            hits = sdk._tortoise_fts_query(
+                "query", limit=5, min_scores={"vector": floor})
+            assert [h["id"] for h in hits] == [strong["id"]]
+
+            # a lexical floor does not prune a dense-vector fallback row
+            fts_floor = sdk._tortoise_fts_query(
+                "query", limit=5, min_scores={"fts": 2.0})
+            assert {h["id"] for h in fts_floor} == {
+                strong["id"], weak["id"]}
         finally:
             sdk.close()

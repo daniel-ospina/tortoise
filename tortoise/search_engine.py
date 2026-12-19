@@ -429,6 +429,34 @@ def apply_min_scores(
     return filtered, pruned
 
 
+def filter_fallback_min_scores(
+    hits: Sequence[dict],
+    min_scores: Mapping[str, object] | None,
+) -> list[dict]:
+    """Apply per-arm floors to degraded-fallback hits (#16914).
+
+    Each floor prunes only the arm whose raw score the hit carries —
+    ``scores.vector`` for a dense embedder fallback, ``scores.fts`` for the
+    sparse lexical fallback — the same per-arm rule :func:`apply_min_scores`
+    applies to the primary legs. A hit with no raw score on a floored arm is
+    left untouched, mirroring the primary path where an arm's floor prunes only
+    that arm's own rows.
+    """
+    floors = validate_min_scores(min_scores)
+    if not floors:
+        return list(hits)
+    kept: list[dict] = []
+    for hit in hits:
+        scores = hit.get("scores") or {}
+        if all(
+            raw is None or float(raw) >= floor
+            for arm, floor in floors.items()
+            for raw in [scores.get(arm)]
+        ):
+            kept.append(hit)
+    return kept
+
+
 # ── #3276: honest EP measurement state ──────────────────────────────────
 # ``has_ep`` means "a NON-BASELINE α is persisted for this claim" — R3's
 # predicate, on the STORED columns. Three things that is NOT:
@@ -9312,13 +9340,20 @@ def fallback_tfidf(query: str, points: list[dict], limit: int = 10,
         ][:limit]
         for r in results:
             r["content"] = real_content.get(r["id"], r["content"])
+        # #16914: expose the raw score on the arm that produced it — dense
+        # embedder cosine on ``vector``, sparse lexical TF-IDF on ``fts``.
+        # Rows without an arm mark (legacy/mocked dicts) are the sparse leg.
         return [
             SearchResult(
                 id=r["id"],
                 content=r["content"],
                 point_kind=meta.get(r["id"], {}).get("pointKind", ""),
-                scores=SearchScores(fts=r["similarity"], vector=None,
-                                    structural=None, rrf=r["similarity"]),
+                scores=SearchScores(
+                    fts=(r["similarity"]
+                         if r.get("score_arm", "fts") == "fts" else None),
+                    vector=(r["similarity"]
+                            if r.get("score_arm") == "vector" else None),
+                    structural=None, rrf=r["similarity"]),
                 match_source="tfidf",
                 ep=None,
                 # A5 (#2070): the ask-lane evidence-boost mark rides the

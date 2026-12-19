@@ -79,14 +79,17 @@ def _store_has(sdk) -> bool:
 
 def test_fallback_snapshot_parity_with_legacy(sdk, monkeypatch):
     """Cached snapshot results == legacy path results (identical ids+order)."""
+    import tortoise.search_engine as se
+
     for i in range(6):
         sdk._create_point("statement", f"pricing tier {i} enterprise plans memory")
-    # #1625: the query must MISS FTS (a 'zzz pricing memory' query now matches
-    # the corpus directly via the R2 multi-field index, so the fallback never
-    # fires and the snapshot never builds). FTS_MISS has no token in any
-    # corpus — both the legacy TF-IDF path and the cached snapshot path then
-    # run the same degraded scorer on the full corpus.
-    q = FTS_MISS
+    # Force the degraded tier with the retrieval chain yielding nothing, and
+    # query with a token IN the corpus so both the legacy TF-IDF path and the
+    # cached snapshot path return ranked rows — the parity assertion must
+    # compare non-empty ranked output, not two empty lists (#16914 review).
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(se, "degradation_chain", lambda *a, **k: {})
+    q = "pricing tier"
 
     # 1. legacy (snapshot capped off) — restore the cap BEFORE the cached leg
     monkeypatch.setattr(fs, "MAX_CORPUS_POINTS", 0)
@@ -97,6 +100,8 @@ def test_fallback_snapshot_parity_with_legacy(sdk, monkeypatch):
     fs._store.clear()
     cached = _cached_results(sdk, q=q)
     assert _store_has(sdk), "cached leg must build the snapshot"
+    assert cached, "parity corpus must produce ranked rows on both legs"
+    assert legacy, "legacy leg must produce ranked rows"
     assert cached == legacy, f"parity broken: cached={cached} legacy={legacy}"
 
     # 3. cached again (from store — same result)
