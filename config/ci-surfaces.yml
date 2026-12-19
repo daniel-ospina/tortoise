@@ -4052,7 +4052,9 @@ surfaces:
   - test_16154_empty_issue_lookup.py
   # #16154/#16890: drives tortoise/mcp_auth.py (the #16890 graph-bound
   # self-match fix) and tortoise/mcp_server.py's bulkheads; DUAL-REGISTERED
-  # with `core` (derived) for the same reason as the sibling rows above.
+  # with `core` (explicit row below) for the same reason as the sibling rows
+  # above — it also guards `tortoise/embed_seam.py`, `fallback_snapshot.py`,
+  # `record_writer.py` and `skos_type_seeder.py`, which map to `core` only.
   - test_16154_16890_mcp_p0_reliability.py
   # #15853 (#15761 Slice 3): DUAL-REGISTERED with `core` because it exercises
   # `tortoise/mcp_auth.py::RequestBodySizeMiddleware.MAX_BODY`, which maps to
@@ -4405,6 +4407,7 @@ surfaces:
   - test_15902_agent_discovery.py
   - test_15905_selfhost_secrets_llm.py
   - test_16154_empty_issue_lookup.py
+  - test_16154_16890_mcp_p0_reliability.py
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
   - test_16207_point_kind_alias_normalization.py

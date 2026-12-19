@@ -436,6 +436,60 @@ def test_budget_declined_read_skips_neural_snapshot_and_near_deadline_fallback(
         sdk.close()
 
 
+def test_budget_declined_read_never_encodes_query_for_cached_neural_snapshot(
+    sdk_factory, monkeypatch,
+):
+    """#16908 P2: a cached NEURAL snapshot must not encode off-budget on a budget-declined read."""
+    encode_calls: list[int] = []
+
+    class _CountingEncoder:
+        model_id = "fake-bge"
+
+        def encode(self, texts, batch_size=32, show_progress_bar=False):
+            encode_calls.append(len(texts))
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    def _timeout_encode_query(text, *, max_wait_s=None):
+        raise embed_seam.QueryEmbedBudgetExceeded("saturated")
+
+    monkeypatch.setattr(embed_seam, "encode_query", _timeout_encode_query)
+    monkeypatch.setattr(
+        EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: _CountingEncoder()))
+    monkeypatch.setattr(
+        EmbeddingModel, "await_read_ready_reason",
+        classmethod(lambda cls, budget: None))
+    fallback_snapshot._store.clear()
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point(
+            "statement", "cached neural snapshot corpus omega omega")
+        proj = sdk._get_proj()
+        key = fallback_snapshot.snapshot_key(
+            proj, getattr(sdk, "_namespace", None))
+        # Build a HEALTHY (neural) snapshot and cache it in the shared store —
+        # the shape a <=500-point graph has after any healthy fallback read
+        # within the 60s TTL.
+        snap_neural = fallback_snapshot.get_or_build(
+            proj, key, store=fallback_snapshot._store)
+        assert snap_neural is not None and snap_neural["model_id"] == "fake-bge"
+        assert fallback_snapshot._store.get(key) is snap_neural
+        encode_calls.clear()
+
+        # A budget-declined read hits that CACHED neural snapshot: scoring must
+        # not call model.encode on the request thread; it falls back to the
+        # sparse scorer and still answers from the corpus.
+        rows = sdk._tortoise_fts_query("omega", limit=5)
+        assert encode_calls == [], (
+            "budget-declined read encoded its query through the neural model: "
+            f"{encode_calls}")
+        assert any("omega" in (r.get("content") or "") for r in rows), rows
+    finally:
+        sdk.close()
+        fallback_snapshot._store.clear()
+
+
 def test_commit_time_abandoned_ticket_never_enters_backing_encode():
     """#16154 F4: abandonment rechecked at commit time prevents a blocking encode."""
     encode_calls: list[list[str]] = []
@@ -536,6 +590,46 @@ def test_mcp_ui_enrichment_skipped_when_deadline_near_and_reads_use_read_pool(
         if getattr(comp, "name", None) == "tortoise_check_confidence"
     )
     assert check_conf.__class__.__name__ == "_WriteLaneFunctionTool"
+
+
+def test_mcp_ui_enrichment_timeout_clamped_inside_deadline(monkeypatch):
+    """#16908 P3: the UI-enrichment call's timeout is clamped to the remaining deadline."""
+    seen_timeouts: list[float | None] = []
+
+    async def _fake_run_control_plane_call(fn, *, op, pool="auth", timeout=None, **kw):
+        seen_timeouts.append(timeout)
+        return (None, None)
+
+    monkeypatch.setattr(
+        monitoring, "run_control_plane_call", _fake_run_control_plane_call)
+    monkeypatch.setattr(
+        mcp_server, "_build_ui_enrichment_sync",
+        lambda name, arguments, payload: (None, None),
+    )
+    sample_result = ToolResult(
+        content=[TextContent(type="text", text='{"id": "p_1"}')],
+        structured_content={"id": "p_1"},
+    )
+
+    async def _fake_original(name, arguments, *, version=None, run_middleware=True):
+        return sample_result
+
+    monkeypatch.setattr(mcp_server, "_original_call_tool", _fake_original)
+
+    async def _run_clamped():
+        tok = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 1.5)
+        try:
+            res = await mcp_server._dispatch_with_ui_enrichment_inner(
+                "tortoise_get_entity", {"id": "p_1"})
+            assert res is sample_result
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok)
+
+    asyncio.run(_run_clamped())
+    assert len(seen_timeouts) == 1, seen_timeouts
+    # rem=1.5 -> min(2.0, max(0.2, rem - 0.3)) = 1.2. An unclamped 2.0 is RED.
+    assert seen_timeouts[0] is not None
+    assert 0.9 <= seen_timeouts[0] <= 1.21, seen_timeouts
 
 
 def test_mcp_bulkheads_clamp_to_deadline_and_read_refusal_shape(monkeypatch):
@@ -770,6 +864,21 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
         assert ("skos_seed", "cooldown_skipped") in stage_events
         assert backfill_flags == [False]
 
+    # A _SeedConnectionUnsupported skip (a non-driver stub connection) must
+    # not record the seed as outcome="ok" — it never ran (#16908 review P3).
+    with monkeypatch.context() as m:
+        def _raise_unsupported(*a, **kw):
+            raise seeder._SeedConnectionUnsupported("stub connection")
+
+        m.setattr(
+            seeder, "ensure_record_type_schemes_seeded", _raise_unsupported)
+        stage_events.clear()
+        res_unsup = rw.write_live_record(
+            record, tenant=("org-16154-unsup", "graph-16154-unsup"),
+            seq=1, allocate=False)
+        assert res_unsup is not None and res_unsup.applied
+        assert ("skos_seed", "unsupported_skipped") in stage_events, stage_events
+
     # Advance past first cooldown; Attempt 2 fails -> 120s cooldown.
     clock["now"] += 61.0
     res2 = rw.write_live_record(record, tenant=(org_id, graph_id), seq=2, allocate=False)
@@ -802,6 +911,20 @@ def test_live_skos_seed_skips_backfill_records_error_and_backs_off(monkeypatch):
         assert res is not None and res.applied
         assert seeder._seed_cooldown_remaining(
             (dsn, cap_org, cap_graph)) == pytest.approx(delay)
+
+
+def test_record_seed_failure_backoff_saturates_past_float_exponent(monkeypatch):
+    """#16908 P2: a huge failure streak keeps the capped cooldown instead of OverflowError."""
+    seeder._RECORD_SEED_COOLDOWN_UNTIL.clear()
+    seeder._RECORD_SEED_FAILURE_STREAK.clear()
+    clock = {"now": 9000.0}
+    monkeypatch.setattr(seeder.time, "monotonic", lambda: clock["now"])
+    key = ("postgresql://u:p@h:5432/tortoise", "org-16908", "graph-16908")
+    # Past the point where 2 ** (streak - 1) overflows a float (streak 1025).
+    seeder._RECORD_SEED_FAILURE_STREAK[key] = 2000
+    seeder._note_record_seed_failure(key)
+    assert seeder._seed_cooldown_remaining(key) == pytest.approx(
+        seeder.RECORD_SEED_FAILURE_COOLDOWN_MAX_SECONDS)
 
 
 def test_http_onboarding_offloads_and_write_timeout_salvages_and_tracks(monkeypatch):

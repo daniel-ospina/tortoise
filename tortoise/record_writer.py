@@ -2495,6 +2495,7 @@ class RecordWriter:
                                 org_id=org_id, graph_id=graph_id,
                             )
                     except _SeedConnectionUnsupported as seed_exc:
+                        seed_outcome = "unsupported_skipped"
                         if savepoint_open:
                             _close_skos_seed_savepoint(
                                 target, rollback=False,

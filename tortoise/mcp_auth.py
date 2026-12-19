@@ -431,7 +431,10 @@ _GRAPH_TYPE_REFUSAL = (
 #: The `graph` id of the workspace-default graph in BOTH readers
 #: (`supabase_control.graph_metadata` derives the default row with
 #: `graph_id: "default"`; the registry lane carries the same literal). Naming
-#: it is a NO-OP that needs no lookup at all — see :func:`plan_graph_target`.
+#: it is a NO-OP for an unbound credential — see :func:`plan_graph_target`.
+#: For a graph-BOUND credential it still consults the workspace's reachable
+#: rows (hosted orgs only) to confirm the bound graph IS the default one
+#: (#16890); a credential bound to a different graph is refused.
 _DEFAULT_GRAPH_ID = "default"
 
 
@@ -451,12 +454,14 @@ class GraphTargetError(ValueError):
 
 
 def _is_default_graph_ref(ref: Any) -> bool:
-    """True when `ref` names the workspace DEFAULT graph, which needs no lookup.
+    """True when `ref` names the workspace DEFAULT graph.
 
     Only the exact id (stripped, case-insensitively) qualifies. A *name* is not
     accepted here: a workspace may rename its default graph (`graph_metadata`
     reads `graphs.name` for it), so a name can only be resolved against the
-    workspace's own rows.
+    workspace's own rows. An unbound credential's default ref needs no lookup
+    at all; a graph-BOUND credential still reads the workspace rows to confirm
+    its bound graph is that default (#16890) — see :func:`plan_graph_target`.
     """
     return isinstance(ref, str) and ref.strip().casefold() == _DEFAULT_GRAPH_ID
 

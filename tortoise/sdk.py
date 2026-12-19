@@ -62603,23 +62603,33 @@ class TortoiseSDK:
                     resolve_visible_ids as _fb_resolve_visible_ids,
                 )
                 _fb_vis_ids = _fb_resolve_visible_ids()
+                _fb_skip_neural = (
+                    _vec_reason == QUERY_EMBED_BUDGET_EXCEEDED
+                )
                 if claim_class is not None or _fb_vis_ids is not None:
                     _snap = None
                 else:
-                    with skip_neural_snapshot(
-                        _vec_reason == QUERY_EMBED_BUDGET_EXCEEDED
-                    ):
+                    with skip_neural_snapshot(_fb_skip_neural):
                         _snap = get_or_build(proj, _key, store=_fb_store)
                 if _snap is not None:
-                    snap_hits = search_snapshot(
-                        query, _snap, limit=limit, kind=kind,
-                        exclude_status=exclude_status,
-                        include_terminal=include_terminal,
-                        # #4509: parity with the primary path's pre-truncation
-                        # turn-echo exclusion — a degraded read must not leak a
-                        # capture's own transcript echoes as S3 priors.
-                        exclude_turn_echo_session=exclude_turn_echo_session,
-                    )
+                    # The skip context must cover the SCORING call too: a
+                    # cached neural snapshot (``model_id`` set — built by a
+                    # healthy read within the 60s TTL) makes
+                    # ``search_snapshot`` -> ``_encode_query`` run
+                    # ``model.encode()`` synchronously on the request thread,
+                    # off the embed-seam budget. Wrapping only ``get_or_build``
+                    # left that path open, so a budget-declined read could
+                    # still block on a neural encode (#16908 review P2).
+                    with skip_neural_snapshot(_fb_skip_neural):
+                        snap_hits = search_snapshot(
+                            query, _snap, limit=limit, kind=kind,
+                            exclude_status=exclude_status,
+                            include_terminal=include_terminal,
+                            # #4509: parity with the primary path's pre-truncation
+                            # turn-echo exclusion — a degraded read must not leak a
+                            # capture's own transcript echoes as S3 priors.
+                            exclude_turn_echo_session=exclude_turn_echo_session,
+                        )
                     if status_trace is not None:
                         status_trace.append(_trace_entry(
                             "fallback", ran=True, degraded=True,

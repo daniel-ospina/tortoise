@@ -2991,9 +2991,13 @@ def _graph_disclosure(graph_ref: str | None,
     implication that one could have been named (review P3).
 
     ⛔ `graph="default"` takes the OMITTED arm, not the named one. It is the
-    resolver's own no-op — `plan_graph_target` short-circuits it BEFORE any lane
-    check (`mcp_auth.py:515-540`) — so it resolves to exactly what omission
-    resolves to, and the sibling sentence in
+    resolver's own no-op — `plan_graph_target` short-circuits it ahead of the
+    no-workspace and reachability refusals (`mcp_auth.py`, the
+    `_is_default_graph_ref(ref)` branch). It is NOT lookup-free for a
+    graph-BOUND credential on a hosted org: that branch reads the workspace's
+    reachable rows to confirm the bound graph IS the default (#16890), which
+    `_resolve_graph_argument` offloads and bounds — so it still resolves to
+    exactly what omission resolves to, and the sibling sentence in
     `GRAPH_ARGUMENT_DESCRIPTION` says so ("An explicit `graph=\"default\"`
     targets the same graph as omitting it"). Echoing the caller's spelling as the
     TARGET would name a graph id that does not exist on the no-workspace lanes
@@ -12730,6 +12734,13 @@ def _maybe_onboarding_auto_complete(*,
                 _onboarding_jobs_inflight[org_id] = state
                 deduped = False
         if deduped:
+            # ⚠️ This sample enters the same `onboarding` stage reservoir the
+            # p50/p95 are computed from (monitoring._WRITE_STAGES[stage]["samples"],
+            # cap _WRITE_STAGE_SAMPLE_CAP), so a
+            # write burst drags the published onboarding p50 toward zero. Kept
+            # deliberately: `record_write_stage` only counts
+            # error/refused/timeout as errors, so the label is metrics-only and
+            # removing the sample would hide how often coalescing fires.
             monitoring.record_write_stage(
                 "onboarding", _time.perf_counter() - _o0,
                 op="onboarding_auto_complete", outcome="deduped")

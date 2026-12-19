@@ -882,8 +882,15 @@ def build_snapshot(proj) -> dict | None:
 
 
 def _encode_query(query: str, snap: dict):
-    """Encode the query the way the corpus was encoded (model or sklearn)."""
-    if snap.get("model_id"):
+    """Encode the query the way the corpus was encoded (model or sklearn).
+
+    ⛔ Under ``skip_neural_snapshot(True)`` the neural encode is skipped even
+    for a snapshot that carries ``model_id`` (a CACHED neural snapshot): the
+    skip context must prevent an off-budget synchronous ``model.encode()`` on
+    the request thread, not just an uncached build. Returning ``None`` sends
+    ``search_snapshot`` to its sparse in-memory scorer (#16908 review P2).
+    """
+    if snap.get("model_id") and not _SKIP_NEURAL_SNAPSHOT.get():
         from tortoise.embeddings import EmbeddingModel
         model = EmbeddingModel.get()
         if model is not None:

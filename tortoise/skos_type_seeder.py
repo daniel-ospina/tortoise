@@ -1543,6 +1543,12 @@ _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
 #: rather than burning the live statement timeout on every write.
 RECORD_SEED_FAILURE_COOLDOWN_SECONDS: float = 60.0
 RECORD_SEED_FAILURE_COOLDOWN_MAX_SECONDS: float = 600.0
+#: Saturate the backoff exponent BEFORE the multiplication: `2 ** (streak - 1)`
+#: is an unbounded int and raises `OverflowError` converting to float from
+#: streak >= 1025, which would replace the real seed exception and leave the
+#: cooldown unset (every later live write then retries with no backoff at
+#: all). The cap (600s) is reached at streak 5, so 10 is already generous.
+_RECORD_SEED_MAX_BACKOFF_EXPONENT: int = 10
 _RECORD_SEED_COOLDOWN_UNTIL: dict[tuple[str, str, str], float] = {}
 _RECORD_SEED_FAILURE_STREAK: dict[tuple[str, str, str], int] = {}
 _RESPECT_RECORD_SEED_COOLDOWN: ContextVar[bool] = ContextVar(
@@ -1639,7 +1645,8 @@ def _note_record_seed_failure(key: tuple[str, str, str]) -> None:
         streak = _RECORD_SEED_FAILURE_STREAK.get(key, 0) + 1
         _RECORD_SEED_FAILURE_STREAK[key] = streak
         delay = min(
-            RECORD_SEED_FAILURE_COOLDOWN_SECONDS * (2 ** (streak - 1)),
+            RECORD_SEED_FAILURE_COOLDOWN_SECONDS
+            * (2 ** min(streak - 1, _RECORD_SEED_MAX_BACKOFF_EXPONENT)),
             RECORD_SEED_FAILURE_COOLDOWN_MAX_SECONDS,
         )
         _RECORD_SEED_COOLDOWN_UNTIL[key] = time.monotonic() + delay
