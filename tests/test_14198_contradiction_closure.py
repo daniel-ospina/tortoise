@@ -189,27 +189,45 @@ def _pid(content: str) -> str:
     return f"pt_{content_hash(content)[:62]}"
 
 
-def test_point_level_supersede_is_refused_when_the_prior_states_no_party():
-    """#14924 fail-safe on the PRODUCTION prior row shape.
-
-    `search_graph` rows carry `{id, content, kind}` (plus text enrichment) only,
-    so a stated document source against an unstated prior refuses rather than
-    assuming sameness (#14198/#14924).
-    """
-    production_prior = {
-        "points": [{"id": PRIOR_ID, "content": CERT, "kind": "statement",
-                    "when": "2026-01-15"}],
-        "query_coverage": RESOLVED}
+def test_point_level_supersede_refuses_a_different_document_prior():
+    """#14924: a document-provenanced prior refuses a different document's
+    explicit reversal. `source_identities` is the graph Source's alias set
+    (`_enrich_point_priors`), so one document's id/url compares as one party."""
     out = _run(
         {"entities": [], "events": [],
          "points": [_statement(REVERSAL, source_ref="doc-b",
                                supersedes=CERT)],
          "operators": []},
-        search=production_prior)
+        search={"points": [{"id": PRIOR_ID, "content": CERT,
+                            "kind": "statement", "when": "2026-01-15",
+                            "source_ref": "https://docs.example/guide",
+                            "source_identities": ["src_abc",
+                                                  "https://docs.example/guide"]}],
+                "query_coverage": RESOLVED})
     assert out["supersessions"] == []
     ops = out["payload"]["operators"]
     assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
     assert {ops[0]["src"], ops[0]["dst"]} == {_pid(REVERSAL), PRIOR_ID}
+
+
+def test_a_document_prior_and_a_session_stamped_candidate_are_not_refused():
+    """A graph prior's document url and a document-mode capture's session stamp
+    (`session:doc:<hash>`) are different namespaces: one stated side against
+    an unstated one establishes no difference, so the UPDATE/supersede is not
+    falsely refused (the #14924 comparison is only between two stated parties)."""
+    out = _run(
+        {"entities": [], "events": [],
+         "points": [_statement(REVERSAL, source_ref="session:doc:1234abcd",
+                               supersedes=CERT)],
+         "operators": []},
+        search={"points": [{"id": PRIOR_ID, "content": CERT,
+                            "kind": "statement", "when": "2026-01-15",
+                            "source_ref": "https://docs.example/guide",
+                            "source_identities": ["src_abc",
+                                                  "https://docs.example/guide"]}],
+                "query_coverage": RESOLVED})
+    assert len(out["supersessions"]) == 1, out["supersessions"]
+    assert out["payload"]["operators"] == []
 
 
 def test_session_stamps_do_not_establish_a_source_difference():
@@ -239,8 +257,11 @@ def test_session_stamps_do_not_establish_a_source_difference():
          "Support responds in 24 hours."),
         ("The plan costs 100 per month and is now 120 per month from May.",
          "The plan costs 100 per month."),
+        ("The plan costs 100 per year.", "The plan costs 100 per month."),
+        ("The limit is no longer 30 days.", "The limit is 30 days."),
     ],
-    ids=["negated-old-value", "now-30-days", "now-8-hours", "per-month"],
+    ids=["negated-old-value", "now-30-days", "now-8-hours", "per-month",
+         "unit-change", "no-longer"],
 )
 def test_a_restated_prior_value_beside_a_changed_one_is_not_a_repeat(
         candidate, prior):
@@ -267,4 +288,18 @@ def test_consolidation_update_refuses_a_cross_source_candidate():
         {"content": "The limit is now 90 days.", "about_entities": ["limit"],
          "source_ref": "doc-b", "when": "2026-04-01"},
         [prior], entity_mentions=["limit"], current_date="2026-04-01")
+    assert d.decision != "UPDATE", d
+
+
+def test_consolidation_update_refuses_an_unstated_pair_in_a_multi_source_batch():
+    """The #14924 fail-safe: in a multi-source batch an unstated pair refuses
+    the UPDATE rather than assuming one capture."""
+    prior = {"id": "pt_1", "content": "The limit is 30 days.",
+             "about_entities": ["limit"], "when": "2026-01-01",
+             "source_ref": "session:s1"}
+    d = v2.classify_consolidation(
+        {"content": "The limit is now 90 days.", "about_entities": ["limit"],
+         "when": "2026-04-01"},
+        [prior], entity_mentions=["limit"], current_date="2026-04-01",
+        multi_source=True)
     assert d.decision != "UPDATE", d
