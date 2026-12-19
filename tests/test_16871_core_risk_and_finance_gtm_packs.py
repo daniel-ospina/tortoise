@@ -340,7 +340,6 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
     import shutil
 
     from tortoise.ids import deterministic_concept_id
-    from tortoise.skos_type_seeder import seed_type_schemes_to_store
 
     finance_only = tmp_path / "finance_only"
     (finance_only / "finance").mkdir(parents=True)
@@ -352,6 +351,7 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
 
     from tortoise.concept_cache import ConceptCache
     from tortoise.projection import FalkorProjection
+    from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
     proj = FalkorProjection(str(tmp_path / "retire.db"), graph_name="test")
     try:
@@ -369,7 +369,8 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
             "scheme_slug": obj_scheme, "slug": "dev:risk",
             "pref_label": "Risk", "status": "live", "origin": "pack",
         })
-        seed_type_schemes_to_store(projection=proj)
+        assert ensure_graph_type_schemes_seeded(proj) > 0
+        assert ensure_graph_type_schemes_seeded(proj) == 0
         cache = ConceptCache.load_from_graph(proj.g)
         old_rec = cache.get_concept(old_id)
         assert old_rec is not None and old_rec.status == "superseded"
@@ -377,4 +378,28 @@ def test_finance_pack_loads_as_a_core_only_composable_pack_and_dev_risk_is_retir
         assert hits and hits[0].id == new_id, [h.slug for h in hits]
     finally:
         proj.close()
+
+def test_compact_granularity_with_triggerless_custom_namespace():
+    """A trigger-less namespace is selected unconditionally (like pack kinds), so
+    its granularity renders without falling back to every shipped pack's rows."""
+    from tortoise import extractor_v2 as v2
+
+    master = {
+        "objects": {}, "subjects": {}, "points": {}, "events": {},
+        "pack_kinds": {"acme:widget": "A widget", "dev:issue": "A tracked unit of work"},
+        "pack_refs": {},
+        "memory_granularity": {
+            "acme": "Acme durable facts.",
+            "dev": "Dev durable facts.",
+            "finance": "Finance durable facts.",
+        },
+    }
+    rendered = v2._render_master_compact(master, "lunch was fine")
+    granularity = rendered.split("MEMORY GRANULARITY", 1)[1].split(
+        "STATE-VALUE CARVE-OUT", 1)[0]
+    rendered_keys = {
+        line[2:].split(" — ", 1)[0]
+        for line in granularity.splitlines() if line.startswith("- ")
+    }
+    assert rendered_keys == {"acme"}
 

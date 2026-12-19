@@ -2038,9 +2038,11 @@ def _render_master_compact(master: dict, story: str | None,
                    if any(t in low for t in triggers)}
         offerable = set(_PACK_TRIGGERS if installed_ns is None else installed_ns)
         matched_offerable = matched & offerable
-        if matched_offerable:
-            selected_ns = matched_offerable | {
-                f"{k.split(':', 1)[0]}:" for k in selected}
+        selected_namespaces = {f"{k.split(':', 1)[0]}:" for k in selected}
+        triggerless_ns = {
+            ns for ns in selected_namespaces if _PACK_TRIGGERS.get(ns) is None}
+        if matched_offerable or triggerless_ns:
+            selected_ns = matched_offerable | selected_namespaces
             sub = {k: v for k, v in g.items()
                    if _PACK_TRIGGERS.get(f"{k}:") is None
                    or f"{k}:" in selected_ns}

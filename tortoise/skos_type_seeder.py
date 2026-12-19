@@ -2140,6 +2140,114 @@ def seed_quiet_record_tenants(
     return summary
 
 
+@lru_cache(maxsize=1)
+def _shipped_graph_expectations() -> tuple[
+        frozenset[str], dict[str, tuple[Any, ...]], frozenset[tuple[str, str, str]]]:
+    """Expected shipped schemes/concepts/links for the graph content probe."""
+    schemes: set[str] = set()
+    concepts: dict[str, tuple[Any, ...]] = {}
+    links: set[tuple[str, str, str]] = set()
+    for ev in _default_type_scheme_seed_events():
+        t = ev.get("type")
+        if t == "ConceptSchemeUpserted":
+            schemes.add(str(ev.get("id")))
+        elif t == "ConceptCreated":
+            concepts[str(ev.get("id"))] = (
+                ev.get("scheme_id"),
+                ev.get("slug"),
+                ev.get("pref_label"),
+                tuple(str(a) for a in (ev.get("alt_labels") or ())),
+                ev.get("status") or "live",
+                ev.get("origin"),
+                ev.get("pack_id"),
+                ev.get("definition"),
+                ev.get("scope_note"),
+            )
+        elif t == "ConceptLinked":
+            links.add((
+                str(ev.get("src_id")),
+                str(ev.get("rel_type")),
+                str(ev.get("tgt_id")),
+            ))
+    return frozenset(schemes), concepts, frozenset(links)
+
+
+def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
+    """Is *graph* already carrying the current shipped SKOS vocabulary?
+
+    A content probe over the shipped ids/links plus the retired-concept status
+    (the graph counterpart of `_record_vocabulary_present`), so an upgraded
+    graph is re-seeded when core:risk / the new packs are missing or the
+    retired dev:risk Concept is still live (#16871).
+    """
+    exec_fn = getattr(projection, "_exec_skos_cypher", None)
+
+    def _run(cypher: str, params: dict[str, Any]) -> list[Any]:
+        if exec_fn is not None:
+            res = exec_fn(graph, cypher, params)
+        else:
+            res = graph.ro_query(cypher, params=params)
+        return list(getattr(res, "result_set", None) or ())
+
+    exp_schemes, exp_concepts, exp_links = _shipped_graph_expectations()
+    concept_ids = sorted(exp_concepts)
+    try:
+        scheme_rows = _run(
+            "MATCH (cs:ConceptScheme) WHERE cs.id IN $ids RETURN cs.id",
+            {"ids": sorted(exp_schemes)},
+        )
+        if {str(r[0]) for r in scheme_rows} != exp_schemes:
+            return False
+        concept_rows = _run(
+            "MATCH (c:Concept) WHERE c.id IN $ids RETURN c.id, c.schemeId, "
+            "c.slug, c.prefLabel, c.altLabels, c.status, c.origin, c.packId, "
+            "c.definition, c.scopeNote",
+            {"ids": concept_ids},
+        )
+        seen: set[str] = set()
+        for r in concept_rows:
+            cid = str(r[0])
+            seen.add(cid)
+            expected = exp_concepts.get(cid)
+            if expected is None:
+                continue
+            actual = (
+                r[1], r[2], r[3],
+                tuple(str(a) for a in (r[4] or ())),
+                r[5], r[6], r[7], r[8], r[9],
+            )
+            if actual != expected:
+                return False
+        if seen != set(concept_ids):
+            return False
+        link_rows = _run(
+            "MATCH (a:Concept)-[r]->(b:Concept) "
+            "WHERE a.id IN $ids AND b.id IN $ids "
+            "AND type(r) IN ['BROADER','RELATED','EXACT_MATCH'] "
+            "RETURN a.id, type(r), b.id",
+            {"ids": concept_ids},
+        )
+        if {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows} != set(exp_links):
+            return False
+        retired = retired_shipped_concept_events()
+        if retired:
+            old_ids = [ev["id"] for ev in retired]
+            ret_rows = _run(
+                "MATCH (c:Concept) WHERE c.id IN $ids "
+                "RETURN c.id, c.status, c.supersededBy",
+                {"ids": old_ids},
+            )
+            by_id = {ev["id"]: ev for ev in retired}
+            for r in ret_rows:
+                ev = by_id.get(str(r[0]))
+                if ev is not None and (
+                    r[1] != "superseded" or r[2] != ev["superseded_by"]):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001, RUF100 — unknown shape reads as stale
+        return False
+
+
 def ensure_graph_type_schemes_seeded(
     projection: Any, *, only_if_entities: bool = False,
 ) -> int:
@@ -2149,27 +2257,20 @@ def ensure_graph_type_schemes_seeded(
     graph = getattr(projection, "g", None)
     if graph is None:
         return 0
+    if _graph_vocabulary_present(projection, graph):
+        return 0
     exec_fn = getattr(projection, "_exec_skos_cypher", None)
-    if exec_fn is not None:
-        res = exec_fn(
+    if only_if_entities and exec_fn is not None:
+        ent_res = exec_fn(
             graph,
-            "MATCH (cs:ConceptScheme {id: $id}) RETURN count(cs)",
-            {"id": SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]},
+            "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
+            "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
+            "RETURN count(n) LIMIT 1",
+            {},
         )
-        rows = getattr(res, "result_set", None) or ()
-        if rows and rows[0] and int(rows[0][0] or 0) > 0:
+        ent_rows = getattr(ent_res, "result_set", None) or ()
+        if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
             return 0
-        if only_if_entities:
-            ent_res = exec_fn(
-                graph,
-                "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
-                "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
-                "RETURN count(n) LIMIT 1",
-                {},
-            )
-            ent_rows = getattr(ent_res, "result_set", None) or ()
-            if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
-                return 0
     summary = seed_type_schemes_to_store(projection=projection)
     with contextlib.suppress(Exception):
         projection._type_schemes_seeded = True
