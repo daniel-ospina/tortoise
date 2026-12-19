@@ -347,6 +347,27 @@ def remap_supersession_point_refs(records: list, id_map: dict) -> list:
     return out
 
 
+def remap_conflict_point_refs(records: list, id_map: dict) -> list:
+    """Rewrite ONLY ``src`` of cross-capture conflict records to graph ids.
+
+    ``dst`` is already a prior graph ``pt_<sha>`` id (never emitted in this
+    commit), so remapping only ``src`` mirrors ``remap_supersession_point_refs``.
+    """
+    if not id_map:
+        return list(records or [])
+    out: list = []
+    for record in records or []:
+        src = _op_attr(record, "src")
+        if isinstance(src, str) and src in id_map:
+            if isinstance(record, dict):
+                out.append({**record, "src": id_map[src]})
+            else:
+                out.append(record.model_copy(update={"src": id_map[src]}))
+        else:
+            out.append(record)
+    return out
+
+
 def apply_payload_operators(proj, sdk, operators: list, *,
                             point_content_by_id=None) -> list[str]:
     """Apply Layer-1 payload operators with commit semantics (#1532 D3).
@@ -624,6 +645,33 @@ def apply_payload_operators(proj, sdk, operators: list, *,
                 "cannot be written: %s", src, e)
             continue
     return created_ids
+
+
+def apply_payload_conflicts(proj, sdk, conflicts: list) -> list[str]:
+    """Materialize cross-capture competing-evidence conflicts as NAND operators.
+
+    Delegates to ``apply_payload_operators`` so conflicts inherit the #4971
+    ``(op_type, src, dst)`` idempotency guard, fail-open missing-prior guard,
+    and created-id provenance return contract.
+    """
+    if not conflicts:
+        return []
+    conflict_ops: list[dict] = []
+    for rec in conflicts:
+        src = _op_attr(rec, "src")
+        dst = _op_attr(rec, "dst")
+        direction = _op_attr(rec, "direction") or "unidirectional"
+        op: dict = {
+            "src": src,
+            "dst": dst,
+            "op_type": "NAND",
+            "direction": direction,
+        }
+        label = _op_attr(rec, "label")
+        if label:
+            op["label"] = label
+        conflict_ops.append(op)
+    return apply_payload_operators(proj, sdk, conflict_ops)
 
 
 # ── Supersession application (#2164 Task 3) ────────────────────────────

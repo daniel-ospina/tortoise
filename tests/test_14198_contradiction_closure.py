@@ -17,13 +17,21 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from tortoise import connection_dispatch as cd
 from tortoise import extractor_v2 as v2
+from tortoise.commit_ops import apply_payload_conflicts, remap_conflict_point_refs
+from tortoise.commit_schema import (
+    MAX_OPERATORS,
+    compute_client_commit_id,
+    validate_payload_dict,
+)
 from tortoise.ids import content_hash
 
 CERT = "Northbridge customers prefer Stripe for payments"
 NEG = "Northbridge customers do not prefer Stripe for payments"
 REVERSAL = "We no longer prefer Stripe for payments; we now use Adyen."
 PRIOR_ID = "pt_" + content_hash(CERT)[:62]
+_ENTITIES = [{"name": "Northbridge", "kind": "core:other"}]
 PARTIAL = {"derived": {"points": 1}, "ran": {"points": 0}, "failed": {"points": 0}}
 RESOLVED = {"derived": {"points": 1}, "ran": {"points": 1}, "failed": {"points": 0}}
 
@@ -60,29 +68,36 @@ def test_declared_cross_capture_contradiction_stays_competing_evidence(
     """A declared NAND is an implicit contradiction: it keeps the attack edge
     and never closes the prior claim's interval (no supersession)."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(NEG, source_ref=source_b)],
          "operators": [{"op_type": "NAND", "src": NEG, "dst": CERT}]},
         search=_search(coverage=coverage))
     assert out["supersessions"] == [], out["supersessions"]
     assert out["payload"]["supersessions"] == []
-    ops = out["payload"]["operators"]
-    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
-    assert {ops[0]["src"], ops[0]["dst"]} == {_pid(NEG), PRIOR_ID}, ops
+    assert out["payload"]["operators"] == []
+    conflicts = out["payload"]["conflicts"]
+    assert len(conflicts) == 1, conflicts
+    assert conflicts[0]["src"] == _pid(NEG) and conflicts[0]["dst"] == PRIOR_ID, conflicts
+    assert conflicts[0]["direction"] == "unidirectional", conflicts
+    res, _ = validate_payload_dict(out["payload"])
+    assert res.ok is True, res.errors
 
 
 @pytest.mark.parametrize("inverted", [False, True], ids=["new-first", "prior-first"])
 def test_the_other_emission_order_is_symmetric(inverted):
     src, dst = (CERT, NEG) if inverted else (NEG, CERT)
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(NEG)],
          "operators": [{"op_type": "NAND", "src": src, "dst": dst}]},
         search=_search())
     assert out["supersessions"] == []
-    ops = out["payload"]["operators"]
-    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
-    assert {ops[0]["src"], ops[0]["dst"]} == {_pid(NEG), PRIOR_ID}, ops
+    assert out["payload"]["operators"] == []
+    conflicts = out["payload"]["conflicts"]
+    assert len(conflicts) == 1, conflicts
+    assert conflicts[0]["src"] == _pid(NEG) and conflicts[0]["dst"] == PRIOR_ID, conflicts
+    res, _ = validate_payload_dict(out["payload"])
+    assert res.ok is True, res.errors
 
 
 def test_backfill_and_unordered_pairs_never_supersede_on_arrival_order():
@@ -90,27 +105,31 @@ def test_backfill_and_unordered_pairs_never_supersede_on_arrival_order():
     a supersession: the NAND stays competing evidence in every direction."""
     for prior_when in ("2026-03-15", ""):
         out = _run(
-            {"entities": [], "events": [],
+            {"entities": _ENTITIES, "events": [],
              "points": [_statement(NEG, when="2026-02-15")],
              "operators": [{"op_type": "NAND", "src": NEG, "dst": CERT}]},
             search=_search(when=prior_when))
         assert out["supersessions"] == [], (prior_when, out["supersessions"])
-        assert [o["op_type"] for o in out["payload"]["operators"]] == ["NAND"]
+        assert out["payload"]["operators"] == []
+        assert len(out["payload"]["conflicts"]) == 1
+        assert validate_payload_dict(out["payload"])[0].ok is True
     # Undated on both sides: still no supersession.
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(NEG, when=None)],
          "operators": [{"op_type": "NAND", "src": NEG, "dst": CERT}]},
         search=_search(when=""))
     assert out["supersessions"] == []
-    assert [o["op_type"] for o in out["payload"]["operators"]] == ["NAND"]
+    assert out["payload"]["operators"] == []
+    assert len(out["payload"]["conflicts"]) == 1
+    assert validate_payload_dict(out["payload"])[0].ok is True
 
 
 def test_explicit_same_person_reversal_supersedes_and_is_same_channel():
     """Explicit same-person reversal supersedes via the point-level ref and
     preserves history (CORRECTS record), with no competing NAND."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, supersedes=CERT)],
          "operators": []},
         search=_search())
@@ -124,14 +143,17 @@ def test_explicit_reversal_across_different_sources_is_refused_and_keeps_conflic
     """#14924: one party cannot replace another party's account — the attempt
     becomes competing evidence instead."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="doc-b", supersedes=CERT)],
          "operators": []},
         search=_search(source_ref="doc-a"))
     assert out["supersessions"] == []
-    ops = out["payload"]["operators"]
-    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
-    assert {ops[0]["src"], ops[0]["dst"]} == {_pid(REVERSAL), PRIOR_ID}
+    assert out["payload"]["operators"] == []
+    conflicts = out["payload"]["conflicts"]
+    assert len(conflicts) == 1, conflicts
+    assert conflicts[0]["src"] == _pid(REVERSAL) and conflicts[0]["dst"] == PRIOR_ID
+    res, _ = validate_payload_dict(out["payload"])
+    assert res.ok is True, res.errors
 
 
 def test_repeat_does_not_supersede_even_with_a_supersedes_ref():
@@ -144,7 +166,7 @@ def test_repeat_does_not_supersede_even_with_a_supersedes_ref():
                           "when": "2026-01-01", "source_ref": "doc-a"}],
               "query_coverage": RESOLVED}
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(correction, when="2026-04-01", quote=correction,
                                source_ref="doc-a", supersedes=prior)],
          "operators": []},
@@ -167,7 +189,7 @@ def test_writing_24_as_twenty_four_is_a_repeat_not_an_update():
 
 def test_explicit_retraction_is_a_deletion_and_keeps_the_claim_recorded():
     out = _run(
-        {"entities": [], "events": [], "points": [],
+        {"entities": _ENTITIES, "events": [], "points": [],
          "operators": [], "retractions": [{"content": CERT}]},
         search=_search())
     assert out["supersessions"] == []
@@ -177,7 +199,7 @@ def test_explicit_retraction_is_a_deletion_and_keeps_the_claim_recorded():
 def test_declared_support_and_undeclared_reversal_close_nothing():
     for operators in ([{"op_type": "IMPL", "src": NEG, "dst": CERT}], []):
         out = _run(
-            {"entities": [], "events": [],
+            {"entities": _ENTITIES, "events": [],
              "points": [_statement(NEG)], "operators": operators},
             search=_search())
         assert out["supersessions"] == []
@@ -194,7 +216,7 @@ def test_point_level_supersede_refuses_a_different_document_prior():
     explicit reversal. `source_identities` is the graph Source's alias set
     (`_enrich_point_priors`), so one document's id/url compares as one party."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="doc-b",
                                supersedes=CERT)],
          "operators": []},
@@ -205,9 +227,12 @@ def test_point_level_supersede_refuses_a_different_document_prior():
                                                   "https://docs.example/guide"]}],
                 "query_coverage": RESOLVED})
     assert out["supersessions"] == []
-    ops = out["payload"]["operators"]
-    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
-    assert {ops[0]["src"], ops[0]["dst"]} == {_pid(REVERSAL), PRIOR_ID}
+    assert out["payload"]["operators"] == []
+    conflicts = out["payload"]["conflicts"]
+    assert len(conflicts) == 1, conflicts
+    assert conflicts[0]["src"] == _pid(REVERSAL) and conflicts[0]["dst"] == PRIOR_ID
+    res, _ = validate_payload_dict(out["payload"])
+    assert res.ok is True, res.errors
 
 
 def test_a_document_mode_capture_of_the_same_document_supersedes():
@@ -215,7 +240,7 @@ def test_a_document_mode_capture_of_the_same_document_supersedes():
     the DOCUMENT: the prior Source's contentHash resolves to the same `doc:`
     identity, so the one party's explicit reversal is allowed."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:doc:1234abcd",
                                supersedes=CERT)],
          "operators": []},
@@ -234,7 +259,7 @@ def test_a_different_document_capture_cannot_supersede_a_document_prior():
     """#14924: another document's capture (`session:doc:<other hash>`) states a
     different document party, so it cannot replace the prior's account."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:doc:1234abcd",
                                supersedes=CERT)],
          "operators": []},
@@ -245,15 +270,16 @@ def test_a_different_document_capture_cannot_supersede_a_document_prior():
                                                   "https://docs.example/guide"]}],
                 "query_coverage": RESOLVED})
     assert out["supersessions"] == [], out["supersessions"]
-    ops = out["payload"]["operators"]
-    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
+    assert out["payload"]["operators"] == []
+    assert len(out["payload"]["conflicts"]) == 1
+    assert validate_payload_dict(out["payload"])[0].ok is True
 
 
 def test_a_session_capture_cannot_supersede_a_document_prior():
     """#14924 fail-safe: a party stated on ONE side only is not proof of
     sameness, so an unstated session capture cannot retire a document's claim."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:s2",
                                supersedes=CERT)],
          "operators": []},
@@ -264,15 +290,16 @@ def test_a_session_capture_cannot_supersede_a_document_prior():
                                                   "https://docs.example/guide"]}],
                 "query_coverage": RESOLVED})
     assert out["supersessions"] == [], out["supersessions"]
-    ops = out["payload"]["operators"]
-    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
+    assert out["payload"]["operators"] == []
+    assert len(out["payload"]["conflicts"]) == 1
+    assert validate_payload_dict(out["payload"])[0].ok is True
 
 
 def test_session_stamps_do_not_establish_a_source_difference():
     """#14924: a session identifier alone establishes neither a shared speaker
     nor a different one — a cross-session explicit reversal still supersedes."""
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:s2",
                                supersedes=CERT)],
          "operators": []},
@@ -431,7 +458,7 @@ def test_a_revised_document_supersedes_its_own_prior():
              "source_identities": ["src_abc", "https://docs.example/guide",
                                    "doc:1111222233334444"]}
     out = _run(
-        {"entities": [], "events": [],
+        {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL,
                                source_ref="https://docs.example/guide",
                                supersedes=CERT)],
@@ -489,3 +516,107 @@ def test_a_negator_in_another_clause_leaves_the_value_asserted(candidate):
     `no` belongs to the other clause, not to the value."""
     assert v2._repeats_prior_value(
         candidate, "The window is 30 days.") is True
+
+
+def test_validate_payload_dict_conflicts_contract():
+    base_out = _run(
+        {"entities": _ENTITIES, "events": [],
+         "points": [_statement(NEG)],
+         "operators": [{"op_type": "NAND", "src": NEG, "dst": CERT}]},
+        search=_search())
+    payload = base_out["payload"]
+    src_id = payload["points"][0]["id"]
+    ok_res, parsed = validate_payload_dict(payload)
+    assert ok_res.ok is True and parsed is not None
+    assert len(parsed.conflicts) == 1
+
+    def _rehash(pl: dict) -> dict:
+        pl = dict(pl)
+        pl["client_commit_id"] = compute_client_commit_id(
+            pl["session_id"], pl["points"], pl["entities"], pl["operators"],
+            pl["summary"], pl["story_arc"], pl.get("events", []),
+            pl.get("supersessions", []), pl.get("conflicts", []))
+        return pl
+
+    # Non-emitted src rejected
+    bad = _rehash({**payload, "conflicts": [{"src": "pt_missing", "dst": PRIOR_ID}]})
+    r_bad, _ = validate_payload_dict(bad)
+    assert not r_bad.ok and "conflicts[0].src" in r_bad.errors
+
+    # Self-conflict rejected
+    self_bad = _rehash({**payload, "conflicts": [{"src": src_id, "dst": src_id}]})
+    r_self, _ = validate_payload_dict(self_bad)
+    assert not r_self.ok and "conflicts[0].dst" in r_self.errors
+
+    # Non-pt_ endpoint rejected
+    ev_bad = _rehash({**payload, "conflicts": [{"src": src_id, "dst": "ev_1234"}]})
+    r_ev, _ = validate_payload_dict(ev_bad)
+    assert not r_ev.ok
+
+    # Count cap enforced
+    many = [{"src": src_id, "dst": f"pt_{i:04d}"} for i in range(MAX_OPERATORS + 1)]
+    cap_bad = _rehash({**payload, "conflicts": many})
+    r_cap, _ = validate_payload_dict(cap_bad)
+    assert not r_cap.ok and "conflicts" in r_cap.errors
+
+
+def test_commit_id_backward_compat_and_conflicts_sensitivity():
+    args = ("s1", [], [], [], "sum", "arc", [], [])
+    cid_omitted = compute_client_commit_id(*args)
+    cid_empty = compute_client_commit_id(*args, [])
+    cid_nonempty = compute_client_commit_id(
+        *args, [{"src": "pt_a", "dst": "pt_b", "direction": "unidirectional"}])
+    assert cid_omitted == cid_empty
+    assert cid_nonempty != cid_empty
+
+
+def test_remap_and_apply_payload_conflicts_delegates_to_operators(monkeypatch):
+    rec = {"src": "pt_payload", "dst": "pt_prior", "direction": "unidirectional", "label": "c"}
+    remapped = remap_conflict_point_refs([rec], {"pt_payload": "pt_graph", "pt_prior": "pt_wrong"})
+    assert remapped == [{"src": "pt_graph", "dst": "pt_prior", "direction": "unidirectional", "label": "c"}]
+
+    captured = {}
+
+    def _fake_apply(proj, sdk, ops):
+        captured["ops"] = ops
+        return ["op_1"]
+
+    import tortoise.commit_ops as co
+    monkeypatch.setattr(co, "apply_payload_operators", _fake_apply)
+    created = apply_payload_conflicts(None, None, remapped)
+    assert created == ["op_1"]
+    assert captured["ops"] == [{
+        "src": "pt_graph", "dst": "pt_prior", "op_type": "NAND",
+        "direction": "unidirectional", "label": "c",
+    }]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "There has not been any real change.",
+        "The design saw no major change.",
+        "We do not expect any change.",
+        "The change was not made.",
+        "This update never happened.",
+        "No change.",
+        "Nothing changed.",
+    ],
+)
+def test_has_explicit_reversal_false_for_negated_cues(text):
+    assert cd._has_explicit_reversal(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We switched to Postgres, not MySQL.",
+        "We switched to Postgres not MySQL",
+        "I am not sure, we changed to Postgres.",
+        "Not only did we switch to Postgres, we retired MySQL.",
+        "She no longer uses Python.",
+        "We did not use Redis; we moved to Postgres instead.",
+    ],
+)
+def test_has_explicit_reversal_true_for_unnegated_cues(text):
+    assert cd._has_explicit_reversal(text) is True

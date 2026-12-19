@@ -35557,7 +35557,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # deep-miss drop (DE2E-11 negative, support-edge-first) live in the
     # helper — TestMitigates is the refactor-safety gate. ──
     from tortoise.commit_ops import (
+        apply_payload_conflicts,
         apply_payload_operators,
+        remap_conflict_point_refs,
         remap_operator_endpoint_refs,
         reverse_point_id_map,
     )
@@ -35582,6 +35584,11 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
         point_content_by_id=lambda pid: _point_content_by_id(
             payload, _commit_reverse_id_map.get(pid, pid)),
     )
+    if payload.conflicts:
+        apply_payload_conflicts(
+            proj, sdk,
+            remap_conflict_point_refs(payload.conflicts, point_resolved_ids),
+        )
     return _write_advisories
 
 
