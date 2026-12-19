@@ -40,6 +40,8 @@ from __future__ import annotations
 import contextlib
 import enum
 import errno
+import functools
+import json
 import logging
 import math
 import os
@@ -52,7 +54,7 @@ import requests
 
 # #2185 seam: the canonical usage-sink fire helper (models.py is dependency-
 # free of model_adapters — this one-way import cannot cycle).
-from tortoise.env_truthy import is_truthy  # #4097: the declared truthy contract
+from tortoise.env_truthy import env_flag, is_truthy  # #4097: the declared truthy contract
 from tortoise.models import _emit_usage_sink, _warn_on_model_substitution
 
 _logger = logging.getLogger("tortoise.model_adapters")
@@ -149,6 +151,56 @@ def _runs_non_thinking(model_id: str) -> bool:
     return any(tail == i or tail.startswith(i + "-") for i in _FLASH_FAMILY_IDS)
 
 
+# ── OpenRouter provider routing + Zero-Data-Retention (#16917) ──────────────
+#
+# Both knobs are OFF by default, so an existing request body stays byte-identical:
+#   * ``TORTOISE_OPENROUTER_ZDR=1`` sends OpenRouter's documented
+#     ``provider: {zdr: true, data_collection: "deny"}`` (routes only to
+#     zero-retention providers; a constraint no provider meets fails the call
+#     rather than routing the prompt somewhere that retains it).
+#   * ``TORTOISE_OPENROUTER_PROVIDER_ROUTING`` is a JSON object merged into the
+#     same ``provider`` block (e.g. ``{"order": ["deepseek"],
+#     "allow_fallbacks": false}``). ZDR keys are applied LAST so a routing blob
+#     cannot weaken them.
+#
+# The block goes ONLY on the OpenRouter route: Venice and DeepSeek-direct dial
+# their own endpoints and take no OpenRouter vendor-routing object.
+_OPENROUTER_ZDR_ENV = "TORTOISE_OPENROUTER_ZDR"
+_OPENROUTER_ROUTING_ENV = "TORTOISE_OPENROUTER_PROVIDER_ROUTING"
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_provider_routing(raw: str) -> dict | None:
+    """Parse a routing JSON object; malformed input is LOGGED and ignored."""
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        _logger.warning(
+            "%s is not valid JSON — ignoring it (no provider routing sent)",
+            _OPENROUTER_ROUTING_ENV)
+        return None
+    if not isinstance(parsed, dict):
+        _logger.warning(
+            "%s must be a JSON object — ignoring it (no provider routing sent)",
+            _OPENROUTER_ROUTING_ENV)
+        return None
+    return parsed
+
+
+def openrouter_provider_block() -> dict:
+    """The ``provider`` request object for OpenRouter (``{}`` when both off)."""
+    block: dict = {}
+    raw = os.environ.get(_OPENROUTER_ROUTING_ENV, "").strip()
+    if raw:
+        parsed = _parse_provider_routing(raw)
+        if parsed:
+            block.update(parsed)
+    if env_flag(_OPENROUTER_ZDR_ENV, False):
+        block["zdr"] = True
+        block["data_collection"] = "deny"
+    return block
+
+
 class OpenRouterModel:
     """Adapter for the OpenRouter API — supports any model on the platform.
 
@@ -159,6 +211,9 @@ class OpenRouterModel:
     provider = "openrouter"
     base_url = "https://openrouter.ai/api/v1/chat/completions"
     key_env = "OPENROUTER_API_KEY"
+    # OpenRouter accepts the vendor-routing ``provider`` object (#16917);
+    # subclasses dialing their own endpoints opt out.
+    _sends_openrouter_provider = True
 
     def __init__(self, model_id: str, max_tokens: int | None = None,
                  temperature: float = 0.0,
@@ -264,6 +319,11 @@ class OpenRouterModel:
         # Thinking control (#14357): the per-PROVIDER wire shape, delegated so
         # a subclass can send its own documented field.
         self._apply_reasoning_suppression(body)
+        # #16917: ZDR / provider routing — absent unless configured.
+        if self._sends_openrouter_provider:
+            provider_block = openrouter_provider_block()
+            if provider_block:
+                body["provider"] = provider_block
 
         r = self._session.post(
             self.base_url, headers=headers, json=body, timeout=(10, 60),
@@ -316,6 +376,7 @@ class VeniceModel(OpenRouterModel):
     provider = "venice"
     base_url = "https://api.venice.ai/api/v1/chat/completions"
     key_env = "VENICE_API_KEY"
+    _sends_openrouter_provider = False
 
     def __init__(self, model_id: str, max_tokens: int | None = None,
                  temperature: float = 0.0, **kw):
@@ -371,6 +432,7 @@ class DeepSeekDirectModel(OpenRouterModel):
     provider = "deepseek-direct"
     base_url = "https://api.deepseek.com/v1/chat/completions"
     key_env = "DEEPSEEK_API_KEY"
+    _sends_openrouter_provider = False
 
     def __init__(self, model_id: str, max_tokens: int | None = None,
                  temperature: float = 0.0, **kw):
