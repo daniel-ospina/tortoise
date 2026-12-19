@@ -2,8 +2,10 @@
 //
 // A read-only `/api/session` check that finds a locally absent, revoked or
 // expired row must reject the request WITHOUT deleting the browser cookie. A
-// delayed response about an old account must not erase a newer sign-in, while
-// explicit logout and a definite provider rejection keep their cookie clearing.
+// delayed response about an old account must not erase a newer sign-in. A
+// provider-rejected refresh positively revokes the D1 row and is therefore the
+// same read-only rejection; only a revocation we could not persist falls back to
+// the existing cookie-clearing safety net. Explicit logout still clears it.
 //
 // The real handler (`functions/api/session.ts`) and the real token helper
 // (`functions/_shared/auth/token.ts`) are bundled from source. Only D1 and the
@@ -58,10 +60,31 @@ const liveRow = (over = {}) => ({
  * issue: both local session lookups, CAS revocation, and the refresh CAS.
  */
 function createDb(initialRow, opts = {}) {
+  const initialRows = Array.isArray(initialRow)
+    ? initialRow
+    : initialRow
+      ? [initialRow]
+      : []
+  const rows = new Map(initialRows.map((r) => [r.handle, { ...r }]))
+  let primary = initialRows.length ? rows.get(initialRows[0].handle) : null
+
   const state = {
-    row: initialRow ? { ...initialRow } : null,
+    rows,
     revokeAttempts: 0,
+    deadRevokeAttempts: 0,
     beforeTokenLookup: null,
+    get row() {
+      return primary
+    },
+    set row(value) {
+      if (value === null) {
+        if (primary) rows.delete(primary.handle)
+        primary = null
+      } else {
+        rows.set(value.handle, value)
+        primary = value
+      }
+    },
   }
 
   const db = {
@@ -72,10 +95,14 @@ function createDb(initialRow, opts = {}) {
       return {
         bind: (...args) => ({
           async first() {
+            const liveRow = (handle) => {
+              const row = rows.get(handle)
+              return row && row.handle === handle && row.revoked === 0 ? row : null
+            }
             if (/^SELECT handle,user_id,refresh_token,revoked,created_at,expires_at\b/.test(sql)) {
               if (opts.failFirstLookup) throw new Error('D1 first lookup unavailable')
-              const row = state.row
-              return row && row.handle === args[0] && row.revoked === 0 ? { ...row } : null
+              const row = liveRow(args[0])
+              return row ? { ...row } : null
             }
             if (/^SELECT handle, refresh_token, access_token, access_token_expires_at, expires_at\b/.test(sql)) {
               if (state.beforeTokenLookup) {
@@ -84,20 +111,38 @@ function createDb(initialRow, opts = {}) {
                 hook(state)
               }
               if (opts.failSecondLookup) throw new Error('D1 second lookup unavailable')
-              const row = state.row
-              return row && row.handle === args[0] && row.revoked === 0 ? { ...row } : null
+              const row = liveRow(args[0])
+              return row ? { ...row } : null
+            }
+            if (/^SELECT access_token, access_token_expires_at, refresh_token\b/.test(sql)) {
+              if (opts.failDeadReRead) throw new Error('D1 dead-session re-read failed')
+              const row = liveRow(args[0])
+              return row
+                ? {
+                    access_token: row.access_token,
+                    access_token_expires_at: row.access_token_expires_at,
+                    refresh_token: row.refresh_token,
+                  }
+                : null
             }
             if (/^SELECT access_token, access_token_expires_at\b/.test(sql)) {
-              return state.row ? { ...state.row } : null
+              const row = liveRow(args[0])
+              return row
+                ? {
+                    access_token: row.access_token,
+                    access_token_expires_at: row.access_token_expires_at,
+                  }
+                : null
             }
             throw new Error(`unexpected SELECT: ${sql}`)
           },
           async run() {
+            const normalized = sql.replace(/\s+/g, ' ')
             if (/^UPDATE sessions SET revoked = 1 WHERE handle = \?1 AND revoked = 0$/.test(sql)) {
               state.revokeAttempts += 1
               if (opts.failRevoke) throw new Error('D1 revoke write failed')
               if (opts.revokeNoChange) return { meta: { changes: 0 } }
-              const row = state.row
+              const row = rows.get(args[0])
               if (row && row.handle === args[0] && row.revoked === 0) {
                 row.revoked = 1
                 return { meta: { changes: 1 } }
@@ -105,12 +150,33 @@ function createDb(initialRow, opts = {}) {
               return { meta: { changes: 0 } }
             }
             if (
-              /^UPDATE sessions SET refresh_token = \?2, access_token = \?3, access_token_expires_at = \?4\s+WHERE handle = \?1 AND revoked = 0 AND refresh_token = \?5$/.test(
-                sql.replace(/\s+/g, ' '),
+              /^UPDATE sessions SET revoked = 1, access_token = NULL, access_token_expires_at = NULL WHERE handle = \?1 AND revoked = 0 AND refresh_token = \?2$/.test(
+                normalized,
+              )
+            ) {
+              state.deadRevokeAttempts += 1
+              if (opts.failDeadRevoke) throw new Error('D1 dead-session revoke write failed')
+              const row = rows.get(args[0])
+              if (
+                row &&
+                row.handle === args[0] &&
+                row.revoked === 0 &&
+                row.refresh_token === args[1]
+              ) {
+                row.revoked = 1
+                row.access_token = null
+                row.access_token_expires_at = null
+                return { meta: { changes: 1 } }
+              }
+              return { meta: { changes: 0 } }
+            }
+            if (
+              /^UPDATE sessions SET refresh_token = \?2, access_token = \?3, access_token_expires_at = \?4 WHERE handle = \?1 AND revoked = 0 AND refresh_token = \?5$/.test(
+                normalized,
               )
             ) {
               if (opts.failRefreshWrite) throw new Error('D1 refresh write failed')
-              const row = state.row
+              const row = rows.get(args[0])
               if (
                 row &&
                 row.handle === args[0] &&
@@ -172,11 +238,11 @@ async function readResponse(res) {
   }
 }
 
-async function callSessionGet(db, path = '/api/session') {
+async function callSessionGet(db, path = '/api/session', handle = HANDLE) {
   const { onRequestGet } = await sessionApi()
   const res = await onRequestGet({
     request: new Request(`${APP}${path}`, {
-      headers: { Cookie: `__Host-session=${HANDLE}` },
+      headers: { Cookie: `__Host-session=${handle}` },
     }),
     env: envFor(db),
   })
@@ -275,24 +341,184 @@ test('a local rejection found at the second lookup rejects without touching the 
   }
 })
 
-test('provider rejection still clears the cookie while store and provider faults keep their stage outcomes', async () => {
-  // A definitive provider rejection of a refresh on a still-live local row
-  // keeps the existing 401 + cookie expiration.
-  {
-    const { db } = createDb(
-      liveRow({ access_token: 'stale', access_token_expires_at: Date.now() - 1_000 }),
-    )
-    const res = await withFetch(
-      () => providerResponse({ error_code: 'invalid_grant' }, 400),
-      () => callSessionGet(db),
-    )
-    assert.equal(res.status, 401)
-    assert.deepEqual(res.body, { error: 'not_signed_in' })
-    assert.match(res.setCookie ?? '', /__Host-session=/, 'provider rejection still expires the cookie')
-    assert.match(res.setCookie ?? '', /Max-Age=0/)
-    assert.match(res.cacheControl, /no-store/)
+test('a late provider-rejected GET preserves a replacement sign-in', async () => {
+  const oldHandle = 'handle-old-16270'
+  const newHandle = 'handle-new-16270'
+  const now = Date.now()
+  const { db, state } = createDb([
+    liveRow({
+      handle: oldHandle,
+      user_id: 'user-old',
+      refresh_token: 'old-refresh',
+      access_token: 'old-stale',
+      access_token_expires_at: now - 1_000,
+    }),
+    liveRow({
+      handle: newHandle,
+      user_id: 'user-new',
+      refresh_token: 'new-refresh',
+      access_token: 'new-access',
+      access_token_expires_at: now + 3_600_000,
+    }),
+  ])
+
+  // The replacement sign-in is the browser's current cookie. A late response
+  // for the old check must carry zero Set-Cookie so it cannot erase it.
+  let browserCookie = newHandle
+  const responder = (url) => {
+    if (url.includes('/auth/v1/token')) {
+      return providerResponse({ error_code: 'invalid_grant' }, 400)
+    }
+    if (url.includes('/auth/v1/user')) {
+      return providerResponse(
+        {
+          id: 'user-new',
+          email: 'new@example.test',
+          user_metadata: { display_name: 'New User' },
+        },
+        200,
+      )
+    }
+    throw new Error(`unexpected provider call: ${url}`)
   }
 
+  const late = await withFetch(responder, () =>
+    callSessionGet(db, '/api/session', oldHandle),
+  )
+  assert.equal(late.status, 401)
+  assert.deepEqual(late.body, { error: 'not_signed_in' })
+  assert.equal(late.setCookie, null, 'the late provider-rejected 401 must emit zero Set-Cookie')
+  assert.match(late.cacheControl, /no-store/)
+  assert.equal(state.rows.get(oldHandle).revoked, 1, 'the old row must be revoked')
+  assert.equal(state.rows.get(newHandle).revoked, 0, 'the replacement row must stay live')
+
+  // Deliver the late response (no Set-Cookie leaves the cookie untouched).
+  if (late.setCookie) browserCookie = 'unexpected-cookie-write'
+  assert.equal(browserCookie, newHandle)
+
+  const next = await withFetch(responder, () =>
+    callSessionGet(db, '/api/session', browserCookie),
+  )
+  assert.equal(next.status, 200, 'the next read must still see the replacement session')
+  assert.equal(next.body.user.id, 'user-new')
+  assert.equal(next.setCookie, null)
+})
+
+test('a provider-rejected refresh revokes D1 so a later provider outage returns 401', async () => {
+  const { db, state } = createDb(
+    liveRow({ access_token: 'stale', access_token_expires_at: Date.now() - 1_000 }),
+  )
+  const rejected = await withFetch(
+    () => providerResponse({ error_code: 'invalid_grant' }, 400),
+    () => callSessionGet(db),
+  )
+  assert.equal(rejected.status, 401)
+  assert.deepEqual(rejected.body, { error: 'not_signed_in' })
+  assert.equal(rejected.setCookie, null, 'the revoke is positive local invalidity: no cookie write')
+  assert.equal(state.rows.get(HANDLE).revoked, 1)
+  assert.equal(state.rows.get(HANDLE).access_token, null)
+  assert.equal(state.rows.get(HANDLE).access_token_expires_at, null)
+
+  // A later provider outage must not resurrect the former user via a cached
+  // or still-refreshable row: the revoked row is rejected locally first.
+  const outage = await withFetch(
+    () => {
+      throw new Error('provider outage after rejected refresh')
+    },
+    () => callSessionGet(db),
+  )
+  assert.equal(outage.status, 401)
+  assert.deepEqual(outage.body, { error: 'not_signed_in' })
+  assert.equal(outage.setCookie, null)
+  assert.equal(state.rows.get(HANDLE).revoked, 1)
+})
+
+test('a concurrent refresh rotation wins over a stale invalid_grant', async () => {
+  // The winning rotation replaces the refresh token and caches a fresh access
+  // token before our stale invalid_grant arrives. The CAS must miss and re-read
+  // the winner rather than revoke or fail the live session.
+  {
+    const { db, state } = createDb(
+      liveRow({
+        refresh_token: 'r-old',
+        access_token: 'stale',
+        access_token_expires_at: Date.now() - 1_000,
+      }),
+    )
+    const res = await withFetch(
+      (url) => {
+        if (url.includes('/auth/v1/token')) {
+          state.row.refresh_token = 'r-winner'
+          state.row.access_token = 'winner-token'
+          state.row.access_token_expires_at = Date.now() + 3_600_000
+          return providerResponse({ error_code: 'invalid_grant' }, 400)
+        }
+        return providerResponse({ id: 'user-1', email: 'u@example.test' }, 200)
+      },
+      () => callSessionGet(db),
+    )
+    assert.equal(res.status, 200)
+    assert.equal(res.body.user.id, 'user-1')
+    assert.equal(
+      res.body.user.email,
+      'u@example.test',
+      'the winner token must be served (profile fetch reached), not degraded unavailable',
+    )
+    assert.equal(res.setCookie, null)
+    assert.equal(state.deadRevokeAttempts, 1, 'the CAS revocation must have been attempted')
+    assert.equal(state.row.revoked, 0, 'a winning rotation must stay live')
+    assert.equal(state.row.refresh_token, 'r-winner')
+  }
+
+  // A winner that has rotated the refresh token but has not cached an access
+  // token yet must yield a retryable result, never a sign-out.
+  {
+    const { db, state } = createDb(
+      liveRow({
+        refresh_token: 'r-old',
+        access_token: 'stale',
+        access_token_expires_at: Date.now() - 1_000,
+      }),
+    )
+    const res = await withFetch(
+      (url) => {
+        if (url.includes('/auth/v1/token')) {
+          state.row.refresh_token = 'r-winner'
+          state.row.access_token = null
+          state.row.access_token_expires_at = null
+          return providerResponse({ error_code: 'invalid_grant' }, 400)
+        }
+        throw new Error('profile must not be fetched without a usable token')
+      },
+      () => callSessionGet(db),
+    )
+    assert.equal(res.status, 200, 'unavailable keeps the degraded 200, not a sign-out')
+    assert.deepEqual(res.body.user, { id: 'user-1' })
+    assert.equal(res.setCookie, null)
+    assert.equal(state.row.revoked, 0)
+    assert.equal(state.row.refresh_token, 'r-winner')
+  }
+})
+
+test('a D1 CAS revocation failure preserves the clearCookie fallback', async () => {
+  const { db, state } = createDb(
+    liveRow({ access_token: 'stale', access_token_expires_at: Date.now() - 1_000 }),
+    { failDeadRevoke: true },
+  )
+  const res = await withFetch(
+    () => providerResponse({ error_code: 'invalid_grant' }, 400),
+    () => callSessionGet(db),
+  )
+  assert.equal(res.status, 401)
+  assert.deepEqual(res.body, { error: 'not_signed_in' })
+  assert.match(res.setCookie ?? '', /__Host-session=/, 'the fallback must still expire the cookie')
+  assert.match(res.setCookie ?? '', /Max-Age=0/)
+  assert.match(res.cacheControl, /no-store/)
+  assert.equal(state.deadRevokeAttempts, 1)
+  assert.equal(state.row.revoked, 0, 'the row was not revoked, so localInvalid must stay unset')
+})
+
+test('store and provider faults keep their stage outcomes', async () => {
   // A retryable provider failure on a valid row keeps the existing degraded
   // 200 — it is not a sign-out and does not clear the cookie.
   {
@@ -365,7 +591,7 @@ test('a failed logout revocation stays 503 and leaves the cookie and live row in
   }
 })
 
-test('the real token helper keeps reason no_session and marks only local row invalidity', async () => {
+test('the real token helper keeps reason no_session and marks positive local invalidity', async () => {
   const { getAccessTokenForSession } = await loadTs('functions/_shared/auth/token.ts')
 
   {
@@ -385,7 +611,7 @@ test('the real token helper keeps reason no_session and marks only local row inv
   }
 
   {
-    const { db } = createDb(
+    const { db, state } = createDb(
       liveRow({ access_token: 'stale', access_token_expires_at: Date.now() - 1_000 }),
     )
     const result = await withFetch(
@@ -394,6 +620,26 @@ test('the real token helper keeps reason no_session and marks only local row inv
     )
     assert.equal(result.ok, false)
     assert.equal(result.reason, 'no_session')
-    assert.equal(result.localInvalid, undefined, 'a provider rejection is not local row evidence')
+    assert.equal(result.localInvalid, true, 'a persisted provider-rejection revoke is local evidence')
+    assert.equal(state.row.revoked, 1)
+  }
+
+  {
+    const { db, state } = createDb(
+      liveRow({ access_token: 'stale', access_token_expires_at: Date.now() - 1_000 }),
+      { failDeadRevoke: true },
+    )
+    const result = await withFetch(
+      () => providerResponse({ error_code: 'invalid_grant' }, 400),
+      () => getAccessTokenForSession(envFor(db), HANDLE),
+    )
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'no_session')
+    assert.equal(
+      result.localInvalid,
+      undefined,
+      'an unpersisted provider rejection keeps the clearCookie safety net',
+    )
+    assert.equal(state.row.revoked, 0)
   }
 })

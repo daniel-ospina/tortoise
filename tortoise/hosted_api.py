@@ -20954,14 +20954,13 @@ def _layer_payload(entry: dict) -> dict:
     at all — measured, a hybrid ``(:Object:Source)`` returned its ``text`` through
     ``tortoise_get_entity`` while this route withheld it. The sentence is true now
     because those doors were changed to use the shared predicate.
-    ⛔ ANOTHER FINDING, NAMED RATHER THAN CLOSED: the RECORD-served arm
-    (``TortoiseSDK.get_entity`` → ``_get_entity_served``, taken only in an armed
-    ``prefer``/``record`` deployment) returns the served row's map without grading
-    any label — ``ServedAnswer`` carries no label set to grade with — so the parity
-    above holds for the cache/accessor path and is NOT claimed for that arm.
-    Closing it is a ``record_serve`` change (the label has to travel with the
-    answer), tracked separately; asserting it here without the code would re-arm
-    exactly the defect this paragraph corrects.
+    ⛔ THE RECORD-served arm (#14655) is graded through the same predicate:
+    ``record_serve.ServedAnswer`` carries the answer's ``labels`` (internal only —
+    never serialized by ``as_wire()``/``absent_wire()``) and
+    ``TortoiseSDK._get_entity_served`` applies :func:`publishable_payload` before
+    publishing, so the parity above now covers that arm too. The record row's own
+    table label is the set it can state; a record answer whose labels include a
+    non-publishable label withholds its undeclared payload.
 
     ⛔ THE WHOLE LABEL SET DECIDES, never the single resolution BRANCH label
     (#14593 review P1). ``_resolve_entity`` emits one entry per BRANCH

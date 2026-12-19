@@ -2651,7 +2651,10 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
                             served_from="record", props=None)
     return ServedAnswer(read=READ_ENTITY_UNION_BY_ID, coordinate=coordinate,
                         served_from="record", props=props,
-                        matched_label=matched_label)
+                        matched_label=matched_label,
+                        # The record row lives in one label table; that is the
+                        # label set the record can state for this answer.
+                        labels=(matched_label,) if matched_label else ())
 
 
 def serve_point_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:

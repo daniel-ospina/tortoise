@@ -75,10 +75,12 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   // Only `unavailable` (a store/provider fault) keeps the degraded 200: the
   // session is genuinely still valid, we just cannot decorate it right now.
   if (!token.ok && token.reason === "no_session") {
-    // A locally absent/revoked/expired row found at this second lookup is the
+    // A locally absent/revoked/expired row found at this second lookup — or a
+    // provider-rejected refresh that positively revoked the D1 row — is the
     // same read-only invalidity as the first one: reject it without touching
-    // the browser cookie. A provider-rejected refresh keeps the existing
-    // cookie deletion because its local row may still be live.
+    // the browser cookie. If the D1 revocation could not be persisted,
+    // `localInvalid` stays unset and the existing cookie deletion safety net
+    // still applies.
     return json(
       { error: "not_signed_in" },
       {
