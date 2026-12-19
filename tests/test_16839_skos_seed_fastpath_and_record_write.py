@@ -543,10 +543,13 @@ class _ChunkedBackfillCursor(_ScopedProbeCursor):
         super().__init__(conn)
         self._chunk_conn = conn
         self._rows: list[tuple[object, ...]] = []
+        self._last_sql = ""
 
     def execute(self, sql: str, params=None) -> None:
+        self._last_sql = sql
         self._chunk_conn.statements.append((sql, params))
         self._chunk_conn.trace.append(sql)
+        self._chunk_conn.events.append(sql)
         self.rowcount = 0
         if sql == rp.TENANT_GUC_SQL and params:
             self._chunk_conn.current_org_id = str(params[0])
@@ -563,7 +566,7 @@ class _ChunkedBackfillCursor(_ScopedProbeCursor):
             # table (default (0, 0)). Plain ints mean both counts equal.
             table = next(
                 (t for t, _, _, _ in seeder._BACKFILL_REL_SPECS
-                 if f"FROM public.{t} e" in sql),
+                 if f"JOIN public.{t} e" in sql or f"FROM public.{t} e" in sql),
                 "",
             )
             queue = self._chunk_conn.table_rowcounts.get(table)
@@ -579,11 +582,18 @@ class _ChunkedBackfillCursor(_ScopedProbeCursor):
                 self._next_row = (value, value)
                 ins_count = value
             self.rowcount = ins_count
+        elif sql.startswith("SELECT pg_try_advisory_xact_lock("):
+            self._next_row = (self._chunk_conn.try_lock_result,)
         elif sql.startswith("INSERT INTO public.relation"):
             self.rowcount = 0
             self._next_row = (True,)
         else:
             self._next_row = (True,)
+
+    def fetchone(self):
+        if self._last_sql.startswith("SELECT pg_try_advisory_xact_lock("):
+            self._chunk_conn.try_lock_fetchone_calls += 1
+        return super().fetchone()
 
     def fetchall(self):
         return list(self._rows)
@@ -595,23 +605,33 @@ class _ChunkedBackfillConn(_ScopedProbeConn):
         *,
         table_rowcounts: dict[str, list[int]] | None = None,
         cursor_rows: list[tuple[str, str]] | None = None,
+        try_lock_result: bool = True,
     ) -> None:
         super().__init__(probe_present=True)
         self.table_rowcounts: dict[str, list[int]] = {
             k: list(v) for k, v in (table_rowcounts or {}).items()
         }
         self.cursor_rows = list(cursor_rows or [])
+        self.try_lock_result = try_lock_result
+        self.events: list[str] = []
+        self.try_lock_fetchone_calls = 0
 
     def cursor(self) -> _ChunkedBackfillCursor:
         return _ChunkedBackfillCursor(self)
 
+    def commit(self) -> None:
+        self.events.append("commit")
+        super().commit()
+
 
 def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
-    """#16892 P1: ``backfill_kind_concept_relations(..., batch_size=N)`` loops
-    with ``LIMIT %s`` before ``FOR KEY SHARE OF c`` until the candidate batch is
-    smaller than N, and ``backfill_record_kind_relations`` reaches
-    already-core-seeded graphs (no ``NOT EXISTS (concept_scheme)`` gate) and
-    locks + commits per chunk."""
+    """#16892 / #16958: ``backfill_kind_concept_relations(..., batch_size=N)``
+    loops with ``LIMIT %s`` before ``FOR KEY SHARE OF c`` until the candidate
+    batch is smaller than N. ``backfill_record_kind_relations`` reaches
+    already-core-seeded graphs without gating on ``NOT EXISTS (concept_scheme)``,
+    runs one non-blocking drain probe (committed immediately), and takes the
+    shared advisory lock + commits per chunk without ever issuing the blocking
+    exclusive ``pg_advisory_xact_lock``."""
     # (a) Direct chunked backfill_kind_concept_relations
     conn1 = _ChunkedBackfillConn(table_rowcounts={"point": [2, 2, 1], "object": [1]})
     inserted = seeder.backfill_kind_concept_relations(
@@ -624,13 +644,20 @@ def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
     ]
     # point ran 3 chunks (2, 2, 1); the other 5 tables ran 1 chunk each = 8 total.
     assert len(insert_stmts) == 8
+    allowed_params = {
+        (rel_type, entity_label, ORG_A, GRAPH_A, entity_label, rel_type, entity_label, 2)
+        for _table, entity_label, rel_type, _col in seeder._BACKFILL_REL_SPECS
+    }
     for sql, params in insert_stmts:
-        assert "LIMIT %s FOR KEY SHARE OF c" in sql
+        assert "FROM public.node_identity ni JOIN public." in sql
+        assert "ORDER BY ni.node_key LIMIT %s" in sql
+        assert "FOR KEY SHARE OF ni FOR SHARE OF e FOR KEY SHARE OF c" in sql
         assert "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING" in sql
-        assert params[-1] == 2
+        assert params in allowed_params
 
     # (b) backfill_record_kind_relations discovers all org graphs from record_cursor
-    # without gating on NOT EXISTS (concept_scheme), and locks + commits per chunk.
+    # without gating on NOT EXISTS (concept_scheme); one non-blocking probe then
+    # shared-locks + commits per chunk.
     conn2 = _ChunkedBackfillConn(
         table_rowcounts={"point": [2, 1]},
         cursor_rows=[(ORG_A, GRAPH_A)],
@@ -641,17 +668,109 @@ def test_chunked_backfill_loops_until_drained_and_commits_per_chunk() -> None:
     assert summary["graphs"] == 1
     assert summary["backfilled_relations"] == 3
     assert summary["backfilled"] == [(ORG_A, GRAPH_A)]
+    assert summary["drain_probe_acquired"] is True
+    assert conn2.try_lock_fetchone_calls == 1
     # 7 chunks total: 2 for point (2, 1) + 1 each for the other 5 specs.
     assert summary["chunks"] == 7
-    assert conn2.committed == 7
+    # 1 drain-probe commit + 7 per-chunk commits.
+    assert conn2.committed == 8
     cursor_sqls = [sql for sql in conn2.trace if "FROM public.record_cursor" in sql]
     assert len(cursor_sqls) == 1
     assert "concept_scheme" not in cursor_sqls[0]
-    lock_sqls = [
+    probe_sqls = [
         sql for sql in conn2.trace
-        if "pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))" in sql
+        if sql.startswith("SELECT pg_try_advisory_xact_lock(")
     ]
-    assert len(lock_sqls) == 7
+    assert len(probe_sqls) == 1
+    probe_idx = conn2.events.index(probe_sqls[0])
+    assert conn2.events[probe_idx + 1] == "commit"
+    first_chunk_idx = next(
+        i for i, sql in enumerate(conn2.events) if sql.startswith("WITH batch AS")
+    )
+    assert probe_idx < first_chunk_idx
+    shared_lock_sqls = [
+        sql for sql in conn2.trace
+        if sql.startswith("SELECT pg_advisory_xact_lock_shared(")
+    ]
+    assert len(shared_lock_sqls) == 7
+    assert not any(
+        sql.startswith("SELECT pg_advisory_xact_lock(")
+        for sql in conn2.trace
+    )
+
+    # (c) Two graphs in the same org share ONE org-wide drain probe.
+    conn3 = _ChunkedBackfillConn(
+        cursor_rows=[(ORG_A, GRAPH_A), (ORG_A, "graph-16839-b")],
+    )
+    summary3 = seeder.backfill_record_kind_relations(
+        conn3, org_id=ORG_A, graph_id=None, batch_size=2,
+    )
+    assert summary3["graphs"] == 2
+    assert summary3["drain_probe_acquired"] is True
+    assert len([
+        sql for sql in conn3.trace
+        if sql.startswith("SELECT pg_try_advisory_xact_lock(")
+    ]) == 1
+    assert conn3.try_lock_fetchone_calls == 1
+
+
+def test_backfill_record_kind_relations_skips_probe_without_commit_support() -> None:
+    """#16959 P1: a connection that cannot commit (or is autocommit) issues no
+    transaction advisory probe and reports drain_probe_acquired as None."""
+    conn = _ChunkedBackfillConn(table_rowcounts={"point": [1]})
+    conn.commit = None  # type: ignore[assignment]
+    summary = seeder.backfill_record_kind_relations(
+        conn, org_id=ORG_A, graph_id=GRAPH_A, batch_size=2,
+    )
+    assert summary["drain_probe_acquired"] is None
+    assert summary["chunks"] == 6
+    assert not any(
+        sql.startswith("SELECT pg_try_advisory_xact_lock(")
+        for sql in conn.trace
+    )
+    assert conn.try_lock_fetchone_calls == 0
+
+    conn_auto = _ChunkedBackfillConn(table_rowcounts={"point": [1]})
+    conn_auto.autocommit = True
+    summary_auto = seeder.backfill_record_kind_relations(
+        conn_auto, org_id=ORG_A, graph_id=GRAPH_A, batch_size=2,
+    )
+    assert summary_auto["drain_probe_acquired"] is None
+    assert not any(
+        sql.startswith("SELECT pg_try_advisory_xact_lock(")
+        for sql in conn_auto.trace
+    )
+    assert conn_auto.try_lock_fetchone_calls == 0
+
+
+def test_backfill_record_kind_relations_try_lock_false_still_proceeds() -> None:
+    """#16958: when the non-blocking drain probe cannot acquire the exclusive
+    lock (try returns False), the backfill still proceeds through shared-locked
+    chunks without issuing any blocking exclusive lock."""
+    conn = _ChunkedBackfillConn(
+        table_rowcounts={"point": [1]},
+        try_lock_result=False,
+    )
+    summary = seeder.backfill_record_kind_relations(
+        conn, org_id=ORG_A, graph_id=GRAPH_A, batch_size=2,
+    )
+    assert summary["graphs"] == 1
+    assert summary["chunks"] == 6
+    assert summary["drain_probe_acquired"] is False
+    assert conn.try_lock_fetchone_calls == 1
+    assert conn.committed == 7  # probe commit + 6 chunk commits
+    assert len([
+        sql for sql in conn.trace
+        if sql.startswith("SELECT pg_try_advisory_xact_lock(")
+    ]) == 1
+    assert len([
+        sql for sql in conn.trace
+        if sql.startswith("SELECT pg_advisory_xact_lock_shared(")
+    ]) == 6
+    assert not any(
+        sql.startswith("SELECT pg_advisory_xact_lock(")
+        for sql in conn.trace
+    )
 
 
 def test_chunked_backfill_row_fallbacks_never_raise_or_loop_forever() -> None:
@@ -724,12 +843,12 @@ def test_chunked_backfill_continues_after_on_conflict_do_nothing_skip() -> None:
     assert inserted == 5
     point_stmts = [
         (sql, params) for sql, params in conn.statements
-        if sql.startswith("WITH batch AS") and "FROM public.point e" in sql
+        if sql.startswith("WITH batch AS") and "JOIN public.point e" in sql
     ]
     assert len(point_stmts) == 3
     object_stmts = [
         (sql, params) for sql, params in conn.statements
-        if sql.startswith("WITH batch AS") and "FROM public.object e" in sql
+        if sql.startswith("WITH batch AS") and "JOIN public.object e" in sql
     ]
     assert len(object_stmts) == 2
 
@@ -796,10 +915,12 @@ def test_live_write_schedules_coalesced_background_backfill_without_blocking(
     bg_release = threading.Event()
     bg_finished = threading.Event()
     bg_calls: list[tuple[str, str, int]] = []
+    seen_batch_sizes: list[object] = []
 
     real_backfill = seeder.backfill_record_kind_relations
 
-    def _tracked_backfill(conn, *, org_id, graph_id=None, batch_size=2000):
+    def _tracked_backfill(conn, *, org_id, graph_id=None, batch_size=None):
+        seen_batch_sizes.append(batch_size)
         bg_started.set()
         assert bg_release.wait(timeout=5.0), "background worker was not released"
         try:
@@ -833,7 +954,16 @@ def test_live_write_schedules_coalesced_background_backfill_without_blocking(
         monitoring.daemon_worker(rw.SKOS_BACKFILL_WORKER_NAME).drain(timeout=5.0)
 
         assert bg_calls == [(ORG_A, GRAPH_A, 1)]
-        assert bg_conn.committed == 6
+        # Scheduler default chunk size is 500 end-to-end (captured and used in SQL).
+        assert seen_batch_sizes == [500]
+        chunk_stmts = [
+            (sql, params) for sql, params in bg_conn.statements
+            if sql.startswith("WITH batch AS")
+        ]
+        assert len(chunk_stmts) == 6
+        assert all(params[-1] == 500 for _sql, params in chunk_stmts)
+        # 1 drain-probe commit + 6 chunk commits (5 empty tables + point).
+        assert bg_conn.committed == 7
         assert bg_conn.closed == 1
         # Duplicate trigger after completion for the same (dsn, org_id, graph_id) is also coalesced.
         assert rw._schedule_skos_relation_backfill(
@@ -850,3 +980,46 @@ def test_live_write_schedules_coalesced_background_backfill_without_blocking(
         bg_release.set()
         monitoring.daemon_worker(rw.SKOS_BACKFILL_WORKER_NAME).drain(timeout=5.0)
         rw._reset_skos_backfill_state()
+
+
+def test_background_backfill_retries_when_drain_probe_blocked(monkeypatch) -> None:
+    """#16959 P2: a False drain probe triggers bounded retries; done_key is only
+    marked once a probe is not False (e.g. a later retry acquires it)."""
+    _reset_state(monkeypatch)
+    monkeypatch.setattr(seeder, "_has_driver_identity", lambda _c: True)
+    done_key = (DSN, ORG_A, GRAPH_A)
+
+    def _run_with_summaries(summaries):
+        conn = _FakeDriverConn()
+        monkeypatch.setattr(
+            rw, "_open_skos_backfill_connection", lambda _dsn: conn,
+        )
+        calls: list[object] = []
+
+        def _fake_backfill(_conn, *, org_id, graph_id=None, batch_size=2000):
+            calls.append(batch_size)
+            return summaries.pop(0)
+
+        monkeypatch.setattr(
+            seeder, "backfill_record_kind_relations", _fake_backfill,
+        )
+        rw._run_skos_relation_backfill(
+            DSN, ORG_A, GRAPH_A, _drain_retry_delay_s=0.0,
+        )
+        return calls
+
+    calls = _run_with_summaries([
+        {"drain_probe_acquired": False, "backfilled_relations": 0},
+        {"drain_probe_acquired": False, "backfilled_relations": 0},
+        {"drain_probe_acquired": False, "backfilled_relations": 0},
+    ])
+    assert calls == [500, 500, 500]  # initial attempt + 2 retries
+    assert done_key not in rw._SKOS_BACKFILL_DONE
+
+    rw._reset_skos_backfill_state()
+    calls = _run_with_summaries([
+        {"drain_probe_acquired": False, "backfilled_relations": 0},
+        {"drain_probe_acquired": True, "backfilled_relations": 3},
+    ])
+    assert calls == [500, 500]
+    assert done_key in rw._SKOS_BACKFILL_DONE
