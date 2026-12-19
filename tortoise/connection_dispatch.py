@@ -347,6 +347,8 @@ EXPLICIT_REVERSAL_CUES: frozenset[str] = frozenset({
     "superseded", "replaced", "replaces", "replacing", "instead",
     "revoked", "revoke", "withdrawn", "withdrew", "withdraw",
     "retracted", "retract", "retraction", "deprecated", "retired",
+    # Decision A names an explicit CORRECTION as a superseding act.
+    "correct", "corrects", "corrected", "correction", "corrections",
 })
 
 #: The tokens a cue CONSUMES as part of itself — keyed ``cue -> tokens that follow

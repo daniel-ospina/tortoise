@@ -4244,9 +4244,11 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             "MATCH (p:Point) WHERE p.id IN $ids "
             "OPTIONAL MATCH (p)-[:aboutObject]->(o:Object) "
             "OPTIONAL MATCH (p)-[:aboutSubject]->(s:Subject) "
+            "OPTIONAL MATCH (p)-[:extractedFrom]->(src:Source) "
             "RETURN p.id, collect(DISTINCT o.name), p.when, p.createdAt, "
             "collect(DISTINCT o.id), collect(DISTINCT s.id), "
-            "collect(DISTINCT s.name)",
+            "collect(DISTINCT s.name), p.extractedFrom, p.provenanceSource, "
+            "collect(DISTINCT src.url)",
             params={"ids": ids}).result_set
     except Exception as e:  # noqa: BLE001, RUF100 — enrichment is best-effort
         return f"{type(e).__name__}: {e}"
@@ -4286,6 +4288,23 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             p["about_object_ids"] = object_ids
         if subject_ids:
             p["about_subject_ids"] = subject_ids
+        # Decision A (#14198) / #14924: the prior's provenance, so a
+        # cross-source supersede/UPDATE can actually be refused. The row from
+        # `_fts_rows` carries `{id, content, kind}` only — without this read
+        # `_extract_source_identity(prior)` was always `""` and the policy
+        # checks in `execute_embed`/`classify_consolidation` were inert on the
+        # shipped path. Exactly ONE distinct source is stated: an ambiguous
+        # provenance (several Sources) stays unstated rather than guessing.
+        _srcs = [str(u) for u in (row[9] if len(row) > 9 and row[9] else ()) if u]
+        if not _srcs:
+            for _idx in (7, 8):
+                _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
+                if _val:
+                    _srcs = [_val]
+                    break
+        _srcs = list(dict.fromkeys(_srcs))
+        if len(_srcs) == 1:
+            p["source_ref"] = _srcs[0]
     return None
 
 
@@ -10607,18 +10626,82 @@ def _date_is_later_or_undated(current_date: str | None, prior: dict) -> bool:
     return True
 
 
+def _party_source_identity(row: object) -> str:
+    """The source identity on ``row`` only when it names a PARTY.
+
+    Decision A (#14198) / #14924: a session identifier alone establishes neither
+    a shared speaker nor a different one, so a capture's ``session:<id>`` /
+    ``session.md`` stamp never establishes a source DIFFERENCE. The graph's own
+    provenance for captured points is the session Source (`hosted_api` maps the
+    payload basename to ``session:<id>``), so without this filter every
+    cross-session comparison would read as cross-source and no explicit
+    reversal across sessions could supersede.
+    """
+    if isinstance(row, str):
+        src = row.strip()
+    elif isinstance(row, Mapping):
+        src = _extract_source_identity(row)
+    else:
+        src = ""
+    if not src:
+        return ""
+    low = src.casefold()
+    if low == "session.md" or low.startswith("session:"):
+        return ""
+    return src
+
+
 def _same_origin_source(new_item: object, prior: object) -> bool:
     """Both sides state the same origin, or no difference is established.
 
-    Decision A (#14198): different people/sources never replace each other
-    (#14924); a comparison that states no identity on either side is not
-    evidence of difference. Both stated and unequal is the only refusal.
+    Decision A (#14198) / #14924: one party never replaces another's account.
+    A source stated on only ONE side is not proof of sameness either — the
+    fail-safe `connection_dispatch._same_source` applies, so a stated side
+    against an unstated one refuses rather than assuming agreement.
     """
-    src_new = _extract_source_identity(new_item) if isinstance(new_item, Mapping) else ""
-    src_old = _extract_source_identity(prior) if isinstance(prior, Mapping) else ""
-    if src_new and src_old:
-        return src_new == src_old
+    src_new = _party_source_identity(new_item)
+    src_old = _party_source_identity(prior)
+    if src_new or src_old:
+        return bool(src_new and src_old and src_new == src_old)
     return True
+
+
+def _value_family(value: object) -> tuple[str | None, str]:
+    """``(family, core)``: the KIND of a bound value and its normalised reading.
+
+    A quantity's family is its unit (``14days`` → ``d``), a clock's is
+    ``clock``, and a bare numeral has no family.
+    """
+    v = str(value or "")
+    if v.startswith(("clock", "meridiem")):
+        return "clock", v
+    core = _value_core(v)
+    if not core:
+        return None, v
+    sign, num, unit = core
+    return (unit or None), f"{sign}{num}"
+
+
+def _value_context_unit(content: str, value: str) -> str | None:
+    """The unit family of ``value``: fused in the token, or named beside it.
+
+    ``_value_bindings`` fuses only a DIRECTLY adjacent unit (``14 days``), so
+    ``100 per month`` binds a bare ``100``. Reading the words after the value
+    keeps a change of that quantity (``100 per month`` → ``120 per month``) a
+    change rather than prose noise.
+    """
+    family, _core = _value_family(value)
+    if family:
+        return family
+    tokens = _guard_token_seq(_canonicalise_clocks(str(content or "")))
+    for i, tok in enumerate(tokens):
+        if tok != value:
+            continue
+        for nxt in tokens[i + 1:i + 4]:
+            unit = _UNIT_EQUIV.get(nxt)
+            if unit:
+                return unit
+    return None
 
 
 def _repeats_prior_value(candidate: object, prior: object) -> bool:
@@ -10637,7 +10720,34 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
     prior_bindings = set(_value_bindings(old))
     if not prior_bindings:
         return False
-    return prior_bindings <= set(_value_bindings(cand))
+    cand_bindings = set(_value_bindings(cand))
+    prior_values = {value for _, value in prior_bindings}
+    cand_values = {value for _, value in cand_bindings}
+    if not prior_values <= cand_values:
+        return False
+    prior_units = {v: _value_context_unit(old, v) for v in prior_values}
+    # A NEW value of the SAME KIND is a change, not a repeat: "14 days … now 30
+    # days", "7 days, not 14 days" and "100 per month … 120 per month" all
+    # restate the prior beside a different quantity of the same kind. A bare
+    # numeral ("…the printed seven was a printing error") names no kind and
+    # does not flip the answer.
+    for new in cand_values - prior_values:
+        new_family = _value_context_unit(cand, new)
+        if new_family is None:
+            continue
+        new_core = _value_family(new)[1]
+        for old_v in prior_values:
+            old_family = prior_units.get(old_v) or _value_context_unit(old, old_v)
+            if old_family == new_family and _value_family(old_v)[1] != new_core:
+                return False
+    # A prior value with NO kind is carried by its anchor ("2 cats and 3 dogs"
+    # vs "2 dogs and 3 cats" is a re-pairing, not a repeat); a unit-bearing
+    # value is carried by the quantity itself ("…remains 14 days" repeats).
+    for anchor, value in prior_bindings:
+        if (prior_units.get(value) or _value_context_unit(old, value)) is None \
+                and (anchor, value) not in cand_bindings:
+            return False
+    return True
 
 
 # ── D12/O4 — the never-across boundary (#5080) ─────────────────────────────
@@ -16716,7 +16826,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     #: Provenance of THIS capture's points, keyed by id and by normalized content —
     #: the Decision A / #14924 policy checks in execute_embed read these instead of
     #: trusting the pair classifier's source guard alone.
-    _point_source_by_id: dict[str, str] = {}
     _point_source_by_norm: dict[str, str] = {}
 
     # #9906: a FOLDED point's ``supersedes`` ref must not die at the fold.
@@ -16970,10 +17079,15 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # module's four-word one.
         from tortoise.dedup_service import CallerMode, resolve_claim
 
+        # #14198/#14924: the candidate's own source identity rides into the
+        # consolidation decision, so `_same_origin_source` can compare it with
+        # the prior's instead of reading "unstated" on this side too.
+        _cand_source = _extract_source_identity(p)
         decision = resolve_claim(
             {"content": content, "about_entities": about_list,
              "search_keys": search_keys, "when": when_valid,
-             "tier": str(p.get("tier") or "")},
+             "tier": str(p.get("tier") or ""),
+             **({"source_ref": _cand_source} if _cand_source else {})},
             idx["points"], mode=CallerMode.EXTRACTION,
             entity_mentions=about_list,
             # Probe with the SAME key `_merge_flagged_contents` emits
@@ -17122,7 +17236,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # doors (non-dict entry, empty content) warn. Counting only NEW/REVISES
         # is what made a folded reversal vanish with no line in ``warnings``.
         _pt_source = _extract_source_identity(p)
-        _point_source_by_id[pid] = _pt_source
         _point_source_by_norm[_norm(content)] = _pt_source
         supersede_ref = str(p.get("supersedes") or "").strip()
         if supersede_ref and supersede_ref not in ("null", "None"):
@@ -17210,11 +17323,16 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"point supersedes={ref[:60]!r} repeats prior {old_id[:20]!r} "
                 "— skipped (a repeat is not an explicit reversal)")
             continue
-        _src_new = str(sr.get("source") or "")
-        _src_old = _extract_source_identity(prior)
-        if ((_src_new and _src_old and _src_new != _src_old) or (
+        _src_new = _party_source_identity(sr.get("source") or "")
+        _src_old = _party_source_identity(prior)
+        # #14924 fail-safe (the `connection_dispatch._same_source` rule): a
+        # source stated on only ONE side is not proof of sameness, so a
+        # stated side against an unstated one refuses too. Only BOTH unstated
+        # can take the one-capture assumption — and not in a multi-source batch.
+        if ((_src_new or _src_old) and not (
+                _src_new and _src_old and _src_new == _src_old)) or (
                 not _src_new and not _src_old
-                and bool(embed_list.get("_multi_source")))):
+                and bool(embed_list.get("_multi_source"))):
             warnings.append(
                 f"point supersedes={ref[:60]!r} is across different sources "
                 f"({_src_new!r} vs {_src_old!r}) — supersession refused "

@@ -1106,6 +1106,27 @@ class TestS3BatchEnrichment:
         finally:
             sdk.close()
 
+    def test_enrichment_states_the_prior_graph_provenance(self, tmp_path):
+        """#14198/#14924: the S3 prior row states the point's Source identity,
+        so the cross-source supersede and UPDATE guards are live on shipped
+        rows (a `_fts_rows` row carries `{id, content, kind}` only)."""
+        from tortoise.sdk import TortoiseSDK
+        db = os.path.join(tmp_path, "s3.db")
+        sdk = TortoiseSDK(db)
+        try:
+            sdk._create_point("statement", "gym at 6pm", id="pt1",
+                             status="draft")
+            sdk._get_proj().g.query(
+                "MATCH (p:Point {id:$pid}) MERGE (s:Source {url:$url}) "
+                "MERGE (p)-[:extractedFrom]->(s)",
+                params={"pid": "pt1", "url": "doc-a"})
+            pts = [{"id": "pt1", "content": "gym at 6pm",
+                    "kind": "statement"}]
+            v2._enrich_point_priors(sdk, pts)
+            assert pts[0].get("source_ref") == "doc-a", pts[0]
+        finally:
+            sdk.close()
+
     def test_enrichment_without_projection_is_noop(self):
         class NoProjection:
             pass
