@@ -92,6 +92,14 @@ function fakeD1(row) {
           if (/SELECT handle, refresh_token/.test(sql)) {
             return state.row ? { ...state.row } : null
           }
+          if (/SELECT access_token, access_token_expires_at, refresh_token/.test(sql)) {
+            if (!state.row || state.row.revoked === 1) return null
+            return {
+              access_token: state.row.access_token,
+              access_token_expires_at: state.row.access_token_expires_at,
+              refresh_token: state.row.refresh_token,
+            }
+          }
           if (/SELECT access_token, access_token_expires_at/.test(sql)) {
             return {
               access_token: state.row.access_token,
@@ -113,6 +121,20 @@ function fakeD1(row) {
               access_token: args[2],
               access_token_expires_at: args[3],
             })
+            return { meta: { changes: 1 } }
+          }
+          if (/UPDATE sessions SET revoked = 1, access_token = NULL/.test(sql)) {
+            // CAS revocation of the dead refresh token.
+            if (
+              !state.row ||
+              state.row.revoked === 1 ||
+              state.row.refresh_token !== args[1]
+            ) {
+              return { meta: { changes: 0 } }
+            }
+            state.row.revoked = 1
+            state.row.access_token = null
+            state.row.access_token_expires_at = null
             return { meta: { changes: 1 } }
           }
           return { meta: { changes: 0 } }

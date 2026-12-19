@@ -1663,6 +1663,7 @@ surfaces:
   # half is `test_record_serve_live.py`.
   - test_record_serve.py
   - test_12941_read_your_writes.py    # #12941: dual: core
+  - test_14655_source_filter_read_doors.py  # #14655: dual: core
   # #13110: the `goalState` doors — REST `/v1/objects` + `/v1/points`, the MCP
   # `tortoise_create_{object,entity,point}` declarations, and the one SDK guard
   # (`sdk.validate_goal_state`) all three call. DUAL-REGISTERED with `core` for
@@ -7219,6 +7220,12 @@ surfaces:
   # connection is a recording fake, so it needs no graph, no URI and no
   # carve-out registration.
   - test_13093_entity_door.py
+  # #14655: the #3998 :Source payload withholding on the record-served entity door
+  # (`sdk._get_entity_served` + `record_serve.ServedAnswer.labels`) and the typed
+  # point door (`sdk._get_point` + `labels(n)`). `core` covers the `sdk.py` /
+  # `record_serve.py` / `mcp_server.py` subjects; `api` above covers a
+  # hosted-only diff.
+  - test_14655_source_filter_read_doors.py
   # #7879 (epic #7879, hole 1) — the RUNNER for the record fold: the only
   # production entry point that executes `record_projection.replay()`. `core` is
   # the arm that carries it: `tools/record_runner.py` matches no SOURCE_PATTERN
@@ -15879,6 +15886,7 @@ durations:
   test_7936_reference_fold_label_rekey.py: 13.9  # #7936: The row is added for the HEADROOM the gate no longer has — main sits just above the 90% floor, so one more unmeasured fast file can tip `duration_coverage_issues()`, and an absent row is also what reds `tests/test_ci_timing.py`'s `validate_refreshed_manifest` assertions. Local embedded-lane reading 7.0-10.1 s (15 tests; `FalkorProjection(path=…)` graphs, plus one SDK live-build case) — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.5
   test_record_serve.py: 0.7  # #7970: an unregistered new test file reds `integrity_problems` on the DURATIONS map too. The file is DB-free; NO local time and no test COUNT is asserted here (both drift between rounds — `pytest --collect-only` is the authority); no local time is substituted for the CI weight (the #3400 method cannot attribute a session total per file, and a local wall-clock reading has not reproduced across lanes), so the flat default stands until the first post-merge sweep measures it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.6
   test_13093_entity_door.py: 70.1  # #13093: an unregistered new test file reds `integrity_problems` on the DURATIONS map too. The file is DB-free; NO local time and no test COUNT is asserted here (both drift between rounds — `pytest --collect-only` is the authority); the flat default stood until the first post-merge sweep gave it a reading — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 6.1
+  test_14655_source_filter_read_doors.py: 2.0  # new in #14655 (this PR); flat default until the first post-merge timing sweep
   test_record_serve_live.py: 2.0  # #7970, same #3400/#4348 trap as the row above. The file SKIPS on every CI leg today (no job provides both a Postgres carrying the record migrations and a FalkorDB), so its CI weight is the skip-time floor, not a measurement; it is registered because an unclassified file reds `integrity_problems`, and the flat default is what an unmeasured file takes. Run by hand on a lane with both stores armed: 2 passed (parity clean, cache 11 record 8; S9 answered from the record). No wall-clock weight is derived from that single-lane reading.
   test_record_backup.py: 1.2  # #9557: and the row is required for the DURATIONS half as well as the surface half, because an unregistered new test file reds `integrity_problems`. Locally the file is DB-free and runs in seconds; the session total cannot be attributed per file by the #3400 method, so no local number is substituted for a CI weight; do not drop the row without re-deriving the coverage floor at that head — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.4
   eval/retrieval/test_integration.py: 1523.4

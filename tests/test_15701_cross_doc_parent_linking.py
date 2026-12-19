@@ -992,7 +992,10 @@ class TestPostMergeFixes15953:
             store_entities={"horizon fund": dict(stored_inv)})
         rels_pf = {(r["src"], r["dst"], r["predicate"])
                    for r in res_pf["relations"]}
-        assert ("Grid Program", "Horizon Fund", "partOf") in rels_pf
+        # `#16687` re-declared `venture:investment --hasPart--> venture:program`
+        # (whole -> part, per ONTOLOGY §3.7), so the upward link writes the
+        # container-first declared spelling rather than the old `partOf` one.
+        assert ("Horizon Fund", "Grid Program", "hasPart") in rels_pf
 
     def test_jev_spend_preserves_unavailable_mixed_partial_unpriced_and_route_meta(self) -> None:
         """Live `classify_tail` `unavailable`, mixed outcomes, partial unpriced rounds,

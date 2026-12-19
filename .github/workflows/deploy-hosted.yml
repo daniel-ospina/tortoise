@@ -314,7 +314,7 @@ jobs:
           # isolated env; without load the image is never in the local
           # daemon and the `docker run` assertion below cannot find it.
           load: true
-          tags: tortoise-hosted:smoke
+          tags: tortoise-hosted:smoke-${{ github.run_id }}
           # Scoped cache keys: the torch-based image's multi-GB layers must
           # not collide with the python CI's gha-cache keys in the shared
           # repo-wide 10GB cache (code-review P2).
@@ -323,7 +323,7 @@ jobs:
       - name: In-container pack assertion (no boot, no secrets)
         id: pack-assert
         run: |
-          docker run --rm --entrypoint python tortoise-hosted:smoke -c '
+          docker run --rm --entrypoint python tortoise-hosted:smoke-${{ github.run_id }} -c '
           from pathlib import Path
           from tortoise.domain_loader import _get_registry
           from tortoise.pack_state import DEFAULT_STARTER_PACKS
@@ -378,6 +378,13 @@ jobs:
           print("hosted image record-schema smoke OK: public.point read from the COPYd migrations")
           print("hosted image placement-table smoke OK: record property namespace resolves without docs/")
           '
+      - name: Clean up smoke image
+        if: always()
+        run: |
+          tag="tortoise-hosted:smoke-${{ github.run_id }}"
+          if docker image inspect "$tag" >/dev/null 2>&1; then
+            docker image rm "$tag" || echo "::warning::failed to remove smoke image $tag (it may remain on this daemon)"
+          fi
       # ── Out-of-band failure alert (#2240) ──────────────────────────────
       # A failure HERE leaves `deploy-api` skipped, i.e. the deploy is blocked
       # silently — the same shape as the 4.6-day stall #2240 is about. Same

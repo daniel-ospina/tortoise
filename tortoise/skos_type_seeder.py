@@ -27,7 +27,7 @@ import logging
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -105,6 +105,18 @@ _SHIPPED_PACK_NAMESPACES: frozenset[str] = frozenset({
     "pm",
     "venture",
 })
+
+#: Core ``core:objectTypes`` kinds retired from active extraction menus (#16895).
+#: ``tag`` retired in Phase 3 (#15783); ``user`` retired by decision
+#: ``1a28e893245-9f5786e1b52e`` (Subject-vs-Object boundary — bulk individual
+#: end-users stay in external systems of record). Both remain seeded and
+#: readable/resolvable with ``status: deprecated`` for historical rows.
+_DEPRECATED_CORE_OBJECT_KINDS: frozenset[str] = frozenset({"tag", "user"})
+
+
+def deprecated_core_object_slugs() -> frozenset[str]:
+    """Full slugs of core Object kinds retired from active extraction menus."""
+    return frozenset(f"core:{kind}" for kind in _DEPRECATED_CORE_OBJECT_KINDS)
 
 # CORE_DOCUMENT_GENRES_SCHEME is deliberately omitted so top-level document
 # genres and pack documentKinds without overrides remain rootless (broader=[])
@@ -461,10 +473,19 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         ),
         "standard": "A formalized consensus specification or benchmark (distinct from core:rule).",
         "tag": "Retired legacy object tag kind (deprecated in Phase 3).",
+        "user": (
+            "Retired legacy object user kind (deprecated #16895): bulk individual "
+            "end-users, leads, and contact rows stay in external systems of record "
+            "and are referenced via Source provenance anchors and Indicator "
+            "readings. Use product-strategy:customerSegment, gtm:icp, or "
+            "marketing:audience for market/demand groupings; product-strategy:customer, "
+            "core:naturalPerson, or core:role with externalIds for material "
+            "commercial actors. Historical user nodes remain readable."
+        ),
     }
     for kind in sorted(core_object_kinds):
         slug = f"core:{kind}"
-        status = "deprecated" if kind == "tag" else "live"
+        status = "deprecated" if kind in _DEPRECATED_CORE_OBJECT_KINDS else "live"
         alts = list(core_obj_alts.get(kind, (kind,)))
         obj_bhv: dict[str, Any] = {}
         if kind in core_obj_altitudes:
@@ -1524,6 +1545,13 @@ RECORD_SEED_FAILURE_COOLDOWN_SECONDS: float = 60.0
 _RECORD_SEED_COOLDOWN_UNTIL: dict[tuple[str, str, str], float] = {}
 _RESPECT_RECORD_SEED_COOLDOWN: ContextVar[bool] = ContextVar(
     "skos_respect_record_seed_cooldown", default=False)
+#: #16892: when active (interactive record writes via ``RecordWriter.write``),
+#: ``ensure_record_type_schemes_seeded`` seeds only the bounded shipped
+#: scheme/concept/link vocabulary (``backfill_relations=False``) and skips
+#: the unbounded 6-table ``backfill_kind_concept_relations`` scan + org-wide
+#: exclusive advisory lock inside the live-write savepoint.
+_SKIP_RECORD_SEED_BACKFILL: ContextVar[bool] = ContextVar(
+    "skos_skip_record_seed_backfill", default=False)
 
 
 @contextlib.contextmanager
@@ -1578,6 +1606,16 @@ def _respect_record_seed_cooldown():
         yield
     finally:
         _RESPECT_RECORD_SEED_COOLDOWN.reset(token)
+
+
+@contextlib.contextmanager
+def _skip_record_seed_backfill():
+    """Opt a live-write caller out of full-table HAS_KIND/HAS_GENRE backfill (#16892)."""
+    token = _SKIP_RECORD_SEED_BACKFILL.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_RECORD_SEED_BACKFILL.reset(token)
 
 
 def _seed_cooldown_remaining(key: tuple[str, str, str]) -> float:
@@ -1835,52 +1873,152 @@ _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+_RECORD_SKOS_ADVISORY_LOCK_SQL = (
+    "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))"
+)
+
+
 def backfill_kind_concept_relations(
     record_conn: Any,
     *,
     org_id: str = "",
     graph_id: str = "",
+    batch_size: int | None = None,
+    _before_chunk: Callable[[], None] | None = None,
+    _after_chunk: Callable[[int], None] | None = None,
 ) -> int:
     """Idempotently backfill ``HAS_KIND``/``HAS_GENRE`` rows in ``public.relation``.
 
     Scoped to ``(org_id, graph_id)`` so migration ``20261214022244`` (which sets
     ``kind_concept_id``/``genre_concept_id`` before concepts are seeded) can be
     completed once ``public.concept`` rows exist.
+
+    When ``batch_size`` is ``None`` (default), each of the 6 entity tables runs
+    as one unbounded ``INSERT ... SELECT`` statement on the caller's
+    transaction. When ``batch_size`` is a positive integer, each table loops
+    with ``LIMIT %s`` until fewer than ``batch_size`` candidate rows remain
+    (or a chunk inserts 0 rows).
     """
+    if batch_size is not None and batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer")
     inserted = 0
-    with record_conn.cursor() as cur:
-        for table, entity_label, rel_type, col in _BACKFILL_REL_SPECS:
-            sql = (
-                "INSERT INTO public.relation "
-                "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
-                f"SELECT e.org_id, e.graph_id, %s, %s, e.node_key, 'Concept', e.{col}, 0, '{{}}'::jsonb "
-                f"FROM public.{table} e "
-                "JOIN public.concept c "
-                f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
-                f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
-                "AND NOT EXISTS ("
-                "  SELECT 1 FROM public.relation r "
-                "  WHERE r.org_id = e.org_id "
-                "    AND r.graph_id = e.graph_id "
-                "    AND r.rel_type = %s "
-                "    AND r.src_label = %s "
-                "    AND r.src_key = e.node_key "
-                "    AND r.tgt_label = 'Concept' "
-                f"    AND r.tgt_key = e.{col} "
-                "    AND r.idx = 0"
-                ") "
-                # A custom Concept outside this seed can be deleted while
-                # its node_identity survives. Hold the target until commit.
-                "FOR KEY SHARE OF c "
-                "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
-                "DO NOTHING"
-            )
-            cur.execute(
-                sql,
-                (rel_type, entity_label, org_id, graph_id, rel_type, entity_label),
-            )
-            if getattr(cur, "rowcount", None) and cur.rowcount > 0:
-                inserted += int(cur.rowcount)
+    limit_clause = "LIMIT %s " if batch_size is not None else ""
+    if batch_size is None:
+        with record_conn.cursor() as cur:
+            for table, entity_label, rel_type, col in _BACKFILL_REL_SPECS:
+                sql = (
+                    "INSERT INTO public.relation "
+                    "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+                    f"SELECT e.org_id, e.graph_id, %s, %s, e.node_key, 'Concept', e.{col}, 0, '{{}}'::jsonb "
+                    f"FROM public.{table} e "
+                    "JOIN public.concept c "
+                    f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
+                    f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+                    "AND NOT EXISTS ("
+                    "  SELECT 1 FROM public.relation r "
+                    "  WHERE r.org_id = e.org_id "
+                    "    AND r.graph_id = e.graph_id "
+                    "    AND r.rel_type = %s "
+                    "    AND r.src_label = %s "
+                    "    AND r.src_key = e.node_key "
+                    "    AND r.tgt_label = 'Concept' "
+                    f"    AND r.tgt_key = e.{col} "
+                    "    AND r.idx = 0"
+                    ") "
+                    # A custom Concept outside this seed can be deleted while
+                    # its node_identity survives. Hold the target until commit.
+                    "FOR KEY SHARE OF c "
+                    "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
+                    "DO NOTHING"
+                )
+                cur.execute(
+                    sql,
+                    (rel_type, entity_label, org_id, graph_id, rel_type, entity_label),
+                )
+                if getattr(cur, "rowcount", None) and cur.rowcount > 0:
+                    inserted += int(cur.rowcount)
+        return inserted
+
+    for table, entity_label, rel_type, col in _BACKFILL_REL_SPECS:
+        # The chunk's outer SELECT returns BOTH the candidate batch size and the
+        # number of rows actually inserted. ``ON CONFLICT DO NOTHING`` skips
+        # can make ``rowcount`` smaller than the candidate batch even when the
+        # table still has more rows, so terminating on ``rowcount < batch_size``
+        # stopped early. Terminate on the candidate count instead.
+        sql = (
+            "WITH batch AS ("
+            "SELECT e.org_id, e.graph_id, %s AS rel_type, %s AS src_label, "
+            f"e.node_key AS src_key, 'Concept' AS tgt_label, e.{col} AS tgt_key, "
+            "0 AS idx, '{}'::jsonb AS props "
+            f"FROM public.{table} e "
+            "JOIN public.concept c "
+            f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
+            f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM public.relation r "
+            "  WHERE r.org_id = e.org_id "
+            "    AND r.graph_id = e.graph_id "
+            "    AND r.rel_type = %s "
+            "    AND r.src_label = %s "
+            "    AND r.src_key = e.node_key "
+            "    AND r.tgt_label = 'Concept' "
+            f"    AND r.tgt_key = e.{col} "
+            "    AND r.idx = 0"
+            ") "
+            # A custom Concept outside this seed can be deleted while
+            # its node_identity survives. Hold the target until commit.
+            f"{limit_clause}"
+            "FOR KEY SHARE OF c"
+            "), ins AS ("
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT org_id, graph_id, rel_type, src_label, src_key, tgt_label, "
+            "tgt_key, idx, props FROM batch "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
+            "DO NOTHING RETURNING 1"
+            ") "
+            "SELECT (SELECT count(*) FROM batch) AS batch_count, "
+            "(SELECT count(*) FROM ins) AS ins_count"
+        )
+        params = (
+            rel_type, entity_label, org_id, graph_id,
+            rel_type, entity_label, batch_size,
+        )
+        while True:
+            if _before_chunk is not None:
+                _before_chunk()
+            with record_conn.cursor() as cur:
+                cur.execute(sql, params)
+                fetchone = getattr(cur, "fetchone", None)
+                row = fetchone() if callable(fetchone) else None
+                if isinstance(row, Mapping):
+                    batch_count = int(row.get("batch_count") or 0)
+                    ins_count = int(row.get("ins_count") or 0)
+                elif isinstance(row, (tuple, list)) and len(row) >= 2:
+                    batch_count = int(row[0] or 0)
+                    ins_count = int(row[1] or 0)
+                else:
+                    # Minimal doubles without a 2-column CTE row (``row is
+                    # None`` or a 1-tuple like ``(True,)``): fall back to
+                    # rowcount for inserted rows and treat it as a drained
+                    # single chunk. ``batch_count = 0`` guarantees termination
+                    # even when ``rowcount >= batch_size``.
+                    try:
+                        raw_rc = getattr(cur, "rowcount", 0)
+                        rc = int(raw_rc) if raw_rc and raw_rc > 0 else 0
+                    except (TypeError, ValueError):
+                        rc = 0
+                    batch_count = 0
+                    ins_count = rc
+            inserted += ins_count
+            if _after_chunk is not None:
+                _after_chunk(ins_count)
+            # Terminate on the CANDIDATE batch, not the inserted count: one
+            # ``ON CONFLICT DO NOTHING`` skip must not end the loop early.
+            # ``ins_count == 0`` is a safety stop so a non-advancing snapshot
+            # or mock cannot spin forever.
+            if batch_count < batch_size or ins_count == 0:
+                break
     return inserted
 
 
@@ -2140,6 +2278,108 @@ def seed_quiet_record_tenants(
     return summary
 
 
+def backfill_record_kind_relations(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str | None = None,
+    batch_size: int = 2000,
+) -> dict[str, Any]:
+    """Bounded, out-of-band ``HAS_KIND``/``HAS_GENRE`` relation repair (#16892).
+
+    Unlike :func:`seed_quiet_record_tenants`, this does NOT gate on
+    ``NOT EXISTS (public.concept_scheme)`` — so tenants whose core SKOS
+    vocabulary was seeded by a live write (with historical backfill skipped)
+    are still reached and repaired.
+
+    For each target graph (either the specified ``graph_id`` or all org graphs
+    discovered from ``public.record_cursor`` under ``scope_connection``), runs
+    chunked :func:`backfill_kind_concept_relations` with ``batch_size``. Each
+    chunk acquires the ``#16191`` org-wide exclusive advisory lock under
+    ``scope_connection`` and commits when ``conn`` supports ``commit()``,
+    keeping lock hold times brief and avoiding Postgres ``statement_timeout``
+    on large entity tables.
+
+    Operators can invoke this directly on a ``tortoise_record_app`` connection:
+
+        backfill_record_kind_relations(conn, org_id="org-...", graph_id=None, batch_size=2000)
+    """
+    from tortoise.record_projection import scope_connection
+
+    if not org_id:
+        raise ValueError(
+            "backfill_record_kind_relations requires org_id "
+            "(tortoise_record_app cannot enumerate across orgs under RLS)"
+        )
+    if batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer")
+
+    summary: dict[str, Any] = {
+        "org_id": org_id,
+        "graphs": 0,
+        "chunks": 0,
+        "backfilled_relations": 0,
+        "backfilled": [],
+    }
+    commit_fn = getattr(conn, "commit", None)
+    can_commit = callable(commit_fn)
+
+    targets: list[tuple[str, str]]
+    if graph_id:
+        targets = [(org_id, graph_id)]
+    else:
+        sql = (
+            "SELECT rc.org_id, rc.graph_id FROM public.record_cursor rc "
+            "WHERE rc.org_id = %s "
+            "ORDER BY rc.org_id, rc.graph_id"
+        )
+        cur = scope_connection(conn, org_id)
+        try:
+            cur.execute(sql, (org_id,))
+            fetchall = getattr(cur, "fetchall", None)
+            if callable(fetchall):
+                rows = list(fetchall() or ())
+            else:
+                rows = []
+                while True:
+                    row = cur.fetchone()
+                    if not row:
+                        break
+                    rows.append(row)
+        finally:
+            close = getattr(cur, "close", None)
+            if callable(close):
+                close()
+        targets = [
+            (str(row[0]), str(row[1]))
+            for row in rows
+            if row and len(row) >= 2 and str(row[0]) and str(row[1])
+        ]
+
+    for row_org, row_graph in targets:
+        def _before_chunk(_org: str = row_org) -> None:
+            with scope_connection(conn, _org) as lock_cur:
+                lock_cur.execute(_RECORD_SKOS_ADVISORY_LOCK_SQL, (_org,))
+
+        def _after_chunk(_rc: int) -> None:
+            summary["chunks"] += 1
+            if can_commit:
+                commit_fn()
+
+        graph_inserted = backfill_kind_concept_relations(
+            conn,
+            org_id=row_org,
+            graph_id=row_graph,
+            batch_size=batch_size,
+            _before_chunk=_before_chunk,
+            _after_chunk=_after_chunk,
+        )
+        summary["graphs"] += 1
+        summary["backfilled_relations"] += graph_inserted
+        summary["backfilled"].append((row_org, row_graph))
+    return summary
+
+
 @lru_cache(maxsize=1)
 def _shipped_graph_expectations() -> tuple[
         frozenset[str], dict[str, tuple[Any, ...]], frozenset[tuple[str, str, str]]]:
@@ -2366,6 +2606,30 @@ def record_type_schemes_seeded(
         return key in _SEEDED_RECORD_TENANTS
 
 
+def _run_locked_backfill_only(
+    record_conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+) -> dict[str, int]:
+    """Acquire the #16191 org lock under ``scope_connection`` and run relation backfill only."""
+    from tortoise.record_projection import scope_connection
+
+    with scope_connection(record_conn, org_id) as cur:
+        cur.execute(_RECORD_SKOS_ADVISORY_LOCK_SQL, (org_id,))
+    backfilled = backfill_kind_concept_relations(
+        record_conn, org_id=org_id, graph_id=graph_id,
+    )
+    return {
+        "schemes": 0,
+        "concepts": 0,
+        "links": 0,
+        "events": 0,
+        "applied": 0,
+        "backfilled_relations": backfilled,
+    }
+
+
 def ensure_record_type_schemes_seeded(
     record_conn: Any,
     *,
@@ -2373,8 +2637,9 @@ def ensure_record_type_schemes_seeded(
     graph_id: str = "",
     cache_key: str = "",
     defer_mark: bool = False,
+    backfill_relations: bool | None = None,
 ) -> dict[str, int] | None:
-    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant.
+    """Seed Postgres SKOS Type Schemes (+ optional ``HAS_KIND``/``HAS_GENRE`` backfill) once per tenant.
 
     Coordination is PER-KEY (``(cache_key, org_id, graph_id)``) and held across
     DB I/O only for that one key plus a short registry lock for the cache set
@@ -2383,14 +2648,43 @@ def ensure_record_type_schemes_seeded(
     the current shipped vocabulary — content, not just IDs (#13722 Fix 2) — so
     a restart (or another process's seed) marks the tenant seeded after one
     probe, while a release that changes shipped SKOS content still re-seeds.
+
+    When ``backfill_relations`` is ``None``, the default follows
+    :data:`_SKIP_RECORD_SEED_BACKFILL`: live writes opt out via
+    :func:`_skip_record_seed_backfill` so they seed only the bounded shipped
+    vocabulary without running the 6-table historical relation scan or taking
+    the org-wide exclusive advisory lock inside the savepoint (#16892), while
+    explicit, provisioning, and pack-manifest callers preserve full ``#16191``
+    advisory-locked backfill.
+
+    When ``backfill_relations is True`` explicitly and core vocabulary is
+    already present (in ``_SEEDED_RECORD_TENANTS`` or via DB probe), the
+    redundant ``replay_seed_events`` is skipped, but the ``#16191`` exclusive
+    advisory lock is still acquired under ``scope_connection`` and
+    :func:`backfill_kind_concept_relations` still runs (#16892).
     """
     if record_conn is None:
         return None
+    run_backfill = (
+        not _SKIP_RECORD_SEED_BACKFILL.get()
+        if backfill_relations is None
+        else bool(backfill_relations)
+    )
     key = (cache_key or str(id(record_conn)), org_id, graph_id)
     with _seed_key_lock(key):
         with _RECORD_SEED_LOCK:
-            if key in _SEEDED_RECORD_TENANTS:
-                return None
+            cached_seeded = key in _SEEDED_RECORD_TENANTS
+        if cached_seeded:
+            if backfill_relations is True:
+                if not _has_driver_identity(record_conn):
+                    raise _SeedConnectionUnsupported(
+                        "best-effort record provisioning requires a real DB-API driver "
+                        "connection; this target has no driver identity"
+                    )
+                return _run_locked_backfill_only(
+                    record_conn, org_id=org_id, graph_id=graph_id,
+                )
+            return None
         respect_cooldown = _RESPECT_RECORD_SEED_COOLDOWN.get()
         if respect_cooldown and _seed_cooldown_remaining(key) > 0.0:
             raise _SeedCooldownActive(
@@ -2404,11 +2698,18 @@ def ensure_record_type_schemes_seeded(
                     record_conn, org_id=org_id, graph_id=graph_id,
                 )
                 if present is True:
+                    summary = (
+                        _run_locked_backfill_only(
+                            record_conn, org_id=org_id, graph_id=graph_id,
+                        )
+                        if backfill_relations is True
+                        else None
+                    )
                     _clear_record_seed_failure(key)
                     if not defer_mark:
                         with _RECORD_SEED_LOCK:
                             _SEEDED_RECORD_TENANTS.add(key)
-                    return None
+                    return summary
                 if present is False:
                     # The probe's scope_connection already scoped this
                     # transaction; skip the duplicate in the seed below.
@@ -2417,7 +2718,7 @@ def ensure_record_type_schemes_seeded(
                 record_conn=record_conn,
                 org_id=org_id,
                 graph_id=graph_id,
-                backfill_relations=True,
+                backfill_relations=run_backfill,
                 already_scoped=already_scoped,
             )
         except _SeedConnectionUnsupported:

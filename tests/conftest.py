@@ -3339,6 +3339,41 @@ def _operator_alert_isolation(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _skos_backfill_isolation(monkeypatch):
+    """Never let a test spawn the process-lifetime ``skos_backfill`` worker
+    by default (#16892).
+
+    ``record_writer._schedule_skos_relation_backfill`` submits a background
+    ``_default_connect`` + chunked backfill when a live write commits core SKOS
+    vocabulary. Unrelated tests whose connection doubles look like real drivers
+    (e.g. ``FakeStatusConnection`` carries ``.info``) would therefore run
+    background SQL mid-test and leak work across teardown. Stub the scheduler
+    to a clean no-op, reset the in-process coalescing state on both sides, and
+    drain any worker a test deliberately initialized before tearing its seams
+    down. Resolved through ``sys.modules`` so an un-imported record_writer costs
+    nothing; a test that needs the real scheduler restores it explicitly.
+    """
+    rw = sys.modules.get("tortoise.record_writer")
+    if rw is not None:
+        rw._reset_skos_backfill_state()
+        monkeypatch.setattr(
+            rw, "_schedule_skos_relation_backfill", lambda **kwargs: False,
+        )
+    yield
+    rw = sys.modules.get("tortoise.record_writer")
+    if rw is None:
+        return
+    monitoring = sys.modules.get("tortoise.monitoring")
+    if monitoring is not None:
+        worker = getattr(monitoring, "_DAEMON_WORKERS", {}).get(
+            rw.SKOS_BACKFILL_WORKER_NAME,
+        )
+        if worker is not None:
+            worker.drain(timeout=5.0)
+    rw._reset_skos_backfill_state()
+
+
+@pytest.fixture(autouse=True)
 def _abuse_alert_delivery_isolation():
     """Clear the abuse notification delivery ledger between tests (#14407).
 

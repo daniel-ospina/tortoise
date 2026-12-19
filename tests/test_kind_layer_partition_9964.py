@@ -406,9 +406,10 @@ def test_active_core_kinds_keep_their_sections_and_cache_identity():
     from tortoise.kind_index import cache_key_for
 
     spec = compile_kind_index_spec()
-    assert "core:tag" not in spec
+    retired = {"core:tag", "core:user"}
+    assert retired.isdisjoint(spec)
     for kind, section in core_sections().items():
-        if kind != "core:tag":
+        if kind not in retired:
             assert spec[kind]["section"] == section
     reversed_spec = {k: spec[k] for k in reversed(list(spec))}
     assert cache_key_for(spec) == cache_key_for(reversed_spec), (

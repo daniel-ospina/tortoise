@@ -32,9 +32,11 @@ writes it once through ``metering.record_retrieval_usage``:
 
 * :class:`RetrievalMeteringMiddleware` — every HTTP request on the hosted app,
   REST and the mounted MCP app alike. The org is resolved AT FLUSH TIME from
-  ``scope["state"]["org_id"]`` (the same dict the auth dependencies write into,
-  and the dict ``ComputeAttributionMiddleware`` reads for #4490), never from a
-  client-supplied header or query param.
+  the tally's ``pending.org_id`` — bound via :func:`bind_org` for mounted
+  ``/mcp`` requests (#16894), whose org lives in the MCP auth ContextVar — or
+  from ``scope["state"]["org_id"]`` (the same dict the auth dependencies write
+  into, and the dict ``ComputeAttributionMiddleware`` reads for #4490), never
+  from a client-supplied header or query param.
 
 WHY A TALLY RATHER THAN A WRITE PER QUERY. The ledger write is a blocking RPC.
 One per query would put a network round-trip on every read — and on the MCP lane
@@ -85,14 +87,17 @@ MEASURED VS EXCLUDED — stated, not implied:
   cost base behind the READS promise); and any read served by a store that could
   not be opened, which fails before a leg runs and is therefore not a query this
   lane ever served.
-* NOT ATTRIBUTED: an MCP (``/mcp``) request, whose org lives in the
-  ``mcp_auth`` ContextVar this ASGI layer cannot see. Its retrieval is measured,
+* NOT ATTRIBUTED: any lane whose org never reaches a work-owning boundary — a
+  session-JWT request that deliberately does not publish
+  ``scope["state"]["org_id"]``, or a health probe. Its retrieval is measured,
   then DROPPED rather than filed under an invented org: :func:`flush_tally`
   writes no row and reports the drop to the operator on the ``retrieval`` lane
   when a non-empty tally has no resolvable org. Nothing is written to an
-  unattributed (``""``) row — there is no such row. This is the same documented
-  limit the sibling compute (#4490) and egress (#4491) dimensions carry; a
-  future MCP dispatch seam that binds the org removes it.
+  unattributed (``""``) row — there is no such row. (MCP ``/mcp`` requests used
+  to be in this set because their org lived in the ``mcp_auth`` ContextVar this
+  ASGI layer cannot see; #16894 closes that via :func:`bind_org` at org
+  resolution and MCP tool dispatch.) This is the same documented limit the
+  sibling compute (#4490) and egress (#4491) dimensions carry.
 """
 
 from __future__ import annotations
@@ -474,9 +479,10 @@ class RetrievalMeteringMiddleware:
 
     The org is resolved at FLUSH time, after the handler has run: the auth
     dependencies write ``scope["state"]["org_id"]`` DURING the request and
-    ``scope`` is the same dict by then. A lane whose org never reaches scope
-    state (MCP, session-JWT, health probes) is DROPPED and alerted on the
-    ``retrieval`` lane rather than being filed under an invented org.
+    ``scope`` is the same dict by then, while MCP requests bind it onto the
+    tally through :func:`bind_org` (#16894). A lane whose org never reaches the
+    tally or scope state (session-JWT, health probes) is DROPPED and alerted on
+    the ``retrieval`` lane rather than being filed under an invented org.
     """
 
     def __init__(self, app) -> None:
