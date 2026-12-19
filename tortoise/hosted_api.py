@@ -2920,6 +2920,31 @@ def _capture_intake_for_proj(proj) -> _CaptureIntakeQueue:
 #: is set ONLY on synthesised dicts, so a real request keeps its own path.
 _INTAKE_GRAPH_NAME_KEY = "_intake_graph_name"
 
+#: Marks the SYNTHESISED tenant dict `_capture_intake_recovered_org` builds.
+#:
+#: ⛔ #16806: a recovered dict carries tenancy (graph ids/namespaces) but NO
+#: resolved limits — `tier`/`max_points` are absent — so after #10133 the drain's
+#: capture gate fails closed 500 on `max_points` for every recovered tenant.
+#: The marker tells `_capture_intake_drain` to resolve the limits off-loop from
+#: the ONE resolver BEFORE claiming (never a free-tier fallback), and it is set
+#: ONLY on synthesised dicts: a real request org dict was already resolved by
+#: the auth layer and must not pay a second control-plane read.
+_INTAKE_RECOVERED_KEY = "_intake_recovered"
+
+#: The TENANCY keys `_capture_intake_recovered_org` synthesises from the staged
+#: envelope. A limits resolution must never overwrite or drop them — and it
+#: rebuilds everything ELSE on the dict, so a tier DOWNGRADE removes a key the
+#: new resolution omits (a stale paid-tier `max_graph_storage_mb` must not
+#: survive onto a free/anon tenant whose resolver answer leaves it unarmed).
+_INTAKE_RECOVERED_TENANCY_KEYS = (
+    "org_id",
+    "graph_id",
+    "default_graph_id",
+    "graph_namespace",
+    _INTAKE_GRAPH_NAME_KEY,
+    _INTAKE_RECOVERED_KEY,
+)
+
 
 def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     """Open the SDK for intake work on this tenant.
@@ -3508,8 +3533,20 @@ def _capture_intake_recovered_org(org_id: str, graph: str | None,
 
     The ids come from the staged envelope — the accepting request's own answer —
     and are graph ids, never a credential.
+
+    ⛔ LIMITS ARE RESOLVED LATER, NOT FABRICATED HERE (#16806). This dict carries
+    no `tier`/`max_points` because a background sweep has no credential and the
+    sweep runs every 60 s — resolving here would put a control-plane read on
+    every pass (and caching it would serve stale limits after a tier change).
+    The dict is MARKED recovered instead, and `_capture_intake_drain` resolves
+    its limits from `resolve_org_limits` off the loop, once per drain, before
+    claiming: fail-closed on a resolver fault, never a free-tier default.
     """
-    recovered: dict = {"org_id": org_id, _INTAKE_GRAPH_NAME_KEY: graph}
+    recovered: dict = {
+        "org_id": org_id,
+        _INTAKE_GRAPH_NAME_KEY: graph,
+        _INTAKE_RECOVERED_KEY: True,
+    }
     if graph:
         recovered["graph_namespace"] = graph
     elif tenancy.get("graph_namespace"):
@@ -3716,6 +3753,58 @@ def _capture_intake_kick(org: dict, graph: str | None) -> None:
     task.add_done_callback(_done)
 
 
+async def _capture_intake_fill_recovered_limits(org: dict) -> bool:
+    """Resolve a RECOVERED tenant's limits before its drain runs (#16806).
+
+    The recovered dict `_capture_intake_recovered_org` synthesises from a staged
+    envelope has tenancy but no `tier`/`max_points`, so the capture door's
+    fail-closed presence gate (#10133) refuses every drained item with 500
+    `team limits missing max_points`. This fills the limits from the ONE
+    resolver, off the event loop, on the lane its substrate names.
+
+    ⛔ FAIL-CLOSED, NEVER A FREE-TIER FALLBACK (#686). Any resolver fault —
+    `QuotaCheckError`, `OrgNotFoundError`, a control-plane/graph offload
+    refusal — leaves `org` UNTOUCHED and returns False; the drain then returns
+    without claiming, so items stay queued (no attempt charged) and the next
+    sweep retries. Copying only happens AFTER a successful resolve, and it
+    never touches tenancy fields (`org_id`/graph ids/namespaces).
+
+    ⛔ REFRESHED ON EVERY DRAIN ENTRY, not cached: a parked tenant whose tier
+    changed while its rows waited (e.g. free → pro) must see its CURRENT
+    limits on the next drain — the same freshness a live request gets from
+    the auth layer's per-request resolve. Only recovered dicts (the marker) pay
+    this read: a real request org dict carries resolved limits already and is
+    never overwritten or re-resolved here.
+    """
+    if not org.get(_INTAKE_RECOVERED_KEY):
+        return True
+    org_id = org.get("org_id")
+    if not org_id:
+        return False
+    try:
+        resolved = await _resolve_org_limits_off_loop(str(org_id))
+    except Exception:  # noqa: BLE001, RUF100 - fail closed, retry next sweep
+        _logger.warning(
+            "capture intake drain: could not resolve limits for recovered "
+            "tenant %s — leaving its queue untouched, fail-closed",
+            org_id, exc_info=True)
+        return False
+    if not isinstance(resolved, dict) or "max_points" not in resolved:
+        _logger.warning(
+            "capture intake drain: resolver answered no max_points for "
+            "recovered tenant %s — refusing to drain, fail-closed", org_id)
+        return False
+    # Rebuild the limits portion from the fresh resolution: drop any key the
+    # previous resolution left behind that THIS one omits (tier downgrade), and
+    # never touch the tenancy keys.
+    for stale in [k for k in org if k not in _INTAKE_RECOVERED_TENANCY_KEYS]:
+        del org[stale]
+    for field, value in resolved.items():
+        if field not in _INTAKE_RECOVERED_TENANCY_KEYS:
+            org[field] = value
+    return True
+
+
 async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
     """Drain THIS tenant's intake: claim, run the capture path, settle.
 
@@ -3772,6 +3861,11 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
         _logger.info(
             "capture intake drain (%s) skipped: org-wide refusal cooldown "
             "active", key)
+        return
+    if not await _capture_intake_fill_recovered_limits(org):
+        # #16806: a recovered tenant with no resolvable limits is a tenant-level
+        # fault — fail closed BEFORE claiming so no item is charged an attempt
+        # and nothing is dropped; the sweep re-runs after the next interval.
         return
     claim_faults = 0
     generation = _CAPTURE_INTAKE_GENERATION.get(key, 0)
