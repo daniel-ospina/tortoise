@@ -3049,3 +3049,44 @@ def test_the_CALLEE_point_arm_withholds_when_the_label_read_finds_no_row(
     assert secret not in repr(chain), (
         "the point arm published a stored body from a node whose label set it "
         "could not read — an absent label read must fail CLOSED (#14630)")
+
+
+def test_rest_get_point_withholds_a_hybrid_points_source_payload(tmp_path):
+    """#16902: `GET /v1/points/{id}` grades the node's WHOLE label set (#3998).
+
+    A hybrid ``(:Point:Source)`` withheld ``text``/``content`` on the SDK and
+    MCP typed point doors (#14655/#16854), but this route read
+    ``properties(p)`` with no ``labels(p)`` and published the stored body. Both
+    directions are pinned: the hybrid drops the undeclared ``:Source`` payload
+    while keeping its declared identity, and a PLAIN ``:Point`` preserves its
+    own content (a fix that withheld everything would be a false block).
+    """
+    secret = "SECRET-SOURCE-BODY-16902"
+    hybrid_id = "hybrid-point-16902"
+    url = "https://example.test/point-16902"
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
+        sdk = _sdk(ha)
+        try:
+            sdk._get_proj().g._query(
+                "CREATE (n:Point:Source {id:$i, url:$u, content:$c, text:$t})",
+                params={"i": hybrid_id, "u": url, "c": secret, "t": secret},
+                read_only=False)
+            plain = sdk._create_point("statement", "a plain point body")
+            plain_id = plain["id"]
+        finally:
+            sdk.close()
+
+        hybrid_resp = client.get(f"/v1/points/{hybrid_id}")
+        plain_resp = client.get(f"/v1/points/{plain_id}")
+
+    assert hybrid_resp.status_code == 200, hybrid_resp.text
+    hybrid = hybrid_resp.json()
+    assert hybrid.get("id") == hybrid_id, hybrid
+    assert hybrid.get("url") == url, hybrid
+    assert "text" not in hybrid, hybrid
+    assert "content" not in hybrid, hybrid
+    assert secret not in repr(hybrid), hybrid
+
+    assert plain_resp.status_code == 200, plain_resp.text
+    plain = plain_resp.json()
+    assert plain.get("content") == "a plain point body", plain
