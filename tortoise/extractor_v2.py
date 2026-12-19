@@ -13615,15 +13615,8 @@ def _marker_free_pronoun_resubjection(a: str, b: str) -> bool:
     class_a = _neutral_pronoun_classes(content_a)
     class_b = _neutral_pronoun_classes(content_b)
     if class_a and class_b:
-        if not ((class_a - class_b) and (class_b - class_a)):
-            return False
-    elif not (class_a or class_b):
-        return False
-    # A bilateral non-pronoun content difference is unrelated content, not a
-    # pronoun-only re-subjection; the fold guard handles that substitution.
-    only_a = (content_a - content_b) - _FOLD_NEUTRAL_PRONOUNS
-    only_b = (content_b - content_a) - _FOLD_NEUTRAL_PRONOUNS
-    return not (only_a and only_b)
+        return bool((class_a - class_b) and (class_b - class_a))
+    return bool(class_a or class_b)
 
 
 def noop_fold_allowed(old_content: str, content: str, *,

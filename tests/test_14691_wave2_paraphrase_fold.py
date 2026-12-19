@@ -87,6 +87,8 @@ def test_corpus_paraphrase_folds_and_adversarial_refusals() -> None:
         ("the plan is approved", "our plan is approved"),
         ("the plan is approved", "our plan is approved in staging"),
         ("the plan is approved", "our plan is approved by the board"),
+        ("our delivery window needs europe asia africa brazil chile peru updates",
+         "delivery window requires europe asia africa brazil chile peru updates"),
         ("the plan is not approved", "our plan is not approved"),
         ("the plan is not approved 5 times",
          "our plan is not approved 5 times"),
