@@ -11430,6 +11430,26 @@ _UNIT_WORDS = frozenset({
 })
 
 
+#: Sentence/clause punctuation. `_guard_token_seq` strips it from the token
+#: edges, so the negator's scope needs the marks read from the raw text.
+_CLAUSE_BREAK_RE = re.compile(r"[.!?;:]+|\n+")
+
+
+def _clause_break_indices(seq: list[str], content: str) -> set[int]:
+    """Indices in ``seq`` where a new clause starts (negation scope bound)."""
+    flat: list[str] = []
+    breaks: set[int] = set()
+    for part in _CLAUSE_BREAK_RE.split(str(content or "")):
+        toks = _guard_token_seq(_canonicalise_clocks(part))
+        if flat and toks:
+            breaks.add(len(flat))
+        flat.extend(toks)
+    # An unaligned split (intra-token punctuation the splitter cut) falls back
+    # to the whole text as ONE clause: a wider negation scope errs toward
+    # "not asserted", never toward a false assertion.
+    return breaks if flat == seq else set()
+
+
 def _value_bindings(content: str, *,
                     with_following: bool = False,
                     asserted_only: bool = False,
@@ -11467,6 +11487,7 @@ def _value_bindings(content: str, *,
     unchanged; only the repeat guard asks for asserted values.
     """
     seq = _guard_token_seq(_canonicalise_clocks(content))
+    _clause_breaks = _clause_break_indices(seq, content)
     out: list[tuple[str, ...]] = []
     anchor = ""
     negated = False
@@ -11476,6 +11497,8 @@ def _value_bindings(content: str, *,
         canon_t = _canon_token(_deaccent(t))
         is_negator = bool(canon_t in _NEGATION_MARKERS
                           or _CLITIC_RE.search(t))
+        if i in _clause_breaks:
+            negated = False
         if is_negator:
             negated = True
         elif t in ("and", "but", "however", "while", "whereas"):
@@ -11540,13 +11563,11 @@ def _value_bindings(content: str, *,
         if t not in _CONTENT_STOPWORDS and t not in _CLOCK_UNITS \
                 and t not in _DATE_WORDS:
             anchor = t
-            # A negator scopes over the next VALUE only: a content word after
-            # it ("not late; it is 14 days") ends the scope. "no longer" is
-            # the one multi-word negator and keeps it, and a negator token
-            # itself never ends its own scope ("never"/"none"/"cannot" are
-            # content words to this tokenizer).
-            if not is_negator and t != "longer":
-                negated = False
+            # A negator scopes over the next VALUE in its clause, across the
+            # modifiers that commonly sit between them ("not over 30 days",
+            # "cannot exceed 30 days"): only clause punctuation, a connective
+            # or the value itself ends the scope ("never"/"none"/"cannot" are
+            # content words to this tokenizer and never end their own).
         i += 1
     return tuple(out)
 
@@ -18983,6 +19004,7 @@ def stamp_batch_source_identity(
         embed_list: Mapping[str, Any],
         edus: Sequence[Mapping[str, Any]] | None = None,
         *, session_id: str | None = None,
+        source_url: str | None = None,
         warnings: list[str] | None = None) -> dict[str, Any]:
     """Put a SOURCE IDENTITY on every batch item, so provenance is live (#15892).
 
@@ -19060,10 +19082,16 @@ def stamp_batch_source_identity(
     a mutation would be silent and remote from the decision it changed.
     """
     _clean_sid = _clean_source_identity(session_id)
+    _clean_url = _clean_source_identity(source_url)
     #: NEVER empty: a single-session capture with no `session_id` still states the
     #: document the existing Layer-1 payload stamps (`"session.md"`), so the batch has
-    #: a source to be same-as rather than no source at all.
-    _session_source = f"session:{_clean_sid}" if _clean_sid else "session.md"
+    #: a source to be same-as rather than no source at all. A DOCUMENT capture
+    #: passes `source_url` — the document IS the party, so its URL (or the
+    #: `urn:tortoise:doc:<hash16>` fallback) is its identity, not the per-content
+    #: `session:doc:<hash16>`: a revised document (same URL, new content) is the
+    #: same party and may supersede its own earlier claim.
+    _session_source = (_clean_url
+                       or (f"session:{_clean_sid}" if _clean_sid else "session.md"))
     _warnings: list[str] = warnings if warnings is not None else []
     #: ⛔ MATERIALISED ONCE, ALL THREE. `edus`, `points` and `events` are each walked
     #: more than once below, and a one-shot iterable does not raise — it silently changes
@@ -22582,7 +22610,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         #: the item channel they legitimately use.
         complete_list = _without_model_provenance(complete_list)
         complete_list = stamp_batch_source_identity(
-            complete_list, edus, session_id=session_id, warnings=_stamp_warnings)
+            complete_list, edus, session_id=session_id,
+            source_url=source_url, warnings=_stamp_warnings)
     if _stamp_warnings:
         connection_dispatch.setdefault("warnings", []).extend(_stamp_warnings)
     if complete_list and (complete_list.get("entities") or []) \
