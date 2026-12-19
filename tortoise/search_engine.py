@@ -5055,12 +5055,26 @@ def run_vector_query(
                 staying silently unreachable is the expensive one, and this
                 function exists because it stayed silent.
                 """
+                # #16965: the probe asks whether the index holds a node THIS
+                # read could publish, so for :Point it carries the same label
+                # grading as the leg — a cohort of withheld hybrids must not
+                # read as `predicate_ate_all`/`ok`.
+                _probe_filter = ""
+                _probe_params: dict[str, Any] = {
+                    "query_vec": query_vec, "limit": 1}
+                if _vec_publishable_labels is not None:
+                    _probe_filter = (
+                        "WITH node WHERE ALL(lbl IN labels(node) "
+                        "WHERE lbl IN $publishable_labels) ")
+                    _probe_params["publishable_labels"] = _vec_publishable_labels
                 probes = {
                     "A": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $query_vec, $limit) YIELD node "
+                          f"{_probe_filter}"
                           f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                     "B": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $limit, vecf32($query_vec)) YIELD node "
+                          f"{_probe_filter}"
                           f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                 }
                 # ⛔ BOUNDED BY WHAT IS LEFT OF THE READ (#11691 / round-2 review):
@@ -5074,7 +5088,7 @@ def run_vector_query(
                     try:
                         return bool(graph.query(
                             probes[sig],
-                            params={"query_vec": query_vec, "limit": 1},
+                            params=_probe_params,
                             timeout=remaining_read_ms(_leg_started_at,
                                                       timeout_ms),
                         ).result_set)
