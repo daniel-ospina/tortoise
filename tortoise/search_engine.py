@@ -28,7 +28,11 @@ from .ep_visibility import (
     resolve_visible_ids,
     visible_point_evidence_counts,
 )
-from .security import entity_label, validate_entity_type
+from .security import (
+    entity_label,
+    scrub_error_for_log,
+    validate_entity_type,
+)
 from .validity import window_read_fields  # #2350: ONE read-projection home
 # #4889's fail-loud marker lives beside the producer it describes — see the note
 # at its re-export below, where the two guards that once could not both hold in
@@ -3385,7 +3389,8 @@ def run_fts_query(
             _record(ran=True, degraded=False, reason="ok", count=len(rows))
             return [(row[0], float(row[1])) for row in rows]
         except Exception as e:
-            logger.warning("Operator FTS query failed: %s", e)
+            logger.warning("Operator FTS query failed: %s",
+                           scrub_error_for_log(e, query))
             _breaker_record("fts", False)
             _record(ran=True, degraded=True, reason="query_failed", count=0)
             return []
@@ -3469,8 +3474,8 @@ def run_fts_query(
                 rows = verify(rows, remaining_read_ms(_started, timeout_ms))
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
             logger.info(
-                "record lexical leg did not answer (%s: %s) — falling back to "
-                "the graph", type(e).__name__, e)
+                "record lexical leg did not answer (%s) — falling back to "
+                "the graph", scrub_error_for_log(e, query))
             if leg_trace is not None:
                 leg_trace.append(_trace_entry(
                     # A failed resident check leaves actual matches unresolved,
@@ -3664,7 +3669,8 @@ def run_fts_query(
             # silently conflated with "fts ran, no results").
             _record(ran=True, degraded=True, reason="index_missing", count=0)
         else:
-            logger.warning("FTS query failed: %s", e)
+            logger.warning("FTS query failed: %s",
+                           scrub_error_for_log(e, query))
             _breaker_record("fts", False)
             _record(ran=True, degraded=True, reason="query_failed", count=0)
         return []
@@ -4637,7 +4643,7 @@ def run_vector_query(
             logger.info(
                 "record dense leg for %s is the label's ONLY source and did not "
                 "answer (%s) — reporting the failed leg rather than a smaller "
-                "graph cohort", entity_type, e)
+                "graph cohort", entity_type, scrub_error_for_log(e))
             # ⛔ `failure=True` AND the mechanism, for the same reason every other
             # failure record in this function carries them (`#13610` review F2).
             # The closure's empty-scope rule is `_scope_empty and not failure`:
@@ -4657,8 +4663,8 @@ def run_vector_query(
             # REMAINDER, never by the whole budget again.
             _graph_timeout_ms = remaining_read_ms(_leg_started_at, timeout_ms)
             logger.info(
-                "record dense leg did not answer (%s: %s) — falling back to "
-                "the graph", type(e).__name__, e)
+                "record dense leg did not answer (%s) — falling back to "
+                "the graph", scrub_error_for_log(e))
         else:
             if isinstance(pg_rows, _sealed):
                 # ⛔ AN EMPTY ANSWER FROM THE LABEL'S ONLY SOURCE IS THE ANSWER

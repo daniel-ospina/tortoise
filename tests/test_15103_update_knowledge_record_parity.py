@@ -98,6 +98,7 @@ def test_update_knowledge_content_is_readable_from_the_record_and_rehashed(
                 entity_a = sdk.get_entity(pid)
                 assert entity_a.get("servedFrom") == "record"
                 assert entity_a["content"] == text_a
+                assert entity_a["content_hash"] == _sha(text_a)
                 assert entity_a["updatedAt"] == out_a["updatedAt"]
 
                 out_b = sdk.update_knowledge(pid, content=text_b)

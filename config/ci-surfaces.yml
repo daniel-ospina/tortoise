@@ -1322,6 +1322,11 @@ slow_shards: 6
 
 surfaces:
   api:
+  # #16917: the webhook delivery envelope echoes batch_id/operation_id — the
+  # route that builds the payload lives in `tortoise/hosted_api.py` (an EXACT
+  # `api` match), so a hosted_api-only diff must select this pin. DUAL with
+  # `core` (the sdk/batch_ingest half).
+  - test_16917_webhook_correlation.py
   # #10297: a session DELETE must remove the RECORD's turn rows, not only the
   # graph's. The file drives `DELETE /v1/sessions/{id}` and the record seam the
   # delete path now asks, so its subject IS `tortoise/hosted_api.py` — an EXACT
@@ -4393,6 +4398,12 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  # #16917: privacy/ops hardening pins — model_adapters/llm_trace/security/
+  # search_engine/webhook_delivery/batch_ingest all resolve `core`.
+  - test_16917_openrouter_zdr.py
+  - test_16917_llm_trace_metadata.py
+  - test_16917_info_log_scrub.py
+  - test_16917_webhook_correlation.py
   - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
   - test_15664_kind_identity.py
@@ -12266,7 +12277,22 @@ surfaces:
   # commit/span contract; keep the `api` rows beside their selection mapping.
   - test_commit_schema.py
   - test_verbatim_span.py
+  # #15103: `update_knowledge(content=…)` must land the revision in the record
+  # and re-derive the hash. Its subjects are `tortoise/record_writer.py`
+  # (which resolves to `core` ALONE — measured at this head:
+  # `--changed-files tortoise/record_writer.py` -> `surfaces: ['core']`) and
+  # `tortoise/sdk.py` (a SHARED_MODULE, so an sdk.py diff selects the FULL
+  # matrix and no row can rescue that leg). Registered here because the record
+  # seam diffs are the ones that can break these pins without selecting them;
+  # `api` is not owed: the file drives the SDK (not `hosted_api.py`), the same
+  # convention as the other `core`-only record-row suites. The armed leg is
+  # `test-record-postgres` in `.github/workflows/python-ci.yml`, which owns the
+  # DSN and `psycopg2` this test skips without.
+  - test_15103_update_knowledge_record_parity.py
   ep:
+  # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
+  # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
+  - test_16917_info_log_scrub.py
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
@@ -18343,6 +18369,12 @@ durations:
   test_provider_balance.py: 0.6
   test_public_repo_hygiene.py: 2.7
   test_scratch_tenant.py: 0.4
+  # #15103: `update_knowledge` record parity. Flat DEFAULT_FAST_WEIGHT until a
+  # push-to-main sweep measures it: the file is in `core` (so it collects on
+  # the fast pool, where it SKIPS without the record DSN + psycopg2) and its
+  # armed leg is `test-record-postgres`. No local seconds figure is written
+  # here on purpose — `tools/ci_timing.py --refresh-durations` re-derives it.
+  test_15103_update_knowledge_record_parity.py: 2.0
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

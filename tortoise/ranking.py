@@ -1487,8 +1487,10 @@ def _identity_match(result: dict, query: str | None) -> bool:
     try:
         from .entity_resolver import normalize_entity_name
         return normalize_entity_name(name) == normalize_entity_name(query)
-    except Exception:  # pragma: no cover — defensive: a fold failure is not an identity
-        logger.warning("identity fold failed for %r", query, exc_info=True)
+    except Exception as exc:  # pragma: no cover — defensive: a fold failure is not an identity
+        # #16917: never quote the user's query in a log line — class + length only.
+        logger.warning("identity fold failed (%s, query_len=%d)",
+                       type(exc).__name__, len(query))
         return False
 
 
