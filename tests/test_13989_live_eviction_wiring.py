@@ -2769,3 +2769,70 @@ def test_slow_resident_scan_stops_under_subdeadline_and_still_evicts(
     assert scan_limits and max(scan_limits) < len(graph.nodes["Point"])
     assert graph.deleted
     assert elapsed < 4.0
+
+
+def test_open_record_probe_refuses_expired_deadline_without_opening_connection(
+        monkeypatch):
+    """#16061: an expired deadline must exit before opening a Postgres conn."""
+    from tortoise import projection_eviction as pe
+    from tortoise import record_serve
+
+    opened: list[int] = []
+
+    def _should_not_open():
+        opened.append(1)
+        raise AssertionError("open_record called despite expired deadline")
+
+    monkeypatch.setattr(record_serve, "open_record", _should_not_open)
+
+    probe, close_probe = pe._open_record_probe(
+        ORG, "g_16061", deadline=time.monotonic() - 1.0)
+    assert probe is None
+    close_probe()
+    assert opened == []
+
+
+def test_detached_bg_pass_evicts_when_cold_measure_exceeds_sync_4s_budget(
+        wiring, monkeypatch):
+    """#16061: when measure_org + usage_signal consume >4s (blocking the sync
+    write-door pass), the detached background pass runs immediately with its
+    30s budget despite the sync cooldown and evicts the cold nodes."""
+    from types import SimpleNamespace
+
+    from tortoise import cache_evictor, graph_storage
+    from tortoise import projection_eviction as pe
+
+    graph = wiring["graph"]
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(pe, "time", clock)
+    monkeypatch.setattr(cache_evictor, "time", clock)
+    monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "4.0")
+    monkeypatch.setenv(pe.EVICTION_COOLDOWN_ENV, "30.0")
+
+    real_measure = graph_storage.measure_org_live_storage
+
+    def _slow_measure(*args, **kwargs):
+        nonlocal elapsed
+        elapsed += 4.2  # exceeds 4.0s sync write-door budget, well under 30s bg
+        return real_measure(*args, **kwargs)
+
+    monkeypatch.setattr(graph_storage, "measure_org_live_storage", _slow_measure)
+
+    # 1. Synchronous write-door pass exhausts its 4.0s budget during measure_org
+    # and stamps the 30s synchronous cooldown without deleting anything.
+    sync_moved = wiring["hook"](
+        SimpleNamespace(dimension="graph_storage"), ORG, 70.0, 105.0)
+    assert sync_moved is False
+    assert graph.deleted == []
+
+    # 2. Detached background pass runs right away (t=4.2s, well inside the 30s
+    # sync cooldown) with the 30s detached budget and deletes the cold nodes.
+    bg_moved = pe._run_org_bounded_pass(
+        wiring["sdk"], org_id=ORG, allowance_mb=70.0, stop_mb=105.0)
+    assert bg_moved is True
+    assert {"cold1", "cold2", "cold3", "cold4", "cold5"} <= set(graph.deleted)
+    assert "hot" not in graph.deleted
+    assert "pinned" not in graph.deleted
+    assert "missing" not in graph.deleted
+
