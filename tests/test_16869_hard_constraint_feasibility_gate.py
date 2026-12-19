@@ -363,3 +363,85 @@ def test_graph_served_and_record_served_overlay_paths_agree(
         assert record_revoked["infeasible"][0]["option_id"] == opt_a
     finally:
         sdk.close()
+
+
+def test_multi_endpoint_approval_waiver_lapses_when_approval_deprecated(
+    tmp_path, monkeypatch
+):
+    """Fan-out approvedBy waivers (e.g. _file_human_approval across multiple
+    targets) lapse as soon as the approval decision is deprecated — sibling
+    live targets must never keep the waiver alive on graph or record paths."""
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "c1_fanout.db"),
+        event_log_path=str(tmp_path / "c1_fanout.jsonl"),
+    )
+    try:
+        dec_id, opt_a, opt_b = _setup_two_option_decision(sdk)
+        approver = sdk.create_entity("subject", "Security Lead")["node"]["id"]
+        artifact = sdk.create_entity("object", "Security review packet")["node"]["id"]
+        hard_claim = sdk.create_entity(
+            "point", "Hard compliance rule", pointKind="rule",
+            enforcement="hard",
+        )["node"]["id"]
+        other_live_claim = sdk.create_entity(
+            "point", "Unrelated approved note", pointKind="observation",
+        )["node"]["id"]
+        sdk.link_entities("refutes", hard_claim, opt_a)
+
+        # Canonical fan-out approval over [hard_claim, other_live_claim].
+        approval = sdk._file_human_approval(
+            approver, artifact, [hard_claim, other_live_claim],
+            decision_content="Temporary exception approved",
+        )
+        approval_ev = approval["event_id"]
+
+        # Active approval waives hard_claim on both graph-served and record-served paths.
+        assert sdk._rank_options(dec_id)["infeasible"] == []
+        monkeypatch.setattr(sdk, "_truth_store_source", lambda: ("jsonl", None))
+        assert sdk._rank_options(dec_id)["infeasible"] == []
+        monkeypatch.undo()
+
+        # Deprecating the approval event must immediately re-activate
+        # disqualification even though `other_live_claim` remains live.
+        sdk.update_knowledge(
+            approval_ev, status="deprecated", endedAt="2026-12-19T00:00:00Z"
+        )
+        graph_after = sdk._rank_options(dec_id)
+        assert graph_after["options"][0]["option_id"] == opt_b
+        assert len(graph_after["infeasible"]) == 1
+        assert graph_after["infeasible"][0]["option_id"] == opt_a
+
+        # Also verify on a genuinely empty FalkorDB cache paired to the JSONL record.
+        evicted_dir = tmp_path / "evicted_fanout"
+        evicted_dir.mkdir()
+        sdk_rec = TortoiseSDK(
+            db_path=str(evicted_dir / "c1_fanout_empty.db"),
+            event_log_path=str(tmp_path / "c1_fanout.jsonl"),
+        )
+        try:
+            monkeypatch.setattr(sdk_rec, "_truth_store_source", lambda: ("jsonl", None))
+            rec_after = sdk_rec._rank_options(dec_id)
+        finally:
+            sdk_rec.close()
+        assert rec_after["options"][0]["option_id"] == opt_b
+        assert len(rec_after["infeasible"]) == 1
+        assert rec_after["infeasible"][0]["option_id"] == opt_a
+
+        # Same guarantee for a multi-target waiver operator directly over [opt_a, hard_claim].
+        waiver_dec = sdk.create_entity(
+            "event", "Dual-target waiver", eventKind="decision",
+        )["node"]["id"]
+        sdk._create_operator(
+            "IMPL", waiver_dec, [opt_a, hard_claim],
+            label="approvedBy", direction="unidirectional",
+        )
+        assert sdk._rank_options(dec_id)["infeasible"] == []
+        sdk.update_knowledge(
+            waiver_dec, status="deprecated", endedAt="2026-12-19T00:00:00Z"
+        )
+        assert sdk._rank_options(dec_id)["options"][0]["option_id"] == opt_b
+        assert len(sdk._rank_options(dec_id)["infeasible"]) == 1
+    finally:
+        sdk.close()

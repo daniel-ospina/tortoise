@@ -1279,6 +1279,58 @@ def constraint_display_name(props: dict | None, fallback_id: str) -> str:
     return fallback_id
 
 
+def _waived_targets_from_impl_operator(
+    edges: list[tuple[str, int]],
+    target_ids: set[str],
+    nodes_by_id: dict[str, dict],
+    labels_by_id: dict[str, str],
+) -> set[str]:
+    """Resolve waived target ids from one live ``approvedBy``/``waivedBy`` IMPL operator.
+
+    ``create_operator("IMPL", source, targets, label="approvedBy")`` and
+    ``_file_human_approval`` place the approval/waiver authority at ``idx == 0``
+    and the approved/waived items at ``idx >= 1``.  When a target sits at
+    ``idx >= 1``, ONLY the ``idx == 0`` source endpoint authorizes its waiver —
+    sibling targets at ``idx >= 1`` never keep a waiver alive once the approval
+    decision is deprecated.  If a caller placed a target at ``idx == 0``
+    (reverse orientation), only a live approval/decision Event or Subject at
+    ``idx >= 1`` qualifies.
+    """
+    src_ids = [tgt for tgt, idx in edges if idx == 0]
+    tgt_ids = [tgt for tgt, idx in edges if idx > 0]
+    waived: set[str] = set()
+
+    def _is_live_non_op(nid: str) -> bool:
+        node = nodes_by_id.get(nid)
+        return (
+            isinstance(node, dict)
+            and not bool(node.get("is_operator"))
+            and is_live_waiver_node(node)
+        )
+
+    def _is_live_approval_authority(nid: str) -> bool:
+        if not _is_live_non_op(nid):
+            return False
+        node = nodes_by_id.get(nid) or {}
+        if node.get("eventKind") in ("decision", "humanApproval"):
+            return True
+        return labels_by_id.get(nid) == "Subject"
+
+    for t in tgt_ids:
+        if t not in target_ids:
+            continue
+        if any(src != t and _is_live_non_op(src) for src in src_ids):
+            waived.add(t)
+
+    for t in src_ids:
+        if t not in target_ids or t in waived:
+            continue
+        if any(other != t and _is_live_approval_authority(other) for other in tgt_ids):
+            waived.add(t)
+
+    return waived
+
+
 def evaluate_hard_constraint_feasibility(
     sdk,
     proj,
@@ -1443,21 +1495,19 @@ def evaluate_hard_constraint_feasibility(
                 continue
             if not is_live_waiver_node(wprops):
                 continue
-            tgts = [
-                e.get("tgt") for e in (entry.get("edges") or [])
-                if isinstance(e.get("tgt"), str) and e.get("tgt")
-            ]
-            hit_targets = [t for t in tgts if t in target_ids]
-            if not hit_targets:
-                continue
-            for t in hit_targets:
-                if any(
-                    other != t
-                    and not bool((ov_nodes.get(other) or {}).get("is_operator"))
-                    and is_live_waiver_node(ov_nodes.get(other))
-                    for other in tgts
-                ):
-                    waived_targets.add(t)
+            op_edges: list[tuple[str, int]] = []
+            for e in (entry.get("edges") or []):
+                tgt = e.get("tgt")
+                if not isinstance(tgt, str) or not tgt:
+                    continue
+                try:
+                    idx = int(e.get("idx") if e.get("idx") is not None else 1)
+                except (TypeError, ValueError):
+                    idx = 1
+                op_edges.append((tgt, idx))
+            waived_targets |= _waived_targets_from_impl_operator(
+                op_edges, target_ids, ov_nodes, ov_labels,
+            )
 
         # 2. Direct approvedBy/waivedBy edges (and any snapshot-only operator
         #    waivers not hydrated into the scenario overlay), reusing the active
@@ -1468,8 +1518,9 @@ def evaluate_hard_constraint_feasibility(
             if src_kind == "jsonl":
                 snap = sdk._journal_truth_snapshot()
                 snap_nodes = snap.get("nodes") or {}
+                snap_labels = snap.get("labels") or {}
                 snap_edges = snap.get("edges") or []
-                op_targets: dict[str, list[str]] = {}
+                op_edges_by_op: dict[str, list[tuple[str, int]]] = {}
                 for edge in snap_edges:
                     if not isinstance(edge, dict):
                         continue
@@ -1480,11 +1531,15 @@ def evaluate_hard_constraint_feasibility(
                     s_node = snap_nodes.get(s)
                     t_node = snap_nodes.get(t)
                     if rel == "IMPL" and isinstance(s_node, dict) and bool(s_node.get("is_operator")):
-                        op_targets.setdefault(s, []).append(t)
+                        try:
+                            idx = int(edge.get("idx") if edge.get("idx") is not None else 1)
+                        except (TypeError, ValueError):
+                            idx = 1
+                        op_edges_by_op.setdefault(s, []).append((t, idx))
                         continue
                     # Direct approvedBy/waivedBy edges (never match operator
                     # Point edges here; those are resolved via their approving
-                    # sibling endpoint below). Missing nodes fail closed (None -> False).
+                    # source endpoint below). Missing nodes fail closed (None -> False).
                     if rel not in WAIVER_LABELS:
                         continue
                     if (
@@ -1501,25 +1556,19 @@ def evaluate_hard_constraint_feasibility(
                         and is_live_waiver_node(s_node)
                     ):
                         waived_targets.add(t)
-                for wop_id, tgts in op_targets.items():
-                    wprops = snap_nodes.get(wop_id) or {}
+                for wop_id, op_edges in op_edges_by_op.items():
+                    wprops = snap_nodes.get(wop_id)
+                    if not isinstance(wprops, dict):
+                        continue
                     if wprops.get("op_type") != "IMPL":
                         continue
                     if wprops.get("label") not in WAIVER_LABELS:
                         continue
                     if not is_live_waiver_node(wprops):
                         continue
-                    hit_targets = [t for t in tgts if t in target_ids]
-                    if not hit_targets:
-                        continue
-                    for t in hit_targets:
-                        if any(
-                            other != t
-                            and not bool((snap_nodes.get(other) or {}).get("is_operator"))
-                            and is_live_waiver_node(snap_nodes.get(other))
-                            for other in tgts
-                        ):
-                            waived_targets.add(t)
+                    waived_targets |= _waived_targets_from_impl_operator(
+                        op_edges, target_ids, snap_nodes, snap_labels,
+                    )
             elif src_kind == "pg":
                 from collections.abc import Mapping
 
@@ -1585,16 +1634,30 @@ def evaluate_hard_constraint_feasibility(
 
         for lbl, tids in grouped.items():
             # Operator-based IMPL waivers (approvedBy / waivedBy).
+            # Anchor on the operator's source endpoint (`idx = 0`) so fan-out
+            # target siblings (`idx > 0`) never keep a waiver alive once the
+            # approval/waiver decision is deprecated.
             for row in proj.g.ro_query(
                 f"MATCH (t:{lbl}) WHERE t.id IN $ids "
                 "WITH t "
-                "MATCH (wop:Point {is_operator:true})-[:IMPL]->(t) "
+                "MATCH (wop:Point {is_operator:true})-[rt:IMPL]->(t) "
                 "WHERE wop.label IN ['approvedBy', 'waivedBy'] "
                 "  AND coalesce(wop.outdated, false) = false "
-                "WITH wop, t "
-                "MATCH (wop)-[:IMPL]->(w) "
+                "WITH wop, t, rt "
+                "MATCH (wop)-[rw:IMPL]->(w) "
                 "WHERE coalesce(w.is_operator, false) = false "
                 "  AND coalesce(w.id, w.eventId) <> t.id "
+                "  AND ("
+                "    (coalesce(rt.idx, 1) > 0 AND coalesce(rw.idx, -1) = 0) "
+                "    OR ("
+                "      coalesce(rt.idx, -1) = 0 "
+                "      AND coalesce(rw.idx, 0) > 0 "
+                "      AND ("
+                "        w.eventKind IN ['decision', 'humanApproval'] "
+                "        OR 'Subject' IN labels(w)"
+                "      )"
+                "    )"
+                "  ) "
                 "RETURN DISTINCT t.id, wop.status, coalesce(wop.outdated, false), "
                 "       w.status, coalesce(w.outdated, false), "
                 "       coalesce(w.isClosed, false), w.pipelineSlot",
