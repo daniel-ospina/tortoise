@@ -269,9 +269,9 @@ Each artifact binds itself twice, and the two bindings answer different question
 definition — in-toto's Statement itself has no build-definition field):
 
 * `provenance.probe_sha256` binds it to the **code** that produced it (gate.json:
-  `4f066693fbc1c742e36d29875f4b970af7ee12df264217cf95911f480b47a411`; quote_identity.json:
-  `b66f8a174708f855501ac02ae3e5da57dd9e7ae62fac5721cb77c2036f3dfc65`;
-  gate3_false_proposals.json: `059801e57cedc5f930999454febe7098e1ae2c3be1bcb65d7251ee8dbe02655e`), and
+  `6ee2ea3b8687829f70eef20572a499618f52f6331a920f6de6d608c8a3085585`; quote_identity.json:
+  `8059a108ad5f9dc74fdd73918c70a2325bf86a52233f23f5db42c05166ded3eb`;
+  gate3_false_proposals.json: `7a6c7ca42d173f3eea5b59ac144e5f225520d5ee7dc9d8384a8492494b124d6e`), and
 * `provenance.payload_sha256` binds it to the **numbers** it produced **and to the row cache they
   are attributed to** — sha256 over `{"artifact": <every field except provenance>,
   "rows_source": …}`, canonicalised `indent=2, sort_keys=True` (gate.json:

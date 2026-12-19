@@ -270,7 +270,6 @@ from tortoise.sdk import (
     _capture_diagnostics,  # #15541: the #15473 diagnostic, projected ONCE for both surfaces
     _capture_diagnostics_read,  # #15541: its persisted JSON text back to an object (None when absent)
     _capture_diagnostics_stored,  # #15541: its object as the JSON text the Session property holds
-    _capture_enriched_texts,  # #8488 scope 1: the enriched embeddingText (gate OFF → None)
     _capture_ep_target_ids,  # W5 Phase D (#2104): EP pass targets (minted + first-time folds)
     _capture_extraction_window,  # #6246: the shared extraction view (both lanes)
     _capture_filing_block,  # #15138: the receipt's filing-quality block, ONE home
@@ -30351,10 +30350,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # the request's re-published verdict does not reach it.
         cache_fold_denial=_capture_cache_denial,
         embed_fn=lambda texts: _capture_turn_embeddings(
-            texts, proj.required_embedding_dim),
-        # #8488 scope 1: the enriched ``embeddingText`` (owner ruling #8932),
-        # kept in parity with ``sdk.capture_session`` (the ONE shared writer).
-        enrich_fn=_capture_enriched_texts)
+            texts, proj.required_embedding_dim))
     _turn_texts = _capture_write["turn_texts"]
     _capture_redactions = _capture_write["redacted_total"]
 

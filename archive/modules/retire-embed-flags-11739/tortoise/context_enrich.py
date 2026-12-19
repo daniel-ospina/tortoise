@@ -1,3 +1,25 @@
+# Archived module `tortoise.context_enrich` — REMOVED from the product surface (#11609).
+#
+# batch:   retire-embed-flags-11739
+# reason:  Retired dead experimental TORTOISE_CONTEXT_ENRICH write-path hook (#10523/#8488)
+# source:  tortoise/context_enrich.py @ 68ac74903bec28519ce7c4777afeef2c79f2f22d
+#
+# This file IS the source of record. To restore: copy each block below back into the
+# file named in ITS OWN `verbatim from <path>` banner (one symbol can span more than
+# one file), then run `uv run python tools/archive_surface.py check` (which fails
+# while `archive/` and the live surface disagree).
+#
+# ⛔ NOT part of the product: not importable from `tortoise`, not served over MCP, and
+#    not pointed at by any retired-forward name. Do not import this file.
+
+ARCHIVED_KIND = 'module'
+ARCHIVED_SYMBOL = 'tortoise.context_enrich'
+ARCHIVED_BATCH = 'retire-embed-flags-11739'
+ARCHIVED_FROM = 'tortoise/context_enrich.py'
+ARCHIVED_AT = '68ac74903bec28519ce7c4777afeef2c79f2f22d'
+
+# ── verbatim from tortoise/context_enrich.py ──
+
 """#8488 scope 1 — context-enriched turn embeddings (the half #8978 did not ship).
 
 Why this module exists. The lexical arm (Okapi BM25) landed in #8978, gated off.

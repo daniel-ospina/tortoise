@@ -9,7 +9,7 @@ is not served on the MCP surface, and no retired-forward name points at it. The 
 is kept here so a removal can be inspected and — if it was a mistake — read back.
 The mechanism and its rules: [`README.md`](README.md).
 
-**7 archived MCP tools · 106 archived SDK methods · 1 archived modules.**
+**7 archived MCP tools · 106 archived SDK methods · 3 archived modules.**
 
 ## MCP tools (7)
 
@@ -134,8 +134,10 @@ The mechanism and its rules: [`README.md`](README.md).
 | `validate_domain` | 11609-a-read-containers | retired into the reader container that absorbs its question (#11609 Phase 2, #4282 rows 3-10); the public name fails and names the container | `tortoise/sdk.py` @ `32011c4dad4b` |
 | `volunteer_context` | 12901-sdk-final | Body survives PRIVATE as `_volunteer_context`; a departure with no replacement to name (#12901 final batch, #4282 Phase 2). | `tortoise/sdk.py` @ `1231060fd2be` |
 
-## Modules (1)
+## Modules (3)
 
 | archived module | batch | reason | archived from |
 |---|---|---|---|
 | `tortoise.archived.search_legacy` | pre-mechanism-legacy-search | pre-mechanism archive: shipped importable inside the package; moved out of the product (#11609 batch 0) | `tortoise/archived/search_legacy.py` @ `4abff72cbb65` |
+| `tortoise.context_enrich` | retire-embed-flags-11739 | Retired dead experimental TORTOISE_CONTEXT_ENRICH write-path hook (#10523/#8488) | `tortoise/context_enrich.py` @ `68ac74903bec` |
+| `tortoise.embed_compose` | retire-embed-flags-11739 | Retired rejected TORTOISE_COMPOSED_EMBED_TEXT experiment — all 4 designs failed live 15,008-Point gate (#11739/#12436) | `tortoise/embed_compose.py` @ `cca42fa59991` |

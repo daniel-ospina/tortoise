@@ -379,35 +379,7 @@ def test_walk_exits_three_when_even_the_floor_misses(monkeypatch):
     assert client.limits == [4 * qp.MIN_PAGE, 2 * qp.MIN_PAGE, qp.MIN_PAGE]   # 3 rungs, no more
 
 
-# ------------------------- the reading of `quote` is the PRODUCT's reading (finding 1)
-
-def test_quote_text_mirrors_the_products_composer_reader():
-    """FAILS IF the probe's reading of `quote` drifts from `embed_compose.quote_text`.
-
-    `quote` is a declared flatten-LIST property, so a record can carry several spans. The
-    probe keeps a local MIRROR (it runs under a bare `python3`, with no project install, so
-    importing the composer would make the artifact unreproducible) and this case is what
-    makes the mirror provably a mirror rather than a second opinion.
-    """
-    from tortoise.embed_compose import quote_text as product_reader
-
-    shapes = [
-        "a verbatim source span",
-        "  padded   spans \n",
-        "",
-        "   ",
-        None,
-        0,
-        ["first span", "second span"],
-        ["first", "", "  ", "second"],
-        ("tuple", "spans"),
-        [],
-        [{"not": "text"}],
-        [123, "polyglot"],
-    ]
-    for shape in shapes:
-        assert qp._quote_text(shape) == product_reader(shape), shape
-
+# ------------------- the reading of `quote` is the flatten-list reading (finding 1)
 
 def test_has_quote_reads_a_list_valued_quote_as_quoted():
     """FAILS IF a list-valued `quote` is classified as NO quote — which under-reported the
