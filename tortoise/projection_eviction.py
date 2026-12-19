@@ -1381,9 +1381,11 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
     if strict:
         # #16061: resolve the whole batch in ONE UNWIND query per label instead
         # of N+1 per-candidate FalkorDB round trips (~22 ms × 250 = 5.5 s).
-        # Uniqueness, single-label, and legacy Event dual-claimant checks are
-        # enforced in Python over all returned claimants (fail-closed on any
-        # duplicate, multi-label node, mismatched eventId, or query error).
+        # Uniqueness (`size(matches) = 1`) and legacy Event dual-claimant
+        # checks are enforced INSIDE FalkorDB before RETURN so `RESULTSET_SIZE`
+        # cannot clip a duplicate key into a convincing singleton (the
+        # `_UNIQUE_NODE` invariant), with `len(matches) != 1` and
+        # `size(labels(n)) == 1` also checked in Python as defense-in-depth.
         resolved: dict[tuple[str, str], int | None] = {}
         keys_by_label: dict[str, list[str]] = {}
         for item in chosen:
@@ -1398,12 +1400,17 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
                 stmt = (
                     f"UNWIND $keys AS k MATCH (n:{quoted_label}) "
                     f"WHERE n.{quoted_prop} = k OR n.eventId = k "
-                    "RETURN k, id(n), size(labels(n)), n.id, n.eventId"
+                    "WITH k, collect(n) AS matches WHERE size(matches) = 1 "
+                    "WITH k, matches[0] AS n "
+                    "WHERE n.id = k AND coalesce(n.eventId, n.id) = k "
+                    "RETURN k, id(n), size(labels(n))"
                 )
             else:
                 stmt = (
                     f"UNWIND $keys AS k MATCH (n:{quoted_label}) "
                     f"WHERE n.{quoted_prop} = k "
+                    "WITH k, collect(n) AS matches WHERE size(matches) = 1 "
+                    "WITH k, matches[0] AS n "
                     "RETURN k, id(n), size(labels(n))"
                 )
             try:
@@ -1434,14 +1441,6 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
                 if len(row) < 3 or row[2] != 1:
                     resolved[(glabel, k)] = None
                     continue
-                if glabel == "Event":
-                    if len(row) < 5:
-                        resolved[(glabel, k)] = None
-                        continue
-                    row_id, row_ev_id = row[3], row[4]
-                    if row_id != k or (row_ev_id is not None and row_ev_id != k):
-                        resolved[(glabel, k)] = None
-                        continue
                 try:
                     resolved[(glabel, k)] = int(row[1])
                 except (TypeError, ValueError):
@@ -1460,22 +1459,10 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
             return None
         label = _quote_identifier(graph_label(item.label))
         quoted = _quote_identifier(key_prop_for(item.label))
-        # Reject ambiguous keys before probing. Filtering out multi-label
-        # nodes in WHERE would hide a duplicate beside a single-label node.
-        match = f"n.{quoted} = $key"
-        projection = "RETURN id(n) LIMIT 1"
-        if strict:
-            projection = _UNIQUE_NODE
-            if candidate.population == "Event":
-                # A legacy meeting can share its id with another Event.
-                # Count all claimants before testing the sole survivor.
-                match = f"({match} OR n.eventId = $key)"
-                projection += "WHERE n.id = $key AND coalesce(n.eventId, n.id) = $key "
-            projection += "RETURN id(n), size(labels(n))"
         try:
             result = _graph_query(
                 graph,
-                f"MATCH (n:{label}) WHERE {match} {projection}",
+                f"MATCH (n:{label}) WHERE n.{quoted} = $key RETURN id(n) LIMIT 1",
                 {"key": candidate.key},
             )
         except Exception:
@@ -1484,7 +1471,7 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
                 item.label, item.key, exc_info=True)
             return None
         rows = getattr(result, "result_set", None) or []
-        if len(rows) != 1 or (strict and rows[0][1:] != [1]):
+        if len(rows) != 1:
             return None
         try:
             return int(rows[0][0])

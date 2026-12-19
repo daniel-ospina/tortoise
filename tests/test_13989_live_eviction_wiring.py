@@ -172,10 +172,7 @@ class _FakeGraph:
             rows = []
             for node_id, (label, key) in self._ids().items():
                 if f":{label}" in statement and key in req_keys:
-                    if label == "Event":
-                        rows.append([key, node_id, 1, key, key])
-                    else:
-                        rows.append([key, node_id, 1])
+                    rows.append([key, node_id, 1])
             _R.result_set = rows
             return _R()
         if "RETURN id(n)" in statement:
@@ -2962,14 +2959,19 @@ def test_open_record_probe_prefetch_batches_per_label_and_honors_holds(monkeypat
         assert probe.read(cands[4]) is True
         assert probe.read(cands[5]) is False
 
-        # SQL error inside prefetch clears cache and re-raises fail-closed.
-        monkeypatch.setattr(
-            record_serve, "read_nodes_batch",
-            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("sql boom")),
-        )
+        # Mid-batch SQL error across a 2-label batch (Point succeeds & populates
+        # cache, Source raises) MUST clear the partial cache and re-raise.
+        def _mid_batch_error(conn, *, org_id, graph_id, label, keys,
+                             cur=None, fold_lifecycle=True):
+            if label == "Point":
+                return {"p_ok": {"id": "p_ok"}}
+            raise RuntimeError("sql boom")
+
+        monkeypatch.setattr(record_serve, "read_nodes_batch", _mid_batch_error)
         with pytest.raises(RuntimeError, match="sql boom"):
-            probe.read.prefetch([cands[0]])
-        # Cache was cleared, so reading now falls through to read_node (which raises).
+            probe.read.prefetch([cands[0], cands[2]])
+        # Partial Point entry from label 1 was cleared, so reading now falls
+        # through to read_node (which raises).
         with pytest.raises(AssertionError, match="single-row read_node"):
             probe.read(cands[0])
     finally:
@@ -3028,10 +3030,12 @@ def test_make_room_skips_held_prefix_without_resolving_and_batch_resolves_tail(
     assert sorted(graph.deleted) == sorted(evictable_events)
     assert prefetched_batches == [6, 4]
     # Zero resolver queries for the 6 held Points; exactly ONE batched UNWIND
-    # resolver query for all 4 servable Events.
+    # resolver query for all 4 servable Events with in-DB uniqueness & eventId check.
     resolver_queries = [s for s in graph.statements if "RETURN k, id(n)" in s or "RETURN id(n)" in s]
     assert len(resolver_queries) == 1
     assert "UNWIND $keys AS k" in resolver_queries[0]
+    assert "WITH k, collect(n) AS matches WHERE size(matches) = 1" in resolver_queries[0]
+    assert "WHERE n.id = k AND coalesce(n.eventId, n.id) = k" in resolver_queries[0]
     assert ":Event" in resolver_queries[0]
 
 
