@@ -48,7 +48,8 @@ real `rebuild_all`) and pins the RECORD half where it can be pinned without a
 database: the PLAN the record emits for a descriptor. The row-count facts are
 measured against real Postgres by `supabase/tests/pglite/validate.mjs` cases
 13-19 (moves to the successor, filed under the descriptor's label — Point,
-Object, **Event by its `eventId`** and **Source by its url**; the no-self-edge
+Object, **Event by its `eventId`** and **Source by its `id`** (url legacy
+fallback); the no-self-edge
 `delete_only` DELETE; and an unknown label is a NO-MOVE, never
 delete-without-insert) — a pytest leg cannot assert a row count, and a plan-text
 assertion cannot see one.
@@ -162,7 +163,7 @@ def test_a_supersede_MOVES_the_edge_and_the_journal_rebuild_agrees(
 
 @pytest.mark.parametrize("rel", FAMILY)
 def test_a_SOURCE_targeted_edge_MOVES_and_both_routes_agree(edge_sdk, rel):
-    """A `:Source` target is ADDRESSED — by its `url` — not "unaddressable".
+    """A `:Source` target is ADDRESSED — by its `id` — not "unaddressable".
 
     The P1 this pins (review, measured): `create_edge(rel, point, <source url>)`
     type-checks nothing, so the shape is producible; the emission then read "not
@@ -211,7 +212,7 @@ def test_a_SOURCE_targeted_edge_MOVES_and_both_routes_agree(edge_sdk, rel):
         rebuilt.rebuild_all(str(tmp_path), confirm_destructive=True)
         assert _edges(rebuilt, rel) == live, (
             f"{rel} -> Source: the journal rebuild disagrees with the live graph "
-            "— the url-keyed descriptor is what carries the move")
+            "— the id-keyed descriptor is what carries the move")
     finally:
         rebuilt.close()
 
@@ -482,21 +483,20 @@ def test_the_record_applies_the_descriptor_as_a_MOVE(rel):
 
 @pytest.mark.parametrize("label,column", [
     ("Point", "node_key"),
-    ("Object", "id"),
-    ("Subject", "id"),
+    ("Object", "node_key"),
+    ("Subject", "node_key"),
     ("Source", "node_key"),
 ])
 def test_the_target_is_resolved_by_the_labels_own_canonical_key(label, column):
     """The id-addressed arm delegates to `_endpoint_resolution` (one rule).
 
     `relation.tgt_key` is a composite FK into `node_identity`, so the endpoint
-    must be filed by the label's CANONICAL key: `Point`/`Session`/`Event` →
-    `node_key`, `Object`/`Subject` → `id` (#9881), `Source` → `node_key` (= its
-    `url`). A restated resolution here would be a second rule for the same fact.
-    ⛔ The Source case is the url arm: `node_key` ALONE, never the label's default
-    `id OR node_key` union — a descriptor keyed by a url must not be able to
-    resolve onto some Source's `id` (the `_endpoint_resolution` docstring's own
-    extractedFrom hazard).
+    must be filed by the label's CANONICAL key, which is `node_key` for every
+    label here: the schema pins `node_key = id` (#9881 Object/Subject, #15735
+    Source), so the indexed primary key answers the same identity. A restated
+    resolution here would be a second rule for the same fact.
+    ⛔ The Source case is matched on `node_key` ALONE — an exact identity match
+    with no `OR`/union that could resolve a descriptor onto another row.
     """
     sql, params = rp._structural_target_resolution(
         "o", "g", label, "wasDerivedFrom", "tp-9836", "tgt", by_id=True)
@@ -507,9 +507,8 @@ def test_the_target_is_resolved_by_the_labels_own_canonical_key(label, column):
     assert sql.count("%s") == 3
     if label == "Source":
         # ONE key predicate, and it is `node_key` (org + graph + key = 3 binds).
-        # The label's DEFAULT match is `id = %s OR node_key = %s` — 4 binds and an
-        # `OR` — which would let a url-keyed descriptor resolve onto some
-        # Source's `id` row.
+        # The Source descriptor is matched on `node_key` alone — an exact
+        # identity match with no `OR`/union.
         assert sql.count(" = %s") == 3, sql
         assert " OR " not in sql, sql
         assert "node_key = %s" in sql, sql
@@ -591,8 +590,9 @@ def test_the_record_mirrors_the_folds_own_rel_set_and_labels():
     assert rp._ID_ADDRESSED_STRUCTURAL_RELS == ID_ADDRESSED_STRUCTURAL_RELS
     assert rp._ID_ADDRESSED_TARGET_ADDRESSING == ID_ADDRESSED_TARGET_ADDRESSING
     # The fold's id SWEEP is still the four epistemic labels — a `:Source` is
-    # addressed on the repoint route by its url, not by the `DirectEdgeCreated`
-    # sweep, so widening the repoint vocabulary must not widen this set.
+    # addressed on the repoint route by its `id` (matched on `node_key` since
+    # #15735), not by the `DirectEdgeCreated` sweep, so widening the repoint
+    # vocabulary must not widen this set.
     assert frozenset(
         {"Point", "Subject", "Object", "Event"}) == RECORD_ADDRESSABLE_EDGE_LABELS
     assert set(ID_ADDRESSED_TARGET_ADDRESSING) == (
@@ -655,8 +655,10 @@ def test_id_addressed_target_picks_the_labels_own_key():
     # unaddressable on this route until `_heal_event_identity` has rewritten it
     # — SKIP, never a descriptor keyed on a property the record does not key on.
     assert id_addressed_target(["Event"], {"eventId": "cand"}) is None
-    # A `:Source` is addressed by its url — NOT declined (review P1: "not
-    # addressable by id" is not "not addressable").
+    # A `:Source` is addressed by its `id` (with a `url` fallback for a
+    # pre-#15735 node) — NOT declined (review P1: "not addressable by id" is
+    # not "not addressable").
+    assert id_addressed_target(["Source"], {"id": "s1", "url": "u"}) == ("Source", "s1")
     assert id_addressed_target(["Source"], {"url": "u"}) == ("Source", "u")
     # An epistemic label wins over a co-resident Source label, in the fold's own
     # order — the same first-wins rule the 2a-DIRECT transfer applies.
@@ -674,14 +676,15 @@ def test_the_identity_property_is_the_labels_CANONICAL_one():
     disagreed with the tree's canonical identity tables would put one descriptor
     on two different nodes. Pinned to the two existing authorities rather than
     restated from memory: the fold's `_CANONICAL_ENTITY_ID_PROPS` (every label
-    → `id` except `Source` → `url`) and the record's own Event key
-    (`NODE_TABLES['event']` keys on `id` since #15734, which `node_key` mirrors
-    under `chk_event_node_key_is_contract_key`).
+    → `id`, including `Source` since #15702 slice 2 / #15735) and the record's
+    own Event key (`NODE_TABLES['event']` keys on `id` since #15734, which
+    `node_key` mirrors under `chk_event_node_key_is_contract_key`).
 
     ⛔ The map is a SUPERSET of `RECORD_ADDRESSABLE_EDGE_LABELS`, not equal to it:
-    `:Source` is addressable HERE (by its url, which is its `node_key`) and is
-    deliberately outside that set, which answers a different question (which
-    labels pass-2b's `DirectEdgeCreated` sweep can probe by `id`).
+    `:Source` is addressable HERE (by its `id`, matched on `node_key` since
+    #15735) and is deliberately outside that set, which answers a different
+    question (which labels pass-2b's `DirectEdgeCreated` sweep can probe by
+    `id`).
     """
     from tortoise.projection import _CANONICAL_ENTITY_ID_PROPS
 
@@ -690,7 +693,7 @@ def test_the_identity_property_is_the_labels_CANONICAL_one():
     assert set(ID_ADDRESSED_TARGET_ADDRESSING) - RECORD_ADDRESSABLE_EDGE_LABELS == {"Source"}
     for label, prop in ID_ADDRESSED_TARGET_ADDRESSING.items():
         if label == "Source":
-            continue  # not an epistemic node; its identity is its url, not `id`
+            continue  # not an epistemic node; its own addressing is pinned by #15735
         assert prop == canonical[label], (
             f"{label} is addressed by {prop!r} here and by {canonical[label]!r} in "
             "the fold's own identity table — one of the two replay routes would "

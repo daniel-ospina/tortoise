@@ -515,9 +515,9 @@ def test_9881_a_rename_moves_the_name_and_never_the_objects_key():
         "the rename moved the row's KEY. Under the id key a rename is a patch; a "
         "key move would have to cascade `node_identity` and every incident "
         "`relation` endpoint, which is exactly the migration #9881 removes")
-    # Matched by the stable id, and the name spelling is still accepted (a
-    # structural edge's descriptor names an Object by NAME — §1.3).
-    assert "id = %s" in sql, sql
+    # Matched by the stable id on the indexed `node_key` column: the schema
+    # pins `node_key = id` (#9881) and indexes the primary key (#16860).
+    assert "node_key = %s" in sql, sql
 
     # TWO incarnations, ONE name. This is what a name-keyed row could not do, and
     # it is the whole point of moving the key: the second rename targets a
@@ -780,8 +780,8 @@ def _everything_records() -> list[dict[str, Any]]:
     leg can hold, which is what made the tenancy legs' "the WHOLE plan" claim
     wider than their fixture. It is narrower than "every shape the builders can
     emit": an `EntityLinked` whose endpoint is a `Source` (the
-    `(id = %s OR node_key = %s)` resolve) is still unrepresented here — checked
-    by hand against `_tenant_bindings` and mapped correctly, but not pinned.
+    `node_key = %s` resolve) is still unrepresented here — checked by hand
+    against `_tenant_bindings` and mapped correctly, but not pinned.
     """
     records: list[dict[str, Any]] = [
         {"type": t, "ts": "2026-10-12T00:00:00Z", **payload}
@@ -2062,12 +2062,15 @@ def test_source_object_id_is_record_only_never_an_event_prop():
         "the Source reference target leaked into the event row")
 
 
-def test_entity_mutated_state_ops_match_the_entity_id_column_not_node_key():
-    """Object/Subject `node_key` is `name`; the record identity is `id`.
+def test_entity_mutated_state_ops_match_the_entity_id_via_indexed_node_key():
+    """Object/Subject `node_key` IS `id` (schema CHECK since #9881).
 
     The graph fold matches an `EntityMutated` by `_ENTITY_ID_PROP[label]`
-    (`id` for Object/Subject), so a `node_key = id` predicate silently updates
-    0 rows — the exact silent skip Interface A forbids.
+    (`id` for Object/Subject). The schema pins `node_key = id` and `node_key`
+    leads the `(org_id, graph_id, node_key)` primary key, so matching
+    `node_key` updates the same row the fold addresses while using the PK
+    index; matching the unindexed `id` column would full-scan
+    `public.object` (#16860).
     """
     for label, table, ident in (("Subject", "subject", "sub1"),
                                 ("Object", "object", "o1")):
@@ -2082,7 +2085,7 @@ def test_entity_mutated_state_ops_match_the_entity_id_column_not_node_key():
         assert sql.startswith(f"UPDATE public.{table}")
         predicate = (sql.split(" WHERE ", 1)[1]
                      .replace("org_id = %s", "").replace("graph_id = %s", ""))
-        assert "id = %s" in predicate and "node_key" not in predicate, sql
+        assert "node_key = %s" in predicate and "id = %s" not in predicate, sql
         assert ident in params
         assert "superseded_by" in sql and "next" in params
         # `status` is the projection-owned cache and must stay out.
@@ -2106,7 +2109,7 @@ def test_entity_mutated_state_ops_match_the_entity_id_column_not_node_key():
         delete_predicate = (node_delete.sql.split(" WHERE ", 1)[1]
                             .replace("org_id = %s", "")
                             .replace("graph_id = %s", ""))
-        assert "id = %s" in delete_predicate and "node_key" not in delete_predicate
+        assert "node_key = %s" in delete_predicate and "id = %s" not in delete_predicate
         assert ident in node_delete.params
 
 
@@ -2814,9 +2817,10 @@ def test_a_hard_delete_cascades_the_identity_and_incident_relations():
     (`ON DELETE CASCADE`), so removing the identity row IS the edge removal. A
     bare node `DELETE` left the identity parent and every incident relation
     alive: the record kept `IMPL(op1 -> p2)` after `p2` was gone, while the fold
-    did not. The record identity for Object/Subject is the `id` column, not
-    `node_key`, so the identity key is resolved from the node row before it is
-    removed — which is why the identity delete is emitted FIRST.
+    did not. The record matches Object/Subject on indexed `node_key` (the
+    schema pins `node_key = id` since #9881), and the identity key is resolved
+    from the node row before it is removed — which is why the identity delete
+    is emitted FIRST.
     """
     statements = rp.mutations_for(
         {"type": "EntityMutated", "ts": "T", "id": "p2", "label": "Point",
@@ -2842,8 +2846,9 @@ def test_a_hard_delete_cascades_the_identity_and_incident_relations():
     ), identity.sql
     assert identity.params == ("o", "g", "Point", "o", "g", "p2")
     assert statements[1].sql.startswith("DELETE FROM public.point")
-    # The identity cascade works for a name-keyed Object too (delete matched by
-    # `id`, while `node_key` is the name the relation FKs into).
+    # The identity cascade works for an Object too: the schema pins
+    # `node_key = id` (#9881), so the delete matches the journal id on the
+    # indexed `node_key`.
     obj = rp.mutations_for(
         {"type": "EntityMutated", "ts": "T", "id": "o1", "label": "Object",
          "op": "delete"},
@@ -2851,7 +2856,8 @@ def test_a_hard_delete_cascades_the_identity_and_incident_relations():
     )
     assert obj[0].sql.startswith("DELETE FROM public.node_identity")
     assert "node_key IN (SELECT node_key FROM public.object" in obj[0].sql
-    assert "id = %s" in obj[0].sql and "node_key = %s" not in obj[0].sql
+    assert "node_key = %s" in obj[0].sql
+    assert not re.search(r"(?<![A-Za-z0-9_])id = %s", obj[0].sql), obj[0].sql
 
 
 def test_session_deleted_removes_the_agent_session_source_stub():
@@ -2886,18 +2892,17 @@ def test_session_deleted_removes_the_agent_session_source_stub():
 # ════════════════════════════════════════════════════════════════════════════
 
 
-def test_entity_linked_endpoint_resolves_to_the_name_keyed_object():
-    """An `Object` endpoint is addressed by `id` but KEYED by `name`.
+def test_entity_linked_endpoint_resolves_the_objects_canonical_key():
+    """An `Object` endpoint is addressed by `id` and resolved on `node_key`.
 
     The fold matches `MATCH (t:Object {id:$tid})`
     (`_fold_entity_linked_reason`) and the producer emits the graph `id`
-    (`sdk.py::link_entity(proj,"Point",pid,o.id)`), while
-    `relation.tgt_key` is a composite FK into `node_identity`, whose Object key
-    is `name`. Writing the raw journal id attached the edge to a PHANTOM
-    `Object/o1` — and the hard-delete cascade, which resolves the id to the
-    name-keyed row, could never remove it. The endpoint's key must therefore be
-    RESOLVED from the projection's own object row, and no identity row may be
-    minted for the raw id.
+    (`sdk.py::link_entity(proj,"Point",pid,o.id)`), while `relation.tgt_key`
+    is a composite FK into `node_identity`. The schema pins `node_key = id`
+    (`chk_object_node_key_is_contract_key`) and indexes
+    `(org_id, graph_id, node_key)` as the primary key, so the endpoint's key
+    must be RESOLVED from the projection's own object row on `node_key`, and no
+    identity row may be minted for the raw id.
     """
     statements = rp.mutations_for(
         {"type": "EntityLinked", "ts": "T", "id": "p1",
@@ -2920,7 +2925,7 @@ def test_entity_linked_endpoint_resolves_to_the_name_keyed_object():
         "src.node_key, %s, tgt.node_key, %s, %s FROM (SELECT node_key FROM "
         "public.point WHERE org_id = %s AND graph_id = %s AND node_key = %s) "
         "src, (SELECT node_key FROM public.object WHERE org_id = %s AND "
-        "graph_id = %s AND id = %s) tgt ON CONFLICT (org_id, graph_id, "
+        "graph_id = %s AND node_key = %s) tgt ON CONFLICT (org_id, graph_id, "
         "rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO UPDATE "
         "SET props = EXCLUDED.props"
     ), insert.sql
@@ -2965,11 +2970,11 @@ def test_entity_linked_with_an_absent_endpoint_lands_no_edge_and_no_identity():
 def test_the_edge_endpoint_key_and_the_delete_cascade_agree():
     """The link's `tgt_key` and the delete's identity key must be ONE row.
 
-    The hard delete resolves the node's canonical key from its `id` before the
-    cascade; the link must resolve the same row. If the link wrote the raw
-    journal id while the delete removed the name-keyed identity, the edge
-    outlived the object — `Object/o1` was never a `node_identity` row the
-    delete could cascade. Both statements read `public.object` by `id`.
+    The hard delete resolves the node's canonical key from its journal id
+    before the cascade; the link must resolve the same row. Both statements
+    read `public.object` by `node_key` — the schema pins `node_key = id`
+    (#9881), so the identity key and the journal id name one row on the
+    indexed primary key (#16860).
     """
     link = rp.mutations_for(
         {"type": "EntityLinked", "ts": "T", "id": "p1",
@@ -3161,10 +3166,10 @@ def test_a_present_but_unusable_source_url_is_refused_not_silently_repaired():
     fired on a *present* but unusable `url`, the row was keyed from `id` while
     its props still carried the unusable `url` — so the emitted statement said
     `node_key = 'd1'` and `url = ''`/`NULL`, which the schema's own
-    `chk_source_node_key_is_contract_key` (`url IS NOT NULL AND node_key = url`)
-    refuses AFTER the `node_identity` insert has already run inside the caller's
-    transaction. The module's rule is to fail where the record is known
-    (#9200 review, P2).
+    `chk_source_node_key_is_contract_key` (`id IS NOT NULL AND url IS NOT NULL
+    AND node_key = id`, #15735) refuses AFTER the `node_identity` insert has
+    already run inside the caller's transaction. The module's rule is to fail
+    where the record is known (#9200 review, P2).
     """
     # ⛔ #15735 review (P0) — `None` is NOT in this list any more, and that is a
     # MEASUREMENT, not a concession: `EventAPI.add_document` and every `tortoise
@@ -4244,12 +4249,13 @@ def test_the_input_endpoint_resolves_each_labels_canonical_key():
         # `node_key` — the fold's `s.id` probe is `_ENTITY_MATCH_COLUMNS`' call.
         "SELECT 'Point' AS node_label, id AS node_key, 0 AS pref "
         "FROM public.point WHERE org_id = %s AND graph_id = %s AND node_key = %s",
-        # Subject/Object: matched on the graph id, keyed on `id` too — the name
-        # is a mutable column since #9881, never an identity.
+        # Subject/Object: matched on the graph id via indexed `node_key` (the
+        # schema pins `node_key = id`), keyed on `id` too — the name is a
+        # mutable column since #9881, never an identity.
         "SELECT 'Subject' AS node_label, id AS node_key, 1 AS pref "
-        "FROM public.subject WHERE org_id = %s AND graph_id = %s AND id = %s",
+        "FROM public.subject WHERE org_id = %s AND graph_id = %s AND node_key = %s",
         "SELECT 'Object' AS node_label, id AS node_key, 2 AS pref "
-        "FROM public.object WHERE org_id = %s AND graph_id = %s AND id = %s",
+        "FROM public.object WHERE org_id = %s AND graph_id = %s AND node_key = %s",
         # Event: keyed on `id` and matched on the SAME column since #15734 (the
         # schema pins `node_key = id`, and the record fills `id` for every
         # producer shape — `test_the_event_endpoint_matches_a_column_the_record_
