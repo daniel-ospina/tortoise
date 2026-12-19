@@ -2595,10 +2595,11 @@ def enforce_allowances(
             unchanged — this changes WHERE the cap binds, not whether it is
             reported.
 
-        schedule_bg_eviction: optional non-blocking trigger (#15576) invoked in
-            the ``warn_at <= used < refuse_at`` band on an ``evictable_by_policy``
-            dimension. It schedules an out-of-band drain below the cap so bursts
-            do not reach the refusal stop; it never blocks the write and any
+        schedule_bg_eviction: optional non-blocking trigger (#15576, #16061)
+            invoked on an ``evictable_by_policy`` dimension whenever usage is in
+            the ``warn_at <= used < refuse_at`` band OR remains ``>= refuse_at``
+            after the bounded synchronous ``make_room`` pass. It schedules an
+            out-of-band drain below the cap without blocking the write; any
             fault is contained here. ``None`` (the default) is today's behaviour.
 
     Raises:
@@ -2845,18 +2846,21 @@ def _enforce_each_dimension(
             # AN ESTIMATE WARNS BEFORE IT REFUSES (see ``CapBand``). The write
             # still proceeds and reads are untouched.
             _warn_at_cap(dim, org_id, used, allowance, refuse_at)
-            if dim.evictable_by_policy and schedule_bg_eviction is not None:
-                # #15576: above the cap but below the stop, schedule an
-                # out-of-band drain. The write never blocks on it and a fault
-                # in the scheduler cannot become a refusal.
-                try:
-                    schedule_bg_eviction(
-                        dim, org_id, allowance, refuse_at, used)
-                except Exception:
-                    _logger.warning(
-                        "background eviction scheduling failed "
-                        "(dimension=%s team=%s used=%s) — write proceeds",
-                        dim.dimension, org_id, used, exc_info=True)
+        if (dim.evictable_by_policy and schedule_bg_eviction is not None
+                and (used >= refuse_at
+                     or (band.refuse_at != 1.0 and used >= warn_at))):
+            # #15576 / #16061: schedule an out-of-band drain whenever usage is
+            # above the warning band OR remains above the refusal stop after
+            # the bounded synchronous make-room pass. The write never blocks on
+            # it and a fault in the scheduler cannot become a refusal.
+            try:
+                schedule_bg_eviction(
+                    dim, org_id, allowance, refuse_at, used)
+            except Exception:
+                _logger.warning(
+                    "background eviction scheduling failed "
+                    "(dimension=%s team=%s used=%s) — continuing allowance check",
+                    dim.dimension, org_id, used, exc_info=True)
         if used >= refuse_at:
             note = f" ({reading.note})" if reading.note else ""
             if band.refuse_at == 1.0:
