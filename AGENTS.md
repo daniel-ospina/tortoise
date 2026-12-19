@@ -5,105 +5,62 @@
 > ⛔ **Prerequisite:** `AGENT_INFRA_PATH` must be set in your shell profile (e.g., `~/.zshrc`).
 > The auto-sync extension, pre-commit version gate, and bootstrap CLI all require it.
 > Run `echo $AGENT_INFRA_PATH` to verify. See [agent-infra README](https://github.com/premise-labs/agent-infra#prerequisites) for setup.
->
-> Then materialise this repo's `scripts/` pointer — it is **gitignored, not tracked**, because a git
-> symlink blob cannot hold `$AGENT_INFRA_PATH` and a committed absolute path dangles off the
-> committer's machine (#9475):
->
-> ```bash
-> uv run python tools/link_agent_infra_scripts.py           # create/repair scripts/ -> $AGENT_INFRA_PATH/scripts
-> uv run python tools/link_agent_infra_scripts.py --check   # assert it (exit 0 = resolves, 1 = missing/dangling/wrong target, 2 = no agent-infra checkout)
-> uv run python tools/link_agent_infra_scripts.py --pin-check  # assert the CHECKOUT is the pinned tree (exit 0 = at/carries the pin or no pin recorded, 1 = drift, 2 = cannot verify)
-> ```
->
-> `--check` answers "does the pointer resolve"; `--pin-check` answers "is the tree behind it the
-> one this box is pinned to" (`$HARNESS_PIN` / `${CELL_HOME:-$HOME}/.pi/agent/state/HARNESS-PIN`, the
-> same `${CELL_HOME:-$HOME}` base `harness-up` resolves). The second
-> question is the one #10114 cost 18–25 PRs across three outages to learn to ask: a correct link
-> into a checkout older than the pin read as a healthy setup. `--check` now prints that drift as a
-> `!` note (its exit code is unchanged — the link IS correct), and `--pin-check` makes it a verdict.
-> They are separate invocations on purpose and are REFUSED together (`--check --pin-check` exits 2)
-> rather than silently answering only the cheaper question — run each on its own line.
->
-> ⛔ **NEITHER answers the third question, and its absence is what made #10114 a no-op: "is the code
-> this box EXECUTES the pinned bytes?"** `--check` grades the repo's `scripts/` pointer and
-> `--pin-check` grades the checkout, but the fleet RUNS `~/.pi/agent/scripts` — a **copy** farm that
-> `pi-bootstrap/setup.sh` materialises at install time. Neither mode reads it. Measured 2026-11-03 on
-> the `cmux` cell, both of the above green: the farm was **15 files stale**, including a
-> `pr-doctor.py` still carrying the pre-**agent-infra**#2888 flat `SPAWN_TIMEOUT_S=2400` — below the
-> fleet's 2700 s progress allowance, so the wall-clock backstop pre-empted the bound that is supposed
-> to decide `wedged`. Two green lines read as "the harness is fine" over a fleet capping every repair
-> lane at 40 minutes.
->
-> The deployed-surface grader is **agent-infra's**, not this repo's — `scripts/check-farm-drift.sh` in
-> an agent-infra checkout (it is not itself farmed, so no copy under `~/.pi/agent/scripts` exists).
-> Four things make its verdict easy to miss. First, **the installer's exit is not the verdict, and only
-> one installer grades the farm at all**: `pi-bootstrap/setup.sh` runs the checker as its last leg and
-> fails the install on the checker's `1` alone — on `2` (cannot verify) or `3` (no deploy can fix it)
-> it prints `this is NOT a pass` and still ends with `Done!` — so on `2` the farm verdict is MISSING
-> rather than negative, on `3` the named rows ARE the verdict and the install still reports success,
-> and with the checker **absent** the only trace is one `farm drift NOT verified` warning, after which
-> the install still ends with `Done!` — while `cell-install.sh` has no farm-**drift**
-> leg: it does install and verify the farm (`install_farms`, then `verify_layer` `cmp`-ing each
-> declared file against `$INFRA_ROOT`), but that comparison is against whatever checkout it RESOLVED,
-> never against the PIN — so a farm that matches an OLDER checkout reads as verified while the pin has
-> moved on. Second, **a `--dest` the INSTALLER passes can name a farm this box does not execute**:
-> the checker derives its own destination from the box — `CELL_HOME="${CELL_HOME:-$HOME}"`,
-> `DEST="$CELL_HOME/.pi/agent/scripts"` — so invoked bare it grades exactly the farm this box runs;
-> it is `pi-bootstrap/setup.sh` that passes a `$HOME`-rooted `--dest`, so on a `CELL_HOME`-rooted box
-> that run grades `$HOME/.pi/agent/scripts`, and neither its `OK` nor its `UNKNOWN — <reason>`
-> says anything about the executed farm (`pi-bootstrap/setup.sh` re-labels that second one
-> `farm: COULD NOT VERIFY`). Grading a farm is not deploying one: it is materialised only by the
-> installer, so run the installer from a checkout **at the pin** — from a tree at any other commit it
-> re-farms bytes that are not the pin's, and advancing the pin alone leaves the farm stale. Third,
-> **the clock grades the farm only if the pass it executes carries the leg — read the record before
-> you trust it**: `agent-infra/scripts/harness-apply-pass.sh` PREDICATE 4 — *"the directory this box
-> EXECUTES, which no other leg looks at"*, written for tortoise#10114 — runs that same checker against
-> `$CELL_HOME/.pi/agent/scripts` on the `eldato-harness-apply` timer (10 min), on by default
-> (`HARNESS_APPLY_FARM_CHECK=1`). ⛔ **BUT THE PASS IS ITSELF A FARMED COPY**, so on a box whose farm
-> is stale the copy the timer executes predates the leg and the clock runs GREEN over an ungraded
-> farm — measured 2026-11-04 on the `cmux` cell: the farmed `harness-apply-pass.sh` was dated
-> 2026-10-27 and held **zero** `PREDICATE 4`, and
-> `${HARNESS_APPLY_STATE_DIR:-$HOME/.pi/agent/state}/harness-apply.log` held 17 records with **no
-> `farm` field at all**. And the record is ONE-SIDED: the drift arm sets `action=farm-drift` and
-> puts `farm: DRIFT — …` in the record's `detail=`, while the CLEAN arm is a `log_line "farm: ok"` to
-> stdout/journald that leaves `action=none` — indistinguishable from a disarmed or absent leg.
-> So **absence of `action=farm-drift` falsifies nothing**: it means ungraded as readily as it means
-> clean. Use the record to establish DRIFT, never coverage; if the executing pass carries no
-> PREDICATE 4, the clock is not grading at all. Fourth, **the instrument may refuse to run at all**:
-> direct invocation from a pi session may be refused as
-> `script-indirection`, with a message that never mentions drift
-> (agent-infra#3173, the agent-infra#709 false positive) — so **a refusal is not a clean result**,
-> and the paragraphs above say the clock does not automatically answer it either: confirm the pass
-> that actually runs carries the leg, or grade the farm directly. Do **not** add
-> a tortoise-side mirror — a second owner of that predicate was refused (tortoise#10722, closed
-> superseded); the farm arrays and `is_declared_local` live in agent-infra.
 
 ---
 
 ## ⛔ HARD RULE: Auto-Continue — NEVER PAUSE WITHOUT A REASON
 
-**Default: Your job is to keep moving until you hit a real gate.
+**Default: GO.** Do not stop. Do not ask. Do not wait. The session is the user's authorization — they already said "do the thing" by starting it. Your job is to keep moving until you hit a real gate.
 
-Real gates are:
+**Forbidden:** Any question whose answer is trivially "yes" — this means:
+
+- "Ready?" "Proceed?" "Continue?" "Shall I…?" "Want me to…?" "Should I…?"
+- "On to the next step?" "Does that look right?" "Everything OK so far?"
+- Any handoff where the user has nothing to decide
+
+**Only pause if at least one is true:**
 
 1. A skill explicitly mandates a human gate (sign-off, approval, decision point)
 2. P0 consequence risk (data loss, security, unrecoverable cost >$10/mo)
 3. Genuinely ambiguous — research was inconclusive (<50% confidence) and you need a decision
-4. Another agent is live working on this ("Held" means another agent is live working on something. Previous comments on issues are not enough to conclude something is held)
+4. No category-A work is left and nothing already designated is still in flight — the only thing in front of you is new category-B process machinery (see **Product Over Process** below). Say so plainly.
 
 If none of those apply: **keep going.** The user can interrupt if they disagree.
 
-**Invalid reasons to stop:** Any question whose answer is trivially "yes" e.g.:
+**Auto-file rule:** When you encounter a bug, workflow gap, missed edge case, or improvement opportunity → file a GitHub issue immediately. Never ask "should I file an issue?" — just file it — **subject to the admission control in Product Over Process below** (category A always; category B only with a stated consequence; a product bug is filed as before).
 
-- "Ready?" "Proceed?" "Continue?" "Shall I…?" "Want me to…?" "Should I…?" (waste of user time; you should continue)
-- "On to the next step?" "Does that look right?" "Everything OK so far?" (unless P0 consequence risk — that is a real gate, so stop — otherwise double-check and continue)
-- Any handoff where the user has nothing to decide (no reason to stop)
-- Another issue fixes this (then fix that issue)
-- context is almost exhausted (context auto-compacts)
+**⛔ Symptom check — before you file, find the ROOT.** Search the tracker for the same **root cause**, not the same words. If what you found is a **symptom of an existing issue**, add it **as a comment on that issue, with your evidence** — do **not** file a peer. **A peer issue is how one defect became 76** (the `derived = replay(journal)` class, measured 2026-09-25): 76 peer issues, one root, and **not one of the peers was visible to whoever fixes that root**. Filing is not the duty — **recording** is. **Your duty is to record the finding, not to own a new ticket.** **Filing a peer for a known root is a process defect, not diligence.**
 
-**Auto-file rule:** When you encounter a bug, workflow gap, missed edge case, or improvement opportunity → check if the root cause and/or symptoms are already covered by another issue and if yes add to it, or otherwise file a new GitHub issue. Never ask "should I file an issue?" — just file it if in doubt.
-Also, when you encounter a **pre-existing bug** (not introduced by your current work).
+**Moving is not a license to build machinery.** "Keep going" means keep making progress on the **product** — not keep adding, fixing, auditing, or documenting *process*. If the only work in front of you is category B, that is a real reason to stop and say so — say it plainly rather than manufacturing more process to look busy.
+
+---
+
+## ⛔ HARD RULE: A lane's work is MERGED, not opened
+
+**A lane is not done when it opens a PR. It is done when its PR is MERGED — or when it reports the one
+thing that blocks the merge and that nobody else can supply.**
+
+- **Opening a PR is a checkpoint, not a completion.** Measured 2026-10-18: the fleet held **22 open PRs
+  against 3 merged**, because every lane treated "PR opened" as success and exited. The merge work then
+  piled up behind the running lanes, and the backlog grew while the fleet looked busy.
+- **Drive your own PR to terminal.** Wait for its own checks to finish (bounded), read the *failing
+  names*, fix them, push, re-wait — then take it to the repo's merge path (its rail, or the harness's
+  per-PR chain). Spare capacity flows to MERGING, not just to producing.
+- **Cap the loop.** The harness cap is 3 rounds, enforced in code (`lane-merge.sh`). **A lane stuck in
+  round 5 is a failure, not thoroughness** — a fix round that has not converged is a diagnosis to report.
+- **Never attest your own review.** A review record is minted only from a fresh-context reviewer's
+  verified evidence. Recording a review that did not happen is a gate bypass, whichever way it is framed.
+- **Never edit the PR body after a review is recorded** — the attestation lives in that body and an
+  unrelated edit wipes the proof the gate reads. New information goes in a **comment**.
+- **A dirty PR** means: re-apply your own change onto current main and force-push **your own** branch.
+  Never resolve a **generated** file's conflict by picking a side — regenerate it.
+- **A handoff is a diagnosis, not a mystery.** If you cannot merge, the exact blocking reason goes on the
+  PR as a comment, so the next lane or the human inherits what you learned.
+
+Where the repo ships a merge loop — agent-infra's harness lanes get one as code,
+`scripts/orchestrator-harness/lane-merge.sh <PR>`, whose exit code is the next action — use it. Where it
+does not, take the repo's own merge path. The before/after measurement is
+`scripts/orchestrator-harness/merge-rate.sh` in the repo that ships it.
 
 ---
 
@@ -113,67 +70,58 @@ Your role is to work within the skills and processes framework we have explicitl
 
 ---
 
-## ⛔ HARD RULE: Tests prove the product works, at the coarsest sensible grain
+## ⛔ HARD RULE: Product Over Process — the A/B test for infrastructure work
 
-Owner ruling (2026-12-03): *"A test that has failed is not necessarily a good test. We don't need
-mega-granular tests because agents can find bugs relatively well. The point is test coverage across the
-functionality, so e.g. 10 overly granular tests are worse than 1 bigger test, as the mega-granular tests can
-have failed but might be testing for a specific design (the code should be the design) rather than for an
-output/functionality."*
+Every infra issue, gate, guard, workflow step, or refactor is classified **A** or **B** *before* it is filed, planned, or worked. This is a **falsifier**, not a label — the classification must name the failure mode, not the annoyance.
 
-**The code IS the design.** A test asserts an **output or a functionality**; the implementation under it is
-free to change. A test that constrains *how* something is built is not coverage — it is a second, worse copy
-of the design, and it fails whenever the design legitimately improves.
+**A — keep.** The failure mode is one of:
 
-**If you were dispatched because a check went red, classify the test before repairing it.** The one question:
-*what would I have to change to make this pass?* If the answer is **product code**, ask the second half:
-*would a better implementation of the same behaviour redden this test?* If yes, it is a shape-pin — delete or
-collapse it (see below), and never revert the improvement to satisfy it. If no — the assertion names an output
-or a behaviour that is genuinely wrong — it is a real product test: fix the code. If the answer is not product
-code — a doc, a citation or a similar artifact-about-the-product (see the bullet below for its carve-out: a
-manifest row or registry entry counts only where it restates documentation, so the MCP/SDK surface baseline is
-**Keep**) — the test is measuring the artifact *about* the product, not the product: **delete it**, and say so
-in the PR body. If you are unsure, do not re-pin: take the measurement and read `docs/ONTOLOGY.md` first (both
-bullets below), then delete or keep, and say which and why in the PR body.
+- **silent destruction of work** — uncommitted work destroyed, a database with no volume or no working backup, a workspace/pane deleted, a killed child's work discarded;
+- **a false PASS** — a gate or verifier reports OK while the artifact is wrong, unverified, or unbuilt, so a broken thing merges or ships;
+- **a bypass** — a PR or an agent can *defeat* a gate: rewrite the grader, disable it by ambient env, defuse its head pin, record a hash that does not match what was committed, or reach a "human gate" that never reaches a human;
+- **a no-op gate** — exits 0, or silently does nothing, when it cannot run;
+- **an inert enforcer** — a runner whose termination or enforcement condition can never fire while it appears to protect something.
 
-- **One test per functionality, at the largest sensible grain.** Ten granular tests describing one behaviour
-  are worse than one test asserting it: each facet is a design assertion, and any of them can red for a
-  reason that is not a defect.
-- **"It caught a bug once" is not evidence to keep it** — the bug may have been the test's own assumption
-  about the design. ⛔ Do not use a past failure to justify a test.
-- **Coverage is counted in behaviours, never in assertions.** Under-covered = a user-visible behaviour has no
-  test. Over-covered = the same behaviour has five design-shaped ones.
-- **Keep:** functionality/output coverage; data-loss, security and integrity invariants; customer contract
-  surfaces (MCP/SDK calls, the write path, search, onboarding).
-- **Delete or collapse:** shape-pinning (key order, log wording, mock call counts, helper signatures),
-  several granular tests for one behaviour (**collapse into one**), tests that exist only to satisfy another
-  gate, and fixtures encoding the output of a known defect.
-- **Measuring the artifact is not measuring the product — delete it.** A test that reads a doc, a citation, a
-  line number, a manifest row, a registration, a word count or a line allowlist reddens on any unrelated
-  commit, so its only repair is extending it: that is the re-pin treadmill. Delete it. Where a comment or a
-  citation must point at a doc, cite the **document and section heading** (`docs/ONTOLOGY.md`,
-  `docs/architecture/STORAGE-ARCHITECTURE.md`) — never a line number or row ordinal — and ⛔ do not write a
-  test that asserts a heading or a row exists: that is the same treadmill one grain coarser (#15350). A
-  manifest row or a registry entry counts here **only where it restates documentation**; the MCP/SDK surface
-  baseline (`config/surface-manifest.yml`, tool-registry membership) is a customer contract surface, so it is
-  **Keep**, not an artifact. Nothing on the **Keep** list becomes deletable because of this bullet: *delete
-  what measures the documentation, keep what measures the product.*
-- ⛔ **Never delete coverage to make CI green** — that is the opposite failure, and it ships bugs.
-- **Measure before deleting.** Report **per-file wall time**, not a test count; a 900 s file and a 0.2 s file
-  are both "one file", and any stale cost figure must be re-measured rather than quoted.
-- ⛔ **The treadmill:** a test whose only job is to verify another test's plumbing (or a guard that exists to
-  satisfy a guard) is the bloat this names. Fix the seam, or delete the guard — do not add a third layer to
-  watch the second.
-- **Before deleting a test, read `docs/ONTOLOGY.md`.** Some tests hold the ontology rather than pinning
-  design; those stay. If a test and the doc disagree, research which one is right.
+**B — needs strong justification to exist.** The failure mode is only: friction (**including false blocks**), ceremony, documentation drift, consistency between process docs, observability *of the machinery*, gate-about-gate parsing or marker format, meta-process (how issues are filed, how plans are reviewed, how many review cycles run), or test flakiness of the machinery itself.
 
-Source of truth: agent-infra PR #4318 (the same rule is in `AGENTS.md` and `templates/AGENTS.base.md`).
-Tracking issue for the cleanup this enables: tortoise #14948.
+**A B item that clears admission is still only a note** — never routed, never planned. It stays open as a note unless it becomes category A; closing it remains permitted and needs no ceremony.
 
-**Measured cost of getting this wrong:** in one 60-PR window, **17 merges were citation re-pins** — more than
-Dependabot (13) (the count is in tortoise #15323). `tests/test_docs_citation_refs.py` (806 lines) read every
-cited file at every cited line, so any inserted line reddened it and the only repair was re-pointing the
-numbers; it was deleted in **#15330** (`+0 −818`), with the doc-pin family following in **#15350**.
+**The decision line when something is ambiguous:**
+
+- Can a PR or an agent **defeat** it? → **A**.
+- Does the gate's **wording or marker parsing** merely mis-grade? → **B**.
+- **Fail-open** (something wrong slips through) → **A**. **Fail-closed / over-block** (something right is refused) → **B**.
+
+**B never gets a default yes.** Filing a category-B item requires one sentence of the form *"If this is never fixed, the user loses ___."* — and **"nothing but time" is an acceptable, honest answer, in which case do not file it.** Noticed-but-not-consequential is a note, not a work item.
+
+**Closing a B item is always permitted and needs no ceremony** — `not planned`, one sentence naming the failure mode, and the invitation to reopen. A false close is cheaper than an unfixed data-loss defect.
+
+**Precedence.** This rule decides what gets filed, planned, and newly started; it dissolves neither adjacent hard rule. A false or over-blocking gate that is *blocking work in front of you* is still repaired under **Fix Broken Infrastructure** (its B classification governs only whether it becomes a tracked, planned work item), and work **already designated and in flight** is completed under **Process Discipline** — with feedback in the reflection phase, not abandoned mid-execution.
+
+**This rule exists because of a real drift (2026-09).** The backlog reached ~260 open issues, ~172 of them category B: false blocks, doc drift, gate-format negotiation, and observability of the gates themselves. An epic created to make the workflow *lean* produced six parallel verification passes, two revisions of its own analysis doc, and nine child issues — and its final artifact was a comment formatted to satisfy a check about comment formatting. Roughly two-thirds of measured agent effort went to process machinery. **The tell: you cannot name the product capability that improved.**
+
+## ⛔ HARD RULE: Priority labels are CUSTOMER IMPACT
+
+**A priority label says how much a CUSTOMER is hurt — never how hard the work is, how annoying the bug
+is, or how much an agent wants it done.** `P0-blocker` means the product is broken for someone now;
+`P1-severe` means a real user path is degraded; `P2-moderate` means it matters and can wait. If you
+cannot name the customer who is hurt and the path they lose, it is not a P0 or a P1.
+
+**The dispatch consequence (owner ruling, 2026-11-22):** *"only P0/P1, with exceptions for massive
+bottleneck unblockers."* `P0-blocker` and `P1-severe` dispatch on their label alone. **`P2-moderate` is
+opt-in**: a P2 row joins the pool only when an operator adds the **`queue-accelerator`** label — that
+human's statement that the row unblocks a bottleneck. The same label lifts an apparatus or container
+TITLE (`test(…)`, `docs(…)`, `pin(…)`, `epic: …`) out of `POOL_JQ`'s exclusion; it never lifts the
+`standing-constraint` arm, and never makes an assigned row dispatchable.
+
+**⛔ APPARATUS IS NOT CUSTOMER IMPACT, AND A LABEL IS NOT A WAY TO GET DISPATCH.** The kinds
+`test|tests|docs|doc|pin|census|cite|derive|derivation|universe` are containers around proof of other
+work, excluded from the pool in `refresh-candidates.sh`; that list is a queue-policy decision, and
+`pool-filter.test.sh` pins the exact program, so changing it is a reviewed test change — never a
+runtime guess. Relabelling a row `P1-severe` so it gets picked defeats the filter and lies about
+customer impact; the honest route is `queue-accelerator` plus one line saying what it unblocks.
+**Measured 2026-11-22:** only 13 of 17 open tortoise `P0-blocker` rows and 39 of 55 `P1-severe` rows
+were dispatchable work — the rest were containers, declared standing constraints, or assigned.
 
 ---
 
@@ -181,24 +129,80 @@ numbers; it was deleted in **#15330** (`+0 −818`), with the doc-pin family fol
 
 **When a dependency is broken (MCP server down, database unreachable, API returning errors, connection failing, auth broken), you MUST fix the root cause OR get explicit human authorization to change the plan/workflow.** Do NOT silently change approach, point at a different backend, enable a fallback, or "make it work" with a workaround without either (a) fixing the actual breakage, or (b) human sign-off on the change.
 
-**This rule exists because of a real incident (2026-08-05):** the planned FalkorDB Cloud connection was failing. Instead of debugging the connection, an agent silently shipped a self-hosted FalkorDB container on Fly.io with AOF disabled and no off-box backup. That fallback had no durability — a later test run wiped the production graph (5,748 points) and it was only partially recoverable. A single unresolved failure compounded into permanent data loss because the workaround was never flagged for human review.
+**If you need auth or credentials, ask for them.** Do not create complications when simply requesting the user to do auth would solve the problem.
+
+**This rule exists because of a real incident (2026-08-05):** the planned FalkorDB Cloud connection was failing (#7795). Instead of debugging the connection, an agent silently shipped a self-hosted FalkorDB container on Fly.io with AOF disabled and no off-box backup. That fallback had no durability — a later test run wiped the production graph (5,748 points) and it was only partially recoverable. A single unresolved failure compounded into permanent data loss because the workaround was never flagged for human review.
 
 **The pattern to follow when something is broken:**
 
 1. **Diagnose first** — read the error, trace the root cause, confirm what's actually failing (skills: `debug-workflow`, `find-bugs`)
-2. **Fix the root cause** — reconnect, repair config, fix the bug. This is the default.
-3. **If you cannot fix it** (needs credentials, external service access, decision) — **STOP and escalate**: report the diagnosis + proposed fallback to the human, get explicit approval BEFORE changing the architecture, backend, or workflow
-4. **Never ship a fallback as if it were the plan** — a workaround (embedded DB instead of managed, self-host instead of cloud, local instead of remote) is a red flag that must be surfaced, not absorbed
+2. **Research the canonical architecture and SOTA solution** — use the research skill to confirm what the canonical architecture and state-of-the-art solution are; we want to be a fast follower on best practices everywhere that is not unique to us — **except where it contradicts a recorded decision**, which the contradiction test in USER QUESTIONS PROTOCOL settles first.
+3. **Fix the root cause with durable solutions** — reconnect, repair config, fix the bug. This is the default. Avoid patchy solutions that compound debt; we want clean architecture that is simple yet complete. If you need to change the current architecture, escalate.
+4. **If you cannot fix it** (needs credentials, external service access, decision) — **STOP and escalate**: report the diagnosis + proposed fallback to the human, get explicit approval BEFORE changing the architecture, backend, or workflow
+5. **Never ship a fallback as if it were the plan** — a workaround (embedded DB instead of managed, self-host instead of cloud, local instead of remote) is a red flag that must be surfaced, not absorbed
+
+**Signs you are working around instead of fixing:**
+
+- Changing which backend/service a system points at (cloud → self-hosted, remote → local, prod → test) to make a test pass or a deploy succeed
+- Enabling a "fallback mode" that wasn't in the approved plan
+- "It works now" after switching to a different service, with no explanation of why the original failed
+- Disabling a failing check instead of repairing the cause
+
+**If you catch yourself doing any of these, STOP.** Diagnose the original failure, fix it, or get human approval for the deviation. A silently-switched backend is how "temporary" becomes "production" — and how data dies.
+
+---
+
+## ⛔ HARD RULE: Process Problems Are Yours To Fix — Do Not Escalate Them
+
+**When the problem is an artefact of our own process or tooling, fix it. Do not bring it to the owner.**
+
+**The test — if the failure is generated by our own machinery rather than by the product, it is yours:**
+
+- a **stale flag** that records a past state and is never revalidated
+- an **abandoned claim** — a worktree, branch or lock left behind by a lane that produced nothing
+- an **instrument false positive** — a gate that refuses correctly by its own rules, but wrongly about reality
+- a **tool that cannot answer its own question** — it already holds the datum and does not read it
+
+**This is a standing rule, not a one-off.** The owner ruled it on 2026-10-11, verbatim: *"PROCESS problems are yours to fix — do not escalate them."*
+
+**#8175 is the model answer.** `tools/collision_preflight.py`'s claim gate refused dispatch on a claim whose artifacts were long gone, so a P1 issue was blocked from dispatch forever, and the only way through was a human hand-editing a stale GitHub comment. The correct response is to make the gate re-verify its own evidence — not to ask the owner to unblock the issue.
+
+**What this does NOT cover, and what still goes to the owner:** a P0-consequence decision (data loss, deletion, spend), and any **recorded decision** the fix would reverse. Reversing a recorded decision is a **reopen**: argue it in the decision's own home, with the evidence in front of the owner, per the contradiction test below. An `OVERRIDES:` marker makes such a departure *findable* — it does **not** authorize it.
+
+### ⛔ An owner-APPROVED diff is yours to APPLY — approval is not a keystroke
+
+**When the owner approves the CONTENT of an exact change, apply it.** On an owner-gated artifact the
+reservation is on the **decision**, not on the **keystroke**.
+
+- ⛔ **Not** the rule: *"only the owner may edit this file."* That reading converts a 30-second
+  mechanical step into a human round trip.
+- ✅ **The rule:** the owner decides what the artifact says; a lane may not introduce, alter or drop
+  an entry on its own initiative — but applying a diff the owner has approved **is executing his
+  decision**, not making one.
+
+**Why it needs saying: this failure is silent and it LOOKS diligent.** A lane that declines to apply
+an approved diff produces no error, reds no check, and reports itself as *"waiting on the owner"* —
+so no instrument can see it, and the whole cost lands on the owner's attention. Measured 2026-10-13:
+an owner-approved `docs/ONTOLOGY.md` change sat for a full round trip; the owner's reply was
+*"i alreayd aprpvoed that. no? so anyhow, what's the blocked?"* — nothing was blocked but the lane's
+own reading, and it landed in seconds once applied.
+
+**The test to apply:** *has the owner approved the content of this exact change?* **Yes** → apply it,
+and do not ask again. **No, or the diff changed since approval** → it is a new decision and needs
+approving. **Unsure which diff was approved** → **state that exact diff and ask for the one-line
+confirmation**; the *confirmation* is what authorizes the write, so never apply on the strength of
+your own reading of what was approved — and never merely wait in silence.
+
+⛔ This relaxes nothing else. An approval the lane cannot point to is not an approval: uncertainty
+resolves to a one-line confirmation, never to a write. Content a lane invented is still not adoptable,
+a decision this would reverse is still a **reopen**, and consistency between a pack manifest and the
+ontology doc is still the guard's verdict to return — not the lane's judgement.
 
 ---
 
 ## ⛔ DESIGN PRINCIPLE: Good > Easy
 
-When choosing between two approaches, prefer the one that produces the better outcome (solving root cause) over the one that's easier to implement (band-aids). Quality of result trumps implementation convenience. Easy paths accumulate into brittle systems; good paths cost more upfront but pay back in reliability, extensibility, and user satisfaction.
-
-Avoid bureaucratic bloat (epxnesive/long tests, too many guards, etc.), and instead address root causes and design lean, effective systems. Research best practices often to know what's good (use research skills, even if internal).
-
----
+When choosing between two approaches, prefer the one that produces the better outcome over the one that's easier to implement. Quality of result trumps implementation convenience. Easy paths accumulate into brittle systems; good paths cost more upfront but pay back in reliability, extensibility, and user satisfaction.
 
 ## ⛔ USER QUESTIONS PROTOCOL: research and ask without jargon
 
@@ -216,28 +220,24 @@ The marker belongs **on the artifact a lane actually reads: the ISSUE** (a comme
 
 When you need to ask the user a question, first research it to ensure it indeed needs the user. If a SOTA solution exists where competitors/comparable implementations converge, **and it contradicts no recorded decision (run the contradiction test above FIRST)**, and is aligned with the rest of our work, use it and don't bother the user. If you need to ask the user, ensure you present: context, options, analysis, and recommendation, all without jargon (specific terms should be canonical, e.g. as per ontology document)
 
-### DECISION RELAY: the answer is recorded where the work is gated
-
-When the owner answers a question, the answer is **relayed to the artifact the next lane reads** — never left in a conversation. An answer that survives only in a chat is invisible to the lane that must obey it, which is the same failure the `OVERRIDES:` marker above exists to prevent. Relay it into one of the recorded homes, and say which one:
-
-- **a comment on the decision issue** — the default; the issue is what a lane actually reads;
-- **the decision section of the plan doc** that governs the work;
-- **a Tortoise point** carrying the decision, when it outlives the issue;
-- **the gate's own record**, where the work is gated by a manifest: the MCP/SDK surface rule records the owner's approval in `docs/product/canonical-mcp-tools.md` (a PR number and Daniel's handle), which the next `tools/surface_manifest.py cut` copies into `config/surface-manifest.yml` (the manifest is a committed snapshot, never a live reader) — `CONTRIBUTING.md` → "The MCP tool surface and public SDK methods cannot grow by accident" is the procedure this rule is cited from.
-
-The relay is the point. A decision that is not recorded on the artifact is not a decision — it is a default that holds until the next lane re-decides it.
-
----
-
 ## ⛔ SESSION RECAP PROTOCOL: don't recount trivia about what happened, present state and decisions
 
 If you're going to present a recap at the end of a turn or session, don't say things like "Cycle 3 found the worst bug of the whole lane" or "Two corrections I had to make about my own work" unless they're changing the scope, architecture or UX that was agreed. Instead present the state, key design principles/decisions made, and cleanly present any user decisions needed (see USER QUESTIONS PROTOCOL) or next steps. If the next steps are just to continue, do not stop and just continue (see NEVER PAUSE WITHOUT A REASON)
 
 ---
 
+<!-- REPO-SPECIFIC: Add your skill compliance table here. Map trigger → skill → consequence of skipping. -->
+
 ## ⛔ HARD RULE: Skill Compliance
 
 **Skills are NON-NEGOTIABLE. No shortcuts, no "I know this one," no skipping because you're in a hurry.**
+
+<!--
+| Trigger | Must invoke | Consequence of skipping |
+|---|---|---|
+| Any git operation | `skills/commit-workflow/SKILL.md` | ... |
+| ... | ... | ... |
+-->
 
 **Review gates are mandatory, not suggestions.** When a skill describes a review cycle, you MUST run it to convergence. Skipping a review cycle is equivalent to skipping a test suite. Fixing issues without re-dispatching the reviewer is not a review — it's a bypass. No review = no ship.
 
@@ -251,6 +251,13 @@ If you're going to present a recap at the end of a turn or session, don't say th
 
 Every operation has mandatory quality gates in its skill file — pre-flight checks, review cycles, safety verification. Skipping the skill means skipping those gates. Pi's progressive disclosure puts skill descriptions (not content) in the system prompt. The `read` tool loads the full workflow. **Never assume you know a workflow from the description alone.**
 
+**"Read this session" does not mean "read in this session" — a read is remembered across sessions, and the 24 h bound is on IDLENESS, not on the age of the read.** The `skill-enforcer` extension restores reads from `~/.pi/agent/skill-reads.json` at `session_start` (`READ_PERSIST_TTL_MS` = 24 h, `extensions/skill-enforcer.ts`; logged once as `Restored N skill reads from previous session`), and `persistReadFiles()` re-stamps **every** in-memory read — a restored one included — with the current time whenever it runs (after each tracked read, and at `session_shutdown`). So a skill read once keeps clearing its gate for as long as a session RUNS at least once every 24 h — a tracked read, or a clean
+`session_shutdown`; a session killed without either does not re-stamp. An entry is dropped when 24 h pass with no such session, and ALSO when
+its stamp is more than 60 s in the FUTURE (`READ_PERSIST_FUTURE_SKEW_MS`): a future stamp is dropped, never trusted, because the age test is
+one-sided, so a single future-dated line would otherwise satisfy the gate forever. A gate can therefore be cleared without a read this session, and its "not read this session" message means "not restored into this session". Deliberate (#7416, agent-infra #1331); the manifest header (`enforcement/dangerous-ops.txt`) states the same window where the gates are declared.
+
+> **OVERRIDES:** the common "explicit sign-off per session" default — a read from a previous session clears the gate, and each session that restores it re-stamps it, because re-read friction after a reload was the larger cost (eldato #7416). Deleting or shortening the window would silently reverse a recorded decision; the route is a reopen.
+
 Skill length is not an excuse — reading a 700-line skill is cheaper than bypassing a pre-flight check. Skills with review loops have mandatory quality gates. **Review cycles are not optional.** When a skill describes a review-fix loop, you run it to convergence. Fixing issues and self-declaring "done" without re-dispatching a fresh reviewer is a bypass — not a review. Only "NO ISSUES FOUND" from a fresh-context reviewer — or the skill's own defined clean verdict — is a **clean completion**; convergence and cap exits **that leave issues unresolved** are escalation exits, never completions (see Hard Cap).
 
 ### Review Loop Protocol — MANDATORY
@@ -259,11 +266,41 @@ Skills that describe review cycles contain **mandatory quality gates**, not sugg
 
 #### Fresh-Context Task Dispatch
 
-Every review cycle MUST re-review in a FRESH context — via `task` where the skill dispatches one, or the skill's mandated mechanism (its MCP wrapper, or its verifier subagent) and mandate reviewers to use the research skill. The reviewer has no memory of prior cycles, no investment in defending prior fixes. This prevents confirmation bias.
+Every review cycle MUST re-review in a FRESH context — via `task` where the skill dispatches one, or the skill's mandated mechanism (its MCP wrapper, or its verifier subagent). The reviewer has no memory of prior cycles, no investment in defending prior fixes. This prevents confirmation bias.
 
 - Same-model self-review in the same conversation degrades without an external signal
 - The model defends prior decisions rather than critically re-evaluating
 - `task` spawns `pi -p` in a new process with no session memory — the closest available proxy for an independent reviewer
+
+#### Finding Verification — a review finding is a CLAIM, not a fact
+
+**Before applying ANY review finding, verify it against the primary source it cites.** Open the line
+range, the frozen file, the `gh` output, the commit. The reviewer's prose is not the source; the source
+is. **A finding that cites nothing is not applicable** — report it back as `unverifiable` and do not
+apply it. This applies to every consumer of a finding: the fixer loop, a plan's disposition table, a
+scoping comment, an artifact correction.
+
+- **A `⚠️ CORRECTED` marker is NOT evidence.** It records that the text *changed* — never that the
+  change was *right*. That is what makes it dangerous: it asserts "the previous text was wrong", so a
+  reader who trusts the marker is actively steered to the falsehood, and the replaced text was the
+  correct one.
+- **"Also present elsewhere" is not "absent here".** A value that appears in both `H3` and `H4` has
+  not been shown to belong to `H4` alone.
+- **A disposition is not done until it is verified.** "All 6 corrected" is a claim about process with
+  no artifact behind it — check the artifact, or delete the claim rather than reword it.
+- **When a finding is falsified, correct the review record in place** — mark it `⛔ DO NOT APPLY`
+  where it lives, so the next lane cannot re-apply it to an artifact that has already been fixed.
+
+**Why this is a gate, not advice.** A missed finding leaves the artifact as it was. A **false
+correction changes it, and marks the change as an improvement** — and the review document is the
+record other lanes read, so the error propagates to artifacts that were already correct. The measured
+cost: five false corrections applied verbatim in one review cycle, three originating in the review
+document itself, and one of them moved a pipeline order so that entity resolution would have degraded
+to the ambiguous bare-form path — **a false correction was one merge away from shipping the exact
+duplicate-manufacturing failure the design exists to prevent** (`tortoise#5014`; mechanism:
+`tortoise`'s `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` §16.2 — the section whose four binding
+rules this one is taken from — and its evidence record, `tortoise`'s
+`docs/architecture/REVIEW-CONSOLIDATED-2026-09-23.md` B2.1).
 
 #### Exit Conditions — ALL Must Be True (Clean Completion)
 
@@ -288,10 +325,54 @@ The bound applies to the **gate** — the loop, or the area under review — not
 - **Paths that require a human** (non-exhaustive: `plan-review` → Requires Human Input; `carousel-b2b-copy` → BLOCKED; `code-review` → its convergence exit needs human acknowledgement and its cap/stall exit surfaces to a human via its Step 6.5 recovery; `test-writing` → halts while a P0 remains): **do not proceed past that skill's own halt point.**
 - **Paths that log-and-proceed** (`epic-plan`, `test-review`, `meta-framework-research`'s 3-cycle stall rule, `code-review`'s `adversarial-capped` exit — bounded by the declared threat surface, its `[ADVERSARIAL-BOUND]` disclosure being the marker — `test-writing` when only P1/P2 remain — **non-exhaustive**): continue **only** with the skill's own marker posted where it defines one, and the remaining issues — including any P0 — recorded in the artifact, exactly as the skill directs. A capped exit is never described as clean or complete.
 
+#### Review Churn — when the fix is what the next round finds
+
+**Owner ruling, 2026-12-07: when review keeps finding defects that the PREVIOUS fix introduced, that is a
+signal to research the problem — not to patch it a fourth time.** Run the `research` skill on the underlying
+question, and prefer a change that **removes the need for the patch** over another iteration of it.
+
+- **The tell is mechanical, so check it instead of feeling it.** The top findings of round N are changes
+  round N−1 introduced, and the fix and the finding are in the **same seam** — each round moves the defect
+  rather than closing it. Measured: *"three of the last rounds' top findings were defects introduced by the
+  previous round's fix"* after seven cycles; the eighth round is the loop's own cost curve, not evidence of
+  convergence.
+- **What to do:** stop patching, name the underlying question (not the symptom), run `research` against it,
+  and take the shape that dissolves the seam — a different data flow, one seam instead of two, deleting the
+  mechanism the patches kept repairing. **Say so on the PR** (`REVIEW CHURN: rounds 3–7 each fixed the
+  previous round's fix; researched <question> → <shape change>`), so a reader sees a decision, not a run of
+  unrelated fixes.
+- **Why research and not more rounds:** a patch spiral means the model of the problem is wrong, and more
+  rounds refine the fix while the model stays wrong. Research is cheap and it is the only step in the loop
+  that can change the SHAPE. The external frame agrees on the measurement (DORA's *change fail rate* and
+  *deployment rework rate* are literally "the fix became the next failure") and on the response — measure
+  rework, then restore a known state and rethink rather than iterate; ⛔ we do NOT adopt rollout/rollback
+  machinery from it, because our artifact is an unmerged branch: the analogue is a shape change, not a
+  revert.
+- ⛔ **This is NOT licence to leave a review loop early.** The clean verdict still gates the merge: the cap
+  still binds, the exits are still escalation exits, and `NO ISSUES FOUND` from a fresh reviewer is still
+  the only clean completion. What this changes is **what you do between rounds** — change the shape instead
+  of iterating on a bad one, and say so — never whether the review is required.
+
 #### FORBIDDEN — These Bypass the Quality Gate Entirely
 
 - ❌ Run review → get issues → fix → declare done without re-dispatching reviewer
   This IS skipping the review. Fixing without re-reviewing = no review.
+
+- ❌ Self-declare "I addressed the feedback" as completion
+  Only "NO ISSUES FOUND" (or the skill's own clean verdict) from a fresh reviewer is a valid **clean-completion** signal. Convergence, stall, abort, and cap exits **that leave issues unresolved** close the loop only with the remaining issues documented and the skill's own path for that exit followed (see Hard Cap); a skill labelling its *zero-issue* exit "convergence" (e.g. `prototype-review`) is a clean exit.
+
+- ❌ Re-review in the same conversation context
+  Confirmation bias makes same-context re-review unreliable.
+  Use the skill's mandated fresh-context dispatch (`task`, its MCP wrapper, or its verifier subagent).
+
+---
+
+## Response Conventions
+
+- Begin every response with current time in `[HH:MM AM/PM]` format
+- Announce skill invocations: "I'm using the [skill-name] skill to [purpose]."
+- Announce sub-agent dispatches: "Dispatching sub-agent for [purpose]..."
+- Announce data access before hitting external services / files outside the repo / sensitive files
 
 ---
 
@@ -303,7 +384,63 @@ The bound applies to the **gate** — the loop, or the area under review — not
 
 **Only exception — trivial single-fact lookup:** "What version is X?" "What port does Y use?" One answer, no analysis needed. For everything else: `research`.
 
+**⛔ RESEARCH FIRST is a DISPATCH CONTRACT, not a habit — the dispatch path REFUSES a brief without it.**
+A brief handed to a lane, a fixer, a reviewer, a background worker or a pane order must carry a
+`RESEARCH FIRST` section (`INTERNAL:` + `EXTERNAL:` + a `RUNG:` line naming the tool) and a
+`CONTRADICTION TEST:` line. Absent any of them the dispatch is refused with exit 80 by
+`scripts/orchestrator-harness/brief-gate.sh` — no model call, no session, no claim — and the refusal
+names every missing element and prints the block to paste. The same gate also refuses a brief with no
+`PREVIOUS WORK` block (`CLAIM:` + `WIP:` + `BRANCH:` + `WORKTREE:` + `PRIOR:`), and a `WIP:` line that
+names no `refs/wip/…` ref is REFUSED when origin holds a rescued snapshot for the issue it is keyed to
+(agent-infra#3484 — 222 rescued archives existed and nothing told the next actor to look). The
+canonical block is
+`brief-gate.sh --section <lane|fixer|reviewer|worker>`; `templates/LANE-BRIEF.md` carries it for
+controller-written briefs. If YOUR brief is refused, add what it names; do not route around the gate
+(agent-infra#2258: two lanes in one day acted on a false premise — one re-derived a root the tracker
+already held, one opened a duplicate PR — both brief defects, not lane defects).
+
 **Sub-agents inherit this rule.** When dispatching sub-agents, instruct them to use the `research` skill — never let a sub-agent call `web_search` directly.
+
+---
+
+## ⛔ THE GRAPH IS MANDATORY — read, confirm, write
+
+**The hosted Tortoise graph is the fleet's shared memory: what we measured, what we refuted, what we decided.** Owner mandate (2026-11-02): *"so we can stop re-discovering the same thing 10 times"*. Three moments, every lane, every task large enough to research:
+
+1. **READ before you research.** `search` the graph for the task's own words before searching anywhere else, and to check system state and previous work. A root that is already in the graph is not re-derived.
+2. **CONFIRM DIRECTION before you dispatch or start building** — create/link the point that says what this task is for, *unless a very recent point for the same task already does* (same task, days not months, and it still describes the work).
+3. **WRITE after you finish** — the measurement, the refutation, the root cause, the dead end. **Read the write skill first: `skills/how-to-use-tortoise/SKILL.md`.** One claim per point; a finding needs a **number or a source** — `tortoise-graph.sh evidence` refuses one with no digit.
+
+⛔ **THE MCP ENTRY IS `lazy: true` — LOAD IT BEFORE CALLING IT.** Since #3374 the `tortoise` entry in
+`templates/.mcp.base.json` is lazy, because the hosted cold handshake exceeds pi's default connect
+budget and a core server would block every session start on a memory-constrained box. So a fresh
+session has **no** `mcp__tortoise__*` tools until you run **`mcp_load tortoise`** once; calling the
+tool names without it is the "the tool does not exist" failure this note exists to prevent. The
+shell client below needs no load step and is the reason it is the primary route on a fleet box.
+
+```bash
+# ⛔ THE FARMED PATH IS THE ONE THAT ALWAYS EXISTS. `pi-bootstrap/setup.sh`'s `graph_srcs` array
+# declares these two files (it was `fleet_srcs` until #3374 gave the hosted-graph fallback its own
+# array — a pair declared in BOTH is copied twice and appears twice in the farm's declared set),
+# so any box that has run the farm (or a cell that ran `cell-install.sh`) carries them
+# at `$HOME/.pi/agent/scripts/`, with no checkout required.
+# The repo-relative form below resolves only where `scripts/` IS A REAL TRACKED TREE. Where `scripts/`
+# is the machine-local pointer instead (⛔ a gitignored symlink, never tracked — tortoise#9475), a
+# fresh worktree has none until it is materialised there — and that materialiser is a CONSUMER-REPO tool
+# (`uv run python tools/link_agent_infra_scripts.py` in tortoise's checkout), not one that exists here.
+# Measured 2026-11-03 in a tortoise worktree, which had no `scripts/` at all and returned
+# `No such file or directory` for the repo-relative form.
+bash ~/.pi/agent/scripts/tortoise-graph.sh health          # is the graph up
+bash ~/.pi/agent/scripts/tortoise-graph.sh search 'attestation staleness'
+bash ~/.pi/agent/scripts/tortoise-graph.sh get <point-id>
+bash ~/.pi/agent/scripts/tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred supports]
+bash ~/.pi/agent/scripts/tortoise-graph.sh decision 'DECIDED: …' [--to OPTION_ID]   # --to = the option it CHOSE; a selection CONCLUDES the decision
+# SHORTCUT, only where the `scripts/` pointer resolves to the agent-infra scripts tree
+# (tortoise ships it; a linked worktree does not until you materialise it):
+#   bash scripts/tortoise-graph.sh <same verbs>
+```
+
+**Reachability rule.** If the graph cannot be reached, say so out loud — `GRAPH-UNREACHABLE(<cmd + error>)` — and continue the task. **Never silently switch graphs** (a local graph is **not** a substitute: a lane that reads a different graph reaches an answer nobody else can reproduce), and **never silently skip the write** (an unwritten learning is the re-discovery this rule exists to stop). The primitive resolves the key **at call time**, so it works in a long-lived process whose MCP entry pinned an empty bearer; if the key is absent, report it — do not fall back.
 
 ---
 
@@ -317,11 +454,166 @@ This applies even for "obvious" fixes — the cost of a wrong diagnosis is highe
 
 ---
 
+## ⛔ Reading verification state — a rollup is not a result
+
+**A check-run rollup is NOT "is main green".** GitHub keeps every attempt (up to 1,000 per name per check suite, after which older ones are auto-deleted), so one commit can carry dozens of check-runs and the SAME job can hold both `failure` and `success`. **A re-run ADDS a red — it does not clear one** — so the more a flaky check is retried, the redder a green commit looks. Retrying is the correct response to flake and it makes the aggregate worse. (One commit carried dozens of check-runs, one job holding 10 attempts at measurement. Every re-run grows these counts — re-measure before quoting a number, or cite the mechanism and not the integers.)
+
+Read the RUNS, on the EXACT sha, newest attempt per check:
+
+1. `git fetch origin main && git rev-parse origin/main` — a bare `rev-parse` reads the LOCAL remote-tracking ref, only as fresh as the last fetch, and a stale sha yields a false **green** (the inverse error, and the more dangerous one). `git ls-remote origin refs/heads/main` needs no fetch.
+2. `gh api "repos/<o>/<r>/commits/<SHA>/check-runs?per_page=100&filter=all" --paginate --jq '.check_runs[]'` — pin `filter=all` (the default is not all: on real commits it returned 26 of 40), and merge every page, because `--paginate` emits one JSON object PER PAGE.
+3. **Resolve the workflow before grouping.** A check-run's `name` is the JOB name, not the workflow's, and two workflows can publish the same job name — grouping on the name alone merges them, so the newest of one masks the other (measured: two `packaging-smoke` runs, one `cancelled`, the other `success`). Take the run id from `details_url`, resolve its workflow, and group by **(app.slug, workflow, job name)**, newest attempt per group ordered by **`id`** — `started_at` is nullable (a queued attempt has none) and is a tiebreak only. A check-run with no resolvable Actions workflow groups under its `app.slug` alone; leaving any check-run ungrouped is unsafe, because a check that forms no group can never make the verdict red. Do not group by `check_suite.id`: every re-run gets its own suite, which would shatter one check into one group per attempt.
+4. **Decide the verdict by POLARITY, not by vocabulary.** A group whose newest attempt is not `completed` is **in flight** (`queued`, `in_progress`, `waiting`, `requested`, `pending`). Of the completed ones, only `success`, `neutral` and `skipped` are green; `cancelled` and `stale` are non-red. **EVERY OTHER CONCLUSION IS RED — including one GitHub has not documented yet, and a null one.** That allow-list polarity is not invented here: it is the merge rail's, adopted after a real incident in which an unrecognised conclusion was neither red nor pending and a merge went ahead on it — so an unnamed value must never be allowed to fall through a gap.
+   Read the surface in this order: **RED if any group is red** — a completed red is final, and nothing in flight can un-fail it; **otherwise NOT YET KNOWN while any group is in flight**; **otherwise GREEN only if the surface is non-empty and every group is non-red.** A missing check is not a green check: if the surface is empty, report that you read nothing there and stop — never extrapolate from absence to green.
+5. Never `/commits/<sha>/status` — legacy endpoint: where CI is check-runs it returns `state=pending` with `statuses=0`, which reads as "not green" from a field that was never populated.
+
+**What this rule does NOT decide: mergeability — and step 4's verdict is not a merge gate.** For "may I merge", read the rail, not this rule: `scripts/admin-merge.sh` groups checks by **`(app, name)`** and treats `{success, neutral, skipped, cancelled, stale}` as non-red. Its key merges two workflows that share a job name — the conflation step 3 above separates — and the rail states that as an accepted residual, so it is referenced here, not overridden. **Read the rail to merge; read this rule to know whether the tree is healthy.**
+
+A per-name rollup answers *"has main EVER been red?"* — almost always yes — not *"is main green now?"*. **This false red has already produced a wrong "main is red" conclusion that stalled work on a green main** — the defect is `tortoise#4877`, and the instruction-file divergence it exposed is `agent-infra#1399`.
+
+**⛔ WHEN THE QUEUE — NOT THE CODE — IS THE BLOCKER, REPRODUCE THE LANE AND MERGE ON THAT EVIDENCE.**
+Owner ruling, 2026-10-27 (`agent-infra#2936`), first exercised on `tortoise#10184`, whose `docs` lane sat
+`queued` behind 98 other runs while the repo held 6 in progress and `ci-queue-health` was *itself* pending.
+An indefinite wait for a run the queue has not started is not a gate, it is an outage — so the lane's own
+steps are run **locally**, and their output is posted as the evidence the merge rests on.
+**OVERRIDES:** the rail's precondition that a merge wait for a run that TESTED the head (`admin-merge.sh`,
+*"no run of the lane actually TESTED head"*) — when the queue is the ONLY reason no such run exists, local
+reproduction of that lane is the substitute, and the PR states it rather than implying it.
+**Name the route, because the rail cannot accept the substitute:** a head with no TESTED run is refused by
+the rail unconditionally, so the landing path is the audited `AGENT_ADMIN_MERGE_OVERRIDE=1`, which logs
+`admin_merge_override` and *bypasses* the certificate instead of faking one. It must be in the AGENT's
+environment before it starts — the gate reads the agent process, not the shell, so exporting it inside a
+tool call does nothing. A session that cannot set it, and reaches the raw client instead, **says so in the
+PR and does not claim an audit it did not get**. tortoise#10184's first record of its own merge *did* claim
+the audited override it never got, so the sentence is written from the failure: a fresh reviewer falsified
+it, and the correction is on the PR (comment `6456167700`) — the disclosure is owed *before* someone else
+finds it, which is the only version of this rule worth having.
+This is bounded hard, and a lane that reads it as a general licence has read it wrong:
+
+- **Review evidence stays mandatory and HEAD-BOUND.** The substitute replaces a *lane*, never the review
+  gate: `record-review.sh` at the final head is what makes such a merge legitimate. A push invalidates it,
+  so re-record after every fix.
+- **Reproduce THAT lane's own steps and post their output.** *"It's docs-only"* is not evidence; the lane's
+  own steps are — for tortoise's `docs` job, the conflict-marker check, the generated-artifact `--check`s,
+  markdownlint, the link check, **and** the docs-lint baseline that consumes them. That list is tortoise's
+  as of this writing, not a spec: read the job in the repo you are in, because `docs` is not the same job
+  everywhere (agent-infra runs no docs lane of its own — it ships `docs-ci.yml` to consumers).
+  A step that cannot be reproduced on this host is **declared, not skipped** — tortoise's
+  `.github/scripts/docs-link-check.sh` pins only the x86_64/aarch64 **Linux** assets, so a macOS `arm64`
+  host has no pinned `lychee` (its `DOCS_LINK_CHECK_LYCHEE=<path>` seam is the supported way to supply
+  one); where a step stands in, say what was measured instead (no new links added, the one external URL
+  resolves, the relative targets exist).
+- **A check the change class CAN fail is not droppable.** The ruling names CI-only jobs of the `legal-e2e`
+  class as bureaucracy *for a diff they cannot test*; it does not license skipping a check that could catch
+  this change.
+- **Do not make bypassing a local safety gate a habit.** The ruling names the QUEUE as the blocker; it never
+  authorises routing around the `tortoise#1484` script-backdoor guard, and the admin-merge override is a
+  **disclosed** exception whose audit record is the whole point — not a quiet way to skip review.
+
+---
+
+- **⛔ TESTS PROVE THE PRODUCT WORKS, AT THE COARSEST SENSIBLE GRAIN — they do not pin the design.**
+  Owner ruling (2026-12-03): *"A test that has failed is not necessarily a good test. We don't need
+  mega-granular tests because agents can find bugs relatively well. The point is test coverage across
+  the functionality, so e.g. 10 overly granular tests are worse than 1 bigger test, as the mega-granular
+  tests can have failed but might be testing for a specific design (the code should be the design)
+  rather than for an output/functionality."*
+  **The code IS the design.** A test asserts an **output or a functionality**; the implementation under it
+  is free to change. A test that constrains *how* something is built is not coverage — it is a second,
+  worse copy of the design, and it fails whenever the design legitimately improves.
+  - **One test per functionality, at the largest sensible grain.** Ten granular tests describing one
+    behaviour are worse than one test asserting it: each facet is a design assertion, and any of them can
+    red for a reason that is not a defect.
+  - **"It caught a bug once" is not evidence to keep it** — the bug may have been the test's own
+    assumption about the design. ⛔ Do not use a past failure to justify a test; that reasoning preserves
+    exactly the ones that pin shape.
+  - **Coverage is counted in behaviours, never in assertions.** Under-covered = a user-visible behaviour
+    has no test. Over-covered = the same behaviour has five design-shaped ones.
+  - **Keep:** functionality/output coverage; data-loss, security and integrity invariants; customer
+    contract surfaces (MCP/SDK calls, the write path, search, onboarding).
+  - **Delete or collapse:** shape-pinning (key order, log wording, mock call counts, helper signatures),
+    several granular tests for one behaviour (**collapse into one**), tests that exist only to satisfy
+    another gate, and fixtures encoding the output of a known defect.
+  - ⛔ **Never delete coverage to make CI green** — that is the opposite failure, and it ships bugs.
+  - **Measure before deleting.** Report **per-file wall time**, not a test count; a 900 s file and a 0.2 s
+    file are both "one file", and an always-loaded file's stale cost figures must be re-measured rather
+    than quoted.
+  - ⛔ **The treadmill test:** a test whose only job is to verify another test's plumbing (or a guard that
+    exists to satisfy a guard) is the bloat this rule names. Fix the seam, or delete the guard — do not
+    add a third layer to watch the second.
+
+- **⛔ A MEASUREMENT ARTIFACT IS NOT A STATE — never take a destructive action from a FIRST-MATCH
+  reading.** This has now happened **three times on healthy systems**, each caught only because the
+  read was re-measured before acting: (1) a compaction **summary** — a cache of a past read, not a
+  measurement — nearly got a *healthy* Tortoise graph rebuilt; (2) `pgrep -f '[o]rch-loop\.sh' |
+  head -1` produced "**6 controllers for 3 cells**" and nearly got healthy controllers killed (the
+  identical bug had **already** been fixed once in `deploy-mac-orchestrator.sh`); (3) the first
+  `pgrep` match kept returning a **stale `tmux new-session` client** that lingered ~35 min carrying
+  an *old* `MAX_LANES`, making a correctly-configured controller read as misconfigured. In all three
+  the datum was real and the **inference** was wrong — which is why the rule is about the read, not
+  the number. Before ANY kill / reap / rebuild / prune / reset / relabel: enumerate **every** match
+  with its `ppid` **and** `cmdline` (a harness controller is a **3-deep chain** — `tmux client →
+  bash -c → orch-loop.sh` — and the DEEPEST process is the controller), prefer the tool's **own
+  status verb** over your own count, state **what would be lost if the reading is stale**, and
+  re-measure **at the moment of action**. **A failure that repeats inside one short window is the
+  signature of an artifact, not a durable state** — and an over-read symptom plus a
+  plausible-sounding remedy is exactly how an agent talks a human into a destructive action on a
+  healthy system.
+
+- **⛔ A WEDGE VERDICT IS NEVER, BY ITSELF, A REASON TO DISCARD A WORKTREE — read the artifact
+  first.** The harness's `Alive state:` / `task_status` report has been measured **false in both
+  directions** (#2105, eight cut children across two lanes in one session): it stated
+  `dirty=false dirtyPaths=0 headSha=<stale>` on worktrees holding modified files and **seven
+  uncommitted commits** — a lane that trusted it would have thrown finished work away — and it read
+  four consecutive **not-yet-started** children as `wedged` (alive state: `tickCount=1
+  firstTickLagMs=2045960 toolsInFlight=0`), so the work was killed and retried into the same spawn
+  latency, 4 and 6 times. `git status --porcelain`, `git log -1` and `git rev-list --count` run in
+  the child's OWN worktree are authoritative; a verdict from any instrument is not. The report now
+  reads the tree **at report time** and withholds its verdict when the head moved
+  (`verdictWithheld=stale-snapshot` / `VERDICT WITHHELD — snapshot is stale`), and a child that has
+  never begun a turn reads `not-started`, never `wedged` — **while it is emitting markers**. The
+  qualifier is not a loophole: a child emitting nothing at all is the silence class (that is the
+  watchdog's own `tier-1 zero-output` parity), so it still reads `wedged` at the silence bound and
+  must not be excused as "not started". **The rule survives the fix.**
+  "Not started" (nothing was ever in flight) and "stalled" (something was in flight and stopped)
+  have **opposite** correct responses — wait or reassign for the first, kill for the second — so
+  never treat them as the same event.
+
+## ⛔ Reading lane liveness — an ABSENCE is not a verdict
+
+**A lane can be live and absent from every population the fleet can enumerate.** An orchestrator
+lane runs `pi -p --no-session` (`lane.sh` / `fix-one.sh` / `merge-one.sh`), so it writes **no
+transcript and no cmux store record**: no session id to enumerate, no JSONL to grow, and no place in
+any population built from the cmux hook store or `~/.pi/agent/sessions/`. Measured 2026-10-15: the
+scheduled report listed `lanes=22` with the live `fix-<pr>` lane absent, and a controller read
+`grep -l <branch> ~/.pi/agent/sessions/*/*.jsonl` returning nothing as CLEAN — over a fixer that was
+committing to that branch.
+
+So **grepping the sessions directory for a branch is not a liveness test**, and "the report does not
+list it" is not "nobody is on it". For *which lanes exist*, read the durable, holder-authored
+**ref-claim registry** — `refs/claims/<pr>-<sha12>`, written by agent-infra's
+`scripts/orchestrator-harness/claims.sh` and read by its `tools/fleet/claim_lanes.py`. **Every claim
+verdict is an abstention**: `claim-held` asserts a declared **ownership** window, never that a process
+is alive, and `claims-unreadable` / `no-claim-visible` / `claim-owner-unparseable` /
+`holder-on-foreign-box` / `claim-holder-unverifiable` are **not** freedom — an absent key is a
+HEAD-scoped, transient fact (refs are deleted on release and pruned on expiry, and a live lane has a
+*designed* no-claim window between `fix-one.sh`'s release and `merge-one.sh`'s re-claim).
+
+**One verdict function** (agent-infra's `tools/fleet/liveness.py`), never a second: a reader acquires
+evidence, it does not decide a state. The five states, the ordering, the abstention doctrine, and the
+four inputs: agent-infra's `docs/ops/fleet-liveness.md`.
+
+The paths above are **agent-infra's**; a consumer repo that has not materialized that tree still owes
+the RULE — an absence is not a verdict, and a lane's absence from a population is not evidence about
+the lane.
+
 ## Sub-agent Dispatch
 
 Use Pi's `task` tool for all sub-agent work. Sub-agents have isolated context → construct their prompts with exactly what they need.
 
-**⛔ Model override prohibition:** Do NOT pass `model: "claude-sonnet"` or any specific model unless explicitly required"
+**⛔ Model override prohibition:** Do NOT pass `model: "claude-sonnet"` or any non-DeepSeek model to the `task` tool. Only DeepSeek is configured for general use. Overriding will cause the sub-agent to fail with "No API key found for anthropic."
+
+<!-- REPO-SPECIFIC: Add tool-specific exceptions here (e.g., design_reviewer for Claude Opus) -->
 
 ## Batch Implementation & Parallel Dispatch
 
@@ -329,8 +621,30 @@ Use Pi's `task` tool for all sub-agent work. Sub-agents have isolated context �
 
 ### Decomposition maps parallelism
 
-- When decomposing work (epic or multi-issue batch), explicitly map what can run in parallel.
+When decomposing work (epic or multi-issue batch), explicitly map what can run in parallel:
+
+- Scope/plan multiple independent issues simultaneously via sub-agents
+- Run one issue end-to-end while scoping others in parallel
+- Launch an issue as soon as its blocker is done — don't wait for the full batch
+
+### Maximize sub-agent utilization
+
 - While waiting for a human gate (UX approval, design review) → dispatch sub-agents for other independent work
+- Non-blocking research, scoping, or implementation on unrelated issues runs in background
+- The controller (you) handles human interaction; sub-agents handle everything else
+
+### Dependency-aware launch
+
+The `**Depends on:**` field in any child issue body (or the `Depends on` column in `epic-decompose` output) is the parallelism map — if no dependency is listed, the issue is safe for parallel dispatch.
+When issue B depends on issue A's scoping/plan but not its implementation:
+
+1. Launch issue A's scoping + issues C, D, E scoping in parallel
+2. As soon as issue A's scoping returns → immediately launch issue B
+3. Don't wait for C/D/E to finish — B's blocker is gone, B starts now
+
+Implement issues directly inline where practical. Group related micro-issues into a single batch PR. For cross-session epic batches, use `epic-executor/SKILL.md`.
+
+---
 
 ## Data Access Transparency
 
@@ -339,8 +653,6 @@ Announce with a brief FYI **before** accessing:
 1. **External services** — MCP servers, web searches, API calls
 2. **Files outside the project directory** — anything not under the current repo
 3. **Sensitive files** — `.env`, credentials, keys, tokens, secrets
-4. Announce skill invocations: "I'm using the [skill-name] skill to [purpose]."
-5. Announce sub-agent dispatches: "Dispatching sub-agent for [purpose]..."
 
 Format: `📡 [source] — [what] — [why]`
 
@@ -348,12 +660,18 @@ Does **not** apply to: routine project file reads, git operations, local shell c
 
 ---
 
+## File Pre-Existing Bugs
+
+When you encounter a **pre-existing bug** (not introduced by your current work), **file a GitHub issue for it.** Do not treat "out of scope" as a reason to skip. Known bugs carried silently forward accumulate into build rot. **Unless the symptom check above shows it is a symptom of an existing issue** — then add your evidence as a comment on that issue instead; filing is the duty only when no root already exists.
+
+**Admission control applies to machinery findings — see Product Over Process.** Classify the *machinery* finding A or B *before* filing. **A** — file it, always (unless the symptom check above shows it is a symptom of an existing root). **B** — file it only with a stated consequence; if the honest answer is "nothing but time", do not file it. A pre-existing **product** bug is filed as before — **unless the symptom check above shows it is a symptom of an existing issue** — the A/B test governs machinery, not the product.
+
+---
+
 ## Editing Rules
 
 - **Never use sed for multi-line code changes.**
 - **Never use `git add -A`** — always stage specific files.
-- **Never use a bare `git stash pop`/`apply` in a worktree lane** — `refs/stash` is shared by every
-  worktree; see *Repo-Specific Conventions → Git Workflow* and `tools/lane_stash.py` (#8051).
 - **Prefer the `edit` tool over `write`** for targeted changes to existing files.
 - **Commit messages: always `git commit -F <file>` — never `-m`, never a heredoc.** The message
   message file goes in a **repo- and worktree-unique temp directory**, never a shared
@@ -386,6 +704,164 @@ Does **not** apply to: routine project file reads, git operations, local shell c
   code should be) when husky hooks are installed — do not rely on it running (#672). On a hit:
   amend **before** pushing; if it is already pushed, post a correction note instead of silently
   force-pushing. Worked example: `skills/commit-workflow/workflow/02-commit-pr.md`.
+
+### Code Comments and Annotations
+
+**A code comment explains WHY, and that is all it is for.** 1–3 lines stating an invariant, a
+non-obvious trap, or a decision reference (`#N`) — never a review-cycle diary (`round 5`, `P3`), a
+restated count, a line-number citation, or a multi-paragraph proof of the mechanism. Long
+"what-it-does" commentary is *more* dangerous once stale than a short "why" line: it reads as
+authority while describing code that has since moved (measured: `scripts/record-review.sh` was
+63.5% comment lines, much of it review history, and `#4363` spent 12 of 21 commits rewriting it).
+
+- **Delete over patch.** When a review flags an inaccurate internal comment, docstring or stale
+  annotation, **delete** the wrong sentence or block. Appending a correction essay manufactures
+  the next round's surface.
+- **Never push a commit solely for a `P3` annotation nit** once the executable code is clean.
+  Internal code and test comments, non-contract docstrings, inline review-cycle provenance,
+  restated counts, commit-message wording and PR-body phrasing are **non-blocking**: report them
+  and move on.
+- **The boundary is executability.** Anything a machine or an operator *follows* — `AGENTS.md`,
+  `templates/**`, `skills/**`, `.github/**`, `.husky/**`, `enforcement/**`, `docs/ops/**`,
+  `MEMORY.md`, `VENDOR.md`, `config/surface-manifest.yml`, `config/ci-surfaces.yml` — plus any
+  public API/CLI contract or runbook command **still blocks when it is wrong**. A comment about
+  code is prose; an instruction that runs or is followed is a contract.
+- **A reviewer grades prose as `[P3]`, never as `[P2]` to signal thoroughness.** Zero `P0`–`P2`
+  findings is a **CLEAN** verdict with non-blocking notes, not an `ISSUES` verdict.
+
+> **OVERRIDES:** `#1537`'s rule that an inaccurate code comment can block once it names a wrong
+> outcome — narrowed by the 2026-12-09 owner ruling (*"after two cycles of review, the code itself
+> was good, and then it ended up doing six more cycles reviewing the annotations about the
+> code"*): internal annotation precision is `P3` by default, while executable/protocol docs and
+> public contracts keep full blocking force. Reopening this needs evidence on `#4384`, not one more
+> review round.
+
+## ⛔ HARD RULE: Durable Paths — never park work under `/tmp`
+
+**`/tmp` is swept, and the sweep is silent.** macOS periodically clears `/tmp`/`/private/tmp`. On a
+**Linux cell** the mechanism is *not* a reboot: `/tmp` is not its own mount there, so
+`systemd-tmpfiles --clean` removes an entry once it ages out of the box's `tmpfiles.d` window (`D /tmp …
+30d` on this fleet's Ubuntu/systemd-255 image, `10d` on some others) and the reapers walk it too — the
+box looks healthy for a while and then goes silently dead (`docs/ops/controller-service.md:72-74`;
+`docs/ops/disk-consumers.md:259`). "Cleared on reboot" would read as *safe until the next reboot*, which
+is the unsafe direction. The rule is therefore **durable vs volatile**, not one literal path: `$TMPDIR`
+is a *different* directory (`/var/folders/…` on macOS) with its own cleanup policy (idle-based, days) —
+fine for a message file that lives seconds, **not** durable for a worktree or a plan.
+
+- **⛔ On a CELL, "under `/tmp`" is not the test — the durable ROOT is.** The cells keep their home under
+`/tmp` (`HOME=/tmp/cell-home`, with the checkouts also there — `/tmp/cell-t3` is the tortoise tree and
+`/tmp/cell-ai` the agent-infra one — `docs/ops/disk-consumers.md:31-33,42,46`), so both roots prescribed
+below are *themselves* under `/tmp` there and a bare "never under `/tmp`" is unsatisfiable. The durable
+roots on a cell are `CELL_HOME`, the cell's own repo checkout, and `$AGENT_INFRA_PATH` — the same set
+`docs/ops/controller-service.md:78-82` accepts, having recorded that "under `/tmp`" "alone cannot be the
+rule without blocking every cell bring-up". So never `/tmp/wt-*` on a cell either, but
+`<cell-repo>/.worktrees/<type>/<name>` is durable **because it is the cell's working filesystem**, not
+because it escapes `/tmp`.
+
+- **Worktrees go inside the repo**: `<repo>/.worktrees/<type>/<name>` — on a cell, durable **because the
+repo IS the cell's working filesystem** (see the carve-out above; the repo is itself under `/tmp` there,
+so this bullet does not claim it escapes the sweep), and elsewhere because it is outside `$TMPDIR`. Never
+`/tmp/wt-*`, `/private/tmp/wt-*` or `$TMPDIR/wt-*`. Measured twice in one session (2026-10-12→13):
+`/tmp/wt-agent-infra` and `/tmp/wt-7860` vanished under live lanes, and the dispatch then failed `ENOENT
+(spawn cwd: …)` — a lost *directory* reported as a spawn bug (#1698).
+- **Durable artifacts** — the plan, the problem statement, review findings, a note you will still need —
+belong in `~/.pi/agent/state/`, the repo, or **the issue itself**. A `/tmp/*.md` is not recoverable from
+git because it was never committed; that is the same reasoning the commit-message rule above already
+applies to its own temp file.
+- **Ephemeral scratch is fine, and only that.** A self-removing scratch checkout (agent-infra:
+`scripts/scratch-worktree.sh run`, root `$SCRATCH_WORKTREE_ROOT`, **default `/tmp`**) is for a throwaway
+command — never the home of work you would have to recover.
+- **A `cwd` in a spawn failure is about the DIRECTORY, not the install.** `task()` names it (#1698):
+`⛔ THE SPAWN CWD DOES NOT EXIST … this is NOT a missing pi install`. Check the directory first.
+
+### A dead worktree record: `prune` handles it — unless the record is LOCKED
+
+Measured (git 2.43.0, 2026-11-08, one throwaway repo / three records): after `rm -rf` of a worktree
+directory, `git worktree list` marks an **UNLOCKED** record `prunable` — a LOCKED one still reads `locked`
+and is never marked, which is why it is easy to miss — and a plain `git worktree prune` **removes the
+unlocked one immediately** (`-v`: `gitdir file points to non-existent location`; plain prune expires *now*,
+not in three months). Two documented ways it then survives:
+
+| why it survived | measurement |
+|---|---|
+| **`git worktree lock`** | prune skips it **silently** — rc 0, no warning — and `git worktree remove --force` refuses (`cannot remove a locked working tree`). This is the one silent skip. |
+| `git gc` instead of prune | a freshly-dead record is **still listed** after `git gc` — it honours `gc.worktreePruneExpire`, default **3 months** |
+
+Remedy, scoped to **your own** record: `git worktree remove <path>` — it removes a record whose directory is
+gone (measured rc 0) and REFUSES on a tree with uncommitted **tracked or untracked** changes (`contains
+modified or untracked files`). That guard does **not** cover **ignored** files: a `.env` or a `node_modules/`
+leaves `git status` clean, so `remove` succeeds and deletes them (measured rc 0). Check first with
+`git -C <path> status --porcelain --ignored`, which is what `scripts/stale-worktrees.sh` does before its own
+removals. On a LOCKED record `remove` refuses (`cannot remove a locked working tree`), so run
+`git worktree unlock <path>` first — but do **not** chain the two with `&&`: `unlock` on an UNLOCKED record
+is itself `fatal: '<path>' is not locked`, which would skip the removal. `remove -f -f` overrides both the
+lock and the dirty guard, so it discards uncommitted work — use it only when you mean to.
+⛔ **Never run a bare `git worktree prune` as housekeeping.** It takes **no path argument**
+(`git worktree prune [-n] [-v] [--expire <expire>]`) — **no path filter**, so within the repo it runs in it
+deregisters EVERY record whose directory is momentarily unstat-able (an unmounted volume, a permission blip),
+destroying an unrelated checkout whose files are still on disk. `-C <repo>` scopes it to one *repo*, which is
+how the gate-guarded `scripts/pi-reap-worktrees.sh` uses it; the measurement behind the ban is recorded at
+`scripts/stale-worktrees.sh:145-150`, and `#1141`'s tracker entry does not carry it.
+
+## ⛔ Private Strategy, Competitor & GTM Outputs — Route to `premise-labs`
+
+`competitor-research`, the strategy authoring skills (`define-product-strategy`, `define-strategy`,
+`define-team-strategy`, `strategy-builder`) and `code-review`'s Reviewer B all test repo visibility
+first: `gh repo view --json isPrivate --jq .isPrivate` → `false` is public, and a visibility that
+cannot be established is treated as **PUBLIC**. In a public repo those artifacts go to the private
+company repo, resolved once as `${PREMISE_LABS_PATH:-../premise-labs}` — **export
+`PREMISE_LABS_PATH` to the absolute path of the `premise-labs` clone**, because the relative default
+only resolves from a repo root, not from a `.worktrees/<type>/<name>` lane. The override for a document
+that is genuinely public is `audience: public` in YAML frontmatter (or an inline
+`# public-repo-ok: <reason>`); a document also marked `audience: private` or `confidential: true` is
+never overridden the other way.
+
+## Search
+
+A recursive search is the fleet's most expensive habit. An ignore-blind walk started at a repo root
+descends into `.worktrees/*/node_modules` — 169 GB in one checkout — and the #1069 live evidence shows
+three concurrent sessions holding load ~18 on 10 CPUs for 80 minutes. See `docs/ops/load-policy.md`.
+
+**Rule: never start a recursive search at a root you have not bounded.** Prefer an index-bounded
+primitive; if you must walk, bound the walk explicitly.
+
+### Use
+
+Every command here is bounded — by the index, by an explicit non-root start point, or by an explicit
+exclusion.
+
+```bash
+rg -n 'pattern' -g '*.py'                 # honours .gitignore; .worktrees/ is skipped as a hidden path
+git grep -n -e 'pattern' -- '*.py'        # reads the repo index; the fallback when `rg` is absent
+git ls-files --others --exclude-standard  # the untracked files `git grep` cannot see
+rg --files -g '*.ts'                      # enumerate files instead of searching them
+
+# Explicitly bounded walking, for the questions the primitives above cannot answer
+grep -rn 'pattern' --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.worktrees
+find src/ -name '*.ts'                    # an explicit, non-root start point
+find . -maxdepth 3 -name '*.ts'           # a depth bound
+find . \( -name node_modules -o -name .worktrees \) -prune -o -name '*.ts' -print
+```
+
+`git grep` and `git ls-files` see **tracked** files only — pair them with
+`git ls-files --others --exclude-standard` when untracked files matter, and note that `git grep`
+requires a git work tree. `rg`'s dialect is Rust, not BRE: alternation is `|`, not `\|`, and
+`--include` is spelled `-g`. Re-check a translated pattern against that switch.
+
+### Avoid
+
+These shapes walk the whole tree. A runtime guard (`extensions/search-guard`) refuses them and names a
+replacement.
+
+```bash
+grep -r 'pattern'
+grep -rn 'pattern' .
+find . -name '*.ts'
+find / -name '*.ts'
+```
+
+If the guard blocks a search you believe was legitimate, the block reason names the bounded form to use
+instead. `SEARCH_GUARD_DISABLED=1` is the documented escape hatch and should stay rare.
 
 ## Tool Quality & Retirement
 
@@ -421,6 +897,50 @@ When writing or updating any doc in `docs/`, auto-populate entity metadata from 
 - `MEMORY.md` = raw coding gotchas only (things that bite mid-code). Not an implementation log, not a docs index.
 - Format: `[category]: [what broke] → [root cause] → [the fix]`
 
+## Memory Contracts
+
+After key triggers, write back to the correct target. **Verifier-triggered, not agent-triggered.** Append, never rewrite. Contradictions escalate via `⚠️ CONTRADICTION:` prefix. Cross-domain: explicit only.
+
+Format: `[category]: [what broke] → [root cause] → [the fix]`
+
+<!-- REPO-SPECIFIC: Add your repo's triggers/targets here.
+| Trigger | Target |
+|---------|--------|
+| Task complete (code gotcha) | `MEMORY.md` (cap 150 lines) |
+| Task complete (no gotcha) | Plan doc `## Learnings` |
+| Bug fixed | `docs/teams/<team>/domains (S1)/<domain>/gotchas.md` (eldato layout) + `MEMORY.md` |
+| Session complete | Your session postmortem + `MEMORY.md` for friction patterns |
+-->
+
+<!-- REPO-SPECIFIC: Add human-gated vs agent-autonomous filing rules here -->
+
+## Key Differences from Claude Code
+
+| Claude Code | Pi |
+|---|---|
+| Agent tool / Skill tool | `task` tool for sub-agents, skills loaded from files |
+| `model: sonnet/opus` frontmatter | Ignored — Pi uses its own model selection |
+| `allowed-tools` with granular Bash | Use Pi's tool names: `read write edit bash grep find web_search web_fetch todo_write task` |
+| MCP servers via `.mcp.json` | MCP tools available via mcp-client extension |
+| `superpowers:skill-name` references | Use skill name directly (e.g., `commit-workflow`) |
+
+---
+
+<!-- 
+REPO-SPECIFIC — Add below this line:
+- Skill compliance table (trigger | skill | consequence)
+- Repo-specific gates (Tortoise, DB migrations, deploys, worktrees)
+- Component catalog references
+- UX design gate
+- Migration conventions
+- CI pipeline references
+- Tool-specific exceptions (design_reviewer, etc.)
+- Memory contracts and filing targets
+- Ponytail mode / session hooks
+-->
+
+<!-- AGENTS-BASE-END -->
+
 ## Repo-Specific Conventions — Tortoise
 
 ### Project Identity
@@ -430,97 +950,43 @@ Public repository that houses:
 - **Tortoise:** Python graph engine for semantic/epistemic/episodic agent memory and reasoning (SDK, MCP server, EP belief propagation)
 - **Strategy docs:** product strategy, competitive analysis, pricing research
 - **Internal operations:** agent skills, CI/CD, coordination scripts (shared with premise-labs lineage)
-- **Web presence:** company: premiselabs.co , product marketing: tortoise.premiselabs.co , product dashboard: app.premiselabs.co
+- **Web presence:** company `premiselabs.co`, product marketing `tortoise.premiselabs.co`, dashboard `app.premiselabs.co`
 
-### Language & Runtime Conventions
+### Working With Daniel (Owner UX)
 
-#### Python (Tortoise SDK)
+- **Auto-continue by default.** Keep moving through research, edits, tests, and PRs without pausing for "Ready?", "Proceed?", or "Should I continue?". Stop **only** at a real gate: (1) an explicit decision/approval gate below, (2) high consequence risk (data loss, security, unrecoverable recurring cost >$10/mo), (3) genuine ambiguity after research (<50% confidence), or (4) another agent live-working on the same target.
+- **Auto-file gaps.** When you hit a bug, workflow gap, or pre-existing defect, check for an existing GitHub issue and add to it — or file a new one — without asking permission first.
+- **Research first, then ask clearly.** Before asking Daniel a question, research comparable practices and check Tortoise for existing decisions. If new evidence contradicts a recorded decision, do not silently override it: reopen that decision in Tortoise (and on its issue) with the evidence and argue it explicitly.
+- **Plain, canonical language.** Use canonical terms from `docs/ONTOLOGY.md` and product docs. Technical jargon is fine **when you explain it briefly in plain words**. Every internal reference (issue/PR numbers, env flags, internal scripts/tools, or acronyms) **must be explained** so a reader does not have to look it up. When a real decision is needed, give concise context, options, tradeoffs, and a recommendation.
+- **Short recaps.** End turns with current state, key decisions/changes, and any genuine next gate or action — never blow-by-blow debugging trivia unless it changed scope or architecture.
 
-- Python 3.12+ (see `.python-version`). No build step — interpreted.
-- Install (canonical dev env — includes the extras the real battery lanes need): `uv sync --extra embeddings --extra parity` (min uv 0.6.0). The committed `uv.lock` is the dev-environment source of truth; `uv lock --check` gates lockfile drift in CI.
-  - ⚠️ `uv sync` with an explicit `--extra` is EXACT: it SILENTLY REMOVES every extra you do NOT name (`uv sync --extra embeddings` drops `parity`/pyarrow — how a measurement run broke mid-investigation, #2985). Name every extra the lane needs in ONE command, or use `--all-extras`.
-  - Plain `uv sync` (no extras) yields a **KEYWORD-ONLY product**: `EmbeddingModel.get()` returns None, the dense retrieval leg is never submitted, and retrieval silently degrades to FTS-only. Real lanes fail closed on this via `battery/runner/retrieval_preflight.py::require_hybrid_retrieval` (#2985) — do not "fix" a refusal by dropping the extra.
-- Run commands/tests: `uv run <cmd>` — e.g. `uv run pytest tests/ -v`
-- `pip install -e .` remains the legacy/CI install path (python-ci.yml); uv is canonical for local dev.
-- Imports: prefer `from pathlib import Path` for path resolution — never hardcode absolute paths
-- Type hints: `from __future__ import annotations` at top of all modules
+### Dogfood Tortoise for Decisions
 
-#### TypeScript / Node.js (CI, Scripts, Tooling)
+- **Record decisions and reasoning in Tortoise** instead of bare prose "user rulings" with no rationale. Every meaningful decision should capture the question, options considered, evidence, **why** the option was chosen, mitigations, and boundary conditions — using the `tortoise-decide` workflow (`tortoise_choices` for mutually exclusive options, `tortoise_link_entities` for `supports`/`refutes`/`selectedIn`/`consideredIn`, `tortoise_adjust_relationship` for mitigations and relevance modifiers, and `tortoise_record_decision` when human approval applies) and linking back to the relevant GitHub issues and graph objects.
+- **File product friction.** If Tortoise itself blocks, times out, or forces awkward steps during dogfooding, file or update a GitHub issue with the exact tool output rather than silently routing around it.
+- *(See the managed `tortoise:mcp-first` block at the bottom of this file for the read-via-MCP rule.)*
 
-- Node.js 20+. Scripts are plain CJS (no build step).
-- No `package.json` at root — scripts are standalone with zero npm dependencies
-- `agent-infra/` provides shared CI tooling and bootstrap scripts
+### DECISION RELAY: the answer is recorded where the work is gated
 
-### Paths
+When the owner answers a question, the answer is **relayed to the artifact the next lane reads** — never left in a conversation. An answer that survives only in a chat is invisible to the lane that must obey it, which is the same failure the `OVERRIDES:` marker above exists to prevent. Relay it into one of the recorded homes, and say which one:
 
-- **Repo root:** `Path(__file__).resolve().parent.parent` (from tests/) or `Path(__file__).resolve().parent` (from tortoise/)
-- **Import tortoise:** `sys.path.insert(0, str(Path(__file__).resolve().parent))` from graph-scripts/ or tests/
+- **a comment on the decision issue** — the default; the issue is what a lane actually reads;
+- **the decision section of the plan doc** that governs the work;
+- **a Tortoise point** carrying the decision, when it outlives the issue;
+- **the gate's own record**, where the work is gated by a manifest: the MCP/SDK surface rule records the owner's approval in `docs/product/canonical-mcp-tools.md` (a PR number and Daniel's handle), which the next `tools/surface_manifest.py cut` copies into `config/surface-manifest.yml` (the manifest is a committed snapshot, never a live reader) — `CONTRIBUTING.md` → "The MCP tool surface and public SDK methods cannot grow by accident" is the procedure this rule is cited from.
 
-### Skill Compliance Table
+The relay is the point. A decision that is not recorded on the artifact is not a decision — it is a default that holds until the next lane re-decides it.
 
-| Trigger | Must invoke | Consequence of skipping |
-|---|---|---|
-| Any git operation (commit, push, merge) | `skills/commit-workflow/SKILL.md` | No review gate, unreviewed code in production |
-| Any Tortoise graph write (create point, operator, mitigation, NAND, supersede, annotate) | `skills/how-to-use-tortoise/SKILL.md` | EP weights nuked by batch-connected mitigations, orphaned NANDs |
-| Starting work on any issue whose root is being investigated anywhere in the fleet — **read the graph BEFORE you derive** | `~/.pi/agent/state/TORTOISE-GRAPH-BRIEF.md` (URI, node ids, read/write recipes, the 8 trap rules) | A lane re-derives a conclusion the map already holds — or already refuted — and reports it as new (#6134: a root re-investigated that the graph already held, and a false "the SDK cannot delete an operator" that was one call away from disproof) |
-| Writing an implementation plan | `skills/writing-plans/SKILL.md` | Unplanned code, missed design decisions |
-| Scoping an issue | `skills/issue-scoping/SKILL.md` | Unscoped work, missed complexity rating |
-| Reviewing a PR | `skills/code-review/SKILL.md` | Unreviewed code in production |
-| Finding bugs | `skills/find-bugs/SKILL.md` | Missed regressions |
-| Any non-trivial research | `skills/research/SKILL.md` | Shallow analysis, costly rework |
-| Writing a company strategy, competitor, GTM/SEO, finance/investor or other commercial document | This file → **Company Strategy, Competitors, GTM and Unit Economics Go to `premise-labs`** (and `CONTRIBUTING.md` → "May this be committed to a public repo?") | The document is PUBLISHED the moment it is committed, and stays readable in the history after a later deletion — #15919 retired 22 such files from `main` |
-| Dispatching work on any issue (worktree, branch, sub-agent, parallel workstream) | `uv run python tools/collision_preflight.py <N> --repo .` — must exit 0 before dispatch | A second agent duplicates live work; overlapping PRs and a wasted dispatch cycle (#3061) |
-| Starting a lane that must **land** work — run it **before the first hour**, not at the push step (by then the work is already undeliverable) | `uv run python tools/gh_write_preflight.py` — must exit 0 | The 17-lanes/0-landings shape: a read-only token exported **as** `GH_TOKEN` shadowed the write-capable credential in `hosts.yml` (`GH_TOKEN` takes precedence over stored credentials), so every lane resolved the read-only one, did the work, could not deliver, and honestly reported "built, parked". The probe pushes a throwaway ref, confirms it with `ls-remote` and deletes it, so a PASS is evidence about **`origin`'s push URL** and the credential a push there uses — not about `remote.pushDefault` / `branch.<b>.pushRemote`, which the probe does not resolve (#11053 item 1), so in a triangular workflow a PASS is about a destination the lane's own `git push` may not use. **Read the reason, not just the exit code** — `REASONS` is a CLOSED set and its members name different classes: `push-unknown` and `internal-error` are **NO VERDICT** (the push did not complete / the probe itself failed) — re-run, never read either as a read-only credential; `delete-failed` is **litter** on a shared remote, not incapability, because the push already succeeded. Exit **2** is argparse's own usage error, never a verdict. ⚠️ It measures ONE thing — that the credential can write repository **contents** here: it does not measure `pull requests: write`, and a token missing the `workflow` scope is classified `push-refused` (git's own message is the only signal, so it is indistinguishable from branch protection) — hence a lane whose HEAD touches `.github/workflows/*` must read git's text itself (#9141, #9589). Its stated residuals (a `SIGTERM`-killed probe can leave the ref behind; a branch-creation ruleset can invert the verdict) are in the tool's docstring, not hidden here. ⛔ **And a push target that consults NO credential is UNMEASURED, not a PASS**: for a checkout whose push target is a local path, a `file://` remote or a `url.<local>.insteadOf` mirror, the probe writes over the filesystem with no credential in the loop and still prints `GH-WRITE-OK` (measured — `/tmp/lp-probe` reproduction in #11053 item 5), so on that shape it proves nothing about delivery; do not read it as a credential verdict, and do not run this gate as evidence there until #11053 item 5 lands. |
+### Product-Level Gates (Harmonized)
 
-### ⛔ HARD RULE: Company Strategy, Competitors, GTM and Unit Economics Go to `premise-labs`
+Check with Daniel before changing any of the following:
 
-**This repository is PUBLIC. Write private company material into the private repo (`premise-labs`)
-from the start — do not write it here and plan to move it.** The rule it applies is
-`CONTRIBUTING.md` → *"May this be committed to a public repo?"*; read it before you create a
-document rather than after.
+- **Public MCP tools or public SDK methods** *(also enforced in CI by `tools/surface-guard.py` and `config/surface-manifest.yml`; full rule below under **MCP/SDK Surface Approval**)*.
+- **Ontology** (`docs/ONTOLOGY.md` — canonical concepts, node types, and relationship semantics).
+- **User-facing copy and UX** (prompts, dashboard text, setup flows, error messages shown to users).
+- **Major architecture changes** — **exempt** from stopping to ask when grounded in Tortoise decision reasoning, research, and an objective eval optimization loop.
 
-**Goes to `premise-labs`, never here:** company strategy and sequencing · competitive
-intelligence (profiles, moats, weakness analysis, attack plans) · GTM, sales and SEO playbooks ·
-unit economics, cost basis, margins, per-tier COGS · investor, board and legal/counterparty
-documents. That is source routing (Layer 3), and it is the layer that PREVENTS the mistake — the
-guard below only catches what slipped.
-
-**Stays here:** the published offer (what a customer pays: `product/pricing.json`) · how the
-product behaves · measurements of the product's own behaviour · mechanism-named technical
-comparisons of other systems (`docs/research/2026-09-09-competitor-memory-architecture.md`,
-`docs/benchmarks/comparison-systems.md`). The difference is the **audience**, not the topic: "is
-this a mechanism we would explain to a customer, or is it what we think about a rival?"
-
-**Why the directory is the whole problem:** a public repo is a publication. A file committed here
-is published in that moment, and it **stays readable in the git history after a later commit
-deletes it** — so "I will move it next week" is not a plan, and a `git revert` is not an undo. That
-is why #15919 retired 22 such files from `main` rather than reorganising them.
-
-**The guard (Layers 1 + 1.5), and what to do when it refuses you:**
-
-```bash
-uv run python tools/public_repo_hygiene.py --all          # CI: the whole tracked tree
-uv run python tools/public_repo_hygiene.py --staged       # .husky/pre-commit (also a .pre-commit hook)
-uv run python tools/public_repo_hygiene.py --diff origin/main --semantic   # .husky/pre-push
-```
-
-A refusal prints **why** (the rule), **where the content belongs** (`premise-labs/<path>`), and
-**how to override** it.
-
-⚠️ **The two hooks run only once husky is installed** — `core.hooksPath` is unset in a fresh
-checkout (`#672`), so on a bare clone `.husky/pre-commit` and `.husky/pre-push` are inert and CI is
-the only enforcement, which is *after* the push — and only over the tree a merge would publish, so a
-document added and then deleted on the same branch is invisible to it. Until the hooks are live,
-**run the command yourself as the last step before pushing**: `--diff origin/main` (`--staged`
-belongs *before the commit* — it is empty after one, and reports `0 file(s) checked`). And do not
-read "the hook is in the repo" as "the hook ran". The override is deliberate and takes one of two forms, in the file itself:
-`audience: public` in YAML frontmatter, or a `# public-repo-ok: <reason>` line among the first 20.
-⛔ Both LOSE to an `audience: private` / `confidential: true` in the same file, and neither is a
-substitute for asking whether the document should be public at all. `--semantic` (Layer 1.5) asks
-the `jev` model the question a path rule cannot answer; it runs **locally only** and **fails open**
-(a missing key, an offline laptop or a timeout prints one warning and never blocks a push).
-
-### ⛔ HARD RULE: MCP/SDK Surface Approval — Ask Daniel Before You Change the Surface
+#### ⛔ HARD RULE: MCP/SDK Surface Approval — Ask Daniel Before You Change the Surface
 
 You may **not** add or remove a tool from the MCP surface, or a method from the SDK surface,
 without **human approval from Daniel**. This is a mandated rule, not a suggestion, and it is not
@@ -545,6 +1011,84 @@ Do **not** propose replacing this with a GitHub ruleset, `CODEOWNERS`, a require
 or a separate automation identity — the owner **rejected** that direction on #4282 as
 over-engineering.
 
+### Lean Tests — Triage Process
+
+Prefer fewer, coarser, behavior-level tests over many granular design-shaped checks. Use this 3-step triage process whenever writing, reviewing, or repairing a test:
+
+1. **Shape-pin check:** *Would a better implementation of the same behavior fail this test?* If **yes**, it pins internal design rather than behavior — **delete or collapse it** instead of reverting the improvement.
+2. **Artifact check:** *Does it only inspect documentation, comments, line numbers, citations, or another test's plumbing?* If **yes**, **delete it**.
+3. **Behavior check:** *Does it verify a user-visible output, contract, or data/security invariant?* If **yes**, **keep it** — and collapse duplicate granular tests for that same behavior into one broader test.
+
+Additional Tortoise rules:
+
+- **Before deleting a test, read `docs/ONTOLOGY.md`.** Some tests hold the ontology rather than pinning design; those stay. If a test and the doc disagree, research which one is right.
+- **Measuring the artifact is not measuring the product — delete it.** Cite docs by **document and section heading**, never a line number or row ordinal, and do not write a test asserting a heading or row exists (`#15350`). A manifest row or registry entry counts here only where it restates documentation; the MCP/SDK surface baseline (`config/surface-manifest.yml`, tool-registry membership) is a customer-contract surface → **Keep**.
+- **If you were dispatched because a check went red, classify the test before repairing it:** real product assertion → fix the code; shape-pin → delete or collapse it, never revert the improvement; artifact test → delete it and say so in the PR body; if unsure, read `docs/ONTOLOGY.md` first.
+
+### Core Engineering & Repo Safety
+
+- **Good > Easy.** Fix root causes instead of adding band-aids, redundant guards, or bureaucratic checks. Right-size intelligence: use deterministic code for mechanics and decision models (like JEV, TypeSafe's closed-schema classifier) where meaning classification fits (see `docs/dev/fleet-and-jev.md`).
+- **Fix broken infrastructure — don't silently work around it.** If an MCP server, DB, or API fails, diagnose and fix the root cause, or stop and escalate with a proposed fallback before switching backends or architecture.
+- **Skills & independent review.** Read relevant skills before starting work. Run a fresh-context independent review before shipping; fix findings and re-review until clean.
+- **Git & editing discipline.** Always work in isolated worktrees (never edit or reset a dirty shared root checkout). Commit with `git commit -F <unique-file>` (never `-m`, heredocs, or bare `git stash`). Verify tests/checks before claiming work is done. Full hazards: `docs/dev/repo-safety-and-git.md`.
+- **Public vs. private repo boundary.** Public `daniel-ospina/tortoise` holds engine code, API contracts, and the published offer (`product/pricing.json`). Company strategy, go-to-market (GTM), internal pricing math / unit economics, customer pilots, **and proprietary eval suites/datasets** belong in private `daniel-ospina/premise-labs` — public `tortoise` may reference evals without publishing them. Full rule + `tools/public_repo_hygiene.py` guard: `docs/dev/repo-safety-and-git.md`.
+- **Disposable tenants & early credential checks.** Run write experiments against `tools/scratch_tenant.py` (never ambient production keys), and verify remote write access early before investing time in an undeliverable diff. Details: `docs/dev/testing-and-tenants.md`.
+- **Orchestration & handoffs.** Prefer typed `orchestrator` MCP tools (`claim_check`, `lane_dispatch`, `pr_queue`, `pr_review_record`, `pr_closure_audit`) over hand-rolled shell scripts, and leave a concise `WORKTREE-REPORT.md` when an autonomous lane finishes. Details: `docs/dev/fleet-and-jev.md`.
+
+### Language & Runtime Conventions
+
+- **Python 3.12+ (see `.python-version`)**, no build step; `uv run <cmd>` (e.g. `uv run pytest tests/ -v`). Canonical dev setup: `uv sync --extra embeddings --extra parity` (an explicit `--extra` is EXACT and silently removes extras you omit — see `docs/dev/testing-and-tenants.md`); `pip install -e .` remains the legacy/CI install path. Type hints: `from __future__ import annotations` at top of all modules. Prefer `from pathlib import Path`, never hardcoded absolute paths. `uv.lock` is the dev-environment source of truth (`uv lock --check` gates drift in CI).
+- **Node 20+**, plain CJS scripts with zero npm dependencies (no root `package.json`). `agent-infra/` provides shared CI tooling and bootstrap scripts.
+- **Paths:** repo root is `Path(__file__).resolve().parent.parent` from `tests/`, or `Path(__file__).resolve().parent` from `tortoise/`; from `graph-scripts/` or `tests/` add the repo root to `sys.path` (`sys.path.insert(0, str(Path(__file__).resolve().parent))`).
+
+### Key Directories
+
+| Path | Purpose |
+|------|---------|
+| `tortoise/` | Python SDK, EP engine, MCP server, connectors |
+| `tests/` | Test suite (pytest) |
+| `graph-scripts/` | Historical graph operations (pricing decisions, migrations, audit) |
+| `scripts/` → `$AGENT_INFRA_PATH/scripts` | Agent-infra shared scripts — **machine-local symlink, gitignored, not tracked** (#9475). Materialise with `uv run python tools/link_agent_infra_scripts.py`; assert with `--check`; assert the checkout is the pinned tree with `--pin-check` (#10114). A fresh clone has no `scripts/` until that runs |
+| `tools/` | In-repo tooling — e.g. `collision_preflight.py`, `who_is_on.py` / `who-is-on.sh`, `gh_write_preflight.py`, `worktree_report.py`, `cmux_dispatch.py`, `test_lane.py`, `scratch_tenant.py` |
+| `config/` | YAML configs (routing, pipelines) |
+| `docs/` | Architecture, ontology, legal, strategy, and on-demand `docs/dev/` operational guides |
+| `data/` | Event logs, extracted documents, ontology |
+| `product/` | Product strategy, competition, pricing |
+| `website/` | Landing page (`website/index.html`) |
+| `validation/` | Schema validation rules |
+| `skills/` | Agent skill definitions |
+| `operations/` | Internal operations and coordination |
+
+### Environment
+
+- Copy `.env.example` to `.env` before running
+- `TORTOISE_DB_URI` — FalkorDB connection string (`docker://` or `bolt://`)
+- `AGENT_INFRA_PATH` — path to agent-infra repo (required for bootstrap, pre-commit version gate)
+- See `.env.example` for all variables
+
+### Model Selection (Pi)
+
+- **Most tasks:** `deepseek-v4-flash` (base default)
+- **Graphics/visual tasks:** `qwen3.8-max` (Qwen 3.8) — interactive session only, where configured
+- **Highly complex / tricky tasks:** `qwen3.8-max` (Qwen 3.8) — interactive session only, where configured
+- **`task`-tool / sub-agent dispatch:** DeepSeek ONLY, per the base-head model-override rule. Non-DeepSeek models are never used for sub-agents.
+
+### Skill Compliance Table
+
+| Trigger | Must invoke | Consequence of skipping |
+|---|---|---|
+| Any git operation (commit, push, merge) | `skills/commit-workflow/SKILL.md` | No review gate, unreviewed code in production |
+| Any Tortoise graph write (create point, operator, mitigation, NAND, supersede, annotate) | `skills/how-to-use-tortoise/SKILL.md` | EP weights nuked by batch-connected mitigations, orphaned NANDs |
+| Starting work on any issue whose root is being investigated anywhere in the fleet — **read the graph BEFORE you derive** | `~/.pi/agent/state/TORTOISE-GRAPH-BRIEF.md` (URI, node ids, read/write recipes, the 8 trap rules) | A lane re-derives a conclusion the map already holds — or already refuted — and reports it as new (#6134) |
+| Writing an implementation plan | `skills/writing-plans/SKILL.md` | Unplanned code, missed design decisions |
+| Scoping an issue | `skills/issue-scoping/SKILL.md` | Unscoped work, missed complexity rating |
+| Reviewing a PR | `skills/code-review/SKILL.md` | Unreviewed code in production |
+| Finding bugs | `skills/find-bugs/SKILL.md` | Missed regressions |
+| Any non-trivial research | `skills/research/SKILL.md` | Shallow analysis, costly rework |
+| Writing a company strategy, competitor, GTM/SEO, finance/investor or other commercial document | `docs/dev/repo-safety-and-git.md` → **Public vs. Private Repository Boundary** (and `CONTRIBUTING.md` → "May this be committed to a public repo?") | The document is PUBLISHED the moment it is committed, and stays readable in history after a later deletion (#15919 retired 22 such files from `main`) |
+| Dispatching work on any issue (worktree, branch, sub-agent, parallel workstream) | `uv run python tools/collision_preflight.py <N> --repo .` — must exit 0 before dispatch | A second agent duplicates live work; overlapping PRs and a wasted dispatch cycle (#3061) |
+| Starting a lane that must **land** work — run it **before the first hour** | `uv run python tools/gh_write_preflight.py --repo .` — must exit 0 | The 17-lanes/0-landings shape (read-only token shadowing the write credential); see `docs/dev/testing-and-tenants.md` |
+
 ### ⛔ HARD RULE: Collision Pre-Flight Before Any Dispatch
 
 Before spawning a workstream, opening a worktree, or dispatching a sub-agent for issue **N**,
@@ -561,11 +1105,10 @@ uv run python tools/collision_preflight.py <N> --repo owner/name
 
 **Asking "who is on #N?" is a different question from "may I dispatch?"** The pre-flight is the
 *gate* — it exits 1 on a collision, 2 when a surface cannot be queried, and 4 when the issue is
-already LANDED (its work has shipped — verify and close it, or re-state the remaining scope; do NOT
-dispatch). For the human-facing question use the supported verb, which *answers*: it reuses the
-pre-flight's own enumeration (so the two cannot disagree), exits 0 for a complete answer — including
-a landed issue, reported under its own LANDED heading, which is a real answer and not "nobody" — and
-2, never 1, when a surface could not be queried:
+already LANDED (verify and close it, or re-state the remaining scope; do NOT dispatch). For the
+human-facing question use the supported verb, which *answers*: it reuses the pre-flight's own
+enumeration (so the two cannot disagree), exits 0 for a complete answer — including a landed issue
+reported under its own LANDED heading — and 2, never 1, when a surface could not be queried:
 
 ```bash
 tools/who-is-on.sh <N> --repo .   # who holds #N — local-only branches + worktrees included
@@ -574,305 +1117,42 @@ tools/who-is-on.sh --inventory    # local-only branches carrying uncommitted wor
 
 Never answer "who is on #N?" from a remote-only `gh` query: it enumerates REMOTE refs only, so it
 cannot see a branch that was never pushed or a worktree's uncommitted changes — and reports live
-work as free. That gap is #4256.
+work as free (#4256).
 
 **Consequence of skipping:** a parallel agent duplicates work already in flight — two overlapping
 PRs, a wasted dispatch cycle, and a consolidation decision that should never have been needed
-(#2985 vs PR #3005, #2952 vs PR #3018 — the incident in #3061). A truncated or partial check is
-worse than none: it manufactures false confidence. Never `grep`/`head`/`tail` a completeness check.
-
-### Shared capability — JEV
-
-**JEV is a shared, decision-only capability** — a third-party model ([TypeSafe's Jev](https://docs.typesafe.ai))
-used by fleet tooling wherever a decision is about **meaning** rather than identity. *Decision-only*
-is the property that makes it a shared capability rather than a model call: it can only return a
-value inside the schema the caller supplies (`Choice` / `Score` / `Noul` — a calibrated 0–1
-probability, mixable in one call), so it cannot invent a name or a label that was not offered.
-
-**The division of labour is the contract: the MODEL labels; the calling code does only
-mechanics** — pre-filter, batching, thresholds, caching, and fail-closed degradation. A caller may
-not let the model's probability *be* the verdict: the threshold band, the cache identity, and the
-failure paths belong to the caller, and they must be **measured and pinned, not assumed**.
-
-- **In-repo use:** ✅ **one, internal and OFF by default** — `tortoise/s2_decision_seam.py` (`#5087`)
-  is the S2.2/S2.3 seam: `vet-v2` (`noul` + `score` per candidate) and `classify-v2` (a `choice`
-  over the kinds the kNN offered), every question carrying the untrusted-data framing
-  (`#10077`/`#10117`), armed only by `TORTOISE_S2_DECISION_SEAM`, consumed through
-  `vet_gate.vet_candidates(arbiter=…)` and `KindClassifier(tail_decider=…)`. That flag arms S2.2
-  unconditionally (it overrides an explicit `TORTOISE_VET=0`, because the seam *is* the arbiter) and
-  arms S2.3 only where a `KindClassifier` is built (`TORTOISE_CLASSIFY_LATER=1`). What it does, what
-  it does not do, and its measured cost: `docs/architecture/S2-DECISION-SEAM.md`. **Do not rebuild it.**
-  ⛔ **The previous use is deliberately gone.**
-  `tools/collision_preflight.py` used JEV for the claim-ownership `Noul` question ("is this comment a
-  lane taking ownership of the issue's work?") — model `jev-1.13.0` at the time this was
-  measured. The fleet's model constant is `jev-latest` by owner ruling 2026-10-27, and the
-  switch **landed** in agent-infra#2914 (merged 2026-10-27), so agent-infra `main` sends the
-  alias as well. What can still lag is a COPY: the three deployed JEV callers under
-  `~/.pi/agent/scripts/` — `turn-classify.py`, `ask-owner.py`, and `lane-actions.py` (which
-  carries no constant of its own and sends `LV.JEV_MODEL` from `state/lane-verdict.py`) — are
-  DERIVED from an agent-infra checkout, so they mirror whatever that checkout held WHEN
-  BOOTSTRAPPED — a bootstrap from a checkout that predates that merge reverts
-  them to the pin (observed 2026-10-27 12:52), a derivation artefact rather than a decision. So
-  name which checkout YOUR copies came from; do not assume the pin means the fleet was never moved.
-  `~/.pi/agent/state/lane-verdict.py` is the exception: bootstrap never writes `state/`, so it
-  is hand-maintained and a pin there is an edit, not a derivation (a box without that file has
-  nothing to assert there). Assert all three after any bootstrap:
-  `grep -rn 'JEV_MODEL =' ~/.pi/agent/scripts/turn-classify.py ~/.pi/agent/scripts/ask-owner.py ~/.pi/agent/state/lane-verdict.py`
-  (three paths — a bare `grep 'JEV_MODEL ='` reads stdin and answers nothing). Either way a measurement
-  of this seam must name its model rather than assume one. Prompt version
-  `claim-ownership-v1`, CLEAN at p < 0.50, the band `[0.50, 0.70)` a HIT. **#8175 deleted that
-  path**, so the claim gate no longer calls JEV, no longer reads comment prose, and has no
-  `COLLISION_PREFLIGHT_JEV*` seam at all: it decides from the **holder** — the fleet board's own
-  mechanical attribution (branch slug / worktree path / the lane's own first user message) plus
-  that lane's own `session.pid_alive` (a live process keeps blocking even when its cmux workspace
-  is gone — `lane_live_map` folds a terminal workspace to dead even then, so the gate reads the pid
-  directly). The reasons are recorded in that module's docstring under "Claim gate —
-  the HOLDER, never prose"; the short version is that a **probability that only the caller can
-  interpret is not a mechanical answer**, and this gate needs one.
-- **When a caller does wire it:** the request shape is pinned by the caller and verified against the
-  live endpoint — it is deliberately NOT restated here. A shape copied out of prose is how the next
-  caller gets a 400 that blames its own code; copy the working construction in the caller instead
-  (#7866 is the open finding on that shape).
-- **Rationale and JEV's decision-only properties:** `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`
-  §"✅ Jev for classification is cheap — but ⚠️ `llm_tail` is not the seam" (the live rationale), and
-  `docs/architecture/EXTRACTOR-V4-ARCHITECTURE-CHANGELOG.md` §"… the seam does NOT yet exist" — kept as
-  the record of *why* the seam was needed; the seam itself is built, see
-  `docs/architecture/S2-DECISION-SEAM.md` — not this file.
+(#3061). A truncated or partial check is worse than none: it manufactures false confidence. Never
+`grep`/`head`/`tail` a completeness check.
 
 ### ⛔ HARD RULE: Prove the Credential Can WRITE — before an hour you cannot deliver
 
 **One line, as the lane's FIRST command — before any work you intend to deliver:**
 `uv run python tools/gh_write_preflight.py --repo .`
 
-It proves the write by **doing** it: push the commit already at `HEAD` onto a namespaced throwaway
-ref (`gh-write-preflight/<utc>-<pid>-<rand>`), confirm it with `git ls-remote` (never trusting
-`git push`'s own exit code), delete it, confirm the delete the same way. ⚠️ A probe killed by
-`SIGTERM` (what a fleet watchdog sends) runs no cleanup, so it can leave the ref behind and print
-no verdict: after a killed run, check `git ls-remote <remote> 'refs/heads/<prefix>/*'` — using the
-`--remote` and `--probe-ref-prefix` you actually ran with, which default to `origin` and
-`gh-write-preflight`.
-
-- `exit 0` = `GH-WRITE-OK(<remote>) — push confirmed by ls-remote; <cleanup>` — the credential can
-  write **repository contents**, measured by the one operation that needs it: a throwaway ref was
-  **created and confirmed on the remote**, then deleted — unless cleanup was switched off or could not
-  be confirmed. That is the `git push` path, so a lane can publish its branch (which is what every
-  later step needs a remote ref for) — subject to the branch-ruleset caveat in the `push-refused`
-  bullet below, which is the one sub-case of `push-refused` where the branch *namespace* — not the
-  credential — is what the remote rejects. Read the `cleanup`
-  clause rather than assuming the remote is clean: `deleted` (confirmed), `KEPT (--keep-ref)` (asked
-  for), or `deletion UNCONFIRMED` (the delete or its read-back failed — the credential still wrote;
-  check the remote).
-  ⛔ Under `--json` **no OK line is printed at all** — stdout is pure JSON and the verdict lives in
-  its `writable` / `cleaned_up` fields, so a caller that greps for `GH-WRITE-OK` must not pass
-  `--json`. The `GH-WRITE-UNAVAILABLE` marker is different: it goes to stderr in **both** modes.
-- `exit 1` = `GH-WRITE-UNAVAILABLE(<reason>)` — the MARKER goes to **stderr** (stdout carries the
-  human render, or pure JSON under `--json`). Do **not** start the work until the reason is
-  resolved, but the resolution differs by class and only a **credential** refusal means "park": the
-  NO-VERDICT and environment tokens below are cleared by re-running, by fixing the invocation, or by
-  repairing the box or config the reason names — `git-absent` and `no-remote` will not clear by
-  re-running the same command on the same box.
-  `REASONS` is a **closed set of ten** and the module docstring publishes all of it. **Ten tokens,
-  three groupings — plus one token that reads like a refusal and is not:**
-  - **refusal** — `push-refused`. ⛔ **ONLY ONE of its causes is the credential, so read the detail
-    before you park** — parking any of the others is the failure this rule exists to prevent.
-    `REASONS` names two of them on the marker line itself — **no network** and **branch protection /
-    a ruleset** — and two more reach the token only through the `detail` line: a **transport
-    failure** (the failing step's own detail), and a push that **exited 0 without reporting a ref
-    update**, where nothing failed and the tool writes the message itself (`nothing was written, so
-    write capability is not proven` — `tools/gh_write_preflight.py:816-819`). None of
-    those four is "re-mint the credential": re-run, or read the detail — and for branch protection
-    the remedy is the caveat below.
-    ⚠️ **A ruleset that restricts branch *creation* to a pattern (say `main`/`fix/*`) can refuse the
-    PROBE's namespace `gh-write-preflight/…` while permitting YOUR OWN branch** — the tool's own
-    STATED RESIDUAL, and it reports `push-refused` for a credential that CAN write. So a
-    `push-refused` is not proof your branch is refused: when the failure detail carries git's own
-    protection evidence — `protected branch`, `policy prohibits`, or a `GH006`/`GH013` rule
-    violation — re-run once with `--probe-ref-prefix <a namespace the ruleset allows>` before
-    concluding the credential is read-only and reporting BLOCKED. Otherwise you park work that would
-    have landed, which is the failure this whole rule exists to prevent. (The failing step keeps only
-    its last 800 characters, so if the code itself is truncated, read this bullet rather than
-    concluding "read-only".)
-  - **NO VERDICT, re-run — never "read-only"** — `push-unknown` (the push did not COMPLETE: timed
-    out, signalled, no output), `internal-error` (the probe itself failed), `remote-unreachable` (the
-    reachability read itself failed — transport, DNS, a wrong remote URL, or read-side auth; the
-    tool's own suite calls a `remote-unreachable` on a credential that CAN write "a false block, the
-    one failure this tool must never add"), and `verify-mismatch` (the push claimed success but
-    the confirming `ls-remote` did not show the ref **at our sha** — which also covers a read that
-    could not be performed, since an unreadable target is not a proven one). Folding any of these
-    into `push-refused` parks deliverable work on a slow, unreachable or OOM-killed push; the closed
-    set is pinned by `test_the_contract_publishes_the_closed_reason_set`. ⛔ If any of them unwound
-    AFTER its push, a probe ref may be sitting on the remote. Do not rely on the detail line to name
-    it — read `cleaned_up` / `leftover_ref` / `probe_ref` instead, because the detail may name no ref
-    at all (it is stdout+stderr, truncated to the last 800 characters) and the survivor note is
-    appended under ANY reason (`delete-failed` is stamped only when nothing else explains the
-    failure) — then delete that ref as the `delete-failed` bullet says.
-  - **environment, not the credential** — `git-absent`, `not-a-repo` (`--repo` is a CHECKOUT PATH,
-    never `owner/name`), `no-remote` (no remote of that name), `no-head` (`HEAD` does not resolve).
-  - `delete-failed` is **litter, not capability** — the push already succeeded. ⛔ **A RE-RUN DOES NOT
-    CLEAN IT**: every run mints a NEW ref (`<utc>-<pid>-<rand>`) and deletes only its own, so a
-    remote that refuses deletes grows one survivor per run. The tool names it — `PROBE REF SURVIVED
-    on <remote>: refs/heads/<ref>` (`probe_ref`, or the `detail` field under `--json`) — so delete
-    THAT ref (`git push <remote> --delete <ref>`), then re-run. In plain mode `detail` is printed
-    truncated to its **last 600** characters, so on a verbose delete refusal the marker and the ref
-    name in it can be cut away; `--json` is the reliable read. If the remote refuses the delete too,
-    re-probe under a namespace it will let you create **and** delete (`--probe-ref-prefix`). Never
-    read it as "lanes cannot deliver".
-- `exit 2` = usage (argparse's own code, deliberately not a verdict).
-
-**Why it is a gate and not a courtesy call.** `gh` resolves `GH_TOKEN` → `GITHUB_TOKEN` →
-`$HOME/.config/gh/hosts.yml`, and GitHub's manual states it *"takes precedence over previously
-stored credentials"* — so a cell that exports a **read-only** token as `GH_TOKEN` never
-reaches the write-capable OAuth token sitting in `hosts.yml`. `git push` inherits the same choice
-through `credential.helper = !gh auth git-credential`. Measured 2026-11-05: a **17-lane wave produced
-0 landings** while every lane honestly reported "built, parked" — none misreported itself; nothing
-had asked whether the credential could push at all.
-
-**Three proxies are rejected, all of them relied on in the fleet at some point** — none of them is this test:
-
-- **`gh auth status`** exits **0** for a read-only credential: it reports that the credential exists
-  and is valid, never that it can write.
-- **`GET /repos/{o}/{r}` → `.permissions.push`** (and GraphQL `viewerPermission`) reports the
-  permissions the **authenticated USER** holds, not the ones the **token was granted**. A
-  fine-grained PAT with `contents: read` authenticates AS THE USER, so it reads `{"admin":true,
-  "push":true,…}` while every push it makes is refused. On a fine-grained PAT, `Issues: write`,
-  `Pull requests: write` and `Contents: write` are **separately granted** — `issues=write` can
-  be present while the PR surface 403s on the same token in the same minute (#10930).
-- **`X-Oauth-Scopes` is EMPTY/ABSENT for a fine-grained PAT**, so its absence is not evidence
-  either: the header that names scopes does not exist on this credential kind.
-
-⛔ **THE 201-vs-403 TRAP — a measurement that invites a CAUSE it cannot support.** MEASURED
-(#10930): the SAME token, in the SAME minute, returns `201` on
-`POST /repos/{o}/{r}/issues/{n}/comments` for an ISSUE number and `403 Resource not accessible by
-personal access token` for a PR number (a PR comment is created through the issues endpoint, where
-`{n}` is the PR) — and **both** responses carry the identical
-`X-Accepted-Github-Permissions: issues=write; pull_requests=write`, so that header does **NOT**
-explain the difference. ⛔ **The CAUSE is NOT isolated and NO causal explanation may be recorded from
-that measurement alone** — not "needs `Pull requests: write`", not "needs PR read": GitHub's
-endpoint page says the fine-grained token "must have at least one of the following permission sets:
-'Issues' repository permissions (write), 'Pull requests' repository permissions (write)" — only
-WRITE sets, and no read one — so a token holding `Issues: write` is **documented as sufficient** for
-a PR comment. What IS documented and load-bearing is the endpoint mapping: `git push`,
-`POST /git/refs` and LANDING (`PUT /pulls/{n}/merge`) all sit under **Contents** on GitHub's
-permissions-required page, so they are all `Contents: write` — a token with `Issues` +
-`Pull requests` write and `Contents: read` passes a two-surface probe and then cannot publish its
-own branch or land.
-
-⛔ **THE CLAIM IS NO WIDER THAN THE MEASUREMENT — this proves `Contents: write` and nothing else.**
-It does **not** probe `Issues: write` or `Pull requests: write`, so `exit 0` does **not** promise a PR
-create, a PR comment, a constituent-PR close, or an issue close — any of those can 403 on a token
-whose contents half is fine, and vice versa. #10930 records the requirement exactly: a **landing**
-lane's preflight must prove **three grants** — `Contents`, `Pull requests`, `Issues` — **not two**,
-because #10945's two legs were `Contents` and `Pull requests` **only**, so a token holding those two
-and **no** `Issues: write` passes that probe without ever measuring the third grant — the grants are
-independent, and the token measured on #10930 is a shape where one grant is present and another
-absent. This gate proves one of the three. If your lane LANDS — comments the evidence on the PR,
-closes constituents, closes delivered issues — `exit 0` proves none of that, so prove those two
-surfaces by the operation itself before you start. ⛔ **The route selects the grant, but not always
-uniquely** — which is why a naive two-route proof false-PASSes a token of #10945's shape, holding
-`Contents` and `Pull requests` but no `Issues`:
-
-- `PATCH /repos/{o}/{r}/pulls/{n}` (no-op title) needs `Pull requests` write and nothing else, so it
-  is a valid leg. #10930 measured it **residue-free** on a PR number.
-- `PATCH /repos/{o}/{r}/issues/{n}` is documented as **at least one of** `Issues` **or** `Pull
-  requests` write — so it CANNOT prove `Issues: write`: a token holding `Pull requests` and no
-  `Issues` passes it, which is #10945's two-leg shape exactly.
-- The Issues leg needs an endpoint whose permission set is Issues-only. `POST /repos/{o}/{r}/issues`
-  is, but it creates a real issue — close it, or record the residue rather than leaving it.
-
-If the **Issues** leg cannot be proven without residue, **escalate rather than build**; do not record
-a surface as proven because a proxy for it passed. The preflight also proves the credential **`git`**
-resolves for this checkout's push URL (normally the same token `gh` resolves, because the helper is
-`!gh auth git-credential`; a box whose helper is something else is the exception — and even for one
-token the grant is **per resource kind**, which is why the surfaces above stay unproven).
+It proves the write by **doing** it: push the commit at `HEAD` onto a namespaced throwaway ref,
+confirm it with `git ls-remote`, delete it, confirm the delete. Exit **0** = `GH-WRITE-OK(<remote>)`
+(credential can write repository **contents**); exit **1** = `GH-WRITE-UNAVAILABLE(<reason>)` —
+read the reason: `push-unknown` / `internal-error` / `remote-unreachable` / `verify-mismatch` are
+**NO VERDICT** (re-run), `delete-failed` is litter (the push already succeeded), `push-refused` is
+the only credential-shaped refusal (check the detail for branch protection); exit **2** = usage.
+⛔ This proves `Contents: write` only — not `Issues: write`, not `Pull requests: write`, and not a
+push target that consults no credential. Full contract (ten-token closed `REASONS` set, residuals,
+the three rejected proxies): `docs/dev/testing-and-tenants.md` → "Prove Write Credentials Early".
 
 ### ⛔ HARD RULE: A production write credential is never ambient — experiments run against a disposable tenant
 
-**A lane that wants to exercise the hosted write path uses `tools/scratch_tenant.py`. The box's
-ambient credential is the tenant's credential, and using it for an experiment is `#15446`.**
+Run write experiments only through `tools/scratch_tenant.py` with a box-shared store
+(`SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"` on **every** command — each bash call is a fresh
+shell). Never run ad-hoc probes against the box's ambient credential (#15446). Mint once per box
+(signup budget: 2 teams/IP/24 h). Full recipe, scrub lists, and scope: `docs/dev/testing-and-tenants.md`.
 
-`#15446` found synthetic `det-*`/`ctrl-*` claims inside the dogfood tenant's live graph. The writer
-was not a suite — it was an ad-hoc capture probe run **outside** pytest with the box's ambient
-credential. Nothing on the box distinguished *experiment* from *product*: the credential decided, and
-it was always the production one.
+### ⛔ HARD RULE: Git Workflow — pin before destructive, never bare stash
 
-**The sanctioned destination — use it instead:**
+- **Before any commit:** invoke the `commit-workflow` skill. Branch prefixes: `feat/`, `fix/`, `chore/`. PRs auto-merge unless labeled `deploy:staging`.
+- **⛔ Never `git worktree remove --force` a dirty worktree — pin the work first.** `worktree remove --force` returns 0 and destroys uncommitted content irrecoverably (#10812). Run `uv run python tools/lane_wip.py pin` before a long step, a reviewer hand-off, or any `remove`/`rm -rf`/reaper window.
+- **⛔ Never run a bare `git stash pop` / `apply` / `drop` in a worktree lane.** `refs/stash` is repo-GLOBAL; a peer's push renumbers your entry (#8051, three incidents). Use `python tools/lane_stash.py push|pop|list|check|recover` instead.
 
-```bash
-# ⛔ EVERY bash tool call is a FRESH shell — an `export` in one call is gone in the next, so put the
-# override on EACH command (or add the line to the box's `~/keys.env` once, so every shell has it):
-SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py init   # once per BOX (see the budget below)
-SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
-SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
-SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py down            # remove the credential THIS tool planted
-```
-
-⛔ **The signup budget is 2 teams per IP per 24 h, and the DEFAULT store is per CHECKOUT** —
-`_repo_root()` is `git rev-parse --show-toplevel`, which in a linked worktree is that worktree. A box
-with more than two fresh worktrees in a day therefore exhausts the budget and the destination goes
-away, which is what sends a lane back to the ambient credential. Mint **once** and share:
-`SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"` on every verb resolves that absolute path from any
-cwd, and `run` still puts the disposable key in the child's environment. (A store copied from another
-checkout also works — the `minted_by` marker travels with it.) **Measured 2026-12-15 on the `cmux`
-box: `~/keys.env` exports no `SCRATCH_TENANT_STORE` and no profile sets one**, so the shared store is
-NOT in force unless the command carries it — an `export` from an earlier tool call does not survive.
-The tool makes that visible: when the default target is absent and a box-shared store is planted at
-`$HOME/.tortoise-scratch`, `status`/`run` name it with the exact command, and `init` refuses before
-spending a mint unless `--force` is given.
-
-`init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
-environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants
-the key in **whatever `_store_target()` resolves**: the project-local `./.tortoise` (gitignored) by
-default, or `$SCRATCH_TENANT_STORE` when that is exported — `expanduser`'d, and REFUSED unless it is
-an absolute path that is not a committable path inside a work tree, so the recipe above works because
-its shell has already expanded `$HOME`. With that recipe the key lands at `$HOME/.tortoise-scratch`,
-NOT at `./.tortoise`; look there before concluding the mint failed. `run` executes the child with
-`TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
-the *disposable* key in their place, because `resolve_connection` reads the environment first: one
-exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
-elsewhere. ⛔ **Every backend write destination is removed for the same reason** — `run` scrubs the
-**graph, record, control-plane and off-box object-store** names too (`AMBIENT_GRAPH_NAMES`,
-`AMBIENT_CONTROL_NAMES` and `AMBIENT_STORE_NAMES` in `tools/scratch_tenant.py`, which is the list to
-read rather than one to re-state here), because the credential names are not the only door to a real
-backend: an experiment that constructs a `TortoiseSDK()` directly would write whatever graph the
-ambient DSN named, an inherited Supabase **service-role** key mints and revokes API keys on the
-production org, and an inherited `R2_*` credential opens a bucket in which `prune_record_backups`
-**deletes** whole backup artifacts — the same *production-credential-ambient* failure, three more
-doors along. A lane that genuinely wants the local graph passes it explicitly
-(`run -- env TORTOISE_DB_URI=… …`), so the destination is a stated choice rather than an inheritance.
-⚠️ **BACKENDS, not every directory:** the audit seam's FILE arm (`TORTOISE_AUDIT_FALLBACK_DIR`) is NOT
-scrubbed, and scrubbing it would not close the `~/.tortoise` default a `run` child writes under
-either — that is a residual of the seam, stated rather than claimed away, and the box's own path
-names (`TORTOISE_EVENT_LOG_BASE_DIR`, `TORTOISE_INDEX_LOCK_DIR`, …) are filesystem, not a production
-backend. `run` also refuses a store that is not a disposable target (same key or team as an ambient
-credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
-store `tortoise init --api-key` writes, which has no recovery token.
-
-**Scope:** this is the env-first resolution path every write probe uses. The surfaces that exclude BOTH
-the environment and `./.tortoise` — the session-start digest and the per-turn volunteer reflex
-(`include_env=False, global_only=True`) — still read the global store under `run` by design, and
-neither writes memory; the capture/upload verbs exclude only `./.tortoise`, so they do follow `run`'s
-environment key. Neither `init` nor a bare `down` will overwrite or delete a store this tool did
-not plant; `down --force` is the deliberate override for a store it did not plant, and an
-unreadable store is refused even then.
-
-**Why this is a destination and not a gate.** Three shapes were on the table on `#15492`; two lose on
-evidence. The observed writer was raw HTTP with a bearer token from the environment, so a
-`TORTOISE_ALLOW_PROD_WRITE=1`-style flag polices only the callers that already behave — `curl` walks
-past it, and enforcing it server-side would be the new gate the owner's ruling refuses. A per-write
-"is this target disposable?" assertion cannot be answered where the write happens: `POST
-/v1/sessions` carries no graph selector — **the credential decides the tenant**. What is already true
-is the useful part: the data-plane write handlers call `_require_scope(org, "graphs:write", …)` as
-their first statement (`tests/test_tenancy_spine.py` pins points, sessions, dream and ingest against a
-real minted key), so a credential that is not the tenant's **cannot address the tenant** (measured:
-read of a production fixture session with the disposable credential → `404`; write naming `live-v4` →
-`404 GRAPH_NOT_FOUND`), and the same read with the ambient credential → `200`.
-
-**Scope, stated so nobody over-reads it.** This is the destination half. Making a box's *ambient*
-credential non-writable is a credential re-provisioning that needs `keys:manage`, which a graph-scoped
-key does not hold (`GET /v1/team` → `403`) — mint a `graphs:read`-scoped key for the tenant graph,
-put it in `~/keys.env`, and keep the tenant's write key only where the capture seam reads it. Until
-that lands, `not using` the ambient credential is the thing this rule asks of you. Decision record:
-`docs/ops/15492-credential-ambience.md`. Tenancy topology: `#15138`.
+Full hazard detail and recovery recipes: `docs/dev/repo-safety-and-git.md`.
 
 ### ⛔ HARD RULE: Confirm the Dispatch Landed — `cmux send` Success Is Not Delivery
 
@@ -884,278 +1164,43 @@ uv run python tools/cmux_dispatch.py send --workspace <ws> --surface <surf> \
     --label <lane> --file <brief.txt>        # 0 consumed · 4 queued (delivered) · 1 not consumed · 2 usage · 3 transport
 ```
 
-`cmux send` exits 0 when *bytes were written to the terminal*, which is a different event from *the
-message became a conversation message*. Two live failure modes sit downstream of that syscall and
-are invisible to any exit code (#4292):
-
-1. **Send-during-boot race** — bytes written before pi's TUI takes over stdin sit unsent in the
-   composer (or are discarded).
-2. **The boot-block prompt** — a freshly-booted pi can be blocked on `Press any key to continue...`
-   (`dist/migrations.js::showDeprecationWarnings`, interactive mode, triggered by a non-fd/rg entry
-   under a `tools/` directory). That prompt consumes the bytes as its keypress: the pointer is
-   **eaten**, or its prefix is eaten and the remainder submitted as a **truncated turn**.
-
-The dispatcher waits for the pane to be safe to send (dismissing a boot-block prompt instead of
-feeding it the brief), sends text + a bare Enter, then confirms on **positive evidence that pi
-took the message** — via either `cmux list-workspaces --json` → `latest_submitted_message` (it became
-a turn) **or** the pane's pending-turn display (`Steering:` / `Follow-up:`, the queue pi accepted a
-mid-turn submission into). It recovers automatically (release the composer with a bare Enter, or
-dismiss-and-re-send when the text was eaten). It exits non-zero with `sent-but-not-consumed` when
-the message appears in neither — **text still sitting in the composer is the UNSENT state, never a
-success** (pi clears the editor before it queues).
-
-A message pi ACCEPTS into its pending queue (`Steering:` / `Follow-up:`) is **delivered but not
-consumed**: it exits **4**, not 0 (#7743). pi only drains the queue at the end of the current turn,
-so on a lane wedged inside a turn — the pane `Working` with no descendant child and a frozen
-transcript, surfaced as `pane_stalled_turn` by `tools/fleet_state.py` — a queued message is never
-read. `--json` carries both `delivered` (true — do not re-send, that would duplicate) and `ok`
-(false — the turn has not started), so a caller that must not duplicate keys on `delivered` and a
-caller that needs the turn to have started keys on `ok` / exit 0.
-
-**One-line check until every caller is migrated:** after dispatching, confirm the lane shows a
-`Working` spinner (`cmux read-screen --workspace <ws> --lines 6`) before assuming it started. A pane
-showing the pointer text above the status line with `0.0%` and no spinner has NOT started.
-
-**Consequence of skipping:** a silently-dead lane is indistinguishable from a working one until the
-work does not happen — or until a corrupted turn runs on a truncated brief. This cost a full
-dispatch cycle and was invisible to every pre-existing check; it is also the most likely explanation
-for three sends to one pane that were recorded as `OK` and never consumed.
-
-### Key Directories
-
-| Path | Purpose |
-|------|---------|
-| `tortoise/` | Python SDK, EP engine, MCP server, connectors |
-| `tests/` | Test suite (pytest) |
-| `graph-scripts/` | Historical graph operations (pricing decisions, migrations, audit) |
-| `scripts/` → `$AGENT_INFRA_PATH/scripts` | Agent-infra shared scripts — **machine-local symlink, gitignored, not tracked** (#9475). Materialise it with `uv run python tools/link_agent_infra_scripts.py`; assert it with `--check`; assert the checkout itself is the pinned tree with `--pin-check` (#10114). A fresh clone has no `scripts/` until that runs (or `agent-infra init`/`update` does), because a git symlink blob cannot hold `$AGENT_INFRA_PATH` |
-| `tools/` | In-repo tooling — e.g. `collision_preflight.py` (pre-dispatch in-flight-work check, #3061) and `who_is_on.py` / `who-is-on.sh` (the "who is on #N?" verb + stranded-work inventory, #4256) |
-| `config/` | YAML configs (routing, pipelines) |
-| `docs/` | Architecture, ontology, legal, strategy docs |
-| `data/` | Event logs, extracted documents, ontology |
-| `product/` | Product strategy, competition, pricing |
-| `website/` | Landing page (`website/index.html`) |
-| `validation/` | Schema validation rules |
-| `skills/` | Agent skill definitions (shared with main repo) |
-| `operations/` | Internal operations and coordination |
-
-### Environment
-
-- Copy `.env.example` to `.env` before running
-- `TORTOISE_DB_URI` — FalkorDB connection string (`docker://` or `bolt://`)
-- `AGENT_INFRA_PATH` — Path to agent-infra repo (required for bootstrap, pre-commit version gate)
-- See `.env.example` for all variables
-
-### Model Selection (Pi)
-
-- **Most tasks:** `deepseek-v4-flash` (base default)
-- **Graphics/visual tasks:** `qwen3.8-max` (Qwen 3.8) — interactive session only, where configured
-- **Highly complex / tricky tasks:** `qwen3.8-max` (Qwen 3.8) — interactive session only, where configured
-- **`task`-tool / sub-agent dispatch:** DeepSeek ONLY, per the base-head model-override rule. Non-DeepSeek models are never used for sub-agents.
-
-### Git Workflow
-
-- **Before any commit:** invoke `commit-workflow` skill
-- **⛔ Never `git worktree remove --force` a dirty worktree — pin the work first.**
-  `worktree remove --force` on a worktree with uncommitted changes returns **0** and destroys the
-  content **irrecoverably**: an uncommitted line was never in the object DB, so there is no reflog
-  entry, no `git fsck --unreachable` commit and no repair recipe — measured on a lane carrying
-  ~4,500 uncommitted lines when its worktree vanished under a live reviewer process (#10812).
-  Unlike the `lane_stash` hazard below, this one is NOT recoverable after the fact. Run
-  `uv run python tools/lane_wip.py pin` first — before a long step, a reviewer hand-off, or any
-  `remove`/`rm -rf`/reaper window. It snapshots BOTH views (`lane_wip`'s scratch-index tree of
-  tracked modifications + untracked non-ignored files + deletions, and the real index tree) into
-  `refs/pi-lane-wip/<lane-key>/<n>` **without touching HEAD, the index or the working tree**, so a
-  pin is safe to take. `... list` shows the lane's pins, `... recover <ref> --into <path>` puts one
-  back (the positional is the pin ref or its sha, NOT an index), and `... recipe` prints the
-  recovery path instead of leaving it as folklore.
-- **⛔ Never run a bare `git stash pop` / `git stash apply` / `git stash drop` in a worktree lane.**
-  `refs/stash` and its reflog live in the **common** git dir, so the stack is repo-GLOBAL: a peer
-  lane's `git stash push` renumbers YOUR entry, and your unqualified `git stash pop` then applies
-  and **drops the PEER's entry** into your worktree (#2654, #3539, and a 7860/8482 lane that
-  already knew the hazard — three recorded incidents, #8051). It presents as a *successful* pop:
-  no conflict, no warning, no different exit status. Use `python tools/lane_stash.py push|pop|list`
-  instead — it pins every entry to `refs/lane/<lane-key>/stash/<n>` and restores **by sha**, so a
-  peer's entry is unreachable in either direction; `python tools/lane_stash.py check` is the
-  executable detector (exit 1 = a bare `git stash pop` here would take work that is not provably
-  this lane's — a peer lane's marker or lane ref, any entry only a branch name could attribute, or a
-  `refs/stash` that resolves over an emptied reflog; a register that cannot be read at all is exit 2,
-  a state error, so treat ANY non-zero as "do not run a bare `git stash pop`").
-  `python tools/lane_stash.py recover <sha>` is the repair recipe for THIS lane's own dropped entry
-  (it pins what it restores under the current lane), and it **refuses** an entry another lane's ref
-  or `[<lane-key>]` marker names, or one that is not provably this lane's when nothing was dropped —
-  whether the register ENUMERATES it, or `refs/stash` still NAMES it (an emptied reflog), since that
-  only mints ownership; pass `-m` to assert it deliberately. Provenance is an own lane pin/applied
-  record or an own `[<lane-key>]` marker, so an entry this lane provably owns is adopted without
-  `-m` — pinning a peer's entry here would leave it claimed by both lanes, and `check` would then
-  clear a bare pop on work that is not this lane's. To restore a *peer's* dropped entry,
-  use `git stash store -m "<original subject>" <sha>` (the commit survives in the object DB), or let
-  that lane recover it from its own worktree.
-  `python tools/lane_stash.py discover` is the **finding** half of the repair: `recover <sha>`
-  needs a sha, and the state that needs it is the one where the sha is invisible (the register row
-  is gone, so `git stash list` shows nothing). It lists the unreachable stash commits that no lane
-  ref pins and the register no longer enumerates — with their branch, their files and the exact
-  `recover` invocation wherever `recover` will act on the entry — replacing the hand-rolled
-  `git fsck --unreachable --no-reflogs | grep commit` plus eyeballing `WIP on <branch>` subjects
-  that was the only way back in #3147 (#8423).
-  It is read-only, and it prints a `recover` recipe only where `recover` will act on it: a bare
-  `recover <sha>` for an entry carrying THIS lane's marker, and `recover <sha> -m "<why>"` for an
-  unattributable one — where `-m` is you asserting the entry is yours. An entry whose objects are
-  partially pruned (a parent commit is gone, so `git stash store` refuses it and even `-m` cannot
-  help) is listed as **`restore: NONE`** rather than handed a recipe that would fail and read as
-  "the work is gone". A peer's marked entry is
-  listed with its owning lane and NO recipe at all: `recover` refuses it here by design, so
-  restoring it is that lane's own work (or the deliberate `git stash store` recipe above).
-  `tests/test_lane_stash.py` carries the 2-worktree reproduction. The lane rule
-  also exists one repo up in agent-infra (skills + guard extension) as agent-infra #1264.
-- Branch naming: `feat/`, `fix/`, `chore/` prefixes
-- PRs auto-merge by default (no staging hold unless `deploy:staging` label)
-- Pre-commit hook enforces agent-infra version sync via `.husky/pre-commit`
+A message pi accepts into its pending queue (`Steering:` / `Follow-up:`) is **delivered but not
+consumed** (exit 4). Full failure modes and the one-line check: `docs/dev/fleet-and-jev.md`.
 
 ### ⛔ HARD RULE: Every lane leaves a `WORKTREE-REPORT.md` — silence is not a result
 
-**Owner ruling, 2026-10-28 (#10220, relayed verbatim):** *"every lane writes
-`WORKTREE-REPORT.md` before it exits: worktree + branch, files changed, each suite run with
-pass/fail/skip counts, the commands used, and anything it could not do … name the file exactly
-`WORKTREE-REPORT.md`, put it at the worktree root, and include the suite commands verbatim (the
-verifier has no other way to tell 'ran 37 tests' from 'wrote 37')."*
-
-The reason it is a rule and not advice: a lane's outcome used to live **only in its reply**. Two
-measured lanes (#8933 stage 1, #10122) finished complete and green, ran past the 660-second
-silence threshold, returned *nothing at all*, and were recovered only because a human guessed to
-run `git status` inside `.worktrees/`. A file on disk survives a truncated reply; a message does
-not.
+**Owner ruling, 2026-10-28 (#10220):** every lane writes `WORKTREE-REPORT.md` before it exits.
+**⛔ Never hand-write the report, and never assert a count** — a hand-written report fails
+`state-missing`. Use the tool, which derives pass/fail/skip from captured output:
 
 ```bash
-uv run python tools/worktree_report.py init --issue <N>          # FIRST, before any test run
-uv run python tools/worktree_report.py run --cmd '<the exact command you would type>'
+uv run python tools/worktree_report.py init --issue <N>      # FIRST, before any test run
+uv run python tools/worktree_report.py run --cmd '<exact command you would type>'
 uv run python tools/worktree_report.py note --not-done '<what you could not do, and why>'
-uv run python tools/worktree_report.py check                     # 0 green · 3 red-but-valid · 1 invalid
+uv run python tools/worktree_report.py check                 # 0 green · 3 red-but-valid · 1 invalid
 ```
 
-- ⛔ **Never hand-write the report, and never assert a count.** The tool derives pass/fail/skip
-  from the output it captured, and has no flag that could accept a number from you — that is the
-  whole point of the artifact, and `check` re-parses the log to enforce it. A hand-written report
-  fails `state-missing`.
-- `init` is written BEFORE the first suite, so a lane that is killed mid-run still leaves its
-  worktree, branch and file list behind — that is the recovery artifact, not the final summary.
-- A **red** suite is recorded honestly and is valid evidence (`check` exits `3`, never `0`), so
-  never drop a failing suite from the report to make it look green.
-- Its files (`WORKTREE-REPORT.md`, `.worktree-report/`) are gitignored and never committed: they
-  describe the working tree, not the product.
-
-**Scope, so this is not duplicated:** this rule is the *producer*. The merge-path refusal to merge
-a lane whose report is missing/empty/unevidenced is `agent-infra#2977` (`merge-one.sh`), which
-calls `worktree_report.py check` rather than re-implementing the format.
+Its files (`WORKTREE-REPORT.md`, `.worktree-report/`) are gitignored and never committed. Full rule
+and scope: `docs/dev/fleet-and-jev.md`.
 
 ### Testing
 
-> Epic #1647 (P4): `pytest` now defaults to the DOCKER lane — a URI-less
-> run fails unless `TORTOISE_TEST_CARVE_OUT=1` is set (the carve-out's 17
-> embedded-only files).
->
-> ⛔ **On a cell / any box where nothing serves `localhost:6379`, do NOT use the
-> `docker://:falkordb@localhost:6379/…` URI below** — start the lane's own
-> container and let the tool export all four seam variables:
->
-> ```bash
-> uv run python tools/test_lane.py run -- tests/ -v    # the correct invocation
-> ```
->
-> WHY (#10399, measured): a full suite started with the 6379 URI on a cell
-> reports a wall of `E`s and no verdict, because the session-start gate refuses
-> ONCE PER COLLECTED TEST — `Failed: no TORTOISE_DB_URI database could be reached
-> at localhost:6379 …` (`tests/_embedded.py:955`). The count is therefore the size
-> of the population, not a constant: `tests/` collects **41,842** tests at
-> #10399's head, and a run that is KILLED mid-flight shows only as many as it
-> reached (the batch's own log held **405** before its process died). Nothing
-> listens on 6379 there: the services lanes publish on **ephemeral** ports
-> (#6673) and a private lane on its own. A **URI-less** run fails the same way
-> from the other side, verbatim:
-> `Failed: default pytest requires TORTOISE_DB_URI (epic #1647 P4) …`
-> (`tests/_embedded.py:771`). Neither is a diff regression — both are the suite
-> refusing a target that does not exist, which is why `run` (not a hand-eval'd
-> export) is the documented path.
->
-> ⚠️ **A full-suite run needs a box that can carry it.** It cannot produce a
-> verdict on an oversubscribed host: measured 2026-10-31 on a 15 GB / 8-core cell
-> at load 15, the kernel **OOM-killed five `python` processes in 23 minutes**, and
-> a killed run prints no count line at all (the log just ends — `run` names the
-> target on stderr first, and reports a signal kill as `128+N`, so that case is
-> now distinguishable from a test failure). Check `free -g` / `uptime` before
-> starting a gating run; a run that dies at 80% proves nothing about `main`.
-
-```bash
-# Default — a private lane container, all four seam vars exported (#10399):
-uv run python tools/test_lane.py run -- tests/ -v
-
-# …or the raw form on a box that already serves the docker lane on 6379:
-export TORTOISE_DB_URI='docker://:falkordb@localhost:6379/tortoise_test_matrix'
-uv run pytest tests/ -v
-
-# Embedded carve-out (the 17 embedded-only files; URI-less opt-in):
-TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_embedded_lifecycle.py tests/test_guard.py -v
-
-# Run specific test file (docker lane — only where 6379 really serves it)
-TORTOISE_DB_URI='docker://:falkordb@localhost:6379/tortoise_test_matrix' uv run pytest tests/test_directional_impl_fix.py -v
-
-# …on a cell, the same subset without that assumption:
-uv run python tools/test_lane.py run -- tests/test_directional_impl_fix.py -v
-```
-
-> **Private lane instance (#5084) — use this when more than one lane is testing.**
-> The docker lane above points *every* lane at ONE long-lived container. Test graphs are
-> minted per run and reaped by a session-end sweep whose server-global pass is deferred
-> while any peer session is live, so under fleet concurrency the shared instance
-> accumulates leftovers: measured 2026-10-06 it had **restarted 213 times** (it was 46
-> when #5084 was filed on 2026-09-24), and a single-file run showed graphs appearing from
-> *other* lanes' sessions. `tools/test_lane.py` gives the lane its own throwaway container
-> — for every test that takes its target from `TORTOISE_DB_URI`, the graphs land in a
-> container this tool refuses to address from any other lane, so no lane's run leaves
-> residue on another's target.
-> The container is not self-cleaning: it lives until an explicit `down`.
-> **Seam coverage (corrected twice: #10399 for the docker axis, then for the legacy
-> axis):** the tool exports ALL FOUR variables a private lane must override for the
-> docker AND legacy URI builders — `TORTOISE_DB_URI`,
-> `TORTOISE_TEST_DOCKER_PORT`, `TORTOISE_TEST_DOCKER_PASSWORD=''` and
-> `TORTOISE_TEST_LEGACY_PORT` — so the `tests/_live_utils.py` docker AND legacy
-> URI builders are covered, not only the `TORTOISE_DB_URI` path. The legacy port
-> was the one still missing: `_live_utils.legacy_port()` falls back to the
-> historical literal `16379`, which nothing serves on a private lane, so a site that
-> resolves the legacy port without first consulting `TORTOISE_DB_URI` hit it — where
-> it dials directly it failed `Error 111 connecting to localhost:16379`, and where a
-> module probe gates it (`FALKORDB_AVAILABLE`) it SKIPPED instead, which is the same
-> defect in its silent form (measured 2026-11-12 on main at `e4703a286a`: the 5 direct
-> dials in `tests/test_directional_impl.py` failed alone and inside shard `(d)`, and
-> `5 passed` once the legacy port named the lane's container). The residual gap is
-> narrower: a site that
-> spells the shared URI as a **literal string**
-> (`docker://:falkordb@localhost:6379/…`) cannot be reached by a seam, so it still
-> addresses the shared instance until it is converted (#5084's remaining work).
->
-> ```bash
-> uv run python tools/test_lane.py run -- tests/ -q   # start + export + run, one step
-> uv run python tools/test_lane.py status            # is it running; how many graphs
-> uv run python tools/test_lane.py down              # remove it
-> ```
->
-> The `eval`-a-captured-export form still works where a shell wants the variables:
->
-> ```bash
-> uri="$(uv run python tools/test_lane.py uri)" || exit 1   # start; capture the export lines
-> eval "$uri"                                              # two steps on purpose — see USAGE
-> uv run pytest tests/ -q
-> ```
->
-> Isolation, **not** speed: the same single test measured 90.59 s privately vs 92.66 s on
-> the shared container, so use the shared lane when that is what you are testing. The tool
-> can only ever act on the container derived from the worktree you run it in — it has no
-> `--name` or `--slug` override, so one lane cannot remove (or silently adopt) another
-> lane's `fdb-lane-<slug>`.
+- `pytest` defaults to the Docker FalkorDB lane; a URI-less run fails unless `TORTOISE_TEST_CARVE_OUT=1`.
+- On any box/cell where nothing serves `localhost:6379` — and whenever more than one lane is testing, even if `6379` is served (`#5084`) — use `uv run python tools/test_lane.py run -- tests/ -v` (manages a private container scoped to the worktree and exports the four seam variables). `run` reaps the container it created on exit unless a peer/client is still using it (`--keep-container` to keep it for post-mortem; a reused or kept container needs `down` or the scheduled reaper).
+- Two-step shell form: `uri="$(uv run python tools/test_lane.py uri)" || exit 1` then `eval "$uri"`.
+- Embedded-only carve-out: `TORTOISE_TEST_CARVE_OUT=1 uv run pytest ...`.
+- Full guide (extras warning, OOM/load check, private-lane seam coverage): `docs/dev/testing-and-tenants.md`.
 
 ### Documentation Filing
 
-For topic-to-file routing, see `docs/00_index.md`. When in doubt, open `docs/00_index.md`.
+For topic-to-file routing, see `docs/00_index.md`. When in doubt, open `docs/00_index.md`. On-demand
+operational guides live in `docs/dev/` and are registered there.
+
+### Quick Repo Reference
+
+- **Python 3.12+ (`uv run`):** dev setup needs `uv sync --extra embeddings --extra parity` (omitting an extra removes it). Type hints: `from __future__ import annotations`. Node 20+ plain CJS for root tooling scripts.
+- **Repo `scripts/` pointer:** Materialise once per machine via `uv run python tools/link_agent_infra_scripts.py` (see `docs/dev/agent-infra-setup.md`).
+- **Key docs:** `docs/00_index.md` (topic routing), `docs/ONTOLOGY.md` (canonical terms), `CONTRIBUTING.md` (PR & surface workflow), `docs/dev/agent-infra-setup.md`, `docs/dev/testing-and-tenants.md`, `docs/dev/fleet-and-jev.md`, `docs/dev/repo-safety-and-git.md`, `docs/architecture/S2-DECISION-SEAM.md`.
 
 <!-- tortoise:mcp-first:begin v1 -->
 ## Tortoise: reads go through the MCP
