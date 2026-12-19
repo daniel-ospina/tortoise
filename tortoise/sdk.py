@@ -22041,12 +22041,16 @@ class TortoiseSDK:
         existing_ids: set[str] = set()
         point_ids: set[str] = set()
         endpoint_classes: dict[str, set[str]] = {}
-        for _label, _q in zip(
-                EPISTEMIC_LABELS,
-                epistemic_label_queries(
-                    "MATCH (n:{label}) WHERE n.id IN $ids "
-                    "RETURN n.id, coalesce(n.claimClass, 'asserted')"),
-                strict=True):
+        queries = dict(zip(
+            EPISTEMIC_LABELS,
+            epistemic_label_queries(
+                "MATCH (n:{label}) WHERE n.id IN $ids "
+                "RETURN n.id, coalesce(n.claimClass, 'asserted')"),
+            strict=True))
+        queries["Event"] = (
+            "MATCH (n:Event) WHERE (n.id IN $ids OR n.eventId IN $ids) "
+            "RETURN coalesce(n.id, n.eventId), coalesce(n.claimClass, 'asserted')")
+        for _label, _q in queries.items():
             for _row in proj.g.ro_query(
                     _q, params={"ids": inputs}).result_set:
                 existing_ids.add(_row[0])

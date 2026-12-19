@@ -60,26 +60,26 @@ class Lane:
         return self.sdk._choice_set_read(**kwargs)
 
     # ── graph probes (state, not spelling) ───────────────────────────────
-    def query(self, cypher, **params):
+    def cypher(self, cypher, **params):
         return self.sdk._get_proj().g.query(cypher, params=params).result_set
 
     def members(self, source):
-        rows = self.query(
+        rows = self.cypher(
             "MATCH (s)-[:hasMember]->(m) WHERE s.id = $id RETURN m.id", id=source)
         return sorted(r[0] for r in rows or [])
 
     def operators(self, label=None):
         if label is None:
-            rows = self.query(
+            rows = self.cypher(
                 "MATCH (o:Point) WHERE o.is_operator = true RETURN o.id")
         else:
-            rows = self.query(
+            rows = self.cypher(
                 "MATCH (o:Point) WHERE o.is_operator = true AND o.label = $l "
                 "RETURN o.id", l=label)
         return sorted(r[0] for r in rows or [])
 
     def set_records(self, kind=None):
-        rows = self.query(
+        rows = self.cypher(
             "MATCH (e:GraphEvent) WHERE e.type IN $types RETURN e.type",
             types=list(cs.JOURNAL_TYPES) if kind is None else [kind])
         return [r[0] for r in rows or []]
@@ -126,7 +126,7 @@ def test_a_set_write_creates_membership_and_the_word_derives_the_charge(lane):
     assert lane.members(me) == sorted(rivals)
     assert len(lane.operators(label="mutuallyExclusive")) == 6
     for op_id in lane.operators(label="mutuallyExclusive"):
-        props = lane.query("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction",
+        props = lane.cypher("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction",
                            id=op_id)[0]
         assert props == ["NAND", "<->"]
 
@@ -185,12 +185,12 @@ def test_retiring_a_member_deletes_that_sets_pairs_and_counts_mitigations(lane):
     assert len(lane.operators(label="mutuallyExclusive")) == 15  # 5 + C(5,2)
 
     # One mitigation, damping two operators incident to the member we retire.
-    ops = lane.query(
+    ops = lane.cypher(
         "MATCH (o:Point)-[:NAND]->(m:Point) WHERE o.label = 'mutuallyExclusive' "
         "AND m.id = $id RETURN o.id LIMIT 2", id=rivals[0])
     shared_mitigation = lane.point("the damping argument")
     for (op_id,) in ops:
-        lane.query("MATCH (m:Point {id:$m}) MATCH (o:Point {id:$o}) "
+        lane.cypher("MATCH (m:Point {id:$m}) MATCH (o:Point {id:$o}) "
                    "MERGE (o)-[:mitigated_by]->(m)",
                    m=shared_mitigation, o=op_id)
 
@@ -309,7 +309,7 @@ def test_an_impl_set_prices_n_couplings_and_never_member_against_member(lane):
     ops = lane.operators(label="hasPart")
     assert len(ops) == 3
     for op_id in ops:
-        endpoints = lane.query(
+        endpoints = lane.cypher(
             "MATCH (o:Point {id:$id})-[:IMPL]->(m) RETURN m.id", id=op_id)
         assert any(row[0] == product for row in endpoints), (
             "an IMPL pair must be source↔member")
@@ -345,7 +345,7 @@ def test_a_set_write_raises_no_relation_warnings(lane):
 
     import json
 
-    for row in lane.query(
+    for row in lane.cypher(
             "MATCH (e:GraphEvent) WHERE e.type = 'OperatorAdded' RETURN e.payload"):
         payload = json.loads(row[0]) if isinstance(row[0], str) else row[0]
         warnings = payload.get("warnings") or []
@@ -410,7 +410,7 @@ def test_a_has_part_set_carries_the_expected_undeclared_pair_note(lane):
     result = lane.write(operation="add", word="hasPart", source=product,
                         members=[feature])
     assert result["ok"], result
-    labels = lane.query(
+    labels = lane.cypher(
         "MATCH (o:Point) WHERE o.is_operator = true RETURN DISTINCT o.label")
     assert [row[0] for row in labels] == ["hasPart"]
 
@@ -492,6 +492,29 @@ def test_two_features_may_be_excluded_at_a_decision_event(lane):
     assert result["ok"], result
     assert _receipt(result) == (
         "set created · 2 members · nand · mutuallyExclusive · 3 couplings added")
+
+
+@pytest.mark.parametrize("with_id", [True, False])
+def test_a_decision_event_addressed_by_eventId_sources_and_reads_a_set(lane, with_id):
+    """#16919: a decision :Event is addressable by `eventId` — with `id` present
+    or absent — for both the write and the read."""
+    event_id = f"decision-event-{with_id}"
+    id_prop = (f"id: '{event_id}-node', " if with_id else "")
+    lane.cypher(
+        f"CREATE (e:Event {{{id_prop}eventId: $eid, eventKind: 'decision', "
+        "status: 'live', name: 'Decision'})",
+        eid=event_id)
+    build, buy = lane.point("build"), lane.point("buy")
+
+    result = lane.write(operation="add", word="mutuallyExclusive",
+                        source=event_id, members=[build, buy])
+
+    assert result["ok"], result
+    assert len(lane.operators(label="mutuallyExclusive")) == 3
+    out = lane.read(read="competitors", source=event_id)
+    assert out["ok"], out
+    assert "2 competitors" in out["receipt"], out
+    assert "build" in out["receipt"] and "buy" in out["receipt"], out
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1026,7 +1049,7 @@ def test_hidden_members_are_bucketed_by_the_word_that_hid_them(lane):
     lane.write(operation="add", word="mutuallyExclusive", source=me, members=[rival])
 
     closed = lane.point("a closed thing")
-    lane.query("MATCH (n:Point {id:$id}) SET n.isClosed = true", id=closed)
+    lane.cypher("MATCH (n:Point {id:$id}) SET n.isClosed = true", id=closed)
     lane.write(operation="add", word="mutuallyExclusive", source=me, members=[closed])
 
     lane.write(operation="retire", word="mutuallyExclusive", source=me, retire=[rival])
@@ -1040,7 +1063,7 @@ def test_hidden_members_are_bucketed_by_the_word_that_hid_them(lane):
     # bypassed the cascade) folds as `retired`, never as a live member with no node.
     ghost = lane.point("a ghost")
     lane.write(operation="add", word="mutuallyExclusive", source=me, members=[ghost])
-    lane.query("MATCH (n:Point {id:$id}) DETACH DELETE n", id=ghost)
+    lane.cypher("MATCH (n:Point {id:$id}) DETACH DELETE n", id=ghost)
     receipt = lane.read(read="competitors", source=me)["receipt"]
     # Both hidden members are still counted, each by the word that hid it — the
     # journal's `retired` for the ghost, `closed` for the position end.
@@ -1194,21 +1217,21 @@ def test_expansion_is_a_diff_that_keeps_the_operator_id_and_mitigations(lane):
     draft = lane.point("Mem0", status="draft")
     lane.write(operation="add", word="mutuallyExclusive", source=me, members=[keeper])
     lane.write(operation="add", word="mutuallyExclusive", source=me, members=[draft])
-    (op_id,) = lane.query(
+    (op_id,) = lane.cypher(
         "MATCH (o:Point)-[:NAND]->(m:Point) WHERE o.label = 'mutuallyExclusive' "
         "AND m.id = $id RETURN o.id", id=keeper)[0]
     mitigation = lane.point("why they exclude each other")
-    lane.query("MATCH (m:Point {id:$m}) MATCH (o:Point {id:$o}) "
+    lane.cypher("MATCH (m:Point {id:$m}) MATCH (o:Point {id:$o}) "
                "MERGE (o)-[:mitigated_by]->(m)", m=mitigation, o=op_id)
 
     lane.sdk.update_knowledge(draft, status="live")
 
-    still = lane.query(
+    still = lane.cypher(
         "MATCH (o:Point)-[:NAND]->(m:Point) WHERE o.label = 'mutuallyExclusive' "
         "AND m.id = $id RETURN o.id", id=keeper)
     assert op_id in [row[0] for row in still], (
         "the pair the fold still produces must keep its operator id")
-    damped = lane.query(
+    damped = lane.cypher(
         "MATCH (o:Point {id:$o})-[:mitigated_by]->(m:Point) RETURN m.id", o=op_id)
     assert [row[0] for row in damped] == [mitigation]
 
@@ -1335,7 +1358,7 @@ def test_deleting_a_member_closes_every_set_it_was_in(lane):
     assert reply is True
 
     assert lane.operators() == []
-    retirements = lane.query(
+    retirements = lane.cypher(
         "MATCH (e:GraphEvent) WHERE e.type = 'MemberRetired' RETURN e.payload")
     assert len(retirements) == 2
     assert lane.read(read="competitors", source=me)["receipt"].splitlines()[0] == (
@@ -1360,7 +1383,7 @@ def test_deleting_a_source_closes_every_set_and_frees_the_key(lane):
     assert reply is True
 
     assert lane.operators() == [], "every set's operators are deleted"
-    closed = lane.query(
+    closed = lane.cypher(
         "MATCH (e:GraphEvent) WHERE e.type = 'MemberRetired' RETURN e.payload")
     assert len(closed) == 3, "every live member of EVERY set sourced there"
     assert lane.read(read="browse")["receipt"].startswith("no sets recorded")
@@ -1501,7 +1524,7 @@ def test_a_partial_close_is_not_resolvable_and_the_next_add_mints(lane):
     created = lane.write(operation="add", word="mutuallyExclusive", source=me,
                          members=[rival])
     # The partial close: the fold rows survive, the identity arm's edges are gone.
-    lane.query("MATCH (s)-[r:hasMember]->() WHERE s.id = $id DELETE r", id=me)
+    lane.cypher("MATCH (s)-[r:hasMember]->() WHERE s.id = $id DELETE r", id=me)
     assert lane.read(read="browse")["receipt"].startswith("no sets recorded")
 
     result = lane.write(operation="add", word="mutuallyExclusive", source=me,

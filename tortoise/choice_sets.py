@@ -453,26 +453,44 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     ID-ANCHORED per label (``live.epistemic_label_queries``), not a label-less
     ``MATCH (n {id:$id})``: the indexes are per-(label, property), so dropping the
     label turns every one of these reads into a full scan (the #7853 rule the
-    whole package follows).
+    whole package follows). An ``:Event`` is addressable by ``eventId`` as well
+    as ``id`` (#16919, matching ``sdk._rank_options``) and returns its canonical
+    ``coalesce(id, eventId)`` identity.
     """
-    from .live import epistemic_label_queries
+    from .live import EPISTEMIC_LABELS, epistemic_label_queries
 
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
         return {}
-    out: dict[str, NodeInfo] = {}
-    for query in epistemic_label_queries(
+    queries = dict(zip(
+        EPISTEMIC_LABELS,
+        epistemic_label_queries(
             "MATCH (n:{label}) WHERE n.id IN $ids "
-            "RETURN n.id, labels(n), properties(n)"):
+            "RETURN n.id, labels(n), properties(n)"),
+        strict=True))
+    queries["Event"] = (
+        "MATCH (n:Event) WHERE (n.id IN $ids OR n.eventId IN $ids) "
+        "RETURN coalesce(n.id, n.eventId), labels(n), properties(n)")
+    out: dict[str, NodeInfo] = {}
+    for query in queries.values():
         for node_id, labels, props in proj.g.query(
                 query, params={"ids": wanted}).result_set:
-            if not node_id or node_id in out:
+            if not node_id:
                 continue
-            out[str(node_id)] = NodeInfo(
-                id=str(node_id),
+            canonical = str(node_id)
+            info = NodeInfo(
+                id=canonical,
                 labels=tuple(lbl for lbl in (labels or ()) if lbl),
                 props=dict(props or {}),
             )
+            aliases = [canonical]
+            if "Event" in info.labels:
+                for key in ("id", "eventId"):
+                    value = info.props.get(key)
+                    if value and str(value) in wanted:
+                        aliases.append(str(value))
+            for alias in aliases:
+                out.setdefault(alias, info)
     return out
 
 
@@ -557,7 +575,9 @@ def _source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
     if not wanted:
         return set()
     rows = proj.g.query(
-        "MATCH (s)-[:hasMember]->() WHERE s.id IN $ids RETURN DISTINCT s.id",
+        "MATCH (s)-[:hasMember]->() "
+        "WHERE (s.id IN $ids OR s.eventId IN $ids) "
+        "RETURN DISTINCT coalesce(s.id, s.eventId)",
         params={"ids": wanted},
     ).result_set
     return {str(r[0]) for r in rows or [] if r and r[0]}
@@ -755,17 +775,18 @@ def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
     # 1. an exact ID is unambiguous even when its carrier is terminal.
     by_id = read_nodes(proj, [value])
     if value in by_id:
-        return value, False
+        return by_id[value].id, False
     # 2. a NAME over current holders — `name` for an Object/Subject, `content`
     #    for a Point claim, `subject` for an Event.
     holders: dict[str, NodeInfo] = {}
     for label in EPISTEMIC_LABELS:
+        id_expr = "coalesce(n.id, n.eventId)" if label == "Event" else "n.id"
         rows = proj.g.query(
             f"MATCH (n:{label}) "
             "WHERE toLower(coalesce(n.name, '')) = toLower($v) "
             "OR toLower(coalesce(n.content, '')) = toLower($v) "
             "OR toLower(coalesce(n.subject, '')) = toLower($v) "
-            "RETURN n.id, properties(n)",
+            f"RETURN {id_expr}, properties(n)",
             params={"v": value},
         ).result_set
         for node_id, props in rows or []:
