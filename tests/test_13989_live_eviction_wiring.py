@@ -110,6 +110,9 @@ class _FakeGraph:
         # Optional seam: called with the requested page size before a resident
         # scan is answered, so a test can age the clock per scan round-trip.
         self.scan_hook: object | None = None
+        # Optional RESULTSET_SIZE cap applied to every query reply (without
+        # monkeypatching `.query` on the instance, keeping `sdk_privatise` at 0).
+        self.cap_result_rows: int | None = None
 
     # ids are minted positionally over the whole resident set, like the engine
     def _ids(self) -> dict[int, tuple[str, str]]:
@@ -137,6 +140,14 @@ class _FakeGraph:
         class _R:
             result_set = []  # noqa: RUF012 — a throwaway fake, not a class
 
+        def _reply(rows: list) -> object:
+            _R.result_set = (
+                rows[:self.cap_result_rows]
+                if self.cap_result_rows is not None
+                else rows
+            )
+            return _R()
+
         if "MERGE (n:Meta" in statement:
             # ⛔ Not `self.meta.update(...)`: `update` is one of the names
             # `tools/sdk_privatise.py --check` sweeps, and its residue RATCHET
@@ -145,11 +156,9 @@ class _FakeGraph:
             # `update`. Assigning the keys keeps this fake at zero residue.
             for _key, _value in dict(params.get("props") or {}).items():
                 self.meta[_key] = _value
-            _R.result_set = []
-            return _R()
+            return _reply([])
         if ":Meta" in statement and "DETACH DELETE" not in statement:
-            _R.result_set = [[self.meta.get("coverage"), self.meta.get("hot_keys")]]
-            return _R()
+            return _reply([[self.meta.get("coverage"), self.meta.get("hot_keys")]])
         if "DETACH DELETE" in statement:
             ids = self._ids()
             removed = 0
@@ -165,33 +174,34 @@ class _FakeGraph:
                 removed += 1
             if self.lose_delete_reply:
                 raise TimeoutError
-            _R.result_set = [[removed]]
-            return _R()
+            return _reply([[removed]])
         if "RETURN collect([k, id(n)" in statement:
             req_keys = set(params.get("keys") or [])
             packed = []
             for node_id, (label, key) in self._ids().items():
                 if f":{label}" in statement and key in req_keys:
                     packed.append([key, node_id, 1])
-            _R.result_set = [[packed]]
-            return _R()
+            return _reply([[packed]])
+        if "RETURN k, id(n)" in statement:
+            req_keys = set(params.get("keys") or [])
+            rows = []
+            for node_id, (label, key) in self._ids().items():
+                if f":{label}" in statement and key in req_keys:
+                    rows.append([key, node_id, 1])
+            return _reply(rows)
         if "RETURN id(n)" in statement:
             for node_id, (label, key) in self._ids().items():
                 if f":{label}" in statement and key == params.get("key"):
-                    _R.result_set = [[node_id, 1]]
-                    return _R()
-            _R.result_set = []
-            return _R()
+                    return _reply([[node_id, 1]])
+            return _reply([])
         # the bounded resident scan
         for label in self.nodes:
             if f":{label}" in statement:
                 start = params.get("start", 0)
                 if self.scan_hook is not None and callable(self.scan_hook):
                     self.scan_hook(int(params["limit"]))
-                _R.result_set = [[self.nodes[label][start:start + params["limit"]]]]
-                return _R()
-        _R.result_set = [[[]]]
-        return _R()
+                return _reply([[self.nodes[label][start:start + params["limit"]]]])
+        return _reply([[[]]])
 
 
 class _FakeDB:
@@ -3051,14 +3061,7 @@ def test_make_room_skips_held_prefix_without_resolving_and_batch_resolves_tail(
     # pinned keys even when every query reply is truncated to 1 row
     # (RESULTSET_SIZE=1 simulation).
     capped_graph = _FakeGraph({"Point": ["near", "ready", "z"]})
-    orig_query = capped_graph.query
-
-    def _capped_query(statement, params=None):
-        res = orig_query(statement, params)
-        res.result_set = (res.result_set or [])[:1]
-        return res
-
-    capped_graph.query = _capped_query
+    capped_graph.cap_result_rows = 1
     pt_ranked = [
         pe.ScoredKey(label="point", key=k, score=0.01, heat=0.0, booster=1.0,
                      classified=True)
