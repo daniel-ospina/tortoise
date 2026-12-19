@@ -73,4 +73,5 @@ grep -rn 'JEV_MODEL =' ~/.pi/agent/scripts/turn-classify.py ~/.pi/agent/scripts/
 ```
 
 - **The model labels; calling code does only mechanics** — pre-filter, batching, thresholds, caching, fail-closed degradation. A caller may not let the model's probability *be* the verdict.
+- **When a caller does wire it:** the request shape is pinned by the caller and verified against the live endpoint — it is deliberately NOT restated in prose. A shape copied out of prose is how the next caller gets a 400 that blames its own code; copy the working construction in the caller instead (`#7866` is the open finding on that shape).
 - The previous use in `tools/collision_preflight.py` is deliberately gone (`#8175`): the claim gate now decides mechanically from the **holder** — the fleet board's (`tools/fleet_state.py`) mechanical attribution (branch slug, worktree path, the lane's own first user message) plus that lane's own `pid_alive` — never from comment prose; there is no `COLLISION_PREFLIGHT_JEV*` seam.

@@ -1019,6 +1019,12 @@ Prefer fewer, coarser, behavior-level tests over many granular design-shaped che
 2. **Artifact check:** *Does it only inspect documentation, comments, line numbers, citations, or another test's plumbing?* If **yes**, **delete it**.
 3. **Behavior check:** *Does it verify a user-visible output, contract, or data/security invariant?* If **yes**, **keep it** — and collapse duplicate granular tests for that same behavior into one broader test.
 
+Additional Tortoise rules:
+
+- **Before deleting a test, read `docs/ONTOLOGY.md`.** Some tests hold the ontology rather than pinning design; those stay. If a test and the doc disagree, research which one is right.
+- **Measuring the artifact is not measuring the product — delete it.** Cite docs by **document and section heading**, never a line number or row ordinal, and do not write a test asserting a heading or row exists (`#15350`). A manifest row or registry entry counts here only where it restates documentation; the MCP/SDK surface baseline (`config/surface-manifest.yml`, tool-registry membership) is a customer-contract surface → **Keep**.
+- **If you were dispatched because a check went red, classify the test before repairing it:** real product assertion → fix the code; shape-pin → delete or collapse it, never revert the improvement; artifact test → delete it and say so in the PR body; if unsure, read `docs/ONTOLOGY.md` first.
+
 ### Core Engineering & Repo Safety
 
 - **Good > Easy.** Fix root causes instead of adding band-aids, redundant guards, or bureaucratic checks. Right-size intelligence: use deterministic code for mechanics and decision models (like JEV, TypeSafe's closed-schema classifier) where meaning classification fits (see `docs/dev/fleet-and-jev.md`).
@@ -1031,9 +1037,9 @@ Prefer fewer, coarser, behavior-level tests over many granular design-shaped che
 
 ### Language & Runtime Conventions
 
-- **Python 3.12+ (see `.python-version`)**, no build step. Canonical dev setup: `uv sync --extra embeddings --extra parity` (an explicit `--extra` is EXACT and silently removes extras you omit — see `docs/dev/testing-and-tenants.md`). Run via `uv run <cmd>`. Type hints: `from __future__ import annotations` at top of all modules. Prefer `from pathlib import Path`, never hardcoded absolute paths. `uv.lock` is the dev-environment source of truth (`uv lock --check` gates drift in CI).
-- **Node 20+**, plain CJS scripts with zero npm dependencies (no root `package.json`).
-- **Paths:** repo root is `Path(__file__).resolve().parent.parent` from `tests/`, or `Path(__file__).resolve().parent` from `tortoise/`; from `graph-scripts/` or `tests/` add the repo root to `sys.path`.
+- **Python 3.12+ (see `.python-version`)**, no build step; `uv run <cmd>` (e.g. `uv run pytest tests/ -v`). Canonical dev setup: `uv sync --extra embeddings --extra parity` (an explicit `--extra` is EXACT and silently removes extras you omit — see `docs/dev/testing-and-tenants.md`); `pip install -e .` remains the legacy/CI install path. Type hints: `from __future__ import annotations` at top of all modules. Prefer `from pathlib import Path`, never hardcoded absolute paths. `uv.lock` is the dev-environment source of truth (`uv lock --check` gates drift in CI).
+- **Node 20+**, plain CJS scripts with zero npm dependencies (no root `package.json`). `agent-infra/` provides shared CI tooling and bootstrap scripts.
+- **Paths:** repo root is `Path(__file__).resolve().parent.parent` from `tests/`, or `Path(__file__).resolve().parent` from `tortoise/`; from `graph-scripts/` or `tests/` add the repo root to `sys.path` (`sys.path.insert(0, str(Path(__file__).resolve().parent))`).
 
 ### Key Directories
 
