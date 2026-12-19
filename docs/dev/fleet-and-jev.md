@@ -16,7 +16,7 @@ Operational reference moved out of `AGENTS.md`.
 
 ## Prefer `orchestrator` MCP Tools
 
-When coordinating lanes, checking claims, or inspecting PR queues, prefer the typed `orchestrator` MCP tools over hand-rolled shell commands:
+When coordinating lanes, checking claims, or inspecting PR queues, prefer the typed `orchestrator` MCP tools over hand-rolled shell commands. The `orchestrator` MCP entry is **lazy**: run `mcp_load orchestrator` once before calling these tools.
 
 - `claim_check` — check the ref-claim registry for an issue, PR, or head SHA before dispatching (treat absence as transient, and `readable: false` as unknown, never "free").
 - `lane_dispatch` — launch a lane through the harness launcher with typed refusal codes (`80` brief, `73` fork, `77` disk, `75` load, `74` land backlog, `78` cannot-verify, `72` repo target).

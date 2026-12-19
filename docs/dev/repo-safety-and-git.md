@@ -7,7 +7,7 @@ created: 2026-12-19
 ownedBy: epistemic-team
 subjects.team: epistemic-team
 aboutSubjects: public repo boundary, git worktree safety, lane-scoped stash, public repo hygiene
-aboutObjects: tools/public_repo_hygiene.py, tools/lane_wip.py, tools/lane_stash.py, CONTRIBUTING.md, #8051, #10812, #15919
+aboutObjects: "tools/public_repo_hygiene.py, tools/lane_wip.py, tools/lane_stash.py, CONTRIBUTING.md, #8051, #10812, #15919"
 ---
 
 # Repo Safety, Git Workflow, and the Public/Private Boundary

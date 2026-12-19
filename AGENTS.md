@@ -1186,7 +1186,7 @@ and scope: `docs/dev/fleet-and-jev.md`.
 ### Testing
 
 - `pytest` defaults to the Docker FalkorDB lane; a URI-less run fails unless `TORTOISE_TEST_CARVE_OUT=1`.
-- On any box/cell where nothing serves `localhost:6379`, use `uv run python tools/test_lane.py run -- tests/ -v` (manages a private container and exports the four seam variables). `run` reaps its container on exit (`--keep-container` to keep it for post-mortem; `down` removes a kept/leftover one).
+- On any box/cell where nothing serves `localhost:6379`, use `uv run python tools/test_lane.py run -- tests/ -v` (manages a private container and exports the four seam variables). `run` reaps the container it created on exit unless a peer/client is still using it (`--keep-container` to keep it for post-mortem; a reused or kept container needs `down` or the scheduled reaper).
 - Two-step shell form: `uri="$(uv run python tools/test_lane.py uri)" || exit 1` then `eval "$uri"`.
 - Embedded-only carve-out: `TORTOISE_TEST_CARVE_OUT=1 uv run pytest ...`.
 - Full guide (extras warning, OOM/load check, private-lane seam coverage): `docs/dev/testing-and-tenants.md`.

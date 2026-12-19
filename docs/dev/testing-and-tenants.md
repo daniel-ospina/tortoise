@@ -7,7 +7,7 @@ created: 2026-12-19
 ownedBy: epistemic-team
 subjects.team: epistemic-team
 aboutSubjects: test lanes, disposable tenants, credential preflight, container lifetime
-aboutObjects: tools/test_lane.py, tools/scratch_tenant.py, tools/gh_write_preflight.py, #1647, #8180, #15446
+aboutObjects: "tools/test_lane.py, tools/scratch_tenant.py, tools/gh_write_preflight.py, #1647, #8180, #15446"
 ---
 
 # Testing Lanes, Disposable Tenants, and Write-Credential Preflight
@@ -43,7 +43,7 @@ Notes:
 
 - Always keep the two-step `uri="$(...)" || exit 1` + `eval "$uri"` form so a failed startup aborts instead of running `eval` on empty output.
 - Check available memory and load (`free -g`, `uptime`) before starting a full-suite run on a small box; an OOM-killed run prints no summary line (`test_lane.py run` reports signal kills as `128+N`). A run that dies at 80 % proves nothing about `main`.
-- `test_lane.py run` **reaps its container on exit** — including the failure path (`#8180`). Pass `--keep-container` to keep it for a post-mortem; `down` then removes it. `test_lane.py` only touches the container scoped to the current worktree (no `--name`/`--slug` override, so one lane cannot remove another lane's `fdb-lane-<slug>`).
+- `test_lane.py run` **reaps the container it created on exit** — including the failure path (`#8180`) — unless a peer/client is still using it (the in-use guard leaves it for the scheduled reaper). A container it **reused** (`uri`/`up`/a previous run) is left behind, not reaped; `--keep-container` keeps a created one for a post-mortem, and `down` removes a kept or reused container. `test_lane.py` only touches the container scoped to the current worktree (no `--name`/`--slug` override, so one lane cannot remove another lane's `fdb-lane-<slug>`).
 - Never hand-eval the shared `localhost:6379` URI on a cell: nothing serves it there, so every collected test fails at the session-start gate (`#10399`). `tools/test_lane.py` exports all four seam variables (`TORTOISE_DB_URI`, `TORTOISE_TEST_DOCKER_PORT`, `TORTOISE_TEST_DOCKER_PASSWORD=''`, `TORTOISE_TEST_LEGACY_PORT`); a site that spells the shared URI as a literal string still addresses the shared instance (`#5084` residual).
 
 ## Python Extras Warning
