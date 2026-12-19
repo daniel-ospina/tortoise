@@ -130,6 +130,9 @@ jobs:
           print("selfhost image placement-table smoke OK: record property "
                 "namespace resolves without docs/")
           '
+      - name: Clean up smoke image
+        if: always()
+        run: docker image rm "tortoise-selfhost:smoke-${{ github.run_id }}" || true
 
   build-and-publish:
     # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. The image
