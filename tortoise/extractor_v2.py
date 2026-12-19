@@ -1422,13 +1422,13 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     of them form a CYCLE (`dev` ↔ `product-strategy`), so transitively
     co-selecting whole dependency NAMESPACES collapses the narrowing this
     function exists for — a `marketing:` story would pull
-    marketing+product-strategy+dev+pm (33 of the 46 shipped kinds), and every
-    `dev:` story would pull dev+product-strategy+pm (29). The kinds a selected
+    dev+marketing+pm+product-strategy (37 of the 50 shipped kinds), and every
+    `dev:` story would pull dev+product-strategy+pm (31). The kinds a selected
     pack actually references are the ones whose absence makes a declared
     relation unemittable, and they are named by the declarations themselves — so
     the closure is taken over THOSE. Measured over the real catalog, the
     fixpoint leaves every story narrow and leaves ZERO half-offered relations
-    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 0-26 of the 46 shipped kinds
+    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 0-32 of the 50 shipped kinds
     across all 53 trigger words, i.e. never the all-packs set. ⛔ The range's 0 is
     deliberate (#14936): a story whose only trigger match is a namespace that
     contributes NO pack kind (`agent-ops`, whose `rule` became core) selects

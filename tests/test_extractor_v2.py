@@ -4331,8 +4331,10 @@ def _hand_built_master() -> dict:
         },
         # #10061 / #16667 (owner-ruled SKOS `Concept.behavior.altitude`): the
         # core kinds' effective altitude tiers, mirrored from the production
-        # master (`_compute_master_altitudes` over the LIVE pack manifests —
-        # `dev`/`venture` declare the core kinds' altitudes via `broader`).
+        # master (`_compute_master_altitudes` resolves each kind's altitude
+        # through the concept cache; the CORE kinds' altitudes are seeded in
+        # `tortoise/skos_type_seeder.py` — `core_obj_altitudes` /
+        # `core_event_altitudes` — not in any pack manifest).
         # The hand-built master must carry the SAME grouping (core kinds only;
         # `_render_master_core_only` filters to objects ∪ subjects ∪ events
         # anyway) or the FIX K production-render comparison reds on the shipped
@@ -8609,10 +8611,12 @@ class TestCompactReferenceClosure:
         # bridges — campaign→product/feature/valueProposition,
         # audience↔customerSegment, keyword→product/customerSegment — so
         # `marketing` moved from the intra-namespace-only column to the
-        # discriminating one.) The `False` branch is retained as a guard for a
-        # future namespace whose pairings are ALL intra-namespace: a namespace
-        # that selects on its own trigger words selects its every kind, so no
-        # relation can be half-offered and the pre-fix side is trivially zero.
+        # discriminating one.) The `False` branch below is currently
+        # UNEXERCISED (no shipped namespace has only intra-namespace pairings);
+        # it is kept for a future namespace whose pairings are ALL
+        # intra-namespace: a namespace that selects on its own trigger words
+        # selects its every kind, so no relation can be half-offered and the
+        # pre-fix side is trivially zero.
         stories = {
             "deploy the hotfix and fix the CI test failure": ("dev", True),
             "the board reviewed the investment mandate last week":
@@ -8671,14 +8675,15 @@ class TestCompactReferenceClosure:
         asymmetry itself is unchanged — `agent-ops:rationale` is still a
         declared `pointKind` with no `kindDef` — see the docs note.
 
-        #16667/#16793 MOVED this set (same size, one swapped): `marketing:keyword`
+        #16667/#16716 MOVED this set (same size, one swapped): `marketing:keyword`
         gained `behavior.altitude: spine`, and a concept carrying any
         `VALID_KINDDEF_KEYS` behavior key becomes a `kindDef` (so it LEFT the
         residual — it is now offered by the brief, with an empty description);
-        `dev:software` is a NEW scopeNote-only specialization
-        (`broader: product-strategy:component`) — the same deliberate shape as
-        `dev:api`/`dev:database`, so it is declared-but-brief-less and ENTERS
-        the residual. The asymmetry itself is unchanged.
+        `dev:software` (a scopeNote-only specialization since #16187, the same
+        deliberate shape as `dev:api`/`dev:database`) now appears as an endpoint
+        of the #16667/#16716 `packs/dev` Bridge-4 relations, so
+        `_declared_pack_relations()` names it and it ENTERS the residual as
+        declared-but-brief-less. The asymmetry itself is unchanged.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
@@ -8783,19 +8788,22 @@ class TestCompactReferenceClosure:
         `product-strategy: [dev]` and `portfolio: [venture]` all declare one,
         and `dev` ↔ `product-strategy` is a CYCLE. Transitive namespace
         closure would therefore collapse the narrowing compact mode exists for:
-        every `dev:` story would pull dev+product-strategy+pm (29), and a
-        `marketing:` story would pull 33 of the 46 shipped kinds.
+        every `dev:` story would pull dev+product-strategy+pm (31 of the 50
+        shipped kinds), and a `marketing:` story would pull
+        dev+marketing+pm+product-strategy (37 of the 50).
 
         Pinned so a later "generalise it" change is visible rather than silent:
         the `pm:` kinds are referenced by NO selected pack's endpoint (they are
         reachable only through `dev`'s `depends_on`, which the reference closure
         does NOT follow), so their absence is a stated cost of the narrowing, not
         a dangling reference. `marketing:` is the opposite after #16667: it IS
-        reachable through declared reference edges
-        (`product-strategy:feature` → `marketing:campaign`/`marketing:content`),
-        so the closure pulls it — asserted below as the positive counterpart. If
-        either side starts failing, the decision moved — update it here and in
-        `_select_pack_kinds`' docstring rather than deleting the test.
+        reachable through the declared reference edges
+        (`marketing:campaign`/`marketing:content` → `product-strategy:feature`;
+        the reference map is UNDIRECTED, so reaching `product-strategy:feature`
+        pulls them), so the closure pulls it — asserted below as the positive
+        counterpart. If either side starts failing, the decision moved — update
+        it here and in `_select_pack_kinds`' docstring rather than deleting the
+        test.
         """
         m = v2.build_master_list()
         hit = v2._select_pack_kinds(
@@ -8804,9 +8812,10 @@ class TestCompactReferenceClosure:
         assert "dev:issue" in hit
         assert not [k for k in hit if k.startswith("pm:")], list(hit)
         # #16667: the reference closure now REACHES `marketing` — the
-        # `product-strategy:feature` → `marketing:campaign`/`marketing:content`
-        # bridges are declared edges, so a dev story that reaches
-        # `product-strategy:feature` transitively pulls every `marketing:` kind.
+        # `marketing:campaign`/`marketing:content` → `product-strategy:feature`
+        # bridges are declared edges (the reference map is UNDIRECTED), so a
+        # dev story that reaches `product-strategy:feature` transitively pulls
+        # every `marketing:` kind.
         # The namespace closure over `depends_on` is STILL not taken: `dev`
         # declares `depends_on: [product-strategy, pm]` and `pm:` is absent
         # (no reference edge reaches it), which is the decision this test pins.
