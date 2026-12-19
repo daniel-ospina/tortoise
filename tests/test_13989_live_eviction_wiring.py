@@ -2693,3 +2693,85 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
         with admin.cursor() as cur:
             cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s", (org,))
             assert cur.fetchone()[0] == 4 * 50
+
+
+def test_slow_resident_scan_stops_under_subdeadline_and_still_evicts(
+        wiring, monkeypatch, caplog):
+    """#16061: resident scanning must stop under a sub-deadline so eviction runs.
+
+    Before the fix, `_run_production_pass` handed the entire pass `deadline` to
+    `rank_from_usage_signal`, and `_scan_label` issued one unbounded chunk per
+    label (`LIMIT 1000..5000`). A slow scan across `EVICTABLE_LABELS` or a dense
+    label spent the full budget before the pre-pass check, logging
+    `"time budget was spent before the pass"` and evicting 0 nodes forever.
+    """
+    import logging
+    from types import SimpleNamespace
+
+    from tortoise import cache_evictor
+    from tortoise import projection_eviction as pe
+
+    graph = wiring["graph"]
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(pe, "time", clock)
+    monkeypatch.setattr(cache_evictor, "time", clock)
+    monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "4.0")
+    monkeypatch.setenv(pe.EVICTION_COOLDOWN_ENV, "0")
+
+    real_graph_query = pe._graph_query
+    scan_limits: list[int] = []
+
+    def _slow_scan_query(handle, cypher, params=None):
+        nonlocal elapsed
+        if "RETURN collect([" in cypher:
+            scan_limits.append(int((params or {})["limit"]))
+            elapsed += 1.0
+        return real_graph_query(handle, cypher, params)
+
+    monkeypatch.setattr(pe, "_graph_query", _slow_scan_query)
+
+    # Part A: scanning all 5 EVICTABLE_LABELS would take 5.0s (> 4.0s budget).
+    # With a 40% scan sub-deadline (1.6s), scanning stops after 2 labels (2.0s)
+    # and the eviction pass still deletes the collected cold candidates.
+    graph.nodes = {
+        "Point": ["cold1", "cold2", "cold3", "cold4", "cold5",
+                  "hot", "pinned", "missing"],
+        "Event": ["ev1"],
+        "Source": ["src1"],
+        "Object": ["hub1", "hub2"],
+        "Subject": ["sub1"],
+    }
+    with caplog.at_level(logging.WARNING, logger="tortoise.projection_eviction"):
+        moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
+                               ORG, 70.0, 105.0)
+
+    assert moved is True
+    assert {"cold1", "cold2", "cold3", "cold4", "cold5", "ev1"} <= set(graph.deleted)
+    assert "hot" not in graph.deleted
+    assert "pinned" not in graph.deleted
+    assert "missing" not in graph.deleted
+    assert len(scan_limits) == 2
+    assert elapsed < 4.0
+    assert not any("was spent before the pass" in r.getMessage()
+                   for r in caplog.records)
+
+    # Part B: a single dense label chunks into SCAN_PAGE_CHUNK pages and stops
+    # after 2 chunks (2.0s >= 1.6s sub-deadline) rather than burning 4.0s.
+    elapsed = 0.0
+    scan_limits.clear()
+    graph.deleted.clear()
+    pe._NEXT_CANDIDATE.clear()
+    caplog.clear()
+    graph.nodes = {"Point": [f"p{i:04d}" for i in range(1000)]}
+
+    with caplog.at_level(logging.WARNING, logger="tortoise.projection_eviction"):
+        moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
+                               ORG, 70.0, 105.0)
+
+    assert moved is True
+    assert scan_limits == [pe.SCAN_PAGE_CHUNK, pe.SCAN_PAGE_CHUNK]
+    assert len(graph.deleted) >= pe.DEFAULT_BATCH
+    assert elapsed < 4.0
+    assert not any("was spent before the pass" in r.getMessage()
+                   for r in caplog.records)
