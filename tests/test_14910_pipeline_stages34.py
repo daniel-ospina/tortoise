@@ -547,6 +547,49 @@ def test_grounded_non_containment_predicate_over_hierarchy_kinds_is_kept(
     assert rg["containment_refused"] == 0, rg
 
 
+def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
+        sdk, monkeypatch, tmp_path):
+    """P2 parity: a valid non-`hasPart` semantics gloss skips the writer's
+    `_containment_orientation`, so a reversed proposal over
+    feature -> product lands the STATED edge `Quickstart --hasPart--> Harbor`.
+    The gate must orient the same way: flipped evidence is refused, and
+    stated-direction evidence is grounded and lands that same edge."""
+    flipped_sentence = "Harbor contains Quickstart."
+    flipped = _capture_with(
+        sdk, monkeypatch,
+        _single_sentence_embed(
+            flipped_sentence,
+            [{"src": "Quickstart", "dst": "Harbor",
+              "predicate": "hasPart", "semantics": "related"}]),
+        [{"role": "user", "content": flipped_sentence
+          + " Harbor is the catalog product."}])
+    assert flipped.get("errors") == [], flipped.get("errors")
+    frg = flipped["relation_grounding"]
+    assert frg["containment_proposals"] == 1, frg
+    assert frg["containment_refused"] == 1, frg
+    assert frg["containment_kept"] == 0, frg
+    assert ("Quickstart", "Harbor") not in _containment_edges(sdk)
+
+    from tortoise.sdk import TortoiseSDK
+
+    stated_sdk = TortoiseSDK(db_path=str(tmp_path / "stated.db"))
+    stated_sentence = "Quickstart contains Harbor."
+    stated = _capture_with(
+        stated_sdk, monkeypatch,
+        _single_sentence_embed(
+            stated_sentence,
+            [{"src": "Quickstart", "dst": "Harbor",
+              "predicate": "hasPart", "semantics": "related"}]),
+        [{"role": "user", "content": stated_sentence
+          + " Harbor is the catalog product."}])
+    assert stated.get("errors") == [], stated.get("errors")
+    srg = stated["relation_grounding"]
+    assert srg["containment_proposals"] == 1, srg
+    assert srg["containment_kept"] == 1, srg
+    assert srg["containment_refused"] == 0, srg
+    assert _containment_edges(stated_sdk) == {("Quickstart", "Harbor")}
+
+
 def test_malformed_relations_are_not_counted_as_containment_proposals(
         sdk, monkeypatch):
     """Rows `_assemble_relations` drops for shape or an undeclared predicate

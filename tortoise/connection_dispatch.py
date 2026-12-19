@@ -1909,25 +1909,6 @@ def _states_containment(embed_list: Mapping, part: Mapping,
     return None
 
 
-def _declaration_kind_eq(left: object, right: object) -> bool:
-    """The WRITE path's containment kind equality (strict namespace).
-
-    `relation_write._containment_kind_eq` refuses to match two differently
-    namespaced kinds (`core:Product` is not `product-strategy:product`) while a
-    bare spelling matches a namespaced one. The proposal gate must orient with
-    THIS rule: using stage-3's tolerant `_kind_matches` would accept a reversed
-    proposal the writer then leaves un-reoriented, writing an inverted edge.
-    """
-    a, b = _kind_key(left), _kind_key(right)
-    if not a or not b:
-        return False
-    if a == b:
-        return True
-    if ":" in a and ":" in b:
-        return False
-    return a.rpartition(":")[2] == b.rpartition(":")[2]
-
-
 def _canonical_containment_semantics(value: str | None) -> str | None:
     """`semantics` as `_assemble_relations` will actually carry it.
 
@@ -1960,6 +1941,29 @@ def _canonical_containment_semantics(value: str | None) -> str | None:
     return folded.get(sem.casefold())
 
 
+def _forward_declared_hierarchy(src_kind: str, dst_kind: str):
+    """The declared STRUCTURAL hierarchy row for this FORWARD kind pair, or None.
+
+    Exact spelling and forward only — ``plan_hierarchy_edges`` matches
+    ``edge.from_kind == from_kind and edge.to_kind == to_kind`` with exact
+    string equality.
+    """
+    if not (src_kind and dst_kind):
+        return None
+    try:
+        from .pack_hierarchy import HIERARCHY_STRUCTURAL, declared_hierarchy
+
+        rows = declared_hierarchy()
+    except Exception:  # noqa: BLE001, RUF100 — unreadable hierarchy gates nothing
+        return None
+    for h in rows:
+        if h.write_path != HIERARCHY_STRUCTURAL:
+            continue
+        if src_kind == h.from_kind and dst_kind == h.to_kind:
+            return h
+    return None
+
+
 def _matches_declared_hierarchy(src_kind: str, dst_kind: str) -> bool:
     """Do these endpoint kinds match a declared STRUCTURAL hierarchy row?
 
@@ -1978,29 +1982,16 @@ def _matches_declared_hierarchy(src_kind: str, dst_kind: str) -> bool:
     pair (``feature -> product``) OR a differently-spelled kind
     (``product`` instead of ``product-strategy:product``) is never re-predicated
     by that arm. This check therefore uses the SAME exact equality — unlike
-    :func:`_declaration_kind_eq`, which the containment-declaration arm uses
-    because ``relation_write._containment_kind_eq`` tolerates bare↔namespaced
-    there. Treating a reversed pair as containment-class made the gate refuse a
-    stated non-containment relation the write path would have kept; a reversed
+    ``relation_write._containment_kind_eq``, which the containment-orientation
+    arm uses because it tolerates bare↔namespaced there. Treating a reversed
+    pair as containment-class made the gate refuse a stated non-containment
+    relation the write path would have kept; a reversed
     containment PREDICATE is still covered by the predicate arm.
 
     Fail-open on an unreadable hierarchy (the same direction as an unreadable
     declaration read): no extra pair is claimed containment-class.
     """
-    if not (src_kind and dst_kind):
-        return False
-    try:
-        from .pack_hierarchy import HIERARCHY_STRUCTURAL, declared_hierarchy
-
-        rows = declared_hierarchy()
-    except Exception:  # noqa: BLE001, RUF100 — unreadable hierarchy gates nothing
-        return False
-    for h in rows:
-        if h.write_path != HIERARCHY_STRUCTURAL:
-            continue
-        if src_kind == h.from_kind and dst_kind == h.to_kind:
-            return True
-    return False
+    return _forward_declared_hierarchy(src_kind, dst_kind) is not None
 
 
 def containment_proposal_grounding(
@@ -2032,11 +2023,14 @@ def containment_proposal_grounding(
       path routes away from containment are exempt — ``uses`` -> ``access``,
       and the ``#15642`` ``hasPart`` + ``semantics: access`` meaning;
       ``memberOf``/``hasMember`` normalise to ``hasPart`` and are judged;
-    * the declared container/part orientation comes from
-      :func:`containment_declarations` via :func:`_declaration_kind_eq`
-      (forward or reversed, the write path's strict kind rule), falling back
-      to the stated predicate's direction when kinds are missing or ambiguous
-      — ONE direction is checked, never both.
+    * container/part orientation mirrors the writer's legs in order: the
+      declared-pair orientation, ``memberOf``/``hasMember`` aliases, and the
+      containment-declaration leg ONLY when the writer runs it (blank or
+      ``hasPart`` semantics), then the FORWARD declared hierarchy row's
+      structural predicate, falling back to the stated predicate's direction.
+      A non-``hasPart`` semantics gloss skips the containment leg, so a
+      reversed ``hasPart`` proposal is judged in its stated direction (the
+      edge the writer lands) — ONE direction is checked, never both.
 
     Returns ``{applicable, grounded, container, part, container_kind,
     part_kind, declared_predicate, cue, reason}``. ``applicable=False`` when
@@ -2049,9 +2043,9 @@ def containment_proposal_grounding(
     eff_pred = pred
     eff_sem = sem.strip() if sem.strip() else None
     member_of = pred_fold == "memberof" or sem_fold == "memberof"
-    has_member = pred_fold == "hasmember" or sem_fold == "hasmember"
     uses_alias = pred_fold == "uses" or sem_fold == "uses"
-    membership_alias = member_of or has_member
+    membership_alias = (member_of or pred_fold == "hasmember"
+                        or sem_fold == "hasmember")
     # Mirror `_assemble_relations`: `uses` normalises first and membership
     # overrides it because the membership arm runs on the ORIGINAL folds too
     # (`predicate=memberOf, semantics=uses` -> hasPart).
@@ -2100,57 +2094,108 @@ def containment_proposal_grounding(
                 f"not a containment-class relation (predicate={pred!r}, "
                 f"semantics={eff_sem!r}) — no containment evidence gate"),
         }
+    # Mirror the writer's orientation legs, in the writer's own order, on the
+    # STATED endpoints. The gate must judge the container/part the writer will
+    # actually land: `_containment_orientation` runs only for blank/`hasPart`
+    # semantics, the hierarchy arm runs only on the post-orientation FORWARD
+    # pair, and otherwise the stated predicate's direction stands.
+    if member_of:
+        # `_assemble_relations` and `plan_relation_edges` both reverse
+        # `memberOf` (member -> group) onto `hasPart` (group -> member)
+        # unconditionally, before their other orientation legs.
+        src_name, dst_name = dst_name, src_name
+        s_kind, d_kind = d_kind, s_kind
+    try:
+        from .relation_write import (
+            _containment_orientation,
+            _declared_orientation,
+            _managed_by_orientation,
+            _participates_in_orientation,
+            _subject_or_unresolved_ownership_abstain,
+        )
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        _containment_orientation = None
+        _declared_orientation = None
+        _managed_by_orientation = None
+        _participates_in_orientation = None
+        _subject_or_unresolved_ownership_abstain = None
+    declared_pairs = declared_relation_pairs()
+    abstain_ownership = (
+        _subject_or_unresolved_ownership_abstain(eff_pred, s_kind, d_kind)
+        if _subject_or_unresolved_ownership_abstain is not None else False
+    )
+    orientation_reversed = False
+    if (not abstain_ownership and declared_pairs is not None
+            and _declared_orientation is not None
+            and _declared_orientation(
+                eff_pred, s_kind, d_kind, declared_pairs,
+                semantics=eff_sem) is not None):
+        src_name, dst_name = dst_name, src_name
+        s_kind, d_kind = d_kind, s_kind
+        orientation_reversed = True
+    if not orientation_reversed:
+        managed = (
+            None if abstain_ownership or _managed_by_orientation is None
+            else _managed_by_orientation(
+                eff_pred, s_kind, d_kind,
+                allow_owned=(declared_pairs is not None))
+        )
+        if managed is not None:
+            src_name, dst_name = dst_name, src_name
+            s_kind, d_kind = d_kind, s_kind
+            orientation_reversed = True
+        else:
+            participates = (
+                None if _participates_in_orientation is None
+                else _participates_in_orientation(eff_pred, s_kind, d_kind)
+            )
+            if participates is not None:
+                src_name, dst_name = dst_name, src_name
+                s_kind, d_kind = d_kind, s_kind
+                orientation_reversed = True
+            elif (declared_pairs is not None and decls
+                  and _containment_orientation is not None
+                  and (eff_sem is None
+                       or eff_sem.strip().casefold() == "haspart")):
+                canon_containment_pred = next(
+                    (k for k in CONTAINMENT_DIRECTION
+                     if k.casefold() == eff_pred.casefold()), eff_pred)
+                containment = _containment_orientation(
+                    canon_containment_pred, s_kind, d_kind, decls)
+                if containment is not None:
+                    c_orient, eff_pred_after = containment
+                    eff_pred = eff_pred_after
+                    if c_orient is not None:
+                        src_name, dst_name = dst_name, src_name
+                        s_kind, d_kind = d_kind, s_kind
+                        orientation_reversed = True
+    hierarchy_row = _forward_declared_hierarchy(s_kind, d_kind)
     decl: ContainmentDeclaration | None = None
-    decl_is_forward = False
-    if s_kind and d_kind:
-        fwd = [d for d in decls
-               if _declaration_kind_eq(s_kind, d.container_kind)
-               and _declaration_kind_eq(d_kind, d.part_kind)]
-        rev = [d for d in decls
-               if _declaration_kind_eq(d_kind, d.container_kind)
-               and _declaration_kind_eq(s_kind, d.part_kind)]
-        if fwd and not rev:
-            decl = fwd[0]
-            decl_is_forward = True
-        elif rev and not fwd:
-            decl = rev[0]
-    if decl is not None:
-        if decl_is_forward:
-            container, part = src_name, dst_name
-        else:
-            container, part = dst_name, src_name
-        container_kind = decl.container_kind
-        part_kind = decl.part_kind
-        declared_predicate = decl.predicate
+    if hierarchy_row is not None:
+        direction = CONTAINMENT_DIRECTION.get(
+            str(getattr(hierarchy_row, "predicate", "") or "").strip(),
+            CONTAINER_FIRST)
+        declared_predicate = (
+            str(getattr(hierarchy_row, "predicate", "") or "").strip()
+            or "hasPart")
     else:
-        if member_of:
-            container, part = dst_name, src_name
-            container_kind, part_kind = d_kind, s_kind
-        elif has_member:
-            container, part = src_name, dst_name
-            container_kind, part_kind = s_kind, d_kind
-        else:
-            direction = next(
-                (v for k, v in CONTAINMENT_DIRECTION.items()
-                 if k.casefold() == eff_pred.casefold()), None)
-            if direction is None:
-                row = next(
-                    (d for d in decls
-                     if str(d.predicate or "").strip().casefold()
-                     == eff_pred.casefold()), None)
-                if row is not None:
-                    decl = row
-                    direction = row.written_as
-                else:
-                    direction = CONTAINER_FIRST
-            if direction == PART_FIRST:
-                container, part = dst_name, src_name
-                container_kind, part_kind = d_kind, s_kind
-            else:
-                container, part = src_name, dst_name
-                container_kind, part_kind = s_kind, d_kind
-        declared_predicate = (decl.predicate if decl is not None
-                              else eff_pred)
+        direction = next(
+            (v for k, v in CONTAINMENT_DIRECTION.items()
+             if k.casefold() == eff_pred.casefold()), None)
+        if direction is None:
+            decl = next(
+                (d for d in decls
+                 if str(d.predicate or "").strip().casefold()
+                 == eff_pred.casefold()), None)
+            direction = (decl.written_as if decl is not None
+                         else CONTAINER_FIRST)
+        declared_predicate = (decl.predicate if decl is not None else eff_pred)
+    if direction == PART_FIRST:
+        container, part = dst_name, src_name
+        container_kind, part_kind = d_kind, s_kind
+    else:
+        container, part = src_name, dst_name
+        container_kind, part_kind = s_kind, d_kind
 
     part_tokens = _content_set(part)
     part_fold = _fold(part)

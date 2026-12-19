@@ -1902,6 +1902,9 @@ class TestCoMentionIsNotContainment:
         # A VALID non-`hasPart` semantics gloss does not exempt a containment
         # predicate: the structural writer still lands the `hasPart` edge, so
         # an ungrounded proposal must be refused (and a grounded one kept).
+        # The writer does NOT run `_containment_orientation` for that gloss, so
+        # a reversed proposal is NOT re-oriented: the gate must judge the stated
+        # direction the writer actually lands (Quickstart ⊃ Harbor).
         for valid_sem in ("related", "dependsOn", "supports"):
             ungrounded = containment_proposal_grounding(
                 _text("Harbor and Quickstart were both mentioned."),
@@ -1910,13 +1913,26 @@ class TestCoMentionIsNotContainment:
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert ungrounded["applicable"] is True, (valid_sem, ungrounded)
             assert ungrounded["grounded"] is False, (valid_sem, ungrounded)
-            grounded = containment_proposal_grounding(
+            assert ungrounded["container"] == "Quickstart", (
+                valid_sem, ungrounded)
+            assert ungrounded["part"] == "Harbor", (valid_sem, ungrounded)
+            flipped = containment_proposal_grounding(
                 _text("Harbor contains Quickstart."),
+                src="Quickstart", dst="Harbor", predicate="hasPart",
+                src_kind="product-strategy:feature",
+                dst_kind="product-strategy:product", semantics=valid_sem)
+            assert flipped["applicable"] is True, (valid_sem, flipped)
+            assert flipped["grounded"] is False, (valid_sem, flipped)
+            grounded = containment_proposal_grounding(
+                _text("Quickstart contains Harbor."),
                 src="Quickstart", dst="Harbor", predicate="hasPart",
                 src_kind="product-strategy:feature",
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert grounded["applicable"] is True, (valid_sem, grounded)
             assert grounded["grounded"] is True, (valid_sem, grounded)
+            assert grounded["container"] == "Quickstart", (
+                valid_sem, grounded)
+            assert grounded["part"] == "Harbor", (valid_sem, grounded)
         # The `#15642` exemption is scoped to `hasPart` + `semantics: access`;
         # another containment predicate keeps its containment meaning.
         contains_access = containment_proposal_grounding(
