@@ -4333,8 +4333,10 @@ def _hand_built_master() -> dict:
         # core kinds' effective altitude tiers, mirrored from the production
         # master (`_compute_master_altitudes` resolves each kind's altitude
         # through the concept cache; the CORE kinds' altitudes are seeded in
-        # `tortoise/skos_type_seeder.py` — `core_obj_altitudes` /
-        # `core_event_altitudes` — not in any pack manifest).
+        # `tortoise/skos_type_seeder.py` — `_root_altitudes` (core:Subject →
+        # spine, core:Event → ops, inherited by their members),
+        # `core_obj_altitudes` and `core_event_altitudes` — not in any pack
+        # manifest).
         # The hand-built master must carry the SAME grouping (core kinds only;
         # `_render_master_core_only` filters to objects ∪ subjects ∪ events
         # anyway) or the FIX K production-render comparison reds on the shipped
@@ -8576,8 +8578,9 @@ class TestCompactReferenceClosure:
         `test_declared_endpoints_absent_from_the_brief_are_known` so the
         qualification cannot silently grow. Without that pairing, "zero" reads
         as a claim about all declared relations, which would be false (measured:
-        `marketing:content → marketing:keyword` is half-offered on any story that
-        selects its namespace, and always was — pre-existing, not this fix's. The
+        `dev:software` is a declared endpoint with no `kindDef`, so a relation
+        naming it — `dev:bug → dev:software` — is half-offered on any story that
+        selects the dev namespace). The
         third pair this docstring used to name, `agent-ops:rule →
         agent-ops:rationale`, LEFT the population in #14936 when `rule` became a
         core kind — the pair is `core:rule → agent-ops:rationale`, and the helper
@@ -8604,19 +8607,20 @@ class TestCompactReferenceClosure:
         def half_offered(sel):
             return sum(1 for a, b in pairs if (a in sel) != (b in sel))
 
-        # `must_discriminate` is True for every shipped namespace now: each
-        # declares at least one FOREIGN pairing, so the trigger-words-alone
-        # selection leaves those relations half-offered and the pre-fix list is
-        # visibly broken. (#16667 added the `marketing` ↔ `product-strategy`
-        # bridges — campaign→product/feature/valueProposition,
+        # `must_discriminate` is True for every namespace this test exercises
+        # (dev, portfolio, product-strategy, marketing): each declares at least
+        # one FOREIGN pairing, so the trigger-words-alone selection leaves
+        # those relations half-offered and the pre-fix list is visibly broken.
+        # (#16667 added the `marketing` ↔ `product-strategy` bridges —
+        # campaign→product/feature/valueProposition,
         # audience↔customerSegment, keyword→product/customerSegment — so
         # `marketing` moved from the intra-namespace-only column to the
-        # discriminating one.) The `False` branch below is currently
-        # UNEXERCISED (no shipped namespace has only intra-namespace pairings);
-        # it is kept for a future namespace whose pairings are ALL
-        # intra-namespace: a namespace that selects on its own trigger words
-        # selects its every kind, so no relation can be half-offered and the
-        # pre-fix side is trivially zero.
+        # discriminating one.) `pm` is the namespace that still declares only
+        # intra-namespace pairings (pm↔pm, plus `core:`), so it is what the
+        # `False` branch below is for — but `pm` is not among the stories
+        # exercised here, so that branch is currently UNEXERCISED. A namespace
+        # that selects on its own trigger words selects its every kind, so no
+        # relation can be half-offered and the pre-fix side is trivially zero.
         stories = {
             "deploy the hotfix and fix the CI test failure": ("dev", True),
             "the board reviewed the investment mandate last week":
