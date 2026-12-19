@@ -316,8 +316,9 @@ def resolve_provider(
     model alias (`gpt-6-luna`, `hs-decide-1-flash`, ...). An unknown name raises
     ``ValueError``; callers degrade rather than guessing a provider.
     """
-    explicit = isinstance(provider, Provider)
-    if explicit:
+    explicit = False
+    if isinstance(provider, Provider):
+        explicit = True
         spec = provider
     else:
         raw = (provider if provider is not None
