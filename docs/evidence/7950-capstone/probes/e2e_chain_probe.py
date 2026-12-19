@@ -185,6 +185,7 @@ RECORD_MIGRATIONS = [
     "20261217030000_record_lifecycle_events_rls_rpc.sql",
     "20261218000000_record_source_stub_completion.sql",
     "20261218000100_record_capture_intake.sql",
+    "20261219000000_record_journal_session_lifecycle_index.sql",
 ]
 DSN = os.environ.get(
     "CAPSTONE_PG_DSN", "postgresql://postgres:cap@127.0.0.1:15499/capstone")

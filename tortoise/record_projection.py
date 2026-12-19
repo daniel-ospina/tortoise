@@ -505,6 +505,14 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # drop an accepted turn. Contributes the table's columns; listed for the
     # registry closure pinned by `tests/test_9231_record_migrations_trigger.py`.
     "20261218000100_record_capture_intake.sql",
+    # #16861 — partial Session lifecycle indexes on `public.journal_event`
+    # (`idx_journal_event_session_lifecycle` and
+    # `idx_journal_event_session_lifecycle_seq`). Every key and partial
+    # predicate column is LEAKPROOF so `tortoise_record_app` (NOBYPASSRLS) can
+    # use them instead of scanning the ~5 GB journal on every Session write.
+    # Contributes no COLUMN or table; listed for registry closure pinned by
+    # `tests/test_9231_record_migrations_trigger.py`.
+    "20261219000000_record_journal_session_lifecycle_index.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -5416,6 +5424,19 @@ def _session_allow_new_sql(
             + _matches_binding_digest("b") + ")"
         )
         params: list[Any] = [org_id, graph_id, digest, digest]
+        # The partial index `idx_journal_event_session_lifecycle` is on
+        # LEAKPROOF columns only and is predicated on the literal event-type
+        # pair, so the query must spell that literal IN list itself (a bound
+        # `j.event_type = %s` cannot prove the partial predicate), and a known
+        # instant is compared directly (an `IS NULL OR` wrapper leaves
+        # recorded_at unusable in the Index Cond).
+        recorded_at = (
+            "AND j.recorded_at = %s::timestamp AT TIME ZONE 'UTC' "
+            if identity.instant is not None else ""
+        )
+        recorded_at_params: tuple[Any, ...] = (
+            (identity.instant,) if identity.instant is not None else ()
+        )
         if not record.get("event_id"):
             # The journal drops event_id, so a payload match is a delivery
             # identity only for an anonymous record; an identified record's
@@ -5424,17 +5445,18 @@ def _session_allow_new_sql(
             # refuse a genuinely new anonymous one.
             sql += (
                 " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
-                "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
+                "WHERE j.org_id = %s AND j.graph_id = %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+                "AND j.event_type = %s "
                 "AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
-                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding jb "
+                + recorded_at
+                + "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding jb "
                 "WHERE jb.org_id = %s AND jb.graph_id = %s "
                 "AND jb.edit_key = 'seq:' || j.seq))"
             )
             params.extend((org_id, graph_id, record.get("type"),
-                           journal_payload(record), identity.instant,
-                           identity.instant, org_id, graph_id))
+                           journal_payload(record), *recorded_at_params,
+                           org_id, graph_id))
         else:
             # An identified retry during the pre-binding upgrade window has
             # no binding digest yet. Only an UNBOUND journal row is evidence
@@ -5442,17 +5464,18 @@ def _session_allow_new_sql(
             # event_id and must not refuse a genuinely new incarnation.
             sql += (
                 " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
-                "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
+                "WHERE j.org_id = %s AND j.graph_id = %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+                "AND j.event_type = %s "
                 "AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
-                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+                + recorded_at
+                + "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
                 "WHERE b.org_id = %s AND b.graph_id = %s "
                 "AND b.edit_key = 'seq:' || j.seq))"
             )
             params.extend((org_id, graph_id, record.get("type"),
-                           journal_payload(record), identity.instant,
-                           identity.instant, org_id, graph_id))
+                           journal_payload(record), *recorded_at_params,
+                           org_id, graph_id))
         return _SqlExpr(sql, tuple(params))
 
     identity = session_edit_identity(record)
@@ -5487,7 +5510,8 @@ def _session_allow_new_sql(
         "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
         "AND c.seq IS NOT NULL AND c.applied) "
         "AND EXISTS (SELECT 1 FROM public.journal_event j "
-        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq = %s))",
+        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq = %s "
+        "AND j.event_type IN ('SessionRecorded', 'SessionDeleted')))",
         org_id, graph_id, session_id, org_id, graph_id,
         org_id, graph_id, position,
     )
@@ -5508,20 +5532,29 @@ def _session_allow_new_sql(
             "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
             "WHERE k.org_id = %s AND k.graph_id = %s "
             "AND k.seq < j.seq AND k.event_type = j.event_type "
+            "AND k.event_type IN ('SessionRecorded', 'SessionDeleted') "
             "AND k.payload = j.payload "
-            "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-            org_id, graph_id, position, session_id, org_id, graph_id, instant,
+            + ("AND k.recorded_at = j.recorded_at " if instant is not None else "")
+            + "))",
+            org_id, graph_id, position, session_id, org_id, graph_id,
         )
     if not positional_only:
+        recorded_at = (
+            "AND j.recorded_at = %s::timestamp AT TIME ZONE 'UTC' "
+            if instant is not None else ""
+        )
+        recorded_at_params: tuple[Any, ...] = (
+            (instant,) if instant is not None else ()
+        )
         if not identified:
             add(
                 "NOT EXISTS (SELECT 1 FROM public.journal_event j "
                 "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
                 "AND j.event_type = %s AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))",
+                + recorded_at + ")",
                 org_id, graph_id, position, event_type, payload,
-                instant, instant,
+                *recorded_at_params,
             )
         else:
             # Identified retry in the pre-binding upgrade window: match only
@@ -5530,14 +5563,14 @@ def _session_allow_new_sql(
             add(
                 "NOT EXISTS (SELECT 1 FROM public.journal_event j "
                 "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
                 "AND j.event_type = %s AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
-                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+                + recorded_at
+                + "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
                 "WHERE b.org_id = %s AND b.graph_id = %s "
                 "AND b.edit_key = 'seq:' || j.seq))",
                 org_id, graph_id, position, event_type, payload,
-                instant, instant, org_id, graph_id,
+                *recorded_at_params, org_id, graph_id,
             )
         add(
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
@@ -5569,6 +5602,7 @@ def _session_allow_new_sql(
         add(
             "NOT EXISTS (SELECT 1 FROM public.journal_event j "
             "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
             "AND j.event_type = %s AND j.payload = %s::jsonb "
             "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding jb "
             "WHERE jb.org_id = %s AND jb.graph_id = %s "
@@ -5639,9 +5673,11 @@ def _session_replay_ok_sql(
             "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
             "WHERE k.org_id = %s AND k.graph_id = %s "
             "AND k.seq < j.seq AND k.event_type = j.event_type "
+            "AND k.event_type IN ('SessionRecorded', 'SessionDeleted') "
             "AND k.payload = j.payload "
-            "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-            org_id, graph_id, position, session_id, org_id, graph_id, instant,
+            + ("AND k.recorded_at = j.recorded_at " if instant is not None else "")
+            + "))",
+            org_id, graph_id, position, session_id, org_id, graph_id,
         )
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
