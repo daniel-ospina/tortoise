@@ -511,24 +511,31 @@ case "$url" in
         # #15132: the driver reads open `dr:backup` issues through the plain
         # REST list endpoint (ONE per-run snapshot), not /search/issues.
         # Knobs: a transport failure (STUB_GH_LIST_FAIL), an error body / a
-        # hand-written page-1 snapshot (STUB_GH_LIST_BODY + STUB_LIST_CODE),
-        # or the GH_ISSUE_<KIND> fixtures rendered as the open-issue array.
+        # hand-written page-1 snapshot (STUB_GH_LIST_BODY + STUB_LIST_CODE), a
+        # failure on page >= 2 only (STUB_GH_LIST_PAGE2_CODE + _BODY), or the
+        # GH_ISSUE_<KIND> fixtures rendered as the open-issue array.
         # `emit` carries the HTTP status: the driver reads it through _gh_curl,
         # so a stub that printed a body raw would be read as a code-less failure.
         if [ "${STUB_GH_LIST_FAIL:-0}" = "1" ]; then
           exit 1
+        elif [ -n "${STUB_GH_LIST_PAGE2_CODE:-}" ] && grep -q '&page=2' <<<"$url"; then
+          emit "${STUB_GH_LIST_PAGE2_BODY:-}" "$STUB_GH_LIST_PAGE2_CODE"
         elif [ -n "${STUB_GH_LIST_BODY:-}" ]; then
           emit "$STUB_GH_LIST_BODY" "${STUB_LIST_CODE:-200}"
         else
-          # GH_LIST_FILLER=1: page 1 is a FULL page of 100 machine-authored
-          # look-alikes, so the exact match can only be found on page 2 — a
-          # truncated single-page read files a duplicate. NB the match must be
-          # `&page=1`: `page=1` is also a substring of `per_page=100`.
+          # GH_LIST_FILLER=1: page 1 is a FULL RAW page of 100 entries — 99
+          # look-alikes plus one PR object (which the driver must FILTER OUT).
+          # The filtered length is 99 (< 100), so a walk that stopped on the
+          # FILTERED length would end at page 1 and miss the exact match on
+          # page 2 — that is why the stop condition is the RAW page length.
+          # NB the match must be `&page=1`: `page=1` is also a substring of
+          # `per_page=100`.
           if [ "${GH_LIST_FILLER:-0}" = "1" ]; then
             case "$url" in
               *'&page=1')
-                filler="$(python3 -c 'import json;print(",".join(json.dumps({"number":1000+i,"title":"[DR] OTHER — filler %d" % i}) for i in range(100)))')"
-                emit "[$filler]" "${STUB_LIST_CODE:-200}"
+                filler="$(python3 -c 'import json;print(",".join(json.dumps({"number":1000+i,"title":"[DR] OTHER — filler %d" % i}) for i in range(99)))')"
+                pr='{"number":999,"title":"[DR] OTHER — pr filler","pull_request":{"url":"https://api.github.com/repos/o/r/pulls/999"}}'
+                emit "[$filler,$pr]" "${STUB_LIST_CODE:-200}"
                 exit 0 ;;
             esac
           fi
@@ -649,6 +656,7 @@ reset_case() {
   unset STUB_STATUS_BODY STUB_SWEEP_BODY STUB_SWEEP_RC STUB_PURGE_BODY STUB_PURGE_CODE \
         STUB_PURGE_RC STUB_RECONCILE_CODE STUB_RECONCILE_RC STUB_412 STUB_APP_DOWN STUB_R2_DOWN STUB_GET_BODY \
         SIMULATE_APP_DOWN STUB_GH_LIST_FAIL STUB_GH_LIST_BODY \
+        STUB_GH_LIST_PAGE2_CODE STUB_GH_LIST_PAGE2_BODY \
         STUB_NO_IFNONEMATCH STUB_HEAD_EXISTS STUB_PUT_FAIL STUB_PUT_412_SUBSTRING \
         STUB_GET_ONLY_CANONICAL STUB_GET_READ_FAIL STUB_GET_BODY_ALIAS \
         STUB_GH_CLOSE_CODE \
@@ -2140,6 +2148,36 @@ assert_eq "$(run_find R2_DOWN '' '[{"number":1,"title":"[DR] R2_DOWN","pull_requ
   "68. a PR object in the issues list is ignored; the real issue is adopted"
 assert_eq "$(run_find R2_DOWN '' '[{"number":3,"title":"[DR] R2_DOWN","pull_request":{"url":"https://api.github.com/repos/o/r/pulls/3"}}]')" "" \
   "68. a PR-only title match adopts nothing"
+# #15132: a failure on page >= 2 must still FAIL CLOSED — a partial pool
+# (pages 1..k) is never read as "the issue is not there"; a mid-walk fail-open
+# would adopt/close from a truncated pool and miss an exact match beyond it.
+page2_fail() { # -> gh_find_open output when page 1 is a full raw page and page 2 is 403
+  local cache detail page1
+  page1="$(python3 -c 'import json;items=[{"number":1000+i,"title":"[DR] OTHER — filler %d" % i} for i in range(99)];items.append({"number":77,"title":"[DR] WATCHER_DOWN"});print(json.dumps(items))')"
+  cache="$(mktemp)"; rm -f "$cache"
+  detail="$(mktemp)"; rm -f "$detail"
+  (
+    GH_TOKEN=test-token
+    REPO=daniel-ospina/tortoise
+    GH_SEARCH_FAILED_SENTINEL=__gh_search_failed__
+    GH_OPEN_LIST_PAGE_CAP=50
+    GH_OPEN_SNAPSHOT_FILE="$cache"
+    GH_OPEN_SNAPSHOT_DETAIL="$detail"
+    _gh_curl() {
+      local out="$1" method="$2" path="$3"
+      case "$path" in
+        *'&page=1') printf '%s' "$page1" > "$out"; printf '200' ;;
+        *) printf '{"message":"API rate limit exceeded"}' > "$out"; printf '403' ;;
+      esac
+    }
+    # shellcheck disable=SC1090
+    . "$FIND_EXT"
+    gh_find_open WATCHER_DOWN ''
+  ) 2>/dev/null || true
+  rm -f "$cache" "$detail"
+}
+assert_eq "$(page2_fail)" "__gh_search_failed__" \
+  "68. a failure on page 2 fails closed (a partial pool is not 'no incident')"
 rm -f "$FIND_EXT"
 
 # ── 68b. #15132: ONE REST list snapshot per run for 8 incident kinds ────────
@@ -2751,8 +2789,12 @@ export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body true null null)"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
 export GH_ISSUE_WATCHER_DOWN=77
-export STUB_LIST_CODE=403
-export STUB_GH_LIST_BODY='{"message":"API rate limit exceeded"}'
+# page 1 is a FULL raw page carrying the WATCHER_DOWN issue; page 2 fails 403.
+# The read must fail CLOSED (sentinel) — a mid-walk fail-open would return the
+# partial page-1 pool, adopt #77 and CLOSE an unverifiable target.
+export STUB_GH_LIST_BODY="$(python3 -c 'import json;items=[{"number":1000+i,"title":"[DR] OTHER — filler %d" % i} for i in range(99)];items.append({"number":77,"title":"[DR] WATCHER_DOWN"});print(json.dumps(items))')"
+export STUB_GH_LIST_PAGE2_CODE=403
+export STUB_GH_LIST_PAGE2_BODY='{"message":"API rate limit exceeded"}'
 run_driver
 assert_eq "$RC" 1 "74b. a failed open-issue read reds the resolve leg"
 assert_contains "$OUT" "GitHub search failed for WATCHER_DOWN" "74b. resolve reports the failed read"
