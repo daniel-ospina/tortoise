@@ -195,7 +195,7 @@ def openrouter_provider_block() -> dict:
     if raw:
         parsed = _parse_provider_routing(raw)
         if parsed:
-            block.update(parsed)
+            block = dict(parsed)
     if env_flag(_OPENROUTER_ZDR_ENV, False):
         block["zdr"] = True
         block["data_collection"] = "deny"

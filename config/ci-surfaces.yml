@@ -1322,6 +1322,11 @@ slow_shards: 6
 
 surfaces:
   api:
+  # #16917: the webhook delivery envelope echoes batch_id/operation_id — the
+  # route that builds the payload lives in `tortoise/hosted_api.py` (an EXACT
+  # `api` match), so a hosted_api-only diff must select this pin. DUAL with
+  # `core` (the sdk/batch_ingest half).
+  - test_16917_webhook_correlation.py
   # #10297: a session DELETE must remove the RECORD's turn rows, not only the
   # graph's. The file drives `DELETE /v1/sessions/{id}` and the record seam the
   # delete path now asks, so its subject IS `tortoise/hosted_api.py` — an EXACT
@@ -4388,6 +4393,12 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  # #16917: privacy/ops hardening pins — model_adapters/llm_trace/security/
+  # search_engine/webhook_delivery/batch_ingest all resolve `core`.
+  - test_16917_openrouter_zdr.py
+  - test_16917_llm_trace_metadata.py
+  - test_16917_info_log_scrub.py
+  - test_16917_webhook_correlation.py
   - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
   - test_15664_kind_identity.py
@@ -12261,6 +12272,9 @@ surfaces:
   - test_commit_schema.py
   - test_verbatim_span.py
   ep:
+  # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
+  # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
+  - test_16917_info_log_scrub.py
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
