@@ -187,3 +187,84 @@ def test_declared_support_and_undeclared_reversal_close_nothing():
 
 def _pid(content: str) -> str:
     return f"pt_{content_hash(content)[:62]}"
+
+
+def test_point_level_supersede_is_refused_when_the_prior_states_no_party():
+    """#14924 fail-safe on the PRODUCTION prior row shape.
+
+    `search_graph` rows carry `{id, content, kind}` (plus text enrichment) only,
+    so a stated document source against an unstated prior refuses rather than
+    assuming sameness (#14198/#14924).
+    """
+    production_prior = {
+        "points": [{"id": PRIOR_ID, "content": CERT, "kind": "statement",
+                    "when": "2026-01-15"}],
+        "query_coverage": RESOLVED}
+    out = _run(
+        {"entities": [], "events": [],
+         "points": [_statement(REVERSAL, source_ref="doc-b",
+                               supersedes=CERT)],
+         "operators": []},
+        search=production_prior)
+    assert out["supersessions"] == []
+    ops = out["payload"]["operators"]
+    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
+    assert {ops[0]["src"], ops[0]["dst"]} == {_pid(REVERSAL), PRIOR_ID}
+
+
+def test_session_stamps_do_not_establish_a_source_difference():
+    """#14924: a session identifier alone establishes neither a shared speaker
+    nor a different one — a cross-session explicit reversal still supersedes."""
+    out = _run(
+        {"entities": [], "events": [],
+         "points": [_statement(REVERSAL, source_ref="session:s2",
+                               supersedes=CERT)],
+         "operators": []},
+        search={"points": [{"id": PRIOR_ID, "content": CERT,
+                            "kind": "statement", "when": "2026-01-15",
+                            "source_ref": "session:s1"}],
+                "query_coverage": RESOLVED})
+    assert len(out["supersessions"]) == 1, out["supersessions"]
+    assert out["payload"]["operators"] == []
+
+
+@pytest.mark.parametrize(
+    ("candidate", "prior"),
+    [
+        ("The travel booking window is 7 days, not 14 days.",
+         "The travel booking window is 14 days."),
+        ("The retention window is 14 days; it is now 30 days.",
+         "The retention window is 14 days."),
+        ("Support responds in 24 hours; the SLA is now 8 hours.",
+         "Support responds in 24 hours."),
+        ("The plan costs 100 per month and is now 120 per month from May.",
+         "The plan costs 100 per month."),
+    ],
+    ids=["negated-old-value", "now-30-days", "now-8-hours", "per-month"],
+)
+def test_a_restated_prior_value_beside_a_changed_one_is_not_a_repeat(
+        candidate, prior):
+    """A correction that restates the old value AND states a new one is a
+    change, not a repeat — the repeat guard must not swallow it."""
+    assert v2._repeats_prior_value(candidate, prior) is False
+
+
+def test_a_unit_bearing_restatement_is_a_repeat_whatever_its_anchor():
+    """"…remains 14 days" restates "…is 14 days": the quantity carries the
+    value, so a changed anchor word does not turn a repeat into a change."""
+    assert v2._repeats_prior_value(
+        "The travel booking window remains 14 days.",
+        "The travel booking window is 14 days.") is True
+
+
+def test_consolidation_update_refuses_a_cross_source_candidate():
+    """#14924/Decision A: the candidate's stated source rides into the
+    consolidation decision, so a different-source UPDATE is refused."""
+    prior = {"id": "pt_1", "content": "The limit is 30 days.",
+             "about_entities": ["limit"], "when": "2026-01-01",
+             "source_ref": "doc-a"}
+    d = v2.classify_consolidation(
+        {"content": "The limit is now 90 days.", "about_entities": ["limit"],
+         "source_ref": "doc-b", "when": "2026-04-01"},
+        [prior], entity_mentions=["limit"], current_date="2026-04-01")
+    assert d.decision != "UPDATE", d
