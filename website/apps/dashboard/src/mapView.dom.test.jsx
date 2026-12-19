@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { describe, test, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapView } from './MapView.jsx'
 
 afterEach(() => {
@@ -1584,5 +1585,32 @@ describe('MapView', () => {
     await waitFor(() => expect(patchedCalls).toHaveLength(1))
     expect(patchedCalls[0].url).toContain('/sense-making/entities/g-solo-3')
     expect(patchedCalls[0].body).toEqual({ goalState: 'active' })
+  })
+
+  test('BusinessModelMap subtitle shows entity count when populated and unpopulated copy when empty', () => {
+    const populated = {
+      total_entities: 11437,
+      kinds: [
+        { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering', count: 18, layer: 'Object', is_empty: false },
+        { canonical_kind: 'core:Team', kind_label: 'Teams', family: 'actor', count: 12, layer: 'Subject', is_empty: false },
+      ],
+      edges: [],
+    }
+    const { rerender } = render(<BusinessModelMap viewType="blueprint" blueprint={populated} />)
+    expect(
+      screen.getByText(`${Number(11437).toLocaleString()} entities across 2 active concepts`),
+    ).toBeTruthy()
+    expect(screen.queryByText('Unpopulated reference map of core & installed packs')).toBeNull()
+
+    const empty = {
+      total_entities: 0,
+      kinds: [
+        { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering', count: 0, layer: 'Object', is_empty: true },
+        { canonical_kind: 'core:Team', kind_label: 'Teams', family: 'actor', count: 0, layer: 'Subject', is_empty: true },
+      ],
+      edges: [],
+    }
+    rerender(<BusinessModelMap viewType="blueprint" blueprint={empty} includeEmpty />)
+    expect(screen.getByText('Unpopulated reference map of core & installed packs')).toBeTruthy()
   })
 })

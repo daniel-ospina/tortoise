@@ -573,6 +573,7 @@ class MakeRoomReport:
     considered: int = 0
     skipped_unclassified: int = 0
     passes: int = 0
+    compacted_fulltext_labels: list[str] = field(default_factory=list)
     reason: str | None = None
     errors: list[str] = field(default_factory=list)
 
@@ -599,6 +600,7 @@ class MakeRoomReport:
             "considered": self.considered,
             "skipped_unclassified": self.skipped_unclassified,
             "passes": self.passes,
+            "compacted_fulltext_labels": list(self.compacted_fulltext_labels),
             "reason": self.reason,
             "errors": list(self.errors),
             "ok": self.ok,
@@ -917,6 +919,171 @@ def _eviction_write_scope(reason: str):
     return _scope(reason)
 
 
+def _graph_metadata_write_scope(reason: str = "graph-metadata"):
+    """The `#9124` graph-metadata write lane, or a no-op if unavailable."""
+    try:
+        from .projection import _graph_metadata_write_scope as _scope
+    except Exception:  # pragma: no cover — nothing to declare without the guard
+        return contextlib.nullcontext()
+    return _scope(reason)
+
+
+def _compact_bloated_fulltext_indexes(
+    graph: Any,
+    *,
+    min_offset_vecs_bytes: int = 16_000_000,
+    min_doc_churn_ratio: float = 20.0,
+    before_mutate: Callable[[], None] | None = None,
+) -> list[str]:
+    """Drop and recreate bloated declared FULLTEXT indexes in-place (#16971).
+
+    FalkorDB FULLTEXT indexes can leak ``offsetVecsSize`` across high doc-ID
+    churn (deleting nodes does not reclaim those offset vectors). When an index
+    on a label declared in ``_FULLTEXT_INDEX_LABEL_FIELDS`` crosses both
+    ``min_offset_vecs_bytes`` and ``min_doc_churn_ratio``, drop ONLY its
+    FULLTEXT index and immediately recreate the exact declared FULLTEXT fields.
+    RANGE and VECTOR indexes are never touched.
+    """
+    try:
+        from .projection import _FULLTEXT_INDEX_LABEL_FIELDS
+    except Exception:  # pragma: no cover
+        return []
+    try:
+        from .projection import _drop_refusal
+    except Exception:  # pragma: no cover
+        _drop_refusal = None  # type: ignore[assignment]
+    declared_fts = {label: list(fields) for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS}
+
+    try:
+        result = _graph_query(graph, "CALL db.indexes()")
+    except Exception:
+        return []
+    rows = getattr(result, "result_set", None) or ()
+
+    def _decode_str(value: Any) -> str:
+        if isinstance(value, (bytes, bytearray)):
+            try:
+                return value.decode("utf-8")
+            except UnicodeDecodeError:
+                return ""
+        return str(value) if value is not None else ""
+
+    def _info_int(mapping: Mapping[Any, Any], key: str) -> int | None:
+        raw = mapping.get(key)
+        if raw is None:
+            raw = mapping.get(key.encode("utf-8"))
+        if raw is None or isinstance(raw, bool):
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    candidates: list[tuple[str, list[str], int, int, int]] = []
+    seen_labels: set[str] = set()
+    for row in rows:
+        if (
+            not isinstance(row, Sequence)
+            or isinstance(row, (str, bytes, bytearray))
+            or len(row) < 4
+        ):
+            continue
+        label = _decode_str(row[0])
+        if label not in declared_fts or label in seen_labels:
+            continue
+        if len(row) > 6 and row[6] is not None and _decode_str(row[6]).upper() != "NODE":
+            continue
+        types = row[2]
+        if not isinstance(types, Mapping):
+            continue
+        has_fulltext = any(
+            _decode_str(kind).upper() == "FULLTEXT"
+            for kinds in types.values()
+            for kind in (kinds if isinstance(kinds, (list, tuple)) else (kinds,))
+        )
+        if not has_fulltext:
+            continue
+        info = (
+            row[8]
+            if len(row) > 8 and isinstance(row[8], Mapping)
+            else (row[-1] if isinstance(row[-1], Mapping) else None)
+        )
+        if info is None:
+            continue
+        offset_vecs_size = _info_int(info, "offsetVecsSize")
+        max_doc_id = _info_int(info, "maxDocId")
+        num_docs = _info_int(info, "numDocuments")
+        if offset_vecs_size is None or max_doc_id is None or num_docs is None:
+            continue
+        if (
+            offset_vecs_size < min_offset_vecs_bytes
+            or max_doc_id < max(num_docs, 1) * min_doc_churn_ratio
+        ):
+            continue
+        seen_labels.add(label)
+        candidates.append((label, declared_fts[label], offset_vecs_size, max_doc_id, num_docs))
+
+    if not candidates:
+        return []
+    if before_mutate is not None:
+        before_mutate()
+
+    compacted: list[str] = []
+    with _graph_metadata_write_scope("fts-bloat-compaction"):
+        for label, fields, offset_vecs_size, max_doc_id, num_docs in candidates:
+            t0 = time.monotonic()
+            dropped = False
+            for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
+                try:
+                    _graph_query(graph, f"CALL {drop_proc}('{label}')")
+                    dropped = True
+                    break
+                except Exception as exc:
+                    if _drop_refusal is not None and _drop_refusal(str(exc)) == "index":
+                        break
+                    continue
+            if not dropped:
+                _logger.warning(
+                    "projection eviction: could not drop bloated %s FULLTEXT index "
+                    "(offsetVecsSize=%d, maxDocId=%d, numDocuments=%d)",
+                    label, offset_vecs_size, max_doc_id, num_docs,
+                )
+                continue
+
+            fields_expr = ", ".join(f"n.{f}" for f in fields)
+            fields_sql = ", ".join(f"'{f}'" for f in fields)
+            create_forms = (
+                f"CREATE FULLTEXT INDEX FOR (n:{label}) ON ({fields_expr})",
+                f"CALL db.idx.fulltext.createNodeIndex('{label}', {fields_sql})",
+            )
+            recreated = False
+            create_errors: list[str] = []
+            for stmt in create_forms:
+                try:
+                    _graph_query(graph, stmt)
+                    recreated = True
+                    break
+                except Exception as exc:
+                    if "already" in str(exc).lower():
+                        recreated = True
+                        break
+                    create_errors.append(str(exc))
+            if recreated:
+                elapsed_s = time.monotonic() - t0
+                _logger.info(
+                    "projection eviction: compacted bloated %s FULLTEXT index "
+                    "(offsetVecsSize=%d, maxDocId=%d, numDocuments=%d, elapsed=%.3fs)",
+                    label, offset_vecs_size, max_doc_id, num_docs, elapsed_s,
+                )
+                compacted.append(label)
+            else:
+                _logger.warning(
+                    "projection eviction: dropped bloated %s FULLTEXT index but recreate failed (%s)",
+                    label, "; ".join(create_errors),
+                )
+    return compacted
+
+
 class _ResidencyUnavailable(Exception):
     """A projection batch could not establish safe miss routing."""
 
@@ -1133,6 +1300,7 @@ def make_room(
     stalled_removed = 0
     unverified_delete = False
     partial_declared = False
+    compacted_fts = False
 
     def prepare_partial() -> None:
         nonlocal partial_declared
@@ -1303,10 +1471,48 @@ def make_room(
             if (stalled_passes >= PLATEAU_STALL_PASSES
                     and stalled_removed * PLATEAU_BYTES_PER_NODE
                     >= PLATEAU_QUANTIZATION_MB * 1024 * 1024):
+                if (
+                    not dry_run
+                    and not compacted_fts
+                    and time.monotonic() < deadline
+                    and (deletion_deadline is None
+                         or time.monotonic() < deletion_deadline)
+                ):
+                    compacted_fts = True
+                    compacted = _compact_bloated_fulltext_indexes(
+                        raw_graph, before_mutate=before_delete)
+                    if compacted:
+                        report.compacted_fulltext_labels.extend(compacted)
+                        if request_refresh is not None:
+                            request_refresh()
+                        current = measure()
+                        after_ok = bool(getattr(current, "ok", False))
+                        if not after_ok:
+                            report.reason = (
+                                f"re-measurement failed after FTS compaction on pass {pass_no}: "
+                                f"{getattr(current, 'error', None) or 'no reading'}"
+                            )
+                            break
+                        if current.total_mb is not None and current.total_mb <= target_mb:
+                            stalled_passes = 0
+                            stalled_removed = 0
+                            prev_mb = current.total_mb
+                            break
+                        if (prev_mb is not None and current.total_mb is not None
+                                and float(current.total_mb) < float(prev_mb)):
+                            stalled_passes = 0
+                            stalled_removed = 0
+                            prev_mb = current.total_mb
+                            continue
+                measured_str = (
+                    f"{float(current.total_mb):g}"
+                    if current.total_mb is not None
+                    else "unknown"
+                )
                 report.reason = (
                     f"reclamation plateau: {stalled_passes} non-shrinking passes "
                     f"(last pass {pass_no}, {stalled_removed} node(s) removed) "
-                    f"measured {float(current.total_mb):g} MB, not below the "
+                    f"measured {measured_str} MB, not below the "
                     f"previous {float(prev_mb):g} MB — stopping rather than "
                     f"deleting for a figure the projection cannot reach")
                 break

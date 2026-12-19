@@ -1164,3 +1164,12 @@ test('#3787 (follow-up to #3503 P1): no script or page the dist ships can re-ing
     }
   }
 })
+
+test('dist/logo.png is emitted as a compact PNG for auth, welcome, and invite-accept pages', () => {
+  assertDistBuilt()
+  const logoPath = join(dist, 'logo.png')
+  assert.ok(isFile(logoPath), 'dist/logo.png must exist so /logo.png returns 200 on auth pages')
+  const bytes = readFileSync(logoPath)
+  assert.ok(bytes.length > 0 && bytes.length < 100_000, `unexpected dist/logo.png size: ${bytes.length}`)
+  assert.deepEqual([...bytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'dist/logo.png must start with PNG magic bytes')
+})

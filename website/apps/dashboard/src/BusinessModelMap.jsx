@@ -842,7 +842,9 @@ export function BusinessModelMap({
                 Data Model · Conceptual schema ({visibleKinds.length} concepts)
               </span>
               <span className="sm-dim" style={{ fontSize: 12 }}>
-                Unpopulated reference map of core &amp; installed packs
+                {Number(blueprint?.total_entities || 0) > 0
+                  ? `${Number(blueprint.total_entities).toLocaleString()} entities across ${visibleKinds.length} active concepts`
+                  : 'Unpopulated reference map of core & installed packs'}
               </span>
             </>
           )}
