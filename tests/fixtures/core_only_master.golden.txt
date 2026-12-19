@@ -1,4 +1,4 @@
-MASTER LIST — the closed vocabulary (CORE ONLY). EVERY kind you emit MUST come from this list (namespaced or bare form) or be "unclassified" (pack-domain content is typed by a later stage). Do NOT mint kinds: "worktree", "test suite", "approach" are NOT kinds — re-map to the nearest listed kind or drop the item.
+MASTER LIST — the closed vocabulary (CORE ONLY). EVERY kind you emit MUST come from this list (namespaced or bare form) or be "unclassified" (pack-domain content is typed by a post-extraction stage). Do NOT mint kinds: "worktree", "test suite", "approach" are NOT kinds — re-map to the nearest listed kind or drop the item.
 
 OBJECTS (core)
 - core:Project — A project

@@ -1711,7 +1711,9 @@ class TestCaptureProvenanceThreading15892:
 
         def batch(quotes: list[str]) -> dict:
             return {
-                "points": [{"content": f"claim {i}", "quote": q,
+                # Explicit update cue on the replacing side: Decision A's Python
+                # policy allows a replacement only for an explicit reversal.
+                "points": [{"content": f"claim {i} now", "quote": q,
                             "about_entities": ["the lease"]}
                            for i, q in enumerate(quotes)],
                 "events": [], "entities": [{"name": "the lease", "kind": ""}],

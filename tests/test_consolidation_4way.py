@@ -1106,6 +1106,69 @@ class TestS3BatchEnrichment:
         finally:
             sdk.close()
 
+    def test_enrichment_states_the_prior_graph_provenance(self, tmp_path):
+        """#14198/#14924: the S3 prior row states the point's Source identity,
+        so the cross-source supersede and UPDATE guards are live on shipped
+        rows (a `_fts_rows` row carries `{id, content, kind}` only)."""
+        from tortoise.sdk import TortoiseSDK
+        db = os.path.join(tmp_path, "s3.db")
+        sdk = TortoiseSDK(db)
+        try:
+            sdk._create_point("statement", "gym at 6pm", id="pt1",
+                             status="draft", extractedFrom="doc-a")
+            pts = [{"id": "pt1", "content": "gym at 6pm",
+                    "kind": "statement"}]
+            v2._enrich_point_priors(sdk, pts)
+            assert pts[0].get("source_ref") == "doc-a", pts[0]
+        finally:
+            sdk.close()
+
+    def test_enrichment_resolves_a_document_source_content_hash(self, tmp_path):
+        """A document-mode capture's Source contentHash is the `doc:<hash16>`
+        identity it stamps as `session:doc:<hash16>`, whatever the ingest's
+        sourceKind (a spreadsheet ingest stamps the same doc hash)."""
+        from tortoise.ids import content_hash as _ch
+        from tortoise.sdk import TortoiseSDK
+        for kind in ("document", "spreadsheet"):
+            db = os.path.join(tmp_path, f"s3-{kind}.db")
+            sdk = TortoiseSDK(db)
+            try:
+                h = _ch("the policy text")
+                sdk._create_source("https://docs.example/guide", kind,
+                                   contentHash=h)
+                sdk._create_point("statement", "gym at 6pm", id="pt1",
+                                  status="draft",
+                                  extractedFrom="https://docs.example/guide")
+                pts = [{"id": "pt1", "content": "gym at 6pm",
+                        "kind": "statement"}]
+                v2._enrich_point_priors(sdk, pts)
+                assert f"doc:{h[:16]}" in pts[0].get("source_identities", []), \
+                    (kind, pts[0])
+            finally:
+                sdk.close()
+
+    def test_enrichment_session_prior_carries_only_stateable_identities(self, tmp_path):
+        """A session-captured prior exports no party identity a capture cannot
+        state (the opaque `src_` id, or the transcript contentHash as `doc:`),
+        so its own explicit reversal is not refused as cross-source."""
+        from tortoise.sdk import TortoiseSDK
+        db = os.path.join(tmp_path, "s3.db")
+        sdk = TortoiseSDK(db)
+        try:
+            sdk._materialize_session_source(
+                "s1", None, "2026-01-01T00:00:00Z",
+                conversation=[{"role": "user", "content": "gym at 6pm"}])
+            sdk._create_point("statement", "gym at 6pm", id="pt1",
+                              status="draft", extractedFrom="session:s1")
+            pts = [{"id": "pt1", "content": "gym at 6pm",
+                    "kind": "statement"}]
+            v2._enrich_point_priors(sdk, pts)
+            assert not v2._party_source_identities(pts[0]), pts[0]
+            assert v2._same_origin_source(
+                {"source_ref": "session:s2"}, pts[0]) is True
+        finally:
+            sdk.close()
+
     def test_enrichment_without_projection_is_noop(self):
         class NoProjection:
             pass
