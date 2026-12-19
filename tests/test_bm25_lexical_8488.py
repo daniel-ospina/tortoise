@@ -1180,36 +1180,6 @@ class TestDeclineIsNotAReadDegradation:
             "the decline must stay VISIBLE once it stops claiming degraded: "
             f"{entry}")
 
-    def test_the_shared_trace_fold_does_not_read_the_decline_as_a_degradation(
-            self, force_sparse_tfidf):
-        """The RECORDING half: the folds both battery lanes share see a run.
-
-        ``retrieval_preflight.merge_leg_trace`` is the single interpreter of
-        this trace shape — ``arms/a4_tortoise`` and ``parity/mabench_tortoise``
-        both record their ``retrieval_degraded`` through it — and it reads ONLY
-        ``degraded``. So the decline must keep that flag false, or the two
-        battery lanes relabel a complete measurement as impaired: the same
-        false positive this class removes from the read's status, one layer
-        out. What a measurement needs instead is the ``declined`` key on the
-        entry; counting it is the baseline's job (see
-        :data:`LEXICAL_DECLINED_KEY`), and it must never be routed back through
-        ``degraded`` to get there.
-        """
-        from battery.runner.retrieval_preflight import merge_leg_trace
-
-        graph, _ids = _graph_with_corpus()
-        trace: list[dict] = []
-        run_bm25_query(graph, QUERY, entity_type="point", limit=20,
-                       corpus_cap=1, leg_trace=trace)
-        assert trace[-1].get(LEXICAL_DECLINED_KEY) is True, (
-            f"guard: the arm must have declined; {trace}")
-        legs: list[str] = []
-        assert merge_leg_trace(legs, trace) is False, (
-            "the shared fold the battery lanes record through must not report "
-            f"an impaired measurement for a decline; trace={trace}")
-        assert "fts" in legs, (
-            f"the declined arm still RAN that leg slot; legs={legs}")
-
     def test_the_leg_health_predicate_does_not_read_the_decline_as_a_dead_leg(
             self, force_sparse_tfidf):
         """The eval-side fold: ``_leg_entry_dead`` / ``_legs_degraded``.

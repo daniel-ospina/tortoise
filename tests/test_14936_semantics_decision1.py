@@ -8,19 +8,10 @@ Covers the compact Layer-2 semantics contract in one cohesive suite:
    normalised onto `group -[:hasPart]-> member` consistently at BOTH doors
    (`extractor_v2._assemble_relations` and `relation_write.plan_relation_edges`),
    idempotent across doors, and folding onto one edge order-independently.
-3. `evals/business-mapping/run_extractor.py` grading & registry-gap alignment
-   for `memberOf`, `hasMember`, `uses`, `authoredBy`, and `participatesIn`.
-
 Lane-agnostic pure logic (no DB, no model calls).
 """
 
 from __future__ import annotations
-
-import runpy
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tortoise import extractor_v2 as v2
 from tortoise.pack_registry import (
@@ -32,8 +23,6 @@ from tortoise.pack_registry import (
     declared_relation_predicates,
 )
 from tortoise.relation_write import RELATION_STRUCTURAL, plan_relation_edges
-
-RUNNER = Path(__file__).resolve().parents[1] / "evals/business-mapping/run_extractor.py"
 
 
 def test_authored_by_and_participates_in_promoted_and_oriented_at_both_doors():
@@ -327,114 +316,3 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
     )
 
 
-def test_business_mapping_runner_aligns_membership_uses_authored_and_participates():
-    """`evals/business-mapping/run_extractor.py` grades `memberOf` as reversed
-    `hasPart`, `hasMember` as forward `hasPart`, `uses` as `access(read)`, and
-    `authoredBy`/`participatesIn` directly, leaving zero registry predicate gaps.
-    """
-    runner = runpy.run_path(str(RUNNER))
-    evaluate = runner["evaluate"]
-
-    r_member_of = {
-        "id": "R-01",
-        "text": "Priya is a member of the platform team.",
-        "from": "Priya",
-        "to": "the platform team",
-        "want": "memberOf",
-        "dir": "as_written",
-    }
-    r_has_member = {
-        "id": "R-03",
-        "text": "The platform team includes Priya.",
-        "from": "the platform team",
-        "to": "Priya",
-        "want": "hasMember",
-        "dir": "as_written",
-    }
-    r_participates = {
-        "id": "R-04",
-        "text": "Priya takes part in the launch review.",
-        "from": "Priya",
-        "to": "the launch review",
-        "want": "participatesIn",
-        "dir": "as_written",
-    }
-    r_authored = {
-        "id": "R-10",
-        "text": "Priya wrote the design doc.",
-        "from": "Priya",
-        "to": "the design doc",
-        "want": "authoredBy",
-        "dir": "reversed",
-    }
-    r_uses = {
-        "id": "R-12",
-        "text": "The nightly job uses the audit-log module.",
-        "from": "the nightly job",
-        "to": "the audit-log module",
-        "want": "uses",
-        "dir": "as_written",
-    }
-
-    # `memberOf`: group -[:hasPart]-> member hits; reversed member -> group misses.
-    assert evaluate(
-        r_member_of,
-        lambda _: {"payload": {}, "relations": [{"src": "Platform team", "dst": "Priya", "predicate": "hasPart"}]},
-    )["verdict"] == "hit"
-    assert evaluate(
-        r_member_of,
-        lambda _: {"payload": {}, "relations": [{"src": "Priya", "dst": "Platform team", "predicate": "hasPart"}]},
-    )["verdict"] == "miss"
-
-    # `hasMember`: group -[:hasPart]-> member hits; member -> group misses.
-    assert evaluate(
-        r_has_member,
-        lambda _: {"payload": {}, "relations": [{"src": "Platform team", "dst": "Priya", "predicate": "hasPart"}]},
-    )["verdict"] == "hit"
-    assert evaluate(
-        r_has_member,
-        lambda _: {"payload": {}, "relations": [{"src": "Priya", "dst": "Platform team", "predicate": "hasPart"}]},
-    )["verdict"] == "miss"
-
-    # `uses`: `access(read)` hits; `access(write)` misses.
-    assert evaluate(
-        r_uses,
-        lambda _: {
-            "payload": {},
-            "relations": [{
-                "src": "the nightly job",
-                "dst": "the audit-log module",
-                "predicate": "access",
-                "qualifier": "read",
-            }],
-        },
-    )["verdict"] == "hit"
-    assert evaluate(
-        r_uses,
-        lambda _: {
-            "payload": {},
-            "relations": [{
-                "src": "the nightly job",
-                "dst": "the audit-log module",
-                "predicate": "access",
-                "qualifier": "write",
-            }],
-        },
-    )["verdict"] == "miss"
-
-    # `authoredBy` and `participatesIn` grade directly in their declared directions.
-    assert evaluate(
-        r_authored,
-        lambda _: {"payload": {}, "relations": [{"src": "the design doc", "dst": "Priya", "predicate": "authoredBy"}]},
-    )["verdict"] == "hit"
-    assert evaluate(
-        r_participates,
-        lambda _: {"payload": {}, "relations": [{"src": "Priya", "dst": "the launch review", "predicate": "participatesIn"}]},
-    )["verdict"] == "hit"
-
-    # Canonical expected predicates for all five live inside `declared_relation_predicates()`.
-    allowed = declared_relation_predicates()
-    assert allowed is not None
-    canon_fn = runner["_canonical_relation_predicate"]
-    for raw_want in ("memberOf", "hasMember", "uses", "authoredBy", "participatesIn"):
-        assert canon_fn(raw_want) in allowed

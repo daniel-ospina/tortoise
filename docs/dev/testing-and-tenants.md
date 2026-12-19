@@ -55,7 +55,7 @@ Canonical dev setup installs both extras in a single command:
 uv sync --extra embeddings --extra parity
 ```
 
-`uv sync --extra X` is exact and silently uninstalls extras you omit. Plain `uv sync` produces a keyword-only setup (`EmbeddingModel.get()` returns `None`), so real retrieval lanes fail closed via `battery/runner/retrieval_preflight.py::require_hybrid_retrieval` rather than degrading silently.
+`uv sync --extra X` is exact and silently uninstalls extras you omit. Plain `uv sync` produces a keyword-only setup (`EmbeddingModel.get()` returns `None`), so real retrieval lanes fail closed on `EmbeddingModel.get() is None` (see `tests/test_perf_lane_volunteer_context.py`) rather than degrading silently.
 
 ## Disposable Test Tenants (`tools/scratch_tenant.py`)
 

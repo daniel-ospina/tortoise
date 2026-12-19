@@ -52,15 +52,14 @@ _SCRIPT = _ROOT / "tools" / "embedder_provision.py"
 _WORKFLOWS = _ROOT / ".github" / "workflows"
 # Every workflow that provisions the embedder. The same heredoc lived in five
 # jobs across these two files; a fix that lands in only one of them is the drift
-# this list exists to catch. `perf-lane.yml` (#3992) and `evals-on-demand.yml`
-# are provisioning sites too: the perf lane and the on-demand evals lane each
-# run `tests/test_perf_lane_volunteer_context.py`, which fails closed on a
-# keyword-only read path, so both must provision before they measure.
+# this list exists to catch. `perf-lane.yml` (#3992) is a provisioning site
+# too: the perf lane runs `tests/test_perf_lane_volunteer_context.py`, which
+# fails closed on a keyword-only read path, so it must provision before it
+# measures.
 _PROVISIONING_WORKFLOWS = (
     "python-ci.yml",
     "post-merge-validation.yml",
     "perf-lane.yml",
-    "evals-on-demand.yml",
     # #10194: the non-gating eval subtrees moved to their own docker-shaped
     # runner, which provisions the embedder for the dense leg exactly as the
     # gating shards did. A provisioning site that is not in this tuple is a site
@@ -524,7 +523,7 @@ def test_no_provisioning_workflow_latches_offline_before_the_gate():
     This is the wiring half of `test_download_path_survives_the_offline_env_latch`:
     that test proves the SCRIPT downloads when the vars are absent; this proves
     the workflows do not set them where the gate step would inherit them. It
-    fails against the pre-fix `perf-lane.yml` / `evals-on-demand.yml`, which set
+    fails against the pre-fix `perf-lane.yml`, which set
     the pair in the workflow `env:` — i.e. on the provision step too.
     """
     for name in _PROVISIONING_WORKFLOWS:
@@ -1014,4 +1013,4 @@ def test_every_watchdog_margin_sits_between_the_backoff_budget_and_the_step_cap(
                 f"{where}: watchdog {armed}s is outside ({budget}s, {cap}s)"
             )
             checked += 1
-    assert checked == 8, f"expected 8 embedder gate steps, found {checked}"
+    assert checked == 7, f"expected 7 embedder gate steps, found {checked}"

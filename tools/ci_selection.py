@@ -113,7 +113,7 @@ DEFAULT_FAST_WEIGHT = 2.0
 # puts a new CI/tooling suite back on the product path, which is the cost
 # `ci_tooling` exists to remove. Kept in sync by
 # `tests/test_ci_selection.py::test_every_surface_is_registerable`.
-REGISTERABLE_SURFACES = ("api", "battery", "classify", "ci_tooling", "core",
+REGISTERABLE_SURFACES = ("api", "classify", "ci_tooling", "core",
                          "ep", "eval", "onboarding", "sdk")
 
 # #3400: `durations` rotted to 15 entries for 500 fast files (97% packed at
@@ -446,7 +446,6 @@ SOURCE_PATTERNS = {
         "tools/ci_storage_prune.py",
         "tools/public_repo_hygiene.py",
     ),
-    "battery": ("battery/",),
     "onboarding": ("tortoise/onboarding/",
                    # #4054: the auth surface moved to the app project — the BFF's
                    # pages now live in the dashboard's `public/` tree (vite copies
@@ -6123,7 +6122,7 @@ def on_demand_subtree_files(manifest: dict) -> set[str]:
 def on_demand_files(manifest: dict) -> set[str]:
     """Files excluded from every PRE-MERGE leg — a lane with two runners.
 
-    Runs from `.github/workflows/evals-on-demand.yml` and (for the perf lane)
+    Runs from `.github/workflows/eval-suite-manual.yml` (subtree entries) and
     `.github/workflows/perf-lane.yml`; the callers below only need "this file
     is in a lane, not on the merge gate", so both runners read through this
     ONE membership test. The accessor exists so `fast_pool`, `push_legs` and
@@ -6153,7 +6152,7 @@ def on_demand_files(manifest: dict) -> set[str]:
 
 
 def on_demand_literal_runner_files(manifest: dict) -> set[str]:
-    """Lane files the EMBEDDED-shape runner owns (`evals-on-demand.yml`).
+    """Lane files the literal-entry selector owns (no dedicated runner today).
 
     #10194 moved the two eval subtrees to their own docker-shaped runner
     (`.github/workflows/eval-suite-manual.yml`), so the lane now has two runners
@@ -6164,8 +6163,8 @@ def on_demand_literal_runner_files(manifest: dict) -> set[str]:
 
     ⛔ Subtracting the subtree wholesale (`on_demand_files() -
     on_demand_subtree_files()`) silently dropped `eval/retrieval/
-    test_integration.py` — the file `evals-on-demand.yml` was created for
-    (#4711) — and left the lane resolving to `test_perf_lane_volunteer_context.py`
+    test_integration.py` — the #4711 literal entry — and left the lane
+    resolving to `test_perf_lane_volunteer_context.py`
     alone, a file `perf-lane.yml` already runs. The workflow, the config comment
     and `docs/ci/affected-test-selection.md` all still said the #4711 file ran
     here, so nothing reddened: the resolver is in a `run:` heredoc, where no test
@@ -7884,7 +7883,7 @@ _AUDIT_CORE_FALLBACK = ("tortoise/", "graph-scripts/", "config/",
 
 # Source trees worth naming in the uncovered report (tests/ is test-internal
 # scaffolding, not a selectable source surface).
-_AUDIT_SOURCE_TREES = ("tortoise/", "tools/", "battery/", "graph-scripts/",
+_AUDIT_SOURCE_TREES = ("tortoise/", "tools/", "graph-scripts/",
                        "benchmarks/", "config/", "packs/", "validation/",
                        "website/", "services/", "integrations/")
 
@@ -7894,7 +7893,7 @@ _AUDIT_SOURCE_TREES = ("tortoise/", "tools/", "battery/", "graph-scripts/",
 # tortoise/retrieval.py) must not read as "pins nothing". `tortoise/` is
 # deliberately excluded: it IS the surface source, and its internals are not
 # helper indirection.
-_AUDIT_HELPER_TREES = ("tests/", "tools/", "graph-scripts/", "battery/",
+_AUDIT_HELPER_TREES = ("tests/", "tools/", "graph-scripts/",
                        "benchmarks/", "services/", "integrations/")
 
 _AUDIT_PATH_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\\/-]*")
@@ -9164,12 +9163,12 @@ def main() -> int:
 
     if args.non_gating_subtree_files:
         # #10194: the SUBTREE entries only — the literal entries have their own
-        # runners (evals-on-demand / perf-lane) and their own environments, so a
+        # runners (eval-suite-manual / perf-lane) and their own environments, so a
         # workflow that ran the whole lane would run files it does not own, in a
         # shape it was not built for (the embedded redislite lane vs the docker
         # one). Printed empty rather than failing here: the caller fails closed
         # on an empty list, which is the state that must never read as a green
-        # "ran nothing" (same rule as evals-on-demand's step).
+        # "ran nothing" (same rule as the manual runner's step).
         #
         # ⛔ The output is `tests/<relative>`, NOT `on_demand_subtree_files()`'s
         # raw tests/-relative form. The caller feeds these straight to pytest

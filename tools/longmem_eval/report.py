@@ -32,6 +32,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
         f"{sys.version_info[0]}.{sys.version_info[1]})"
     )
 
+import hashlib
 import json
 import math
 import os  # noqa: F401
@@ -701,6 +702,28 @@ def mcnemar_exact(w: int, l: int) -> float:  # noqa: E741 — w/l = A-wins/B-win
     return min(1.0, 2.0 * p)
 
 
+#: Tool-surface ids the protocol exercises — the schema-v1.1 tool_event verb
+#: surface. A decide-loop tool-surface change (add/rename a verb) must update
+#: this tuple and trip the protocol hash.
+_TOOL_SURFACE_IDS: tuple[str, ...] = (
+    "create_point", "create_operator", "file_nand", "register_conflict",
+    "mitigate", "supersede",
+)
+
+
+def _protocol_hash(*, seed: int, model: dict[str, str | float],
+                   event_schema: str,
+                   tool_surface: tuple[str, ...]) -> str:
+    lines = [
+        f"seed:{seed}",
+        f"model:{model.get('model_id', '')}",
+        f"temperature:{float(model.get('temperature', 0.0))}",
+        f"event_schema:{event_schema}",
+    ]
+    lines += [f"tool_surface:{t}" for t in sorted(tool_surface)]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
 def build_methodology(*, seed: int, reader_model: str, temperature: float,
                      event_schema: str,
                      reader_prompt_hash: str = "",
@@ -710,18 +733,15 @@ def build_methodology(*, seed: int, reader_model: str, temperature: float,
     Emits the methodology base INCLUDING ``protocol_hash`` (additive key;
     a baseline recorded through this builder carries the protocol leg, so
     the parity unchanged-check sees protocol deltas — model pin / temp /
-    schema / tool surface — end to end). Reuses
-    battery.parity.runner.protocol_hash + TOOL_SURFACE_IDS: ONE protocol
-    derivation, never a second copy. Old-format reports (recorded before
+    schema / tool surface — end to end). Old-format reports (recorded before
     this key) keep comparing on the 2-tuple with the existing warn path
     (back-compat).
     """
-    from battery.parity.runner import TOOL_SURFACE_IDS, protocol_hash
-    ph = protocol_hash(
+    ph = _protocol_hash(
         seed=seed,
         model={"model_id": reader_model, "temperature": float(temperature)},
         event_schema=event_schema,
-        tool_surface=tuple(TOOL_SURFACE_IDS))
+        tool_surface=tuple(_TOOL_SURFACE_IDS))
     return {"reader_prompt_hash": reader_prompt_hash,
             "judge_rubric_id_hash": judge_rubric_id_hash,
             "protocol_hash": ph,
