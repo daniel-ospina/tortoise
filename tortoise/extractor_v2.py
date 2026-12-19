@@ -3924,6 +3924,13 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
     # ``limit`` window it always had. The kwarg is passed ONLY when there is a
     # session to exclude, so a caller that cannot name its session sends the
     # pre-#4509 call shape verbatim.
+    # #16918: an exact normalized-name entity holder resolves the prior before
+    # the hybrid (fuzzy lexical + embedding) lookup is asked at all.
+    if entity_type in _ENTITY_LABEL:
+        exact = _exact_entity_prior_rows(
+            sdk, entity_type, query, limit=limit if limit > 0 else 10)
+        if exact:
+            return exact
     extra = ({"exclude_turn_echo_session": session_id}
              if entity_type == "point" and session_id else {})
     # #3301: the four search legs now exclude terminal Objects by DEFAULT,
@@ -4671,6 +4678,113 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
 #: resolution table's shape is ``id | name | kind``) — so the closure guard below
 #: is TOLD which label its ids belong to instead of inferring it.
 _ENTITY_LABEL = {"object": "Object", "subject": "Subject"}
+
+
+def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
+                             limit: int) -> list[dict]:
+    """Exact normalized-name entity lookup BEFORE the fuzzy/vector S3 leg (#16918).
+
+    The S3 entity leg otherwise runs the full hybrid search (lexical + dense
+    embedding) for every entity mention. An exact normalized-name match is the
+    deterministic rung: when the store holds one, it answers the prior with
+    evidence 1.0 and the fuzzy/vector candidate scan can be skipped entirely
+    (Hindsight #3187's exact-before-fuzzy shape).
+
+    Returns ``[{id, name, kind}]`` (the ``_fts_rows`` entity shape) or ``[]``
+    when no exact holder exists or no store can answer — the caller then runs
+    the existing hybrid leg unchanged. Never raises: a lookup failure is the
+    fuzzy leg's reason to run, not a capture failure.
+    """
+    label = _ENTITY_LABEL.get(entity_type)
+    if not label or not isinstance(query, str) or not query.strip():
+        return []
+    limit_i = int(limit)
+    if limit_i <= 0:
+        return []
+    from tortoise.entity_identity import name_key_space_same_entity
+    from tortoise.entity_resolver import normalize_entity_name
+
+    folded = normalize_entity_name(query) or ""
+    if not folded:
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(rid, name, kind) -> None:
+        rid_s = str(rid or "")
+        if not rid_s or rid_s in seen:
+            return
+        seen.add(rid_s)
+        out.append({"id": rid_s, "name": str(name or ""),
+                    "kind": "" if kind is None else str(kind)})
+
+    # Record-authoritative mode reads the truth store's exact probe (Postgres
+    # scope or unprojected journal writes); a stale graph row must not win there.
+    pg_scope = getattr(sdk, "_pg_record_scope", None)
+    authoritative = False
+    if callable(pg_scope):
+        try:
+            authoritative = pg_scope() is not None
+        except Exception:  # noqa: BLE001, RUF100 — fall through to the graph
+            authoritative = False
+    if not authoritative:
+        has_unproj = getattr(sdk, "_has_unprojected_jsonl_writes", None)
+        if callable(has_unproj):
+            try:
+                authoritative = bool(has_unproj())
+            except Exception:  # noqa: BLE001, RUF100
+                authoritative = False
+    if authoritative:
+        lookup = getattr(sdk, "_lookup_entity_ids_by_name_in_record", None)
+        if callable(lookup):
+            try:
+                ids = list(lookup(label, query) or [])
+            except Exception:  # noqa: BLE001, RUF100 — fall back to fuzzy leg
+                ids = []
+            if ids:
+                nodes_lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
+                by_node = None
+                if callable(nodes_lookup):
+                    try:
+                        by_node = nodes_lookup(ids, labels=(label,))
+                    except Exception:  # noqa: BLE001, RUF100
+                        by_node = None
+                kind_prop = "objectKind" if label == "Object" else "subjectKind"
+                for rid in ids:
+                    props = (by_node or {}).get((label, rid)) or {}
+                    _add(rid, props.get("name") or query,
+                         props.get(kind_prop) or props.get("kind"))
+            return out[:limit_i]
+
+    get_proj = getattr(sdk, "_get_proj", None)
+    proj = None
+    if callable(get_proj):
+        try:
+            proj = get_proj()
+        except Exception:  # noqa: BLE001, RUF100
+            proj = None
+    graph = getattr(proj, "g", None) if proj is not None else None
+    if graph is None:
+        return []
+    where, params = name_key_space_same_entity("n", query)
+    if not where:
+        return []
+    kind_prop = "objectKind" if label == "Object" else "subjectKind"
+    cypher = (
+        f"MATCH (n:{label}) WHERE ({where}) AND n.id IS NOT NULL "
+        f"RETURN n.id, n.name, n.{kind_prop} LIMIT $limit"
+    )
+    try:
+        rows = graph.ro_query(
+            cypher, params={**params, "limit": limit_i}).result_set
+    except Exception:  # noqa: BLE001, RUF100 — fall back to the fuzzy leg
+        return []
+    for row in rows or ():
+        if row and len(row) >= 3:
+            _add(row[0], row[1], row[2])
+        elif row and row[0]:
+            _add(row[0], query, None)
+    return out[:limit_i]
 
 #: How many ``resolved_from`` hops the batched guard follows before it gives up on
 #: a row. ``entity_resolver.follow_resolved_from`` walks to a fixpoint with its own

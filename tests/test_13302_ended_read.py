@@ -673,6 +673,7 @@ def test_a_family_without_a_lifecycle_is_refused_not_answered_empty(sdk):
 _REFUSED_BESIDE_ENDED_SCOPE = (
     ("query", {"query": "has anything been withdrawn"}),
     ("threshold", {"threshold": 0.5}),
+    ("min_scores", {"min_scores": {"vector": 0.5}}),
     ("min_confidence", {"min_confidence": 0.5}),
     ("order_by", {"order_by": "confidence"}),
     ("relationship_filter", {"relationship_filter": "mitigates"}),

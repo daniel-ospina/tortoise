@@ -3051,6 +3051,211 @@ def test_the_CALLEE_point_arm_withholds_when_the_label_read_finds_no_row(
         "could not read — an absent label read must fail CLOSED (#14630)")
 
 
+def test_rest_get_point_withholds_a_hybrid_points_source_payload(
+        tmp_path, monkeypatch):
+    """#16902: `GET /v1/points/{id}` grades the node's WHOLE label set (#3998).
+
+    A hybrid ``(:Point:Source)`` withheld ``text``/``content`` on the SDK and
+    MCP typed point doors (#14655/#16854), but this route read
+    ``properties(p)`` with no ``labels(p)`` and published the stored body. Both
+    directions are pinned: the hybrid drops the undeclared ``:Source`` payload
+    while keeping its declared identity, and a PLAIN ``:Point`` preserves its
+    own content (a fix that withheld everything would be a false block).
+    """
+    import tortoise.hosted_api as api
+    from tortoise import record_serve as rs
+
+    monkeypatch.delenv(rs.RECORD_SERVE_ENV, raising=False)
+    secret = "SECRET-SOURCE-BODY-16902"
+    hybrid_id = "hybrid-point-16902"
+    url = "https://example.test/point-16902"
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
+        sdk = _sdk(ha)
+        try:
+            sdk._get_proj().g._query(
+                "CREATE (n:Point:Source {id:$i, url:$u, content:$c, text:$t})",
+                params={"i": hybrid_id, "u": url, "c": secret, "t": secret},
+                read_only=False)
+            plain = sdk._create_point("statement", "a plain point body")
+            plain_id = plain["id"]
+        finally:
+            sdk.close()
+
+        hybrid_resp = client.get(f"/v1/points/{hybrid_id}")
+        plain_resp = client.get(f"/v1/points/{plain_id}")
+
+        # MODE_PREFER deferred-cache arm: the record misses via
+        # CacheAnswerRequired, so the route reads the cache and records the
+        # fallback through `answered_by_cache(..., labels=point_labels)`. The
+        # hybrid's cache label set must still withhold its :Source payload.
+        monkeypatch.setenv(rs.RECORD_SERVE_ENV, rs.MODE_PREFER)
+        monkeypatch.setattr(api, "_resolve_record_tenant",
+                            lambda _org: ("org-16902", "graph-16902"))
+
+        def _record_miss(**_kwargs):
+            raise rs.CacheAnswerRequired(rs.FALLBACK_RECORD_MISS)
+
+        monkeypatch.setattr(rs, "serve_point", _record_miss)
+        prefer_resp = client.get(f"/v1/points/{hybrid_id}")
+
+    assert hybrid_resp.status_code == 200, hybrid_resp.text
+    hybrid = hybrid_resp.json()
+    assert hybrid.get("id") == hybrid_id, hybrid
+    assert hybrid.get("url") == url, hybrid
+    assert "text" not in hybrid, hybrid
+    assert "content" not in hybrid, hybrid
+    assert secret not in repr(hybrid), hybrid
+
+    assert plain_resp.status_code == 200, plain_resp.text
+    plain = plain_resp.json()
+    assert plain.get("content") == "a plain point body", plain
+
+    assert prefer_resp.status_code == 200, prefer_resp.text
+    prefer = prefer_resp.json()
+    assert prefer.get("id") == hybrid_id, prefer
+    assert prefer.get("servedFrom") == "cache", prefer
+    assert prefer.get("fallbackReason") == rs.FALLBACK_RECORD_MISS, prefer
+    assert "text" not in prefer and "content" not in prefer, prefer
+    assert secret not in repr(prefer), prefer
+
+
+def test_rest_get_point_record_served_grades_the_answer_label_set(
+        tmp_path, monkeypatch):
+    """#16902: the record-served arm also grades the answer's label set.
+
+    ``record_serve.ServedAnswer`` carries the label set internally (never on
+    the wire). A hybrid record answer whose labels are ``("Point", "Source")``
+    withholds ``text``/``content`` through ``GET /v1/points/{id}``, while a
+    plain ``Point`` record answer keeps its content. The route opens no cache
+    when the record answers.
+    """
+    import tortoise.hosted_api as api
+    from tortoise import record_serve as rs
+
+    secret = "SECRET-SOURCE-BODY-RECORD-16902"
+    hybrid_id = "hybrid-record-16902"
+    plain_id = "plain-record-16902"
+    unknown_id = "unknown-label-record-16902"
+    url = "https://example.test/record-16902"
+
+    def _fake_serve_point(*, tenant, point_id, cache_answer, mode):
+        if point_id == hybrid_id:
+            return rs.ServedAnswer(
+                read=rs.READ_POINT_BY_ID,
+                coordinate=f"Point:{point_id}",
+                served_from="record",
+                props={"id": point_id, "url": url, "content": secret,
+                       "text": secret, "status": "live",
+                       "content_hash": "stored-hash-16902"},
+                matched_label="Point",
+                labels=("Point", "Source"))
+        if point_id == unknown_id:
+            return rs.ServedAnswer(
+                read=rs.READ_POINT_BY_ID,
+                coordinate=f"Point:{point_id}",
+                served_from="record",
+                props={"id": point_id, "content": secret, "status": "live"},
+                # A single branch label is NOT a label set: with `labels`
+                # empty the route must fail closed, never assume `Point`.
+                matched_label="Point")
+        return rs.ServedAnswer(
+            read=rs.READ_POINT_BY_ID,
+            coordinate=f"Point:{point_id}",
+            served_from="record",
+            props={"id": point_id, "content": "recorded plain point body",
+                   "status": "live", "content_hash": "stored-hash-16902"},
+            matched_label="Point",
+            labels=("Point",))
+
+    def _no_cache_open(*_a, **_k):
+        raise AssertionError(
+            "a record-served read must not open the cache")
+
+    with _graph(str(tmp_path / "g.db")) as _ha, _rest_client() as client:
+        monkeypatch.setenv(rs.RECORD_SERVE_ENV, rs.MODE_PREFER)
+        monkeypatch.setattr(api, "_resolve_record_tenant",
+                            lambda _org: ("org-16902", "graph-16902"))
+        monkeypatch.setattr(api, "_data_sdk_offloaded", _no_cache_open)
+        monkeypatch.setattr(rs, "serve_point", _fake_serve_point)
+        hybrid_resp = client.get(f"/v1/points/{hybrid_id}")
+        plain_resp = client.get(f"/v1/points/{plain_id}")
+        unknown_resp = client.get(f"/v1/points/{unknown_id}")
+
+    assert hybrid_resp.status_code == 200, hybrid_resp.text
+    hybrid = hybrid_resp.json()
+    assert hybrid.get("id") == hybrid_id, hybrid
+    assert hybrid.get("servedFrom") == "record", hybrid
+    assert "content" not in hybrid and "text" not in hybrid, hybrid
+    assert "content_hash" not in hybrid, hybrid
+    assert secret not in repr(hybrid), hybrid
+    assert "labels" not in hybrid, hybrid
+
+    assert plain_resp.status_code == 200, plain_resp.text
+    plain = plain_resp.json()
+    assert plain.get("content") == "recorded plain point body", plain
+    assert plain.get("content_hash") == "stored-hash-16902", plain
+    assert plain.get("servedFrom") == "record", plain
+
+    # An answer whose label SET is unknown (empty `labels`, even with a
+    # `matched_label` branch present) must fail CLOSED.
+    assert unknown_resp.status_code == 200, unknown_resp.text
+    unknown = unknown_resp.json()
+    assert "content" not in unknown, unknown
+    assert secret not in repr(unknown), unknown
+
+
+def test_rest_get_point_fails_closed_when_cache_labels_are_unknown(
+        monkeypatch):
+    """#16902: an unknown cache label set must withhold, never assume `Point`.
+
+    A one-column cache answer (``properties(p)`` with no ``labels(p)``) leaves
+    the label set UNKNOWN. Assuming the publishable ``Point`` label would
+    re-publish a hybrid ``(:Point:Source)`` node's stored ``content`` through
+    ``GET /v1/points/{id}`` — the exact leak this fix closes (#14630's
+    fail-closed rule, applied to this route).
+    """
+    import asyncio
+
+    import tortoise.hosted_api as api
+    from tortoise.hosted_api import get_point as _get_point_route
+
+    secret = "SECRET-UNKNOWN-LABEL-CACHE-16902"
+    _ONE_COLUMN = object()
+    raw_labels = [_ONE_COLUMN]
+
+    class _G:
+        def query(self, *_a, **_k):
+            r = type("_R", (), {})()
+            row = [{"id": "unknown-cache-16902",
+                    "content": secret, "pointKind": "statement",
+                    "status": "live"}]
+            if raw_labels[0] is not _ONE_COLUMN:
+                row.append(raw_labels[0])
+            r.result_set = [row]
+            return r
+
+    class _SDK:
+        def _get_proj(self):
+            return type("_P", (), {"g": _G()})()
+
+    async def _sdk(_org, **_kwargs):
+        return _SDK()
+
+    monkeypatch.delenv("TORTOISE_RECORD_SERVE", raising=False)
+    monkeypatch.setattr(api, "_data_sdk_offloaded", _sdk)
+    monkeypatch.setattr(api, "_require_scope", lambda *_a, **_k: None)
+    # A one-column row and every malformed label shape must fail CLOSED: a
+    # non-string element, an empty set, a dict (whose keys would iterate as
+    # labels), or a non-iterable value must never be coerced into `Point`.
+    for raw in (_ONE_COLUMN, [], None, 123, {"Point": 1},
+                ["Point", b"Source"]):
+        raw_labels[0] = raw
+        body = asyncio.run(_get_point_route(
+            "unknown-cache-16902", org={"id": "org_t", "graph_id": "g_t"}))
+        assert "content" not in body, (raw, body)
+        assert secret not in repr(body), (raw, body)
+
+
 def test_rest_list_points_withholds_a_hybrid_points_source_payload(
         tmp_path, monkeypatch):
     """#16922: `GET /v1/points` grades each row's WHOLE label set (#3998).

@@ -20747,7 +20747,32 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     if mode == record_serve.MODE_OFF:
         sdk = await _data_sdk_offloaded(org, attach_projection=True)
 
-    def _cache_props() -> dict | None:
+    _last_cache_labels: tuple[str, ...] = ()
+
+    def _normalize_labels(raw) -> tuple[str, ...]:
+        """Strict fail-closed label set: only a non-empty sequence of non-empty
+        strings is a known, publishable set; anything else is UNKNOWN (`()`)."""
+        if (isinstance(raw, (list, tuple, set, frozenset))
+                and raw
+                and all(isinstance(lbl, str) and lbl for lbl in raw)):
+            return tuple(raw)
+        return ()
+
+    def _cache_read() -> tuple[dict | None, tuple[str, ...]]:
+        """The cache's answer AND its label SET (#16902, #3998).
+
+        A hybrid ``(:Point:Source)`` must withhold the ``:Source`` half's
+        undeclared payload (``text``/``content``) through this route exactly as
+        the typed point / entity doors do, so the label set is read in the SAME
+        statement as the properties. The label set is the WHOLE ``labels(p)``,
+        never a single branch label; a one-column handle (an older/fake graph
+        that answers ``properties(p)`` alone) and a present-but-empty label
+        column both fail CLOSED with ``()`` — an unknown label set must never
+        assume the publishable ``Point`` label and publish a hybrid's stored
+        ``:Source`` payload (#14630's fail-closed rule, applied here).
+        """
+        nonlocal _last_cache_labels
+        _last_cache_labels = ()
         if sdk is None:
             # Unreachable by construction: `off` builds eagerly above, and both
             # armed arms build (below) before they read. It is a LOUD programming
@@ -20771,10 +20796,27 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         rows = sdk._get_proj().g.query(
             "MATCH (p:Point {id: $id}) "
             f"WHERE {_terminal_excluded('p.status')} "
-            "RETURN properties(p)",
+            "RETURN properties(p), labels(p)",
             params={"id": point_id},
         ).result_set
-        return dict(rows[0][0]) if rows else None
+        if not rows:
+            return None, ()
+        row = rows[0]
+        if len(row) >= 2 and isinstance(row[0], dict):
+            raw_props, raw_labels = row[0], row[1]
+        elif len(row) >= 2 and isinstance(row[1], dict):
+            raw_props, raw_labels = row[1], row[0]
+        elif row and isinstance(row[0], dict):
+            raw_props, raw_labels = row[0], ()
+        else:
+            return None, ()
+        labels = _normalize_labels(raw_labels)
+        _last_cache_labels = labels
+        return dict(raw_props), labels
+
+    def _cache_props() -> dict | None:
+        """The cache answer alone, for ``record_serve``'s callback contract."""
+        return _cache_read()[0]
 
     def _cache_sees_node() -> bool:
         """Can the CACHE see this id at all, tombstone included? (#12941 P1-3)
@@ -20794,6 +20836,7 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
 
     served = None
     tenant = None
+    point_labels: tuple[str, ...] | None = None
     if mode != record_serve.MODE_OFF:
         tenant = _resolve_record_tenant(org)
         if tenant is None:
@@ -20832,12 +20875,12 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
             # this is the first point at which the cache is genuinely needed.
             reason = record_serve.FALLBACK_RECORD_TENANT_UNRESOLVED
             sdk = await _data_sdk_offloaded(org, attach_projection=True)
-            props_from_cache = await _read_offload(_cache_props,
-                                                  op="get_point.cache")
+            props_from_cache, point_labels = await _read_offload(
+                _cache_read, op="get_point.cache")
             served = record_serve.answered_by_cache(
                 read=record_serve.READ_POINT_BY_ID,
                 coordinate=f"Point:{point_id}", props=props_from_cache,
-                reason=reason)
+                reason=reason, labels=point_labels)
         else:
             # #10602 review P2: the record's OWN round trip used to queue on the
             # shared default executor, so the anchored read degraded in the same
@@ -20901,12 +20944,12 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
                 # hot query), so the 8 s read bound never measures an index
                 # build and a record-served read never pays the open at all.
                 sdk = await _data_sdk_offloaded(org, attach_projection=True)
-                props_from_cache = await _read_offload(_cache_props,
-                                                      op="get_point.cache")
+                props_from_cache, point_labels = await _read_offload(
+                    _cache_read, op="get_point.cache")
                 served = record_serve.answered_by_cache(
                     read=record_serve.READ_POINT_BY_ID,
                     coordinate=f"Point:{point_id}", props=props_from_cache,
-                    reason=needed.reason)
+                    reason=needed.reason, labels=point_labels)
             except record_serve.RecordUnavailable as e:
                 # 'record' mode has no cache branch (in `prefer` the seam
                 # raises `CacheAnswerRequired` instead of this). Answering 404
@@ -20948,9 +20991,26 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         # dedicated read lane as the listing/search reads — the ticket's own
         # evidence is that a point read degraded in the SAME 32 s step as
         # search, because both waited for a shared-executor slot.
-        props = await _read_offload(_cache_props, op="get_point.cache")
+        props, point_labels = await _read_offload(
+            _cache_read, op="get_point.cache")
     else:
         props = served.props
+        if point_labels is None:
+            _raw_served_labels = getattr(served, "labels", None)
+            if _raw_served_labels:
+                point_labels = _normalize_labels(_raw_served_labels)
+            elif served.served_from == "cache":
+                # A cache fallback produced by `record_serve`'s own callback
+                # path: `_cache_props` ran and captured the real label set.
+                point_labels = _last_cache_labels
+            else:
+                # `ServedAnswer.labels` is the label set the record store could
+                # state; an empty set means it could NOT state one, and the
+                # seam's contract (plus #14630) requires a door that publishes a
+                # property map to fail CLOSED with `()`. `matched_label` is the
+                # single branch that matched a union read, never the set
+                # (``publishable_payload``).
+                point_labels = ()
     if not props:
         # A 404 is still an ANSWERED read, so an armed response carries its
         # attribution even here: a `prefer`-mode fallback whose cache also held
@@ -21064,7 +21124,14 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         except Exception:  # noqa: BLE001, RUF100 — best-effort repair
             _logger.debug("get_point: cache rehydration enqueue failed",
                           exc_info=True)
-    props = strip_internal_ep_props(dict(props), visible_ids=_vis)
+    from tortoise.projection.entities import publishable_payload
+
+    # #16902 / #3998: grade the WHOLE label set before publishing. A hybrid
+    # ``(:Point:Source)`` withholds the ``:Source`` half's undeclared payload
+    # (``text``/``content``) while a plain ``:Point`` keeps its own body.
+    props = publishable_payload(
+        dict(props), point_labels if point_labels is not None else ())
+    props = strip_internal_ep_props(props, visible_ids=_vis)
     if served is not None:
         # The attribution is ALWAYS on the wire when the mode is armed — a
         # fallback that the caller cannot see is the failure this unit exists to

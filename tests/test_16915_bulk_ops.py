@@ -444,3 +444,167 @@ def test_bulk_retract_input_validation_is_fail_closed(sdk):
         B.bulk_retract(sdk, ["id"], corrected_by="other", valid_to_precision="century")
     with pytest.raises(ValueError, match="dry_run must be a bool"):
         B.bulk_retract(sdk, ["id"], dry_run="yes")  # type: ignore[arg-type]
+
+
+# ── #16949 regressions ────────────────────────────────────────────────────
+
+
+def test_bulk_delete_refuses_target_the_door_resolves_to_a_different_label(sdk):
+    point_id = _point(sdk, "shared id point")
+    g = sdk._get_proj().g
+    sdk._create_entity(
+        "Event",
+        point_id,
+        {"eventKind": "decision", "name": "shared event", "batch_id": "shadow-event"},
+        "EventRecorded",
+    )
+    sdk._create_entity(
+        "Object",
+        point_id,
+        {"name": "shared object", "batch_id": "shadow-object"},
+        "ObjectRegistered",
+    )
+
+    for batch_id in ("shadow-event", "shadow-object"):
+        preview = B.bulk_delete(sdk, {"batch_id": batch_id}, dry_run=True)
+        assert preview["counts"]["total"] == 1
+        report = B.bulk_delete(
+            sdk,
+            {"batch_id": batch_id},
+            dry_run=False,
+            maintenance=lambda: pytest.fail("refused delete must not run maintenance"),
+        )
+        assert report["results"][0]["status"] == "refused"
+        assert report["deleted"] == 0
+        assert report["maintenance"] == {"called": False, "calls": 0}
+
+    assert B._ro(
+        g, "MATCH (n:Point {id:$id}) RETURN count(n)", {"id": point_id}
+    )[0][0] == 1
+    assert B._ro(
+        g, "MATCH (n:Event {id:$id}) RETURN count(n)", {"id": point_id}
+    )[0][0] == 1
+    assert B._ro(
+        g, "MATCH (n:Object {id:$id}) RETURN count(n)", {"id": point_id}
+    )[0][0] == 1
+
+
+def test_bulk_delete_duplicate_same_id_points_match_preview_and_apply(sdk):
+    point_id = _point(sdk, "duplicate point one")
+    g = sdk._get_proj().g
+    sdk._create_point("statement", "duplicate point two", id=point_id, dedup=False)
+
+    preview = B.bulk_delete(sdk, {"ids": [point_id]}, dry_run=True)
+    assert preview["counts"]["points"] == 2
+    report = B.bulk_delete(
+        sdk, {"ids": [point_id]}, dry_run=False, maintenance=lambda: None
+    )
+    assert report["deleted"] == preview["counts"]["total"] == 2
+    assert [r["status"] for r in report["results"]] == ["deleted", "deleted"]
+    assert B._ro(
+        g, "MATCH (n:Point {id:$id}) RETURN count(n)", {"id": point_id}
+    )[0][0] == 0
+
+
+def test_bulk_delete_rejects_a_duplicate_that_would_delete_an_unselected_node(sdk):
+    point_id = _point(sdk, "selected duplicate")
+    g = sdk._get_proj().g
+    sdk._create_point(
+        "statement", "unselected duplicate", id=point_id, dedup=False, batch_id="only-one"
+    )
+    preview = B.bulk_delete(sdk, {"batch_id": "only-one"}, dry_run=True)
+    assert preview["counts"]["points"] == 1
+    report = B.bulk_delete(sdk, {"batch_id": "only-one"}, dry_run=False)
+    assert report["results"][0]["status"] == "refused"
+    assert B._ro(
+        g, "MATCH (n:Point {id:$id}) RETURN count(n)", {"id": point_id}
+    )[0][0] == 2
+
+
+def test_bulk_invalidate_dry_run_predicts_interleaved_corrector_terminalization(sdk):
+    a = _point(sdk, "interleaved point A")
+    b = _point(sdk, "interleaved point B")
+    c = _point(sdk, "interleaved point C")
+    mapping = {a: c, b: a}
+
+    dry = B.bulk_retract(sdk, [a, b], corrected_by=mapping, dry_run=True)
+    assert [(r["id"], r["status"]) for r in dry["results"]] == [
+        (a, "would_invalidate"),
+        (b, "refused"),
+    ]
+    assert dry["would_act"] == 1
+
+    written = B.bulk_retract(sdk, [a, b], corrected_by=mapping, maintenance=lambda: None)
+    assert [(r["id"], r["status"]) for r in written["results"]] == [
+        (a, "invalidated"),
+        (b, "refused"),
+    ]
+    assert written["acted"] == 1
+    assert _status_in_graph(sdk, a)["outdated"] is True
+    assert _status_in_graph(sdk, b)["outdated"] is False
+
+
+def test_bulk_delete_rejects_an_empty_ids_selector(sdk):
+    with pytest.raises(ValueError, match="ids must not be empty"):
+        B.BulkDeleteSelector(ids=[])
+    with pytest.raises(ValueError, match="ids must not be empty"):
+        B.BulkDeleteSelector(ids=())
+    with pytest.raises(ValueError, match="ids must not be empty"):
+        B.bulk_delete(sdk, {"ids": []}, dry_run=True)
+
+
+def test_bulk_invalidate_honours_a_false_door_result(sdk, monkeypatch):
+    point = _point(sdk, "race miss point")
+    corrector = _point(sdk, "race miss corrector")
+
+    monkeypatch.setattr(
+        sdk,
+        "_invalidate_point",
+        lambda point_id, corrector_id, **kw: {
+            "invalidated": False,
+            "id": point_id,
+            "corrected_by": corrector_id,
+        },
+    )
+    report = B.bulk_retract(
+        sdk,
+        [point],
+        corrected_by=corrector,
+        maintenance=lambda: pytest.fail("no maintenance when nothing acted"),
+    )
+    assert report["acted"] == 0
+    assert report["status_counts"] == {"not_found": 1}
+    assert report["results"][0]["status"] == "not_found"
+    assert report["maintenance"] == {"called": False, "calls": 0}
+
+
+def test_bulk_delete_refuses_an_entity_the_door_deletes_across_labels(sdk):
+    """The entity arm of the delete door accumulates across canonical labels."""
+    shared_id = "shared-object-event-id"
+    sdk._create_entity(
+        "Object",
+        shared_id,
+        {"name": "only object", "batch_id": "only-object"},
+        "ObjectRegistered",
+    )
+    sdk._create_entity(
+        "Event",
+        shared_id,
+        {"eventKind": "decision", "name": "only event", "batch_id": "only-event"},
+        "EventRecorded",
+    )
+    g = sdk._get_proj().g
+
+    report = B.bulk_delete(sdk, {"batch_id": "only-object"}, dry_run=False)
+    assert report["results"][0]["status"] == "refused"
+    assert report["deleted"] == 0
+    assert B._ro(
+        g, "MATCH (n:Object {id:$id}) RETURN count(n)", {"id": shared_id}
+    )[0][0] == 1
+    assert B._ro(
+        g, "MATCH (n:Event {id:$id}) RETURN count(n)", {"id": shared_id}
+    )[0][0] == 1
+
+    preview = B.bulk_delete(sdk, {"ids": [shared_id]}, dry_run=True)
+    both = B.bulk_delete(sdk, {"ids": [shared_id]}, dry_run=False, maintenance=lambda: None)
+    assert both["deleted"] == preview["counts"]["total"] == 2

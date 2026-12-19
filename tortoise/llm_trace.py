@@ -96,6 +96,8 @@ def _flush_interval_s() -> float:
 # ── buffered writer (OTel span-buffering shape) ────────────────────────────
 
 _lock = threading.Lock()
+_flusher_lock = threading.Lock()
+_write_lock = threading.RLock()
 _buffer: collections.deque = collections.deque()
 _dropped = 0
 _thread: threading.Thread | None = None
@@ -110,11 +112,12 @@ def dropped_count() -> int:
 
 def _ensure_flusher() -> None:
     global _thread
-    if _thread is not None and _thread.is_alive():
-        return
-    _thread = threading.Thread(
-        target=_flush_loop, name="tortoise-llm-trace", daemon=True)
-    _thread.start()
+    with _flusher_lock:
+        if _thread is not None and _thread.is_alive():
+            return
+        _thread = threading.Thread(
+            target=_flush_loop, name="tortoise-llm-trace", daemon=True)
+        _thread.start()
 
 
 def _flush_loop() -> None:
@@ -141,24 +144,32 @@ def flush() -> int:
     """Write every buffered row to the JSONL file now; returns rows written.
 
     Best-effort: a disk failure logs and leaves the rows dropped (never
-    retried forever, never raised into the model-call path).
+    retried forever, never raised into the model-call path), counts them in
+    ``dropped_count()`` and returns 0 — a failed write never reports rows
+    written. Writes are serialised so the background flusher and a synchronous
+    caller cannot interleave into the same JSONL file.
     """
+    global _dropped
     with _lock:
         if not _buffer:
             return 0
         rows = list(_buffer)
         _buffer.clear()
-    try:
-        path = trace_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True))
-                fh.write("\n")
-    except Exception as exc:  # noqa: BLE001 — tracing never breaks a call
-        _logger.warning(
-            "llm_trace: flush to %s failed (%s) — %d row(s) lost",
-            trace_path(), type(exc).__name__, len(rows))
+    with _write_lock:
+        try:
+            path = trace_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True))
+                    fh.write("\n")
+        except Exception as exc:
+            with _lock:
+                _dropped += len(rows)
+            _logger.warning(
+                "llm_trace: flush to %s failed (%s) — %d row(s) lost",
+                trace_path(), type(exc).__name__, len(rows))
+            return 0
     return len(rows)
 
 
@@ -221,7 +232,7 @@ def record_call(model, *, started: float | None, system: str, user: str,
                          reply=reply, error=error)
         _enqueue(row)
         return row["id"]
-    except Exception as exc:  # noqa: BLE001 — observability never breaks a call
+    except Exception as exc:
         _logger.warning(
             "llm_trace: record failed (%s)", type(exc).__name__)
         return None
@@ -282,20 +293,26 @@ def _read_rows(path: Path | None = None) -> list[dict]:
 
 
 def list_traces(limit: int = 50, *, path: Path | None = None) -> list[dict]:
-    """PREVIEW rows (newest last) — metadata only, never prompt/reply bodies."""
-    flush()
-    rows = _read_rows(path)
-    if limit is not None and limit >= 0:
-        rows = rows[-limit:]
+    """PREVIEW rows (newest last) — metadata only, never prompt/reply bodies.
+
+    A limit of 0 (or any non-positive value) returns no rows; ``None`` returns
+    every stored row.
+    """
+    with _write_lock:
+        flush()
+        rows = _read_rows(path)
+    if limit is not None:
+        rows = rows[-limit:] if limit > 0 else []
     return [{k: row.get(k) for k in _PREVIEW_KEYS} for row in rows]
 
 
 def get_trace(trace_id: str, *, path: Path | None = None) -> dict | None:
     """DETAIL fetch — the stored row, including bodies when ``full`` captured them."""
-    flush()
-    for row in _read_rows(path):
-        if row.get("id") == trace_id:
-            return row
+    with _write_lock:
+        flush()
+        for row in _read_rows(path):
+            if row.get("id") == trace_id:
+                return row
     return None
 
 
