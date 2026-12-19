@@ -40,8 +40,9 @@ TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_embedded_lifecycle.py tests/t
 Notes:
 
 - Always keep the two-step `uri="$(...)" || exit 1` + `eval "$uri"` form so a failed startup aborts instead of running `eval` on empty output.
-- Check available memory and load (`free -g`, `uptime`) before starting a full-suite run on a small box; an OOM-killed run prints no summary line (`test_lane.py run` reports signal kills as `128+N`).
-- Private containers live until you run `tools/test_lane.py down`, and `test_lane.py` only touches the container scoped to the current worktree.
+- Check available memory and load (`free -g`, `uptime`) before starting a full-suite run on a small box; an OOM-killed run prints no summary line (`test_lane.py run` reports signal kills as `128+N`). A run that dies at 80 % proves nothing about `main`.
+- `test_lane.py run` **reaps its container on exit** — including the failure path (`#8180`). Pass `--keep-container` to keep it for a post-mortem; `down` then removes it. `test_lane.py` only touches the container scoped to the current worktree (no `--name`/`--slug` override, so one lane cannot remove another lane's `fdb-lane-<slug>`).
+- Never hand-eval the shared `localhost:6379` URI on a cell: nothing serves it there, so every collected test fails at the session-start gate (`#10399`). `tools/test_lane.py` exports all four seam variables (`TORTOISE_DB_URI`, `TORTOISE_TEST_DOCKER_PORT`, `TORTOISE_TEST_DOCKER_PASSWORD=''`, `TORTOISE_TEST_LEGACY_PORT`); a site that spells the shared URI as a literal string still addresses the shared instance (`#5084` residual).
 
 ## Python Extras Warning
 
@@ -64,7 +65,11 @@ SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenan
 SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py down
 ```
 
-Using a box-shared store at `$HOME/.tortoise-scratch` avoids exhausting the per-IP signup limit across multiple worktrees. `run` scrubs ambient API, graph, control-plane (`AMBIENT_CONTROL_NAMES`), and object-store (`AMBIENT_STORE_NAMES`) variables before invoking `<cmd>` so experiments cannot accidentally touch real databases or backups.
+**Why:** `#15446` found synthetic `det-*`/`ctrl-*` claims inside the dogfood tenant's live graph, written by an ad-hoc capture probe run outside pytest with the box's ambient credential. Nothing on the box distinguished experiment from product; the credential decided, and it was always the production one.
+
+Using a box-shared store at `$HOME/.tortoise-scratch` avoids exhausting the per-IP signup limit across multiple worktrees (`_repo_root()` is per-worktree by default, so a box with more than two fresh worktrees in a day exhausts the budget). `run` scrubs ambient API, graph, record, control-plane (`AMBIENT_CONTROL_NAMES`), and object-store (`AMBIENT_STORE_NAMES`) variables before invoking `<cmd>` — an inherited `R2_*` credential can delete backup artifacts, and a Supabase service-role key mints/revokes production API keys — so experiments cannot accidentally touch real databases, backups, or the control plane. `init` plants the disposable key in whatever `_store_target()` resolves (`./.tortoise` by default, or `$SCRATCH_TENANT_STORE`), and `run`/`down` refuse a store that is not a disposable target (`minted_by` marker, not the ambient key/team). Decision record: `docs/ops/15492-credential-ambience.md`.
+
+**Scope:** this covers the env-first resolution path every write probe uses. Backends, not every directory: `TORTOISE_AUDIT_FALLBACK_DIR` and the box's filesystem paths (`TORTOISE_EVENT_LOG_BASE_DIR`, `TORTOISE_INDEX_LOCK_DIR`) are not scrubbed. Making a box's ambient credential non-writable is a separate credential re-provisioning (`keys:manage`).
 
 ## Prove Write Credentials Early
 
@@ -72,3 +77,28 @@ Before spending an hour on a task that pushes branches, opens PRs, posts comment
 
 - Confirm the token can actually **write** to the exact target repo/resource (read access alone often passes while write returns 403/404).
 - If write access is missing or expired, stop and escalate immediately rather than preparing an undeliverable diff.
+
+**One command, as the lane's FIRST command:**
+
+```bash
+uv run python tools/gh_write_preflight.py --repo .
+```
+
+It proves the write by **doing** it: push the commit at `HEAD` onto a namespaced throwaway ref (`gh-write-preflight/<utc>-<pid>-<rand>`), confirm it with `git ls-remote`, delete it, confirm the delete the same way. `--repo` is a **checkout path**, never `owner/name`.
+
+| Exit | Marker | Meaning |
+|---|---|---|
+| `0` | `GH-WRITE-OK(<remote>)` | The credential can write repository **contents**; read the cleanup clause (`deleted` / `KEPT (--keep-ref)` / `deletion UNCONFIRMED`). Under `--json` no OK line is printed — the verdict lives in `writable` / `cleaned_up`. |
+| `1` | `GH-WRITE-UNAVAILABLE(<reason>)` | Read the reason class below; the marker goes to stderr. |
+| `2` | — | argparse usage error, never a verdict. |
+
+`REASONS` is a **closed set of ten** tokens in three groups:
+
+- **refusal — `push-refused`.** Only ONE of its causes is the credential: branch protection / a ruleset, no network, a transport failure, or a push that exited 0 without a ref update are NOT "re-mint the credential". Read the detail; if git reports protection evidence (`protected branch`, `policy prohibits`, `GH006`/`GH013`), re-run once with `--probe-ref-prefix <a namespace the ruleset allows>` before concluding read-only.
+- **NO VERDICT, re-run — never "read-only":** `push-unknown` (push did not complete), `internal-error` (probe itself failed), `remote-unreachable` (reachability read failed), `verify-mismatch` (push claimed success but `ls-remote` did not show the ref at our sha).
+- **environment, not the credential:** `git-absent`, `not-a-repo`, `no-remote`, `no-head`.
+- **`delete-failed` is litter, not capability** — the push already succeeded. A re-run mints a NEW ref; delete the survivor named as `PROBE REF SURVIVED on <remote>: refs/heads/<ref>` (`probe_ref` under `--json`), then re-run.
+
+⛔ **What this proves — `Contents: write` and nothing else.** It does not probe `Issues: write` or `Pull requests: write` (a token can have `Contents` and lack the others, and a PR comment can 403 on a token whose contents half is fine). If the lane LANDS (comments evidence, closes constituents/issues), prove those surfaces by the operation itself. It also measures only `origin`'s push URL — not `remote.pushDefault` / `branch.<b>.pushRemote` — and a push target that consults no credential (local path, `file://`, `insteadOf` mirror) is UNMEASURED, not a PASS. A lane whose HEAD touches `.github/workflows/*` must read git's own error text (a missing `workflow` scope surfaces as `push-refused`).
+
+**Three rejected proxies — none of them is this test:** `gh auth status` exits 0 for a read-only credential; `GET /repos/{o}/{r}` → `.permissions.push` reports the authenticated USER's permissions, not the token's grants; `X-Oauth-Scopes` is absent for fine-grained PATs.

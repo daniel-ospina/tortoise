@@ -28,20 +28,47 @@ For remote dispatches over `cmux send`, always verify delivery by checking that 
 
 ## `WORKTREE-REPORT.md`
 
-When an autonomous lane finishes (or stops blocked) inside a worktree, leave a concise `WORKTREE-REPORT.md` at the worktree root covering:
+**Owner ruling, 2026-10-28 (`#10220`):** every lane writes `WORKTREE-REPORT.md` before it exits — worktree + branch, files changed, each suite run with pass/fail/skip counts, the commands used, and anything it could not do. A file on disk survives a truncated reply; a message does not (two measured lanes finished complete and green and returned nothing — `#8933`, `#10122`).
 
-1. Outcome (`DONE`, `BLOCKED`, or `PARTIAL`) and branch/PR/SHA.
-2. What changed and why.
-3. Exact verification commands run and their results.
-4. Remaining risks, follow-up issues filed, or decisions needed.
+```bash
+uv run python tools/worktree_report.py init --issue <N>          # FIRST, before any test run
+uv run python tools/worktree_report.py run --cmd '<the exact command you would type>'
+uv run python tools/worktree_report.py note --not-done '<what you could not do, and why>'
+uv run python tools/worktree_report.py check                     # 0 green · 3 red-but-valid · 1 invalid
+```
+
+- ⛔ **Never hand-write the report, and never assert a count.** The tool derives pass/fail/skip from the output it captured and has no flag that accepts a number from you — `check` re-parses the log to enforce it. A hand-written report fails `state-missing`.
+- `init` is written BEFORE the first suite, so a lane killed mid-run still leaves its worktree, branch, and file list behind.
+- A **red** suite is recorded honestly and is valid evidence (`check` exits `3`, never `0`); never drop a failing suite to look green.
+- Its files (`WORKTREE-REPORT.md`, `.worktree-report/`) are gitignored and never committed.
+
+**Scope:** this rule is the *producer*. The merge-path refusal to merge a lane whose report is missing/empty/unevidenced is `agent-infra#2977` (`merge-one.sh`), which calls `worktree_report.py check`.
+
+## Confirming a `cmux` Dispatch Landed
+
+Never dispatch to a cmux pane with a bare `cmux send` — exit 0 means *bytes were written to the terminal*, not *the message became a conversation message*. Use `tools/cmux_dispatch.py`, the only dispatch path that confirms the ARTIFACT:
+
+```bash
+uv run python tools/cmux_dispatch.py send --workspace <ws> --surface <surf> \
+    --label <lane> --file <brief.txt>        # 0 consumed · 4 queued (delivered) · 1 not consumed · 2 usage · 3 transport
+```
+
+Two live failure modes are invisible to `cmux send`'s exit code (`#4292`): a **send-during-boot race** (bytes written before pi's TUI takes stdin sit unsent or are discarded), and the **boot-block prompt** (`Press any key to continue...`), which eats the pointer or truncates the turn. The dispatcher waits for the pane to be safe, sends text + bare Enter, then confirms on positive evidence pi took the message (`latest_submitted_message` or the pending-turn `Steering:` / `Follow-up:` display), and recovers automatically (releases the composer or dismiss-and-re-sends).
+
+A message pi ACCEPTS into its pending queue (`Steering:` / `Follow-up:`) is **delivered but not consumed** — it exits **4**, not 0 (`#7743`). `--json` carries `delivered` (true — do not re-send; that would duplicate) and `ok` (false — the turn has not started). It exits non-zero `sent-but-not-consumed` when the message appears in neither; text still in the composer is the UNSENT state.
+
+One-line check until every caller is migrated: after dispatching, confirm the pane shows a `Working` spinner (`cmux read-screen --workspace <ws> --lines 6`) before assuming it started.
 
 ## JEV (Decision-Only Model)
 
-JEV (TypeSafe's closed-schema decision model returning calibrated `Choice`, `Score`, or `Noul` probabilities) is used when a decision is about **meaning** inside a fixed set of options — letting the model label while calling code owns pre-filtering, thresholds, caching, and fail-closed degradation.
+JEV (TypeSafe's closed-schema decision model returning calibrated `Choice`, `Score`, or `Noul` probabilities) is used when a decision is about **meaning** inside a fixed set of options — letting the model label while calling code owns pre-filtering, thresholds, caching, and fail-closed degradation. It cannot invent a name or label that was not offered.
 
 - In-repo use: `tortoise/s2_decision_seam.py` (off by default, controlled by `TORTOISE_S2_DECISION_SEAM`). Full architecture and measured costs live in [S2-DECISION-SEAM.md](../architecture/S2-DECISION-SEAM.md). Do not rebuild it.
-- Fleet callers under `~/.pi/agent/scripts/` (`turn-classify.py`, `ask-owner.py`, `lane-actions.py`) and `~/.pi/agent/state/lane-verdict.py` should track the `jev-latest` alias; after bootstrapping from an older checkout, verify with:
+- The fleet's model constant is `jev-latest` (owner ruling 2026-10-27; landed in `agent-infra#2914`). Fleet callers under `~/.pi/agent/scripts/` (`turn-classify.py`, `ask-owner.py`, `lane-actions.py`) and `~/.pi/agent/state/lane-verdict.py` should track the alias; after bootstrapping from an older checkout, verify with:
 
 ```bash
 grep -rn 'JEV_MODEL =' ~/.pi/agent/scripts/turn-classify.py ~/.pi/agent/scripts/ask-owner.py ~/.pi/agent/state/lane-verdict.py
 ```
+
+- **The model labels; calling code does only mechanics** — pre-filter, batching, thresholds, caching, fail-closed degradation. A caller may not let the model's probability *be* the verdict.
+- The previous use in `tools/collision_preflight.py` is deliberately gone (`#8175`): the claim gate now decides mechanically from the **holder** (`refs/claims` + pid liveness), never from comment prose; there is no `COLLISION_PREFLIGHT_JEV*` seam.
