@@ -127,11 +127,30 @@ def test_a_negated_reversal_cue_is_not_an_explicit_reversal(b):
         "The limit hasn't changed; it is 30 days.",
         "The office is not moved.",
         "Nothing was corrected in the spec.",
+        "The design saw no major change.",
+        "We do not expect there to be any meaningful change to the pricing plan.",
+        "The change was completely not made.",
     ],
-    ids=["hasnt-changed", "not-moved", "nothing-corrected"],
+    ids=["hasnt-changed", "not-moved", "nothing-corrected", "no-major-change",
+         "negator-far-before-cue", "post-cue-negator-with-modifier"],
 )
 def test_a_negated_cue_is_not_an_explicit_reversal(text):
     assert cd._has_explicit_reversal(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We have no issues and switched to Adyen.",
+        "We now have no issue with Adyen.",
+        "The move was not made and we switched to Adyen.",
+        "We switched to Adyen with no disruption.",
+    ],
+    ids=["coordinated-clause", "now-no-issue", "negated-first-clause",
+         "no-in-a-phrase"],
+)
+def test_a_negator_outside_the_cues_clause_does_not_erase_it(text):
+    assert cd._has_explicit_reversal(text) is True
 
 
 def test_different_sources_never_replace_even_with_explicit_reversal():

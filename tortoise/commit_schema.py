@@ -1135,7 +1135,13 @@ class ConflictRecord(BaseModel):
 
     src: str = Field(min_length=1)
     dst: str = Field(min_length=1)
-    direction: Literal["unidirectional", "bidirectional", "->", "<-", "<->", "-"] = "unidirectional"
+    # The SAME vocabulary `Operator.direction` accepts — `create_operator`
+    # refuses anything outside `live.ACCEPTED_DIRECTION_VALUES`, and an
+    # operator write it refuses is swallowed by `apply_payload_operators`,
+    # so a token it does not know is a conflict edge that silently never lands.
+    direction: Literal[
+        "unidirectional", "bidirectional", "->", "<-", "<->", "-"
+    ] = "unidirectional"
     label: str | None = Field(default=None, max_length=200)
 
     @field_validator("src", "dst")

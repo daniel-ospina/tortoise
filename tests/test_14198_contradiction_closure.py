@@ -22,6 +22,7 @@ from tortoise import extractor_v2 as v2
 from tortoise.commit_ops import apply_payload_conflicts, remap_conflict_point_refs
 from tortoise.commit_schema import (
     MAX_OPERATORS,
+    ConflictRecord,
     compute_client_commit_id,
     validate_payload_dict,
 )
@@ -577,6 +578,17 @@ def test_commit_id_backward_compat_and_conflicts_sensitivity():
         *args, [{"src": "pt_a", "dst": "pt_b", "direction": "unidirectional"}])
     assert cid_omitted == cid_empty
     assert cid_nonempty != cid_empty
+
+
+def test_a_conflict_direction_is_a_write_accepted_token():
+    """Every direction a ConflictRecord accepts is one `create_operator`
+    accepts: a token it refuses is swallowed as "operator write skipped", so
+    the conflict edge would validate at Layer-1 and silently never land."""
+    from typing import get_args
+
+    from tortoise.live import ACCEPTED_DIRECTION_VALUES
+    accepted = set(get_args(ConflictRecord.model_fields["direction"].annotation))
+    assert accepted and accepted <= ACCEPTED_DIRECTION_VALUES
 
 
 def test_remap_and_apply_payload_conflicts_delegates_to_operators(monkeypatch):
