@@ -649,6 +649,59 @@ def test_store_only_hierarchy_endpoint_is_gated(sdk, monkeypatch):
     assert res["stats"]["relation_grounding_refused"] == 1, res["stats"]
 
 
+def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demoted(
+        sdk, monkeypatch):
+    """P2 (#16924): the pre-admission containment gate's store-kind read must
+    not be blinded by a container-kind entity that admission later demotes.
+
+    The batch holds `The Harbor` (product), absent from the source and
+    therefore demoted by admission; `Harbor` is a store-only product. Both
+    in-batch suppressions of the filtered pre-admission read engage on it: its
+    `product` kind is in `present_kinds` (skipping the read) and its normalized
+    name is in `batch_folds` (excluding the stored `Harbor` row); the
+    post-admission re-read returns `Harbor` for the writer. The gate must still
+    resolve `Harbor` from the store so the ungrounded `dependsOn` proposal over
+    `product -> feature` is refused instead of being re-predicated to `hasPart`
+    by the writer."""
+    sdk.create_entity("object", "Harbor",
+                      objectKind="product-strategy:product")
+    embed = {
+        "entities": [
+            {"name": "Quickstart", "kind": "product-strategy:feature"},
+            # Container-kind entity absent from the source -> admission demotes it.
+            {"name": "The Harbor", "kind": "product-strategy:product"},
+        ],
+        "events": [],
+        "points": [
+            {"content": "Harbor and Quickstart were both mentioned.",
+             "pointKind": "statement", "about_entities": ["Quickstart"],
+             "quote": "Harbor and Quickstart were both mentioned."},
+            {"content": "Quickstart does fast start.",
+             "pointKind": "statement", "about_entities": ["Quickstart"],
+             "quote": "Quickstart does fast start."},
+        ],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [
+            {"src": "Harbor", "dst": "Quickstart",
+             "predicate": "dependsOn"},
+        ],
+    }
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": "Quickstart does fast start."}])
+    assert res.get("errors") == [], res.get("errors")
+    demoted = {e["name"] for e in res["admission"]["demoted"]
+               if e.get("section") == "entities"}
+    assert "The Harbor" in demoted, res["admission"]["demoted"]
+    assert _containment_edges(sdk) == set()
+    rg = res["relation_grounding"]
+    assert rg["applied"] is True, rg
+    assert rg["containment_proposals"] == 1, rg
+    assert rg["containment_refused"] == 1, rg
+    assert rg["containment_kept"] == 0, rg
+    assert "not containment evidence" in rg["refused"][0]["reason"], rg
+    assert res["stats"]["relation_grounding_refused"] == 1, res["stats"]
+
+
 def test_grounded_reversed_proposal_with_store_only_container_is_kept(
         sdk, monkeypatch):
     """Finding 1 mirror: a grounded proposal spelling the reversed direction
