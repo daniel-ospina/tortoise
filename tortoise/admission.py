@@ -1027,6 +1027,12 @@ def is_claim_shaped_entity_name(name: object) -> bool:
                          or tokens[i + 2].isdigit()
                          or tokens[i + 2] in _NUMBER_WORDS)):
                 return True
+            # More material after the following noun is a clause frame
+            # (`order approved last night`, `delivery scheduled week after
+            # next`); a lone following noun is a pre-nominal modifier
+            # (`vendor approved list`).
+            if i + 2 < len(tokens):
+                return True
     # A capitalised subject followed by a lowercase lexical predicate
     # (`Marta Reyes owns delivery scheduling`) or a third-person-singular verb
     # with a following phrase (`ColdPath Logistics offers a 9pm cutoff`) is a

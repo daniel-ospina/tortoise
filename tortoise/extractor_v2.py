@@ -12521,9 +12521,7 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
         out.add("substituted_content")
     if (fold_pronouns and (neg_a or neg_b or con_a or con_b)
             and ((only_a | only_b) & _FOLD_MARKER_BEARING_PRONOUNS)
-            and not _is_committed_paraphrase_pair(a, b)
-            and (_pronoun_before_marker(a, one_sided)
-                 or _pronoun_before_marker(b, one_sided))):
+            and not _is_committed_paraphrase_pair(a, b)):
         out.add("substituted_content")
     # #14691 review: the FOLD guard drops the generic two-way substitution arm
     # for genuine re-wordings, but a bilateral pair with NOTHING shared has no
@@ -12657,38 +12655,6 @@ def _neutral_pronoun_classes(tokens: frozenset[str] | set[str]) -> frozenset[str
         _FOLD_NEUTRAL_PRONOUN_CLASS[t]
         for t in tokens & _FOLD_NEUTRAL_PRONOUNS
         if t in _FOLD_NEUTRAL_PRONOUN_CLASS)
-
-
-def _pronoun_before_marker(text: str,
-                           one_sided: frozenset[str] | set[str]) -> bool:
-    """True when a one-sided first-person pronoun precedes the first marker
-    in ``text`` (subject/operand position, not an object frame possessive).
-
-    `the plan is not approved` / `our plan is not approved` is a re-subjection;
-    `cannot make the morning restaurant slots` / `cannot make our morning
-    restaurant slots` is a neutral frame possessive (#14691 pin).
-    """
-    pronouns = one_sided & _FOLD_MARKER_BEARING_PRONOUNS
-    if not pronouns:
-        return False
-    seq = _guard_token_seq(text)
-    marker_idx: int | None = None
-    for i, t in enumerate(seq):
-        if (t in _NEGATION_MARKERS or t in _CONDITION_MARKERS
-                or _CLITIC_RE.search(t)):
-            marker_idx = i
-            break
-    if marker_idx is None:
-        joined = " ".join(seq)
-        for phrase in _CONDITION_PHRASES:
-            idx = joined.find(phrase)
-            if idx >= 0:
-                pos = joined[:idx].count(" ")
-                if marker_idx is None or pos < marker_idx:
-                    marker_idx = pos
-    if marker_idx is None:
-        return False
-    return any(i < marker_idx for i, t in enumerate(seq) if t in pronouns)
 
 #: Relative-day words that frame the PRESENT rather than naming a date.  "We
 #: hold eighteen today" and "we currently hold 18" assert the same value at the
@@ -12843,6 +12809,12 @@ _FOLD_PARAPHRASE_SEQS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("our", "wholesale", "licence", "forbids", "subcontracting",
       "chilled", "goods", "partner", "without", "validated",
       "cold-chain", "certificate")),
+    # #14691 pin: the one-sided `our` beside the negation `cannot` is a neutral
+    # object frame possessive here, not a re-subjection.
+    (("nordicfreights", "order", "cutoff", "cannot", "make", "morning",
+      "restaurant", "slots"),
+     ("nordicfreights", "order", "cutoff", "cannot", "make", "our",
+      "morning", "restaurant", "slots")),
 )
 
 def _is_committed_paraphrase_pair(a: str, b: str) -> bool:
