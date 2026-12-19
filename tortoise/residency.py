@@ -125,6 +125,21 @@ RESIDENCY_FLAG_ENV = "TORTOISE_RESIDENCY"
 #: The keyed ``:Meta`` node the interim declaration lives on.
 DECLARATION_META_KEY = "residency"
 
+#: The two EP truncation-boundary degradation REASON strings (§7 "label what
+#: was truncated"). They attach to the recorded ``degraded`` term as a reason
+#: field — they are NOT a fifth status term (§17.3; ``status_vocabulary`` is
+#: untouched).
+DEGRADED_TRUNCATED_BOUNDARY = "truncated_boundary"
+DEGRADED_INSUFFICIENT_GRAPH = "insufficient_graph"
+EP_BOUNDARY_DEGRADATIONS: tuple[str, ...] = (
+    DEGRADED_TRUNCATED_BOUNDARY,
+    DEGRADED_INSUFFICIENT_GRAPH,
+)
+
+#: A confidence within this many EP hops of a truncated boundary is refused.
+#: Beyond it the confidence may be returned, annotated degraded.
+EP_BOUNDARY_REFUSAL_HOPS = 2
+
 
 def residency_enabled() -> bool:
     """May the read surface EMIT the marker? (default off — #4097 truthy set)
@@ -204,6 +219,31 @@ def mark_residency(declaration: ResidencyDeclaration, *,
         # the store, so `empty` (a status) can stand on its own.
         return RESIDENCY_HOT
     return RESIDENCY_NOT_HOT
+
+
+def ep_boundary_degradation(
+    declaration: ResidencyDeclaration | None,
+    *,
+    min_truncation_hop: int | None = None,
+) -> str | None:
+    """Classify an EP confidence read against a partial-residency declaration.
+
+    Returns ``None`` on a complete (or absent) declaration — the graph holds
+    everything, so no truncation boundary exists. Under a ``partial``
+    declaration, a target claim or dependency within
+    :data:`EP_BOUNDARY_REFUSAL_HOPS` hops of the boundary is
+    :data:`DEGRADED_INSUFFICIENT_GRAPH` (the resident graph cannot support the
+    claim); a distant boundary (``min_truncation_hop > 2``) or unspecified
+    partial coverage (``None``) is :data:`DEGRADED_TRUNCATED_BOUNDARY`.
+    """
+    if declaration is None:
+        return None
+    if getattr(declaration, "coverage", None) != COVERAGE_PARTIAL:
+        return None
+    if (min_truncation_hop is not None
+            and min_truncation_hop <= EP_BOUNDARY_REFUSAL_HOPS):
+        return DEGRADED_INSUFFICIENT_GRAPH
+    return DEGRADED_TRUNCATED_BOUNDARY
 
 
 def apply_residency(status: str | None, marker: str | None, *,

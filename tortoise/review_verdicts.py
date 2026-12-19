@@ -156,6 +156,16 @@ def auto_accept_enabled(explicit: bool | None = None) -> bool:
     return env_flag(AUTO_ACCEPT_ENV, False)
 
 
+def _fmt_mean(mean: float | None) -> str:
+    """Render an EP posterior mean for a log line.
+
+    #16801: a REFUSED confidence read carries ``mean`` None — formatting it as a
+    # float raises ``TypeError: must be real number, not NoneType``, so a log
+    # line must never assume a number is there.
+    """
+    return "refused" if mean is None else f"{mean:.4f}"
+
+
 class VerdictLayer:
     """The uncertainty-verdict layer over an existing ``TortoiseSDK`` handle.
 
@@ -206,6 +216,10 @@ class VerdictLayer:
             "beta": conf["beta"],
             "effective_n": conf["effective_n"],
             "measurement": measurement,
+            # #16801: a candidate refused at a partial-residency truncation
+            # boundary carries ``mean`` None (and a degraded reason); callers
+            # must not compare or format it as a number.
+            "degraded": conf.get("degraded"),
         }
 
     def _candidate_props(self, candidate_id: str) -> dict:
@@ -302,8 +316,9 @@ class VerdictLayer:
         )
         logger.info(
             "review-verdict queue: candidate %s queued "
-            "(EP mean %.4f, %s, threshold %.4f)",
-            candidate_id, post["mean"], post["measurement"], self.threshold)
+            "(EP mean %s, %s, threshold %.4f)",
+            candidate_id, _fmt_mean(post["mean"]), post["measurement"],
+            self.threshold)
         return {"candidate_id": candidate_id, "decision": DECISION_QUEUED,
                 "confidence": post["mean"], "measurement": post["measurement"],
                 "threshold": self.threshold, "queuedAt": at, "reason": reason}
@@ -609,7 +624,17 @@ class VerdictLayer:
                 report["skipped_reviewed"] += 1
                 continue
             posterior = self.ep_posterior(cid)
+            if posterior["mean"] is None:
+                # #16801: the confidence read was REFUSED (partial-residency
+                # truncation boundary) — there is no number to compare against
+                # the threshold, so the candidate is never auto-accepted; it is
+                # queued for a human with the degraded reason recorded.
+                logger.warning(
+                    "verdict sweep: candidate %s has NO EP confidence "
+                    "(degraded=%s) — not auto-accepting; queueing instead",
+                    cid, posterior.get("degraded"))
             if (self.auto_accept and not quarantined
+                    and posterior["mean"] is not None
                     and posterior["mean"] >= self.threshold):
                 if posterior["measurement"] == "unmeasured":
                     logger.warning(

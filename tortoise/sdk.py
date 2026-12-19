@@ -46646,8 +46646,61 @@ class TortoiseSDK:
                         if hit:
                             deduped["connections"] += 1
                         else:
-                            proj._link_source(src, dst)
-                            created["connections"] += 1
+                            # #16302 — JOURNALED provenance, not a raw
+                            # `proj._link_source`. A batch-only
+                            # `extractedFrom` connection is not carried by
+                            # any Point prop the points loop journals, and
+                            # `_link_source` writes only the edge: nothing in
+                            # the journal replays it, so a rebuilt graph
+                            # lost the link (and its Source stub) while the
+                            # live graph had it. `_fold_source_evidence` is
+                            # the ONE journaled source-link writer (#7704):
+                            # it re-emits the Point's snapshot carrying
+                            # `extractedFrom` / `extractedFromAll` /
+                            # `sourceVersionTransit` and then wires the
+                            # edge, which is the carrier
+                            # `_upsert_point_edges` replays. Present refs
+                            # are read from the edges so the emitted record
+                            # is the accumulated set, never a narrowing.
+                            # The journaled ref is the Source's stable `url`
+                            # (a bundle local `sources[]` ref resolved to the
+                            # per-graph opaque `id` only for addressing); the
+                            # resolver maps both an id and a URL spelling onto
+                            # the node's url, so the snapshot stays graph-
+                            # portable and replay addresses the same Source.
+                            from .source_identity import resolve_source_key
+                            _durable_ref = resolve_source_key(proj.g, dst)
+                            _pt_rows = proj.g.ro_query(
+                                "MATCH (p:Point {id:$pid}) RETURN count(p) AS n",
+                                params={"pid": src},
+                            ).result_set
+                            if _pt_rows and _pt_rows[0][0]:
+                                _present = [
+                                    row[0] for row in proj.g.ro_query(
+                                        "MATCH (p:Point {id:$pid})"
+                                        "-[:extractedFrom]->(s:Source) "
+                                        "RETURN DISTINCT s.url ORDER BY s.url",
+                                        params={"pid": src},
+                                    ).result_set
+                                ]
+                                _present = [u for u in _present if u]
+                                if _durable_ref in _present:
+                                    # The raw probe missed a URL variant / id
+                                    # spelling, but the edge to this resolved
+                                    # Source already exists — dedup, never a
+                                    # duplicate fact.
+                                    hit = True
+                                    deduped["connections"] += 1
+                                else:
+                                    self._fold_source_evidence(
+                                        src, _present, [_durable_ref])
+                                    created["connections"] += 1
+                            else:
+                                # Preserve the pre-#16302 behaviour for a
+                                # connection from an id that names no Point
+                                # (no snapshot can be emitted without one).
+                                proj._link_source(src, dst)
+                                created["connections"] += 1
                         if first_existed is None:
                             first_existed = hit
                     # Preserve the historical shape for the scalar case so
@@ -51612,7 +51665,7 @@ class TortoiseSDK:
                     if stamp_pair is not None else 0.0)
         _LEGITIMATE_NO_OP = {
             "stale_run_guard", "budget_zero", "no_dirty_roots",
-            "no_ep_factors",
+            "no_ep_factors", "truncation_boundary",
         }
         if no_op_reason in _LEGITIMATE_NO_OP:
             alarm = False
@@ -53464,6 +53517,14 @@ class TortoiseSDK:
         if wrote > 0:
             self._dream_metrics["last_pass_no_op_reason"] = None
             return
+        refused = getattr(dreamer, "_last_boundary_refusal_count", 0) or 0
+        if refused > 0:
+            # #16801: every affected claim was refused at a partial-residency
+            # truncation boundary (``mean`` None) — the pass DELIBERATELY wrote
+            # nothing. Reading that as the #3139 silent no-op would raise
+            # DreamNoOpError over correct behaviour, so it is excused here.
+            self._dream_metrics["last_pass_no_op_reason"] = "truncation_boundary"
+            return
         eligible = self._count_ep_factors(window)
         if eligible > 0:
             from .exceptions import DreamNoOpError
@@ -54382,8 +54443,11 @@ class TortoiseSDK:
         # here (get_confidence passes stamp_dreamed_at=False for the same
         # reason); the dream write-back owns the write-path stamp.
         if confidences:
+            # #16801: a claim refused at the truncation boundary carries
+            # ``mean`` None and must not overwrite its stored confidence.
             params_list = [{"id": cid, "c": conf["mean"]}
-                           for cid, conf in confidences.items()]
+                           for cid, conf in confidences.items()
+                           if conf.get("mean") is not None]
             # #7853: the run set spans all four epistemic labels, so sweep ONE
             # query per label to keep the id index-anchored (a label predicate
             # over the UNWIND drops the per-(label, property) anchor —
@@ -55143,6 +55207,24 @@ class TortoiseSDK:
         retains shared ``mean`` while omitting raw ``alpha``, ``beta``,
         ``variance``, and ``effective_n``.
         """
+        # #16801 / SEARCH-ARCHITECTURE §7: on a partial-residency declaration,
+        # inspect the claim's EP boundary BEFORE the calibration gate / lazy
+        # dream (a non-resident claim has no prior to gate on, and a refused
+        # read must not write). A complete graph yields None here and every
+        # pre-existing path is unchanged.
+        from .ep import (
+            ep_boundary_refusal,
+            inspect_ep_truncation_boundary,
+        )
+        from .residency import (
+            DEGRADED_INSUFFICIENT_GRAPH,
+            DEGRADED_TRUNCATED_BOUNDARY,
+        )
+        inspection = inspect_ep_truncation_boundary(
+            self._get_proj().g, claim_id)
+        if (inspection is not None
+                and inspection.degradation == DEGRADED_INSUFFICIENT_GRAPH):
+            return ep_boundary_refusal(claim_id, inspection)
         if require_calibration is None:
             require_calibration = _ep_require_calibration_default()
         if require_calibration:
@@ -55162,7 +55244,18 @@ class TortoiseSDK:
                        stamp_dreamed_at=False,  # read path — never stamps (epic 903-C2)
                        warm_start=False)  # from-scratch reads (epic 903-C4)
         _ep_kwargs = {"visible_ids": visible_ids} if visible_ids is not None else {}
-        return self._get_ep().compute_confidence(claim_id, **_ep_kwargs)
+        # Hand the inspection taken above to the EP door so the claim is not
+        # walked twice (one declaration read, one closure walk per read).
+        view = self._get_ep().compute_confidence(
+            claim_id, _boundary_inspection=inspection, **_ep_kwargs)
+        # The EP door honours the handed-in inspection; annotate here too so
+        # the SDK door's own inspection is honoured even if EP is substituted.
+        if (inspection is not None
+                and inspection.degradation == DEGRADED_TRUNCATED_BOUNDARY
+                and isinstance(view, dict)
+                and "degraded" not in view):
+            view = {**view, "degraded": DEGRADED_TRUNCATED_BOUNDARY}
+        return view
 
     def _apply_source_inheritance(self, recency_decay: float | None = None,
                                    recompute_interval: float | None = None):
