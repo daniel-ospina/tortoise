@@ -77,10 +77,12 @@ class TestPricingLoader:
         pro = pricing.tier_limits("pro")
         assert pro["max_graphs_per_team"] is None  # unlimited
         assert pro["max_users_per_team"] == 2
+        assert pro["max_api_keys"] is None  # unlimited (per-graph keys for end customers)
         assert pro["overage"] is True
 
         team = pricing.tier_limits("team")
         assert team["max_users_per_team"] is None  # unlimited
+        assert team["max_api_keys"] is None  # unlimited
         assert team["included_write_ops_per_month"] == 200000
 
     def test_unknown_tier_defaults_to_free(self):
@@ -171,6 +173,29 @@ class TestPricingLoader:
         for tier in pricing.all_tiers():
             lim = pricing.tier_limits(tier)
             assert "max_teams" not in lim
+
+    def test_resolve_max_api_keys_upgrades_legacy_pro_and_team_caps(self):
+        """Legacy registry rows storing pre-Option-B caps (pro=10, team=20)
+        resolve to unlimited (None) while explicit overrides and corrupt values
+        keep their exact semantics."""
+        from tortoise.quota import QuotaCheckError, resolve_max_api_keys
+
+        # Retired tier defaults become unlimited when the tier default is None
+        assert resolve_max_api_keys(10, tier="pro", default=None) is None
+        assert resolve_max_api_keys(20, tier="team", default=None) is None
+        assert resolve_max_api_keys(None, tier="pro", default=None) is None
+        assert resolve_max_api_keys(None, tier="team", default=None) is None
+        # Explicit non-default overrides are still honored
+        assert resolve_max_api_keys(0, tier="pro", default=None) == 0
+        assert resolve_max_api_keys(1, tier="pro", default=None) == 1
+        assert resolve_max_api_keys(5, tier="team", default=None) == 5
+        # Capped tiers keep their numeric defaults and stored values
+        assert resolve_max_api_keys(None, tier="free", default=2) == 2
+        assert resolve_max_api_keys(2, tier="free", default=2) == 2
+        assert resolve_max_api_keys(5, tier="solo", default=5) == 5
+        # Corrupt non-int stored values still fail closed
+        with pytest.raises(QuotaCheckError):
+            resolve_max_api_keys("unreadable", tier="pro", default=None)
 
 
 class TestTeamCreateTierLimits:

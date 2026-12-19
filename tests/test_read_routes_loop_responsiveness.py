@@ -1733,7 +1733,14 @@ _KNOWN_INLINE_ROUTE_RESIDUAL = frozenset({
 #: Same declared residual; same burn-down. Scanned rather than ignored because a
 #: dependency body is still ON the loop.
 _KNOWN_INLINE_HELPER_RESIDUAL = frozenset({
-    "get_current_org", "_capture_session_impl", "_report_capture",
+    # #14895: `get_current_org`'s registry-lane body was extracted verbatim into
+    # `_get_current_org_registry` so the claim funnel resolves a pasted key
+    # through the SAME auth path. Same inline registry sites as the declared
+    # `get_current_org` residual they replaced (now dormant here: the outer
+    # function delegates), so the residual follows the extraction (the
+    # `_report_capture` precedent, #14232) instead of going vacuous on a rename.
+    "_get_current_org_registry",
+    "_capture_session_impl", "_report_capture",
     "_user_memberships",
     "_membership_org", "_org_node", "_count_active_free_memberships",
     "_owned_free_org_ids", "_create_org_registry_lane",

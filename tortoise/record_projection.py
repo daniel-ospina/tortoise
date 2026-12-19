@@ -150,6 +150,7 @@ import logging
 import math
 import re
 import threading
+import weakref
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -490,6 +491,33 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # jsonb RLS barrier. Contributes no COLUMN or table; listed for registry
     # closure pinned by `tests/test_9231_record_migrations_trigger.py`.
     "20261217030000_record_lifecycle_events_rls_rpc.sql",
+    # #9710 — the `:Source` stub-completion discriminator recorded as a
+    # record-only COLUMN (`public.source.stub_completion` boolean). The
+    # journal payload already carries `_stub_completion` (kept out of the
+    # `props` tail by `_RECORD_ONLY_KEYS`); the column makes the fact decidable
+    # from the ROW so `cache_projection`'s per-label ON CREATE rule can
+    # suppress the creator-only `version`/`externalId` defaults on a stub
+    # completion.
+    "20261218000000_record_source_stub_completion.sql",
+    # #14712 — the capture intake queue's record home: `public.capture_intake`
+    # carries the accepted-but-unprocessed capture INDEX (staged-body pointer +
+    # fingerprint, never turn text) in Postgres so a graph rebuild/replay cannot
+    # drop an accepted turn. Contributes the table's columns; listed for the
+    # registry closure pinned by `tests/test_9231_record_migrations_trigger.py`.
+    "20261218000100_record_capture_intake.sql",
+    # #16861 — partial Session lifecycle indexes on `public.journal_event`
+    # (`idx_journal_event_session_lifecycle` and
+    # `idx_journal_event_session_lifecycle_seq`). Every key and partial
+    # predicate column is LEAKPROOF so `tortoise_record_app` (NOBYPASSRLS) can
+    # use them instead of scanning the ~5 GB journal on every Session write.
+    # Contributes no COLUMN or table; listed for registry closure pinned by
+    # `tests/test_9231_record_migrations_trigger.py`.
+    "20261219000000_record_journal_session_lifecycle_index.sql",
+    # #16871 — forward-only redefinition of `_skos_resolve_legacy()` mapping
+    # `risk`/`dev:risk` to the promoted `core:risk` Concept and adding the
+    # finance/gtm composable pack kinds. Contributes no COLUMN or table;
+    # listed for the same registry closure.
+    "20261219010000_record_skos_legacy_kind_map_16871.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -591,6 +619,75 @@ TENANT_SCOPE_SQL = (
     " WHERE r.rolname = current_user"
 )
 
+#: The GUC read-back ALONE — the warm-connection verify (#13722 Fix 5.1). The
+#: role posture is a property of the CONNECTION'S ROLE and does not change
+#: between transactions on the same pooled handle, so once a real driver
+#: connection has been verified non-bypassing the posture query is skipped.
+#: The GUC set + read-back STILL run on EVERY transaction so an autocommit
+#: connection or a pooler that dropped the transaction-local setting is
+#: refused exactly as before. Returns ``(tenant,)``.
+TENANT_SCOPE_VERIFY_SQL = (
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant"
+)
+
+#: Per-CONNECTION role posture cache (#13722 Fix 5.1): raw driver connection →
+#: ``bypassing`` boolean. Weak-keyed so a closed connection's entry disappears
+#: with it, and explicitly invalidated when the pool discards/resets a handle
+#: (`record_projection.invalidate_role_posture`). Only real driver connections
+#: are cached — a unit-test double's posture is answered by its own fake and is
+#: never memoized across tests (which would let one test's fake posture leak
+#: into the next replay pin that expects the full TENANT_SCOPE_SQL statement).
+_ROLE_POSTURE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+_ROLE_POSTURE_CACHE_LOCK = threading.Lock()
+
+
+def _raw_connection(conn: Any) -> Any:
+    """Unwrap the pool/proxy layer to the driver's own connection object."""
+    seen: set[int] = set()
+    current = conn
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        inner = None
+        for attr in ("_raw", "_conn", "connection"):
+            candidate = getattr(current, attr, None)
+            if (candidate is not None and candidate is not current
+                    and not isinstance(candidate, (str, bytes))):
+                inner = candidate
+                break
+        if inner is None:
+            break
+        current = inner
+    return current
+
+
+def _posture_cache_eligible(raw: Any) -> bool:
+    """Only a REAL driver connection's posture is cached.
+
+    A unit-test double is not a session whose role can be memoized safely — its
+    fake cursor answers `TENANT_SCOPE_SQL` and its tests pin that statement's
+    presence per replay. Checking the type's module needs no driver import (the
+    PGlite drill and every DB-free pin stay stdlib-only).
+    """
+    module = type(raw).__module__ or ""
+    return module.startswith(("psycopg2", "psycopg"))
+
+
+def invalidate_role_posture(conn: Any) -> None:
+    """Drop a connection's cached role posture (on pool discard/reset).
+
+    Best-effort and never raises: the pool's close/reset paths must never fail
+    because a cache entry could not be evicted.
+    """
+    try:
+        raw = _raw_connection(conn)
+        if raw is None:
+            return
+        with _ROLE_POSTURE_CACHE_LOCK:
+            _ROLE_POSTURE_CACHE.pop(raw, None)
+    except Exception:
+        pass
+
+
 #: Where the schema lives when this module is INSTALLED rather than checked out.
 #: `supabase/migrations` is mapped into the wheel as the `tortoise.
 #: record_migrations` package (`pyproject.toml` `package-dir`), so a wheel has
@@ -639,6 +736,11 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation tables.
     "concept_scheme",
     "concept",
+    # #14712 — the capture intake queue's durable record table. NOT a node
+    # table: it holds the queue row (staged-body pointer + fingerprint) for one
+    # accepted-but-unprocessed capture. Listed here so the dump/restore, the RLS
+    # posture read, the pre-backup counts and `table_columns()` all know it.
+    "capture_intake",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
@@ -683,22 +785,30 @@ _LABEL_TABLES: dict[str, str] = {
     label: table for table, (label, _key_column) in NODE_TABLES.items()
 }
 
-#: The columns an `EntityMutated` record's identity (`payload["id"]`) is matched
-#: against, per node table. The graph fold matches the label's OR-set identity
-#: (`_ENTITY_ID_PROP` + `_CANONICAL_ENTITY_SECONDARY_ID_PROPS`), and the record
-#: matches the identity it STORES.
+#: The columns an `EntityMutated`/`EntityLinked` record's identity
+#: (`payload["id"]`) is matched against, per node table. The graph fold matches
+#: the label's OR-set identity (`_ENTITY_ID_PROP` +
+#: `_CANONICAL_ENTITY_SECONDARY_ID_PROPS`), and the record matches the identity
+#: it STORES.
 #:
-#: ⚠️ `object`/`subject` still match on `id` alone, and the #9881 key move did
-#: not change that — it made the match and the KEY agree. Before the move the
-#: resolve found the row by `id` and then wrote the row's `node_key` (which was
-#: its NAME) into the edge: `relation.src_key`/`tgt_key` are an FK into
-#: `node_identity`, so the endpoint is filed by whatever key that label holds.
-#: The key is the `id` now, so an `aboutObject`/`ownedBy` endpoint carrying the
-#: journal id lands the id — and the two rebuild routes agree instead of one
-#: filing by name and the other resolving by id.
+#: Every table matches `node_key`, the leading column of its
+#: `(org_id, graph_id, node_key)` primary key. Each node table's CHECK
+#: constraint pins `node_key = id` — `point`/`session`/`event` from the original
+#: record schema (Event re-pinned by #15734), `object`/`subject` since #9881
+#: (`chk_*_node_key_is_contract_key`, migration `20261027000001`), `source`
+#: since #15735 (`chk_source_node_key_is_contract_key`, migration
+#: `20261212000001`) — so `node_key = %s` is the SAME identity predicate as
+#: `id = %s`, answered by an Index Scan/Index Only Scan on the primary key.
+#: Matching `id` is NOT interchangeable: `id` has no index of its own, and
+#: PostgreSQL cannot rewrite `id = %s` through the CHECK constraint, so on
+#: `public.object` (147 MB live) every resolve becomes a full Seq Scan (#16860).
 #:
-#: `source` keeps both: a Source's key is `url` while its record identity is
-#: usually `id` (`add_document` emits `id` and no `url`).
+#: ⛔ Do not add `id` back, or widen `object`/`subject` to `("id", "name")`:
+#: `EntityMutated` and `EntityLinked` payloads ARE ids, and an unranked
+#: `id = %s OR name = %s` is a UNION with no precedence — it can pick a
+#: different row than the fold's `MATCH {id:$id}` and fan an edge out over two
+#: carriers. `_endpoint_resolution`'s `prefer=` lever exists for that ordering
+#: problem; this table is not where it belongs.
 #:
 #: ⛔ NOT EVERY EDGE ENDPOINT IS ADDRESSED THIS WAY, and #9972 is what happens
 #: when one silently is. A STRUCTURAL `DirectEdgeRepoint` descriptor (pass-2b)
@@ -706,24 +816,17 @@ _LABEL_TABLES: dict[str, str] = {
 #: (`projection/edges.py`) emits a `name` for
 #: `aboutSubject`/`aboutObject`/`aboutEvent`/`aboutPoint` and a `url` for
 #: `aboutDocument`/`extractedFrom` — because the GRAPH resolves it that way
-#: (`resolve_structural_target`). Resolving it through THIS table matched
-#: `object.id = 'Acme Corp'`, which is a successful 0-row statement: the
+#: (`resolve_structural_target`). Resolving it through THIS table matched a
+#: node property against `node_key`, which is a successful 0-row statement: the
 #: successor's edge was never written, in silence. That family has its own
 #: resolver (`_structural_target_resolution`) instead.
-#:
-#: ⛔ AND THE TEMPTING FIX IS WRONG: widening `object`/`subject` to
-#: `("id", "name")` here would also loosen `EntityMutated` and `EntityLinked`,
-#: whose payloads ARE ids — an unranked `id = %s OR name = %s` is a UNION with no
-#: precedence, so it can pick a different row than the fold's `MATCH {id:$id}`
-#: (and fan an edge out over two carriers). `_endpoint_resolution`'s `prefer=`
-#: lever exists for that ordering problem; this table is not where it belongs.
 _ENTITY_MATCH_COLUMNS: dict[str, tuple[str, ...]] = {
     "point": ("node_key",),
     "session": ("node_key",),
     "event": ("node_key",),
-    "object": ("id",),
-    "subject": ("id",),
-    "source": ("id", "node_key"),
+    "object": ("node_key",),
+    "subject": ("node_key",),
+    "source": ("node_key",),
 }
 
 #: The ONE declaration of the `_emit_event` ENVELOPE keys (`sdk._JOURNAL_ENVELOPE_KEYS`
@@ -1643,10 +1746,11 @@ class NodesDelete:
 
     ``match`` is the identity the graph fold deletes by, and it is stated per
     declaration for the same reason :data:`_ENTITY_MATCH_COLUMNS` exists: the
-    record's ``node_key`` column IS the journal id for Point/Session/Event, and
-    Object/Subject/Source key on their ``id`` (since #9881 and #15735 — Source's
-    key moved off the mutable ``url``), so a ``node_key`` predicate against a
-    journal id silently touches 0 rows.
+    record's ``node_key`` column IS the journal id for every node table —
+    ``object``/``subject`` since #9881 and ``source`` since #15735 pin
+    ``node_key = id`` — so a ``node_key`` predicate matches the journal id on
+    the indexed primary key. A declaration whose key is not the node's key
+    (a URL-named companion) states the column its key names instead.
     """
 
     node: Node
@@ -3769,6 +3873,11 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # `cache_projection` copies back onto the node verbatim. Same class as the
     # sibling `contains_session` above.
     "_stub_completion",
+    # #9710: the record-only COLUMN spelling (and its camelCase alias), the
+    # same discriminator under its other name — a payload key must never write
+    # the column directly (`_split_properties` would map `stub_completion` into
+    # `public.source.stub_completion` because the migration column exists).
+    "stub_completion", "stubCompletion",
     # #9451: the sibling discriminator on the same record — "this record's
     # `ingestedAt` is the instant the live write STORED", which selects
     # `_upsert_source`'s ON MATCH behaviour. Same three homes as `_stub_completion`
@@ -4484,9 +4593,16 @@ def _split_properties(
     for prop, value in props.items():
         if prop in _STORED_ONLY_IF_COLUMNED and prop not in table_columns_here:
             continue
-        if prop in drop:
-            continue
         column = snake(prop)
+        if prop in drop or column in drop:
+            continue
+        # #9710 review: the stub-completion marker column is record-only and
+        # has one writer (the stated payload key handled in `_declared_mutations`).
+        # No payload/state spelling — including a case variant such as
+        # `StubCompletion`, whose `snake()` collapses to the column name — may
+        # bind it through the generic property split.
+        if column in ("stub_completion", "_stub_completion"):
+            continue
         if column in GENERATED_COLUMNS:
             # Postgres computes it; binding it RAISES (#11642). See
             # `GENERATED_COLUMNS` for why it is dropped rather than tailed.
@@ -4984,6 +5100,18 @@ def _upsert_statement(
                         "OR source.source_kind = EXCLUDED.source_kind "
                         "THEN COALESCE(source.kind_concept_id, EXCLUDED.kind_concept_id) "
                         "ELSE source.kind_concept_id END")
+            if column == "stub_completion":
+                # First stated arm wins, and an UNSTATED (NULL) legacy row
+                # KEEPS its unknown marker: a later capture record must not
+                # flip NULL -> TRUE and suppress creator-only defaults the
+                # legacy row's live node may hold (#9710 review). A creator
+                # arm (FALSE) is still adopted when the row has no statement
+                # of the fact yet; a stated TRUE/FALSE never flips.
+                return ("stub_completion = CASE "
+                        "WHEN source.stub_completion IS NOT NULL "
+                        "THEN source.stub_completion "
+                        "WHEN EXCLUDED.stub_completion IS FALSE THEN FALSE "
+                        "ELSE NULL END")
         return f"{column} = EXCLUDED.{column}"
 
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
@@ -5303,6 +5431,19 @@ def _session_allow_new_sql(
             + _matches_binding_digest("b") + ")"
         )
         params: list[Any] = [org_id, graph_id, digest, digest]
+        # The partial index `idx_journal_event_session_lifecycle` is on
+        # LEAKPROOF columns only and is predicated on the literal event-type
+        # pair, so the query must spell that literal IN list itself (a bound
+        # `j.event_type = %s` cannot prove the partial predicate), and a known
+        # instant is compared directly (an `IS NULL OR` wrapper leaves
+        # recorded_at unusable in the Index Cond).
+        recorded_at = (
+            "AND j.recorded_at = %s::timestamp AT TIME ZONE 'UTC' "
+            if identity.instant is not None else ""
+        )
+        recorded_at_params: tuple[Any, ...] = (
+            (identity.instant,) if identity.instant is not None else ()
+        )
         if not record.get("event_id"):
             # The journal drops event_id, so a payload match is a delivery
             # identity only for an anonymous record; an identified record's
@@ -5311,17 +5452,18 @@ def _session_allow_new_sql(
             # refuse a genuinely new anonymous one.
             sql += (
                 " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
-                "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
+                "WHERE j.org_id = %s AND j.graph_id = %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+                "AND j.event_type = %s "
                 "AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
-                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding jb "
+                + recorded_at
+                + "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding jb "
                 "WHERE jb.org_id = %s AND jb.graph_id = %s "
                 "AND jb.edit_key = 'seq:' || j.seq))"
             )
             params.extend((org_id, graph_id, record.get("type"),
-                           journal_payload(record), identity.instant,
-                           identity.instant, org_id, graph_id))
+                           journal_payload(record), *recorded_at_params,
+                           org_id, graph_id))
         else:
             # An identified retry during the pre-binding upgrade window has
             # no binding digest yet. Only an UNBOUND journal row is evidence
@@ -5329,17 +5471,18 @@ def _session_allow_new_sql(
             # event_id and must not refuse a genuinely new incarnation.
             sql += (
                 " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
-                "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
+                "WHERE j.org_id = %s AND j.graph_id = %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+                "AND j.event_type = %s "
                 "AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
-                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+                + recorded_at
+                + "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
                 "WHERE b.org_id = %s AND b.graph_id = %s "
                 "AND b.edit_key = 'seq:' || j.seq))"
             )
             params.extend((org_id, graph_id, record.get("type"),
-                           journal_payload(record), identity.instant,
-                           identity.instant, org_id, graph_id))
+                           journal_payload(record), *recorded_at_params,
+                           org_id, graph_id))
         return _SqlExpr(sql, tuple(params))
 
     identity = session_edit_identity(record)
@@ -5374,7 +5517,8 @@ def _session_allow_new_sql(
         "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
         "AND c.seq IS NOT NULL AND c.applied) "
         "AND EXISTS (SELECT 1 FROM public.journal_event j "
-        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq = %s))",
+        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq = %s "
+        "AND j.event_type IN ('SessionRecorded', 'SessionDeleted')))",
         org_id, graph_id, session_id, org_id, graph_id,
         org_id, graph_id, position,
     )
@@ -5395,20 +5539,29 @@ def _session_allow_new_sql(
             "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
             "WHERE k.org_id = %s AND k.graph_id = %s "
             "AND k.seq < j.seq AND k.event_type = j.event_type "
+            "AND k.event_type IN ('SessionRecorded', 'SessionDeleted') "
             "AND k.payload = j.payload "
-            "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-            org_id, graph_id, position, session_id, org_id, graph_id, instant,
+            + ("AND k.recorded_at = j.recorded_at " if instant is not None else "")
+            + "))",
+            org_id, graph_id, position, session_id, org_id, graph_id,
         )
     if not positional_only:
+        recorded_at = (
+            "AND j.recorded_at = %s::timestamp AT TIME ZONE 'UTC' "
+            if instant is not None else ""
+        )
+        recorded_at_params: tuple[Any, ...] = (
+            (instant,) if instant is not None else ()
+        )
         if not identified:
             add(
                 "NOT EXISTS (SELECT 1 FROM public.journal_event j "
                 "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
                 "AND j.event_type = %s AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))",
+                + recorded_at + ")",
                 org_id, graph_id, position, event_type, payload,
-                instant, instant,
+                *recorded_at_params,
             )
         else:
             # Identified retry in the pre-binding upgrade window: match only
@@ -5417,14 +5570,14 @@ def _session_allow_new_sql(
             add(
                 "NOT EXISTS (SELECT 1 FROM public.journal_event j "
                 "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+                "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
                 "AND j.event_type = %s AND j.payload = %s::jsonb "
-                "AND (%s::timestamp IS NULL "
-                "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
-                "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+                + recorded_at
+                + "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
                 "WHERE b.org_id = %s AND b.graph_id = %s "
                 "AND b.edit_key = 'seq:' || j.seq))",
                 org_id, graph_id, position, event_type, payload,
-                instant, instant, org_id, graph_id,
+                *recorded_at_params, org_id, graph_id,
             )
         add(
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
@@ -5456,6 +5609,7 @@ def _session_allow_new_sql(
         add(
             "NOT EXISTS (SELECT 1 FROM public.journal_event j "
             "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
             "AND j.event_type = %s AND j.payload = %s::jsonb "
             "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding jb "
             "WHERE jb.org_id = %s AND jb.graph_id = %s "
@@ -5526,9 +5680,11 @@ def _session_replay_ok_sql(
             "AND NOT EXISTS (SELECT 1 FROM public.journal_event k "
             "WHERE k.org_id = %s AND k.graph_id = %s "
             "AND k.seq < j.seq AND k.event_type = j.event_type "
+            "AND k.event_type IN ('SessionRecorded', 'SessionDeleted') "
             "AND k.payload = j.payload "
-            "AND (%s::timestamp IS NULL OR k.recorded_at = j.recorded_at)))",
-            org_id, graph_id, position, session_id, org_id, graph_id, instant,
+            + ("AND k.recorded_at = j.recorded_at " if instant is not None else "")
+            + "))",
+            org_id, graph_id, position, session_id, org_id, graph_id,
         )
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
@@ -5815,13 +5971,13 @@ def _identity_delete_statement(
     it had removed, while the graph's `MATCH … DETACH DELETE n` (the fold's
     `_delete_entity_by_id`) dropped the node AND its edges.
 
-    An Object/Subject delete matches on the `id` column — which since #9881 IS
-    that label's canonical key — but the match column and the key column are not
-    the same column for every label (`session` keys `id` but matches `node_key`;
-    a `:Source` is reachable by its `url` LOOKUP property while its key is the
-    `id`, since #15735), so the
-    identity row's key is resolved from the node row — which still exists at
-    this point, because this statement MUST run before `_delete_statement`. The
+    Every node table pins `node_key = id` (#9881 for `Object`/`Subject`, #15735
+    for `Source`), so a delete matches the journal id on the indexed `node_key`.
+    The match column is still resolved through the table (rather than assumed)
+    because a declaration may name another column (the `SessionDeleted`
+    companion matches by `url`), so the identity row's key is resolved from the
+    node row — which still exists at this point, because this statement MUST
+    run before `_delete_statement`. The
     subquery reads the node table, so the cascade then removes that row and
     every incident relation.
     """
@@ -5969,17 +6125,18 @@ def _endpoint_resolution(
     `projection/entities.py::_fold_entity_linked_reason` — and that is what the
     producers emit (`sdk.py::link_entity` passes `o.id`;
     `subject_binding._resolve_target` returns `n.id`). But the RECORD's
-    canonical key is `Point`/`Session`→`id`, `Event`→`id` (since #15734;
-    migration `20261210000005`, with `event_id` mirrored as a read alias),
-    `Source`→`url`, `Object`/`Subject`→`id` (since #9881 — `name` is a mutable
-    natural key, so it is the LOOKUP and never the identity;
-    `node_identity.key_property`, re-declared by migration `20261027000001`), and
-    `relation.src_key`/`tgt_key` are composite FKs into `node_identity`.
+    canonical key is each table's `node_key`, which the schema pins to `id`
+    for `Object`/`Subject` (#9881; `name` is a mutable natural key and never
+    the identity), `Source` (#15735; key moved off the mutable `url`), and
+    `Point`/`Session`/`Event` (#15734 re-pinned `Event`; `event_id` remains a
+    mirrored read alias). `relation.src_key`/`tgt_key` are composite FKs into
+    `node_identity`.
 
-    Writing the raw journal id straight through therefore attached the edge to
-    a PHANTOM identity (`Object/o1` where the row is keyed `release-1.0`), which
-    the hard-delete cascade could never reach — the record kept an edge to a
-    node it had removed. This resolves `node_key` from the projection's own node
+    Writing the raw journal id straight through could therefore attach the edge
+    to a PHANTOM identity (e.g. pre-#9881, when an Object was keyed by its
+    `name` rather than `id`), which the hard-delete cascade could never reach —
+    the record kept an edge to a node it had removed. This resolves `node_key`
+    from the projection's own node
     row, matching the journal id with the SAME predicate the hard-delete
     cascade uses (:data:`_ENTITY_MATCH_COLUMNS`), and the caller joins on the
     result: an endpoint with no row produces **no relation at all**, which is
@@ -6378,15 +6535,16 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: (`target_label`, which the live emitter fills with the label it observed) and
 #: is validated against this map before it reaches SQL.
 #:
-#: ⛔ `Source` IS A MEMBER, keyed by `url` (#9836 review P1). It is NOT an
-#: epistemic label and it is deliberately not in
-#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` — that set answers a DIFFERENT question
-#: (which labels pass-2b's `DirectEdgeCreated` sweep can probe by `id`) — but a
-#: `:Source` IS addressable on this route: `public.source.node_key` is its `url`
-#: (`chk_source_node_key_is_contract_key`), which is exactly the property the
-#: graph's replay arm matches. Reading the id sweep's boundary as this family's
-#: boundary is what made the earlier revision decline the descriptor and leave
-#: the row behind while live moved the edge.
+#: ⛔ `Source` IS A MEMBER, addressed by its `id` (#15702 slice 2 / #15735).
+#: It is NOT an epistemic label and it is deliberately not in
+#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` — that set answers a DIFFERENT
+#: question (which labels pass-2b's `DirectEdgeCreated` sweep can probe by
+#: `id`) — but a `:Source` IS addressable on this route: `public.source.node_key`
+#: is its `id` (`chk_source_node_key_is_contract_key`), which is the property
+#: the graph's replay arm matches (a pre-#15735 descriptor carrying a `url`
+#: still resolves when that url IS the row's id). Reading the id sweep's
+#: boundary as this family's boundary is what made the earlier revision decline
+#: the descriptor and leave the row behind while live moved the edge.
 _ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset(
     {"aboutAction", "wasDerivedFrom"})
 _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
@@ -6680,10 +6838,10 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
     the rel fixes no label, so the label arrives on the DESCRIPTOR and the key is
     either the node's OWN `id` — the resolution is then `_endpoint_resolution`,
     the same one every other edge endpoint in this module uses — or, for a
-    `:Source` target, its `url` (matched on `node_key` alone: a Source's
-    `node_key` IS its url, and the `id` disjunct of the Source's default match
-    would let one Source's `id` resolve to a different Source's url row). The arms
-    below are the NAME/url-by-REL family and stay untouched.
+    `:Source` target, its `id` (matched on `node_key` alone since #15735; a
+    pre-#15735 descriptor's `url` still resolves when that url IS the row's id,
+    and no union can resolve a url onto a different Source's id). The arms below
+    are the NAME/url-by-REL family and stay untouched.
 
     Per label (each verified against the fold's own arm):
 
@@ -6693,11 +6851,13 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
       {name:$key})` — a Point property, which the record stores in the props
       tail. Without this arm an `aboutPoint` descriptor would fall back to an
       id match against a NAME and land 0 rows (or worse, an unrelated point).
-    * `Source` + `aboutDocument` → `url` AND `document_kind IS NOT NULL`, the
-      kind test `resolve_structural_target` states is LOAD-BEARING on the
-      descriptor route (a descriptor keyed on `url` alone cannot tell a document
-      from a provenance `:Source`; refusing skips the descriptor instead of
-      mis-pointing it). Resolve-only, as there: never invented.
+    * `Source` + `aboutDocument` → `node_key` (= the Source's `id` since #15735;
+      a pre-#15735 `url` still resolves when it IS the row's id) AND
+      `document_kind IS NOT NULL`, the kind test `resolve_structural_target`
+      states is LOAD-BEARING on the descriptor route (a descriptor keyed on
+      `node_key` alone cannot tell a document from a provenance `:Source`;
+      refusing skips the descriptor instead of mis-pointing it). Resolve-only,
+      as there: never invented.
     * `Source` + `extractedFrom` uses the same unique endpoint as a Point
       write, including stable IDs and legacy addresses.
 
@@ -6719,15 +6879,14 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         # resolution EVERY other edge endpoint in this module uses (the
         # `DirectEdgeCreated` arm and both legs of the 2a-DIRECT descriptor).
         # `relation.src_key`/`tgt_key` are composite FKs into `node_identity`, so
-        # the endpoint must be filed by the label's CANONICAL key —
-        # `Point`/`Session`/`Event` → `node_key`, `Object`/`Subject` → `id`
-        # (`_ENTITY_MATCH_COLUMNS`) — and that is exactly what this call produces,
-        # from the record's own rows, without minting.
+        # the endpoint must be filed by the label's CANONICAL key — for every
+        # node table that is `node_key`, which the schema pins to `id`
+        # (`_ENTITY_MATCH_COLUMNS`) — and that is exactly what this call
+        # produces, from the record's own rows, without minting.
         #
-        # ⛔ A `:Source` target is matched on `node_key` (`id` since #15735)
-        # via the `by_id` arm or labelled pre-#15735 `url` fallback in
-        # `_endpoint_resolution` — never letting an unbound `url` string
-        # match an arbitrary Source `id` column. The graph's twin arm
+        # ⛔ A `:Source` target is matched on `node_key` alone (`id` since
+        # #15735) — never letting an unbound `url` string match an arbitrary
+        # Source column. The graph's twin arm
         # (`resolve_structural_target(by_url=...)`) resolves identically, so one
         # descriptor cannot land two different rows.
         #
@@ -6755,11 +6914,8 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         if scheme == "url" or label == "Source":
             # ⛔ `node_key` ALONE, for a `:Source` (#15702 slice 2). `node_key`
             # IS the `id` (`chk_source_node_key_is_contract_key`), so this is an
-            # exact identity match — and the label's DEFAULT predicate is the
-            # `id` OR `node_key` union (`_ENTITY_MATCH_COLUMNS`), which for a
-            # descriptor carrying a PRE-#15735 url would also be satisfiable by
-            # some row's `id`. One property, no union: a descriptor must not be
-            # able to land two different rows.
+            # exact identity match on the primary key. One property, no union:
+            # a descriptor must not be able to land two different rows.
             return _endpoint_resolution(org_id, graph_id, label, key, alias,
                                         match=("node_key",))
         return _endpoint_resolution(org_id, graph_id, label, key, alias)
@@ -7072,11 +7228,12 @@ def _op_dispatch_statements(
             _state["_aliasText"] = _derived_text
     state = _state
     # The record's identity is the journal `id` — the SAME key the graph fold
-    # matches (`_ENTITY_ID_PROP`). Since #9881 that is also the table's `node_key`
-    # for every label this dispatch reaches; `state.name`/`state.url` remain a
-    # defensive fallback for a LEGACY state record that carries no id (a Source
-    # keys `node_key` on `url`, an Object/Subject row written before the key move
-    # still resolves through its `name` column).
+    # matches (`_ENTITY_ID_PROP`). Since #9881 (`Object`/`Subject`) and #15735
+    # (`Source`) every label this dispatch reaches pins `node_key = id`, so
+    # `_ENTITY_MATCH_COLUMNS` matches the journal id on the indexed `node_key`;
+    # `state.name`/`state.url` remain a defensive fallback for a LEGACY state
+    # record that carries no id (a pre-key-move spelling; a row that no longer
+    # holds that key simply matches 0 rows, a no-op).
     key = (payload.get("id") or payload.get("key")
            or state.get("name") or state.get("url"))
     if not isinstance(key, str) or not key:
@@ -7299,7 +7456,7 @@ def _nested_node_carrier(record: Mapping[str, Any],
 #:     projection one;
 #:   * a `:Source`-anchored `references` (`link_source_to_entity`): the replay
 #:     fold addresses endpoints by sweeping `EPISTEMIC_LABELS` on `p.id`, and a
-#:     `:Source` is url-keyed and outside it. The lane therefore DECLINES to
+#:     `:Source` is not an epistemic label and is outside it. The lane therefore DECLINES to
 #:     journal such a write and WARNs once, with the reason, rather than filing a
 #:     record the journal route cannot replay (`projection/edges.py`,
 #:     `RECORD_ADDRESSABLE_EDGE_LABELS`).
@@ -8122,24 +8279,22 @@ def _epistemic_endpoint(
 
     The probe is the fold's, `s.id = $sid`, over the four tables; first label in
     :data:`_EPISTEMIC_LABELS` order wins. The KEY is each label's canonical one,
-    read from :data:`NODE_TABLES` (`Point`/`Subject`/`Object` → `id`, `Event` →
-    `event_id`), because `relation.src_key`/`tgt_key` are composite FKs into
-    `node_identity` — writing the raw journal id for a Subject would address a
-    phantom identity the hard-delete cascade can never reach (the same defect
-    `_endpoint_resolution` exists to prevent).
+    read from :data:`NODE_TABLES` (`id` for every label — the schema pins
+    `node_key = id`), because `relation.src_key`/`tgt_key` are composite FKs
+    into `node_identity` — writing the raw journal id for a Subject would
+    address a phantom identity the hard-delete cascade can never reach (the
+    same defect `_endpoint_resolution` exists to prevent).
 
-    ⛔ WHICH COLUMN carries `s.id` is per label, and it is NOT always the
-    table's `id` column — :data:`_ENTITY_MATCH_COLUMNS` is the one answer, and
-    this resolver DERIVES from it rather than restating it (a second spelling is
-    how this family drifted onto `event.id` in the first place). Every label here
-    agrees with it (`Point` → `node_key`, `Subject`/`Object` → `id`, `Event` →
-    `node_key`). `Event` is the label where the two DISAGREE and
-    where assuming `id` cost the record the edge: the schema pins
-    `event.node_key = event_id` ``NOT NULL`` (`chk_event_node_key_is_contract_key`)
-    while `event.id` is a plain nullable column, and the dominant
+    ⛔ WHICH COLUMN carries `s.id` is per label — :data:`_ENTITY_MATCH_COLUMNS`
+    is the one answer, and this resolver DERIVES from it rather than restating
+    it (a second spelling is how this family drifted onto `event.id` in the
+    first place). Every label here resolves on `node_key`, the indexed primary
+    key column the schema pins to `id` (`chk_*_node_key_is_contract_key`;
+    `Event` re-pinned by #15734 with `event_id` as a mirrored alias). `Event`
+    is where assuming a non-key column cost the record the edge: the dominant
     `EventRecorded` producers — `mining._make_event` (nested `{eventId: …}`, no
     `id`) and `github_map.issue_to_event`/`pr_to_event` (`eventId` only) — never
-    fill it. The graph still keys such a node `id == eventId`
+    fill the top-level `id`. The graph still keys such a node `id == eventId`
     (`_upsert_event`'s unconditional `props["id"] = eid`, `eid = inner.get("id")
     or inner.get("eventId")`), so the fold's `s.id = $sid` probe matched and
     wrote both edges while an `id`-matching record write filed no `relation` row
@@ -8492,6 +8647,283 @@ def mutations_for(
     ]
 
 
+def _skos_scheme_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[str, str, str, str, str, str, str, Any]:
+    """Validate a ``ConceptSchemeUpserted`` record and return its INSERT row.
+
+    Shared by the single-record projection and the batched seed path (#13722)
+    so the two cannot drift on validation or on the bound values.
+    """
+    from tortoise.concept_cache import VALID_GOVERNANCE_MODES, VALID_SCHEME_ROLES
+    from tortoise.ids import deterministic_scheme_id
+
+    slug = record.get("slug")
+    if not isinstance(slug, str) or not slug.strip():
+        raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'slug'")
+    sid = record.get("id") or deterministic_scheme_id(slug)
+    if not isinstance(sid, str) or not sid.strip():
+        raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'id'")
+    role = record.get("role") or "topic"
+    if role not in VALID_SCHEME_ROLES:
+        raise RecordProjectionError(f"ConceptSchemeUpserted invalid role {role!r}")
+    gov = record.get("governance_mode") or record.get("governanceMode") or "open"
+    if gov not in VALID_GOVERNANCE_MODES:
+        raise RecordProjectionError(
+            f"ConceptSchemeUpserted invalid governance_mode {gov!r}"
+        )
+    title = record.get("title") or slug
+    desc = record.get("description")
+    return (org_id, graph_id, sid, slug, role, gov, str(title), desc)
+
+
+def _skos_concept_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[tuple[str, str, str], tuple[Any, ...]]:
+    """Validate a ``ConceptCreated`` record and return both INSERT rows.
+
+    Returns ``(node_identity_params, concept_params)`` — the same two tuples
+    :func:`_skos_mutation_statements` binds, shared with the batched seed path
+    (#13722).
+    """
+    from tortoise.concept_cache import VALID_CONCEPT_ORIGINS, VALID_CONCEPT_STATUSES
+    from tortoise.ids import concept_id_for_origin
+
+    scheme_id = record.get("scheme_id") or record.get("schemeId")
+    slug = record.get("slug")
+    origin = record.get("origin") or "runtime"
+    scheme_slug = record.get("scheme_slug") or record.get("schemeSlug") or ""
+    if not isinstance(scheme_id, str) or not scheme_id.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'scheme_id'")
+    if not isinstance(slug, str) or not slug.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'slug'")
+    if origin not in VALID_CONCEPT_ORIGINS:
+        raise RecordProjectionError(f"ConceptCreated invalid origin {origin!r}")
+    cid = record.get("id")
+    if not cid and isinstance(scheme_slug, str) and scheme_slug.strip():
+        cid = concept_id_for_origin(origin, scheme_slug, slug)
+    if not isinstance(cid, str) or not cid.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'id'")
+    pref_label = record.get("pref_label") or record.get("prefLabel") or slug
+    if not isinstance(pref_label, str) or not pref_label.strip():
+        raise RecordProjectionError("ConceptCreated requires non-empty 'pref_label'")
+    status = record.get("status") or "live"
+    if status not in VALID_CONCEPT_STATUSES:
+        raise RecordProjectionError(f"ConceptCreated invalid status {status!r}")
+    raw_alts = record.get("alt_labels", record.get("altLabels", []))
+    if isinstance(raw_alts, str):
+        alts = [raw_alts.strip()] if raw_alts.strip() else []
+    elif isinstance(raw_alts, Sequence):
+        alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
+    else:
+        alts = []
+    definition = record.get("definition")
+    pack_id = record.get("pack_id") or record.get("packId")
+    raw_beh = record.get("behavior")
+    beh = raw_beh if isinstance(raw_beh, Mapping) else {}
+    emb = record.get("embedding")
+    emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
+    scope_note = record.get("scope_note", record.get("scopeNote"))
+    sup_by = record.get("superseded_by") or record.get("supersededBy")
+    sup_at = record.get("superseded_at") or record.get("supersededAt")
+    known_keys = {
+        "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+        "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
+        "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
+        "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
+        "status", "origin", "pack_id", "packId", "behavior", "embedding",
+        "superseded_by", "supersededBy", "superseded_at", "supersededAt",
+    }
+    tail = {k: v for k, v in record.items() if k not in known_keys}
+    if isinstance(scope_note, str):
+        tail["scope_note"] = scope_note
+    behavior_json = json.dumps(dict(beh))
+    return (
+        (org_id, graph_id, cid),
+        (
+            org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
+            json.dumps(alts), definition, status, origin, pack_id,
+            behavior_json, emb_json, sup_by, sup_at,
+            json.dumps(tail),
+        ),
+    )
+
+
+def _skos_link_row(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+) -> tuple[str, str, str, str]:
+    """Validate a ``ConceptLinked`` record and return its relation row.
+
+    Returns ``(rel_type, props_json, src_id, tgt_id)`` — shared with the
+    batched seed path (#13722).
+    """
+    from tortoise.concept_cache import SKOS_REL_TYPES
+
+    src_id = record.get("src_id") or record.get("srcId") or record.get("src")
+    tgt_id = record.get("tgt_id") or record.get("tgtId") or record.get("tgt")
+    rel_type = record.get("rel_type") or record.get("edge_type") or record.get("relType")
+    if not isinstance(src_id, str) or not src_id.strip():
+        raise RecordProjectionError("ConceptLinked requires non-empty 'src_id'")
+    if not isinstance(tgt_id, str) or not tgt_id.strip():
+        raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
+    if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
+        raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
+    known = _RECORD_ONLY_KEYS | set(JOURNAL_ENVELOPE_KEYS) | {
+        "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+        "rel_type", "edge_type", "relType", "props",
+        "actor_user_id", "embedding",
+    }
+    tail: dict[str, Any] = {}
+    raw_props = record.get("props")
+    if isinstance(raw_props, Mapping):
+        for k, v in raw_props.items():
+            if isinstance(k, str) and k not in known and v is not None:
+                tail[k] = v
+    for k, v in record.items():
+        if isinstance(k, str) and k not in known and v is not None:
+            tail[k] = v
+    return (rel_type, json.dumps(tail), src_id, tgt_id)
+
+
+#: Max rows per batched SKOS seed relation INSERT (#13722). Kept small so the
+#: ``prevent_broader_cycle`` trigger's per-row recursive ancestor walk stays well
+#: under ``PROVISION_STATEMENT_TIMEOUT_MS`` (3000 ms) even on a cold cache.
+SKOS_SEED_LINK_CHUNK = 32
+
+_SKOS_SEED_EVENT_TYPES = frozenset({
+    "ConceptSchemeUpserted",
+    "ConceptCreated",
+    "ConceptLinked",
+})
+
+
+def skos_seed_statements(
+    events: Sequence[Mapping[str, Any]], *, org_id: str, graph_id: str,
+) -> list[Statement] | None:
+    """Batched per-table ``unnest(...)`` statements for a SKOS seed event list.
+
+    Returns ``None`` when *events* contains any type this batched path does not
+    own, so the caller falls back to the per-event :func:`replay` path and the
+    exact ordering/semantics of arbitrary SKOS mutation streams are unchanged.
+
+    The row validation and parameter building are the SAME helpers the single
+    record path uses (:func:`_skos_scheme_row`, :func:`_skos_concept_row`,
+    :func:`_skos_link_row`), so a batched seed and a per-event replay cannot
+    drift. ``ConceptLinked`` rows are chunked at :data:`SKOS_SEED_LINK_CHUNK`
+    per statement; the inner joins on ``public.concept`` preserve the
+    missing-endpoint-no-row semantics of the single-row statement.
+    """
+    if not events or any(ev.get("type") not in _SKOS_SEED_EVENT_TYPES
+                         for ev in events):
+        return None
+
+    scheme_rows: list[tuple[Any, ...]] = []
+    concept_node_rows: list[tuple[str, str, str]] = []
+    concept_rows: list[tuple[Any, ...]] = []
+    link_rows: list[tuple[str, str, str, str]] = []
+    for ev in events:
+        ev_type = ev.get("type")
+        if ev_type == "ConceptSchemeUpserted":
+            scheme_rows.append(_skos_scheme_row(org_id, graph_id, ev))
+        elif ev_type == "ConceptCreated":
+            node_params, concept_params = _skos_concept_row(org_id, graph_id, ev)
+            concept_node_rows.append(node_params)
+            concept_rows.append(concept_params)
+        else:
+            link_rows.append(_skos_link_row(org_id, graph_id, ev))
+
+    statements: list[Statement] = []
+    if scheme_rows:
+        cols = list(zip(*scheme_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.concept_scheme "
+            "(org_id, graph_id, id, slug, role, governance_mode, title, description) "
+            "SELECT t.org_id, t.graph_id, t.id, t.slug, t.role, "
+            "t.governance_mode, t.title, t.description "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, id, slug, role, governance_mode, title, description) "
+            "ON CONFLICT (org_id, graph_id, id) DO UPDATE SET "
+            "slug = EXCLUDED.slug, role = EXCLUDED.role, "
+            "governance_mode = EXCLUDED.governance_mode, "
+            "title = EXCLUDED.title, "
+            "description = COALESCE(EXCLUDED.description, public.concept_scheme.description), "
+            "updated_at = now()",
+            tuple(list(col) for col in cols),
+        ))
+
+    if concept_node_rows:
+        node_cols = list(zip(*concept_node_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.node_identity "
+            "(org_id, graph_id, node_label, node_key) "
+            "SELECT t.org_id, t.graph_id, 'Concept', t.node_key "
+            "FROM unnest(%s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, node_key) "
+            "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
+            tuple(list(col) for col in node_cols),
+        ))
+
+    if concept_rows:
+        concept_cols = list(zip(*concept_rows, strict=True))
+        statements.append(Statement(
+            "INSERT INTO public.concept "
+            "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label, "
+            "alt_labels, definition, status, origin, pack_id, behavior, "
+            "embedding, superseded_by, superseded_at, props) "
+            "SELECT t.org_id, t.graph_id, t.node_key, t.id, t.scheme_id, "
+            "t.slug, t.pref_label, t.alt_labels::jsonb, t.definition, "
+            "t.status, t.origin, t.pack_id, t.behavior::jsonb, "
+            "t.embedding::jsonb, t.superseded_by, "
+            "t.superseded_at::timestamptz, t.props::jsonb "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[], %s::text[]) "
+            "AS t(org_id, graph_id, node_key, id, scheme_id, slug, "
+            "pref_label, alt_labels, definition, status, origin, pack_id, "
+            "behavior, embedding, superseded_by, superseded_at, props) "
+            "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
+            "scheme_id = EXCLUDED.scheme_id, slug = EXCLUDED.slug, "
+            "pref_label = EXCLUDED.pref_label, alt_labels = EXCLUDED.alt_labels, "
+            "status = EXCLUDED.status, origin = EXCLUDED.origin, "
+            "behavior = CASE WHEN EXCLUDED.behavior = '{}'::jsonb "
+            "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
+            "definition = COALESCE(EXCLUDED.definition, public.concept.definition), "
+            "pack_id = COALESCE(EXCLUDED.pack_id, public.concept.pack_id), "
+            "embedding = COALESCE(EXCLUDED.embedding, public.concept.embedding), "
+            "superseded_by = COALESCE(EXCLUDED.superseded_by, public.concept.superseded_by), "
+            "superseded_at = COALESCE(EXCLUDED.superseded_at, public.concept.superseded_at), "
+            "props = public.concept.props || EXCLUDED.props, updated_at = now()",
+            tuple(list(col) for col in concept_cols),
+        ))
+
+    for start in range(0, len(link_rows), SKOS_SEED_LINK_CHUNK):
+        chunk = link_rows[start:start + SKOS_SEED_LINK_CHUNK]
+        rel_types, props, src_ids, tgt_ids = zip(*chunk, strict=True)
+        statements.append(Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT %s, %s, t.rel_type, 'Concept', src.node_key, 'Concept', "
+            "tgt.node_key, 0, t.props::jsonb "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) "
+            "AS t(rel_type, props, src_id, tgt_id) "
+            "JOIN public.concept src "
+            "  ON src.org_id = %s AND src.graph_id = %s AND src.node_key = t.src_id "
+            "JOIN public.concept tgt "
+            "  ON tgt.org_id = %s AND tgt.graph_id = %s AND tgt.node_key = t.tgt_id "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
+            (
+                org_id, graph_id,
+                list(rel_types), list(props), list(src_ids), list(tgt_ids),
+                org_id, graph_id, org_id, graph_id,
+            ),
+        ))
+
+    return statements
+
+
 def _skos_mutation_statements(
     org_id: str,
     graph_id: str,
@@ -8502,32 +8934,11 @@ def _skos_mutation_statements(
 ) -> list[Statement]:
     """Emit SQL statements for a SKOS ConceptScheme / Concept / ConceptLinked / TAGGED event."""
     from tortoise.concept_cache import (
-        SKOS_REL_TYPES,
         TOPIC_ENTITY_LABELS,
-        VALID_CONCEPT_ORIGINS,
         VALID_CONCEPT_STATUSES,
-        VALID_GOVERNANCE_MODES,
-        VALID_SCHEME_ROLES,
     )
-    from tortoise.ids import concept_id_for_origin, deterministic_scheme_id
 
     if action == "upsert_scheme":
-        slug = record.get("slug")
-        if not isinstance(slug, str) or not slug.strip():
-            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'slug'")
-        sid = record.get("id") or deterministic_scheme_id(slug)
-        if not isinstance(sid, str) or not sid.strip():
-            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'id'")
-        role = record.get("role") or "topic"
-        if role not in VALID_SCHEME_ROLES:
-            raise RecordProjectionError(f"ConceptSchemeUpserted invalid role {role!r}")
-        gov = record.get("governance_mode") or record.get("governanceMode") or "open"
-        if gov not in VALID_GOVERNANCE_MODES:
-            raise RecordProjectionError(
-                f"ConceptSchemeUpserted invalid governance_mode {gov!r}"
-            )
-        title = record.get("title") or slug
-        desc = record.get("description")
         return [Statement(
             "INSERT INTO public.concept_scheme "
             "(org_id, graph_id, id, slug, role, governance_mode, title, description) "
@@ -8538,58 +8949,11 @@ def _skos_mutation_statements(
             "title = EXCLUDED.title, "
             "description = COALESCE(EXCLUDED.description, public.concept_scheme.description), "
             "updated_at = now()",
-            (org_id, graph_id, sid, slug, role, gov, str(title), desc),
+            _skos_scheme_row(org_id, graph_id, record),
         )]
 
     if action == "upsert_concept":
-        scheme_id = record.get("scheme_id") or record.get("schemeId")
-        slug = record.get("slug")
-        origin = record.get("origin") or "runtime"
-        scheme_slug = record.get("scheme_slug") or record.get("schemeSlug") or ""
-        if not isinstance(scheme_id, str) or not scheme_id.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'scheme_id'")
-        if not isinstance(slug, str) or not slug.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'slug'")
-        if origin not in VALID_CONCEPT_ORIGINS:
-            raise RecordProjectionError(f"ConceptCreated invalid origin {origin!r}")
-        cid = record.get("id")
-        if not cid and isinstance(scheme_slug, str) and scheme_slug.strip():
-            cid = concept_id_for_origin(origin, scheme_slug, slug)
-        if not isinstance(cid, str) or not cid.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'id'")
-        pref_label = record.get("pref_label") or record.get("prefLabel") or slug
-        if not isinstance(pref_label, str) or not pref_label.strip():
-            raise RecordProjectionError("ConceptCreated requires non-empty 'pref_label'")
-        status = record.get("status") or "live"
-        if status not in VALID_CONCEPT_STATUSES:
-            raise RecordProjectionError(f"ConceptCreated invalid status {status!r}")
-        raw_alts = record.get("alt_labels", record.get("altLabels", []))
-        if isinstance(raw_alts, str):
-            alts = [raw_alts.strip()] if raw_alts.strip() else []
-        elif isinstance(raw_alts, Sequence):
-            alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
-        else:
-            alts = []
-        definition = record.get("definition")
-        pack_id = record.get("pack_id") or record.get("packId")
-        raw_beh = record.get("behavior")
-        beh = raw_beh if isinstance(raw_beh, Mapping) else {}
-        emb = record.get("embedding")
-        emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
-        scope_note = record.get("scope_note", record.get("scopeNote"))
-        sup_by = record.get("superseded_by") or record.get("supersededBy")
-        sup_at = record.get("superseded_at") or record.get("supersededAt")
-        known_keys = {
-            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
-            "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
-            "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
-            "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
-            "status", "origin", "pack_id", "packId", "behavior", "embedding",
-            "superseded_by", "supersededBy", "superseded_at", "supersededAt",
-        }
-        tail = {k: v for k, v in record.items() if k not in known_keys}
-        if isinstance(scope_note, str):
-            tail["scope_note"] = scope_note
+        node_params, concept_params = _skos_concept_row(org_id, graph_id, record)
         _coalesce_assigns = ", ".join(
             f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
             for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
@@ -8610,13 +8974,12 @@ def _skos_mutation_statements(
         # exactly what the INSERT binds in the omission case; it also removes the
         # inverse divergence the same review measured (an explicit `{}` clearing the
         # column while the graph kept its value — now neither store clears).
-        behavior_json = json.dumps(dict(beh))
         return [
             Statement(
                 "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
                 "VALUES (%s, %s, 'Concept', %s) "
                 "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
-                (org_id, graph_id, cid),
+                node_params,
             ),
             Statement(
                 "INSERT INTO public.concept "
@@ -8632,12 +8995,7 @@ def _skos_mutation_statements(
                 "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
                 f"{_coalesce_assigns}, "
                 "props = public.concept.props || EXCLUDED.props, updated_at = now()",
-                (
-                    org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
-                    json.dumps(alts), definition, status, origin, pack_id,
-                    behavior_json, emb_json, sup_by, sup_at,
-                    json.dumps(tail),
-                ),
+                concept_params,
             ),
         ]
 
@@ -8854,29 +9212,7 @@ def _skos_mutation_statements(
         return stmts
 
     if action == "link_concept":
-        src_id = record.get("src_id") or record.get("srcId") or record.get("src")
-        tgt_id = record.get("tgt_id") or record.get("tgtId") or record.get("tgt")
-        rel_type = record.get("rel_type") or record.get("edge_type") or record.get("relType")
-        if not isinstance(src_id, str) or not src_id.strip():
-            raise RecordProjectionError("ConceptLinked requires non-empty 'src_id'")
-        if not isinstance(tgt_id, str) or not tgt_id.strip():
-            raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
-        if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
-            raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
-        known = _RECORD_ONLY_KEYS | set(JOURNAL_ENVELOPE_KEYS) | {
-            "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
-            "rel_type", "edge_type", "relType", "props",
-            "actor_user_id", "embedding",
-        }
-        tail: dict[str, Any] = {}
-        raw_props = record.get("props")
-        if isinstance(raw_props, Mapping):
-            for k, v in raw_props.items():
-                if isinstance(k, str) and k not in known and v is not None:
-                    tail[k] = v
-        for k, v in record.items():
-            if isinstance(k, str) and k not in known and v is not None:
-                tail[k] = v
+        rel_type, props_json, src_id, tgt_id = _skos_link_row(org_id, graph_id, record)
         return [Statement(
             "INSERT INTO public.relation "
             "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
@@ -8888,7 +9224,7 @@ def _skos_mutation_statements(
             "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
             "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
             (
-                org_id, graph_id, rel_type, json.dumps(tail),
+                org_id, graph_id, rel_type, props_json,
                 org_id, graph_id, src_id,
                 org_id, graph_id, tgt_id,
             ),
@@ -8982,11 +9318,15 @@ def _skos_mutation_statements(
         if table == "source":
             return _source_edit_statements(org_id, graph_id, entity_id, record, col_values, {}, source_position)
         elif table in ("object", "subject"):
-            where_sql = "WHERE org_id = %s AND graph_id = %s AND id = %s"
+            # `node_key` is the indexed primary-key column and the schema pins
+            # `node_key = id` (chk_*_node_key_is_contract_key), so matching the
+            # journal id here uses the index instead of a full Seq Scan on the
+            # unindexed `id` column (#16860).
+            where_sql = "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             where_params = (org_id, graph_id, entity_id)
             src_key_select = (
                 f"SELECT node_key FROM public.{table} "
-                "WHERE org_id = %s AND graph_id = %s AND id = %s"
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             )
             src_params = (org_id, graph_id, entity_id)
         else:
@@ -9421,12 +9761,40 @@ def _declared_mutations(
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         if record_type == "DocumentCreated":
-            # A document's id is its lookup address, including on the SDK
-            # alias that carries a separate caller-supplied url. That field
-            # must not reclassify another Source. Keep URL-only legacy rows.
+            # A document's own immutable id is its lookup address only when no
+            # URL is supplied or the supplied URL already belongs to a
+            # DIFFERENT Source row: that field must not reclassify another
+            # Source. A free supplied URL remains the document's lookup key,
+            # and the graph fold (_upsert_document) applies the same ownership
+            # guard so the two stores agree on url/canonicalUrl (#16488).
+            #
+            # ⚠️ NEW ROWS ONLY: the source upsert's ON CONFLICT assignment is
+            # `url = COALESCE(NULLIF(source.url, ''), EXCLUDED.url)` (and the
+            # same for canonical_url), so an existing row stored under the
+            # document id keeps that stored slug. Replaying this corrected
+            # plan does not heal it; no SQL migration is added here.
             if record.get("id"):
-                col_values["url"] = key
-                col_values.pop("canonical_url", None)
+                supplied = col_values.get("url")
+                if isinstance(supplied, str) and supplied and supplied != key:
+                    canonical_supplied = _normalize_source_url(supplied)
+                    canonical_key = _normalize_source_url(key)
+                    owned = (
+                        "EXISTS (SELECT 1 FROM public.source WHERE org_id = %s "
+                        "AND graph_id = %s AND node_key <> %s "
+                        "AND (url IN (%s, %s) OR canonical_url IN (%s, %s)))"
+                    )
+                    params = (org_id, graph_id, key, supplied, canonical_supplied,
+                              supplied, canonical_supplied)
+                    col_values["url"] = _SqlExpr(
+                        f"CASE WHEN {owned} THEN %s ELSE %s END",
+                        (*params, key, supplied))
+                    if "canonical_url" in columns.get("source", frozenset()):
+                        col_values["canonical_url"] = _SqlExpr(
+                            f"CASE WHEN {owned} THEN %s ELSE %s END",
+                            (*params, canonical_key, canonical_supplied))
+                else:
+                    col_values["url"] = key
+                    col_values.pop("canonical_url", None)
             # #5013 Q2. A caller's provenance kind cannot retype a new
             # document. Recompute any SDK inference for the document axis.
             if "source_kind" in columns.get("source", ()):
@@ -9439,6 +9807,24 @@ def _declared_mutations(
                 col_values["document_kind"] = _SqlExpr("''")
         _inject_kind_concept_columns(node.table, col_values, columns, record)
         _bind_derived_columns(node, col_values, derived, columns)
+        # #9710 — the stub-completion discriminator rides the record's own
+        # `_stub_completion` payload key (server-managed, stripped from the
+        # props tail by `_RECORD_ONLY_KEYS`) onto a RECORD-ONLY COLUMN so the
+        # cache projection's per-label ON CREATE rule can decide the
+        # creator-only defaults without fabricating them on a node the live
+        # fold leaves bare. Written only when the payload states it, so a later
+        # record that does not re-state the flag cannot clear it.
+        col_values.pop("stub_completion", None)
+        if (record_type == "SourceCreated" and node.table == "source"
+                and isinstance(record.get("_stub_completion"), bool)
+                and "stub_completion" in columns.get("source", frozenset())):
+            # #9710: the marker arm rides the payload's own `_stub_completion`
+            # key on a `SourceCreated` record ONLY (the two stated producers:
+            # `create_source`'s CREATE arm FALSE, the capture completion TRUE).
+            # `DocumentCreated`, `SourceVersioned`, and a non-bool marker stay
+            # NULL — "unknown/other writer" — so the cache rule applies no
+            # divergent `_upsert_source` defaults for them.
+            col_values["stub_completion"] = record["_stub_completion"]
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA
@@ -9538,10 +9924,11 @@ def _declared_mutations(
                     org_id, graph_id, record, source_position, target, registration=True,
                 )
             else:
-                # The ID may name a legacy owner whose stored URL is the
-                # only spelling from which to derive its canonical address.
-                registration.append(_adopt_source_reference(org_id, graph_id, _raw_url))
-                resolved_key = _source_address(org_id, graph_id, _raw_url, document_id=key)
+                # DocumentCreated resolves by its own immutable id, so a
+                # supplied URL belonging to another Source cannot reclassify
+                # that Source onto this document.
+                registration.append(_adopt_source_reference(org_id, graph_id, key))
+                resolved_key = _source_address(org_id, graph_id, key, document_id=key)
             col_values[node.key_column] = resolved_key
         # Preserve explicit canonical addresses. On a legacy row with no
         # address the upsert adopts the normalized registration spelling.
@@ -10339,8 +10726,9 @@ def _identity_evidence(attempted: Any, stored: Any) -> tuple[str, str | None]:
     agreeing coarse key cannot suppress a disagreeing finer one.
 
     Values are BOUNDED (`_ATTRIBUTION_VALUE_LIMIT`): an `id` is caller-chosen
-    (`add_object(..., id=…)`, a source keyed by its URL), and this detail lands
-    on the same log line whose `_record_identity` half bounds the same datum.
+    (`add_object(..., id=…)`, a Source addressed by its URL lookup), and this
+    detail lands on the same log line whose `_record_identity` half bounds the
+    same datum.
     """
     ours, theirs = _identity_pairs(attempted), _identity_pairs(stored)
     if not ours and not theirs:
@@ -10714,7 +11102,10 @@ class ReplayReport:
                 f"record mutations ({len(self.no_effects)} declared no-op)")
 
 
-def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
+_ROLE_POSTURE_MISSING = object()
+
+
+def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[str, Any]:
     """Set the tenant GUC transaction-locally, then VERIFY the whole scope.
 
     Two properties, one place, because a caller that had to remember either
@@ -10728,31 +11119,64 @@ def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
       review cycle 2): a bypassing DSN satisfies every other check and
       evaluated no tenancy predicate at all.
 
+    Returns ``{tenant, bypassing}``. On a REAL driver connection whose
+    non-bypassing role posture was verified before, the role posture query is
+    skipped (Fix 5.1) — but the GUC is STILL set and read back on every
+    transaction, so an autocommit/pooler-dropped setting is refused exactly as
+    before.
+
     Raises :class:`RecordProjectionError` on either, BEFORE a single plan
     statement — or, on the read path, a single row — is touched. A failure here
     is a misconfiguration to refuse, not a degraded mode to continue in.
     """
     cursor.execute(TENANT_GUC_SQL, (org_id,))
-    # One round trip for both halves: the GUC read-back and the role posture.
-    cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
-    row = cursor.fetchone()
-    if not row:
-        raise RecordProjectionError(
-            "the record's scope could not be verified — the read-back returned "
-            "no row, so neither the tenant GUC nor the connecting role's "
-            "posture could be read. An unverifiable role is not a verified "
-            "one: refusing rather than assuming the connection is "
-            "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
-            "#7879, and #9600 review cycle 2)")
-    # The row is positional on a plain cursor and mapping-shaped on a
-    # `RealDict` one — `read_record_view` advertises both shapes (its `_rows()`
-    # handles `Mapping`), so unpacking this by index alone would raise
-    # `KeyError: 0` on the read door before its first SELECT. Both columns are
-    # aliased (`tenant`, `bypassing`) so the mapping form is readable.
-    if isinstance(row, Mapping):
-        applied, bypassing = row["tenant"], row["bypassing"]
+    raw = _raw_connection(conn) if conn is not None else None
+    cacheable = raw is not None and _posture_cache_eligible(raw)
+    cached: Any = _ROLE_POSTURE_MISSING
+    if cacheable:
+        with _ROLE_POSTURE_CACHE_LOCK:
+            cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
+    if cached is not _ROLE_POSTURE_MISSING:
+        # Warm real connection: verify the GUC, reuse posture.
+        cursor.execute(TENANT_SCOPE_VERIFY_SQL)
+        row = cursor.fetchone()
+        if not row:
+            raise RecordProjectionError(
+                "the record's scope could not be verified — the read-back returned "
+                "no row, so the tenant GUC could not be read. Refusing rather "
+                "than assuming the connection is scoped (RLS is the record's "
+                "tenancy boundary, R6 / epic #7879, #9600 review cycle 1)")
+        if isinstance(row, Mapping):
+            applied = row.get("tenant")
+        else:
+            applied = row[0] if len(row) > 0 else None
+        bypassing = cached
     else:
-        applied, bypassing = row[0], row[1]
+        # Cold/unknown connection: one round trip for GUC read-back and role
+        # posture together.
+        cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+        row = cursor.fetchone()
+        if not row:
+            raise RecordProjectionError(
+                "the record's scope could not be verified — the read-back returned "
+                "no row, so neither the tenant GUC nor the connecting role's "
+                "posture could be read. An unverifiable role is not a verified "
+                "one: refusing rather than assuming the connection is "
+                "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
+                "#7879, and #9600 review cycle 2)")
+        # The row is positional on a plain cursor and mapping-shaped on a
+        # `RealDict` one — `read_record_view` advertises both shapes (its `_rows()`
+        # handles `Mapping`), so unpacking this by index alone would raise
+        # `KeyError: 0` on the read door before its first SELECT. Both columns are
+        # aliased (`tenant`, `bypassing`) so the mapping form is readable.
+        if isinstance(row, Mapping):
+            applied, bypassing = row["tenant"], row["bypassing"]
+        else:
+            applied = row[0]
+            bypassing = row[1] if len(row) > 1 else None
+        if bypassing is False and cacheable:
+            with _ROLE_POSTURE_CACHE_LOCK:
+                _ROLE_POSTURE_CACHE[raw] = False
     if str(applied) != str(org_id):
         raise RecordProjectionError(
             f"the tenant GUC {TENANT_GUC!r} is {applied!r} after setting it to "
@@ -10778,6 +11202,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str) -> None:
             '(docs/infra-runbook.md -> "The record\'s connecting role"); '
             "refusing rather than applying a replay that cannot be scoped "
             "(#9600 review cycle 2)")
+    return {"tenant": applied, "bypassing": bypassing}
 
 
 def scope_connection(conn: Any, org_id: str) -> Any:
@@ -10798,7 +11223,7 @@ def scope_connection(conn: Any, org_id: str) -> Any:
     Returns the cursor it used, so a caller continues on the same handle.
     """
     cursor = conn.cursor()
-    _apply_tenant_scope(cursor, org_id)
+    _apply_tenant_scope(cursor, org_id, conn=conn)
     return cursor
 
 
@@ -11829,18 +12254,19 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                                 JournalPositionCollision)):
             setattr(exc, PLAN_BUILD_PHASE_ATTR, True)
         raise
-    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, before any
-    # statement: the allocator's "allocation order = commit order" is a READ
-    # COMMITTED property, and under REPEATABLE READ/SERIALIZABLE the counter's
-    # blocked UPDATE raises 40001 with no retry on this path. Reading
-    # `transaction_isolation` anywhere else would answer about a DIFFERENT
-    # transaction than the one about to allocate.
+    # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, BEFORE the
+    # tenant scope (the order is pinned: an isolation refusal must not first
+    # execute set_config/pg_roles), and before any PLAN statement: the
+    # allocator's "allocation order = commit order" is a READ COMMITTED
+    # property, and under REPEATABLE READ/SERIALIZABLE the counter's blocked
+    # UPDATE raises 40001 with no retry on this path.
     if allocate:
         ra.require_read_committed(conn)
     # The tenant, before anything it scopes. NOT part of `plan`: the plan stays
     # the pure journal→record declaration, and this statement is the session
     # context the plan is applied in — plus the role gate that decides whether
-    # the context can mean anything at all.
+    # the context can mean anything at all. Installed through the one public
+    # `scope_connection` seam so both record doors share it (#9600).
     cursor = scope_connection(conn, org_id)
     # ⛔ AN ENUMERATED REPLAY ASKS FIRST WHETHER THE COUNTER HAS ALREADY ISSUED
     # THIS GRAPH'S POSITIONS (#9190). `position=False` writes no position row and
@@ -11998,6 +12424,52 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         session.persisted = True
                         break
     return report
+
+
+def apply_skos_seed_events(
+    events: Sequence[Mapping[str, Any]], conn: Any, *,
+    org_id: str = "", graph_id: str = "",
+) -> int:
+    """Apply a SKOS seed event list, batched per table (#13722).
+
+    The seed path emits hundreds of deterministic scheme/concept/link events in
+    one transaction; replaying them as one statement per event cost ~500 round
+    trips and held the write path's lock for ~29 s p50 under an RPC convoy. The
+    three seed event types are instead emitted as per-table ``unnest(...)``
+    ``INSERT ... ON CONFLICT DO UPDATE`` statements (:func:`skos_seed_statements`),
+    which preserves the single-record semantics while collapsing the round trips.
+
+    Any event list containing another type falls back to the per-event
+    :func:`replay` unchanged, so arbitrary SKOS mutation streams keep their exact
+    ordering and semantics. This function neither commits nor rolls back — the
+    caller owns the transaction, exactly like :func:`replay`.
+    """
+    event_list = list(events)
+    if not event_list:
+        return 0
+    statements = skos_seed_statements(
+        event_list, org_id=org_id, graph_id=graph_id)
+    if statements is None:
+        replay(event_list, conn, org_id=org_id, graph_id=graph_id, position=False)
+        return len(event_list)
+    cursor = scope_connection(conn, org_id)
+    try:
+        total = len(statements)
+        for index, statement in enumerate(statements, start=1):
+            try:
+                cursor.execute(statement.sql, statement.params)
+            except Exception as exc:
+                raise RecordStatementError(
+                    _failure_line(
+                        _statement_attribution(statement, index, total),
+                        _driver_fault(exc),
+                    )
+                ) from exc
+    finally:
+        close = getattr(cursor, "close", None)
+        if callable(close):
+            close()
+    return len(event_list)
 
 
 #: Distinguishes the journal-position write from the record's own mutations,

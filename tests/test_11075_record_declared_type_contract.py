@@ -343,6 +343,14 @@ def _corpus() -> list[dict[str, Any]]:
         {**RAW_SEARCH_KEYS_RECORD, "ts": stamp,
          "point": {**RAW_SEARCH_KEYS_RECORD["point"],
                    "searchKeys": list(RAW_SEARCH_KEYS)}},
+        # #9710: the capture stub-completion discriminator — a producer payload
+        # key (`sdk._materialize_session_source` emits `_stub_completion=True`)
+        # that the record now stores on the record-only
+        # `source.stub_completion` column so the cache's per-label ON CREATE
+        # rule can decide the creator-only defaults from the row.
+        {"type": "SourceCreated", "ts": stamp, "id": "src-11075",
+         "url": "session:s-11075", "sourceKind": "agentSession",
+         "_stub_completion": True},
     ]
 
 
@@ -906,6 +914,28 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "concept.node_label",          # database DEFAULT 'Concept'
     "concept.created_at",          # database DEFAULT now()
     "concept.embedding_vec",       # GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED
+    # ── capture_intake (#14712) ─────────────────────────────────────
+    # The durable capture-intake queue row, written by a SECOND writer of record
+    # columns (`capture_intake.RecordIntakeStore`) rather than by the
+    # journal->record fold, so the replay corpus never binds a value to any of
+    # them. Named here (the closure requires every declared column to be judged,
+    # an expression, or named) rather than exempted from the record schema.
+    "capture_intake.org_id",
+    "capture_intake.graph_id",
+    "capture_intake.item_id",
+    "capture_intake.graph",
+    "capture_intake.session_id",
+    "capture_intake.staged_path",
+    "capture_intake.content_sha256",
+    "capture_intake.enqueued_at",
+    "capture_intake.attempts",
+    "capture_intake.state",
+    "capture_intake.last_error",
+    "capture_intake.failed_at",
+    "capture_intake.rearms",
+    "capture_intake.claimed_at",
+    "capture_intake.next_attempt_at",
+    "capture_intake.last_rearmed_at",
 })
 
 

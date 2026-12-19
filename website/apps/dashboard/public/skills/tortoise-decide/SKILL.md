@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
 summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_rank_options. Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
-updated: 2026-12-11
+updated: 2026-12-18
 allowed-tools: read write bash grep
 ---
 
@@ -59,13 +59,9 @@ it — and `basis["kind"]` says the number came from a scenario read. So
 `basis["node"] == "scenario-committed"` means the number IS this graph's COMMITTED
 belief, not a what-if, and must never be presented to the user as a scenario result).
 
-## The 8-step workflow (the ORDER the loop must go in)
+## Workflow overview
 
-⛔ This list is the conceptual order; the **Execution** section below is the
-operational sequence and its numbering does NOT line up with this one (this
-list's step 4 "Connect criteria → options" is Execution step 5, and this list's
-step 8 "Rank and close" is Execution steps 7–9). Cross-refer by NAME, never by
-number.
+Follow these stages in order (the **Execution** section below breaks the operational MCP calls down step by step):
 
 1. **Refine the decision with the user.** What exactly is being decided? Name it
    — the name is the decision event's identity, so naming it again later reuses
@@ -175,13 +171,13 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    structure audit) consumes a contradiction. Pass the pair that agrees; better,
    name only the meaning and let it resolve both.
 6. **Modulate or rate operators** —
-   - **Relevance modulation (#14936):**
+   - **Relevance modulation:**
      `tortoise_adjust_relationship(id=<operator_id>, reason=<reason_text>, magnitude="slight"|"moderate"|"strong"|"decisive", charge="decrease"|"increase", credibility="high|medium|low")`.
      Formula `w_eff = w * m` (neutral `1.0`), attenuated by the reason's own EP
      confidence:
      - `charge="decrease"`: `slight` ×0.80 · `moderate` ×0.625 · `strong` ×0.50 · `decisive` ×0.10
      - `charge="increase"`: `slight` ×1.25 · `moderate` ×1.60 · `strong` ×2.00 (`decisive` is refused on `increase`)
-   - **Operator rating (SUPPORT, #6151):**
+   - **Operator rating (SUPPORT):**
      `tortoise_adjust_relationship(id=<operator_id>, bias=..., precision=..., consistency=..., directness=...)`
      (all four required; bounded multiplier `0.5`–`2.0`, neutral `1.0`; `bias` is inverted).
 7. **Rank read-only** — `tortoise_rank_options(decision=<decision_id>)` →
@@ -198,7 +194,7 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
 
 ### Output contract
 
-```
+```text
 Decision: <name> (<decision_id>)
 Options ranked by EP scenario confidence (read-only):
   1. <option_name> (<option_id>) — <confidence> (basis: <basis.kind>/<basis.node>) — top reasons: <edges>

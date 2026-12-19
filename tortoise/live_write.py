@@ -1120,13 +1120,17 @@ def replay_seed_events(
 
     Routed through :mod:`tortoise.live_write` so ``tortoise/live_write.py`` and
     ``tortoise/sdk.py`` remain the sole shipped callers of the record write seam
-    (#13331 / ``tools/record_wiring_check.py``), with literal ``position=False``
-    because taxonomy seeding emits no journal ordinal (#9190).
+    (#13331 / ``tools/record_wiring_check.py``). Taxonomy seeding emits no
+    journal ordinal (#9190), so the batched seed path
+    (:func:`record_projection.apply_skos_seed_events`) never writes a position
+    row; event lists containing anything beyond the three seed event types fall
+    back to ``replay(..., position=False)``.
     """
-    from .record_projection import replay
+    from .record_projection import apply_skos_seed_events
 
-    replay(events, record_conn, org_id=org_id, graph_id=graph_id, position=False)
-    return len(events)
+    return apply_skos_seed_events(
+        events, record_conn, org_id=org_id, graph_id=graph_id,
+    )
 
 
 def raise_write_not_landed(point_id: str, graph: str | None,

@@ -26,7 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import probe_extractor as pe  # noqa: E402, RUF100
 
-from tortoise.pack_registry import CANONICAL_OBJECT_KINDS
+from tortoise.pack_registry import (
+    CANONICAL_OBJECT_KINDS,
+    CORE_ADDITIONAL_OBJECT_KINDS,
+)
 
 TANDEM_APPEND = """
 REMINDER - EXTRACTION AND RELATIONS IN TANDEM (the most important rule):
@@ -202,7 +205,9 @@ EVK = {"decision", "occurrence", "deployment", "review", "extraction",
 # was scored as in-vocabulary. Guarded by
 # `tests/test_kind_vocabulary_consistency.py`
 # ::test_calibration_harness_core_vocabulary_is_the_canonical_set.
-CORE_VOCAB = {f"core:{k}" for k in CANONICAL_OBJECT_KINDS}
+CORE_VOCAB = {
+    f"core:{k}" for k in CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+}
 # The pack half is hand-typed, and the same false green applies one axis over (#15643):
 # `product-strategy:architecture` was retired by the owner ruling while this set still carried it
 # and neither replacement — so an extractor correctly emitting `component`/`interface` (the two
@@ -238,15 +243,17 @@ VOCAB = CORE_VOCAB | {
          "product-strategy:customerProblem",
          "product-strategy:jobToBeDone", "product-strategy:useCase",
          "product-strategy:userJourney", "product-strategy:valueProposition",
-         "product-strategy:workflow",
+         "product-strategy:workflow", "product-strategy:planningCycle",
          "dev:epic", "dev:issue", "dev:code", "dev:api", "dev:database",
          "dev:software", "dev:infrastructure", "dev:architectureDoc",
-         "dev:bug", "dev:incident", "dev:pullRequest", "dev:risk", "dev:runbook",
+         "dev:bug", "dev:incident", "dev:pullRequest", "dev:runbook",
          "dev:technicalDebt", "dev:theme",
-         "dev:doraMetric", "marketing:campaign", "marketing:content",
-         "marketing:channel", "marketing:audience", "marketing:keyword",
-         "marketing:competitorContent", "marketing:contentBrief",
-         "marketing:contentPerformance", "pm:issue", "pm:sprint",
+         "finance:revenueStream", "gtm:deal", "gtm:icp",
+         "dev:doraMetric", "marketing:audience", "marketing:brandGuide",
+         "marketing:campaign", "marketing:channel", "marketing:competitorContent",
+         "marketing:content", "marketing:contentBrief", "marketing:contentCalendar",
+         "marketing:contentPerformance", "marketing:keyword",
+         "marketing:performanceReport", "pm:issue", "pm:sprint",
          "pm:kanbanBoard", "pm:card", "pm:estimate", "pm:retrospective"}
 
 

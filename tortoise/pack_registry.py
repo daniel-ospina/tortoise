@@ -249,9 +249,20 @@ CANONICAL_KINDS = {
 # Alias of VALID_ENTITY_TYPES (review P2, PR #978) — one source of truth.
 CORE_ENTITY_TYPES = VALID_ENTITY_TYPES
 
+#: Additional core:objectTypes SKOS concepts seeded alongside the §5 object
+#: vocabulary (docs/ONTOLOGY.md "Additional core:objectTypes SKOS concepts").
+#: `core:budget` is preserved in Core by the Track C #3/#4 decision; `core:risk`
+#: is promoted from the dev pack (#16871) with `dev:risk` as a read alias. They
+#: are core-owned kinds for pack-reference resolution and read expansion even
+#: though the §5 fenced object block does not list them. `docs/ONTOLOGY.md` is
+#: owner-gated and still names only `core:budget` there / describes `dev:risk` as
+#: live; the doc update is tracked in #16881.
+CORE_ADDITIONAL_OBJECT_KINDS = frozenset({"budget", "risk"})
+
 # Everything a bare kind reference may resolve to without a namespace.
 CORE_KINDS = (
-    CANONICAL_OBJECT_KINDS | CANONICAL_EVENT_KINDS | CANONICAL_POINT_KINDS
+    CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+    | CANONICAL_EVENT_KINDS | CANONICAL_POINT_KINDS
     | CANONICAL_DOCUMENT_KINDS | CANONICAL_ACTION_KINDS | CORE_ENTITY_TYPES
 )
 
@@ -622,6 +633,13 @@ LEGACY_KIND_ALIASES: dict[str, tuple[str, ...]] = {
     # NARROWER through one spelling.
     "rule": ("agent-ops:rule",),
     "core:rule": ("agent-ops:rule",),
+    # #16871 (Track C) — `risk` is promoted to a core:objectTypes concept directly
+    # under core:Object, and `dev:risk` is retired into it as a read alias. Both
+    # current spellings carry the retired spelling, for the same load-bearing
+    # reason as `rule` above: a stored `dev:risk` row must stay readable from
+    # either core spelling, and the two core spellings must answer equally wide.
+    "risk": ("dev:risk",),
+    "core:risk": ("dev:risk",),
 }
 
 # kindDefs value keys (R6 §3.1/§3.5)
@@ -732,6 +750,7 @@ def registered_source_types() -> frozenset[str]:
 # reserved — a namespace is a lowercase word, a different question).
 KIND_OWNER_AXES: dict[str, frozenset[str]] = {
     **CANONICAL_KINDS,
+    "objectKinds": CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS,
     "actionKinds": CANONICAL_ACTION_KINDS,
 }
 
@@ -2607,7 +2626,9 @@ def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
         else {}
     )
 
-    canonical_object_parents = CANONICAL_OBJECT_KINDS
+    canonical_object_parents = (
+        CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+    )
 
     for _ks, _raw_slug, full_slug, scheme_slug, scheme_role, item in _iter_concepts_entries(
         raw_concepts, ns
@@ -4066,19 +4087,22 @@ class PackRegistry:
                 # The isinstance guard keeps a malformed manifest value (list,
                 # int) on the shape-error path instead of raising TypeError out
                 # of `_validate` (which surfaced as an opaque dropped-pack error).
+                core_object_parents = (
+                    CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+                )
                 if (not isinstance(parent, str) or not parent
                         or (not parent[0].isupper()
-                            and parent not in CANONICAL_OBJECT_KINDS)):
+                            and parent not in core_object_parents)):
                     errors.append(
                         f"subclassOf: parent kind '{parent}' must be PascalCase "
                         f"or a canonical lowercase object kind "
-                        f"(e.g. {', '.join(sorted(CANONICAL_OBJECT_KINDS))})"
+                        f"(e.g. {', '.join(sorted(core_object_parents))})"
                     )
                 # Check parent exists in core object kinds or core concepts.
                 # isinstance guard: a non-string parent already failed the shape
                 # check above — the frozenset membership test would otherwise
                 # raise TypeError for an unhashable value (e.g. a list).
-                core_parents = CANONICAL_OBJECT_KINDS | CORE_ENTITY_TYPES
+                core_parents = core_object_parents | CORE_ENTITY_TYPES
                 if isinstance(parent, str) and parent not in core_parents:
                     errors.append(
                         f"subclassOf: parent kind '{parent}' not found in core "
@@ -5704,6 +5728,7 @@ class PackRegistry:
             all_canonical.extend(kind_set)
         all_canonical.extend(CORE_ENTITY_TYPES)
         all_canonical.extend(["budget", "spec"])
+        all_canonical.extend(sorted(CORE_ADDITIONAL_OBJECT_KINDS))
         for parent in all_canonical:
             if parent not in expansions:
                 expansions[parent] = [parent]

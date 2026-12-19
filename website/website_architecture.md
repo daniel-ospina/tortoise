@@ -254,14 +254,14 @@ Dashboard surface: **Upgrade CTA** (per-tier `checkout_price_id`) + **Manage
 billing** (portal) on the overview/keys tabs (#310 Task 9). Tiers and limits
 are canonical in `product/pricing.json`:
 
-| Tier | $/mo | Graphs | Users | API keys | Write ops/mo |
+| Tier | $/mo (annual / monthly) | Graphs | Collaborators | API keys | Ingest / Store / Accelerated recall |
 | --- | --- | --- | --- | --- | --- |
-| Free | 0 | 1 | 1 | 2 | 10k |
-| Solo | 9 | 2 | 1 | 5 | 10k |
-| Builder | 25 | ∞ | 2 | 10 | 50k |
-| Team | 149 | ∞ | ∞ | 20 | 200k |
+| Free | $0 | 1 | 1 | 2 | 500k starter / 250 MB / Shared |
+| Solo | $15 / $19 | 2 | 1 | 5 | 2.5M / 1 GB / 75 MB |
+| Builder (`pro`) | $20 / $25 | ∞ | 2 | ∞ | 3.5M / 1.25 GB / 100 MB |
+| Team | $119 / $149 | ∞ | ∞ | ∞ | 20M / 7.5 GB / 600 MB |
 
-Overage: $5 per additional 10k write ops (Builder + Team). Billing is **per team**,
+Extra capacity (prepaid balance + optional spend caps): Ingest `$1.50 / 1M tokens` · Store `$0.50 / GB-mo` · Accelerated recall `$100 / GB-mo`. Billing is **per team**,
 not per seat (#310/#432).
 
 ---

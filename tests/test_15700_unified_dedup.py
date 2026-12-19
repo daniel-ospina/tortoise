@@ -153,7 +153,9 @@ def test_the_adjudicators_prior_id_is_validated_against_the_guard_clean_set():
                   pid="pt_clean")
     refused = _prior("the ingest queue is missing 5 backpressure controls",
                      pid="pt_refused")
-    candidate = {"content": "the ingest queue lacks backpressure control entirely"}
+    # Below the lexical NOOP band so the adjudicator rung is actually reached
+    # (the old candidate folded deterministically at rung 3a after #14691).
+    candidate = {"content": "the ingest pipeline lacks flow regulation entirely"}
     # Precondition: the guard really does refuse the second prior, so the
     # refused-id leg is not testing a prior that was clean all along.
     assert svc.hard_never_across_difference(

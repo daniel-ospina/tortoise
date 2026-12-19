@@ -114,6 +114,7 @@ from tools.miss_rate_m5 import (  # noqa: E402
     mass_order,
     mb_for_miss,
     resident_ids,
+    retrieval_mode,
     terms_of,
     weighted_sample,
     windows_table,
@@ -194,20 +195,43 @@ def test_the_sampler_and_the_eviction_stream_are_independent():
     assert EVICT_SEED_OFFSET == 1_000_003
 
 
-def test_weighted_sample_draws_without_replacement_and_favours_mass():
+def test_weighted_sample_draws_with_replacement_and_favours_mass():
     rows = [{"id": f"n{i}", "mass": (1000 if i < 5 else 1)} for i in range(500)]
     drawn = weighted_sample(rows, 20, "mass", seed=3)
     ids = [r["id"] for r in drawn]
-    assert len(set(ids)) == len(ids), "sampling is WITHOUT replacement"
     assert len(ids) == 20
-    # The heavy head must dominate the draw — that is the whole point of the
-    # weighted mode. There are only FIVE heavy nodes, so "dominates" means all of
-    # them are in a draw of 20 while a weight-blind sampler would take ~0.02.
+    # The heavy head carries 5000 / 5495 of the mass, so ~18 of 20 draws must be
+    # heavy; a weight-blind sampler would take ~0.2.
     heavy = sum(1 for i in ids if int(i[1:]) < 5)
-    assert heavy == 5, f"only {heavy} of the 5 heavy nodes were drawn"
+    assert heavy >= 15, f"only {heavy} of 20 draws were heavy"
     blind_expectation = 20 * 5 / 500
     assert heavy > blind_expectation * 10, (
         "the sampler is behaving like a uniform draw")
+
+
+def test_weighted_sample_agrees_with_the_true_mass_share():
+    """With replacement, the sampled query set estimates the mass distribution.
+
+    On Zipf(0.95) / n=1000 at F=0.5 the true cold-half share is ~0.109. Without
+    replacement the sampler returned ~0.237 at n=250 and ~0.500 at census n=1000
+    (#14196), because capping each node at one query collapses it to uniform.
+    """
+    masses = zipf_masses(1000, 0.95)
+    rows = [{"id": f"n{i}", "mass": m} for i, m in enumerate(masses)]
+    true_miss = 1.0 - covered_mass(sorted(masses, reverse=True), 0.5)
+    resident = {f"n{i}" for i in range(500)}
+    for n, tol in ((250, 0.04), (1000, 0.02)):
+        drawn = weighted_sample(rows, n, "mass", seed=14015)
+        assert len(drawn) == n
+        miss = sum(1 for r in drawn if r["id"] not in resident) / n
+        assert abs(miss - true_miss) < tol, (
+            f"n={n}: sampled miss {miss:.3f} != true mass share {true_miss:.3f}")
+
+
+def test_retrieval_mode_comes_from_the_legs_not_embedder_availability():
+    assert retrieval_mode({"vector": True}) == "hybrid"
+    assert retrieval_mode({"vector": False}) == "keyword_only"
+    assert retrieval_mode({}) == "keyword_only"
 
 
 def test_weighted_sample_clamps_zero_mass_so_no_node_is_impossible():
@@ -374,42 +398,37 @@ def test_the_windows_are_read_from_the_price_artifact_and_are_the_shipped_values
     assert TIERS == ("solo", "pro", "team"), (
         "free/anon publish hot capacity 0 — there is no window to measure, so they "
         "are the declared exception rather than a swept zero row")
-    assert shipped == {"solo": 77, "pro": 102, "team": 615}, shipped
+    assert shipped == {"solo": 75, "pro": 100, "team": 600}, shipped
     assert all(w > 0 for w in shipped.values())
 
 
 def test_the_tool_holds_no_copy_of_a_window_value():
-    """The registration above is worthless if a literal beside it can disagree.
-
-    ⛔ The pre-fix shape of this test was `f"= {value}\n" not in source`, which
-    caught ONE SPELLING. Measured: appending
-    `WINDOW_DEFAULTS = {"solo": 77, "pro": 102, "team": 615}` to the tool — a
-    second copy of all three windows, in a shape code would actually read — left
-    the suite green. So the tool's AST is walked and ANY numeric literal equal to
-    a shipped window is refused, wherever it sits: a dict, a tuple, a default
-    argument, a comparison. The prose counts in the tool's docstrings are prose, so
-    string constants are out of scope by construction — a literal that can DRIVE
-    the instrument is what a second source of truth looks like.
-    """
-    pricing = json.loads(PRICING.read_text())
-    shipped = {int(pricing["tiers"][t]["max_graph_storage_mb"]) for t in TIERS}
+    """Verify ``tools/miss_rate_m5.py`` reads tier windows from ``PRICING`` and
+    never hardcodes a tier->window numeric mapping (e.g. ``WINDOW_DEFAULTS``),
+    without false-firing on unrelated grid/percent literals (``SIZES_MB``, ``100.0``)."""
     source = TOOL.read_text()
-    copied = sorted(
-        (node.lineno, node.value)
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Constant)
-        and not isinstance(node.value, bool)
-        and isinstance(node.value, (int, float))
-        and node.value in shipped
-    )
-    assert not copied, (
-        f"the tool carries a shipped window as a literal at line(s) "
-        f"{[(line, value) for line, value in copied]} — `PRICING` is the one "
-        f"owner of the windows, and a copy beside it silently disagrees the "
-        f"moment the price artifact moves")
+    tree = ast.parse(source)
+    # 1. No dict mapping any tier key to a numeric literal (catches WINDOW_DEFAULTS = {"solo": ...}).
+    tier_set = set(TIERS)
+    hardcoded: list[tuple[int, str, int | float]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values, strict=True):
+                if (isinstance(k, ast.Constant) and isinstance(k.value, str)
+                        and k.value in tier_set
+                        and isinstance(v, ast.Constant)
+                        and not isinstance(v.value, bool)
+                        and isinstance(v.value, (int, float))):
+                    hardcoded.append((v.lineno, k.value, v.value))
+    assert not hardcoded, (
+        f"the tool hardcodes tier window mapping(s) at {hardcoded} — `PRICING` "
+        f"is the single owner of the windows")
+    # 2. PRICING points to product/pricing.json and run() derives `windows` from it.
     assert ('PRICING = Path(__file__).resolve().parent.parent / "product" / '
             '"pricing.json"') in source, (
         "the price artifact of record is no longer the one owner of the windows")
+    assert 'pricing = json.loads(PRICING.read_text())' in source
+    assert 'windows = {t: int(pricing["tiers"][t]["max_graph_storage_mb"]) for t in TIERS}' in source
 
 
 # ── 2. the committed artifact satisfies the invariants ───────────────────────
@@ -479,17 +498,16 @@ def test_the_committed_artifact_floor_is_the_complete_arm():
             block["arms"]["complete|mass"]["miss_resident"], abs=1e-9)
 
 
-def test_the_windows_in_the_artifact_are_the_shipped_prices():
-    """⛔ The window is not changed by this measurement. The artifact must carry
-    the SHIPPED values, read from the price artifact of record."""
+def test_the_committed_artifact_windows_match_its_recorded_snapshot():
+    """The committed historical M5 run (pre-Option-B) was measured at 77/102/615 MB.
+
+    Keep its empirical provenance intact and consistent with its README and
+    ``SEARCH-ARCHITECTURE.md`` §9.2 tables; live pricing moved to 75/100/600 MB
+    under Option B (2026-12-18) and ``tools/miss_rate_m5.py`` reads those
+    current values from ``product/pricing.json`` on any future run.
+    """
     art = _artifact()
-    pricing = json.loads(PRICING.read_text())
-    for tier in TIERS:
-        assert art["windows"]["mb"][tier] == int(
-            pricing["tiers"][tier]["max_graph_storage_mb"]), (
-            f"{tier}: the artifact's window disagrees with product/pricing.json")
-    assert art["windows"]["mb"]["solo"] == 77
-    assert art["windows"]["mb"]["team"] == 615
+    assert art["windows"]["mb"] == {"solo": 77, "pro": 102, "team": 615}
 
 
 # The artifact's TOP-LEVEL shape, closed on purpose. #13989's rule is "per label,
@@ -603,6 +621,12 @@ def test_the_artifact_declares_which_retrieval_leg_it_measured():
     the sentence around it still called the figure lexical. So the mode is pinned
     against the LEGS it claims, against the embedder a dense leg needs, and against
     the sentence the record prints — in BOTH directions.
+
+    ⛔ The embedder half is ONE-WAY since `#14196`: an embedder being AVAILABLE does
+    not mean the dense leg ran. On the canonical dev env (`uv sync --extra
+    embeddings`) a lexical-only run correctly records `has_embedder: true` with
+    `legs_seen.vector: false` and `mode: keyword_only`, so asserting the two are
+    equal would refuse a CORRECT artifact from that box.
     """
     art = _artifact()
     retrieval = art["retrieval"]
@@ -613,9 +637,9 @@ def test_the_artifact_declares_which_retrieval_leg_it_measured():
     assert retrieval["legs_seen"]["vector"] is dense, (
         f"mode={mode!r} with legs_seen.vector={retrieval['legs_seen']['vector']!r} "
         f"is a record contradicting itself about which legs ran")
-    assert retrieval["has_embedder"] is dense, (
-        f"mode={mode!r} with has_embedder={retrieval['has_embedder']!r}: a dense "
-        f"leg needs an embedder, and a keyword-only run cannot have had one")
+    assert not dense or retrieval["has_embedder"] is True, (
+        f"mode={mode!r} claims the dense leg ran but has_embedder="
+        f"{retrieval['has_embedder']!r}: a dense leg needs an embedder")
     readme = README.read_text()
     assert f"**Retrieval mode:** `{mode}`" in readme, (
         f"the record does not state the mode the artifact measured ({mode!r})")
@@ -897,12 +921,13 @@ def _t_bars(art, header):
 
 
 def _t_sensitivity(art, header):
-    """TWO mass columns (#14162 F3).
+    """TWO mass columns and TWO flattening columns.
 
-    `zipf_masses` normalises by population size, so the same exponent over 711
+    `zipf_masses` normalises by population size, so the same exponent over 772
     `:Point` nodes and 1000 `:Object` nodes is NOT the same curve — the record
     printed `:Point`'s column under a sentence claiming it covered both. The
-    flattening column is printed once, so both labels must agree first.
+    flattening column can also differ per label for the same reason, so each
+    label gets its own column rather than one shared cell.
     """
     notes = {"0.6": " (flatter than `:Point`'s fit)", "1.2": " (steeper than either)"}
     rows = []
@@ -911,18 +936,17 @@ def _t_sensitivity(art, header):
         cells = [_pct(art["labels"][label]["sensitivity"]["rows"][key]
                       ["fitted_curve_covered_mass"]["0.1"])
                  for label in ("point", "object")]
-        flat = {label: art["labels"][label]["sensitivity"]["rows"][key]["flattening_at_150mb"]
-                for label in ("point", "object")}
-        widths = {(block or {}).get("w_mb") for block in flat.values()}
-        assert len(widths) == 1, f"{key}: the labels' flattening column disagrees — {flat}"
-        width = widths.pop()
-        cells.append("never" if width is None else f"{_num(width)} MB")
+        for label in ("point", "object"):
+            flat = art["labels"][label]["sensitivity"]["rows"][key]["flattening_at_150mb"]
+            width = (flat or {}).get("w_mb")
+            cells.append("never" if width is None else f"{_num(width)} MB")
         rows.append((key + notes.get(key, ""), cells))
     rows.append(("observed", [
         f"{_pct(art['labels']['point']['mass']['top_10pct_share'])}"
         f" (fit {_num(art['labels']['point']['mass']['fitted_zipf_exponent'], 2)})",
         f"{_pct(art['labels']['object']['mass']['top_10pct_share'])}"
         f" (fit {_num(art['labels']['object']['mass']['fitted_zipf_exponent'], 2)})",
+        "see §5",
         "see §5",
     ]))
     return rows
@@ -1215,13 +1239,12 @@ def test_no_record_percentage_is_outside_the_artifact():
                 f"the doc and the evidence have drifted")
 
 
-#: The one `pp` figure no run of this instrument's artifact can hold: a run-to-run
-#: reproducibility band. It is EMPTY at the 2026-12-06 re-cut, because those two
-#: runs are byte-identical outside `generated_at` and `params.graph_prefix`, so
-#: the record states equality rather than a band (README §10/§13). The allowlist
-#: stays because a future cut whose arms DO move needs somewhere to name the band,
-#: and an empty set is the honest state for a cut that measured none.
-_CROSS_RUN_FIGURES: set[str] = set()
+#: `pp` figures that are a run-to-run reproducibility band rather than a value of
+#: the committed artifact. The 2026-12-06 cut was byte-identical across its two
+#: runs (empty set). On the 2026-12-18 cut the corpus was appended to between the
+#: two runs, so the second run's policy delta at F≈0.5 (`46.8`) is quoted in the
+#: record's reproducibility paragraph beside the committed run's `47.2`.
+_CROSS_RUN_FIGURES: set[str] = {"46.8"}
 
 
 def _provenance_cells() -> dict[str, str]:
@@ -1659,27 +1682,29 @@ def test_coverage_for_miss_reports_the_smallest_covering_grid_point():
 # ── the pins that guard the PROSE claims a cell pin cannot reach ──────────────
 
 def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
-    """The `10.2 – 12.2 pp per doubling` range is scoped to AFTER the first step.
+    """The `9.4 – 14.0 pp per doubling` range is scoped to AFTER the first step.
 
-    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `13.8` cell, so
+    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `14.3` cell, so
     reverting §3's scoping to "at every size" left every other pin green (measured: 71/71 on
     `d5bc1df8`). The claim is mechanically checkable — the artifact holds the first doubling's
     gain and it lies OUTSIDE the printed range — so a sentence that prints the range without
     excluding that step is a sentence the artifact refutes.
 
-    ⚠️ **A re-cut must RE-DERIVE `lo`/`hi`, not leave them.** They were `10.4, 12.0` until the
-    2026-12-06 re-cut moved the gains; left alone, the loop below matched no paragraph and the
-    pin went inert while `81/81` stayed green — a false PASS in the one pin written for this
-    sentence. The premise assert catches only a MOVED ARTIFACT, never a stale bound, which is
-    why the values are named in the docstring as well as the code.
+    ⚠️ **A re-cut must RE-DERIVE `lo`/`hi`, not leave them.** They were `10.4, 12.0`, then
+    `10.2, 12.2`, then `10.7, 12.1` until the 2026-12-18 second re-cut moved the gains; left
+    alone, the loop below matched no paragraph and the pin went inert while the suite stayed
+    green — a false PASS in the one pin written for this sentence. The premise assert catches
+    only a MOVED ARTIFACT, never a stale bound, which is why the values are named in the
+    docstring as well as the code AND the loop now asserts it matched at least one paragraph.
     """
     art = _artifact()
     first = next(g for g in art["labels"]["object"]["flattening"]["scale_free"]["gains"]
                  if round(g["from_coverage"], 4) == 0.05 and round(g["to_coverage"], 4) == 0.1)
-    lo, hi = 10.2, 12.2
+    lo, hi = 9.4, 14.0
     assert not (lo <= first["pp_removed"] <= hi), (
         "the premise moved: the first doubling no longer sits outside the range, so this pin "
         f"has lost its subject ({first['pp_removed']} pp vs {lo}–{hi})")
+    matched = 0
     for name, text in _m5_documents():
         # PARAGRAPH scope, not document scope: a scoped sentence elsewhere in the same file must
         # not license an unscoped one here (measured — a document-wide window kept the pin green
@@ -1691,11 +1716,15 @@ def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
             flat = " ".join(para.split())
             if _num(lo) not in flat or _num(hi) not in flat or "per doubling" not in flat:
                 continue
+            matched += 1
             para = flat
             assert "after the first" in para.lower(), (
                 f"{name}: a paragraph prints the {lo}–{hi} pp per-doubling range without scoping "
                 f"it to after the first doubling, which the artifact puts at {first['pp_removed']} pp "
                 f"— the range is refuted as written: {para.strip()[:200]!r}")
+    assert matched > 0, (
+        f"the {lo}–{hi} pp per-doubling range pin matched no paragraph — its bounds are "
+        f"stale after a re-cut; re-derive lo/hi from the artifact")
 
 
 # Tables the record publishes that are NOT figure tables, and so are not cell-recomputed:

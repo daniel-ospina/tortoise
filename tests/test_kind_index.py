@@ -101,12 +101,10 @@ class TestKindIndexBuild:
         # `dev:risk` used to be the absence example here. #15683 (owner ruling
         # 2026-12-09) moved it pointKind → objectKind for the same reason #7848
         # moved `requirement`: it is a hazard that is MANAGED, not a belief that
-        # is weighed (likelihood is the EP confidence, not a field). So it is
-        # CLASSIFIABLE now — a risk can be linked (ownedBy, causes→incident, the
-        # requirement it threatens) instead of sitting inert. While it was a
-        # pointKind it was never offered at all: extraction's points section is
-        # `statement` only, so nothing could emit or read it.
-        assert spec["dev:risk"]["section"] == "objects"
+        # is weighed (likelihood is the EP confidence, not a field). #16871 then
+        # promoted it to core:risk (dev:risk is a read alias), so the
+        # classifiable core concept is core:risk on the object axis.
+        assert spec["core:risk"]["section"] == "objects"
         # point-only kinds are absent (never classifiable) — pin a kind that
         # still exists on the point axis (`dev:requirement` is no longer a
         # declared point kind: #7848 made `requirement` an Object kind declared

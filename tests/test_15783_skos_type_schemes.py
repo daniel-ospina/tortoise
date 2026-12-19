@@ -101,9 +101,17 @@ def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
     problem_narrower = _narrower_ids(cache, obj, "core:Problem")
     for child in ("dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"):
         assert _cid(obj, child) in problem_narrower
-    for detached in ("dev:incident", "dev:risk"):
-        assert _cid(obj, "core:Object") in _broader_ids(cache, obj, detached)
-        assert _cid(obj, detached) not in problem_narrower
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "dev:incident")
+    assert _cid(obj, "dev:incident") not in problem_narrower
+    # #16871: `risk` is promoted to a core:objectTypes concept directly under
+    # core:Object, and `dev:risk` survives only as a read alias.
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "core:risk")
+    assert _cid(obj, "core:risk") not in problem_narrower
+    assert cache.get_concept(_cid(obj, "dev:risk")) is None
+    assert resolve_kind_concept_id("dev:risk", table="object") == _cid(obj, "core:risk")
+    for risk_label in ("risk", "dev:risk", "threat", "hazard"):
+        hits = cache.resolve_by_label(risk_label, scheme_id=SCHEME_IDS[obj])
+        assert hits and hits[0].id == _cid(obj, "core:risk"), risk_label
 
     # Ruling 2: feature & requirement detached under Object; condition -> requirement;
     # core:rule promoted to core:objectTypes directly under core:Object (RELATED <-> core:standard, #14936)
@@ -362,6 +370,7 @@ def test_pack_registry_uses_concept_cache_for_expansion_and_filters() -> None:
     assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"}.issubset(expanded_problem)
     assert "dev:incident" not in expanded_problem
     assert "dev:risk" not in expanded_problem
+    assert "core:risk" not in expanded_problem
 
     filter_problem = set(reg.read_filter_kinds("Problem"))
     assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"}.issubset(filter_problem)
@@ -1547,6 +1556,7 @@ def test_f6_pack_registry_get_subclasses_matches_skos_rulings() -> None:
     assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"} <= problem_subs
     assert "dev:incident" not in problem_subs
     assert "dev:risk" not in problem_subs
+    assert "core:risk" not in problem_subs
     work_subs = set(reg.get_subclasses("WorkItem"))
     assert {"dev:issue", "dev:pullRequest", "pm:card", "marketing:content", "venture:actionItem"} <= work_subs
     assert "product-strategy:feature" not in work_subs
@@ -1778,8 +1788,8 @@ def test_p2_resolver_strict_scheme_pref_only_and_seeding_degradation(
 def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """Track B: negative-miss cache avoids repeated graph loads; EntityKindSet keys on id;
-    _apply_one PointRevised resolves pointKind directly."""
+    """Track B: negative-miss cache avoids repeated graph loads; EntityKindSet keys on indexed
+    `node_key` (= id); _apply_one PointRevised resolves pointKind directly."""
     from tortoise.concept_cache import ConceptCache
     from tortoise.projection import FalkorProjection, _apply_one, _live_write_scope
 
@@ -1838,7 +1848,7 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
     finally:
         proj.close()
 
-    # 2. EntityKindSet matches Object/Subject on `id` (distinct from `node_key`) and writes relation
+    # 2. EntityKindSet matches Object/Subject on indexed `node_key` (= id) and writes relation
     kcid = _cid("core:objectTypes", "core:budget")
     obj_eks = rp.mutations_for(
         {
@@ -1851,14 +1861,14 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
         graph_id="g1",
     )
     assert any(
-        "UPDATE public.object SET kind_concept_id = %s WHERE org_id = %s AND graph_id = %s AND id = %s"
+        "UPDATE public.object SET kind_concept_id = %s WHERE org_id = %s AND graph_id = %s AND node_key = %s"
         in s.sql
         and s.params == (kcid, "o1", "g1", "obj_stable_id_1")
         for s in obj_eks
     )
     assert any(
         "INSERT INTO public.relation" in s.sql
-        and "FROM (SELECT node_key FROM public.object WHERE org_id = %s AND graph_id = %s AND id = %s) src"
+        and "FROM (SELECT node_key FROM public.object WHERE org_id = %s AND graph_id = %s AND node_key = %s) src"
         in s.sql
         and "obj_stable_id_1" in s.params
         for s in obj_eks
@@ -2074,9 +2084,10 @@ def test_status_fold_owns_state_authoritative_kcid_and_object_kind_forms_scope()
     assert c_idx.pipeline_for("product", kind_concept_id=product_cid) is None
     assert c_idx.owns_state("product", kind_concept_id=colliding_asset_cid) is True
 
-    # _object_kind_forms includes core:budget and omits document genre core:spec
+    # _object_kind_forms includes core:budget/core:risk and omits document genre core:spec
     forms = _object_kind_forms({})
     assert "budget" in forms and "core:budget" in forms
+    assert "risk" in forms and "core:risk" in forms
     assert "spec" not in forms and "core:spec" not in forms
 
 

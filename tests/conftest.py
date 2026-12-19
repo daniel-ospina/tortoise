@@ -1421,17 +1421,36 @@ def provision_test_user():
         # provisional record carries the namespace, which is enough to find and
         # drop those graphs even though no org id was ever returned.
         # ⛔ THE ORG NAME IS GENERATED BEFORE `_org_create` SO IT CAN BE
-        # RECORDED. `_org_create` materialises the org's DEFAULT graph as
-        # `org_<org_name>` — which does NOT start with the fixture's
-        # `test_e2e_<hex>` namespace — so a namespace-only provisional record
-        # could not name it, and a raise after the eager init left it behind
-        # with nothing reporting it (#14858 review 5).
+        # RECORDED. #16812: `_org_create` materialises the org's DEFAULT graph
+        # as the OPAQUE `org_{tid}` (never `org_<org_name>`). Capture the id
+        # `_org_create` mints AT ITS SOURCE (the module's `ulid`) so the
+        # provisional record names `org_{tid}` deterministically — never a
+        # global control-plane diff, which cannot see a raise before the :Graph
+        # row is written and could misattribute a concurrent peer's graph
+        # (#14858 review 5 / #16812 review 2).
+        from unittest.mock import patch as _mock_patch
+
+        from tortoise.sdk import ulid as _real_ulid
+
         _org_name = f"e2e-{os.urandom(4).hex()}"
         record = {"sdk": sdk, "org_id": None, "namespace": _ns,
-                  "graph_name": f"org_{_org_name}", "uri_backed": _uri_backed}
+                  "graph_name": None, "uri_backed": _uri_backed}
         created.append(record)
 
-        team = sdk._org_create(_org_name)
+        _minted_ids: list[str] = []
+
+        def _record_ulid() -> str:
+            val = _real_ulid()
+            _minted_ids.append(val)
+            return val
+
+        with _mock_patch("tortoise.sdk.ulid", _record_ulid):
+            try:
+                team = sdk._org_create(_org_name)
+            except BaseException:
+                if _minted_ids:
+                    record["graph_name"] = f"org_{_minted_ids[-1]}"
+                raise
         # The org exists now, so the record can name it — the teardown can then
         # use the product's own cascade instead of only dropping graphs.
         record["org_id"] = team["id"]

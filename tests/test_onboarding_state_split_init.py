@@ -94,18 +94,19 @@ class TestNodeInit:
         assert "team-named" in _completed(org_id)
 
     def test_sdk_team_create_inits_node(self):
-        """SDK lane (CI-visible): sdk.team_create → node exists in org_{name}."""
+        """SDK lane (CI-visible): sdk._org_create → node exists in its opaque
+        graph namespace org_{id} (#16812; display names never enter namespaces)."""
         import uuid
         name = f"w5sdk{uuid.uuid4().hex[:8]}"
         sdk = TortoiseSDK(namespace="registry")
         team = sdk._org_create(name)
         try:
-            node = onboarding_state.read_onboarding_node(
-                sdk._get_proj().db.select_graph(f"org_{name}"), team["id"])
+            graph = sdk._get_proj().db.select_graph(team["graph_name"])
+            node = onboarding_state.read_onboarding_node(graph, team["id"])
             assert node is not None
             assert node["status"] == "active"
             assert "team-named" in onboarding_state.completed_steps(
-                sdk._get_proj().db.select_graph(f"org_{name}"), team["id"])
+                sdk._get_proj().db.select_graph(team["graph_name"]), team["id"])
         finally:
             sdk.close()
 

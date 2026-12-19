@@ -30,9 +30,8 @@ Increment semantics
 ~~~~~~~~~~~~~~~~~~~
 Each successful **write API call** = 1 write op. We count calls, not nodes
 created — a ``create_point`` that internally creates 1 node and a
-``capture_session`` that creates thousands both count as 1 write op. This
-matches the pricing page's "$5 per additional 10k write ops" — a write op
-is one API call, not one graph element.
+``capture_session`` that creates thousands both count as 1 write op (one
+internal write-op unit per API call, not per graph element).
 
 ⚠️ KNOWN DISCREPANCY — ``write_ops`` is NOT a graph-operation count (#3359)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3058,7 +3057,7 @@ def get_graph_storage_reading(org_id: str) -> dict:
 
 # ── Postgres bytes lane: per-org STORED bytes from what we write (#12762) ────
 #
-# WHY. #11758 made stored data a purchasable dimension ($0.30/GB-month), but the
+# WHY. #11758 made stored data a purchasable dimension ($0.50/GB-month), but the
 # meter did not exist, so ``allowance_gate``'s ``postgres_storage`` dimension was
 # unarmable. #4492 had published the figure at DATABASE grain and recorded that a
 # per-org BYTE number "would be an ALLOCATION, not a measurement" — right about

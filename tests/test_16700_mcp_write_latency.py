@@ -93,7 +93,7 @@ def test_one_request_reads_the_org_row_once_and_invalidates_on_write(monkeypatch
         ops = abuse.SupabaseAbuseStore(fake)._org_field(ORG, "ops_allowance")
         graph_name = sc.org_row_field(fake, ORG, "graph_name")
 
-        assert limits["max_graph_storage_mb"] == 102
+        assert limits["max_graph_storage_mb"] == 100
         assert anchor["subscription_id"] == "sub_16700"
         assert anchor["current_period_start"] == "2026-12-01T00:00:00+00:00"
         assert auto_inject is True
@@ -137,7 +137,7 @@ def test_resolve_api_key_carries_allowance_without_a_second_lookup(monkeypatch):
 
     resolved = sc.resolve_api_key(fake, token)
     assert resolved is not None
-    assert resolved["max_graph_storage_mb"] == 102
+    assert resolved["max_graph_storage_mb"] == 100
     assert resolved[allowance_gate.CARRIED_MARKER_KEY] is True
 
     class _Boom:

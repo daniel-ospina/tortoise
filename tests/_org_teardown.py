@@ -254,8 +254,10 @@ def teardown_record(rec: dict) -> list[str]:
         return []  # an embedded store died with its temp dir
     if rec.get("org_id") is None:
         # `_org_create` raised AFTER materialising the server graphs: no org id
-        # to cascade through, but the namespace plus the provisional default
-        # graph name still name everything it minted.
+        # to cascade through, but the namespace plus the minted default
+        # graph name still name everything it minted. #16812: the default graph
+        # is opaque org_{tid}; the fixture captures the minted id at its source
+        # (never a global control-plane diff, which could misattribute a peer).
         graph_name = rec.get("graph_name")
         left = drop_namespace_graphs(
             rec["sdk"], rec["namespace"],

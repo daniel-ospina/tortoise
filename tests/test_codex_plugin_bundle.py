@@ -44,8 +44,8 @@ PLUGIN_SKILLS = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-findin
 #: The six MD040 fence sites in the served documents, tagged ``text`` in the
 #: bundled copy — identical to the pin in ``tests/test_claude_plugin_bundle.py``.
 SKILL_FENCE_TAG_SITES = {
-    "how-to-use-tortoise": (119, 151, 206, 473, 479),
-    "tortoise-decide": (201,),
+    "how-to-use-tortoise": (),
+    "tortoise-decide": (),
     "tortoise-file-finding": (),
 }
 

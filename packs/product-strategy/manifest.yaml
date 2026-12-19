@@ -51,6 +51,17 @@ ontology:
       altitude: spine
       nearMisses:
       - feature
+  - slug: product-strategy:planningCycle
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Planning Cycle
+    definition: An optional institutional planning container, such as a quarter, half, or fiscal year, that groups goals, initiatives, budgets, and reviews over a bounded period of time
+    broader:
+    - core:Object
+    behavior:
+      altitude: execution
+      nearMisses:
+      - core:plan
   - slug: product-strategy:customer
     scheme: core:subjectTypes
     schemeRole: kind
@@ -291,6 +302,14 @@ ontology:
     semantics: hasPart
     fromKind: product-strategy:component
     toKind: product-strategy:interface
+    cardinality: one_to_many
+  # Planning-cycle containment: an optional cycle groups goals, plans, budgets,
+  # and reviews, so the declared target is the Object layer itself.
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: product-strategy:planningCycle
+    toKind: Object
     cardinality: one_to_many
   - predicate: addresses
     mechanism: IMPL

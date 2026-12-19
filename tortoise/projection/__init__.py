@@ -30,10 +30,11 @@ import tempfile
 import threading
 import weakref
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from tortoise.cypher_guard import (  # #3595 `=~` guard — the ONE seam
@@ -3794,7 +3795,11 @@ def _union_prewipe_snapshot(leftover: dict | None, fresh: dict) -> dict:
 #        the ONLY layer and it deliberately lets the embedded and
 #        test-named-server cases through without a token. On a server graph the
 #        name remains NECESSARY — L2 refuses a real-looking graph
-#        (`prod_tortoise`, `team_<id>`) even when an L1 opt-in was given.
+#        (`prod_tortoise`, `team_<id>`) even when an L1 opt-in was given,
+#        unless the exact resolved graph name is confirmed by the operator
+#        (`allow_production_graph`, #16802) — a confirmation scoped to the
+#        rebuild's own wipe by `_wipe_all_nodes`'s ContextVar, never a
+#        raw-handle keyword.
 #        That is deliberate (#2944 evaluated replacing L2 with an explicit
 #        disposable registry and chose the per-call token as the structural
 #        gate); L2 was kept because removing it would refuse strictly less
@@ -5035,6 +5040,16 @@ _RAW_QUERY_CLOSED_DEPTH: ContextVar[int] = ContextVar(
 #: recording decision on that answer.
 _REPLAY_WINDOW_DEPTH: ContextVar[int] = ContextVar(
     "tortoise_cache_replay_window", default=0)
+
+#: Operator confirmation of an exact PRODUCTION graph name, scoped to the wipe
+#: the rebuild lane is authorized to run (`_wipe_all_nodes`). It is a ContextVar
+#: rather than a parameter on `_GuardedGraph.query` so an ordinary raw-handle
+#: caller cannot self-authorize a production bulk wipe by passing a keyword it
+#: already knows the value of. `_assert_test_graph` reads this ONLY when no
+#: explicit `allow_production_graph` was passed, and still requires exact
+#: string equality with the resolved graph name.
+_PRODUCTION_WIPE_CONFIRMATION: ContextVar[str | None] = ContextVar(
+    "tortoise_production_wipe_confirmation", default=None)
 
 
 def _lane_of(reason: str) -> str:
@@ -6727,10 +6742,16 @@ class _GuardedGraph:
     the graph is a test graph before allowing execution. Targeted deletes
     (MATCH (n:Label {id:$id}) ...) pass through unchanged.
     This is L2 of the two-layer guard (see the module comment above): it is
-    unconditional — there is deliberately NO bypass attribute. It is also the
-    ONLY layer on the raw-query lane (``proj.g.query`` / ``query``), where a
-    bulk DELETE on an embedded or test-named graph is allowed through
-    without a token. The rebuild lane additionally requires L1 —
+    unconditional — there is deliberately NO bypass attribute. The only
+    relaxation is an explicit per-call exact-name operator confirmation
+    (``allow_production_graph``, threaded from the rebuild lane), which is
+    string-equal to the resolved graph name and logged at WARNING. The
+    confirmation reaches the guarded bulk-delete handle only through the
+    ``_PRODUCTION_WIPE_CONFIRMATION`` ContextVar that ``_wipe_all_nodes`` binds
+    around its own wipe — an ordinary raw-handle caller cannot pass a keyword
+    to self-authorize. It is also the ONLY layer on the raw-query lane
+    (``proj.g.query`` / ``query``), where a bulk DELETE on an embedded or
+    test-named graph is allowed through without a token. The rebuild lane additionally requires L1 —
     ``FalkorProjection._wipe_all_nodes()`` asserts the caller's explicit
     per-call opt-in BEFORE reaching here.
 
@@ -9193,6 +9214,25 @@ _CANONICAL_ENTITY_SECONDARY_ID_PROPS: tuple[tuple[str, str], ...] = (
 )
 _CANONICAL_ENTITY_LABELS: frozenset[str] = frozenset(
     label for label, _ in _CANONICAL_ENTITY_ID_PROPS)
+#: #12211 — canonical label literals keyed by their own base ``str`` content.
+#: A ``str`` subclass can satisfy hash membership by content while overriding
+#: ``__str__`` so an f-string interpolates a DIFFERENT label into Cypher.
+_CANONICAL_ENTITY_LABEL_BY_STR: Mapping[str, str] = MappingProxyType(
+    {label: label for label in _CANONICAL_ENTITY_LABELS})
+
+
+def _canonical_entity_label(label: object) -> str | None:
+    """The canonical exact-``str`` label from the allowlist, else ``None``.
+
+    #12211: reads the base content via ``str.__str__`` (never a subclass
+    ``__str__`` override) and returns the allowlist's own ``str`` literal, so
+    no caller-supplied subclass object can reach a Cypher label position.
+    """
+    if not isinstance(label, str):
+        return None
+    return _CANONICAL_ENTITY_LABEL_BY_STR.get(str.__str__(label))
+
+
 _ENTITY_ID_PROP: dict[str, str] = {
     label: prop for label, prop in _CANONICAL_ENTITY_ID_PROPS}
 _NON_POINT_ENTITY_LABELS: frozenset[str] = (
@@ -9401,6 +9441,9 @@ def _warn_entity_mutation_fold_miss(op: str, rid, label, event_id) -> None:
     ``check_consistency`` passes. The ``logger.warning`` below stays
     UNCONDITIONAL: the loud signal is the diagnostic, not the refusal.
     """
+    canonical = _canonical_entity_label(label)
+    if canonical is not None:
+        label = canonical
     if not (isinstance(label, str) and label in _NON_POINT_ENTITY_LABELS
             and label not in _REFERENCE_FOLD_ENTITY_LABELS):
         record_non_folded(
@@ -9443,7 +9486,8 @@ def _owns_point(label: object) -> bool:
     missing/unknown label keeps the legacy id-wide semantics, so it is
     treated as possibly owning one (the fold falls back id-wide there too).
     """
-    return not (isinstance(label, str) and label in _NON_POINT_ENTITY_LABELS)
+    canonical = _canonical_entity_label(label)
+    return canonical is None or canonical not in _NON_POINT_ENTITY_LABELS
 
 
 #: The FOLD's own record flag — the payload key `_fold_source_evidence` mints on
@@ -10169,9 +10213,8 @@ def journal_epistemic_existence(events) -> dict:
             rid = ev.get("id")
             if not isinstance(rid, str):
                 continue
-            label = ev.get("label")
-            labels = ({label} if isinstance(label, str)
-                      and label in _CANONICAL_ENTITY_LABELS
+            canonical_label = _canonical_entity_label(ev.get("label"))
+            labels = ({canonical_label} if canonical_label is not None
                       else _HARD_DELETE_LABELS)
             for lbl in labels:
                 if lbl in _EPISTEMIC_BOUNDARY_LABELS:
@@ -10201,9 +10244,7 @@ def journal_epistemic_existence(events) -> dict:
                     # verdict and no node table to consult.
                     deletes.setdefault((lbl, rid), []).append(seq)
         elif (t == "EntityMutated"
-              and ev.get("op") in _ENTITY_MUTATION_STATE_OPS
-              and isinstance(ev.get("label"), str)
-              and ev.get("label") in _EPISTEMIC_BOUNDARY_LABELS):
+              and ev.get("op") in _ENTITY_MUTATION_STATE_OPS):
             # A state op is the graph fold's `SET n += $state` on
             # `(label, id)` — and the WHOLE map lands, so `state.id` moves the
             # BOUNDARY key (and, for Point/Subject/Object, the graph match key
@@ -10211,11 +10252,16 @@ def journal_epistemic_existence(events) -> dict:
             # it to every node carrying the id, and record what the mutation
             # did to (label, id) presence. Only for a CANONICAL label (the
             # fold's own pre-clause — a missing/unknown label returns 0 rather
-            # than mutating id-wide).
-            rid = ev.get("id")
-            state = ev.get("state")
-            if isinstance(rid, str) and isinstance(state, dict):
-                _apply_node_state(ev["label"], rid, state, seq)
+            # than mutating id-wide). #12211: canonicalize first via
+            # `_canonical_entity_label` so the membership test, the boundary
+            # key, and the lookup all read the same allowlisted literal.
+            canonical_label = _canonical_entity_label(ev.get("label"))
+            if (canonical_label is not None
+                    and canonical_label in _EPISTEMIC_BOUNDARY_LABELS):
+                rid = ev.get("id")
+                state = ev.get("state")
+                if isinstance(rid, str) and isinstance(state, dict):
+                    _apply_node_state(canonical_label, rid, state, seq)
         elif t == "PointsMerged":
             # #331: `or []` also covers an explicit "merge_ids": null.
             for mid in ev.get("merge_ids") or []:
@@ -10461,16 +10507,15 @@ def journal_object_surviving_keys(
             # not this one.)
             pass
         elif t == "EntityMutated":
-            rid, label = ev.get("id"), ev.get("label")
+            rid = ev.get("id")
             if not isinstance(rid, str):
                 continue
+            canonical_label = _canonical_entity_label(ev.get("label"))
             # `_delete_entity_by_id` / `_fold_entity_mutation` are scoped to
             # the record's own canonical label, falling back to the legacy
             # id-wide path for a missing/unknown one (#3860). Only those touch
             # an Object.
-            if (isinstance(label, str)
-                    and label in _CANONICAL_ENTITY_LABELS
-                    and label != "Object"):
+            if canonical_label is not None and canonical_label != "Object":
                 continue
             if ev.get("op") == "delete":
                 nm = id_to_name.pop(rid, None)
@@ -10486,8 +10531,7 @@ def journal_object_surviving_keys(
                 # record in `check_consistency`'s report — the model and the
                 # fold disagreeing about the same op (tortoise#10162, review
                 # 12 P3, measured on a label-less rename).
-                if not (isinstance(label, str)
-                        and label in _CANONICAL_ENTITY_LABELS):
+                if canonical_label is None:
                     continue
                 # `state` carries the full APPLIED map, so a rename moves the
                 # MERGE key the supersede sweep matches on
@@ -10597,10 +10641,8 @@ def journal_object_established(events) -> JournalObjectEstablished:
             name = ev.get("name")
         elif (t == "EntityMutated"
                 and ev.get("op") in _ENTITY_MUTATION_STATE_OPS):
-            label = ev.get("label")
-            if (isinstance(label, str)
-                    and label in _CANONICAL_ENTITY_LABELS
-                    and label != "Object"):
+            canonical_label = _canonical_entity_label(ev.get("label"))
+            if canonical_label is not None and canonical_label != "Object":
                 continue
             # The mutation's TARGET id is established: this record addresses an
             # Object by id, so a supersede carrying the same id describes a
@@ -11399,7 +11441,8 @@ def _apply_one(points: dict[str, dict], ev: dict,
     elif t == "EntityKindSet":
         from tortoise.skos_kind_resolver import explicit_type_ids
 
-        label = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
+        label = _canonical_entity_label(
+            ev.get("entity_label") or ev.get("entityLabel") or ev.get("label"))
         rid = ev.get("entity_id") or ev.get("entityId") or ev.get("id") or ev.get("key")
         if label != "Point" or not _writable_id(rid) or rid not in points:
             return
@@ -11526,9 +11569,9 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # materializes only LATER was absent on the live write too, so the
             # live system no-op'd it and it is NOT a miss.
             _srid, _slabel = ev.get("id"), ev.get("label")
-            _nonpoint = (isinstance(_slabel, str)
-                         and _slabel in _CANONICAL_ENTITY_LABELS
-                         and _slabel != "Point")
+            _slabel_canon = _canonical_entity_label(_slabel)
+            _nonpoint = (_slabel_canon is not None
+                         and _slabel_canon != "Point")
             # `_fold_entity_mutation` records on THREE clauses, verbatim: a
             # label outside `_CANONICAL_ENTITY_LABELS`, a `state` that is not a
             # dict, and a 0-row match. Mirroring only the last one left two
@@ -11548,21 +11591,22 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # before this seq is a genuine miss; one materialized later was
             # never live-mutated.
             if (isinstance(_srid, str) and not _nonpoint and (
-                    not isinstance(_slabel, str)
-                    or _slabel not in _CANONICAL_ENTITY_LABELS
+                    _slabel_canon is None
                     or not isinstance(ev.get("state"), dict)
                     or (_srid not in points and not _journal_forward_reference(
                         journal_first_materialized, journal_seq,
-                        _slabel, _srid)))):
+                        _slabel_canon, _srid)))):
                 record_non_folded(
                     SHAPE_STATE_OP_MISS, event_id=ev.get("event_id"),
                     event_type="EntityMutated",
-                    label=ev.get("label") if isinstance(ev.get("label"), str)
-                    else None,
+                    label=(_slabel_canon if _slabel_canon is not None
+                           else (ev.get("label")
+                                 if isinstance(ev.get("label"), str)
+                                 else None)),
                     id=_srid, op=ev.get("op"),
                     detail="in-memory fold: state op matched no Point",
                 )
-            elif (isinstance(_srid, str) and _slabel == "Point"
+            elif (isinstance(_srid, str) and _slabel_canon == "Point"
                   and isinstance(ev.get("state"), dict) and _srid in points):
                 # #3311: the generic entity surface now journals a `status`
                 # write on a `:Point` as an `EntityMutated restatus` (the ONE
@@ -12254,9 +12298,8 @@ def journal_hard_delete_seqs(events) -> dict[str, dict[str, int]]:
                 # remove are that label alone. A missing/unknown label falls
                 # back to the legacy id-wide delete, matching
                 # ``_delete_entity_by_id(label=None)``.
-                label = ev.get("label")
-                labels = ({label} if isinstance(label, str)
-                          and label in _CANONICAL_ENTITY_LABELS
+                canonical_label = _canonical_entity_label(ev.get("label"))
+                labels = ({canonical_label} if canonical_label is not None
                           else _HARD_DELETE_LABELS)
                 _merge_hard_delete(out, rid, seq, labels)
         elif t == "PointsMerged":
@@ -12355,9 +12398,8 @@ def hard_deleted_pairs(events) -> dict[tuple[str | None, str], int]:
         rid = ev.get("id")
         if not isinstance(rid, str):
             continue
-        del_label = ev.get("label")
-        if (isinstance(del_label, str)
-                and del_label in _CANONICAL_ENTITY_LABELS):
+        del_label = _canonical_entity_label(ev.get("label"))
+        if del_label is not None:
             anchor = last_recreate_seq.get((del_label, rid))
             key: tuple[str | None, str] = (del_label, rid)
         else:
@@ -12870,10 +12912,7 @@ class FalkorProjection(
                 if _dt == "EntityMutated" and _dev.get("op") == "delete":
                     _del_lbl = _dev.get("label")
                     _del_id = _dev.get("id")
-                    _known_del_lbl = (
-                        _del_lbl if isinstance(_del_lbl, str)
-                        and _del_lbl in _CANONICAL_ENTITY_LABELS else None
-                    )
+                    _known_del_lbl = _canonical_entity_label(_del_lbl)
                     if (isinstance(_del_id, str) and _del_id
                             and _known_del_lbl in (None, "Point")):
                         _alive_points.discard(_del_id)
@@ -18747,6 +18786,14 @@ class FalkorProjection(
                         else:
                             detach_previous_reader(mid)
             elif t == "EntityMutated":
+                # #12211: resolve the allowlist to its own exact-`str` literal
+                # once, so EVERY consumer below (`_journal_forward_reference`,
+                # `_state_folds` keys, anchor comparisons, the fold itself)
+                # reads the same canonical label rather than a subclass whose
+                # `__str__` renders something else.
+                _canon_label = _canonical_entity_label(ev.get("label"))
+                if _canon_label is not None:
+                    ev = {**ev, "label": _canon_label}
                 # #3299 pass-1b rebuild parity: apply() folds the
                 # write-surface mutation record; the rebuild chain needs the
                 # SAME branch or a journaled delete silently falls through
@@ -18788,10 +18835,9 @@ class FalkorProjection(
                         and _owns_point(ev.get("label"))):
                     journal_deleted.add(rid)
                 anchor = None
-                _del_label = ev.get("label")
+                _del_label = _canonical_entity_label(ev.get("label"))
                 if isinstance(rid, str):
-                    if (isinstance(_del_label, str)
-                            and _del_label in _CANONICAL_ENTITY_LABELS):
+                    if _del_label is not None:
                         anchor = last_recreate_seq.get((_del_label, rid))
                     elif ev.get("op") == "delete":
                         # #7936 — the ANY-KIND anchor is for the LEGACY ID-WIDE
@@ -19343,7 +19389,8 @@ class FalkorProjection(
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
             elif t == "EntityKindSet":
-                label = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
+                label = _canonical_entity_label(
+                    ev.get("entity_label") or ev.get("entityLabel") or ev.get("label"))
                 rid = ev.get("entity_id") or ev.get("entityId") or ev.get("id") or ev.get("key")
                 if (label == "Point" and isinstance(rid, str)
                         and kind_boundaries(rid, seq, ev, None)[1]):
@@ -21006,10 +21053,7 @@ class FalkorProjection(
                 _del_lbl = _pt_ev.get("label")
                 _del_id = _pt_ev.get("id")
                 if isinstance(_del_id, str) and _del_id:
-                    _known_lbl = (
-                        _del_lbl if isinstance(_del_lbl, str)
-                        and _del_lbl in _CANONICAL_ENTITY_LABELS else None
-                    )
+                    _known_lbl = _canonical_entity_label(_del_lbl)
                     if _known_lbl in (None, "Point"):
                         if _point_eff_tags.get(_del_id) is not None:
                             _point_tag_timeline.append(
@@ -21197,6 +21241,7 @@ class FalkorProjection(
             )
             from tortoise.ids import deterministic_concept_id, normalize_tag_name
 
+            _elbl_canon = _canonical_entity_label(_elbl)
             for _lbl in _lbls:
                 _n = normalize_tag_name(_lbl)
                 if not _n:
@@ -21218,10 +21263,9 @@ class FalkorProjection(
                 # for a LATER supersede seq, which made the graph fold's own
                 # reconciliation query skip it. Remove this entity's TAGGED
                 # edge and delete it under the as-of-seq live predicate.
-                if (isinstance(_elbl, str)
-                        and _elbl in _CANONICAL_ENTITY_LABELS):
+                if _elbl_canon is not None:
                     self.g.query(
-                        f"MATCH (e:{_elbl} {{id:$eid}})-"
+                        f"MATCH (e:{_elbl_canon} {{id:$eid}})-"
                         "[r:TAGGED]->(d:Concept {id:$det}) DELETE r",
                         params={"eid": _eid, "det": _det},
                     )
@@ -21242,13 +21286,16 @@ class FalkorProjection(
         for _seq, _ord, _kind, _tev in _skos_timeline:
             if _kind == "sim_delete":
                 _sd_id = _tev.get("id")
-                _sd_lbl = _tev.get("label")
+                _sd_lbl_raw = _tev.get("label")
+                _sd_lbl = _canonical_entity_label(_sd_lbl_raw)
+                _sd_lbl_key = _sd_lbl if _sd_lbl is not None else _sd_lbl_raw
                 _sim_tagged_edges = {
                     _e for _e in _sim_tagged_edges
                     if not (_e[1] == _sd_id
-                            and (_sd_lbl is None or _e[0] == _sd_lbl))
+                            and (_sd_lbl_key is None
+                                 or _e[0] == _sd_lbl_key))
                 }
-                if _sd_lbl is None or _sd_lbl not in _CANONICAL_ENTITY_LABELS:
+                if _sd_lbl is None:
                     self.g.query(
                         "MATCH (e)-[r:TAGGED]->(:Concept) WHERE e.id=$id "
                         "DELETE r",
@@ -22916,7 +22963,8 @@ class FalkorProjection(
 
     def rebuild_from_record(self, view, *, confirm_destructive: bool = False,
                             declare: bool = True, scope: str = "",
-                            limit: int | None = None) -> dict:
+                            limit: int | None = None,
+                            allow_production_graph: str | None = None) -> dict:
         """The record-sourced sibling of :meth:`rebuild_all` (#7971).
 
         ``rebuild_all`` rebuilds the cache from **the journal** (a ``log_dir``
@@ -22965,6 +23013,13 @@ class FalkorProjection(
         writes a nothing-proven declaration regardless of this flag (#9604
         review); only the success arm's marker is the caller's to write.
 
+        ``allow_production_graph`` is an explicit exact-name operator
+        confirmation for a production graph target (a name not starting with
+        ``test_``/``tortoise_test``): it must be a non-empty string equal to the
+        resolved graph name (no wildcards, prefixes, booleans or whitespace
+        tricks), is logged at WARNING before any wipe, and when omitted the
+        default remains 100% fail-closed (#2944).
+
         #9124: declare the REBUILD lane, then project the record. Every write
         this engine issues — ``_wipe_all_nodes``'s ``MATCH (n) DETACH DELETE n``,
         ``_ensure_indexes``'s DDL, ``project_records``'s ``MERGE``/``CREATE``
@@ -22998,6 +23053,7 @@ class FalkorProjection(
                 declare=declare,
                 scope=scope,
                 limit=limit,
+                allow_production_graph=allow_production_graph,
             )
 
     def _materialize_skos_nodes(self, view: Any) -> None:
@@ -23112,7 +23168,8 @@ class FalkorProjection(
 
     def _project_record_view(self, view, *, confirm_destructive: bool = False,
                             declare: bool = True, scope: str = "",
-                            limit: int | None = None) -> dict:
+                            limit: int | None = None,
+                            allow_production_graph: str | None = None) -> dict:
         """Implementation of :meth:`rebuild_from_record`.
 
         Extracted so the public entry point can declare the lane ONCE, around the
@@ -23200,8 +23257,8 @@ class FalkorProjection(
         # ⛔ BELOW BOTH DESTRUCTIVE GUARDS (#13447 review cycle 3, issue 3). The fill
         # is not a pure projection: for every `Object`/`Subject` node whose row holds
         # no vector it pays ONE MODEL CALL (`derived_embedding.derive_row` →
-        # `encode_for_row(bounded=False)`). Above the guards, a REFUSED rebuild — every
-        # production `org_<org>` name is refused by the L2 guard — paid that per row
+        # `encode_for_row(bounded=False)`). Above the guards, a REFUSED rebuild — an
+        # unconfirmed production `org_<org>` name is refused by the L2 guard — paid that per row
         # and then refused, where the pre-fix path cost zero model calls. It also
         # contradicted this method's own `#11747` note below, which was moved
         # post-write precisely so a refused rebuild would DO and ASSERT nothing.
@@ -23211,7 +23268,8 @@ class FalkorProjection(
         self._assert_destructive_confirmed(confirm_destructive,
                                           "rebuild_from_record")
         self._assert_test_graph(
-            "REFUSING to run bulk DETACH DELETE on non-test graph")
+            "REFUSING to run bulk DETACH DELETE on non-test graph",
+            allow_production_graph=allow_production_graph)
 
         from tortoise.cache_projection import fill_missing_row_vectors
         nodes = fill_missing_row_vectors(
@@ -23248,7 +23306,8 @@ class FalkorProjection(
             raise BroaderCycleError("SKOS BROADER cycle in record view") from exc
 
         self._wipe_all_nodes(confirm_destructive=confirm_destructive,
-                             operation="rebuild_from_record")
+                             operation="rebuild_from_record",
+                             allow_production_graph=allow_production_graph)
         # ⛔ Everything from here to the declaration write is POST-WIPE, and a
         # raise in this window used to leave the graph with NO residency marker
         # at all (#9604 review). ``residency.read_declaration`` answers
@@ -23332,8 +23391,8 @@ class FalkorProjection(
             #
             # ⛔ MEASURED AFTER THE WRITE (`#11747` review, finding 2). It used to
             # sit ABOVE `_assert_destructive_confirmed` / `_assert_test_graph`, so
-            # a REFUSED rebuild — every production `org_<org>` name is refused by
-            # the L2 guard — left a past-tense log line claiming vectors were
+            # a REFUSED rebuild — an unconfirmed production `org_<org>` name is
+            # refused by the L2 guard — left a past-tense log line claiming vectors were
             # dropped over a cache that was never touched: a rebuild that lost
             # nothing reading as one that deleted, the exact false-signal class
             # the report exists to remove. The plan is still built pre-wipe (it
@@ -23576,7 +23635,8 @@ class FalkorProjection(
             )
 
     def _wipe_all_nodes(self, *, confirm_destructive: bool,
-                        operation: str) -> None:
+                        operation: str,
+                        allow_production_graph: str | None = None) -> None:
         """The only AUTHORIZED REBUILD-LANE path in this package that issues
         the literal whole-graph statement (`MATCH (n) DETACH DELETE n`).
 
@@ -23592,7 +23652,10 @@ class FalkorProjection(
         L1 (#2944) enforces the caller's explicit per-call opt-in; the wipe
         itself then still passes L2 (`_assert_test_graph` via the guarded
         handle), so a non-disposable graph is refused even when L1 was
-        satisfied.
+        satisfied — unless the exact resolved graph name is confirmed by the
+        operator (`allow_production_graph`, #16802), which this method binds
+        around its own wipe through `_PRODUCTION_WIPE_CONFIRMATION` and logs
+        once before executing.
         """
         self._assert_destructive_confirmed(confirm_destructive, operation)
         # L2: name/embedded check. Redundant with _GuardedGraph.query below
@@ -23607,10 +23670,31 @@ class FalkorProjection(
         # no longer does: since #9209 it is refused on a journal-backed
         # projection outside a declared scope, and L2 is applied inside one —
         # see the KNOWN GAPS note in the module comment.
-        self._assert_test_graph(
+        # Judge the graph the HANDLE actually wipes (``_statement_graph_name``)
+        # when it exposes one, so the confirmation decision (and therefore the
+        # audit WARNING) always names the graph this wipe touches — not a
+        # possibly different ``self._graph_name`` on a whitebox-rebound handle.
+        statement_graph_name = None
+        _statement_name = getattr(self.g, "_statement_graph_name", None)
+        if callable(_statement_name):
+            statement_graph_name = _statement_name()
+        confirmed_production = self._assert_test_graph(
             f"REFUSING to run bulk DETACH DELETE on non-test graph "
-            f"({operation})"
+            f"({operation})",
+            graph_name=statement_graph_name,
+            allow_production_graph=allow_production_graph,
         )
+        if confirmed_production:
+            # Log the operator-supplied confirmation parameter (the audited
+            # value) rather than the URI-derived `self._graph_name`: the two
+            # are equal by the exact-match check in `_assert_test_graph`, and
+            # logging the caller-supplied parameter keeps the URI-derived
+            # value out of the log (the CodeQL clear-text-logging surface).
+            # One line per wipe, at the wipe site.
+            logger.warning(
+                "Graph guard: operator-CONFIRMED production graph %r via "
+                "exact name match (%s) — allowing destructive bulk operation",
+                allow_production_graph, operation)
         # #9124: the third door (§17.1's write handle) refuses a mutating
         # statement at `proj.g` unless a sanctioned lane declares it. THIS is a
         # sanctioned lane, and it is the one the replay engines own: the wipe
@@ -23621,14 +23705,28 @@ class FalkorProjection(
         # replay that follows it. Measured without it: `rebuild_all` raises
         # `DirectCacheWriteRefused` on this literal statement and the rebuild
         # path breaks (#9124's own acceptance run found it).
-        with _replay_write_scope():
-            self.g.query("MATCH (n) DETACH DELETE n")
+        # The operator confirmation is bound to THIS wipe through the ContextVar
+        # rather than a keyword on the guarded handle, so the protected bulk
+        # delete statement itself stays unconditional for every other caller.
+        token = _PRODUCTION_WIPE_CONFIRMATION.set(allow_production_graph)
+        try:
+            with _replay_write_scope():
+                self.g.query("MATCH (n) DETACH DELETE n")
+        finally:
+            _PRODUCTION_WIPE_CONFIRMATION.reset(token)
 
     def _assert_test_graph(self, reason: str = "", *,
-                           graph_name: str | None = None) -> None:
+                           graph_name: str | None = None,
+                           allow_production_graph: str | None = None) -> bool:
         """L2 of the destructive-op guard: refuse bulk wipe on a non-test graph.
 
-        Test graphs must start with 'test_' or 'tortoise_test'.
+        Test graphs must start with 'test_' or 'tortoise_test'. A production
+        graph name is refused unless ``allow_production_graph`` is an EXACT
+        string match for the resolved graph name (no wildcards, prefixes,
+        booleans or whitespace tricks). Returns ``True`` only when the
+        production-name confirmation was used, so the wipe site
+        (:meth:`_wipe_all_nodes`) logs exactly one audit WARNING before the
+        wipe executes.
 
         ``graph_name`` judges an EXPLICIT name instead of this projection's
         (``#9209`` review): the write handle can be built over a graph that is
@@ -23657,19 +23755,37 @@ class FalkorProjection(
         of whether any L1-authorized operation was in flight.
         """
         if getattr(self, "_is_embedded", False):
-            return
+            return False
+        if allow_production_graph is None:
+            allow_production_graph = _PRODUCTION_WIPE_CONFIRMATION.get()
         name = self._graph_name if graph_name is None else graph_name
         # A name that is not even a string cannot be shown to be disposable, so
         # it is refused rather than raising ``AttributeError`` somewhere later.
-        if not isinstance(name, str) or not name.startswith(
-                ("test_", "tortoise_test")):
+        # Exact `type(...) is str` + unbound `str` methods (#12907): a lying
+        # `str` subclass overriding `startswith`/`__eq__` must not be able to
+        # satisfy the test-prefix or exact-name checks.
+        if type(name) is not str or not str.startswith(
+                name, ("test_", "tortoise_test")):
+            # An operator-confirmed production target is allowed ONLY by exact
+            # string equality with the resolved graph name: no wildcards, no
+            # prefix matches, no booleans, no whitespace tricks, and no
+            # env-var/implicit bypass. Without that confirmation the default
+            # remains 100% fail-closed (#2944).
+            if (type(name) is str
+                    and type(allow_production_graph) is str
+                    and bool(allow_production_graph.strip())
+                    and str.__eq__(allow_production_graph, name) is True):
+                return True
             msg = (
                 f"Graph guard: operation blocked on non-test graph "
                 f"'{name}'. "
                 f"{reason} — destructive bulk ops require a graph name starting "
-                f"with 'test_' or 'tortoise_test'."
+                f"with 'test_' or 'tortoise_test', or an explicit exact-name "
+                f"operator confirmation (--confirm-production-graph "
+                f"<EXACT_GRAPH_NAME> / allow_production_graph)."
             ).rstrip()
             raise RuntimeError(msg)
+        return False
 
     def _falkordb_version_cache_key(self):
         """Process-lifetime cache key for version detection.
@@ -27621,22 +27737,24 @@ class FalkorProjection(
         the journal: only members of ``_CANONICAL_ENTITY_ID_PROPS`` reach the
         Cypher label position.
         """
-        if label is not None and label in _CANONICAL_ENTITY_LABELS:
-            branches = ((label, _ENTITY_ID_PROP[label]),)
+        canonical_label = _canonical_entity_label(label)
+        if canonical_label is not None:
+            branches = ((canonical_label, _ENTITY_ID_PROP[canonical_label]),)
         else:
             branches = _CANONICAL_ENTITY_ID_PROPS
         total = 0
-        for label, prop in branches:
+        for branch_label, prop in branches:
             deleted = 0
             # #4649: the identity is an OR-SET — primary key first (the MATCH
             # text and its #327 index plan are unchanged), the label's
             # SECONDARY key only when the primary missed. Without this a
             # url-only :Source (no `id`; minted by `_link_source`) folds to a
             # MISS and `rebuild_all` resurrects it from the creation record.
-            for match_prop in (prop, *secondary_entity_id_props(label)):
+            for match_prop in (prop, *secondary_entity_id_props(branch_label)):
                 r = self._delete_typed_entity(
-                    label, match_prop, id_val, delete_missing=True,
-                    legacy_only=label == "Source" and match_prop == "url",
+                    branch_label, match_prop, id_val, delete_missing=True,
+                    legacy_only=(branch_label == "Source"
+                                 and match_prop == "url"),
                 )
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
@@ -27702,6 +27820,9 @@ class FalkorProjection(
         op = ev.get("op")
         rid = ev.get("id")
         label = ev.get("label")
+        canonical_label = _canonical_entity_label(label)
+        if canonical_label is not None:
+            label = canonical_label
 
         if op in _ENTITY_MUTATION_STATE_OPS:
             # #3312/#3377: replay the mutation from its applied property map.
@@ -27711,9 +27832,10 @@ class FalkorProjection(
             # absent from it, and a Vectorf32 comes back as a plain list).
             if not isinstance(rid, str):
                 return 0                                   # #331 parity
-            if not (isinstance(label, str) and label in _CANONICAL_ENTITY_LABELS):
-                # The label is NEVER interpolated from the journal — only an
-                # allowlisted member reaches the Cypher label position.
+            if canonical_label is None:
+                # The label is NEVER interpolated from the journal — only the
+                # canonical exact-`str` allowlist literal reaches the Cypher
+                # label position (#12211).
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
                 return 0
             state = ev.get("state")
@@ -27984,9 +28106,7 @@ class FalkorProjection(
         # canonical label; a missing/unknown label falls back to the legacy
         # id-wide delete (``label=None``). The raw label never reaches the
         # Cypher label position — only the allowlisted branch does.
-        label = ev.get("label")
-        deleted = self._delete_entity_by_id(
-            rid, label if isinstance(label, str) else None)
+        deleted = self._delete_entity_by_id(rid, canonical_label)
         if not deleted:
             # #3585 (R8): RECORDED but EXEMPT (``delete-miss``) — "already
             # absent" is the delete's end state. The entry still names the
@@ -27995,7 +28115,9 @@ class FalkorProjection(
             record_non_folded(
                 SHAPE_DELETE_MISS, event_id=ev.get("event_id"),
                 event_type="EntityMutated",
-                label=label if isinstance(label, str) else None, id=rid, op="delete",
+                label=(canonical_label if canonical_label is not None
+                       else (label if isinstance(label, str) else None)),
+                id=rid, op="delete",
                 detail="delete matched no entity (idempotent)",
             )
         return deleted

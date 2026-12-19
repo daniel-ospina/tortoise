@@ -241,9 +241,10 @@ def test_the_addressable_label_set_is_the_folds_own():
 def test_a_source_endpoint_is_declined_and_reported(edge_sdk):
     """`references` from a `:Source` is written to the graph and NOT journaled.
 
-    The fold cannot address a `:Source` (url-keyed, outside the epistemic
-    sweep), so journaling it would give the RECORD an edge the JOURNAL rebuild
-    can never re-create. The write still happens — the decline is a disclosure,
+    The fold cannot address a `:Source` here (it is not in `EPISTEMIC_LABELS`,
+    which the pass-2b sweep probes), so journaling it would give the RECORD an
+    edge the JOURNAL rebuild can never re-create. The write still happens —
+    the decline is a disclosure,
     not a refusal — and it is reported through the package's ONE skip reporter
     (`projection._log_identity_skip`), which also RECORDS it, so a run boundary
     can count what a rebuild will not restore.
@@ -305,9 +306,10 @@ def test_the_emitted_record_lands_a_relation_statement():
     """The descriptor is a `relation` row's coordinates, through the EXISTING fold.
 
     The labels matter: `relation.src_label`/`tgt_label` are bound values and each
-    label resolves its endpoint through its own key column (a `Subject` keys
-    `name`, not the journal `id`), so a descriptor that named only `Point` would
-    resolve an absent endpoint and land no row — the "silently empty" shape.
+    label resolves its endpoint through its indexed `node_key` (which the schema
+    pins to the journal `id` since #9881), so a descriptor that named only
+    `Point` would resolve an absent endpoint and land no row — the "silently
+    empty" shape.
     """
     record = {
         "type": "DirectEdgeCreated", "ts": "2026-10-23T00:00:00Z",
@@ -327,10 +329,11 @@ def test_the_emitted_record_lands_a_relation_statement():
     # the endpoint joins read the RECORD's own node rows, keyed per label
     assert "(SELECT node_key FROM public.point" in relation[0].sql
     assert "(SELECT node_key FROM public.subject" in relation[0].sql
-    # ...and the Subject is matched by its RECORD IDENTITY (`id`), while the
-    # KEY it files is the table's canonical one — the reason the label must be
-    # in the descriptor at all.
-    assert ("FROM public.subject WHERE org_id = %s AND graph_id = %s AND id = %s"
+    # ...and the Subject is matched by its RECORD IDENTITY on the indexed
+    # `node_key` (the schema pins `node_key = id` since #9881), while the KEY it
+    # files is the table's canonical one — the reason the label must be in the
+    # descriptor at all.
+    assert ("FROM public.subject WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             in relation[0].sql)
 
 
@@ -415,8 +418,9 @@ def test_an_aboutDocument_at_a_source_target_is_declined_per_write_not_per_rel(
       because the mint journals it between epistemic endpoints (the next leg);
     * the canonical WRITE (`(Point)-[:aboutDocument]->(a document :Source)`) is
       declined, because the pass-2b sweep addresses `EPISTEMIC_LABELS` on `p.id`
-      and a `:Source` is url-keyed — so it is declined PER WRITE, reported, and
-      made addressable only by a FOLD change (`#9834`), not by a producer one.
+      and a `:Source` is outside that set — so it is declined PER WRITE,
+      reported, and made addressable only by a FOLD change (`#9834`), not by a
+      producer one.
     """
     from tortoise.projection.nonfolded import collect_identity_skips
 

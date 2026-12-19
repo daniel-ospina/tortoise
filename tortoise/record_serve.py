@@ -2918,8 +2918,10 @@ def parity_difference(cache_props: Mapping[str, Any],
       ``explained_missing: [...]``, because the caller supplied the arguments and
       so knows which direction it asked. The two need different repairs
       (on either ANCHOR a destructive clear — a full ``record-restore``'s
-      whole-graph wipe (refused PRE-WIPE on a production server graph name,
-      #2944's L2 guard), or a graph-side ``REMOVE n.story_arc`` no instrument
+      whole-graph wipe (refused PRE-WIPE on an unconfirmed production server
+      graph name, #2944's L2 guard — an exact-name ``--confirm-production-graph
+      <EXACT_GRAPH_NAME>`` / ``allow_production_graph`` confirmation admits it,
+      #16802), or a graph-side ``REMOVE n.story_arc`` no instrument
       ships today — ⚠️ and the WIPE cannot be row-scoped: ``_wipe_all_nodes`` is
       ``MATCH (n) DETACH DELETE n``, so a graph holding ANY row whose PROSE neither
       ``public.{source,event}.story_arc`` nor ``public.session_narrative.narrative``
@@ -2973,8 +2975,10 @@ def parity_difference(cache_props: Mapping[str, Any],
         FOLD_ON_CREATE_DEFAULTS,
         NODE_TABLES,
         _refused,
+        bookkeeping_columns,
         cache_forbidden_columns,
         episodic_source_declined_properties,
+        fold_on_create_derived_default,
         is_episodic_source_node,
         placement_spellings,
         unserved_vector_declined_properties,
@@ -2994,6 +2998,13 @@ def parity_difference(cache_props: Mapping[str, Any],
     # would tell an operator to re-project the very field the deny keeps out.
     not_projectable = cache_forbidden_columns(table) | {
         spelled for column in cache_forbidden_columns(table)
+        for spelled in placement_spellings().get(table, {}).get(column, ())
+    }
+    # Record-side BOOKKEEPING columns are never graph properties, so a raw
+    # record row carrying one (e.g. `source.stub_completion`, #9710) is declared,
+    # not an invention of the record path.
+    bookkeeping = bookkeeping_columns(table) | {
+        spelled for column in bookkeeping_columns(table)
         for spelled in placement_spellings().get(table, {}).get(column, ())
     }
     defaults = FOLD_ON_CREATE_DEFAULTS.get(label, {})
@@ -3018,8 +3029,21 @@ def parity_difference(cache_props: Mapping[str, Any],
     # refuse. Resolved ONCE per comparison, like the decline above.
     declined_vectors = unserved_vector_declined_properties(label)
 
+    # A merged view of both sides for evaluating a row-DERIVED default (its
+    # derivation reads `url`/`id`/the stub-completion marker, which the side
+    # holding the derived field also carries).
+    derived_context: dict[str, Any] = {**cache_props, **record_props}
+
     def _is_fold_default(field_name: str, value: Any) -> bool:
-        return field_name in defaults and value == defaults[field_name]
+        if field_name in defaults and value == defaults[field_name]:
+            return True
+        # The fold's ROW-DERIVED ON CREATE values (#9710) are explained the
+        # same way: a value `node_from_row` derives from the row itself
+        # (`title=url`, the normalised `canonicalUrl`, the URL alias, the
+        # creator-only `externalId`, the `session:` prefix kind/flag) is the
+        # cache reproducing the fold, not an invention.
+        return fold_on_create_derived_default(
+            label, field_name, value, derived_context, row=record_props)
 
     unexplained: dict[str, Any] = {}
     explained: dict[str, Any] = {}
@@ -3095,7 +3119,8 @@ def parity_difference(cache_props: Mapping[str, Any],
         # as #11192 and deliberately NOT fixed here — that class is not the one
         # this change introduces, and the fix is a different decision (the record
         # is not even supposed to carry those names).
-        if field_name in not_projectable or field_name in declined:
+        if (field_name in not_projectable or field_name in declined
+                or field_name in bookkeeping):
             explained[field_name] = value
             continue
         # `#11747` — the MIRROR of the unserved-vector drop, for a caller that

@@ -12,10 +12,11 @@ could not be measured (#9567 D11/D12).
 tier boundary, no overage and no retention window. Every allowance value is the
 owner's, and since ``#13084`` **one dimension is ARMED on every live path**:
 ``graph_storage``, at the tier's hot-window number, resolved from the artifact
-(``product/pricing.json``) by ``quota.resolve_org_limits`` — solo 77 MB, pro
-102 MB, team 615 MB. The other two dimensions remain UNCONFIGURED
-(``postgres_storage`` is BLOCKED on a per-org byte meter; ``capture_extraction``
-has no resolved allowance), and ``free``/``anon`` are **deliberately unarmed**
+(``product/pricing.json``) by ``quota.resolve_org_limits`` — solo 75 MB, pro
+100 MB, team 600 MB (Option B, 2026-12-18). The other two dimensions remain
+UNCONFIGURED (``postgres_storage`` is BLOCKED on scheduling
+``postgres_residency_snapshot()``; ``capture_extraction`` has no resolved
+allowance), and ``free``/``anon`` are **deliberately unarmed**
 — a RECORDED DEPARTURE from the artifact, which carries ``0`` for them **by
 decision** (``billing.storage._included_amounts_status``: *"Free/anon are the
 exception: hot capacity 0 is **stated by the decision record**"*;
@@ -163,8 +164,9 @@ gate runs inside ``quota.enforce_org_limit``, the seam REST and MCP share. Each
 entry names the resources whose operation can move ITS meter: the storage
 dimensions are gated on the write doors (``points``/``documents``), and
 ``capture_extraction`` on ``sessions`` ONLY — the capture lane
-(``hosted_api._capture_session_impl``) reaches ``_check_org_limit(org,
-"sessions")`` and that is the only door that SPENDS extraction tokens. A key
+(``hosted_api._capture_session_impl``) reaches ``quota.enforce_capture_limits``
+(via ``_check_capture_limits``, #10133) and that is the only door that SPENDS
+extraction tokens. A key
 mint (``api_keys``), a seat (``users``) or a graph create (``graphs``) moves no
 meter, so gating them would refuse an operation that cannot cross the cap — the
 cap that blocks a fix, which this module refuses to build.
@@ -393,9 +395,13 @@ RELEASE_CONDITIONS: dict[str, str] = {
         "TOAST relation, and the ledger reader is the window ADDEND, not the "
         "stored footprint"),
     "storage_included_amounts_confirmed": (
-        "the free/anon included storage amounts are OWNER-CONFIRMED rather than "
+        "the included storage amounts are OWNER-CONFIRMED rather than "
         "the derived defaults of record (``product/pricing.json`` "
         "``_included_amounts_status``)"),
+    "postgres_residency_snapshot_scheduled": (
+        "``postgres_residency_snapshot()`` runs on a schedule so "
+        "``org_postgres_residency`` is populated before arming; an empty table "
+        "reads as UNREPORTED (fail-closed) rather than zero bytes"),
     "vector_index_measurable": (
         "the HNSW vector index is measurable (evidence: "
         "``graph_storage.PRECISION_NOTE`` no longer forbids capping FOR THAT "
@@ -1300,42 +1306,13 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # read through ``pricing.storage_limits``) and reach this gate through
         # ``quota.resolve_org_limits``, so the price and the cap cannot drift.
         #
-        # THE DERIVATION (recorded here because this is the line that arms it).
-        # ⚠️ THEIR AUTHORITY, stated where the arming happens: the artifact records
-        # these included amounts as **DERIVED, NOT OWNER-CONFIRMED**
-        # (``billing.storage._included_amounts_status``) — solo's hot window comes
-        # from the owner's 30 %-of-price rule, and pro/team are that rule carried
-        # to another price, NOT a ruling on those tiers (#11758 comment 6807826749:
-        # *"a product choice, not implied by the rates"*). They are defaults of
-        # record, pending. ARMING a reversible write-refusal on them is this
-        # slice's decision (#13082); the numbers themselves are the artifact's to
-        # revise, and a revision lands here with no code change.
-        #
-        # ⚠️ IT IS NOT THE TIER'S 30 % TARGET DIVIDED BY A PER-GB RATE — that
-        # shortcut reproduces only solo and is what a reader re-running it
-        # disputes (#13102 F4: it yields 101.4 and 604.1 against the 102/615
-        # this gate enforces). The cap comes from
-        # ``docs/architecture/SEARCH-ARCHITECTURE.md`` §8, which solves the
-        # window TOGETHER WITH DENSITY because the shared project line
-        # (plan + compute ÷ tenants) is part of the same budget, and then
-        # applies the 75 % occupancy of provisioned RAM:
-        #
-        #     provisioned MB  p = (0.30·P − R_record) ÷ (R_ram + R_shared)
-        #     hot window        = 0.75 · p
-        #
-        #     solo  $19  → p 102.5 MB → 0.75p = 76.9 → **77 MB**
-        #     pro   $25  → p 135.6 MB → 0.75p = 101.7 → **102 MB**
-        #     team  $149 → p 819.8 MB → 0.75p = 614.8 → **615 MB**
-        #
-        # Every R is a rate printed on the vendor's own card (R_record the
-        # record rate, R_ram the provisioned rate per MB, R_shared the plan +
-        # compute lines per MB); §8 gives the symbolic form. ⛔ The per-GB cost
-        # basis those rates imply is internal business material and is NOT
-        # restated here (#15536/#15605;
-        # ``finance-accounting/model/pricing-cost-basis.md``). The artifact
-        # carries 77/102/615 and the ARTIFACT
-        # WINS, because two numbers for one allowance is how a cap and a price
-        # drift apart.
+        # THE AUTHORITY, stated where the arming happens: the artifact records
+        # these included amounts as **OWNER-CONFIRMED (Option B, 2026-12-18)**
+        # (``billing.storage._included_amounts_status``; #14245 / #14275 / #11758).
+        # The artifact carries 75/100/600 MB (solo/pro/team; free/anon = 0) and
+        # the ARTIFACT WINS, because two numbers for one allowance is how a cap
+        # and a price drift apart. Any future revision lands in pricing.json
+        # with no code change here.
         # #13105: ``metering.get_graph_storage_reading`` caches usable gauge
         # answers (measured or ``absent``) process-locally for 60 s
         # (``metering.GRAPH_STORAGE_READING_CACHE_TTL_S``), invalidated on
@@ -1598,36 +1575,34 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # an arming lane reading only the amounts would need to know a meter is
         # plumbed, and what shape of figure it must be.
         blocked_reason=(
-            "the free/anon included amounts are not confirmed, so there is no "
-            "number to cap against. Both MEASUREMENTS this reason used to call "
-            "missing now exist and are wired: the per-org Postgres BYTE "
-            "ATTRIBUTION (#12762 — ``postgres_bytes.PerOrgPostgresBytes.for_org``; "
-            "the ``cost_dimensions`` attribution carries the OVERRIDES of the "
-            "#4492 'there is no per-org attribution' position) and the per-org "
+            "Both MEASUREMENTS and the included-amount DECISION now exist and "
+            "are wired: the per-org Postgres BYTE ATTRIBUTION (#12762 — "
+            "``postgres_bytes.PerOrgPostgresBytes.for_org``; the "
+            "``cost_dimensions`` attribution carries the OVERRIDES of the "
+            "#4492 'there is no per-org attribution' position), the per-org "
             "RESIDENCY GAUGE this gate can read ON A WRITE PATH (#9559 — "
             "``org_postgres_residency``, one row by primary key, snapshotted "
             "offline by ``postgres_residency_snapshot()`` from the whole-table "
             "audit, and read through ``metering.get_postgres_residency``; aged by "
             "``stale_after_seconds`` so a snapshot too old to defend is REFUSED, "
-            "not enforced). What remains is the DECISION, not the instrument: "
-            "``product/pricing.json`` records the amounts as DERIVED, NOT "
-            "OWNER-CONFIRMED (``billing.storage._included_amounts_status``). "
-            "BLOCKED until the owner confirms those amounts. "
-            "⛔ AND ARMING HAS ONE OPERATIONAL PRECONDITION a lane lifting this "
-            "block MUST meet first: ``postgres_residency_snapshot()`` has to run "
-            "on a schedule. Nothing calls it yet, so the snapshot table is EMPTY, "
-            "and an empty table is read as UNREPORTED (nothing has been measured "
-            "for ANY org) rather than as every org storing zero — a zero there "
-            "would pass every cap. Configuring an allowance before the refresh "
-            "runs would therefore refuse EVERY gated write with a no-reading "
-            "error rather than cap anything. One successful refresh is what "
-            "distinguishes 'this org stores nothing' (served, as a true zero) "
-            "from 'nothing has ever been measured' (refused); schedule it, verify "
-            "a row exists for a real org, and only then lift this."),
+            "not enforced), and the OWNER-CONFIRMED Option B included amounts in "
+            "``product/pricing.json`` (2026-12-18, #14245/#14275/#11758). "
+            "⛔ WHAT REMAINS IS THE OPERATIONAL PRECONDITION: "
+            "``postgres_residency_snapshot()`` has to run on a schedule. "
+            "Nothing calls it yet, so the snapshot table is EMPTY, and an empty "
+            "table is read as UNREPORTED (nothing has been measured for ANY org) "
+            "rather than as every org storing zero — a zero there would pass "
+            "every cap. Configuring an allowance before the refresh runs would "
+            "therefore refuse EVERY gated write with a no-reading error rather "
+            "than cap anything. One successful refresh is what distinguishes "
+            "'this org stores nothing' (served, as a true zero) from 'nothing "
+            "has ever been measured' (refused); schedule it, verify a row exists "
+            "for a real org, and only then lift this."),
         release=(
             "per_org_postgres_attribution",
             "postgres_residency_gauge",
             "storage_included_amounts_confirmed",
+            "postgres_residency_snapshot_scheduled",
         ),
     ),
     _dimension(

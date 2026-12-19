@@ -247,23 +247,19 @@ def _normalize_js_object(src: str) -> str:
 def _fmt_price(price, mode: str, discount_pct: int) -> tuple[str, str]:
     """Python mirror of the page's fmtPrice(): (big, total) display strings.
 
-    Annual: effective PER-MONTH price big, total billed small; round ONCE
-    (per-month) then derive the total so the two never disagree
-    (e.g. $7/mo × 12 must equal $84, not $86).
+    Annual: effective PER-MONTH price big (rounded ONCE). Sub-price billing line
+    is omitted (`total == ""` in both modes — no "Free forever" or "$180 billed
+    annually" sub-line).
     """
     if mode == "annual":
         if price == 0:
-            return "$0", "Free forever"
+            return "$0", ""
         disc = discount_pct / 100
         per_month = max(1, round(price * 12 * (1 - disc) / 12))
-        total = per_month * 12
-        return f"${per_month}", f"${total} billed annually"
-    # The Free tier is free in BOTH modes — a $0 tier reading "Billed monthly"
-    # contradicts the same card one click away, and the static card's own
-    # "Free forever". Mirrors `website/assets/tortoise-pricing.js`.
+        return f"${per_month}", ""
     if price == 0:
-        return "$0", "Free forever"
-    return f"${price}", "Billed monthly"
+        return "$0", ""
+    return f"${price}", ""
 
 
 # ── the SAME contract, executed from the JS both pages load ─────────────────
@@ -1037,17 +1033,20 @@ class TestMirrorNumericParity:
                 f"!= pricing.json {tier['overage']}")
 
     def test_excluded_mirrors_overage(self):
-        """Overage tiers carry no exclusions; non-overage tiers exclude the
-        paid overage line."""
+        """Non-overage tiers exclude Extra capacity; non-Team tiers exclude
+        Advanced permission management; Team excludes nothing."""
         html, js = _mirror_data()
         for name, tier in js["tiers"].items():
             if name in INTERNAL_TIERS:
                 continue  # internal quota tier — not mirrored on the public page
             excluded = html["tiers"][name]["excluded"]
-            if tier["overage"]:
-                assert excluded == [], f"tier {name}: overage tier must not exclude anything"
-            else:
-                assert excluded == ["Overage"], f"tier {name}: expected Overage exclusion"
+            expected = []
+            if not tier["overage"]:
+                expected.append("Extra capacity")
+            if not tier.get("features", {}).get("advanced_permission_management"):
+                expected.append("Advanced permission management")
+            assert excluded == expected, (
+                f"tier {name}: excluded {excluded!r} != {expected!r}")
 
     def test_display_mirrors(self):
         html, js = _mirror_data()
@@ -1065,16 +1064,38 @@ class TestMirrorNumericParity:
         free = html["tiers"]["free"]
         assert any("1 graph" in f for f in free["features"])
         assert any("2 API keys" in f for f in free["features"])
-        assert any("10,000 write ops/mo" in f for f in free["features"])
+        assert any("500k starter ingest tokens" in f for f in free["features"])
+        assert any("250 MB storage" in f for f in free["features"])
+        assert any("Shared accelerated recall" in f for f in free["features"])
+        solo = html["tiers"]["solo"]
+        assert any("2.5M ingest tokens / mo" in f for f in solo["features"])
+        assert any("1 GB storage" in f for f in solo["features"])
+        assert any("75 MB accelerated recall" in f for f in solo["features"])
         pro = html["tiers"]["pro"]
         assert any("Unlimited graphs" in f for f in pro["features"])
-        assert any("Usage-based overage" in f for f in pro["features"])
+        assert any("Unlimited API keys" in f for f in pro["features"])
+        assert any("3.5M ingest tokens / mo" in f for f in pro["features"])
+        assert any("1.25 GB storage" in f for f in pro["features"])
+        assert any("100 MB accelerated recall" in f for f in pro["features"])
         team = html["tiers"]["team"]
-        assert any("invites + RBAC" in f for f in team["features"])
+        assert any("Unlimited collaborators" in f for f in team["features"])
+        assert any("Unlimited API keys" in f for f in team["features"])
+        assert any("20M ingest tokens / mo" in f for f in team["features"])
+        assert any("7.5 GB storage" in f for f in team["features"])
+        assert any("600 MB accelerated recall" in f for f in team["features"])
+        assert any("Advanced permission management" in f for f in team["features"])
         # JSON-side facts agree (belt and braces)
         assert js["tiers"]["free"]["max_api_keys"] == 2
         assert js["tiers"]["pro"]["max_graphs_per_team"] is None
+        assert js["tiers"]["pro"]["max_api_keys"] is None
         assert js["tiers"]["team"]["max_users_per_team"] is None
+        assert js["tiers"]["team"]["max_api_keys"] is None
+        assert js["tiers"]["team"]["features"]["advanced_permission_management"] is True
+        # No "Free forever" sub-line and owner-approved Accelerated recall copy
+        for _name, path in PRODUCT_PAGES_SHARING_PRICING:
+            served = unescape(_served(path.read_text(encoding="utf-8")))
+            assert "Free forever" not in served
+            assert "Accelerates & improves search over chains of connected facts & your most-used memories." in served
 
 
 class TestDisplayLabelParity:
@@ -1209,55 +1230,42 @@ class TestFmtPriceMath:
         return html["display"]["annual_discount_pct"]
 
     def test_monthly_billing(self):
-        # ⛔ $0 IS EXCLUDED, deliberately. A free tier is not "billed monthly" in
-        # either mode — see `test_free_is_forever_free_in_BOTH_modes` (#13696
-        # review cycle 2, P2): the same card read "Billed monthly" on the Monthly
-        # tab and "Free forever" on Annual, and nothing is billed on it.
-        for price in (9, 25, 149):
+        for price in (19, 25, 149):
             big, total = _fmt_price(price, "monthly", 20)
             assert big == f"${price}"
-            assert total == "Billed monthly"
+            assert total == ""
 
     def test_free_is_forever_free(self):
         big, total = _fmt_price(0, "annual", 20)
-        assert (big, total) == ("$0", "Free forever")
+        assert (big, total) == ("$0", "")
 
     def test_free_is_forever_free_in_BOTH_modes(self):
-        """The Free card must not contradict itself across a one-click toggle.
-
-        #13696 review cycle 2 (P2, measured in node): `_fmt_price(0, 'monthly')`
-        returned `('$0', 'Billed monthly')` while the annual branch returned
-        `('$0', 'Free forever')` — so the Free card read "Billed monthly" on the
-        Monthly tab, which is false (nothing is billed on a free tier) and
-        contradicts the static card's own `Free forever` one line away. Both the
-        shared formatter and this mirror now carry the free case in both modes.
-        """
+        """The Free card renders `$0` with no sub-price billing line in BOTH modes."""
         for mode in ("annual", "monthly"):
-            assert _fmt_price(0, mode, 20) == ("$0", "Free forever"), (
+            assert _fmt_price(0, mode, 20) == ("$0", ""), (
                 f"the Free tier reads a different copy in {mode} mode")
         # …and the EXECUTED source agrees, so the mirror cannot drift from it.
         for mode in ("annual", "monthly"):
-            assert _js_fmt_price(0, mode, 20) == ("$0", "Free forever"), (
+            assert _js_fmt_price(0, mode, 20) == ("$0", ""), (
                 f"the shared source renders the Free tier differently in {mode} "
                 "mode")
 
     def test_annual_contract_rounding_once_invariant(self):
-        """The page's own invariant: round per-month ONCE, derive the total —
-        $7/mo × 12 must equal $84, not $86."""
+        """The page's own invariant: round per-month ONCE."""
         disc = self._discount()
-        for price in (9, 25, 149):
-            _, total = _fmt_price(price, "annual", disc)
-            billed = int(total.split(" ")[0].lstrip("$"))
-            assert billed == max(1, round(price * 12 * (1 - disc / 100) / 12)) * 12
+        for price in (19, 25, 149):
+            big, total = _fmt_price(price, "annual", disc)
+            assert big == f"${max(1, round(price * 12 * (1 - disc / 100) / 12))}"
+            assert total == ""
 
     def test_annual_prices_across_tiers(self):
         disc = self._discount()
         assert disc == 20  # the -20% badge on the page
         cases = {
-            0: ("$0", "Free forever"),
-            9: ("$7", "$84 billed annually"),    # 9×12×0.8/12 = 7.2 → 7
-            25: ("$20", "$240 billed annually"),  # 25×0.8 = 20 exactly
-            149: ("$119", "$1428 billed annually"),  # 119.2 → 119
+            0: ("$0", ""),
+            19: ("$15", ""),   # 19×0.8 = 15.2 → 15
+            25: ("$20", ""),   # 25×0.8 = 20 exactly
+            149: ("$119", ""),  # 119.2 → 119
         }
         for price, expected in cases.items():
             assert _fmt_price(price, "annual", disc) == expected
@@ -1312,11 +1320,11 @@ class TestSharedFormatterMathIsExecuted:
     def test_the_shared_math_agrees_with_the_python_mirror(self):
         disc = _mirror_data()[0]["display"]["annual_discount_pct"]
         cases = {
-            0: ("$0", "Free forever"),
-            1: ("$1", "$12 billed annually"),      # the max(1, …) floor
-            9: ("$7", "$84 billed annually"),      # 7.2 → 7
-            25: ("$20", "$240 billed annually"),   # 25 × 0.8 exactly
-            149: ("$119", "$1428 billed annually"),  # 119.2 → 119
+            0: ("$0", ""),
+            1: ("$1", ""),      # the max(1, …) floor
+            19: ("$15", ""),    # 15.2 → 15
+            25: ("$20", ""),    # 25 × 0.8 exactly
+            149: ("$119", ""),  # 119.2 → 119
         }
         for price, expected in cases.items():
             from_source = _js_fmt_price(price, "annual", disc)
@@ -1355,8 +1363,8 @@ class TestSharedFormatterMathIsExecuted:
         the annual price. It now reds because the SOURCE picks the branch and
         the source's own template prints the pair.
         """
-        assert _js_fmt_price(25, "monthly", 20) == ("$25", "Billed monthly")
-        for price in (0, 9, 25, 149):
+        assert _js_fmt_price(25, "monthly", 20) == ("$25", "")
+        for price in (0, 19, 25, 149):
             assert _js_fmt_price(price, "monthly", 20) == \
                 _fmt_price(price, "monthly", 20)
 
@@ -1643,7 +1651,7 @@ def _render_facts(fn: str) -> dict:
         r"""<a href="([^"]+)" class="btn\$\{name === '([a-z]+)' \? '([^']+)' : ''\}">\$\{cta\}</a>""",
         fn)
     assert cta, "renderPricing()'s CTA template changed shape — re-point this gate"
-    suffix = re.search(r'<div class="price">\$\{fmtPrice\(t\.price\)\.big\}<span>([^<]*)</span></div>', fn)
+    suffix = re.search(r'<div class="price">\$\{(?:fmt|fmtPrice\(t\.price\))\.big\}<span>([^<]*)</span></div>', fn)
     assert suffix, "renderPricing()'s price template changed shape — re-point this gate"
     excl = re.search(
         r'<div class="feature"><span class="([a-z]+)">([^<]*)</span> <span class="muted">\$\{f\}</span></div>',
@@ -1653,8 +1661,7 @@ def _render_facts(fn: str) -> dict:
     assert tag, "renderPricing()'s 'Most popular' badge literal moved"
     cta_expr = re.search(r"const cta = name === '([a-z]+)' \? '([^']*)' : '([^']*)';", fn)
     assert cta_expr, "renderPricing()'s CTA copy changed shape"
-    sep = re.search(
-        r"\$\{PRICING\.display\.overage_line\}([^$]*)\$\{overageTiers\.join\(", fn)
+    sep = re.search(r"`Available on \$\{tierList\}\.`", fn)
     assert sep, "renderPricing()'s overage sentence changed shape — re-point this gate"
     return {
         "cta_href": cta.group(1),
@@ -1667,7 +1674,6 @@ def _render_facts(fn: str) -> dict:
         "excluded_class": excl.group(1),
         "excluded_glyph": excl.group(2),
         "popular_tag": _beat_text(tag.group(1)),
-        "overage_separator": sep.group(1).strip(),
     }
 
 
@@ -1695,13 +1701,14 @@ def _static_cards(html: str | None = None) -> list[dict]:
         assert price, "a static pricing card has no price block"
         cta = re.search(r'<a href="([^"]*)" class="(btn[^"]*)">(.*?)</a>', chunk, re.S)
         assert cta, "a static pricing card has no CTA anchor"
+        billing_m = re.search(r'<p class="billing">(.*?)</p>', chunk, re.S)
         cards.append({
             "popular": chunk.lstrip().startswith('popular'),
             "popular_tag": _beat_text(tag.group(1)) if tag else None,
             "label": _beat_text(re.search(r"<h3>(.*?)</h3>", chunk, re.S).group(1)),
             "big": _beat_text(price.group(1)),
             "suffix": price.group(2),
-            "billing": _beat_text(re.search(r'<p class="billing">(.*?)</p>', chunk, re.S).group(1)),
+            "billing": _beat_text(billing_m.group(1)) if billing_m else "",
             "included": [_beat_text(t) for m, _g, _mu, t in rows if m == "ck"],
             "excluded": [_beat_text(t) for m, _g, _mu, t in rows if m == "x"],
             # (marker class, glyph, dimmed?) — the render writes an exclusion as
@@ -1717,7 +1724,7 @@ def _static_cards(html: str | None = None) -> list[dict]:
 
 
 def _static_usage_line(html: str | None = None) -> str:
-    m = re.search(r'<p class="pricing-usage" id="pricing-usage-line">(.*?)</p>',
+    m = re.search(r'<span id="pricing-usage-line">(.*?)</span>',
                   _pricing_section(html), re.S)
     assert m, "#pricing-usage-line lost its static content"
     return _beat_text(m.group(1))
@@ -1874,17 +1881,34 @@ class TestStaticPricingFallback:
 
     def test_static_overage_line_matches_the_render(self):
         order, _, pricing = self._expected()
-        fn = _render_pricing_fn(PRODUCT_HTML.read_text(encoding="utf-8"))
         labels = self._labels()
-        facts = _render_facts(fn)
         metered = [labels.get(n, n.capitalize()) for n in order
                    if pricing["tiers"][n]["overage"]]
-        expected = (f"{pricing['display']['overage_line']} "
-                    f"{facts['overage_separator']} {', '.join(metered)}") if metered \
+        if len(metered) > 1:
+            tier_list = f"{', '.join(metered[:-1])}, and {metered[-1]}"
+        else:
+            tier_list = "".join(metered)
+        expected = f"Available on {tier_list}." if metered \
             else pricing["display"]["overage_line"]
         assert _static_usage_line() == expected, (
             f"#pricing-usage-line's static text drifted from the render "
             f"({_static_usage_line()!r} != {expected!r})")
+        # Also bind the static Extra capacity rates on both product pages to pricing.json
+        pricing_json = json.loads(
+            (PRODUCT_HTML.parent.parent / "product" / "pricing.json").read_text(encoding="utf-8")
+        )
+        dims = pricing_json["billing"]["storage"]["dimensions"]
+        store_rate = f"${dims['postgres_storage']['overage_price_usd_per_gb_month']:.2f} / GB-mo"
+        recall_val = dims["graph_storage"]["overage_price_usd_per_gb_month"]
+        recall_rate = (
+            f"${int(recall_val)} / GB-mo"
+            if float(recall_val).is_integer() else f"${recall_val:.2f} / GB-mo"
+        )
+        for page_path in (PRODUCT_HTML, PRODUCT_HTML.parent / "tortoise-for-product-teams.html"):
+            page_html = page_path.read_text(encoding="utf-8")
+            assert store_rate in page_html, f"{page_path.name} missing {store_rate!r}"
+            assert recall_rate in page_html, f"{page_path.name} missing {recall_rate!r}"
+            assert "$1.50 / 1M tokens" in page_html, f"{page_path.name} missing '$1.50 / 1M tokens'"
 
     def test_static_self_hosted_block_is_not_empty(self):
         """Same failure mode one section down: `#selfhost-section` was JS-only,
@@ -1982,7 +2006,7 @@ def test_tortoise_decide_skill_ships_the_workflow():
         "primer links it, so this gate has no subject (#8066)")
     src = DECIDE_SKILL.read_text()
     for marker in ("tortoise-decide", "options", "criteria", "findings",
-                   "IMPL", "NAND", "mitigation", "confidence"):
+                   "IMPL", "NAND", "relevance modifier", "confidence"):
         assert marker in src, f"skill missing the {marker!r} step"
     # Tool-based (MCP): the skill must reference the graph-write tools, not
     # require a local FalkorDB.

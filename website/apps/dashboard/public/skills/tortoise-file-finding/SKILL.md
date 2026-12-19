@@ -2,7 +2,7 @@
 name: tortoise-file-finding
 title: "tortoise-file-finding"
 created: 2026-07-18
-updated: 2026-12-10
+updated: 2026-12-18
 description: Ingest a research finding into the Tortoise graph. Creates a statement Point with source provenance, checks for existing related claims, and surfaces connection candidates.
 type: capability
 domain: capability
@@ -25,10 +25,10 @@ The steps below use the live advertised MCP tools, which work for both audiences
 
 1. Accept finding content and source (URL, document reference, or `"session:<id>"`) from the user or calling agent.
 2. Call `tortoise_graph_overview(section="sources")` to see what sources already exist in the graph.
-3. Register the source if needed with `tortoise_register_source(url=<source_url>, sourceKind=<kind>)`. ⛔ Use a kind from the canonical vocabulary (`docs/ONTOLOGY.md` §5 and `SOURCE_KIND_DEFAULTS`): `document`, `conversation`, `agentSession`, `github_issue`, `github_pr`, `slack_message`, `linear_card`, `linear_cycle`, `meeting_transcript`, `meeting_minutes`, `meeting_summary`. An unregistered kind (`"report"`, `"web"`) is stored but stays NEUTRAL — no credibility tier can ever be inherited for it, and `graph_overview(section="sources")` fragments by whichever spelling the agent invented.
+3. Register the source if needed with `tortoise_register_source(url=<source_url>, sourceKind=<kind>, tier=<tier>)` (`tier` is optional: `T0`–`T4`). ⛔ Use a `sourceKind` from the canonical vocabulary (`docs/ONTOLOGY.md` §5): `document`, `conversation`, `agentSession`, `github_issue`, `github_pr`, `slack_message`, `linear_card`, `linear_cycle`, `meeting_transcript`, `meeting_minutes`, `meeting_summary`. Never put a credibility tier (`T0`–`T4`) in `sourceKind`. An unregistered kind (`"report"`, `"web"`) is stored neutrally without inheriting a tier.
 4. Call `tortoise_create_entity(type="point", name=<finding>, props={"pointKind": "statement", "credibility": "high|medium|low", "extractedFrom": <source_url>})` to create the Point **with its provenance** (content-deduped automatically). `extractedFrom` is a props field, not a link relation: it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`).
 5. Call `tortoise_search_knowledge(query=<finding>, kind="statement")` (or `tortoise_search_knowledge(mode="full_text", kind="statement")`) to find existing related Points and check for duplicates.
-6. If related Points are found, surface them as connection candidates and offer to wire `IMPL` / `NAND` links via `tortoise_link_entities(relation="IMPL"|"NAND", from_id=<point_id>, target_ids=[<target_id>], operator=True)`.
+6. If related Points are found, surface them as connection candidates and offer to wire `IMPL`, `NAND`, or `coherence` links via `tortoise_link_entities(relation="IMPL"|"NAND"|"coherence", from_id=<point_id>, target_ids=[<target_id>], operator=True)`.
 
 ## Quality Gates
 

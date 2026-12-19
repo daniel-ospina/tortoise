@@ -35,6 +35,7 @@ would now pin the superseded design rather than the guarantee. See that test.)
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import itertools
 import os
 import threading
@@ -1210,7 +1211,9 @@ def test_mcp_capture_path_reserves_admission(client, monkeypatch):
         # extraction runs — the half that catches "reserve then release",
         # a commented-out call, or a renamed callee.
         monkeypatch.setattr(ha_mod, "_CAPTURE_MAX_IN_FLIGHT", 2)
-        a = threading.Thread(target=_call_mcp, args=("mcp-holds-a",))
+        a_ctx = contextvars.copy_context()
+        a = threading.Thread(
+            target=a_ctx.run, args=(_call_mcp, "mcp-holds-a"))
         a.start()
         for _ in range(400):
             if entered.is_set():
@@ -1239,7 +1242,9 @@ def test_mcp_capture_path_reserves_admission(client, monkeypatch):
                     break
                 await asyncio.sleep(0.05)
             assert entered.is_set(), "the REST capture never reached the extraction"
-            b = threading.Thread(target=_call_mcp, args=("mcp-refused-b",))
+            b_ctx = contextvars.copy_context()
+            b = threading.Thread(
+                target=b_ctx.run, args=(_call_mcp, "mcp-refused-b"))
             b.start()
             for _ in range(400):
                 if not b.is_alive():

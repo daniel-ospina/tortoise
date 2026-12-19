@@ -533,6 +533,28 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # no table (`creates=None`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261217030000_record_lifecycle_events_rls_rpc.sql", None),
+    # #9710 — `public.source.stub_completion` (the record-only stub-completion
+    # discriminator). Re-apply safe by construction: `ADD COLUMN IF NOT EXISTS`
+    # plus an idempotent `COMMENT ON COLUMN`. Re-applied because the readers
+    # PARSE THE FILES: `record_projection.table_columns()` now reports the
+    # column and `cache_projection` reads it, so a container that predates this
+    # file would answer `42703 UndefinedColumn` on a Source record row.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261218000000_record_source_stub_completion.sql", None),
+    # #14712 — `public.capture_intake` (the durable capture intake queue row).
+    # Re-apply safe by construction: `CREATE TABLE/INDEX IF NOT EXISTS`,
+    # idempotent `ENABLE/FORCE ROW LEVEL SECURITY`, `REVOKE`/`GRANT`, and
+    # `DROP POLICY IF EXISTS` + `CREATE POLICY`. `creates`-conditional like the
+    # binding tables: a single transaction creates the table and its policy.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261218000100_record_capture_intake.sql", "public.capture_intake"),
+    # #16871 — forward redefinition of `_skos_resolve_legacy()` (core:risk promo
+    # + finance/gtm kinds). Re-apply safe by construction: `CREATE OR REPLACE
+    # FUNCTION` + `REVOKE`, creates no table (`creates=None`). The readers parse
+    # the migration FILES, so an already-migrated container that predates this
+    # file would otherwise keep the retired dev:risk legacy kind map.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261219010000_record_skos_legacy_kind_map_16871.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -619,6 +641,10 @@ RECORD_REAPPLY_EXCLUDED: dict[str, str] = {
     "20261216030000_record_journal_lifecycle_id_index.sql":
         "index only — no column, refusal or policy; a container without it is slower, not wrong",
     "20261216030001_record_journal_recorded_indexes.sql":
+        "index only — no column, refusal or policy; a container without it is slower, not wrong",
+    # #16861 partial Session lifecycle indexes on `public.journal_event` for
+    # `_session_allow_new_sql` / `_session_replay_ok_sql`.
+    "20261219000000_record_journal_session_lifecycle_index.sql":
         "index only — no column, refusal or policy; a container without it is slower, not wrong",
 }
 
@@ -3626,6 +3652,21 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
                 "RETURN s.id,s.url,s.canonicalUrl,k.id,g.id ORDER BY s.id"
             ).result_set == [["doc_free", "doc_free", "doc_free", document, brief],
                              ["src_doc", legacy_url, None, issue, None]]
+        # A supplied url owned by no other Source is the document's address in
+        # BOTH stores: the graph fold and the record plan share the guard.
+        free_url = "https://example.test/free-doc-url"
+        apply(dict(type="DocumentCreated", id="doc_free_url", url=free_url,
+                   document_kind="brief", suppress_embedding=True))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert proj.g.ro_query(
+                "MATCH (s:Source {id:'doc_free_url'}) RETURN s.url,s.canonicalUrl"
+            ).result_set == [[free_url, free_url]]
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute("SELECT url, canonical_url FROM public.source "
+                            "WHERE org_id=%s AND graph_id=%s AND id='doc_free_url'", tenant)
+                assert cur.fetchone() == (free_url, free_url)
         apply(dict(type="DocumentCreated", id="src_doc", document_kind="brief", suppress_embedding=True),
               point("document-by-url", "https://example.test/document-by-id"))
         for restored in (False, True):

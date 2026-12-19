@@ -68,6 +68,7 @@ from tortoise.pack_registry import (
     CANONICAL_EVENT_KINDS,
     CANONICAL_OBJECT_KINDS,
     CANONICAL_POINT_KINDS,
+    CORE_ADDITIONAL_OBJECT_KINDS,
     CORE_KINDS,
     PackRegistry,
     registered_source_types,
@@ -412,10 +413,11 @@ def test_calibration_harness_core_vocabulary_is_the_canonical_set():
     """
     ch = _tool_module("calibration_harness")
     core = {k.split(":", 1)[1] for k in ch.VOCAB if k.startswith("core:")}
-    assert core == set(CANONICAL_OBJECT_KINDS), (
-        "calibration_harness.VOCAB's core: half drifted from CANONICAL_OBJECT_KINDS: "
-        f"harness-only={sorted(core - set(CANONICAL_OBJECT_KINDS))}, "
-        f"canonical-only={sorted(set(CANONICAL_OBJECT_KINDS) - core)}")
+    expected_core = set(CANONICAL_OBJECT_KINDS) | set(CORE_ADDITIONAL_OBJECT_KINDS)
+    assert core == expected_core, (
+        "calibration_harness.VOCAB's core: half drifted from the core object kinds: "
+        f"harness-only={sorted(core - expected_core)}, "
+        f"canonical-only={sorted(expected_core - core)}")
 
 
 def test_calibration_harness_pack_vocabulary_names_no_retired_pack_kind():

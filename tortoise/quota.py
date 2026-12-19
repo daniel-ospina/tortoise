@@ -64,6 +64,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+import threading
 from datetime import UTC, datetime
 
 _logger = logging.getLogger(__name__)
@@ -551,12 +552,41 @@ def coerce_limit(value, field: str, *, default: int | None = None,
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
+        # Omit org_id and raw value from the log line (CodeQL clear-text-logging
+        # surface; calling handlers already log request/org context on error).
         _logger.error(
-            "quota limit unreadable (fail-closed): team=%s field=%s value=%r",
-            org_id, field, value)
+            "quota limit unreadable (fail-closed): field=%s value_type=%s",
+            field, type(value).__name__)
         raise QuotaCheckError(
             f"team limit {field} unreadable ({value!r})",
             field=field, code=QUOTA_LIMIT_UNREADABLE_CODE) from None
+
+
+#: Pre-Option-B stored tier defaults for tiers whose ``max_api_keys`` is now
+#: ``None`` (unlimited, #14245 2026-12-18). Registry ``:Team`` rows written
+#: before Option B still carry these literal integers; upgrading them to
+#: ``None`` on read uncaps existing Builder (``pro``) and ``team`` orgs
+#: immediately while honoring explicit non-default per-org overrides (e.g. 0/1)
+#: and still failing closed via :func:`coerce_limit` on corrupt non-int values.
+_LEGACY_UNLIMITED_KEY_CAPS: dict[str, int] = {
+    "pro": 10,
+    "team": 20,
+}
+
+
+def resolve_max_api_keys(stored, *, tier: str, default: int | None,
+                         org_id: str | None = None) -> int | None:
+    """Resolve ``max_api_keys`` for a registry org row.
+
+    Validates ``stored`` via :func:`coerce_limit` (corrupt values still fail
+    closed as :class:`QuotaCheckError`), then upgrades retired pre-Option-B
+    tier defaults (``pro=10``, ``team=20``) to ``None`` whenever the tier's
+    current default is ``None`` (unlimited).
+    """
+    val = coerce_limit(stored, "max_api_keys", default=default, org_id=org_id)
+    if default is None and val == _LEGACY_UNLIMITED_KEY_CAPS.get(tier):
+        return None
+    return val
 
 
 def quota_refusal_payload(exc: QuotaExceededError) -> dict:
@@ -738,15 +768,10 @@ def _arm_graph_storage(limits: dict, tier: str) -> dict:
     one allowance is how an arming edit silently lands on a key the gate never
     reads.
 
-    ⚠️ WHAT THESE NUMBERS ARE, AND ARE NOT. The artifact records them as
-    **DERIVED, NOT OWNER-CONFIRMED**
-    (``billing.storage._included_amounts_status``): solo's hot window follows the
-    owner's 30 %-of-price rule, while pro and team are that rule carried to
-    another price — *"not a ruling on those tiers"* (#11758 comment 6807826749,
-    where the included amounts are listed as explicitly NOT decided: *"a product
-    choice, not implied by the rates"*). They are defaults of record, PENDING.
-    Arming a reversible write-refusal at them is this slice's decision (#13082);
-    the figures are the artifact's to revise without a code change here.
+    ⚠️ WHAT THESE NUMBERS ARE. The artifact records them as **OWNER-CONFIRMED**
+    (Option B, 2026-12-18; ``billing.storage._included_amounts_status``):
+    solo 75 MB, pro 100 MB, team 600 MB. Any future revision lands in the
+    artifact without a code change here.
 
     ⛔ ``free``/``anon`` ARE LEFT UNARMED, and that is a deliberate DEPARTURE
     from a recorded figure, not an omission and not an unpopulated one. The
@@ -960,8 +985,8 @@ def resolve_org_limits(org_id: str) -> dict:
                                     org_id=org_id),
         "max_points": coerce_limit(mp, "max_points",
                                     default=lim["max_graph_nodes"], org_id=org_id),
-        "max_api_keys": coerce_limit(mak, "max_api_keys",
-                                      default=lim["max_api_keys"], org_id=org_id),
+        "max_api_keys": resolve_max_api_keys(
+            mak, tier=tier, default=lim["max_api_keys"], org_id=org_id),
         # #4010: sessions are unlimited for every tier — the flat 1000 was
         # an inherited code fallback, never a ratified cap (see the module
         # comment above). `_ms` (the stored t.max_sessions) is read so the
@@ -1153,6 +1178,76 @@ def count_org_usage(org_id: str, resource: str, sdk=None) -> int:
     non-episodic Event nodes (#1977).
     """
     return _count_resource(org_id, resource, sdk=sdk)
+
+
+# ── #16804: single-flight coalescing for the legacy `points` count ─────────
+#
+# The legacy `points` dimension is a full-graph node count
+# (`MATCH (n) WHERE (n:Point ...) OR n:Object OR n:Subject OR (n:Event ...)
+# RETURN count(n)`). On the hosted production graph (29k+ nodes, single-threaded
+# FalkorDB) that scan costs ~2.6-3.0 s per gate call — measured live as
+# `write_stages.quota.last_ms: 2628.55` on a single `create_entity`, and five
+# concurrent `tortoise_link_entities` calls serialized five scans past the 10s
+# MCP wait bound (#16742). Coalescing CONCURRENT reads of the SAME graph onto
+# ONE in-flight scan preserves exact pre-write enforcement for sequential
+# writes (no TTL cache: the next write after a settled scan re-counts) while a
+# burst pays one authoritative snapshot instead of N.
+class _PointCountFlight:
+    __slots__ = ("error", "event", "value")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.value: int | None = None
+        self.error: BaseException | None = None
+
+
+_POINT_COUNT_FLIGHTS: dict[tuple[str, str], _PointCountFlight] = {}
+_POINT_COUNT_FLIGHTS_LOCK = threading.Lock()
+
+
+def _point_count_flight_key(org_id: str, sdk) -> tuple[str, str]:
+    graph = (
+        getattr(sdk, "_graph_name", None)
+        or getattr(sdk, "_namespace", None)
+        or ""
+    )
+    return (str(org_id), str(graph))
+
+
+def _count_points_single_flight(org_id: str, sdk) -> int:
+    """Run one authoritative point count, coalescing concurrent callers (#16804)."""
+    key = _point_count_flight_key(org_id, sdk)
+    with _POINT_COUNT_FLIGHTS_LOCK:
+        flight = _POINT_COUNT_FLIGHTS.get(key)
+        leader = flight is None
+        if leader:
+            flight = _PointCountFlight()
+            _POINT_COUNT_FLIGHTS[key] = flight
+    assert flight is not None
+    if not leader:
+        flight.event.wait()
+        if flight.error is not None:
+            raise flight.error
+        return int(flight.value or 0)
+    try:
+        rows = sdk._get_proj().g.query(
+            "MATCH (n) "
+            "WHERE (n:Point AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
+            "   OR n:Object OR n:Subject "
+            "   OR (n:Event AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
+            "RETURN count(n)",
+        ).result_set
+        value = int(rows[0][0])
+        flight.value = value
+        return value
+    except BaseException as exc:
+        flight.error = exc
+        raise
+    finally:
+        with _POINT_COUNT_FLIGHTS_LOCK:
+            if _POINT_COUNT_FLIGHTS.get(key) is flight:
+                _POINT_COUNT_FLIGHTS.pop(key, None)
+        flight.event.set()
 
 
 def _count_resource(org_id: str, resource: str, sdk=None) -> int:
@@ -1394,14 +1489,7 @@ def _count_resource(org_id: str, resource: str, sdk=None) -> int:
         # pins "no is_episodic on the index path") and a direct
         # ``create_event`` without the explicit kwarg (``tortoise_create_event``)
         # leave the flag unset and their Events therefore COUNT.
-        rows = sdk._get_proj().g.query(
-            "MATCH (n) "
-            "WHERE (n:Point AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
-            "   OR n:Object OR n:Subject "
-            "   OR (n:Event AND (n.is_episodic IS NULL OR n.is_episodic = false)) "
-            "RETURN count(n)",
-        ).result_set
-        return int(rows[0][0])
+        return _count_points_single_flight(org_id, sdk)
     except QuotaCheckError:
         raise
     except Exception as e:

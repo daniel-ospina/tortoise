@@ -1403,7 +1403,7 @@ def expand_filter_kind_concept_ids(
     ``record_serve.read_points_filtered``, and ``hosted_api.list_points`` so FalkorDB and
     Postgres record reads agree on downward expansion and live deprecation overrides.
     """
-    from .skos_kind_resolver import resolve_kind_concept_id
+    from .skos_kind_resolver import legacy_alias_concept_ids, resolve_kind_concept_id
 
     raw_list = [kind_or_kinds] if isinstance(kind_or_kinds, str) else list(kind_or_kinds)
     cleaned = [k.strip() for k in raw_list if isinstance(k, str) and k.strip()]
@@ -1438,6 +1438,11 @@ def expand_filter_kind_concept_ids(
             )
         if cid:
             seed_cids.add(cid)
+        # #16871: a promoted kind's pre-promotion rows still carry the retired
+        # Concept's id (e.g. old dev:risk) — include those seeds so a
+        # concept-id-only read filter still matches historical rows.
+        for alias_cid in legacy_alias_concept_ids(k, table=table):
+            seed_cids.add(alias_cid)
     if not seed_cids:
         return []
     if not caches:

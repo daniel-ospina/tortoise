@@ -170,10 +170,13 @@ def core_sections() -> dict[str, str]:
     re-spelled — ONTOLOGY §5 is canonical and ``extractor_v2`` mirrors it.
     """
     from tortoise.extractor_v2 import CORE_OBJECT_KEYS, EVENTS, POINTS, SUBJECTS
+    from tortoise.pack_registry import CORE_ADDITIONAL_OBJECT_KINDS
 
     sections: dict[str, str] = {}
     for kind in CORE_OBJECT_KEYS:
         sections[kind] = "objects"
+    for kind in sorted(CORE_ADDITIONAL_OBJECT_KINDS):
+        sections[f"core:{kind}"] = "objects"
     for kind in SUBJECTS:
         sections[kind] = "subjects"
     for kind in POINTS:

@@ -171,7 +171,10 @@ quality change. **Live before private-beta:**
    `ep_state: "absent"`, never the neutral Beta(1,1) mean 0.5, on every read/rank surface §6.3 names;
 6. the **two truncation reason strings** (§7) — `degraded: "insufficient_graph"` / `degraded:
    "truncated_boundary"` — because item 1 only makes an incomplete answer *labelled*, not *labelled with a
-   reason a caller can branch on*.
+   reason a caller can branch on*. ✅ **Shipped (#16801)**: `tortoise/residency.py` declares both and
+   `tortoise/ep.py`'s EP boundary inspection emits them on partial-residency confidence reads
+   (refusal within 2 hops, degraded return beyond). Both are gate-armed by `TORTOISE_RESIDENCY`
+   (still **off** by default — the read path issues no declaration query while disarmed).
 
 **Cost during private-beta, plainly:** at 40 tenants per 8 GB instance a **complete** graph costs more per tenant
 than the storage target the pricing rule sets (30 % of the tier's price, §8) — in total, not only on its RAM line
@@ -689,7 +692,7 @@ may keep, however it is denominated"*, and it is not this.
 | **window-local touch counters + admission control** | recency beats static degree ranking, and adaptive policies beat every static one measured; eviction must be budget-triggered, not per-request, or the cycle "demote a leaf → the next query needs it → re-materialise → evict another leaf" becomes a storm. ⚠️ **The counter is WINDOW-LOCAL cache state — a different artifact from `tortoise/read_ledger.py`.** That ledger is TENANT-WIDE and is explicitly not a product input: `STORAGE-ARCHITECTURE.md` §17.4.6 states that reading it for any product decision *"would be a violation"* (it exists to measure `f`). Wiring it as the eviction signal is exactly the violation it names. ✅ **The counter now exists as its own artifact:** `tortoise/usage_signal.py` (`#14011`) keeps a per-graph `(tenant, label, key) → (last served, serve count)` roll-up off an append-only serve stream (`TORTOISE_USAGE_SIGNAL`, off by default, reported by `python -m tortoise.usage_signal`). It never opens a ledger. ⛔ **Its ordering door refuses a capped, pooled or stale counter** rather than ranking one — a frozen counter would age every served node into "cold" and the pass would delete the hottest nodes. ⚠️ It is the usage-recency INPUT only: the policy (this row's class booster, seed weighting, admission control) is `#13989`/`#13103` and is deliberately not in it. |
 | **reserve ≈6× the window in provisioned RAM for rebuild peaks** | **third-party measurement — citation owed (§1)**: re-materialising into FalkorDB peaks at **4.9–5.9× the resting size** — a 77 MB window can transiently demand ~377–454 MB, and the engine has **no per-graph memory cap** (**vendor-internal claim — citation owed (§1)**). This is the #1 production risk. Do not shard the window into many small graphs (`NODE_CREATION_BUFFER` costs 16 384 slots each **— vendor-internal, citation owed (§1)**) |
 | **a walk materialises its seeds first** | search returns ids from Postgres; a non-resident seed must be written into the graph before traversing — a write on the query path, which is why the headroom above is mandatory |
-| **label what was truncated** | a confidence within 2 hops of a truncated boundary is **refused**; beyond that it may be returned as degraded. ⚠️ **The two reason strings this rule needs are OWED, not shipped, and each names its own outcome:** the degraded RETURN carries `degraded: "truncated_boundary"`, and the REFUSAL carries `degraded: "insufficient_graph"` (the resident graph cannot support the claim at all). Neither string appears in any module in the tree at this head, and `STORAGE-ARCHITECTURE.md` §17.3 records `degraded` as one of four terms whose ONE home, `tortoise/status_vocabulary.py`, forbids a fifth, so the *reason* has to attach to `degraded` rather than mint a term. **Required before private-beta (§1.5).** What DOES exist is the marker's on/off mechanism (`residency.py`, `not-hot`, `TORTOISE_RESIDENCY`) and it is currently OFF |
+| **label what was truncated** | a confidence within 2 hops of a truncated boundary is **refused**; beyond that it may be returned as degraded. ✅ **Shipped as `#16801`:** the degraded RETURN carries `degraded: "truncated_boundary"`, and the REFUSAL carries `degraded: "insufficient_graph"` (the resident graph cannot support the claim at all). Both strings live in ONE home, `tortoise/residency.py` (`DEGRADED_TRUNCATED_BOUNDARY` / `DEGRADED_INSUFFICIENT_GRAPH`, `EP_BOUNDARY_DEGRADATIONS`); `STORAGE-ARCHITECTURE.md` §17.3 records `degraded` as one of four terms whose ONE home, `tortoise/status_vocabulary.py`, forbids a fifth, so the *reason* attaches to `degraded` rather than minting a term. The classifier is `residency.ep_boundary_degradation`; the walk is `ep.inspect_ep_truncation_boundary` (hop 0 = the target claim, then operator-mediated/direct `IMPL|NAND` claim-hops up to `max(2, max_hops)`, skipping definitional-measurement bridges). ⚠️ **Boundary signals, and the residual:** hop 0 absence; a closure node outside an ENUMERATED `hot_keys` set; a per-node marker (`evicted` / `truncated` / `materialized=false` / `residency='not-hot'`); an engine hop failure (`ResponseError`). `cache_evictor` deletes with a bare `DETACH DELETE` and stamps no marker, so an evicted hop-1/2 DEPENDENCY leaves no node to walk — that read is the `truncated_boundary` degraded RETURN, not a refusal. The whole inspection is gated on `TORTOISE_RESIDENCY` (OFF by default — a disarmed read issues no declaration query and is byte-identical) |
 
 ⚠️ **The honesty item:** the bounded-cache literature measures **latency and hit rate, not answer
 quality**, and the best trace-aware policy reached ~54 % hit rate for 2-hop expansions. **Whether a
@@ -921,9 +924,13 @@ quality remains open, and is M3/M5's.)
 **The loss carries no signal.** `extractor_v2._fts_rows` — the capture path — requests neither
 `read_status_out` nor `_truncation_out`; `TORTOISE_RESIDENCY` is off; and **no code path emits** this
 section's two reason strings (`truncated_boundary`, `insufficient_graph` — specified here and in §1.5, and
-nowhere in the read path). So §5's **Q2 (*"Nothing is silently invisible")** is violated for each silent
-loss, and the demotion converts to a prior through `coalesce(ep_alpha, 1.0)` where a neighbour is gone —
-§5's Q1.
+nowhere in the read path) at this measurement's head. So §5's **Q2 (*"Nothing is silently invisible")**
+is violated for each silent loss, and the demotion converts to a prior through `coalesce(ep_alpha, 1.0)`
+where a neighbour is gone — §5's Q1.
+⚠️ **Since #16801** both reason strings DO ship (`tortoise/residency.py`) and the EP confidence read
+emits them under a partial residency declaration — but the capture path's `_fts_rows` still requests
+neither, and the marker is still OFF by default, so this measurement's Q2 finding stands for the
+capture path until that read passes them.
 
 **The leg that decides it is the text leg, and it is the one §6.2 keeps in the graph.** A
 `db.idx.fulltext` index covers the nodes the graph holds; the record does not serve set-shaped reads
@@ -1046,45 +1053,45 @@ path emits one (§5's Q2), and the labelling remains a separate obligation from 
 
 **The curve is the complement of the population's Lorenz curve**, because §7's residency is scored by
 usage (`#13989` criterion 1) rather than by creation: at coverage `F`, `fault_in_rate(F) = 1 − (the
-share of QUERY MASS in the hottest F of nodes)`. Measured on the real capture corpus (41 files, 779
+share of QUERY MASS in the hottest F of nodes)`. Measured on the real capture corpus (50 files, 761
 lines), with the shipped windows read from `product/pricing.json` (`S` = the tenant's graph in MB,
 `F = min(1, W/S)`):
 
 | tenant graph `S` | solo (77 MB) | pro (102 MB) | team (615 MB) |
 |---|---|---|---|
-| **150 MB** (§8's reference estimate) | 9.9 % `:Object` / 6.3 % `:Point` | 5.5 % / 1.5 % | **0 %** / 0 % |
-| 300 MB | 21.0 % / 28.7 % | 16.5 % / 18.7 % | 0 % / 0 % |
-| 600 MB | 32.8 % / 54.6 % | 27.7 % / 45.3 % | 0 % / 0 % |
+| **150 MB** (§8's reference estimate) | 9.1 % `:Object` / 5.4 % `:Point` | 5.2 % / 1.3 % | **0 %** / 0 % |
+| 300 MB | 19.1 % / 27.0 % | 15.0 % / 16.8 % | 0 % / 0 % |
+| 600 MB | 32.5 % / 53.1 % | 26.6 % / 43.5 % | 0 % / 0 % |
 
 ⚠️ **Every `0 %` above is a FULLY-RESIDENT graph** — the absence of a window rather than a good miss
 rate. A team tenant below 615 MB evicts nothing, so that cell says nothing about the window's quality.
 
 **Where it flattens, in the form an allowance needs** — the largest tenant a tier's window still holds
-at a 10 % miss bar: **solo ≈152 MB (`:Object`) / ≈172 MB (`:Point`); team ≈1.21 GB / ≈1.37 GB.** Stated
+at a 10 % miss bar: **solo ≈160 MB (`:Object`) / ≈184 MB (`:Point`); team ≈1.27 GB / ≈1.47 GB.** Stated
 as a size rather than a rate because the owner's criterion (`#13989`) is *"an amount that's good enough
 the system works"* — a tenant size, not a percentage.
 
 **The marginal megabyte, and the reason it is the WINDOW that sets it.** §11 of the record reads the
-same curve in pp per MB: at solo's 77 MB the next MB removes **0.190** pp of `:Object` fault-in on a
-150 MB tenant and **0.229** pp on a 1200 MB one, while at team's 615 MB it removes **0.024** pp. An 8×
-change in tenant size moves the marginal by ~20 %; the **8×** change in WINDOW (77 → 615 MB) moves it by
-**8–10×**, because with `F = W/S` the `S` cancels out of `d(fault_in)/dW`. So the megabyte loses value
-because the window grows, not because the tenant does — and **a team tenant is either fully resident
-(marginal 0 by construction) or large enough that its window sits on the flat tail**.
+same curve in pp per MB: at solo's 77 MB the next MB removes **0.174** pp of `:Object` fault-in on a
+150 MB tenant and **0.239** pp on a 1200 MB one, while at team's 615 MB it removes **0.022** pp. An 8×
+change in tenant size moves the marginal by ~14–37 %; the **8×** change in WINDOW (77 → 615 MB) moves it
+by **9.2–10.9×**, because with `F = W/S` the `S` cancels out of `d(fault_in)/dW`. So the megabyte loses
+value because the window grows, not because the tenant does — and **a team tenant is either fully
+resident (marginal 0 by construction) or large enough that its window sits on the flat tail**.
 
 **And the tier price buys scale, not miss rate.** §12 states the relationship from measurement rather
 than estimation: MB per USD is flat to within 2 % across the three tiers, the curve is concave in MB,
-and the covered tenant held at the 10 % bar per USD/month is 7.97 / 8.03 / 8.12 MB of `:Object`
-(9.03 / 9.09 / 9.20 `:Point`). **Paying more buys the same miss rate at a larger size — never a lower
+and the covered tenant held at the 10 % bar per USD/month is 8.40 / 8.46 / 8.56 MB of `:Object`
+(9.67 / 9.74 / 9.85 `:Point`). **Paying more buys the same miss rate at a larger size — never a lower
 miss rate at the same size** — which is the measured form of the owner's *"not nudging them to pay
 more and more and more"*. ⛔ It sets no price: the price is `product/pricing.json`'s and the windows are
 asserted equal to it.
 
 ⛔ **Neither label's curve has a knee, and that is the finding rather than a gap in it.** Under "a
-doubling of the window removes < 2 pp", `:Object` gives a near-constant **10.2 – 12.2 pp per doubling
-after the first** (its first step, `0.05→0.10`, removes 13.8 pp and is excluded for that reason) and `:Point` decays
-faster — from its peak doubling (**27.2 pp** at
-`0.15→0.30`; **25.8 pp** at `0.20→0.40`) down to **6.8 pp** at `0.50→1.00` — without ever reaching the
+doubling of the window removes < 2 pp", `:Object` gives a slowly declining **9.4 – 14.0 pp per doubling
+after the first** (its first step, `0.05→0.10`, removes 14.3 pp and is excluded for that reason) and `:Point` decays
+faster — from its peak doubling (**27.1 pp** at
+`0.15→0.30`; **26.0 pp** at `0.20→0.40`) down to **5.8 pp** at `0.50→1.00` — without ever reaching the
 bar. So **"good enough" has to be a DECLARED bar, not a discovered knee** —
 which is why the record publishes the covered-tenant size at five bars (1/2/5/10/20 %) rather than one.
 
@@ -1093,24 +1100,21 @@ laws** (`#13989`: per label, never aggregate). `:Object` is near-log-linear; `:P
 decays by a factor of four over the same range.
 
 **And the larger lever is the policy, not the tariff:** at `F ≈ 0.5` — the coverage the shipped windows
-use on a 150 MB tenant — ordering residency by usage instead of at random removes **34.4 – 37.6 pp** of
-miss rate, against **10.2 pp** (`:Object`) / **6.8 pp** (`:Point`) from a doubling. That is the
+use on a 150 MB tenant — ordering residency by usage instead of at random removes **37.2 – 47.2 pp** of
+miss rate, against **9.4 pp** (`:Object`) / **5.8 pp** (`:Point`) from a doubling. That is the
 measurement that makes `#13989`
 criterion 1 load-bearing rather than a refinement, and it is also why the shipped windows look adequate
 above: they are adequate BECAUSE residency is usage-ordered, not regardless of it.
 
-⚠️ **The two operands above are not from the same surface, so take the DIRECTION and not the ratio.**
-The policy deltas are arm readings; the doubling figure is read off the modelled curve; the arms draw
-the query set **without replacement**, which caps any single node at one query and lifts every arm's
-fault-in rate to about twice the curve at the same coverage. With replacement the `:Object` policy
-delta is **larger** (~39 pp), so the conclusion is safe while the published ratio is not a measurement
-of it. The sampler change and the re-cut that fixes it are `#14196`; the evidence record states the
-divergence in its §7 and §9.
+✅ **Both operands are from commensurable surfaces since `#14196`.** The policy deltas are arm readings;
+the doubling figure is read off the modelled curve; and the query sampler draws **with replacement** ∝
+mass, so an arm estimates the mass distribution it claims to (at `F = 0.5` `:Object` 8.8 % arm vs
+9.4 % curve; `:Point` 8.4 % vs 5.8 %, within sampling noise at 250 draws).
 
 ⚠️ **What M5 does not settle.** Its query mass is a **recurrence proxy** from the capture corpus, not an
 observed read ledger (`§17.4.6` forbids the tenant-wide ledger as a product input, which is `#14011`'s
 subject); the sensitivity sweep brackets that assumption rather than removing it. It says nothing about
-the fused read (`retrieval.mode = keyword_only`), and its `:Point` floor (34.0 % of resident queries
+the fused read (`retrieval.mode = keyword_only`), and its `:Point` floor (34.4 % of resident queries
 still unreturnable at depth 50) is a **lower bound on the production ceiling**, not an estimate of it —
 more documents compete for those 50 ranks at production scale. And it **changes no window and no price**:
 the values are read from `product/pricing.json` and asserted equal to it. §11 still holds — this

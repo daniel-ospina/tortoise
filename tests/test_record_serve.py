@@ -699,14 +699,35 @@ def test_a_not_projectable_column_in_the_RECORD_is_NOT_an_invention():
     # #15702 slice 2 — a `:Source` row's contract key is its `id`; the url is
     # the lookup property beside it.
     row = {"id": "src_door2", "url": "docs/door-2.md", "title": "door 2",
-           "story_arc": prose}
+           "story_arc": prose, "stub_completion": False}
     served = dict(node_from_row("Source", row).props)
 
     diff = rs.parity_difference(served, dict(row), label="Source")
     assert diff.clean, diff.as_dict()
-    assert set(diff.explained_missing) == {"story_arc"}, diff.as_dict()
-    # The explanation is the DECLARATION's, not a list curated here.
-    assert set(diff.explained_missing) <= cache_forbidden_columns("source")
+    # `explained_missing` is the cache-side fields the record lacks: the
+    # declared not-projectable `story_arc`, PLUS any fold `ON CREATE` value the
+    # record row is silent about (#9634 constants + #9710 row-derived defaults,
+    # read off the ONE declaration rather than re-listed here).
+    from tortoise.cache_projection import (
+        bookkeeping_columns,
+        fold_on_create_derived_default,
+    )
+
+    derived = {
+        prop for prop, value in served.items()
+        if prop not in row
+        and fold_on_create_derived_default("Source", prop, value, {**row, **served})
+    }
+    assert derived, "the fixture carries no #9710 row-derived default to explain"
+    # `explained_missing` is the cache-side fields the record lacks (the
+    # not-projectable `story_arc` + the declared fold-derived defaults) plus
+    # any record-side BOOKKEEPING column (the raw row's `stub_completion`,
+    # #9710) — declared, never a hand-curated name.
+    assert set(diff.explained_missing) == (
+        {"story_arc"} | derived | set(bookkeeping_columns("source")) & set(row)
+    ), diff.as_dict()
+    assert set(diff.explained_missing) - derived <= (
+        cache_forbidden_columns("source") | bookkeeping_columns("source"))
 
     # …and the amnesty is that class only, in this direction too.
     invented = rs.parity_difference(served,
@@ -1774,3 +1795,20 @@ def test_a_missing_driver_is_structural_not_an_outage(monkeypatch):
                        record_dsn="postgresql://app@127.0.0.1:5432/record",
                        mode=rs.MODE_PREFER)
     assert rs.fallback_counts() == {}, "a missing driver was counted as an outage"
+
+
+def test_a_stub_completion_row_does_not_explain_a_cache_version_as_a_fold_default():
+    """#9710 review: a suppressed creator-only default is NOT a fold default.
+
+    A `stub_completion=True` row's rule leaves `version`/`externalId` absent,
+    so a cache node that carries `version=1` against that row is an UNEXPLAINED
+    divergence, not a fold default.
+    """
+    from tortoise.cache_projection import node_from_row
+
+    row = {"id": "src_stub_parity", "url": "session:s-parity",
+           "source_kind": "agentSession", "stub_completion": True}
+    served = dict(node_from_row("Source", row).props)
+    assert "version" not in served
+    diff = rs.parity_difference({**served, "version": 1}, dict(row), label="Source")
+    assert "version" in diff.unexplained_missing, diff.as_dict()

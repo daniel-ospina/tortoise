@@ -307,7 +307,7 @@ def ask_env_weights(name: str, default: dict | None) -> dict | None:
     """Ask-lane JSON dict parse for the weighted-RRF knob
     (``TORTOISE_ASK_FUSION_WEIGHTS``, A3 #2070). Garbage/unparseable →
     ``default`` (None = the shared global resolution in tortoise_fts_query
-    — the shipped ``{"vector": 1.5}``)."""
+    — the shipped ``{"vector": 10.0}``)."""
     raw = os.environ.get(name, "")
     if not raw.strip():
         return default

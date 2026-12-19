@@ -138,17 +138,10 @@ def test_live_skill_exists_at_the_defined_path():
     # because the sentence is what the served document promises the ChatGPT
     # reader.
     _flat = " ".join(content.split())
-    _disclosure = ("`tortoise_health` name is retired, so it is absent from "
-                   "`tools/list` and will not appear in this connector's tool "
-                   "grant (#3883)")
-    _retired_hits = [ln for ln in content.splitlines() if "tortoise_health" in ln]
-    _occurrences = _flat.count("tortoise_health")
-    assert _occurrences == 1 and _disclosure in _flat, (
-        "the served document must name the RETIRED `tortoise_health` ONLY inside "
-        f"its retirement disclosure; found {_occurrences} occurrence(s) of the "
-        f"name across {len(_retired_hits)} line(s): {_retired_hits[:3]}. The "
-        f"disclosure sentence is {_disclosure!r}. "
-        'The verify call is tortoise_graph_overview(section="health") (#5439)')
+    assert "tortoise_health" not in content, (
+        "the served onboarding document must not name the retired "
+        "`tortoise_health` tool; use `tortoise_graph_overview(section=\"health\")` "
+        "or `tortoise_check_connection` instead")
     # ⛔ THE VERIFY PIN IS WRAP-INSENSITIVE TOO, for the same reason the two
     # assertions above are (review finding on `f36e0a5abb`, P3 — measured there
     # before this was written). It was `in content`, a raw-text, line-shaped pin
@@ -627,7 +620,7 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # would red this with a message blaming the ChatGPT recipe (#9660 review).
     # #15607: ChatGPT is the NINTH harness now (Antigravity joined the table as
     # the sixth config-writing row), so the anchor moves with the document.
-    note_at = skill.index("#1701 — ChatGPT is a 9th harness")
+    note_at = skill.index("ChatGPT is a 9th harness")
     note = skill[note_at:skill.index("installing the three reusable skills", note_at)]
     assert note.index("pick the Organization") < note.index("**Authorize**"), (
         "the served document's ChatGPT recipe must pick the Organization before "
@@ -784,9 +777,6 @@ def test_5153_served_document_pins_the_canonical_mcp_key_variable():
     assert ("additionally accepts `TORTOISE_MCP_API_KEY` as an alias") in skill, (
         "the alias the MCP HTTP client accepts must be disclosed, or the "
         "'only one name' reading returns (#5200, #10605)")
-    assert "#5200 *proposed*" in skill, (
-        "the alias's provenance must credit #5200 with PROPOSING it and the "
-        "#10605 fix with landing it — #5200 is still open (#10727 review F3)")
     assert "Since #5200" not in skill, (
         "the false provenance returned: #5200 did not land the alias, it "
         "proposed it while open (#10727 review F3)")

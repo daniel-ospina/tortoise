@@ -1572,6 +1572,13 @@ surfaces:
   # `__main__.py`-only diff (the #1349/#2938/#3154 silent-drop class). The file
   # is NOT in `carve_out:` — it rides in `test_files`.
   - test_9556_record_restore_verb.py
+  # #16802: DUAL-REGISTERED with `core` for the #9556 reason exactly — its
+  # subject is the production-graph confirmation guard in `record_restore.py` /
+  # `projection/__init__.py` plus the `--confirm-production-graph` CLI verb in
+  # `tortoise/__main__.py`, which is an EXACT `api` SOURCE_PATTERN that REPLACES
+  # the `core` fallback. Measured: `ci_selection.py --changed-files
+  # tortoise/__main__.py` omitted this file before this row.
+  - test_record_restore_production_guard.py
   # #14907 (this PR): the `record` verb's on/off surface, the same argument as the
   # #9556 row above — its subject is `tortoise/__main__.py` (the `record`/`record
   # off` verbs and the `capture_install` seams they call), which is an EXACT `api`
@@ -2719,6 +2726,7 @@ surfaces:
   - test_rest_surface_inventory.py
   - test_cimd_ssrf.py  # #2847: CIMD SSRF control set (URL/host validation, DNS-rebinding pin, redirects, caps, cache, rate limit)
   - test_claim_endpoints.py
+  - test_14895_registry_register_claim_owner.py
   - test_user_identity_authority.py
   - test_user_identity_inventory.py
   - test_claim_lifecycle.py
@@ -9727,6 +9735,8 @@ surfaces:
   - test_ingest_bundle.py
   - test_ingest_conformance.py
   - test_ingest_mode.py
+  # #16302: batch-only extractedFrom connections journaled via _fold_source_evidence.
+  - test_16302_batch_extracted_from_rebuild.py
   - test_ingest_promotion.py
   - test_ingest_rebuild_durability.py
   - test_ingest_event_endpoint.py
@@ -10754,6 +10764,10 @@ surfaces:
   # refusals and the exit-code contract — matches no SOURCE_PATTERN, so a
   # readers-only diff falls through to `core` and this row carries the pins.
   - test_9556_record_restore_verb.py
+  # #16802: DUAL-REGISTERED with `api` (above) for the same reason — a
+  # mechanism-only diff on `record_restore.py` / `projection/__init__.py` falls
+  # through to `core`.
+  - test_record_restore_production_guard.py
   # #7950 (capstone S2 evidence) / PR #8609 review finding 3: the end-to-end
   # chain probe's RECONCILIATION READERS must map the REAL property sets. They
   # originally returned `{}` per key, which made `field_mismatches`
@@ -11382,6 +11396,9 @@ surfaces:
   # `tortoise/` fallback and would otherwise run neither suite that pins it.
   - test_14219_batch_ingest.py
   - test_14219_batches_api.py
+  # #14431: batch-ingested documents stamped needs_extraction=true on
+  # DocumentCreated so _discover_pending_documents selects them.
+  - test_14431_batch_doc_needs_extraction.py
   # #6151: the weight mechanisms live in `tortoise/weights.py`, which matches no
   # SOURCE_PATTERNS entry — so a weights.py change selects `core` via the
   # `tortoise/` fallback and, until now, ran NONE of the three tests that guard
@@ -12415,6 +12432,8 @@ surfaces:
   - test_ep_projections.py
   - test_ep_quadrature.py
   - test_ep_selector.py
+  # #16801: EP truncation-boundary markers (partial-residency confidence reads).
+  - test_ep_truncation_boundary.py
   - test_pointsuperseded_rebuild.py
   - test_pointinvalidated_rebuild.py
   - test_lifecycle_guards.py        # #2498: shared supersede/retract/invalidate terminal+operator guard (status x transition matrix)
@@ -15430,6 +15449,7 @@ durations:
   test_15138_filing_quality.py: 2.0  # new in #15138 (the filing-quality measurement), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_15138_retirement_gates.py: 2.0  # new in #15138 (the retirement gates), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door), flat DEFAULT_FAST_WEIGHT until a sweep measures it
+  test_record_restore_production_guard.py: 2.0  # new in #16802, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Dual-registered `api` + `core`, so the row must EXIST ("a default is not a reading").
   test_capture_intake.py: 2.0  # new in #14342 (the queue), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14718_doc_parser_and_bulk_ingest.py: 3.1  # new in #14718. Hermetic: the documents are assembled in memory by `tools/measure_doc_corpus.py` (no fixture blobs, no network), and the graph is a per-test embedded FalkorDBLite. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
   test_15761_tabular_ingest.py: 8.6  # new in #15853 (#15761 Slice 3); flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Dual-registered on `api` + `core` and listed in `ROWED_BY_THIS_FOLD`. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
@@ -15529,7 +15549,7 @@ durations:
   test_embedded_choke_point.py: 0.1  # new in #12363; What the weight covers: the #2204 data-dir creation at `tortoise/__init__.py`'s guarded `FalkorDB` choke point and its ORDER (the dir must exist when the base class runs), tilde expansion, the relative-path refusal that must not be weakened, idempotency on an existing dir, and the `:memory:` exemption. Hermetic by construction — `_build_guarded_falkordb` is handed a stand-in base class, so no redis server, no socket and no daemon is started. ⛔ The CASE COUNT is deliberately not quoted (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 2.0
   test_archive.py: 25.6  # new in #11609; The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers: the surface ARCHIVE mechanism end to end — the committed manifest/files/INDEX agreement, the gate's discriminating power per violation class (an archived symbol back on the live surface, an archived tool that is a `RETIRED_USE_INSTEAD` forward entry, an archived SDK method missing from the retirement map, orphan archived code, an `__init__.py` inside `archive/`, stale metadata, a stale index), the writer's extraction and its refusals (unknown symbol, already archived, path traversal via `--batch`, a multi-line reason, a non-git checkout), and the package boundary (`packages.find` must not match the archive). Hermetic by construction: it drives `tools/archive_surface.py` against `tmp_path` trees and never touches a graph, a docker lane, the network, or a model — so it needs no `uri_requiring` declaration. ⛔ The CASE COUNT is deliberately not quoted as a weight input (`tools/ci_selection.py --integrity` is the authority; `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it) — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 6.7 — ci-timing junit-census+top-15 2026-12-14 (run 49196071237): the reading saw 208 of 209 testcases pytest collects = 22.0s in the largest single job (not summed across legs), a LOWER bound; kept 25.6
   test_percent_value_11915.py: 6.2  # new in #11915, registered in the repair that followed it; The row must EXIST, not merely default ("a default is not a reading"), and the `core` registration above is what puts it in `fast_pool()`. ⛔ No case count and no local timing are quoted here on purpose: the count is the file's own business (`tools/ci_selection.py --integrity` is the authority on it) and a measured-on-this-box timing is not a shard-layout input; `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. What the weight covers: the `percent` shape end to end — `percent_props` / `read_percent_value`'s bounds, the evidence field and the refusal arms, plus the arms that write through the SDK's own door (a `create_point` carrying `percent_props`, the read back, and the declared-property arms). ⛔ The file is NOT uniformly DB-free, and this row says which half is which: the SDK-door cases take a per-test EMBEDDED engine (`TortoiseSDK(str(tmp_path / "percent_11915.db"), event_log_path=…)`) and do real graph writes, while the remaining cases are pure unit — no docker, no network, no model call. That distinction is what a reader uses to decide whether a `core`-registered file needs a `uri_requiring` declaration, so it is stated rather than glossed. ⚠️ An earlier revision of this row said "each case" opens an engine; that was false (most cases construct none), and it is recorded here rather than silently dropped because the same overstatement is the easy one to re-introduce — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
-  test_pricing_storage_dimensions.py: 0.2  # new in #11758/#11981, registered in the repair that followed it (#11978, instance 2); The row must EXIST, not merely default ("a default is not a reading"), and the `core`/`api` registrations above are what put it in `fast_pool()`. ⛔ **No local timing is quoted beside this weight, on purpose** — the rule the `test_percent_value_11915.py` row directly above states. The weight is a SHARD-LAYOUT input, so only a CI junit reading may move it, and a local seconds figure copied next to it re-stales against the recording it came from: this row's own first draft quoted one, taken from a run that included the `uv` build, and the runs recorded in `WORKTREE-REPORT.md` disagree with it. The SHAPE is quoted instead of the seconds: 31 test functions (4 module-level, the rest class-based; no parametrisation), hermetic — no DB, no graph, no network, no model call. What the weight covers: the two purchasable storage dimensions as the DECLARED registry names (`tortoise.cost_dimensions` via `pricing.storage_dimensions`) and as `allowance_gate.ALLOWANCE_KEYS`' own values; the $0.30/GB-month and $85/GB-month overage arithmetic (`metering.storage_overage_cost_usd`); the tier rows' overage eligibility; and the invariant that the storage allowance keys stay ABSENT from `tier_limits()`, which is what keeps the presence-armed gate from arming on keys every caller treats as limits. ⛔ The CASE COUNT is deliberately not quoted as a weight input (`tools/ci_selection.py --integrity` is the authority; `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
+  test_pricing_storage_dimensions.py: 0.2  # new in #11758/#11981, registered in the repair that followed it (#11978, instance 2); The row must EXIST, not merely default ("a default is not a reading"), and the `core`/`api` registrations above are what put it in `fast_pool()`. ⛔ **No local timing is quoted beside this weight, on purpose** — the rule the `test_percent_value_11915.py` row directly above states. The weight is a SHARD-LAYOUT input, so only a CI junit reading may move it, and a local seconds figure copied next to it re-stales against the recording it came from: this row's own first draft quoted one, taken from a run that included the `uv` build, and the runs recorded in `WORKTREE-REPORT.md` disagree with it. The SHAPE is quoted instead of the seconds: 31 test functions (4 module-level, the rest class-based; no parametrisation), hermetic — no DB, no graph, no network, no model call. What the weight covers: the two purchasable storage dimensions as the DECLARED registry names (`tortoise.cost_dimensions` via `pricing.storage_dimensions`) and as `allowance_gate.ALLOWANCE_KEYS`' own values; the $0.50/GB-month and $100/GB-month overage arithmetic (`metering.storage_overage_cost_usd`); the tier rows' overage eligibility; and the invariant that the storage allowance keys stay ABSENT from `tier_limits()`, which is what keeps the presence-armed gate from arming on keys every caller treats as limits. ⛔ The CASE COUNT is deliberately not quoted as a weight input (`tools/ci_selection.py --integrity` is the authority; `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_11855_poison_sibling.py: 7.0  # new in #11855; The row must EXIST, not merely default ("a default is not a reading"): the `core`/`ep` registrations above put it in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. The recorded readings live in `WORKTREE-REPORT.md` (suite runs with their verbatim commands and counts), and this row records the WEIGHT only — no hand-quoted timing figure is repeated here, because a figure copied beside a weight row re-stales against the report it came from. What the weight covers: five properties x three poison operands (`[1,2]` / `"abc"` / `True`), each on a two-point batch — the batch row set from `annotate_ep_batch`, the unreadable row's `None`/absent answer, both rankers' signal fetches keeping the healthy row, `get_relationships_bounded`'s fail-open marker with an operator-anchored peer, and `TortoiseEP.get_contested_claims` still listing a genuinely contested healthy row. Each test a fresh EMBEDDED engine (`TortoiseSDK(db_path=str(tmp_path / "t.db"))`) with real graph writes plus a raw-Cypher seed of the legacy shape; no docker, no network, no model call. ⛔ The CASE COUNT is deliberately not quoted as a weight input (`tools/ci_selection.py --integrity` is the authority; `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it) — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.7
   test_11826_object_supersession_instrument.py: 62.5  # new in #11826 (PR #12111); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. ⛔ **No local timing is quoted beside this weight, on purpose** — a local seconds figure copied next to a shard-layout weight re-stales against the run it came from. The SHAPE is quoted instead: every case builds a per-test EMBEDDED engine (`TortoiseSDK(db_path=str(tmp_path / "t.db"))`) and seeds a real graph plus the supersession walk, so it is a live-graph file, not a pure-unit one (no docker, no network, no model call); the readings themselves live in `WORKTREE-REPORT.md` beside the verbatim commands that produced them. ⛔ The CASE COUNT is deliberately not quoted: the count is `tools/ci_selection.py --integrity`'s business and it has grown on every review round of this PR — exactly how a hand-written count re-stales. What the weight covers: the 4b/4c instrument end to end — the defund being REPORTED, the successorless / dangling / self-pointer / ambiguous / chain arms, the mechanism split (operator input vs direct edge vs shaped endpoint vs neutral operator), the per-edge §3.1 disposition, the archive clause per mechanism, and the identity-vs-truthiness classification of the engine's flags — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 26.5
   test_11823_propagation_cap_signal.py: 39.6  # new in #11823; The row must EXIST, not merely default ("a default is not a reading"): the `ep` registration above puts it in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. What the weight covers: the graph-scoped `propagation` block (population partition, the SHARED `ep_has_belief_cypher` presence gate, ranges not clamps), the per-pass reach on every arm, and the READ BOUNDS — one stamp-pair aggregate per `dream_health_check` and one closure BFS per pass — each on an embedded throwaway `TortoiseSDK` with no docker, network, or model. ⛔ The CASE COUNT is deliberately not quoted: it moves whenever a review round adds a pin. `tools/ci_selection.py --integrity` is the authority; `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 22.0
@@ -16418,6 +16438,7 @@ durations:
   test_runtime_urls_are_canonical.py: 0.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
   test_battery_retrieval_preflight.py: 5.0  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.1
   test_claim_endpoints.py: 2.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 7.3
+  test_14895_registry_register_claim_owner.py: 0.1
   test_de2e3_content_dedup.py: 15.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.5
   test_ranking.py: 7.9  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.0
   test_2952_write_path_determinism.py: 11.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 7.6
@@ -17258,6 +17279,7 @@ durations:
   test_ingest.py: 11.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.7
   test_ingest_bundle.py: 39.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 14.2
   test_ingest_mode.py: 24.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 10.6
+  test_16302_batch_extracted_from_rebuild.py: 0.1  # new in #16302; flat default until the first post-merge timing sweep
   test_ingest_validation.py: 12.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.6
   test_8499_point_mediated_routing.py: 4.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.4
   test_longmem_runner.py: 221.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 139.9
@@ -17675,6 +17697,7 @@ durations:
   test_5089_operator_status_parity.py: 2.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.8
   test_5097_capture_source_replay.py: 7.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.6
   test_5140_pending_extraction.py: 7.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.1
+  test_14431_batch_doc_needs_extraction.py: 0.1  # new in #14431; flat default until the first post-merge timing sweep
   # #10853: new in that PR, so the refresher (which samples push-to-main junit)
   # could not measure it at first — the flat `DEFAULT_FAST_WEIGHT` was then the
   # only honest row. The 2026-11-16 sweep has since measured it; the value below

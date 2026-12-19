@@ -131,10 +131,13 @@ def rephrase_hit(
     # duplicate the service would have attached to.
     #
     # ⛔ D12/O4 (#5080) is unchanged and unbypassable: `canonical_fold` consults
-    # `fold_allowed` (the strict boundary) for its lexical arm and
-    # `hard_never_across_difference` for its value-anchored arm, so a
-    # restatement that negates, re-conditions, re-subjects, re-dates, re-numbers
-    # or re-scopes a claim it resembles stays its own point.
+    # `value_anchored_paraphrase` (guard-clean, value-equal, anchor-sharing) or
+    # `noop_fold_allowed` (the shared lexical NOOP gate: the same
+    # `hard_never_across_difference` fold guard + lexical band the against-store
+    # classifier uses), so a restatement that negates, re-conditions,
+    # re-subjects, re-dates, re-numbers or re-scopes a claim it resembles stays
+    # its own point. The strict `fold_allowed` boundary still governs
+    # UPDATE/supersede semantics.
     from tortoise.dedup_service import canonical_fold
 
     best: tuple[float, str] | None = None

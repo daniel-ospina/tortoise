@@ -47,7 +47,7 @@ def registry():
     #9663), converted to manifest v3."""
     r = PackRegistry(REPO_PACKS_DIR)
     n = r.load_all()
-    assert n == 7, f"expected 7 packs to load, got {n}"
+    assert n == 9, f"expected 9 packs to load, got {n}"
     assert not r.errors, f"whole-registry compile must be clean: {r.errors}"
     return r
 
@@ -57,8 +57,8 @@ class TestWholeRegistryCompile:
 
     def test_all_shipped_packs_load_with_zero_errors(self, registry):
         assert set(registry.packs) == {
-            "agent-ops", "dev", "marketing", "portfolio", "product-strategy",
-            "pm", "venture",
+            "agent-ops", "dev", "finance", "gtm", "marketing", "portfolio",
+            "product-strategy", "pm", "venture",
         }
         assert not registry.errors
 
@@ -393,12 +393,15 @@ class TestDevManifest:
         assert "dev:doraMetric" in registry.expand_kind("indicator")
         # consumer-facing contract (#15783 Owner Ruling #1):
         # Problem expands to dev:bug, dev:technicalDebt, product-strategy:customerProblem;
-        # dev:incident and dev:risk are detached directly to core:Object.
+        # dev:incident and core:risk (with dev:risk as its read alias) are detached
+        # directly to core:Object.
         for kind in ("dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"):
             assert kind in registry.expand_kind("Problem"), kind
-        for detached in ("dev:incident", "dev:risk"):
-            assert detached not in registry.expand_kind("Problem"), detached
-            assert detached in registry.expand_kind("Object"), detached
+        assert "dev:incident" not in registry.expand_kind("Problem")
+        assert "dev:incident" in registry.expand_kind("Object")
+        assert "core:risk" not in registry.expand_kind("Problem")
+        assert "core:risk" in registry.expand_kind("Object")
+        assert "dev:risk" in registry.expand_kind("core:risk")
         assert "theme" in dev.object_kinds
         assert "pullRequest" in dev.object_kinds
         assert "bug" in dev.object_kinds
@@ -454,20 +457,21 @@ class TestDevManifest:
         # `risk` stores as an ENTITY now (linkable: ownedBy, causes -> incident,
         # the requirement it threatens), where it used to store as a claim.
         dev = registry.get_pack("dev")
-        assert "risk" in dev.object_kinds
+        # #16871: `risk` was promoted to core:risk (core:objectTypes, with the
+        # `dev:risk` read alias); the dev pack no longer declares it.
+        assert "risk" not in dev.object_kinds
         assert "risk" not in dev.point_kinds
         assert "bug" not in dev.point_kinds
         # the point axis still has a member, so the split is exercised both ways
         assert "technicalDebt" in dev.point_kinds
-        assert dev.store_as("risk") == "entity"
         assert dev.store_as("bug") == "entity"
         assert dev.store_as("technicalDebt") == "claim"
 
     def test_problem_family_kinddefs(self, registry):
         dev = registry.get_pack("dev")
-        for kind in ("theme", "pullRequest", "bug", "incident", "risk",
-                     "runbook"):
+        for kind in ("theme", "pullRequest", "bug", "incident", "runbook"):
             assert kind in dev.kind_defs, kind
+        assert "risk" not in dev.kind_defs
 
     def test_problem_family_memory_granularity(self):
         # dev's memory_granularity was rewritten to the problem-family
@@ -484,9 +488,8 @@ class TestDevManifest:
     def test_problem_family_enforcement(self, registry):
         dev = registry.get_pack("dev")
         assert dev.enforcement_for("incident") == "retry"
-        # no `risk` rule is declared, and none is implied by the axis move: the
-        # retry policy for an index-reachable `risk` is a separate decision, so
-        # the default `warn` stands (#15683).
+        # no `risk` rule is declared on dev, and none is implied by the axis
+        # move: the default `warn` stands (#15683).
         assert dev.enforcement_for("risk") == "warn"
         # default-warn probes: unrelated kinds are not swept into retry
         assert dev.enforcement_for("bug") == "warn"

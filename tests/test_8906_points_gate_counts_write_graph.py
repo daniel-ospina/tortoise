@@ -446,16 +446,17 @@ def test_demo_door_hands_the_gate_and_the_seeder_ONE_handle(env, monkeypatch):
 
 
 def test_capture_sessions_gate_is_handed_the_capture_handle(env, monkeypatch):
-    """The 6th converted gate — `/v1/sessions`' `sessions` resource — is
-    VACUOUS today, so only a structural arm can pin it (#8906 review, F2).
+    """The 6th converted gate — `/v1/sessions`' capture gate — is pinned
+    structurally (#8906 review, F2; retargeted to `_check_capture_limits` by
+    #10133, which replaced the vacuous `sessions` proxy).
 
-    Every resolver emits ``max_sessions: None`` since #4010, and
-    ``enforce_org_limit`` returns at the explicit-``None`` branch BEFORE it
-    counts, so no behavioural assertion can distinguish ``sdk=sdk`` from no
-    argument at this site: reverting that one keyword leaves the whole suite
-    green while the door silently re-arms #8906 the day a finite session cap
-    ships. This arm asserts the property the change buys — the gate receives the
-    SAME handle the capture lane writes through, and it is not ``None``.
+    The capture gate validates `max_points` presence and runs the ruled
+    allowance gate; it does not count nodes on `max_points`, so no behavioural
+    assertion can distinguish ``sdk=sdk`` from no argument at this site:
+    reverting that one keyword leaves the whole suite green while the door
+    silently re-arms #8906 the day a limit that counts ships. This arm asserts
+    the property the change buys — the gate receives the SAME handle the capture
+    lane writes through, and it is not ``None``.
     """
     import tortoise.hosted_api as ha_mod
 
@@ -485,7 +486,7 @@ def test_capture_sessions_gate_is_handed_the_capture_handle(env, monkeypatch):
     seen: dict[str, object] = {}
 
     real_probe = ha_mod._capture_session_probe_off_loop
-    real_gate = ha_mod._check_org_limit
+    real_gate = ha_mod._check_capture_limits
 
     async def _spy_probe(org, session_id):
         out = await real_probe(org, session_id)
@@ -495,14 +496,12 @@ def test_capture_sessions_gate_is_handed_the_capture_handle(env, monkeypatch):
     # `truth_carried` (#13134) is the capture door's own proof, and it is forwarded as
     # well as accepted: the spy stands in for the REAL gate, so a keyword it swallowed
     # without passing on would make this arm green over a gate that never received it.
-    def _spy_gate(org, resource, *, slot_credit=0, sdk=None, truth_carried=False):
-        if resource == "sessions":
-            seen["gate"] = sdk
-        return real_gate(org, resource, slot_credit=slot_credit, sdk=sdk,
-                         truth_carried=truth_carried)
+    def _spy_gate(carried, *, sdk=None, truth_carried=False):
+        seen["gate"] = sdk
+        return real_gate(carried, sdk=sdk, truth_carried=truth_carried)
 
     monkeypatch.setattr(ha_mod, "_capture_session_probe_off_loop", _spy_probe)
-    monkeypatch.setattr(ha_mod, "_check_org_limit", _spy_gate)
+    monkeypatch.setattr(ha_mod, "_check_capture_limits", _spy_gate)
     # The offline extractor seam — this arm is about WHICH handle the gate gets,
     # not about extraction, so no provider key or network is involved.
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
@@ -520,10 +519,10 @@ def test_capture_sessions_gate_is_handed_the_capture_handle(env, monkeypatch):
         headers=e.headers())
     assert r.status_code in (200, 201), r.text[:400]
     assert seen.get("gate") is not None, (
-        "the capture door's `sessions` gate ran without an sdk — an omitted one "
-        "counts the org DEFAULT graph, so a finite session cap would compare "
-        "the cap against a graph this key never writes (#8906)")
+        "the capture door's gate ran without an sdk — an omitted one counts "
+        "the org DEFAULT graph, so a finite limit would compare the cap against "
+        "a graph this key never writes (#8906)")
     assert seen["gate"] is seen.get("probe"), (
-        "the `sessions` gate was handed a DIFFERENT SDK handle than the capture "
+        "the capture gate was handed a DIFFERENT SDK handle than the capture "
         "lane writes through — the count and the write can then target "
         "different graphs (#8906)")

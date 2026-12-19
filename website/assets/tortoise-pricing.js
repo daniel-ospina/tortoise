@@ -38,13 +38,99 @@ window.TORTOISE_PRICING = {
     annual_discount_pct: 20,
     annual_default: true,
     license_self_hosted: "BSL 1.1 + $5M AUG (free <$5M trailing-12mo revenue); Mozilla Public License 2.0 (MPL-2.0) conversion after 4 years; hosted excluded from grant",
-    overage_line: "$5 per additional 10k write ops",
+    overage_line: "Extra capacity: $1.50 / 1M ingest tokens · $0.50 / GB-mo storage · $100 / GB-mo accelerated recall",
   },
   tiers: {
-    free: { price: 0, graphs: 1, users: 1, ops: 10000, nodes: 10000, keys: 2, overage: false, popular: false, features: ["1 graph", "1 collaborator", "10,000 write ops/mo", "10,000-node graph", "2 API keys", "Unlimited integrations"], excluded: ["Overage"] },
-    solo: { price: 19, graphs: 2, users: 1, ops: 10000, nodes: 25000, keys: 5, overage: true, popular: false, features: ["2 graphs", "1 collaborator", "10,000 write ops/mo", "25,000-node graph", "5 API keys", "Unlimited integrations", "Usage-based overage"], excluded: [] },
-    pro: { price: 25, graphs: "∞", users: 2, ops: 50000, nodes: 100000, keys: 10, overage: true, popular: true, features: ["Unlimited graphs", "2 collaborators", "50,000 write ops/mo", "100,000-node graph", "10 API keys", "Unlimited integrations", "Usage-based overage"], excluded: [] },
-    team: { price: 149, graphs: "∞", users: "∞", ops: 200000, nodes: 600000, keys: 20, overage: true, popular: false, features: ["Unlimited graphs", "Unlimited collaborators (invites + RBAC)", "200,000 write ops/mo", "600,000-node graph", "20 API keys", "Unlimited integrations", "Usage-based overage", "Priority support"], excluded: [] }
+    free: {
+      price: 0,
+      tagline: "Try Tortoise with your agents",
+      graphs: 1,
+      users: 1,
+      ops: 10000,
+      nodes: 10000,
+      keys: 2,
+      overage: false,
+      popular: false,
+      features: [
+        "1 graph",
+        "1 collaborator",
+        "2 API keys",
+        "Unlimited integrations",
+        "Memory auto-save & auto-injection",
+        "500k starter ingest tokens (one-off · ≈8 docs or ≈14 sessions)",
+        "250 MB storage",
+        "Shared accelerated recall"
+      ],
+      excluded: ["Extra capacity", "Advanced permission management"]
+    },
+    solo: {
+      price: 19,
+      tagline: "Personal workflows & memory",
+      graphs: 2,
+      users: 1,
+      ops: 10000,
+      nodes: 25000,
+      keys: 5,
+      overage: true,
+      popular: false,
+      features: [
+        "2 graphs",
+        "1 collaborator",
+        "5 API keys",
+        "Unlimited integrations",
+        "Memory auto-save & auto-injection",
+        "2.5M ingest tokens / mo (≈39 docs or ≈69 sessions)",
+        "1 GB storage",
+        "75 MB accelerated recall"
+      ],
+      excluded: ["Advanced permission management"]
+    },
+    pro: {
+      price: 25,
+      tagline: "Power users & agentic apps",
+      graphs: "∞",
+      users: 2,
+      ops: 50000,
+      nodes: 100000,
+      keys: "∞",
+      overage: true,
+      popular: true,
+      features: [
+        "Unlimited graphs",
+        "2 collaborators",
+        "Unlimited API keys (per-graph keys for your end customers)",
+        "Unlimited integrations",
+        "Memory auto-save & auto-injection",
+        "3.5M ingest tokens / mo (≈54 docs or ≈96 sessions)",
+        "1.25 GB storage",
+        "100 MB accelerated recall"
+      ],
+      excluded: ["Advanced permission management"]
+    },
+    team: {
+      price: 149,
+      tagline: "Multi-person orgs & shared memory",
+      graphs: "∞",
+      users: "∞",
+      ops: 200000,
+      nodes: 600000,
+      keys: "∞",
+      overage: true,
+      popular: false,
+      features: [
+        "Unlimited graphs",
+        "Unlimited collaborators",
+        "Unlimited API keys",
+        "Unlimited integrations",
+        "Memory auto-save & auto-injection",
+        "20M ingest tokens / mo (≈309 docs or ≈549 sessions)",
+        "7.5 GB storage",
+        "600 MB accelerated recall",
+        "Advanced permission management",
+        "Priority support"
+      ],
+      excluded: []
+    }
   }
 };
 
@@ -58,8 +144,8 @@ window.TORTOISE_PRICING = {
  * gate. Measured with node against this file: `defineProperty` / `features.push`
  * throw, and `x.price = 26` / `Reflect.set(…, 'price', 26)` are REFUSED
  * (`Reflect.set` returns false) — the tier still prices at 25 and
- * `tortoiseFmtPrice(25, 'annual', 20)` still returns `$20` / `$240 billed
- * annually`, so no page can re-price the table for the other one. A classic
+ * `tortoiseFmtPrice(25, 'annual', 20)` still returns `$20` / `''`,
+ * so no page can re-price the table for the other one. A classic
  * (non-module) script is SLOPPY mode, which is why an assignment or a
  * `Reflect.set` is silently ignored rather than thrown: the write does not take
  * effect either way, which is the invariant. Deep — `Object.keys`, so a tier
@@ -79,25 +165,18 @@ window.TORTOISE_PRICING = {
 
 /* The display contract: (price, mode, discountPct) → {big, total}.
  *
- * Annual: effective PER-MONTH price big, total billed small (common practice).
- * Round ONCE (per-month), then derive the total so the two never disagree
- * (e.g. $7/mo × 12 must equal $84, not $86). ONE implementation, because two
- * pages formatting one price two ways is the same drift as two price tables —
+ * Annual: effective PER-MONTH price big (rounded ONCE). Sub-price billing line
+ * is omitted (total is '' for all tiers in both modes — no "Free forever" or
+ * "$180 billed annually" sub-line). ONE implementation, because two pages
+ * formatting one price two ways is the same drift as two price tables —
  * `tests/test_website_static.py::_fmt_price` is the Python mirror of this. */
 window.tortoiseFmtPrice = function (price, mode, discountPct) {
   if (mode === 'annual') {
-    if (price === 0) return { big: '$0', total: 'Free forever' };
+    if (price === 0) return { big: '$0', total: '' };
     var disc = discountPct / 100;
     var perMonth = Math.max(1, Math.round(price * 12 * (1 - disc) / 12));
-    var total = perMonth * 12;
-    return { big: '$' + perMonth, total: '$' + total + ' billed annually' };
+    return { big: '$' + perMonth, total: '' };
   }
-  /* ⛔ The Free tier is free in BOTH modes. Without this line a $0 tier read
-   * `$0 /mo — Billed monthly` on the Monthly tab and `Free forever` on Annual:
-   * nothing is billed on a free tier, so the Monthly copy is both false and a
-   * contradiction of the same card one click away (#13696 review cycle 2, P2).
-   * The static card already says `Free forever`, so this also keeps the JS
-   * render and the no-JS fallback saying the same thing. */
-  if (price === 0) return { big: '$0', total: 'Free forever' };
-  return { big: '$' + price, total: 'Billed monthly' };
+  if (price === 0) return { big: '$0', total: '' };
+  return { big: '$' + price, total: '' };
 };

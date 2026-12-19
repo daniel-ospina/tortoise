@@ -1715,7 +1715,7 @@ def test_the_money_arm_of_the_402_never_prints_a_false_zero(client,
                                                            monkeypatch):
     """⛔ RECUT REVIEW P2: the arm that prints MONEY is the only untested one.
 
-    The overage is priced at $1.00/1M, so any overage below ~5,000 tokens rounds
+    The overage is priced at $1.50/1M, so any overage below ~3,333 tokens rounds
     to `$0.00` — and the two neighbouring arms exist precisely because an exact
     zero beside a real figure is an instruction nobody can act on. It also said
     `about 1 tokens`, and a generated sentence with a broken plural is how a
@@ -1775,7 +1775,7 @@ def test_the_money_arm_of_the_402_never_prints_a_false_zero(client,
     est = detail["estimate"]
     assert est["overage_tokens"] == 6_379_900, est
     assert "about 6,379,900 tokens" in detail["message"], detail["message"]
-    assert "about $6.38" in detail["message"], detail["message"]
+    assert "about $9.57" in detail["message"], detail["message"]
 
 
 def test_a_refused_usage_read_does_not_refuse_the_batch(client, monkeypatch):

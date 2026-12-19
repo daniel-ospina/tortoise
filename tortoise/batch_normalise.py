@@ -1123,8 +1123,9 @@ def _same_fact_prior(content: str, priors: Sequence[Mapping]) -> dict | None:
     # ── #15700 WU 5: DELEGATED to the one composition ───────────────────────
     # `canonical_fold` is the same test the in-capture seam and the authored
     # door use, so "same fact" cannot mean one thing here and another there. Its
-    # lexical arm is still `fold_allowed` (the strict #5080 boundary) plus
-    # `NOOP_MIN_OVERLAP`; its value-anchored arm is the service's.
+    # lexical arm is the shared `noop_fold_allowed` gate (the `hard_never_across`
+    # fold guard plus `NOOP_MIN_OVERLAP`), and its value-anchored arm is the
+    # service's; the strict `fold_allowed` boundary still governs UPDATE.
     from .dedup_service import canonical_fold
 
     best: dict | None = None

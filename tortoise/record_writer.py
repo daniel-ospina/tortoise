@@ -349,10 +349,10 @@ CONNECT_TIMEOUT_SECONDS = 10
 
 #: How long the CREATION HOOK may spend connecting to the record, in seconds.
 #: ⛔ SHORTER THAN THE LIVE DOOR'S :data:`CONNECT_TIMEOUT_SECONDS` (10), on
-#: purpose: the hook runs on a graph-creation REQUEST, and in `hosted_api` that
-#: request calls a SYNC function from an `async` endpoint, so the wait blocks the
-#: worker's event loop (including a co-located `/health`). A record outage at
-#: creation must cost the user a bounded pause, not the live path's full budget —
+#: purpose: the hook runs on a graph-creation REQUEST. `hosted_api._provision_graph`
+#: offloads this SYNC call onto its dedicated worker pool, so the wait occupies a
+#: worker thread rather than the event loop; the bound still keeps a record outage at
+#: creation to a bounded pause for the request, not the live path's full budget —
 #: the graph is created either way and `/health` publishes the gap.
 #:
 #: ⛔ ITS OWN BLOCK, ABOVE THE PARKED-HANDLE BOUND (#14610 review F4). This was
@@ -1189,16 +1189,15 @@ def _default_connect(dsn: str, *,
     return _pooled_connection(raw, dsn)
 
 
-#: How many IDLE connections the pool keeps per DSN (#9558 / R10).
+#: How many IDLE connections the pool keeps per DSN (#9558 / R10, #16804).
 #:
-#: Two, because the record write path is one record per call and its natural
-#: concurrency is "a few capture threads", not a pool of workers: the second slot
-#: covers one thread committing while another acquires, and anything beyond it is
-#: a burst the process should not pay to keep alive. ⛔ This is an UPPER bound on
-#: IDLENESS, never on connections — a cache miss opens a fresh connection and a
-#: write is never delayed or refused for want of a pooled one, so a burst is
-#: slower (it connects) instead of failing.
-RECORD_POOL_MAX_CONNECTIONS = 2
+#: Sized to the 8-worker interactive write lane so concurrent interactive and
+#: capture writes reuse live TLS sockets instead of re-handshaking per record,
+#: while capping idle sockets at ``8 × RECORD_POOL_MAX_IDLE_KEYS(4) = 32`` per
+#: process. ⛔ This is an UPPER bound on IDLENESS, never on connections — a
+#: cache miss opens a fresh connection and a write is never delayed or refused
+#: for want of a pooled one.
+RECORD_POOL_MAX_CONNECTIONS = 8
 
 #: How many DSN BUCKETS may hold idle handles at once. `RECORD_POOL_MAX_CONNECTIONS`
 #: is per bucket, so without this a process that re-arms the DSN (a rotating
@@ -1452,6 +1451,7 @@ def _take_idle_connection(dsn: str) -> Any | None:
             # server can say whether it spoke to end us or to notify us.
             if _socket_has_pending_input(candidate) and not \
                     _verify_pending_input(candidate):
+                record_projection.invalidate_role_posture(candidate)
                 with contextlib.suppress(Exception):
                     candidate.close()
                 continue
@@ -1461,6 +1461,7 @@ def _take_idle_connection(dsn: str) -> Any | None:
                 pass
             else:
                 return candidate
+        record_projection.invalidate_role_posture(candidate)
         with contextlib.suppress(Exception):
             candidate.close()
 
@@ -1717,6 +1718,7 @@ def _park_connection(key: str, conn: Any) -> None:
         if conn is None or conn.closed:
             return
         if not _connection_is_reusable(conn):
+            record_projection.invalidate_role_posture(conn)
             with contextlib.suppress(Exception):
                 conn.close()
             return
@@ -1739,9 +1741,11 @@ def _park_connection(key: str, conn: Any) -> None:
                 idle.append(conn)
                 conn = None
         for old in evicted:
+            record_projection.invalidate_role_posture(old)
             with contextlib.suppress(Exception):
                 old.close()
         if conn is not None:
+            record_projection.invalidate_role_posture(conn)
             conn.close()
     except Exception:
         with contextlib.suppress(Exception):
@@ -1766,6 +1770,7 @@ def _release_pooled_connections() -> None:
         _IDLE_CONNECTIONS.clear()
     for idle in idle_lists:
         for conn in idle:
+            record_projection.invalidate_role_posture(conn)
             with contextlib.suppress(Exception):
                 conn.close()
 
@@ -2236,6 +2241,8 @@ class RecordWriter:
         allocate: bool = False,
         carried_positions: bool = False,
         defer_seed_mark: bool = True,
+        statement_timeout_ms: int | None = None,
+        lock_timeout_ms: int | None = None,
     ) -> RecordWrite:
         """Apply `records` to the record, on a transaction the CALLER owns.
 
@@ -2318,6 +2325,45 @@ class RecordWriter:
                 "allocate=True and position=False are contradictory: the "
                 "allocated number is carried by the journal_event row")
 
+        # #16804: derive embeddings BEFORE borrowing/opening the Postgres
+        # connection so synchronous embedding work never holds a pooled DB
+        # handle (or an open transaction) idle across CPU/model latency.
+        # (#13722 Fix 5.3 — the values the RECORD computes and the JOURNAL does
+        # not carry (`object`/`subject` fingerprints, an event's composed
+        # vector, a document's `_build_search_text` vector, a plain `:Source`'s
+        # `_searchText`). Computed HERE, at the write seam, and not in the plan
+        # builder: the derivation needs the embedder, and `record_projection`'s
+        # statement set is pinned DB-FREE and deterministically
+        # (`tests/test_11075_record_declared_type_contract.py` closes over every
+        # declared column, so a column bound only where a model happened to load
+        # would turn those pins environment-dependent). Threaded into the plan
+        # as a per-record-index map and NOT stamped into the records, because
+        # `_journal_row` writes this same record into `public.journal_event.payload`
+        # — the record's copy of the JOURNAL line. A derived value in it would
+        # make a record-sourced rebuild carry a vector a JSONL rebuild has to
+        # derive, i.e. two rebuild routes that can disagree after an embedder
+        # rotation.)
+        derived: dict[int, Mapping[str, Any]] = {}
+        try:
+            for index, record in enumerate(records):
+                won = _derive_record_embeddings_cached(index, record)
+                if won.columns:
+                    derived[index] = won.columns
+                elif won.skipped:
+                    # The `skipped` field's ONE consumer — without this line it was
+                    # dead and its own docstring was a false claim (review, P2):
+                    # "no vector" and "this label carries no vector" are different
+                    # facts, and only the reason tells them apart.
+                    _logger.debug(
+                        "record embedding not derived (%s): %s",
+                        won.skipped, record.get("type"))
+        except Exception as exc:
+            raise RecordWriteError(
+                f"the record write failed after {len(records)} journal "
+                f"record(s) were materialized from position {first_seq} "
+                f"({type(exc).__name__}: {_bounded_cause(exc)})"
+            ) from exc
+
         opened: Any | None = None
         target = conn
         if target is None:
@@ -2337,35 +2383,12 @@ class RecordWriter:
             opened = target
 
         try:
-            # #13220 — the values the RECORD computes and the JOURNAL does not
-            # carry (`object`/`subject` fingerprints, an event's composed vector, a
-            # document's `_build_search_text` vector, a plain `:Source`'s `_searchText`).
-            # Computed HERE, at the write seam,
-            # and not in the plan builder: the derivation needs the embedder, and
-            # `record_projection`'s statement set is pinned DB-FREE and
-            # deterministically (`tests/test_11075_record_declared_type_contract.py`
-            # closes over every declared column, so a column bound only where a
-            # model happened to load would turn those pins environment-dependent).
-            #
-            # Threaded into the plan as a per-record-index map and NOT stamped into
-            # the records, because `_journal_row` writes this same record into
-            # `public.journal_event.payload` — the record's copy of the JOURNAL
-            # line. A derived value in it would make a record-sourced rebuild carry
-            # a vector a JSONL rebuild has to derive, i.e. two rebuild routes that
-            # can disagree after an embedder rotation.
-            derived: dict[int, Mapping[str, Any]] = {}
-            for index, record in enumerate(records):
-                won = derived_embedding_columns(record)
-                if won.columns:
-                    derived[index] = won.columns
-                elif won.skipped:
-                    # The `skipped` field's ONE consumer — without this line it was
-                    # dead and its own docstring was a false claim (review, P2):
-                    # "no vector" and "this label carries no vector" are different
-                    # facts, and only the reason tells them apart.
-                    _logger.debug(
-                        "record embedding not derived (%s): %s",
-                        won.skipped, record.get("type"))
+            if statement_timeout_ms is not None or lock_timeout_ms is not None:
+                _bound_live_transaction(
+                    target,
+                    statement_timeout_ms=statement_timeout_ms,
+                    lock_timeout_ms=lock_timeout_ms,
+                )
             seeded_cache_key = ""
             # Seeding shares the record transaction (#15783), but is isolated
             # in a PostgreSQL SAVEPOINT (`tortoise_skos_seed`) so a best-effort
@@ -2388,8 +2411,11 @@ class RecordWriter:
             # caller rolls back, the next write must seed again instead of
             # finding a poisoned `_SEEDED_RECORD_TENANTS` entry.
             from .skos_type_seeder import (
+                _respect_record_seed_cooldown,
                 _SeedConnectionUnsupported,
+                _SeedCooldownActive,
                 ensure_record_type_schemes_seeded,
+                record_type_schemes_seed_in_cooldown,
                 record_type_schemes_seeded,
             )
 
@@ -2403,7 +2429,18 @@ class RecordWriter:
             mark_on_success = conn is None and not defer_seed_mark
             savepoint_open = False
             seed_skipped = False
-            if (_seed_savepoint_supported(target)
+            use_seed_cooldown = conn is None and defer_seed_mark
+            if (use_seed_cooldown
+                    and not record_type_schemes_seeded(
+                        target, org_id=org_id, graph_id=graph_id,
+                        cache_key=seed_cache_key)
+                    and record_type_schemes_seed_in_cooldown(
+                        target, org_id=org_id, graph_id=graph_id,
+                        cache_key=seed_cache_key)):
+                # #16839: recent savepointed seed failure for this tenant —
+                # skip SAVEPOINT + seed SQL until the bounded cooldown expires.
+                seed_skipped = True
+            elif (_seed_savepoint_supported(target)
                     and not record_type_schemes_seeded(
                         target, org_id=org_id, graph_id=graph_id,
                         cache_key=seed_cache_key)):
@@ -2426,54 +2463,79 @@ class RecordWriter:
                         type(sp_exc).__name__, _bounded_cause(sp_exc),
                     )
             if not seed_skipped:
+                _seed_started = time.perf_counter()
                 try:
-                    ensure_record_type_schemes_seeded(
-                        target, org_id=org_id, graph_id=graph_id,
-                        cache_key=seed_cache_key,
-                        defer_mark=True,
-                    )
-                except _SeedConnectionUnsupported as seed_exc:
-                    if savepoint_open:
-                        _close_skos_seed_savepoint(
-                            target, rollback=False,
-                            org_id=org_id, graph_id=graph_id,
+                    try:
+                        cooldown_cm = (
+                            _respect_record_seed_cooldown()
+                            if use_seed_cooldown
+                            else contextlib.nullcontext()
                         )
-                    # A generic stub/double (a unit-test fake) has no Postgres
-                    # driver identity; provisioning is best-effort, so the write
-                    # below (and the replay) proceeds untouched. WARN (not DEBUG)
-                    # so a real custom connect= wrapper that hides the driver is
-                    # visible instead of a silent seeding skip.
-                    _logger.warning(
-                        "SKOS Type Scheme seeding skipped for %s/%s (%s: %s) "
-                        "— the write proceeds, but this tenant's core vocabulary "
-                        "stays unseeded until the target exposes its driver "
-                        "connection",
-                        org_id, graph_id, type(seed_exc).__name__,
-                        _bounded_cause(seed_exc),
-                    )
-                except Exception as seed_exc:
-                    if savepoint_open:
-                        _close_skos_seed_savepoint(
-                            target, rollback=True,
-                            org_id=org_id, graph_id=graph_id,
+                        with cooldown_cm:
+                            ensure_record_type_schemes_seeded(
+                                target, org_id=org_id, graph_id=graph_id,
+                                cache_key=seed_cache_key,
+                                defer_mark=True,
+                            )
+                    except _SeedCooldownActive:
+                        if savepoint_open:
+                            _close_skos_seed_savepoint(
+                                target, rollback=False,
+                                org_id=org_id, graph_id=graph_id,
+                            )
+                    except _SeedConnectionUnsupported as seed_exc:
+                        if savepoint_open:
+                            _close_skos_seed_savepoint(
+                                target, rollback=False,
+                                org_id=org_id, graph_id=graph_id,
+                            )
+                        # A generic stub/double (a unit-test fake) has no Postgres
+                        # driver identity; provisioning is best-effort, so the write
+                        # below (and the replay) proceeds untouched. WARN (not DEBUG)
+                        # so a real custom connect= wrapper that hides the driver is
+                        # visible instead of a silent seeding skip.
+                        _logger.warning(
+                            "SKOS Type Scheme seeding skipped for %s/%s (%s: %s) "
+                            "— the write proceeds, but this tenant's core vocabulary "
+                            "stays unseeded until the target exposes its driver "
+                            "connection",
+                            org_id, graph_id, type(seed_exc).__name__,
+                            _bounded_cause(seed_exc),
                         )
-                    # Provisioning is best-effort; the write below is what this
-                    # call is FOR. The savepoint rollback leaves the transaction
-                    # healthy for replay, the tenant stays unmarked so the next
-                    # write retries, and the real (bounded) cause is logged.
-                    _logger.warning(
-                        "SKOS Type Scheme seeding failed for %s/%s (%s: %s) "
-                        "— %sthe record write proceeds, and the vocabulary is "
-                        "retried on the next write",
-                        org_id, graph_id, type(seed_exc).__name__,
-                        _bounded_cause(seed_exc),
-                        "the savepoint was rolled back; " if savepoint_open else "",
-                    )
-                else:
-                    if not savepoint_open or _close_skos_seed_savepoint(
-                            target, rollback=False,
-                            org_id=org_id, graph_id=graph_id):
-                        seeded_cache_key = seed_cache_key
+                    except Exception as seed_exc:
+                        if savepoint_open:
+                            _close_skos_seed_savepoint(
+                                target, rollback=True,
+                                org_id=org_id, graph_id=graph_id,
+                            )
+                        # Provisioning is best-effort; the write below is what this
+                        # call is FOR. The savepoint rollback leaves the transaction
+                        # healthy for replay, the tenant stays unmarked so the next
+                        # write retries, and the real (bounded) cause is logged.
+                        _logger.warning(
+                            "SKOS Type Scheme seeding failed for %s/%s (%s: %s) "
+                            "— %sthe record write proceeds, and the vocabulary is "
+                            "retried on the next write",
+                            org_id, graph_id, type(seed_exc).__name__,
+                            _bounded_cause(seed_exc),
+                            "the savepoint was rolled back; " if savepoint_open else "",
+                        )
+                    else:
+                        if not savepoint_open or _close_skos_seed_savepoint(
+                                target, rollback=False,
+                                org_id=org_id, graph_id=graph_id):
+                            seeded_cache_key = seed_cache_key
+                finally:
+                    # #13722 Fix 5.5: publish the seed stage's latency on the
+                    # write-path metrics (`/health.write_stages`), best-effort.
+                    try:
+                        from . import monitoring
+
+                        monitoring.record_write_stage(
+                            "skos_seed", time.perf_counter() - _seed_started,
+                            op="live_write.write")
+                    except Exception:
+                        pass
             report = record_projection.replay(
                 records, target, org_id=org_id, graph_id=graph_id,
                 start_seq=first_seq, position=position, allocate=allocate,
@@ -2697,6 +2759,8 @@ def write_records(
     writer: RecordWriter | None = None,
     carried_positions: bool = False,
     defer_seed_mark: bool = True,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
 ) -> RecordWrite:
     """One-call form of :meth:`RecordWriter.write` — the chokepoint's entry point.
 
@@ -2716,6 +2780,8 @@ def write_records(
         conn=conn, position=position, allocate=allocate,
         carried_positions=carried_positions,
         defer_seed_mark=defer_seed_mark,
+        statement_timeout_ms=statement_timeout_ms,
+        lock_timeout_ms=lock_timeout_ms,
     )
 
 
@@ -3146,6 +3212,11 @@ def record_owns_position(*, tenant: tuple[str, str] | None = None,
         if dsn is None:
             return False
         connection = _default_connect(dsn)
+        _bound_live_transaction(
+            connection,
+            statement_timeout_ms=RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS,
+            lock_timeout_ms=RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS,
+        )
         row = ra.read_cursor(connection, org_id=resolved[0],
                              graph_id=resolved[1])
     except Exception as exc:  # noqa: BLE001, RUF100
@@ -3605,8 +3676,8 @@ def _warn_uncut_graph(org_id: str, graph_id: str, *, reason: str) -> None:
 #: STATEMENT the hook issues. They are different failures: a record whose TCP
 #: accepts and whose `SELECT` then never returns is not bounded by
 #: `connect_timeout` at all, and this hook runs on a graph-creation REQUEST
-#: (`hosted_api` calls a SYNC function from an `async` endpoint), so an unbounded
-#: statement parks the worker's event loop — including a co-located `/health`.
+#: (`hosted_api._provision_graph` runs it on a dedicated worker pool), so an
+#: unbounded statement parks a worker thread and the request with no bound at all.
 #:
 #: 3 s, the same budget as the connect: the two halves bound the SAME request, and
 #: a budget generous to the connect but unlimited afterwards is the shape that
@@ -3633,7 +3704,7 @@ def _warn_uncut_graph(org_id: str, graph_id: str, *, reason: str) -> None:
 #: and published to `/health`) — the graph is still created and the user's write
 #: still succeeds, because the wrapper never raises. The alternative (unbound
 #: counting) trades that loud, visible refusal for an unbounded statement parked
-#: on a request's event loop, which is the failure this constant exists to close.
+#: on a request's worker thread, which is the failure this constant exists to close.
 #: No measured worst-case journal size is quoted here: it would be a reading of
 #: ONE deployment's data and would rot as that deployment grows.
 PROVISION_STATEMENT_TIMEOUT_MS = 3000
@@ -3750,8 +3821,8 @@ def provision_graph_record(*, org_id: str, graph_id: str,
             dsn, connect_timeout=PROVISION_CONNECT_TIMEOUT_SECONDS)
         # ⛔ THE CONNECT BOUND IS NOT THE STATEMENT BOUND (#14587 review P3-2):
         # scope the statement half on THIS transaction, before the allocator runs,
-        # so a hung SELECT cannot park the create (and the worker's event loop)
-        # with no bound at all.
+        # so a hung SELECT cannot park the create (and the worker thread it runs
+        # on) with no bound at all.
         _bound_provision_statements(connection)
         outcome = ra.provision_graph_record(
             connection, org_id=org_id, graph_id=graph_id,
@@ -3811,7 +3882,8 @@ def provision_graph_record(*, org_id: str, graph_id: str,
             )
 
             _bound_provision_statements(connection)
-            quiet_summary = seed_quiet_record_tenants(connection, org_id=org_id)
+            quiet_summary = seed_quiet_record_tenants(
+                connection, org_id=org_id, graph_id=graph_id)
             connection.commit()
             # The quiet seed just persisted core vocabulary for these tenant
             # graphs; mark them seeded AFTER the commit so the first live write
@@ -4325,6 +4397,50 @@ LIVE_WRITE_MAX_ATTEMPTS = 3
 #: ``exhausted`` rather than silently waiting longer.
 LIVE_WRITE_RETRY_BACKOFF_SECONDS = 0.05
 
+#: #16804: transaction-local bounds for the LIVE single-record write path and
+#: pre-append cursor check. Deliberately scoped via ``set_config(..., true)``
+#: (never session-level ``SET`` and never on backfill/replay) so multi-minute
+#: backfills remain unbounded while a live interactive/capture write cannot
+#: wedge for 3–11 minutes behind a contended ``record_cursor`` row lock or
+#: stalled Postgres backend.
+LIVE_WRITE_LOCK_TIMEOUT_MS = 2500
+LIVE_WRITE_STATEMENT_TIMEOUT_MS = 5000
+RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS = 1000
+RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS = 2000
+SQLSTATE_LOCK_NOT_AVAILABLE = "55P03"
+
+
+def _bound_live_transaction(
+    connection: Any,
+    *,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
+) -> None:
+    """Apply transaction-local lock/statement bounds on a live Postgres handle (#16804).
+
+    Guarded by ``_seed_savepoint_supported`` (real driver identity + non-autocommit)
+    so pure unit-test doubles with pinned statement lists are untouched and
+    pooled handles never leak a timeout into subsequent backfill/replay calls.
+    """
+    if not _seed_savepoint_supported(connection):
+        if getattr(connection, "autocommit", False):
+            _logger.debug(
+                "skipping transaction-local live timeout bounds on autocommit connection"
+            )
+        return
+    if lock_timeout_ms is not None and lock_timeout_ms > 0:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('lock_timeout', %s, true)",
+                (str(int(lock_timeout_ms)),),
+            )
+    if statement_timeout_ms is not None and statement_timeout_ms > 0:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('statement_timeout', %s, true)",
+                (str(int(statement_timeout_ms)),),
+            )
+
 
 def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
     """``ClassName[/SQLSTATE]`` for the failure COUNTER to keep (#12822).
@@ -4425,6 +4541,11 @@ def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
         named = ra.classify(exc)
         if named is not None:
             return named[1]
+        if SQLSTATE_LOCK_NOT_AVAILABLE in (
+            getattr(exc, "pgcode", None),
+            getattr(exc, "sqlstate", None),
+        ):
+            return "lock_timeout"
         if isinstance(exc, ra.RetryableAllocationFailure):
             # Belt and braces: `classify` answers from the SQLSTATE the class
             # carries, so this arm fires only for a subclass that lost it.
@@ -4443,6 +4564,30 @@ def _note_write_retry(reason: str, outcome: str) -> None:
     with contextlib.suppress(Exception):
         from . import monitoring
         monitoring.record_write_retry(reason, outcome)
+
+
+#: #16839: per-call retry cache for `derived_embedding_columns` inside
+#: `_write_records_with_retry`. Retrying an aborted transaction (`57014`,
+#: `55P03`, `40001`, `40P01`) reuses the already-computed derived vectors
+#: instead of paying CPU embedding latency once per retry attempt.
+_RETRY_DERIVED_EMBEDDING_CACHE: contextvars.ContextVar[
+    dict[tuple[int, int], _DerivedEmbedding] | None
+] = contextvars.ContextVar("tortoise_retry_derived_embeddings", default=None)
+
+
+def _derive_record_embeddings_cached(
+    index: int, record: Mapping[str, Any],
+) -> _DerivedEmbedding:
+    cache = _RETRY_DERIVED_EMBEDDING_CACHE.get()
+    if cache is None:
+        return derived_embedding_columns(record)
+    cache_key = (index, id(record))
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+    won = derived_embedding_columns(record)
+    cache[cache_key] = won
+    return won
 
 
 def _write_records_with_retry(
@@ -4486,47 +4631,53 @@ def _write_records_with_retry(
     write is the caller's fact (``journal_skipped``), not this helper's.
     """
     retried: str | None = None
-    for attempt in range(1, LIVE_WRITE_MAX_ATTEMPTS + 1):
-        try:
-            write = write_records(
-                [record], org_id=org_id, graph_id=graph_id,
-                defer_seed_mark=defer_seed_mark,
-                position=position, first_seq=first_seq, allocate=allocate)
-        except Exception as exc:
-            reason = _retryable_cause(exc)
-            if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
-                if reason is not None:
-                    # The bound is spent on a class that was expected to clear —
-                    # that is CONTENTION, and the door's own message below names
-                    # the record. This line says the part the door cannot: how
-                    # many attempts it took to get here.
-                    _note_write_retry(reason, "exhausted")
-                    _logger.warning(
-                        "the record write stayed RETRYABLE-failing for %d "
-                        "attempt(s) (%s) — the transaction was aborted every "
-                        "time, so the counter rolled back with it each time and "
-                        "nothing was renumbered or double-applied. This is "
-                        "CONTENTION (a lock holder, a statement budget this "
-                        "write does not fit) or a cancel that outlived the "
-                        "bound, not a record-shape defect%s",
-                        attempt, reason,
-                        " — and on this write there is no journal line to "
-                        "replay, so the record is LOST" if lost else "",
-                    )
-                raise
-            retried = retried or reason
-            _note_write_retry(reason, "retrying")
-            time.sleep(LIVE_WRITE_RETRY_BACKOFF_SECONDS * attempt)
-            continue
-        if retried is not None:
-            # A recovered write is a write that HAPPENED: it is not counted on
-            # the failure channel at all, only here.
-            _note_write_retry(retried, "recovered")
-        return write
-    # Unreachable: the loop returns or raises on its last iteration.
-    raise AssertionError(  # pragma: no cover - guarded by the loop's bound
-        f"the retry loop ended without an outcome ({LIVE_WRITE_MAX_ATTEMPTS} "
-        f"attempts)")
+    embed_token = _RETRY_DERIVED_EMBEDDING_CACHE.set({})
+    try:
+        for attempt in range(1, LIVE_WRITE_MAX_ATTEMPTS + 1):
+            try:
+                write = write_records(
+                    [record], org_id=org_id, graph_id=graph_id,
+                    defer_seed_mark=defer_seed_mark,
+                    statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
+                    lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
+                    position=position, first_seq=first_seq, allocate=allocate)
+            except Exception as exc:
+                reason = _retryable_cause(exc)
+                if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
+                    if reason is not None:
+                        # The bound is spent on a class that was expected to clear —
+                        # that is CONTENTION, and the door's own message below names
+                        # the record. This line says the part the door cannot: how
+                        # many attempts it took to get here.
+                        _note_write_retry(reason, "exhausted")
+                        _logger.warning(
+                            "the record write stayed RETRYABLE-failing for %d "
+                            "attempt(s) (%s) — the transaction was aborted every "
+                            "time, so the counter rolled back with it each time and "
+                            "nothing was renumbered or double-applied. This is "
+                            "CONTENTION (a lock holder, a statement budget this "
+                            "write does not fit) or a cancel that outlived the "
+                            "bound, not a record-shape defect%s",
+                            attempt, reason,
+                            " — and on this write there is no journal line to "
+                            "replay, so the record is LOST" if lost else "",
+                        )
+                    raise
+                retried = retried or reason
+                _note_write_retry(reason, "retrying")
+                time.sleep(LIVE_WRITE_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            if retried is not None:
+                # A recovered write is a write that HAPPENED: it is not counted on
+                # the failure channel at all, only here.
+                _note_write_retry(retried, "recovered")
+            return write
+        # Unreachable: the loop returns or raises on its last iteration.
+        raise AssertionError(  # pragma: no cover - guarded by the loop's bound
+            f"the retry loop ended without an outcome ({LIVE_WRITE_MAX_ATTEMPTS} "
+            f"attempts)")
+    finally:
+        _RETRY_DERIVED_EMBEDDING_CACHE.reset(embed_token)
 
 
 def write_live_record(record: Mapping[str, Any], *,

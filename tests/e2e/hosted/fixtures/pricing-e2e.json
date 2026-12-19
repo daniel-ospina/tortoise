@@ -1,7 +1,7 @@
 {
   "$schema": "pricing-schema-v1",
   "status": "current",
-  "owner_confirmed": "2026-08-07",
+  "owner_confirmed": "2026-12-18",
   "billing": {
     "model": "per-team",
     "per_seat": false,
@@ -14,28 +14,28 @@
       "team"
     ],
     "storage": {
-    "_comment": "#11758 — the TWO purchasable storage dimensions (owner 'ok', 2026-11-08, issue comment 6807826749). Every PAID tier includes an amount (tiers.<t>.max_postgres_storage_bytes / tiers.<t>.max_graph_storage_mb) and buys more above it at the rate below. free/anon are the declared exception and are NOT billed per unit: they publish no included record amount (null = unconfigured) and their `overage` is false, so the decision's 'refuse at the included amount' applies to them and only them. The allowance and the bill are PER ACCOUNT: a second graph does not double the allowance and adds no second line. ⛔ There is deliberately NO per-graph and NO per-node allowance anywhere in this block: nodes were retired as the customer-facing pricing unit (#4495/#5331 — 'the node cap is replaced, not extended'), and the owner's correction on #11758 (comment 6805077325) is explicit that the storage shape is 'per account only'. ⚠ THIS BLOCK DOES NOT CHANGE GRAPH COUNTS. free=1 and solo=2 remain, and pro/team remain unlimited (owner decision, Gate #2, 2026-09-01) — 'nothing per graph' is about what is PRICED, not about how many graphs a tier may create.",
+    "_comment": "#11758 — the TWO purchasable storage dimensions (owner 'ok', 2026-11-08, issue comment 6807826749; rates & Option B allowances updated by owner, 2026-12-18, issue comments 7854858829 & 7855723572 — see each dimension's decided_by). Every PAID tier includes an amount (tiers.<t>.max_postgres_storage_bytes / tiers.<t>.max_graph_storage_mb) and buys more above it at the rate below. free/anon are the declared exception and are NOT billed per unit (`overage` is false): free includes 250 MB stored (250,000,000 bytes) + 0 MB dedicated accelerated recall (shared), and anon keeps null stored + 0 MB dedicated accelerated recall. The allowance and the bill are PER ACCOUNT: a second graph does not double the allowance and adds no second line. ⛔ There is deliberately NO per-graph and NO per-node allowance anywhere in this block: nodes were retired as the customer-facing pricing unit (#4495/#5331 — 'the node cap is replaced, not extended'), and the owner's correction on #11758 (comment 6805077325) is explicit that the storage shape is 'per account only'. ⚠ THIS BLOCK DOES NOT CHANGE GRAPH COUNTS. free=1 and solo=2 remain, and pro/team remain unlimited (owner decision, Gate #2, 2026-09-01) — 'nothing per graph' is about what is PRICED, not about how many graphs a tier may create.",
     "dimensions": {
       "postgres_storage": {
-        "label": "stored data",
+        "label": "storage",
         "allowance_key": "max_postgres_storage_bytes",
         "unit": "bytes",
-        "overage_price_usd_per_gb_month": 0.3,
+        "overage_price_usd_per_gb_month": 0.5,
         "scope": "account",
-        "decided_by": "#11758 comment 6807826749 (owner 'ok', 2026-11-08)"
+        "decided_by": "#11758 comment 7854858829 (owner, 2026-12-18; overrides comment 6807826749)"
       },
       "graph_storage": {
-        "label": "hot capacity",
+        "label": "accelerated recall",
         "allowance_key": "max_graph_storage_mb",
         "unit": "MB",
-        "overage_price_usd_per_gb_month": 85.0,
+        "overage_price_usd_per_gb_month": 100.0,
         "scope": "account",
-        "decided_by": "#11758 comment 6807826749 (owner 'ok', 2026-11-08)"
+        "decided_by": "#11758 comment 7854858829 (owner, 2026-12-18; overrides comment 6807826749)"
       }
     },
     "bytes_per_gb": 1000000000,
     "gb_definition": "1 GB = 1,000,000,000 bytes = 1,000 decimal MB (the `bytes_per_gb` field above is the same number NUMERICALLY, so the code constant and this artifact can be asserted equal rather than compared as prose). Pinned here because the two meters publish DIFFERENT units (postgres_storage in bytes, graph_storage in decimal MB) and a silent MiB/decimal mix is the measured 3.59x error class in docs/architecture/STORAGE-ARCHITECTURE.md. One definition, one conversion, no per-caller factor.",
-    "_included_amounts_status": "DERIVED, NOT OWNER-CONFIRMED. The per-tier included amounts are computed from the owner's 30%-of-price rule (docs/architecture/SEARCH-ARCHITECTURE.md section 8: solo $19 -> $5.70 budget -> ~77 MB hot window + ~1 GB record; pro/team rows are that document's generalisation of the rule, not a ruling on those tiers) and the rates above are set, but the OWNER has NOT confirmed the included amounts — #11758 comment 6807826749 lists them as explicitly NOT decided ('a product choice, not implied by the rates'). They are defaults of record, pending. Free/anon are the exception: hot capacity 0 is stated by the decision record; the included stored-data amount is 'small' with no number given, so it is null (= unconfigured = unlimited, which is today's behaviour) rather than an invented figure.",
+    "_included_amounts_status": "OWNER-CONFIRMED (Option B, 2026-12-18, #14245 / #14275 / #11758). Included allowances: free = 500k one-off starter ingest tokens / 250 MB storage / 0 MB dedicated accelerated recall (shared); solo = 2.5M ingest tokens/mo / 1 GB storage / 75 MB accelerated recall; pro (Builder) = 3.5M ingest tokens/mo / 1.25 GB storage / 100 MB accelerated recall; team = 20M ingest tokens/mo / 7.5 GB storage / 600 MB accelerated recall. anon remains null (= unconfigured) for stored data and 0 for accelerated recall.",
     "_per_graph_overhead": "NOT priced here. Per-graph fixed overhead (FalkorDB pre-allocates NODE_CREATION_BUFFER = 16,384 node slots per graph) is unmeasured and is OUR cost inside the 30%, not a customer-facing control; if it proves material the answer is an accounting floor counted into the account total, never a cap and never a per-graph control (#10743)."
   },
     "reads_free": true,
@@ -51,8 +51,9 @@
       "max_graphs_per_team": 1,
       "max_users_per_team": 1,
       "included_write_ops_per_month": 10000,
+      "included_ingest_tokens": 500000,
       "max_graph_nodes": 10000,
-      "max_postgres_storage_bytes": null,
+      "max_postgres_storage_bytes": 250000000,
       "max_graph_storage_mb": 0,
       "max_api_keys": 2,
       "integrations": "unlimited",
@@ -65,6 +66,7 @@
         "webhooks": false,
         "export": false,
         "roles_rbac": "none",
+        "advanced_permission_management": false,
         "audit_log": false
       }
     },
@@ -73,9 +75,10 @@
       "max_graphs_per_team": 2,
       "max_users_per_team": 1,
       "included_write_ops_per_month": 10000,
+      "included_ingest_tokens_per_month": 2500000,
       "max_graph_nodes": 25000,
       "max_postgres_storage_bytes": 1000000000,
-      "max_graph_storage_mb": 77,
+      "max_graph_storage_mb": 75,
       "max_api_keys": 5,
       "integrations": "unlimited",
       "overage": true,
@@ -88,6 +91,7 @@
         "webhooks": false,
         "export": false,
         "roles_rbac": "none",
+        "advanced_permission_management": false,
         "audit_log": false
       }
     },
@@ -96,10 +100,11 @@
       "max_graphs_per_team": null,
       "max_users_per_team": 2,
       "included_write_ops_per_month": 50000,
+      "included_ingest_tokens_per_month": 3500000,
       "max_graph_nodes": 100000,
-      "max_postgres_storage_bytes": 1300000000,
-      "max_graph_storage_mb": 102,
-      "max_api_keys": 10,
+      "max_postgres_storage_bytes": 1250000000,
+      "max_graph_storage_mb": 100,
+      "max_api_keys": null,
       "integrations": "unlimited",
       "overage": true,
       "support": "standard",
@@ -114,6 +119,7 @@
         "webhooks": "planned",
         "export": "planned",
         "roles_rbac": "owner + 1 (minimal)",
+        "advanced_permission_management": false,
         "audit_log": false
       }
     },
@@ -122,16 +128,18 @@
       "max_graphs_per_team": null,
       "max_users_per_team": null,
       "included_write_ops_per_month": 200000,
+      "included_ingest_tokens_per_month": 20000000,
       "max_graph_nodes": 600000,
-      "max_postgres_storage_bytes": 7800000000,
-      "max_graph_storage_mb": 615,
-      "max_api_keys": 20,
+      "max_postgres_storage_bytes": 7500000000,
+      "max_graph_storage_mb": 600,
+      "max_api_keys": null,
       "integrations": "unlimited",
       "overage": true,
       "support": "priority",
       "features": {
         "invites": true,
         "roles_rbac": "owner / admin / member",
+        "advanced_permission_management": true,
         "reBAC_per_graph": "future",
         "per_graph_keys": "planned",
         "hourly_backups": true,
@@ -160,6 +168,7 @@
         "webhooks": false,
         "export": false,
         "roles_rbac": "none",
+        "advanced_permission_management": false,
         "audit_log": false
       }
     }
@@ -173,7 +182,7 @@
       "build": "Build with Tortoise \u2014 embedded memory via API for your product: REST/MCP, per-organization keys, usage-based pricing"
     },
     "why_hosted": "No setup, no servers \u2014 your agents just work. Memory backed up and managed for you. Upgrade as you grow.",
-    "overage_line": "$5 per additional 10k write ops",
+    "overage_line": "Extra capacity: $1.50 / 1M ingest tokens · $0.50 / GB-mo storage · $100 / GB-mo accelerated recall",
     "integrations_line": "Unlimited integrations at every tier"
   },
   "$e2e_note": "E2E fixture (#303) \u2014 product/pricing.json copy with pro/team hourly_backups=true and an e2e_small cap tier. Served via TORTOISE_PRICING_PATH to the E2E server only."

@@ -9,6 +9,7 @@ disposable HOME.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import re
 import threading
 import time
@@ -2306,9 +2307,13 @@ def _mcp_capture_call(session_id: str, conversation=None,
 
 def _mcp_capture_in_thread(session_id: str, timeout: float = 60.0) -> dict:
     out: dict = {}
+    # A fresh thread starts with an empty context stack; copy the caller's
+    # context so the suite's request-consent binding (and any opt-out) travels
+    # with the call.
+    ctx = contextvars.copy_context()
     def _target() -> None:
         try:
-            out["result"] = _mcp_capture_call(session_id)
+            out["result"] = ctx.run(_mcp_capture_call, session_id)
         except BaseException as exc:  # pragma: no cover - surfaced below
             out["exc"] = repr(exc)
     thread = threading.Thread(target=_target)

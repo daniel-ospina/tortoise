@@ -58,10 +58,12 @@ LEGACY_YAML_KEYS = (
 
 
 def test_shipped_packs_migrated_to_unified_concepts_without_legacy_warnings(caplog) -> None:
-    """All 7 shipped packs & _template use ontology.concepts: cleanly."""
+    """All 9 shipped packs & _template use ontology.concepts: cleanly."""
     shipped_folders = (
         "agent-ops",
         "dev",
+        "finance",
+        "gtm",
         "investment-portfolio-manager",
         "marketing",
         "product-strategy",
@@ -83,7 +85,7 @@ def test_shipped_packs_migrated_to_unified_concepts_without_legacy_warnings(capl
     with caplog.at_level(logging.WARNING, logger="tortoise.pack_registry"):
         reg = PackRegistry(PACKS_DIR)
         loaded = reg.load_all()
-    assert loaded == 7
+    assert loaded == 9
     assert reg.errors == {}
     assert reg.unresolved_refs == {}
     assert not any(

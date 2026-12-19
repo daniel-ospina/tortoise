@@ -103,6 +103,13 @@ from tortoise.capture_receipts import (
 # lane's callers and `tests/test_hosted_aboutobject_journal_4240.py` use —
 # keeps working, and there is still exactly ONE derivation.
 from tortoise.config import _resolve_event_log_path
+from tortoise.display_names import (
+    FORBIDDEN_DISPLAY_CONTROL_RE,
+    DisplayNameError,
+    clean_graph_display_name,
+    normalize_org_display_name,
+    org_display_name_error,
+)
 from tortoise.embed_metering import (  # #4488: pure-ASGI encode-work flusher
     EmbedMeteringMiddleware as _EmbedMeteringMiddleware,
 )
@@ -196,6 +203,7 @@ from tortoise.monitoring import (  # #2850/2953 liveness-readiness decouple
     start_stall_watchdog,
     workload_enter,
     workload_exit,
+    write_offload_timeout_s,
 )
 from tortoise.monitoring import (
     health_probe_interval as _health_probe_interval,  # #2988: shared with selfhost
@@ -232,7 +240,11 @@ from tortoise.record_projection import NARRATIVE_RECORD_TYPE
 # hardcoded copy would drift in the one direction that matters — a renamed token
 # would route a NON-DURABLE journal into the durable branch and downgrade the
 # "stored NOWHERE" ERROR to a WARNING.
-from tortoise.record_writer import NON_DURABLE_JOURNAL_REFUSAL, uncut_graph_remedy
+from tortoise.record_writer import (
+    NON_DURABLE_JOURNAL_REFUSAL,
+    note_uncut_graph,
+    uncut_graph_remedy,
+)
 from tortoise.retention import RESTORE_WINDOW_HOURS as _RESTORE_WINDOW_HOURS  # #4179
 from tortoise.retrieval_metering import (  # #4489: pure-ASGI retrieval-work flusher
     RetrievalMeteringMiddleware as _RetrievalMeteringMiddleware,
@@ -439,6 +451,45 @@ _CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
 _ONBOARDING_WRITE_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-onboarding-write")
 
+# #16804: dedicated audit-event writer pool. Keeps sync audit appends off both
+# the loop's shared default `asyncio.to_thread` executor and the unrecoverable
+# `billing_notify` "telemetry" daemon pool, without dropping audit records on
+# saturation.
+_AUDIT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-audit")
+
+# #16804 / #16742: interactive MCP write bodies (quota + the SDK write +
+# metering) get their OWN bounded pool. Live traffic on `api.premiselabs.co`
+# showed a single `tortoise_create_entity` passing the quota stage in ~3s and
+# then never reaching `live_append` while 16/16 capture slots were in flight and
+# CPU/FalkorDB were idle, and five concurrent `tortoise_link_entities` calls on
+# one graph all breached the 10s transport wait bound. The same #3060/#13722/
+# #16768 bulkhead discipline extended to the INTERACTIVE write path: capture
+# workers can only starve capture workers, never a user mutation.
+_INTERACTIVE_WRITE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix="tortoise-interactive-write")
+
+# #16804: bulk session commits (`POST /v1/sessions/commit`) get their OWN
+# bounded pool — never `_CAPTURE_EXECUTOR` (multi-minute LLM extractions park
+# its workers, #13722), never `_CAPTURE_WRITE_EXECUTOR` (a capture burst
+# starves interactive writes there — #16768's exact measured failure), never
+# `_ONBOARDING_WRITE_EXECUTOR`, and never the loop's shared default
+# `asyncio.to_thread` executor the PR's bulkhead isolation is moving work off.
+_SESSION_COMMIT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="tortoise-session-commit")
+
+
+def run_interactive_write(fn, /, *args, **kwargs):
+    """Run ONE interactive write body on the dedicated interactive-write pool.
+
+    Synchronous entry point for the MCP dispatch seam
+    (``mcp_server._quota_gated``): the caller is already a worker thread, so it
+    blocks on the future while the interactive body runs on the bulkhead pool
+    with the caller's contextvars copied in (``_submit_off_loop``). Exceptions
+    propagate unchanged (``future.result()``).
+    """
+    cfut = _submit_off_loop(_INTERACTIVE_WRITE_EXECUTOR, fn, *args, **kwargs)
+    return cfut.result()
 
 # ── #3087 item 1: dispose the capture pool during THREADING SHUTDOWN, before
 # the executor's own teardown hook joins every worker.
@@ -469,6 +520,12 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _ONBOARDING_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _SESSION_COMMIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -2579,6 +2636,9 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     IntakeStoreUnavailable as _IntakeStoreUnavailable,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    RecordIntakeStore as _RecordIntakeStore,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     StagedBodyUnavailable as _StagedBodyUnavailable,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
@@ -2795,9 +2855,57 @@ def _graph_query_seam(proj):
     return proj.g.query
 
 
+def _capture_intake_record_dsn() -> str | None:
+    """The armed record DSN for the intake store, or None when unarmed.
+
+    Resolution is the record's own (`record_writer.record_dsn`): unset/blank ⇒
+    unarmed ⇒ the graph store keeps serving graph-only deployments unchanged.
+    A configured-but-malformed DSN is a misconfiguration, not "unarmed" — it is
+    normalised to `IntakeStoreUnavailable` so the door fails closed instead of
+    silently writing accepted turns to the cache a rebuild drops (#14712).
+    """
+    from tortoise import record_writer
+
+    try:
+        return record_writer.record_dsn()
+    except Exception as exc:  # noqa: BLE001, RUF100 - ONE fault class for callers
+        raise _IntakeStoreUnavailable(
+            f"capture intake record DSN is unusable: {type(exc).__name__}"
+        ) from exc
+
+
+def _capture_intake_record_armed() -> bool:
+    """True when the Postgres record is armed for the intake queue."""
+    return _capture_intake_record_dsn() is not None
+
+
+def _capture_intake_store_for_proj(proj):
+    """The intake store for this projection: RECORD when armed, else GRAPH.
+
+    `RecordIntakeStore` is selected only on an armed record deployment and
+    requires the projection's bound `(org_id, graph_id)` tenant (RLS scope).
+    An unarmed deployment keeps `GraphIntakeStore` byte-for-byte (#14712).
+    """
+    dsn = _capture_intake_record_dsn()
+    if dsn is None:
+        return _GraphIntakeStore(_graph_query_seam(proj))
+    from tortoise import record_writer
+
+    tenant = getattr(proj, "_record_tenant", None)
+    if not record_writer.is_usable_tenant(tenant):
+        tenant = record_writer.record_tenant_effective(tenant)
+    if not record_writer.is_usable_tenant(tenant):
+        raise _IntakeStoreUnavailable(
+            "capture intake record store unavailable: the record is armed but "
+            "no (org_id, graph_id) record tenant is bound to this projection"
+        )
+    return _RecordIntakeStore(org_id=str(tenant[0]), graph_id=str(tenant[1]),
+                              dsn=dsn)
+
+
 def _capture_intake_for_proj(proj) -> _CaptureIntakeQueue:
     """A queue over THIS tenant's index. Cheap: the store holds no handle."""
-    return _CaptureIntakeQueue(store=_GraphIntakeStore(_graph_query_seam(proj)),
+    return _CaptureIntakeQueue(store=_capture_intake_store_for_proj(proj),
                               counters=_CAPTURE_INTAKE_COUNTERS,
                               stage_root=_capture_intake_stage_root)
 
@@ -2812,6 +2920,31 @@ def _capture_intake_for_proj(proj) -> _CaptureIntakeQueue:
 #: is set ONLY on synthesised dicts, so a real request keeps its own path.
 _INTAKE_GRAPH_NAME_KEY = "_intake_graph_name"
 
+#: Marks the SYNTHESISED tenant dict `_capture_intake_recovered_org` builds.
+#:
+#: ⛔ #16806: a recovered dict carries tenancy (graph ids/namespaces) but NO
+#: resolved limits — `tier`/`max_points` are absent — so after #10133 the drain's
+#: capture gate fails closed 500 on `max_points` for every recovered tenant.
+#: The marker tells `_capture_intake_drain` to resolve the limits off-loop from
+#: the ONE resolver BEFORE claiming (never a free-tier fallback), and it is set
+#: ONLY on synthesised dicts: a real request org dict was already resolved by
+#: the auth layer and must not pay a second control-plane read.
+_INTAKE_RECOVERED_KEY = "_intake_recovered"
+
+#: The TENANCY keys `_capture_intake_recovered_org` synthesises from the staged
+#: envelope. A limits resolution must never overwrite or drop them — and it
+#: rebuilds everything ELSE on the dict, so a tier DOWNGRADE removes a key the
+#: new resolution omits (a stale paid-tier `max_graph_storage_mb` must not
+#: survive onto a free/anon tenant whose resolver answer leaves it unarmed).
+_INTAKE_RECOVERED_TENANCY_KEYS = (
+    "org_id",
+    "graph_id",
+    "default_graph_id",
+    "graph_namespace",
+    _INTAKE_GRAPH_NAME_KEY,
+    _INTAKE_RECOVERED_KEY,
+)
+
 
 def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     """Open the SDK for intake work on this tenant.
@@ -2825,16 +2958,31 @@ def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     """
     name = org.get(_INTAKE_GRAPH_NAME_KEY)
     if name:
+        # Resolve the arming probe BEFORE constructing the SDK: a malformed
+        # TORTOISE_RECORD_DSN raises IntakeStoreUnavailable here, and a probe
+        # after `_make_sdk` would leak the handle the caller never receives.
+        armed = _capture_intake_record_armed()
         sdk = _make_sdk(graph_name=str(name))
-        # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1).
-        # `_make_sdk` alone leaves the SDK with NO record tenant, so on an armed
-        # hosted box every write a drain makes is refused `no_tenant`: the turn
-        # lands in FalkorDB and never in the Postgres system of record — the
-        # half-write STORAGE-ARCHITECTURE §2.0 forbids. The ids it binds from are
-        # the ACCEPTING REQUEST's own resolution, carried in the envelope
-        # (`graph_id`, `default_graph_id`) — never a credential, and never a
-        # second resolver running without one.
-        _bind_record_tenant(sdk, org)
+        # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1,
+        # #14712). `_make_sdk` alone leaves the SDK with NO record tenant, so on
+        # an armed hosted box every write a drain makes is refused `no_tenant`:
+        # the turn lands in FalkorDB and never in the Postgres system of record
+        # — the half-write STORAGE-ARCHITECTURE §2.0 forbids. The ids it binds
+        # from are the ACCEPTING REQUEST's own resolution, carried in the
+        # envelope (`graph_id`, `default_graph_id`) — never a credential, and
+        # never a second resolver running without one.
+        #
+        # ⛔ ONLY WHEN THE RECORD IS ARMED. An unarmed graph-only deployment must
+        # stay byte-identical: binding `_record_tenant` there would change SDK
+        # state (and read-tenant attribution) on a deployment that has no record
+        # at all.
+        if armed:
+            try:
+                _bind_record_tenant(sdk, org)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    sdk.close()
+                raise
         return sdk
     return _data_sdk(org)
 
@@ -3000,6 +3148,17 @@ def _capture_intake_note_tenant(org: dict, graph: str | None, *,
     """
     key = f"{org.get('org_id')}:{graph}"
     if keep_existing and key in _CAPTURE_INTAKE_TENANTS:
+        existing_org, _existing_graph = _CAPTURE_INTAKE_TENANTS[key]
+        # A SYNTHESISED recovered entry that lacked graph ids may be upgraded
+        # when a later pass resolves them; a REQUEST-born dict is never replaced
+        # (it carries the credential-derived tenancy). `_INTAKE_GRAPH_NAME_KEY`
+        # is set only on synthesised dicts.
+        incoming_ids = bool(org.get("graph_id") or org.get("default_graph_id"))
+        existing_ids = bool(existing_org.get("graph_id")
+                            or existing_org.get("default_graph_id"))
+        if (_INTAKE_GRAPH_NAME_KEY in existing_org
+                and not existing_ids and incoming_ids):
+            _CAPTURE_INTAKE_TENANTS[key] = (org, graph)
         _CAPTURE_INTAKE_GENERATION[key] = (
             _CAPTURE_INTAKE_GENERATION.get(key, 0) + 1)
         return key
@@ -3067,8 +3226,8 @@ def _capture_intake_status_sync(org: dict, session_id: str) -> dict | None:
     sdk = None
     try:
         sdk = _data_sdk(org)
-        item = _GraphIntakeStore(
-            _graph_query_seam(sdk._get_proj())).session_item(session_id)
+        item = _capture_intake_store_for_proj(
+            sdk._get_proj()).session_item(session_id)
         if item is None:
             return None
         return {
@@ -3267,6 +3426,90 @@ async def _capture_intake_sweep(interval: float) -> None:
                 _logger.exception("capture intake sweep: kick failed for %s", key)
 
 
+_CAPTURE_INTAKE_LEGACY_TENANT_CACHE: dict[
+    tuple[str, str | None], tuple[float, dict[str, str]]] = {}
+_CAPTURE_INTAKE_LEGACY_TENANT_TTL_S = 300.0
+
+
+def _capture_intake_legacy_graph_ids(
+        org_id: str, graph: str | None) -> dict[str, str]:
+    """Resolve a legacy envelope's record tenant from the control plane.
+
+    A pre-graph-id staged body carries `org_id` and the graph NAME but neither
+    `graph_id` nor `default_graph_id`. Without an id the armed record store
+    cannot name a tenant, so such a body was skipped on every pass forever — a
+    silent loss of accepted work. Read the id from `public.graphs` by
+    `(org_id, namespace=graph)` (never derive it from the name); when the
+    envelope carries no graph name, use the org's active default row.
+
+    The namespace lookup requires EXACTLY ONE active row (`status='active'`,
+    `count_exact` total == 1): a tombstoned/duplicate same-named graph must not
+    bind the accepted turn to a dead or wrong record tenant while the SDK opens
+    the namespace's live graph.
+
+    Fail-soft `{}`: an unreadable control plane leaves the tenant unnamed and
+    the next sweep retries; the record write path still fails closed. Successful
+    resolutions are cached for `_CAPTURE_INTAKE_LEGACY_TENANT_TTL_S` so a legacy
+    body still on disk does not make one control-plane call per sweep.
+    """
+    from tortoise.supabase_control import (
+        default_graph_row_for,
+        get_control_plane,
+        is_supabase_enabled,
+    )
+
+    if not org_id or not is_supabase_enabled():
+        return {}
+    cache_key = (org_id, graph)
+    now = time.monotonic()
+    cached = _CAPTURE_INTAKE_LEGACY_TENANT_CACHE.get(cache_key)
+    if (cached is not None
+            and now - cached[0] < _CAPTURE_INTAKE_LEGACY_TENANT_TTL_S):
+        return dict(cached[1])
+    resolved: dict[str, str] = {}
+    try:
+        cp = get_control_plane()
+        if graph:
+            filters = [("org_id", "eq", org_id),
+                       ("namespace", "eq", graph),
+                       ("status", "eq", "active")]
+            query_with_total = getattr(cp, "query_with_total", None)
+            if callable(query_with_total):
+                rows, total = query_with_total(
+                    "graphs", select=["id", "namespace", "status"],
+                    filters=filters, count_exact=True, limit=2)
+                if type(total) is not int or total != 1 or len(rows) != 1:
+                    rows = []
+            else:
+                rows = cp.query(
+                    "graphs", select=["id", "namespace", "status"],
+                    filters=filters)
+                if len(rows) != 1:
+                    rows = []
+            if rows:
+                row = rows[0]
+                graph_id = row.get("id")
+                if (graph_id and row.get("status") in (None, "active")):
+                    resolved = {"graph_id": str(graph_id)}
+        else:
+            row = default_graph_row_for(cp, org_id)
+            if row and row.get("id"):
+                resolved = {"default_graph_id": str(row["id"])}
+                # Preserve the default row's NAMESPACE so a promoted default
+                # (#10180) opens the graph its record tenant names, not the
+                # demoted one.
+                if row.get("namespace"):
+                    resolved["graph_namespace"] = str(row["namespace"])
+    except Exception as exc:  # fail-closed, retried next pass
+        _logger.warning(
+            "capture intake legacy tenant lookup failed for %s (graph %r): "
+            "%s", org_id, graph, type(exc).__name__)
+        return {}
+    if resolved:
+        _CAPTURE_INTAKE_LEGACY_TENANT_CACHE[cache_key] = (now, dict(resolved))
+    return resolved
+
+
 def _capture_intake_recovered_org(org_id: str, graph: str | None,
                                   tenancy: dict) -> dict:
     """The tenant dict a background drain runs with when NO request is resident.
@@ -3290,10 +3533,24 @@ def _capture_intake_recovered_org(org_id: str, graph: str | None,
 
     The ids come from the staged envelope — the accepting request's own answer —
     and are graph ids, never a credential.
+
+    ⛔ LIMITS ARE RESOLVED LATER, NOT FABRICATED HERE (#16806). This dict carries
+    no `tier`/`max_points` because a background sweep has no credential and the
+    sweep runs every 60 s — resolving here would put a control-plane read on
+    every pass (and caching it would serve stale limits after a tier change).
+    The dict is MARKED recovered instead, and `_capture_intake_drain` resolves
+    its limits from `resolve_org_limits` off the loop, once per drain, before
+    claiming: fail-closed on a resolver fault, never a free-tier default.
     """
-    recovered: dict = {"org_id": org_id, _INTAKE_GRAPH_NAME_KEY: graph}
+    recovered: dict = {
+        "org_id": org_id,
+        _INTAKE_GRAPH_NAME_KEY: graph,
+        _INTAKE_RECOVERED_KEY: True,
+    }
     if graph:
         recovered["graph_namespace"] = graph
+    elif tenancy.get("graph_namespace"):
+        recovered["graph_namespace"] = str(tenancy["graph_namespace"])
     for field in ("graph_id", "default_graph_id"):
         value = tenancy.get(field)
         if value:
@@ -3361,6 +3618,13 @@ def _capture_intake_enrol_sync() -> int:
 
     known_cache: dict[tuple[str, str | None], set[str] | None] = {}
 
+    # ⛔ `enrol_staged_bodies` calls `seen` for EVERY eligible body before any
+    # `existing_ids` read (two-phase walk), so `tenancy` is populated for the
+    # whole pass before the first index read. A legacy body (no graph ids) that
+    # is OLDER than the body naming the tenant therefore resolves the tenant
+    # too; if no body names one, `_known_ids` resolves it once from the control
+    # plane (never per body, and cached across passes).
+
     def _known_ids(org_id: str, graph: str | None) -> set[str] | None:
         """The item ids this tenant's index already holds, or None if unreadable.
 
@@ -3371,12 +3635,15 @@ def _capture_intake_enrol_sync() -> int:
         key = (org_id, graph)
         if key in known_cache:
             return known_cache[key]
+        box = tenancy.setdefault((org_id, graph), {})
+        if not (box.get("graph_id") or box.get("default_graph_id")):
+            box.update(_capture_intake_legacy_graph_ids(org_id, graph))
         sdk = None
         ids: set[str] | None
+        recovered = _capture_intake_recovered_org(org_id, graph, box)
         try:
-            sdk = (_make_sdk(graph_name=graph) if graph
-                   else _data_sdk({"org_id": org_id}))
-            ids = _GraphIntakeStore(_graph_query_seam(sdk._get_proj())).item_ids()
+            sdk = _capture_intake_open_sdk(recovered)
+            ids = _capture_intake_for_proj(sdk._get_proj()).store.item_ids()
         except Exception:  # noqa: BLE001, RUF100 - retried on the next pass
             _logger.exception(
                 "capture intake enrolment: could not read the index for %s "
@@ -3386,6 +3653,9 @@ def _capture_intake_enrol_sync() -> int:
             if sdk is not None:
                 with contextlib.suppress(Exception):
                     sdk.close()
+        # `tenancy` already carries every eligible body's tenant (two-phase
+        # walk), so a `None` here is a verdict for the whole pass — cache it
+        # (one read per tenant per pass, never one retry per body).
         known_cache[key] = ids
         return ids
 
@@ -3402,9 +3672,10 @@ def _capture_intake_enrol_sync() -> int:
     for (org_id, graph), rows in grouped.items():
         sdk = None
         try:
-            sdk = (_make_sdk(graph_name=graph) if graph
-                   else _data_sdk({"org_id": org_id}))
-            store = _GraphIntakeStore(_graph_query_seam(sdk._get_proj()))
+            recovered = _capture_intake_recovered_org(
+                org_id, graph, tenancy.get((org_id, graph), {}))
+            sdk = _capture_intake_open_sdk(recovered)
+            store = _capture_intake_for_proj(sdk._get_proj()).store
             for row in rows:
                 store.put_row(row)
                 total += 1
@@ -3431,6 +3702,8 @@ def _capture_intake_enrol_sync() -> int:
     # sweep exists to close. A body on disk is outstanding work (a terminal row
     # unlinks it in `finish()`), so its tenant belongs in the registry.
     for (org_id, graph), box in tenancy.items():
+        if not (box.get("graph_id") or box.get("default_graph_id")):
+            box.update(_capture_intake_legacy_graph_ids(org_id, graph))
         _capture_intake_note_tenant(
             _capture_intake_recovered_org(org_id, graph, box),
             graph, keep_existing=True)
@@ -3478,6 +3751,72 @@ def _capture_intake_kick(org: dict, graph: str | None) -> None:
                 _logger.warning("capture intake drain (%s) ended: %r", key, exc)
 
     task.add_done_callback(_done)
+
+
+async def _capture_intake_fill_recovered_limits(org: dict) -> bool:
+    """Resolve a RECOVERED tenant's limits before its drain runs (#16806).
+
+    The recovered dict `_capture_intake_recovered_org` synthesises from a staged
+    envelope has tenancy but no `tier`/`max_points`, so the capture door's
+    fail-closed presence gate (#10133) refuses every drained item with 500
+    `team limits missing max_points`. This fills the limits from the ONE
+    resolver, off the event loop, on the lane its substrate names.
+
+    ⛔ FAIL-CLOSED, NEVER A FREE-TIER FALLBACK (#686). Any resolver fault —
+    `QuotaCheckError`, `OrgNotFoundError`, a control-plane/graph offload
+    refusal — leaves `org` UNTOUCHED and returns False; the drain then returns
+    without claiming, so items stay queued (no attempt charged) and the next
+    sweep retries. Copying only happens AFTER a successful resolve, and it
+    never touches tenancy fields (`org_id`/graph ids/namespaces).
+
+    ⛔ REFRESHED ON EVERY DRAIN ENTRY, not cached: a parked tenant whose tier
+    changed while its rows waited (e.g. free → pro) must see its CURRENT
+    limits on the next drain — the same freshness a live request gets from
+    the auth layer's per-request resolve. Only recovered dicts (the marker) pay
+    this read: a real request org dict carries resolved limits already and is
+    never overwritten or re-resolved here.
+    """
+    if not org.get(_INTAKE_RECOVERED_KEY):
+        return True
+    org_id = org.get("org_id")
+    if not org_id:
+        return False
+    try:
+        resolved = await _resolve_org_limits_off_loop(str(org_id))
+    except Exception:  # noqa: BLE001, RUF100 - fail closed, retry next sweep
+        _logger.warning(
+            "capture intake drain: could not resolve limits for recovered "
+            "tenant %s — leaving its queue untouched, fail-closed",
+            org_id, exc_info=True)
+        return False
+    if not isinstance(resolved, dict) or "max_points" not in resolved:
+        _logger.warning(
+            "capture intake drain: resolver answered no max_points for "
+            "recovered tenant %s — refusing to drain, fail-closed", org_id)
+        return False
+    # ⛔ PRESENCE IS NOT READABILITY (#16806 review). The capture door's #10133
+    # gate validates the value through `quota._validated_limit`; a value it
+    # would refuse must fail closed HERE, before a claim, or every queued item
+    # would be claimed and charged an attempt on the way to that refusal.
+    # `_validated_limit` is that ONE validator: a present-None stays the tier's
+    # explicit unlimited, a non-numeric value raises.
+    from tortoise.quota import _validated_limit
+    try:
+        _validated_limit(resolved, "points", str(org_id))
+    except Exception:  # noqa: BLE001, RUF100 - fail closed, retry next sweep
+        _logger.warning(
+            "capture intake drain: resolver answered an unreadable max_points "
+            "for recovered tenant %s — refusing to drain, fail-closed", org_id)
+        return False
+    # Rebuild the limits portion from the fresh resolution: drop any key the
+    # previous resolution left behind that THIS one omits (tier downgrade), and
+    # never touch the tenancy keys.
+    for stale in [k for k in org if k not in _INTAKE_RECOVERED_TENANCY_KEYS]:
+        del org[stale]
+    for field, value in resolved.items():
+        if field not in _INTAKE_RECOVERED_TENANCY_KEYS:
+            org[field] = value
+    return True
 
 
 async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
@@ -3536,6 +3875,11 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
         _logger.info(
             "capture intake drain (%s) skipped: org-wide refusal cooldown "
             "active", key)
+        return
+    if not await _capture_intake_fill_recovered_limits(org):
+        # #16806: a recovered tenant with no resolvable limits is a tenant-level
+        # fault — fail closed BEFORE claiming so no item is charged an attempt
+        # and nothing is dropped; the sweep re-runs after the next interval.
         return
     claim_faults = 0
     generation = _CAPTURE_INTAKE_GENERATION.get(key, 0)
@@ -3974,6 +4318,25 @@ async def _capture_intake_park_sync(org: dict, item, error: str, *,
                 sdk.close()
 
 
+def _capture_worker_deadline_s() -> float:
+    """Per-extraction watchdog bound for a capture slot (#16804).
+
+    Read from ``TORTOISE_CAPTURE_WORKER_DEADLINE_S``; malformed or non-positive
+    values disable the watchdog (0.0) rather than crashing an import/worker.
+    Default 900s: longer than one token-scaled provider deadline (~819s) so a
+    healthy slow extraction is never clipped, shorter than a retry chain that
+    would otherwise pin the 16-slot gate indefinitely.
+    """
+    raw = os.environ.get("TORTOISE_CAPTURE_WORKER_DEADLINE_S")
+    if raw is None or not str(raw).strip():
+        return 900.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 900.0
+    return val if math.isfinite(val) and val > 0.0 else 0.0
+
+
 async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     """Run one capture extraction on the capture pool, owning ``slot``.
 
@@ -3992,7 +4355,15 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
     awaits), and the marker it writes must land while the session key is still
     held (#3129).
     """
-    cfut = _submit_off_loop(_CAPTURE_EXECUTOR, fn, *args, **kwargs)
+    try:
+        cfut = _submit_off_loop(_CAPTURE_EXECUTOR, fn, *args, **kwargs)
+    except BaseException:
+        # #16804: a synchronous submit failure (shut-down / broken pool) must
+        # not leak the reserved capacity — the caller's own teardown is not
+        # guaranteed to run when the failure escapes before any await.
+        if slot is not None:
+            slot.worker_done()
+        raise
     if slot is not None:
         slot.hand_off()  # before any await: only the worker frees it now
         # #14232: the flag and the callback are set together — see
@@ -4000,6 +4371,28 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
         # to report, so its releaser must know it is the last one.
         slot.mark_worker_bound()
         cfut.add_done_callback(slot.worker_done)
+        # #16804: a stalled provider/extraction worker must not pin the
+        # capture slot forever. The worker thread cannot be cancelled, so the
+        # slot's capacity is released by a deadline on the owning loop; the
+        # future's own done callback is idempotent (`_CaptureSlot._done`), so
+        # whichever reports first wins. Bounded by
+        # `TORTOISE_CAPTURE_WORKER_DEADLINE_S` (default 900s — above one
+        # provider attempt, below a multi-retry forever-park).
+        _deadline = _capture_worker_deadline_s()
+        if _deadline > 0.0:
+            _loop = asyncio.get_running_loop()
+
+            def _expire_slot(_slot=slot, _f=cfut, _d=_deadline):
+                if _f.done():
+                    return
+                _logger.warning(
+                    "capture worker exceeded its %.1fs deadline — releasing "
+                    "the in-flight slot so capacity cannot stay pinned "
+                    "(#16804); the parked thread is still running", _d)
+                _slot.worker_done()
+
+            _handle = _loop.call_later(_deadline, _expire_slot)
+            cfut.add_done_callback(lambda _f, _h=_handle: _h.cancel())
     return await asyncio.wrap_future(cfut)
 
 
@@ -6791,6 +7184,31 @@ if hasattr(threading, "_register_atexit"):
     threading._register_atexit(_dispose_docs_executor)
 else:  # pragma: no cover — Python < 3.9
     atexit.register(_dispose_docs_executor)
+
+
+# #14610 residual / #3060 doctrine: the creation hook's 3 s bounds are PER
+# STATEMENT, not per call — the cursor path runs several statements and then a
+# POST-COMMIT quiet-SKOS seed that loops over every quiet graph of the org and
+# replays ~325 events one execute each. One create can therefore occupy a worker
+# for tens of seconds, so it must NOT share the loop's default executor (the
+# ~80-tenant pool above) where concurrent creates could starve unrelated
+# requests. Its OWN pool: this work can only ever starve itself, and the event
+# loop stays free for `/health` and every other request.
+_PROVISION_HOOK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, min(_int_env("TORTOISE_PROVISION_HOOK_WORKERS", 2), 8)),
+    thread_name_prefix="provision-hook")
+
+
+def _dispose_provision_hook_executor() -> None:
+    """Cancel queued creation-hook work and release the pool at shutdown."""
+    with contextlib.suppress(Exception):
+        _PROVISION_HOOK_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+
+
+if hasattr(threading, "_register_atexit"):
+    threading._register_atexit(_dispose_provision_hook_executor)
+else:  # pragma: no cover — Python < 3.9
+    atexit.register(_dispose_provision_hook_executor)
 
 
 async def _run_with_close(executor: ThreadPoolExecutor, fn, sdk, /, *args, **kwargs):
@@ -10317,7 +10735,8 @@ async def _async_audit(
     if _rec_ctx is not None:
         detail = dict(detail or {})
         detail["recorded_by"] = _rec_ctx.to_dict()
-    await asyncio.to_thread(
+    await _run_off_loop(
+        _AUDIT_EXECUTOR,
         _audit_logger.append,
         org_id=org_id,
         actor_user_id=actor_user_id,
@@ -10385,11 +10804,13 @@ async def provision_tenant(request: Request):
     # pass provision but fail every downstream _make_sdk(namespace=...) call).
     # org_name is display-only — spaces allowed.
     _id_pattern = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')
-    _name_pattern = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,63}$')
     if not _id_pattern.match(org_id):
         raise HTTPException(status_code=400, detail="Invalid org_id format")
-    if not _name_pattern.match(org_name):
+    # #16812: org_name is free-text display metadata (shared org display-name
+    # rule); org_id above stays strict because it feeds graph namespaces.
+    if org_display_name_error(org_name) is not None:
         raise HTTPException(status_code=400, detail="Invalid org_name format")
+    org_name = normalize_org_display_name(org_name)
 
     sdk = _make_sdk(namespace="registry")
     now = datetime.now(UTC).isoformat()
@@ -10555,7 +10976,12 @@ def _clean_key_label(value: object) -> str | None:
     failing the mint/rename."""
     if value is None:
         return None
-    s = str(value).strip()
+    # #16812: labels are free-text display metadata — replace invisible/framing
+    # control chars (C0/DEL/C1/line-sep/BiDi) with a space, then NFC-normalize,
+    # trim, and clamp by code points (Python len/str slice are code points).
+    s = unicodedata.normalize(
+        "NFC", FORBIDDEN_DISPLAY_CONTROL_RE.sub(" ", str(value)))
+    s = s.strip()
     return s[:KEY_NAME_MAX] if s else None
 
 
@@ -13195,6 +13621,14 @@ async def get_current_org(request: Request) -> dict:
     from tortoise.supabase_control import is_supabase_enabled
     if is_supabase_enabled():
         return await _get_current_org_supabase(request, token)
+    return await _get_current_org_registry(request, token)
+
+
+async def _get_current_org_registry(request: Request, token: str) -> dict:
+    """Registry (selfhost) API-key resolution. Extracted from
+    `get_current_org` so the claim funnel can resolve a pasted key through
+    the SAME auth path (revocation, expiry, suspension, lineage) without
+    duplicating it (#14895)."""
     from tortoise.quota import QuotaCheckError, coerce_limit
     try:
         sdk = _make_sdk(namespace="registry")
@@ -13378,6 +13812,7 @@ async def get_current_org(request: Request) -> dict:
         legacy_full_access = (delegation_depth is None) and (scopes == [])
         from tortoise.billing import effective_tier
         from tortoise.pricing import tier_limits
+        from tortoise.quota import resolve_max_api_keys
         base_tier = tier or "free"
         # #8893: lazy grace resolution (plan 310 §2) — past_due past
         # grace_until resolves to free and ignores the paid-tier stored caps.
@@ -13416,8 +13851,8 @@ async def get_current_org(request: Request) -> dict:
                 "max_points": coerce_limit(
                     mp, "max_points", default=lim["max_graph_nodes"],
                     org_id=org_id),
-                "max_api_keys": coerce_limit(
-                    mak, "max_api_keys", default=lim["max_api_keys"],
+                "max_api_keys": resolve_max_api_keys(
+                    mak, tier=tier, default=lim["max_api_keys"],
                     org_id=org_id),
                 # #4010: sessions are UNLIMITED for every tier — the flat
                 # 1000 was an inherited code fallback, never a ratified cap
@@ -15476,8 +15911,9 @@ def _check_org_limit(org: dict, resource: str, *,
       are the worst cases rather than exceptions: ``create_api_key``
       (``_check_org_limit(org, "api_keys")``) and ``rotate_api_key``
       (``_check_org_limit(org, "api_keys", slot_credit=1)``). ``api_keys`` is
-      NOT in ``ALLOWANCE_GATED_RESOURCES``, so no CARRY runs — but the COUNT
-      does (``_session_user_org`` always emits an int ``max_api_keys``), which
+      NOT in ``ALLOWANCE_GATED_RESOURCES``, so no CARRY runs — but on capped
+      tiers (where ``max_api_keys`` is an int rather than ``None``/unlimited)
+      the COUNT runs inline, which
       is a PostgREST ``active_api_keys`` read or a registry
       ``MATCH (k:APIKey …)`` on the single uvicorn worker. PRE-EXISTING, one
       root, filed once with both sites as **#10954** — not absorbed into a
@@ -16512,7 +16948,10 @@ class NewOrgCheckoutRequest(BaseModel):
     """#2789: POST /v1/billing/checkout/new-org body — the intended org name
     plus the plan's server-side price id. The org does not exist yet; the name
     is validated exactly like POST /v1/organizations (the same 64-char/pattern rule)."""
-    name: str = Field(..., min_length=1, max_length=64)
+    # #16812: no max_length here — the shared display-name rule trims first and
+    # bounds by 64 code points, so this endpoint cannot disagree with
+    # POST /v1/organizations on padded/Unicode names.
+    name: str = Field(..., min_length=1)
     price_id: str = Field(..., min_length=1, max_length=128)
 
 
@@ -17955,6 +18394,65 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
                 raise refuse(again) from None
 
 
+async def _write_offload(
+    fn, *, op: str, unavailable=None, timeout=None, on_bound_miss=None,
+):
+    """#16804: run ONE interactive write-path unit on the dedicated write lane.
+
+    Mirrors :func:`_read_offload` (#10602): keeps interactive REST writes
+    (``create_point``, ``create_object``, ``create_subject``) off both the
+    loop's shared default ``asyncio.to_thread`` executor (6–8 threads on 2 vCPU)
+    and ``_CAPTURE_EXECUTOR`` so saturated capture/commit work cannot starve
+    interactive writes into 504 Gateway Timeouts.
+
+    Preserves per-attempt ``monitoring.confine_context`` (actor/record-tenant/
+    metering ContextVars), daemon shutdown guarantees (#2850), one-time
+    request-owned cold embedder load exemption (#4055), and fail-closed 503
+    ``graph_unavailable`` on lane saturation.
+
+    ``on_bound_miss``, when supplied, is invoked with the still-running
+    ``exc.in_flight`` future right before raising on a non-refused bound miss
+    so callers owning a lease (e.g. ``idem_acquire``) can release a late result
+    instead of stranding it.
+    """
+    bound = write_offload_timeout_s() if timeout is None else timeout
+    try:
+        from tortoise.embeddings import current_load_owner
+    except Exception:  # noqa: BLE001, RUF100 — optional embedder; no bound may depend on it
+        owner = None
+    else:
+        owner = current_load_owner()
+    reference = time.monotonic()
+    exempted = False
+    while True:
+        submitted = _monitoring.confine_context(fn)
+        try:
+            return await run_control_plane_call(
+                submitted, op=op, pool="write", timeout=bound)
+        except ControlPlaneOffloadError as exc:
+            refuse = (_graph_unavailable if unavailable is None
+                      else unavailable)
+            if (exempted or exc.refused or exc.in_flight is None
+                    or not _mcp_auth._cold_setup_ran_during(
+                        reference, owner)):
+                if (on_bound_miss is not None and not exc.refused
+                        and exc.in_flight is not None):
+                    with contextlib.suppress(Exception):
+                        on_bound_miss(exc.in_flight)
+                raise refuse(exc) from None
+            exempted = True
+            await _mcp_auth._drain_cold_setup()
+            try:
+                return await reawait_control_plane_call(
+                    exc.in_flight, op=op, pool="write", timeout=bound)
+            except ControlPlaneOffloadError as again:
+                if (on_bound_miss is not None and not again.refused
+                        and exc.in_flight is not None):
+                    with contextlib.suppress(Exception):
+                        on_bound_miss(exc.in_flight)
+                raise refuse(again) from None
+
+
 async def _capture_session_probe_off_loop(org: dict, session_id: str):
     """#4625 leg 62: the capture's SDK open + projection attach + session probe.
 
@@ -18823,7 +19321,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
             with cache_fold_denial_scope(cache_fold):
                 return sdk._create_object(body.name, **props)
 
-        node = await asyncio.to_thread(_write_object)
+        node = await _write_offload(_write_object, op="write.create_object")
+    except HTTPException:
+        raise
     except QuotaExceededError as e:
         raise HTTPException(
             status_code=402,
@@ -18895,7 +19395,9 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
             with cache_fold_denial_scope(cache_fold):
                 return sdk._create_subject(body.name, **_kind)
 
-        node = await asyncio.to_thread(_write_subject)
+        node = await _write_offload(_write_subject, op="write.create_subject")
+    except HTTPException:
+        raise
     except QuotaExceededError as e:
         raise HTTPException(
             status_code=402,
@@ -18997,12 +19499,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             operation="rest.create_point",
             idempotency_key=_idem_key)
         try:
-            _idem_store = await asyncio.to_thread(_open_write_idem_store)
+            _idem_store = await _write_offload(
+                _open_write_idem_store, op="write.create_point.idem_open")
             # Fast replay only AFTER _data_sdk_offloaded has validated graph
             # admission/ownership (a revoked/missing graph must still 403, never
             # serve a cached 200). Clean RESOLVED replays skip quota/metering/audit.
-            _replayed, _stored = await asyncio.to_thread(
-                _idem_store.lookup_resolved, _idem_fp)
+            _replayed, _stored = await _write_offload(
+                lambda: _idem_store.lookup_resolved(_idem_fp),
+                op="write.create_point.idem_lookup")
         except IdempotencyStoreUnavailable:
             raise HTTPException(
                 status_code=503,
@@ -19016,26 +19520,92 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     _event_loop = asyncio.get_running_loop()
 
     def _schedule_release(owner: str) -> None:
-        """Off-loop a best-effort ledger release (never block the event loop)."""
+        """Off-loop a best-effort ledger release (never block the event loop).
+
+        ``control_plane_worker("write").submit(...)`` returns a pre-failed
+        future carrying ``_WorkerBacklogFull`` rather than raising when the
+        backlog is full, so inspect the future's outcome and fall back to the
+        loop executor with a warning log instead of dropping the release.
+        """
+        def _fallback_release() -> None:
+            try:
+                fb = _event_loop.run_in_executor(
+                    None, _idem_store.release, _idem_fp, owner)
+            except RuntimeError:
+                _logger.warning(
+                    "write-idempotency claim release skipped: event loop closed"
+                )
+                return
+
+            def _log_fb(done) -> None:
+                if done.cancelled():
+                    return
+                fb_exc = done.exception()
+                if fb_exc is not None:
+                    _logger.warning(
+                        "write-idempotency fallback release failed: %s",
+                        type(fb_exc).__name__,
+                    )
+
+            fb.add_done_callback(_log_fb)
+
         try:
-            fut = _event_loop.run_in_executor(
-                None, _idem_store.release, _idem_fp, owner)
-        except RuntimeError:
+            fut = _monitoring.control_plane_worker("write").submit(
+                _monitoring.confine_context(
+                    lambda: _idem_store.release(_idem_fp, owner)
+                )
+            )
+        except Exception:
+            _fallback_release()
             return
 
-        def _consume(f):
-            with contextlib.suppress(Exception):
-                f.result()
+        def _consume(f) -> None:
+            failed = f.cancelled()
+            if not failed:
+                try:
+                    failed = f.exception() is not None
+                except Exception:
+                    failed = True
+            if failed:
+                try:
+                    _event_loop.call_soon_threadsafe(_fallback_release)
+                except RuntimeError:
+                    _logger.warning(
+                        "write-idempotency claim release skipped: event loop closed"
+                    )
 
         fut.add_done_callback(_consume)
 
     if _idem_key:
+        def _release_acquired_result(state, payload) -> None:
+            if state == "acquired":
+                _schedule_release(str(payload))
+            elif state == "acquired_pending":
+                own, _res, _pend = payload
+                _schedule_release(str(own))
+
+        def _release_late_future(in_flight_fut) -> None:
+            def _on_done(f) -> None:
+                if f.cancelled():
+                    return
+                try:
+                    state, payload = f.result()
+                except Exception:
+                    return
+                _release_acquired_result(state, payload)
+            in_flight_fut.add_done_callback(_on_done)
+
         # Acquire the claim BEFORE the quota gate so a resolved/pending key is
         # never refused by a full org, and a fresh write holds its claim across
-        # the gate. Shield the offloaded acquire so a cancelled request releases
-        # a claim that lands after cancellation instead of stranding it.
+        # the gate. Shield the offloaded acquire so a cancelled or bound-missed
+        # request releases a claim that lands late instead of stranding it.
         _acquire_task = asyncio.ensure_future(
-            asyncio.to_thread(_idem_store.acquire, _idem_fp))
+            _write_offload(
+                lambda: _idem_store.acquire(_idem_fp),
+                op="write.create_point.idem_acquire",
+                on_bound_miss=_release_late_future,
+            )
+        )
         try:
             _idem_state, _idem_payload = await asyncio.shield(_acquire_task)
         except asyncio.CancelledError:
@@ -19046,11 +19616,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                     state, payload = t.result()
                 except Exception:
                     return
-                if state == "acquired":
-                    _schedule_release(str(payload))
-                elif state == "acquired_pending":
-                    own, _res, _pend = payload
-                    _schedule_release(str(own))
+                _release_acquired_result(state, payload)
             _acquire_task.add_done_callback(_release_late)
             raise
         except IdempotencyAmbiguous as exc:
@@ -19098,7 +19664,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             if isinstance(exc, asyncio.CancelledError):
                 _schedule_release(_idem_owner)
             else:
-                await asyncio.to_thread(_idem_store.release, _idem_fp, _idem_owner)
+                try:
+                    await _write_offload(
+                        lambda: _idem_store.release(_idem_fp, _idem_owner),
+                        op="write.create_point.idem_release")
+                except Exception:  # never mask the original refusal (e.g. 402 QuotaExceededError)
+                    _schedule_release(_idem_owner)
         raise
 
     try:
@@ -19223,13 +19794,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             return stored, cache_fold, list(sdk._dirty_roots)
 
         _write_task = asyncio.ensure_future(
-            asyncio.to_thread(_write_with_idem))
+            _write_offload(_write_with_idem, op="write.create_point"))
         try:
             result, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
-        except asyncio.CancelledError:
-            # If the worker had NOT started yet (e.g. executor saturation),
-            # release the claim now and cancel the task; if it already started,
-            # let it finish and settle the claim itself.
+        except (asyncio.CancelledError, HTTPException):
+            # If the worker had NOT started yet (e.g. client disconnect, write
+            # lane backlog refusal, or pre-start bound cancellation), release
+            # the claim now and cancel the task; if it already started, let it
+            # finish and settle the claim itself.
             with _write_gate:
                 _not_started = _write_state["v"] == "scheduled"
                 if _not_started:
@@ -19342,8 +19914,15 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # inline would re-open the #3718 "no sync I/O on the loop" invariant the
     # `asyncio.to_thread` write above exists to hold.
     if _credential_is_agent(org) and not org.get("graph_id"):
-        await asyncio.to_thread(
-            _maybe_file_harness_connected, org["org_id"])
+        try:
+            await _write_offload(
+                lambda: _maybe_file_harness_connected(org["org_id"]),
+                op="write.create_point.onboarding")
+        except Exception as exc:  # fail-open post-commit bookkeeping (#3670)
+            _logger.warning(
+                "post-commit harness-connected observation skipped: %s",
+                type(exc).__name__,
+            )
     # #308 (R1, delta 8): one Point created → one point_create event.
     await _abuse_record_points(request, org, 1)
 
@@ -23530,7 +24109,7 @@ async def create_batch(body: BatchRequest,
                 "the expected spend on this work, not a measured amount.")
         elif est.overage_tokens > 0:
             # ⛔ The MONEY arm's own low end (#14415 recut review, P2). The overage is
-            # priced at $1.00/1M, so any overage below ~5,000 tokens rounds to
+            # priced at $1.50/1M, so any overage below ~3,333 tokens rounds to
             # `$0.00`: printing an exact zero beside a REAL token overage is the same
             # unactionable figure the sibling arms remove, one branch over, and
             # `about 1 tokens` is how a generated sentence tells a customer it was
@@ -23843,7 +24422,8 @@ def _org_is_anon(org_id: str) -> bool:
 
     The shared is_anon_org predicate (active owner membership with user_id
     NULL) — the same predicate the claim RPC and the PR2 anon ceiling use.
-    Registry mode (selfhost): False — no claim path in v1.
+    Registry mode (selfhost): False for this display/ceiling seam — the
+    registry lane's claim path classifies placeholders separately (#14895).
     """
     from tortoise.supabase_control import (
         get_control_plane,
@@ -24199,6 +24779,14 @@ async def register_user(request: Request, response: Response):
         org_by_email,
         provision_org,
     )
+    session_user: dict | None = None
+    if (not is_supabase_enabled()
+            and request.headers.get("authorization") is not None):
+        # #14895: a signed-in caller on the registry lane owns the org they
+        # register. Fail-closed: a malformed/invalid/expired token MUST NOT
+        # silently fall back to the anonymous reg- placeholder.
+        session_user = await verify_session_jwt(request)
+    session_user_id = session_user["user_id"] if session_user else None
     if is_supabase_enabled():
         cp = get_control_plane()
         try:
@@ -24234,7 +24822,7 @@ async def register_user(request: Request, response: Response):
             raise HTTPException(status_code=500, detail="Registration failed")  # noqa: B904
     else:
         sdk_check = _make_sdk(namespace="registry")
-        existing = sdk_check._get_registry().query(
+        existing = sdk_check._get_registry().ro_query(
             "MATCH (t:Team) WHERE t.email = $email RETURN t.id",
             params={"email": email},
         ).result_set
@@ -24372,7 +24960,24 @@ async def register_user(request: Request, response: Response):
                 "provisioned): %s", org_id, _login_err)
             raise HTTPException(status_code=500, detail="Registration failed") from None
     else:
-        sdk = _make_sdk(namespace="registry")
+        # #1853: durable registry writes go through the keepalive anchor,
+        # never a throwaway _make_sdk that GC can close with SHUTDOWN NOSAVE.
+        sdk = _registry_anchor()
+        # #14895: a signed-in registry registration is a free-org create —
+        # serialize the entitlement read + create under the per-user lock
+        # (#1954/#2810) and enforce the one-free-org chokepoint. Anonymous
+        # registrations keep their existing deterministic reg- identity.
+        _owner_lock: asyncio.Lock | None = None
+        if session_user_id is not None:
+            if _is_placeholder_owner_id(session_user_id):
+                raise HTTPException(status_code=403, detail="Reserved owner identity")
+            _owner_lock = _org_create_lock(session_user_id)
+            await _owner_lock.acquire()
+            try:
+                await _assert_free_org_allowance(session_user_id)
+            except BaseException:
+                _owner_lock.release()
+                raise
         try:
             # Create Org node with email and default onboarding state
             sdk._get_registry().query(
@@ -24401,19 +25006,13 @@ async def register_user(request: Request, response: Response):
             # ⛔ This is PARITY with a lane that already does it, not a new
             # policy: same anchor, same role.
             #
-            # ⛔ WHAT THIS DOES **NOT** DO — do not read it as "the human who
-            # registered can now administer and close the org". On the registry
-            # lane (self-host) they cannot: `/v1/claim/email` 400s on
-            # `is_supabase_enabled()` (`:40924`); `/v1/claim` is instead refused
-            # by `_gotrue_email_confirmed` (`:40779`), which fails closed on an
-            # unreachable GoTrue — so no account is assigned `reg-<sha256(email.lower())>`. The
-            # principals that CAN hold that session are the ones that can sign
-            # with this deployment's JWKS key: an operator, or the test harness
-            # (which is what makes the #14858 teardown work on the CI lane).
-            # The remaining gap — a registry-lane registrant having no path to
-            # a human principal at all — is a product question tracked in
-            # #14895; it is NOT created or widened here (before this row
-            # existed, nobody could own such an org either).
+            # #14895 (Option 1): the registry-lane registrant now has a path
+            # to a human principal — signed-in `/v1/register` anchors the
+            # owner directly to session["user_id"] (no placeholder row), and
+            # anonymous register/agent-signup orgs are claimed through
+            # `/v1/claim` (registry lane replaces the placeholder row in
+            # place). This reg- identity remains the deterministic anchor
+            # for the anonymous register path (#14858 parity).
             #
             # ⛔ BOTH SPELLINGS, because the two readers disagree:
             # `_membership_create` writes `joinedAt` (sdk.py), while
@@ -24425,6 +25024,10 @@ async def register_user(request: Request, response: Response):
             import hashlib as _hl_owner
             _reg_identity = ("reg-" + _hl_owner.sha256(
                 email.lower().encode()).hexdigest()[:12])
+            # #14895: signed-in registrants own the org immediately (real
+            # user_id, no placeholder row); anonymous register keeps the
+            # deterministic reg- placeholder for the claim funnel.
+            _owner_identity = session_user_id or _reg_identity
             sdk._get_registry().query(
                 """
                 CREATE (m:Membership {
@@ -24434,7 +25037,7 @@ async def register_user(request: Request, response: Response):
                 })
                 """,
                 params={
-                    "mid": _short_id(), "uid": _reg_identity,
+                    "mid": _short_id(), "uid": _owner_identity,
                     "tid": org_id, "now": now,
                 },
             )
@@ -24521,6 +25124,9 @@ async def register_user(request: Request, response: Response):
             except Exception:
                 pass
             raise HTTPException(status_code=500, detail="Registration failed")  # noqa: B904
+        finally:
+            if _owner_lock is not None:
+                _owner_lock.release()
 
     if is_supabase_enabled():
         # Supabase path audit — BEST-EFFORT (review P2, PR #874): no
@@ -34370,9 +34976,14 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # exists to avoid.
     org = await _carry_allowances_off_loop(
         org, "points", op="commit_session.points")
-    # One worker hand-off of the whole synchronous region (see the note above).
-    # The lock lives inside `_commit_sync`, not around this await.
-    return await asyncio.to_thread(_commit_sync)
+    # #16804: run bulk session commits on their OWN bounded pool — never the
+    # shared default `asyncio.to_thread` executor (which would starve
+    # default-executor callers), never `_CAPTURE_EXECUTOR` (long LLM extractions
+    # park its workers) and never `_CAPTURE_WRITE_EXECUTOR` (a background capture
+    # burst can starve an interactive write there — #16768). Interactive writes
+    # stay isolated on the dedicated `write` daemon pool. The lock still lives
+    # inside `_commit_sync`.
+    return await _run_off_loop(_SESSION_COMMIT_EXECUTOR, _commit_sync)
 
 
 # ── The session projection (#5498) ────────────────────────────────────────
@@ -36880,7 +37491,7 @@ def _org_limits_from_node(org_node: dict) -> dict:
     mak = org_node.get("max_api_keys")
     if tier != base_tier:
         mu = mg = mp = mak = None
-    from tortoise.quota import coerce_limit
+    from tortoise.quota import coerce_limit, resolve_max_api_keys
     _org_id = org_node.get("org_id") or org_node.get("id")
     return {
         "org_id": org_node["id"],
@@ -36897,8 +37508,8 @@ def _org_limits_from_node(org_node: dict) -> dict:
         # points counter counts graph nodes → max_graph_nodes (#310 GAP-B)
         "max_points": coerce_limit(
             mp, "max_points", default=lim["max_graph_nodes"], org_id=_org_id),
-        "max_api_keys": coerce_limit(
-            mak, "max_api_keys", default=lim["max_api_keys"], org_id=_org_id),
+        "max_api_keys": resolve_max_api_keys(
+            mak, tier=tier, default=lim["max_api_keys"], org_id=_org_id),
         # #4010: sessions are unlimited for every tier — the stored value is
         # deliberately NOT honoured as a cap (see quota.resolve_org_limits).
         "max_sessions": None,
@@ -37052,6 +37663,20 @@ def _org_create_lock(user_id: str) -> asyncio.Lock:
     lock = _ORG_CREATE_LOCKS.get(user_id)
     if lock is None:
         lock = _ORG_CREATE_LOCKS.setdefault(user_id, asyncio.Lock())
+    return lock
+
+
+# #14895: per-org serialization for the registry-lane claim lane so two
+# concurrent claims of the same placeholder org cannot both pass the
+# unclaimed check (first-claim-wins). Same single-process caveat as
+# _ORG_CREATE_LOCKS above.
+_ORG_CLAIM_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _claim_org_lock(org_id: str) -> asyncio.Lock:
+    lock = _ORG_CLAIM_LOCKS.get(org_id)
+    if lock is None:
+        lock = _ORG_CLAIM_LOCKS.setdefault(org_id, asyncio.Lock())
     return lock
 
 
@@ -37310,15 +37935,12 @@ async def create_org(body: dict, user: dict = Depends(get_current_user)):  # noq
     owns the org — membership user_id=JWT sub, role owner/active, exactly
     like the registry membership_create). The registry path (sdk.org_create
     + membership_create) stays for selfhost."""
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="Organization name required")
-    if len(name) > 64:
-        raise HTTPException(status_code=422, detail="Organization name must be ≤ 64 characters")
-    import re as _re
-    # spaces are now allowed in org names (onboarding wizard needs them)
-    if not _re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$", name):
-        raise HTTPException(status_code=422, detail="Invalid organization name")
+    # #16812: free-text display name (shared org display-name rule on
+    # tortoise.display_names; mirrors dashboard orgNameError and tenant-provision).
+    try:
+        name = normalize_org_display_name(body.get("name"))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
 
     # #1954: the 429/409/402 gates + provision are read-then-write — the
     # whole check+provision runs under the per-user lock so a concurrent
@@ -37873,7 +38495,9 @@ async def _create_org_registry_lane(sdk, name: str, user: dict) -> dict:
                 if _is_owner:
                     _replay = {
                         "org_id": _dup_id,
-                        "graph_name": _dup_graph or f"org_{name}".replace(" ", "_"),
+                        # #16812: never derive a fallback namespace from user
+                        # display text; the opaque id is the namespace source.
+                        "graph_name": _dup_graph or f"org_{_dup_id}",
                         "tier": _dup_tier or "free",
                     }
         if _replay is None:
@@ -37976,6 +38600,10 @@ def _provision_graph_record(org_id: str, graph_id: str) -> None:
 
         provision_graph_record(org_id=org_id, graph_id=graph_id)
     except Exception:
+        # Publish the gap on `/health` too — the OVERRIDES contract is that a
+        # hook failure is loud on `record.armed_but_uncut`, not only in a log
+        # line (`note_uncut_graph` never raises).
+        note_uncut_graph(org_id, graph_id, reason="provision_failed")
         _logger.error(
             "graph %s (%s) was created but its record cursor could NOT be "
             "provisioned (the record seam is unimportable, or the provision "
@@ -38043,13 +38671,13 @@ async def _provision_preflight(org: dict) -> None:
         )
 
 
-def _provision_graph(org: dict, name: str,
-                     requested_scopes: list | None,
-                     caller_key_id: str | None,
-                     session_user_id: str | None = None,
-                     *, packs: list[dict] | None = None) -> dict:
+async def _provision_graph(org: dict, name: str,
+                           requested_scopes: list | None,
+                           caller_key_id: str | None,
+                           session_user_id: str | None = None,
+                           *, packs: list[dict] | None = None) -> dict:
     """The ONE mint flow. Caller holds the per-org lock (or this is
-    called within it). Returns the 201 envelope. On ANY post-write
+    awaited within it). Returns the 201 envelope. On ANY post-write
     failure the graph rolls back (D11 — no orphan graph/key).
 
     session_user_id (session alias only): recorded as the minted key's
@@ -38204,16 +38832,33 @@ def _provision_graph(org: dict, name: str,
         # enumeration (never assumed `0`), and `SEED_SQL`'s guard REFUSES rather
         # than seeds when the two disagree.
         #
-        # ⚠️ THIS FUNCTION IS SYNC AND CALLED FROM `async` ENDPOINTS, so the hook's
-        # connect blocks the loop exactly as the control-plane calls above it
-        # already do. What the hook adds is a DEPENDENCY THAT CAN TIME OUT, so its
-        # connect is bounded by `record_writer.PROVISION_CONNECT_TIMEOUT_SECONDS`
-        # (3 s, not the live door's 10) — a record outage must not cost a create
-        # endpoint the full live-path budget. Moving the whole mint off the loop is
-        # the larger fix and is NOT taken here: it would change the locking story of
-        # a 55-line flow this PR otherwise does not touch.
+        # ⚠️ THE HOOK IS OFF-LOADED, AND THE LOCK DOES NOT MOVE WITH IT (#14610
+        # residual). `_PROVISION_LOCKS` is an `asyncio.Lock` owned by the event
+        # loop and the endpoints keep holding it across this await; only the SYNC
+        # `_provision_graph_record` call runs on a worker thread — the DEDICATED
+        # `_PROVISION_HOOK_EXECUTOR`, not the loop's shared default pool, because
+        # the 3 s connect/statement bounds are PER STATEMENT and the post-commit
+        # quiet-SKOS seed can add hundreds more across the org's quiet graphs
+        # (#3060 doctrine). A slow record can therefore occupy only a
+        # provision-hook worker: it cannot stall `/health`, cannot starve the
+        # shared default executor's other tenants, and cannot fail or roll back
+        # a created graph (the hook is best-effort by contract, and the `except`
+        # below keeps an OFFLOAD failure — e.g. executor shutdown — from turning
+        # a created graph into a failed request).
         if control_plane_arm:
-            _provision_graph_record(org["id"], graph["id"])
+            try:
+                await _run_off_loop(
+                    _PROVISION_HOOK_EXECUTOR,
+                    lambda: _provision_graph_record(org["id"], graph["id"]))
+            except Exception:
+                note_uncut_graph(
+                    org["id"], graph["id"], reason="provision_failed")
+                _logger.error(
+                    "graph %s (%s) was created but the record-cursor hook could "
+                    "NOT be offloaded to a worker thread — its record stays "
+                    "UNCUT until its row is ARMED: %s",
+                    graph["id"], org["id"], uncut_graph_remedy(org["id"]),
+                    exc_info=True)
         result = {
             "graph": {
                 "id": graph["id"], "name": graph["name"],
@@ -38563,9 +39208,11 @@ async def create_org_graph(org_id: str, body: dict,
     arm states one-level-deep as the PROPERTY it is (a minted key is not
     defective; it is a per-graph capability by design), because a builder who
     reads it as "my key is broken" retries the same call."""
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="name required")
+    try:
+        name = clean_graph_display_name(body.get("name"))
+    except DisplayNameError as e:
+        _detail = "name required" if e.code == "required" else str(e)
+        raise HTTPException(status_code=422, detail=_detail) from None
     if key_ctx.get("org_id") != org_id:
         # Cross-org key → 404 (no existence oracle, P1 #6).
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -38609,8 +39256,8 @@ async def create_org_graph(org_id: str, body: dict,
                for g in existing):
             raise HTTPException(status_code=409, detail="Graph name already exists")
         await _graph_quota_gate(org)
-        provisioned = _provision_graph(org, name, body.get("scopes"),
-                                       key_ctx.get("key_id"))
+        provisioned = await _provision_graph(org, name, body.get("scopes"),
+                                             key_ctx.get("key_id"))
         # #528 analytics (plan Task 4 Step 6) — success-only, fire-and-
         # forget; key-driven mints fall back to the org id as distinct_id
         # (created_by is "api" there by convention). Never gates the mint.
@@ -38654,9 +39301,14 @@ async def create_graph(body: dict, request: Request,
     unauthorised namespace fails the CREATION (rolled back, 422) rather than
     a follow-up call."""
     org_id = body.get("org_id")
-    name = (body.get("name") or "").strip()
-    if not org_id or not name:
+    if not org_id:
         raise HTTPException(status_code=422, detail="org_id and name required")
+    try:
+        name = clean_graph_display_name(body.get("name"))
+    except DisplayNameError as e:
+        _detail = ("org_id and name required" if e.code == "required"
+                   else str(e))
+        raise HTTPException(status_code=422, detail=_detail) from None
     # Parse BEFORE any write, so a malformed pack set leaves nothing behind.
     # Catalog membership is deliberately NOT checked here — the write core is
     # the single authority (see :func:`_pack_entries_from_body`).
@@ -38687,9 +39339,10 @@ async def create_graph(body: dict, request: Request,
         await _graph_quota_gate(org)
         # Session-alias mint: record WHO minted (#1511 attribution parity
         # with create_api_key — session mints carry the user UUID, not "api").
-        provisioned = _provision_graph(org, name, body.get("scopes"), None,
-                                       session_user_id=user["user_id"],
-                                       packs=packs)
+        provisioned = await _provision_graph(org, name, body.get("scopes"),
+                                             None,
+                                             session_user_id=user["user_id"],
+                                             packs=packs)
         # #528 analytics (plan Task 4 Step 6) — success-only; the session
         # user is the distinct_id.
         await asyncio.to_thread(
@@ -38779,10 +39432,7 @@ class GraphPatch(BaseModel):
             return v
         if not isinstance(v, str):
             raise ValueError("name must be a string")
-        v = v.strip()
-        if not v:
-            raise ValueError("name must not be empty")
-        return v
+        return clean_graph_display_name(v)
 
     @model_validator(mode="after")
     def _at_least_one(self):
@@ -43777,11 +44427,11 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
 
     Stored ``graph_name`` wins VERBATIM over the ``org_{org_id}`` fallback —
     the stored name is canonical for export (code-review P1, PR #873). Since
-    #1903 all provision paths (provision_tenant — selfhost-only, 503 in
-    Supabase mode — register_user, agent_signup, and the Supabase-lane
-    create_org + onboarding sub-org) mint ``org_{org_id}``; only the
-    registry lane (sdk.org_create) still stores ``org_{name}`` (#2023).
-    Exporting the wrong graph would silently return an empty dump.
+    All provision paths (provision_tenant, register_user, agent_signup, the
+    Supabase-lane create_org + onboarding sub-org, and the registry lane's
+    sdk._org_create since #16812) mint ``org_{org_id}``/``org_{tid}``; legacy
+    stored rows may still carry ``org_{name}``/``team_{name}``. Exporting the
+    wrong graph would silently return an empty dump.
 
     Returns a FULL graph name — ``org_{x}``, a custom ``org_{tid}_{gid}``, or
     the pre-rename ``team_{x}`` — NOT an SDK namespace: the caller must
@@ -46726,8 +47376,8 @@ def _org_graph_names(org_id: str, graph_name: str | None = None) -> list[str]:
     """EVERY data-plane graph name this org owns — the deprovision list (#13205).
 
     Why this exists. An org's data plane is not one graph. The default graph is
-    ``organizations.graph_name`` (``org_{org_id}``, or the pre-#3543
-    ``team_{org_id}``, or the registry lane's ``org_{name}``), and every custom
+    ``organizations.graph_name`` (``org_{org_id}``, a legacy pre-#3543
+    ``team_{org_id}`` or legacy registry ``org_{name}``), and every custom
     graph ``_provision_graph`` / ``insert_graph`` mints is a SEPARATE physical
     graph named ``org_{org_id}_{gid}``. The purge used to drop exactly ONE name
     (the stored default), so a hard-deleted org left its custom graphs — and
@@ -47693,7 +48343,7 @@ async def _agent_recover_flow(request: Request, signup_token: str) -> dict:
                     org_id=org_id,
                     lookup_hash=lookup_hash,
                     key_prefix=api_key[:10],
-                    max_api_keys=int(lim.get("max_api_keys", 2))),
+                    max_api_keys=lim.get("max_api_keys")),
                 op="recover_org_key")
         except SignupTokenRecoveryError as e:
             # token revoked between resolve and recover (revoke race) or org
@@ -48184,6 +48834,68 @@ async def _gotrue_email_confirmed(request: Request) -> bool:
         return False
 
 
+# #14895: registry-lane placeholder owner identities written by
+# /v1/register (`reg-<sha256(email.lower())[:12]>`) and /v1/agent/signup
+# (`anon-<uuid hex12>`). An active owner membership on one of these prefixes
+# is an unclaimed registry org.
+_PLACEHOLDER_OWNER_RE = re.compile(r"^(?:reg|anon)-[0-9a-f]{12}$")
+
+
+def _is_placeholder_owner_id(user_id: object) -> bool:
+    return isinstance(user_id, str) and bool(_PLACEHOLDER_OWNER_RE.match(user_id))
+
+
+def _registry_org_is_unclaimed(rows: list[dict]) -> tuple[bool, str | None]:
+    """Classify ACTIVE membership rows as an unclaimed registry org.
+
+    Fail-closed: exactly ONE active owner must exist and it must carry a
+    placeholder identity. Any real active owner (or a malformed/duplicate
+    owner set) means the org is already claimed (#14895 first-claim-wins).
+    """
+    owners = [r for r in rows if r.get("role") == "owner"]
+    if len(owners) == 1 and _is_placeholder_owner_id(owners[0].get("user_id")):
+        return True, owners[0]["user_id"]
+    return False, None
+
+
+async def _claim_registry_org(org_id: str, user_id: str) -> None:
+    """#14895 registry-lane claim: bind *user_id* to the placeholder owner
+    membership IN PLACE (never a second owner row — max_users:1 stays clean).
+
+    Serialized on both the per-org claim lock (first-claim-wins) and the
+    per-user create lock (#2810 allowance read-then-write, #1954). The
+    409 already-claimed check precedes the 402 entitlement gate.
+    """
+    async with _claim_org_lock(org_id), _org_create_lock(user_id):
+        sdk = _registry_anchor()
+        rows = await asyncio.to_thread(_org_members_sync, org_id)
+        unclaimed, placeholder_uid = _registry_org_is_unclaimed(rows)
+        if not unclaimed or placeholder_uid is None:
+            raise HTTPException(status_code=409,
+                                detail="Team has already been claimed")
+        # #2810: the one-free-org chokepoint (409 → 402 ordering).
+        await _assert_free_org_allowance(user_id)
+        now = datetime.now(UTC).isoformat()
+        # #1853: durable registry write through the keepalive anchor. The
+        # placeholder row is REPLACED IN PLACE (never a second owner row).
+        # Off-loaded so the blocking registry write never stalls the loop
+        # (review P1 — loop-responsiveness guard).
+        updated = await _graph_offload(
+            lambda: sdk._get_registry().query(
+                "MATCH (m:Membership {org_id:$tid, status:'active', "
+                "role:'owner', user_id:$old_uid}) "
+                "SET m.user_id=$uid, m.joinedAt=$now, m.joined_at=$now "
+                "RETURN m.user_id",
+                params={"tid": org_id, "old_uid": placeholder_uid,
+                        "uid": user_id, "now": now},
+            ).result_set,
+            op="claim_registry_org",
+        )
+        if len(updated) != 1 or updated[0][0] != user_id:
+            raise HTTPException(status_code=409,
+                                detail="Team has already been claimed")
+
+
 @app.post("/v1/claim")
 async def claim_org(request: Request):
     """Attach a provider-verified identity to an anonymous org (#1082)."""
@@ -48199,6 +48911,8 @@ async def claim_org(request: Request):
     #    session may claim (the key-possession anchor + confirmed-email
     #    conjunct + first-claim-wins remain the security model). app_meta is
     #    still read for the audit detail below.
+    from tortoise.supabase_control import is_supabase_enabled
+
     app_meta = session.get("app_metadata") or {}
     providers = app_meta.get("providers") or []
     if not email:
@@ -48206,13 +48920,27 @@ async def claim_org(request: Request):
             status_code=400,
             detail="No verified email on this account — cannot claim.",
         )
-    # email_confirmed_at conjunct (AND, never OR) — fail-closed.
-    if not await _gotrue_email_confirmed(request):
-        raise HTTPException(
-            status_code=403,
-            detail=("Your email is not confirmed — cannot claim an "
-                    "anonymous organization. Confirm your email and try again."),
-        )
+    if is_supabase_enabled():
+        # email_confirmed_at conjunct (AND, never OR) — fail-closed.
+        if not await _gotrue_email_confirmed(request):
+            raise HTTPException(
+                status_code=403,
+                detail=("Your email is not confirmed — cannot claim an "
+                        "anonymous organization. Confirm your email and try again."),
+            )
+    else:
+        # #14895: registry (selfhost) has no GoTrue. The JWKS-verified
+        # session JWT is the authority; reject an explicit
+        # email_verified=False claim fail-closed (absent is accepted — not
+        # every access token carries the claim).
+        if session.get("email_verified") is False:
+            raise HTTPException(
+                status_code=403,
+                detail=("Your email is not verified — cannot claim an "
+                        "anonymous organization. Verify your email and try again."),
+            )
+        if _is_placeholder_owner_id(user_id):
+            raise HTTPException(status_code=403, detail="Reserved owner identity")
 
     # 3. pasted key — the key-possession anchor.
     try:
@@ -48230,12 +48958,15 @@ async def claim_org(request: Request):
     # 4. resolve the pasted key through the SAME auth path (revocation,
     #    expiry, suspension, abuse hooks) — 401 on invalid/revoked keys.
     try:
-        org = await _get_current_org_supabase(request, api_key)
+        if is_supabase_enabled():
+            org = await _get_current_org_supabase(request, api_key)
+        else:
+            org = await _get_current_org_registry(request, api_key)
     except HTTPException as e:
         # #1737: the claim funnel's resolve-leg shares the control-plane
-        # outage class — the ONLY 500 _get_current_org_supabase raises is
-        # its catch-all "Auth error" (control-plane outage), so map it to
-        # the uniform 503; 401/403 pass through.
+        # outage class — the ONLY 500 the resolvers raise is their catch-all
+        # "Auth error" (control-plane outage), so map it to the uniform 503;
+        # 401/403 pass through.
         if e.status_code == 500:
             raise _control_plane_unavailable() from None
         raise
@@ -48254,55 +48985,62 @@ async def claim_org(request: Request):
     #    owner row). First-claim-wins; a claimed org is a 409 even when the
     #    key still resolves (the idempotent re-claim below is scoped to the
     #    SAME user — the RPC returns idempotent success then).
-    from tortoise.supabase_control import (
-        ClaimError,
-        claim_membership,
-        get_control_plane,
-        is_anon_org,
-    )
-    cp = get_control_plane()
-    try:
-        anon = await _cp_offload(
-            lambda: is_anon_org(cp, org_id), op="is_anon_org")
-    except RuntimeError:
-        # #1719 (Task 4): the claim funnel shares the unwrapped
-        # org_memberships reads — an outage must degrade to 503, never a
-        # raw 500 (the dashboard claim card renders the error_code message).
-        raise _control_plane_unavailable() from None
-    if not anon:
-        raise HTTPException(status_code=409,
-                            detail="Team has already been claimed")
-
-    # 5b. #2810: the ownership entitlement chokepoint. Claiming binds the caller
-    #     to the org's owner row, so it is a create-org-equivalent event for the
-    #     "one free organization per person" rule — without this gate one person
-    #     could mint N anon orgs (/v1/agent/signup) and claim each in turn, and
-    #     the create lanes' cap would only block the NEXT create. Ordering
-    #     mirrors the create lanes (409 → 402): an already-claimed org is still
-    #     a 409 for a capped user. The gate read and the claim_membership write
-    #     are read-then-write (#1954), so the same per-user lock the create
-    #     lanes hold is held across BOTH — without it two concurrent claims of
-    #     two different anon orgs could each read "owns nothing" and both
-    #     commit two free orgs.
-    from tortoise.auth import lookup_hash as _lookup_hash
-    async with _org_create_lock(user_id):
-        await _assert_free_org_allowance(user_id)
-        # 6. claim_membership service-role RPC (same key, same org, memories
-        #    intact).
+    if is_supabase_enabled():
+        from tortoise.supabase_control import (
+            ClaimError,
+            claim_membership,
+            get_control_plane,
+            is_anon_org,
+        )
+        cp = get_control_plane()
         try:
-            await _cp_offload(
-                lambda: claim_membership(
-                    cp, lookup_hash=_lookup_hash(api_key),
-                    user_id=user_id, email=email),
-                op="claim_membership")
-        except ClaimError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            anon = await _cp_offload(
+                lambda: is_anon_org(cp, org_id), op="is_anon_org")
         except RuntimeError:
-            # #1737: a non-ClaimError RuntimeError from the claim RPC (control-
-            # plane outage) must degrade to 503 control_plane_unavailable,
-            # never a raw 500. (str(e) not e.message — ClaimError has no .message,
-            # #1765 latent-bug fix.)
+            # #1719 (Task 4): the claim funnel shares the unwrapped
+            # org_memberships reads — an outage must degrade to 503, never a
+            # raw 500 (the dashboard claim card renders the error_code message).
             raise _control_plane_unavailable() from None
+        if not anon:
+            raise HTTPException(status_code=409,
+                                detail="Team has already been claimed")
+
+        # 5b. #2810: the ownership entitlement chokepoint. Claiming binds the
+        #     caller to the org's owner row, so it is a create-org-equivalent
+        #     event for the "one free organization per person" rule — without
+        #     this gate one person could mint N anon orgs (/v1/agent/signup)
+        #     and claim each in turn, and the create lanes' cap would only
+        #     block the NEXT create. Ordering mirrors the create lanes
+        #     (409 → 402): an already-claimed org is still a 409 for a capped
+        #     user. The gate read and the claim_membership write are
+        #     read-then-write (#1954), so the same per-user lock the create
+        #     lanes hold is held across BOTH — without it two concurrent claims
+        #     of two different anon orgs could each read "owns nothing" and
+        #     both commit two free orgs.
+        from tortoise.auth import lookup_hash as _lookup_hash
+        async with _org_create_lock(user_id):
+            await _assert_free_org_allowance(user_id)
+            # 6. claim_membership service-role RPC (same key, same org,
+            #    memories intact).
+            try:
+                await _cp_offload(
+                    lambda: claim_membership(
+                        cp, lookup_hash=_lookup_hash(api_key),
+                        user_id=user_id, email=email),
+                    op="claim_membership")
+            except ClaimError as e:
+                raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            except RuntimeError:
+                # #1737: a non-ClaimError RuntimeError from the claim RPC
+                # (control-plane outage) must degrade to 503
+                # control_plane_unavailable, never a raw 500. (str(e) not
+                # e.message — ClaimError has no .message, #1765 latent-bug
+                # fix.)
+                raise _control_plane_unavailable() from None
+    else:
+        # #14895: registry (selfhost) claim — replace the placeholder owner
+        # membership in place (first-claim-wins, #2810 entitlement gate).
+        await _claim_registry_org(org_id, user_id)
 
     # 7. audit org_claim — provider/email/user_id in detail (0002 has no
     #    provider/email columns; 20260813000004 added detail JSONB).
@@ -48463,8 +49201,7 @@ async def claim_status(request: Request):
             anon org; the user should claim it (dashboard claim card)
         {"claimable": false, "claimed": true}  — already claimed by this
             user (idempotent re-claim is safe)
-        {"claimable": false}  — key unknown / org claimed by another /
-            registry mode (no claim path in selfhost v1)
+        {"claimable": false}  — key unknown / org claimed by another
         {"claimable": false, "need_key": true}  — no key presented
     """
     session = await verify_session_jwt(request)  # 401 on invalid
@@ -48478,9 +49215,25 @@ async def claim_status(request: Request):
         resolve_api_key,
     )
     if not is_supabase_enabled():
-        # Selfhost (registry mode): no claim path in v1 (requires Supabase
-        # JWKS + RPC) — the welcome guard is a no-op.
-        return {"claimable": False, "unsupported": True}
+        # #14895: registry (selfhost) claim support — resolve the key through
+        # the same registry auth path and classify by active owner membership.
+        try:
+            org = await _get_current_org_registry(request, api_key)
+        except Exception:
+            # Fail-closed (invalid/revoked/suspended key or outage).
+            return {"claimable": False}
+        org_id = org["org_id"]
+        try:
+            rows = await asyncio.to_thread(_org_members_sync, org_id)
+        except Exception:
+            raise _control_plane_unavailable() from None
+        unclaimed, _owner = _registry_org_is_unclaimed(rows)
+        if unclaimed:
+            return {"claimable": True, "org_id": org_id}
+        if any(r.get("user_id") == session["user_id"]
+               and r.get("role") == "owner" for r in rows):
+            return {"claimable": False, "claimed": True, "org_id": org_id}
+        return {"claimable": False}
     try:
         org = await _cp_offload(
             lambda: resolve_api_key(get_control_plane(), api_key),
@@ -53783,12 +54536,12 @@ async def create_onboarding_org(body: dict,
     resolves memberships by the session user's user_id, which the
     NULL-user identity row never matched — no key, no claim, no list, no
     delete. The registry path stays for selfhost."""
-    name = (body.get("name") or "").strip()
-    if not name or len(name) > 64:
-        raise HTTPException(status_code=400, detail="name is required (max 64 chars)")
-    import re
-    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$", name):
-        raise HTTPException(status_code=400, detail="Invalid organization name")
+    try:
+        name = normalize_org_display_name(body.get("name"))
+    except DisplayNameError as e:
+        _detail = ("name is required (max 64 chars)" if e.code == "required"
+                   else str(e))
+        raise HTTPException(status_code=400, detail=_detail) from None
     # #1748: the session user owns the sub-org. Session JWT →
     # session_user_id (get_current_org_session); key-auth → created_by
     # (the key creator's user UUID — session-minted bootstrap/recovery
@@ -62531,14 +63284,13 @@ def _new_org_collision_name(org_name: str, org_id: str) -> str:
     checkout — the pre-check cannot see the future (someone else took the name
     between payment intent and webhook).
 
-    Must stay legal in BOTH lanes, so NO parentheses (the registry SDK's
-    validator is ``^[a-zA-Z0-9][a-zA-Z0-9_ -]*$`` and it rejects them — a
-    paren suffix would make the retry raise forever and strand a paying
-    customer), first char still alphanumeric, and <= 64 chars. 8 id chars (32
-    bits) of entropy keeps a *second* collision vanishingly unlikely; if one
-    did happen the raise surfaces as a 500 + ops log rather than silently
-    stranding money.
-    """
+    #16812: ``org_name`` is validated by the shared free-text display-name
+    rule in BOTH lanes (<= 64 Unicode code points, no control chars). The
+    suffix is a space plus 8 id chars, and Python str slicing is by code point
+    so a non-BMP name never splits a surrogate. 8 id chars (32 bits) of
+    entropy keeps a *second* collision vanishingly unlikely; if one did happen
+    the raise surfaces as a 500 + ops log rather than silently stranding
+    money."""
     suffix = str(org_id or "")[:8]
     return f"{org_name[: 63 - len(suffix)].rstrip()} {suffix}"
 
@@ -62629,13 +63381,14 @@ async def billing_checkout_new_org(body: NewOrgCheckoutRequest, user: dict = Dep
 
     SESSION auth (get_current_user), not org auth — the whole point of the
     endpoint is that there is no org yet."""
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="Team name required")
-    import re as _re
-    # Name rule shared with POST /v1/organizations (spaces allowed; the same charset).
-    if not _re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_ -]{0,63}$", name):
-        raise HTTPException(status_code=422, detail="Invalid team name")
+    # #16812: shared free-text org display-name rule (POST /v1/organizations).
+    try:
+        name = normalize_org_display_name(body.name)
+    except DisplayNameError as e:
+        _detail = ("Team name required" if e.code == "required"
+                   else str(e).replace("organization name", "team name")
+                   .replace("Organization name", "Team name"))
+        raise HTTPException(status_code=422, detail=_detail) from None
     return await asyncio.to_thread(_billing_checkout_new_org_sync, user, name, body.price_id)
 
 

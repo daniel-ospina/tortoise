@@ -677,7 +677,11 @@ class TestClaimStatusEndpoint:
         assert r.status_code == 200, r.text
         assert r.json()["claimable"] is False
 
-    def test_registry_mode_unsupported(self, client, fake, monkeypatch):
+    def test_registry_mode_unknown_key_not_claimable(self, client, fake,
+                                                      monkeypatch):
+        # #14895: registry mode now supports claim, so an unknown key fails
+        # closed as not-claimable rather than reporting the retired
+        # ``unsupported`` marker.
         import tortoise.supabase_control as sc
         monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
         _patch_verify(monkeypatch, _jwt(_U_A, email="a@example.com",
@@ -689,7 +693,7 @@ class TestClaimStatusEndpoint:
         )
         assert r.status_code == 200, r.text
         assert r.json()["claimable"] is False
-        assert r.json()["unsupported"] is True
+        assert "unsupported" not in r.json()
 
 
 # ── PR2: anon-tier ceiling (#1082, indicator 4) ────────────────────────────

@@ -47,7 +47,17 @@ import re
 
 import pytest
 
-from tortoise.sdk import _ALLOWED_TRANSITIONS, _TEMPORAL_RESTAMP_PROPS, TortoiseSDK
+from tortoise.sdk import (
+    _ALLOWED_TRANSITIONS,
+    _RESERVED_ACTOR_PROPS,
+    _RESERVED_EMIT_CALL_PROPS,
+    _RESERVED_ENVELOPE_PROPS,
+    _SERVER_MANAGED_EMBEDDING_MARKERS,
+    _TEMPORAL_RESTAMP_PROPS,
+    TortoiseSDK,
+    _drop_reserved_emit_props,
+    _sanitize_props,
+)
 
 TERMINAL = ["retracted", "superseded", "outdated", "archived"]
 
@@ -1900,3 +1910,143 @@ def test_an_echo_of_a_legacy_terminal_word_is_an_entailed_write(env, retire):
     with pytest.raises(ValueError, match=r"terminal|dead"):
         sdk.update_knowledge(pid, status="live")
     assert _row(sdk, pid)["status"] == retire
+
+
+# ══════════════════════════════════════════════════════════════════════
+# #12446 — the whole intake gate is shape-independent, not only lifecycle
+# ══════════════════════════════════════════════════════════════════════
+
+class _EqKey(str):
+    """`__eq__` always False, so literal membership misses it (hash inherited)."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        return False
+
+
+class _RenderedKey(str):
+    """Neutral content, `__str__` renders a guarded name (the live-write arm)."""
+
+    def __new__(cls, content, rendered):
+        obj = super().__new__(cls, content)
+        obj.rendered = rendered
+        return obj
+
+    def __str__(self):
+        return self.rendered
+
+
+def test_every_protected_prop_name_refuses_and_strips_for_every_key_shape(env):
+    """#12446: plain and subclass spellings produce the SAME outcome.
+
+    `_sanitize_props` used literal membership for every protected name except
+    the lifecycle pair, so a `str` subclass overriding `__hash__`/`__eq__`/
+    `__str__` was invisible to the guard while the live write filed it under the
+    rendered name (`KHash("outdated")` stored `outdated=True`, zero journal).
+    One coarse pin over the intake table: every hard-reject name refuses with
+    the SAME sentence in all four key shapes, leaving the node and journal
+    untouched; every strip-and-ignore name is dropped across colliding keys; the
+    plain `str` spelling is the non-vacuity control throughout.
+    """
+    sdk, events = env
+    pid = _live(sdk, "protected-name intake probe")
+    log_path = events / "events.jsonl"
+
+    def _snapshot():
+        lines = (len(log_path.read_text(encoding="utf-8").splitlines())
+                 if log_path.exists() else 0)
+        return sdk._get_point(pid), lines
+
+    hard_reject = [
+        ("outdated", True),
+        ("sourcePath", "/etc/passwd"),
+        ("source_path", "/etc/passwd"),
+        ("claimClass", "asserted"),
+        ("claim_class", "asserted"),
+        ("cache_tier", "record_only"),
+        ("__runId", "FORGED"),
+        ("_merge_run_id", "FORGED"),
+        ("contains_session", "session-probe"),
+        ("is_episodic", True),
+        ("evidence_fold", True),
+        ("baseline_system_default", True),
+        ("_stub", True),
+        ("_stub_completion", True),
+        ("_ingestedAtStored", "2026-01-01T00:00:00Z"),
+        ("targetObjectId", "github-issue-x-1"),
+        ("sourceObjectId", "github-issue-x-1"),
+        ("credibility", 0.99),
+        ("confidence", [0.7]),
+        ("posterior_alpha", [0.7]),
+        ("posterior_beta", [0.7]),
+        ("ep_alpha", 9.0),
+        ("ep_beta", 1.0),
+        ("baseline_set", True),
+        ("baseline_source", "set-by-author"),
+        ("baseline_alpha", 9.0),
+        ("baseline_beta", 1.0),
+        ("baselineAlpha", 9.0),
+        ("sourceVersion", "v1"),
+        ("sourceVersions", ["v1"]),
+        ("sourceVersionTransit", "v1"),
+        ("extractedFromAll", ["v1"]),
+        ("span_start", 3),
+        ("span_end", 3),
+        ("id", "forged-id"),
+        *[(name, "x") for name in sorted(_SERVER_MANAGED_EMBEDDING_MARKERS)],
+    ]
+    shapes = (str, _KHash, _EqKey, _RenderedKey)
+
+    def _key(shape, name, index=0):
+        if shape is _RenderedKey:
+            return _RenderedKey(f"harmless-{index}", name)
+        return shape(name)
+
+    for name, value in hard_reject:
+        messages = set()
+        for shape in shapes:
+            key = _key(shape, name)
+            before = _snapshot()
+            with pytest.raises(ValueError) as exc:
+                if name == "id":
+                    sdk.update_knowledge(pid, props={key: value})
+                else:
+                    sdk.update_knowledge(pid, **{key: value})
+            messages.add(str(exc.value))
+            after = _snapshot()
+            assert after == before, (
+                f"{name!r} via {shape.__name__} must leave node and journal "
+                f"untouched: lines {before[1]} -> {after[1]}")
+        assert len(messages) == 1, (
+            f"{name!r} must refuse identically in every key shape: {messages}")
+        if name in {"confidence", "posterior_alpha", "posterior_beta"}:
+            assert "must be a number" in next(iter(messages)), name
+
+    strip_names = sorted(set(_RESERVED_ACTOR_PROPS)
+                         | set(_RESERVED_ENVELOPE_PROPS)
+                         | set(_RESERVED_EMIT_CALL_PROPS))
+    for index, name in enumerate(strip_names):
+        bag = {"keep": index, name: "plain",
+               _KHash(name): "hash",
+               _RenderedKey(f"harmless-{index}", name): "rendered"}
+        assert _sanitize_props(dict(bag)) == {"keep": index}, (
+            f"{name!r} was not stripped from every colliding key shape")
+
+    emit_names = sorted(set(_RESERVED_ENVELOPE_PROPS)
+                        | set(_RESERVED_EMIT_CALL_PROPS))
+    for index, name in enumerate(emit_names):
+        bag = {"keep": index, name: "plain",
+               _KHash(name): "hash",
+               _RenderedKey(f"harmless-{index}", name): "rendered"}
+        assert _drop_reserved_emit_props(bag) == [name], name
+        assert bag == {"keep": index}, name
+
+    before_node, _ = _snapshot()
+    for shape in (str, _KHash, _RenderedKey):
+        bag = {_key(shape, name, index=i): "x"
+               for i, name in enumerate(strip_names)}
+        sdk.update_knowledge(pid, props=bag)
+        after_node, _ = _snapshot()
+        assert after_node == before_node, (
+            f"reserved prop names via {shape.__name__} landed on the node")

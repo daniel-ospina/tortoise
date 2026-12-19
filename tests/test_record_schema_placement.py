@@ -109,6 +109,10 @@ MIGRATIONS = sorted(
         # #15783 (#15705 Phase 3) — adds `kind_concept_id` across the 5 entity
         # tables and `genre_concept_id` on `source`.
         "20261214022242_record_skos_columns.sql",
+        # #9710 — the RECORD-ONLY `public.source.stub_completion` boolean that
+        # carries the capture stub-completion discriminator to the cache's
+        # per-label ON CREATE rule (no placement row: it is never a node prop).
+        "20261218000000_record_source_stub_completion.sql",
     )
 )
 
@@ -2754,14 +2758,17 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # mapped to a column — so a placement decision here would be an empty map that
     # asserts nothing. `source_edit_binding` (#16378) joins them for the same
     # reason: it is the Source anonymous-retry owner binding, NOT a node table —
-    # it carries no graph property mapped to a column. None of these
+    # it carries no graph property mapped to a column. `capture_intake` (#14712)
+    # joins them as the accepted-capture queue INDEX: it holds a staged-body
+    # pointer and sha256, NOT node columns, so there is no placement for this
+    # checker to decide. None of these
     # is the axis this pin exists for — the readers must agree on every table the
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
     assert set(real) - set(independent) <= {
         "session_narrative", "record_cursor", "graph_event",
         "concept_scheme", "concept", "source_edit_binding",
-        "session_delivery_binding",
+        "session_delivery_binding", "capture_intake",
     }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):

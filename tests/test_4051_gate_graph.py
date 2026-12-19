@@ -21,6 +21,7 @@ graph count, the cache-eviction class that aborts in-flight fleet writes.
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import os
 import shutil
@@ -677,7 +678,7 @@ def test_post_insert_recount_fault_is_referenced_not_echoed(
         caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"),
         pytest.raises(HTTPException) as ei,
     ):
-        ha._provision_graph(org, "n-postinsert", None, None)
+        asyncio.run(ha._provision_graph(org, "n-postinsert", None, None))
 
     assert ei.value.status_code == 500, ei.value
     # The rollback was attempted on the graph this call had just written.

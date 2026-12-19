@@ -51,7 +51,13 @@ RULE_T1 = ("PASS iff the second ingestion adds no RE-STATED knowledge: 0 new "
            "an event-kind Point re-minted for an already-stated sentence CANNOT be "
            "counted from this artifact, and this rule does not claim to count it. The "
            "graph's own `pointkinds` count (40 -> 80 event-kind Points) is reported "
-           "beside the verdict; the unreconciled Point totals are gap D8.")
+           "beside the verdict; the unreconciled Point totals are gap D8. The "
+           "restatement leg grades the NEWLY-RESTATED population: a receipt row "
+           "that FOLDED (dedup `content_hash_hit` / `rephrase_linked`, or a "
+           "point_id already in pass 1) minted nothing and is excluded from the "
+           "verdict (`restating_new_points`), with "
+           "`restating_a_pass_1_point` and `folded_restating_rows` reported "
+           "beside it.")
 RULE_T2 = ("PASS iff the restatement (doc-06) adds 0 new ENTITIES and every "
            "doc-06 statement of the goal resolves to an EXISTING doc-03 point id — a "
            "complete merge, one thing carrying two sources, not a second copy (this "
@@ -321,6 +327,9 @@ def t1(receipt: dict) -> dict:
     # `new` rows that still re-state a prior are the population that was not folded.
     p1_points = points(receipt, 1)
     p1_texts = [str(pt.get("text") or "") for pt in p1_points]
+    p1_point_ids = {str(pt.get("point_id") or pt.get("id") or "")
+                    for pt in p1_points}
+    p1_point_ids.discard("")
     restated = []
     for pt in p2_points:
         text = str(pt.get("text") or "")
@@ -336,6 +345,16 @@ def t1(receipt: dict) -> dict:
                              "overlap": round(best, 2),
                              "text": text[:180],
                              "restates": best_ref[:180]})
+    # #14691 T1 accounting: a `content_hash_hit` (or `rephrase_linked`) row
+    # FOLDED onto an existing node — it minted nothing, so it is not "new
+    # knowledge". Only a row that was NOT a fold (and whose point_id is not a
+    # pass-1 id) can fail T1's "no Point re-states an existing Point" leg.
+    # The old `restating_a_pass_1_point` count stays for bundle compatibility.
+    folded_dedups = {"content_hash_hit", "rephrase_linked"}
+    newly_restated = [
+        row for row in restated
+        if str(row.get("dedup") or "") not in folded_dedups
+        and str(row.get("point_id") or "") not in p1_point_ids]
 
     # The endpoints pass 2 introduced that pass 1 never named: the new-entity
     # population, resolved to names through the readback's own door reads.
@@ -359,7 +378,7 @@ def t1(receipt: dict) -> dict:
     object_delta = d_pass_2.get("taxonomy.Object", 0)
     subject_delta = d_pass_2.get("taxonomy.Subject", 0)
     verdict = "PASS" if (object_delta <= 0 and subject_delta <= 0
-                         and not dup_names and not restated) else "FAIL"
+                         and not dup_names and not newly_restated) else "FAIL"
     return {
         "test": "T1",
         "rule": RULE_T1,
@@ -382,6 +401,11 @@ def t1(receipt: dict) -> dict:
             "pass_2_points": len(p2_points),
             "restating_a_pass_1_point": len(restated),
             "share": round(len(restated) / len(p2_points), 3) if p2_points else None,
+            "restating_new_points": len(newly_restated),
+            "newly_restated_share": (round(len(newly_restated) / len(p2_points), 3)
+                                     if p2_points else None),
+            "folded_restating_rows": len(restated) - len(newly_restated),
+            "new_rows": newly_restated[:40],
             "rows": restated[:40],
         },
         "relations": {

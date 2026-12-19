@@ -20,7 +20,10 @@ sys.path.insert(0, str(TOOLS.parent))
 
 import calibration_harness as ch  # noqa: E402, I001
 import probe_extractor as pe  # noqa: E402
-from tortoise.pack_registry import CANONICAL_OBJECT_KINDS  # noqa: E402
+from tortoise.pack_registry import (  # noqa: E402
+    CANONICAL_OBJECT_KINDS,
+    CORE_ADDITIONAL_OBJECT_KINDS,
+)
 
 
 # ── S0 reference mask ───────────────────────────────────────────────────────
@@ -202,7 +205,10 @@ class TestOntologyAlignment:
         for ns, pack in reg.packs.items():
             for k in reg._pack_kind_set(pack) | set(pack.kind_defs or ()):
                 pack_kinds.add(f"{ns}:{k}")
-        core = {f"core:{k}" for k in CANONICAL_OBJECT_KINDS}
+        core = {
+            f"core:{k}"
+            for k in CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+        }
         for kind in ch.VOCAB:
             assert kind in core or kind in pack_kinds, f"{kind} not in ontology/packs"
 

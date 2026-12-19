@@ -1704,6 +1704,7 @@ def _cmd_record_restore(args):
         log_result,
         refuse_unrestorable_source,
         restore_from_record_view,
+        validate_production_confirmation,
     )
 
     # The DSN is resolved by the module that DECLARES the arming surface, so a
@@ -1788,6 +1789,16 @@ def _cmd_record_restore(args):
               f"Nothing was restored.",
               file=sys.stderr)
         return EXIT_UNAVAILABLE
+    # A supplied production confirmation must be EXACT before the target graph
+    # is opened (opening it MERGEs `:Meta`), so a typo never touches the graph.
+    confirm_production_graph = getattr(
+        args, "confirm_production_graph", None)
+    try:
+        validate_production_confirmation(
+            confirm_production_graph, cache_graph=args.cache_graph)
+    except RestoreRefused as e:
+        print(f"Restore REFUSED: {e}", file=sys.stderr)
+        return EXIT_REFUSED
 
     try:
         import psycopg2  # noqa: F401 — availability probe; `_connect_record` connects
@@ -1835,6 +1846,9 @@ def _cmd_record_restore(args):
                 f"cache {args.cache_graph!r} could not be opened "
                 f"({type(e).__name__}) — nothing was restored") from e
 
+        restore_extra = (
+            {} if confirm_production_graph is None
+            else {"allow_production_graph": confirm_production_graph})
         outcome = restore_from_record_view(
             view,
             org_id=args.org,
@@ -1843,6 +1857,7 @@ def _cmd_record_restore(args):
             project=proj,
             allow_empty=bool(args.allow_empty),
             limit=args.limit,
+            **restore_extra,
         )
     except RestoreRefused as e:
         print(f"Restore REFUSED: {e}", file=sys.stderr)
@@ -20472,6 +20487,7 @@ def _cmd_key_create(args) -> int:
     from datetime import datetime, timezone
 
     from tortoise.config import is_db_uri
+    from tortoise.display_names import normalize_org_display_name
     from tortoise.exceptions import ControlPlaneError
     from tortoise.sdk import TortoiseSDK
 
@@ -20493,11 +20509,31 @@ def _cmd_key_create(args) -> int:
     reg = sdk._get_registry()
 
     # Find an existing org with this name (idempotent re-runs), else create.
+    # #16812: compare NFC-normalized/trimmed names so a canonically equivalent
+    # spelling reuses the org rather than failing the duplicate check.
+    try:
+        _wanted_name = normalize_org_display_name(args.name)
+    except ValueError:
+        _wanted_name = args.name
+
+    def _same_name(stored: object) -> bool:
+        if stored == args.name or stored == _wanted_name:
+            return True
+        if not isinstance(stored, str):
+            return False
+        try:
+            return normalize_org_display_name(stored) == _wanted_name
+        except ValueError:
+            return False
+
     org_id = None
-    rows = reg.query("MATCH (t:Team) RETURN t.id, t.name").result_set or []
-    for tid, tname in rows:
-        if tname == args.name:
+    org_graph_name = None
+    rows = reg.query("MATCH (t:Team) RETURN t.id, t.name, t.graph_name").result_set or []
+    for row in rows:
+        tid, tname = row[0], row[1]
+        if _same_name(tname):
             org_id = tid
+            org_graph_name = row[2] if len(row) > 2 else None
             print(f"  ℹ️  Team {args.name!r} already exists — reusing.")
             break
     if org_id is None:
@@ -20510,25 +20546,29 @@ def _cmd_key_create(args) -> int:
             print(f"  ❌ {e}", file=sys.stderr)
             return 1
         org_id = result["id"]
+        org_graph_name = result.get("graph_name")
         print(f"  ✅ Team {args.name!r} created (id {org_id})")
 
     # Seed the org_{org_id} graph the tools actually resolve (hosted parity).
-    try:
-        now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
-        # #3390 WRITE-AHEAD: journal the seeded org_{org_id} graph BEFORE the
-        # CREATE materializes it. sdk.org_create above journaled org_{name} —
-        # a DIFFERENT graph — so this seed was otherwise an unjournaled org_*
-        # orphan, invisible to the journal-driven sweep. No-op outside a test
-        # session (the journal is a test-session artifact).
-        from tortoise.projection import journal_mint_write_ahead
-        journal_mint_write_ahead(f"org_{org_id}")
-        org_graph = sdk._get_proj().db.select_graph(f"org_{org_id}")
-        org_graph.query(
-            "CREATE (:TeamMeta {name: $name, created: $now})",
-            params={"name": args.name, "now": now},
-        )
-    except Exception as e:
-        print(f"  ⚠️  Could not seed team graph: {e}", file=sys.stderr)
+    # #16812: _org_create now mints graph_name = org_{tid} (== org_{org_id})
+    # and already initializes TeamMeta + OnboardingState there — seeding it
+    # again would double-create TeamMeta.
+    if org_graph_name != f"org_{org_id}":
+        try:
+            now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+            # #3390 WRITE-AHEAD: journal the seeded org_{org_id} graph BEFORE
+            # the CREATE materializes it. Legacy orgs may live under a different
+            # stored graph_name, so this seed creates the org_{org_id} graph the
+            # tools resolve. No-op outside a test session.
+            from tortoise.projection import journal_mint_write_ahead
+            journal_mint_write_ahead(f"org_{org_id}")
+            org_graph = sdk._get_proj().db.select_graph(f"org_{org_id}")
+            org_graph.query(
+                "CREATE (:TeamMeta {name: $name, created: $now})",
+                params={"name": args.name, "now": now},
+            )
+        except Exception as e:
+            print(f"  ⚠️  Could not seed team graph: {e}", file=sys.stderr)
 
     # Create the verifiable API key and print ONLY this one.
     # #5109 NOTE: DELIBERATE show-once — the plaintext is returned exactly here
@@ -20978,6 +21018,14 @@ def main(argv: list[str] | None = None) -> int:
                           "this scope. Without it an empty source is REFUSED "
                           "(exit 3) because such a run wipes the cache and "
                           "puts nothing back")
+    rr2.add_argument("--confirm-production-graph", default=None,
+                     metavar="EXACT_GRAPH_NAME",
+                     help="DANGER: explicitly confirm a destructive restore "
+                          "into a PRODUCTION graph (a name not starting with "
+                          "test_/tortoise_test). The value must EXACTLY equal "
+                          "the resolved cache graph name — no wildcards, "
+                          "prefixes or whitespace. Without it the cache's L2 "
+                          "guard (#2944) refuses the wipe (exit 3)")
     rr2.add_argument("--json", action="store_true",
                      help="Machine-readable JSON output")
     # #9555 / R7: §9.4's VERBATIM-EVIDENCE FETCH, served from the record. The

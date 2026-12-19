@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import json
 import logging
 import sys
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -95,6 +97,8 @@ SCHEME_SPECS: tuple[tuple[str, str, str, str], ...] = (
 _SHIPPED_PACK_NAMESPACES: frozenset[str] = frozenset({
     "agent-ops",
     "dev",
+    "finance",
+    "gtm",
     "portfolio",
     "marketing",
     "product-strategy",
@@ -122,6 +126,7 @@ _SCHEME_FOR_CORE_PARENT_NAME: dict[str, str] = {
     "agreement": CORE_OBJECT_TYPES_SCHEME,
     "standard": CORE_OBJECT_TYPES_SCHEME,
     "rule": CORE_OBJECT_TYPES_SCHEME,
+    "risk": CORE_OBJECT_TYPES_SCHEME,
     "budget": CORE_OBJECT_TYPES_SCHEME,
     "indicator": CORE_OBJECT_TYPES_SCHEME,
     "target": CORE_OBJECT_TYPES_SCHEME,
@@ -165,12 +170,14 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     "dev:technicalDebt": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
     "product-strategy:customerProblem": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
     "dev:incident": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
-    "dev:risk": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     # Ruling 2: feature/requirement detached to Object; condition -> requirement;
     # core:rule lives directly under core:Object (linked RELATED <-> core:standard, #14936)
     "product-strategy:feature": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "product-strategy:requirement": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "venture:condition": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:requirement"),
+    # #16871: composable gtm pack; its ideal customer profile narrows the
+    # product-strategy customer segment concept.
+    "gtm:icp": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:customerSegment"),
     # Ruling 3: customer/competitor moved to core:subjectTypes under core:Subject
     "product-strategy:customer": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
     "product-strategy:competitor": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
@@ -367,6 +374,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         CANONICAL_DOCUMENT_KINDS,
         CANONICAL_EVENT_KINDS,
         CANONICAL_OBJECT_KINDS,
+        CORE_ADDITIONAL_OBJECT_KINDS,
         CORE_SUBCLASSES,
     )
     from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
@@ -398,7 +406,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         )
 
     # 2. core:objectTypes
-    core_object_kinds = set(CANONICAL_OBJECT_KINDS) | {"budget"}
+    core_object_kinds = set(CANONICAL_OBJECT_KINDS) | set(CORE_ADDITIONAL_OBJECT_KINDS)
     core_obj_altitudes: dict[str, str] = {
         "goal": "spine",
         "strategy": "spine",
@@ -407,6 +415,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         "indicator": "spine",
         "target": "spine",
         "rule": "spine",
+        "risk": "ops",
         "standard": "spine",
         "agreement": "spine",
         "budget": "spine",
@@ -421,6 +430,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     core_obj_alts: dict[str, tuple[str, ...]] = {
         "budget": ("budget", "spending envelope", "budget envelope", "cost budget"),
         "other": ("other", "Other"),
+        "risk": ("risk", "dev:risk", "threat", "hazard"),
         "rule": (
             "rule",
             "agent-ops:rule",
@@ -443,6 +453,11 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
             "An atomic, durable operational directive or invariant governing how "
             "people, teams, or systems act (distinct from core:standard). "
             "Encompasses principles and actionable policy clauses."
+        ),
+        "risk": (
+            "An identified hazard or exposure that has not yet become an incident; "
+            "a managed risk carries likelihood as its confidence and links to the "
+            "requirement, goal, or component it threatens."
         ),
         "standard": "A formalized consensus specification or benchmark (distinct from core:rule).",
         "tag": "Retired legacy object tag kind (deprecated in Phase 3).",
@@ -1090,7 +1105,41 @@ def _specs_from_pack_manifests(
     return specs
 
 
+@lru_cache(maxsize=1)
+def _default_type_scheme_seed_events() -> tuple[dict[str, Any], ...]:
+    """The default (Core + 7 shipped packs) seed events, built once (#13722).
+
+    Bypassed whenever the caller passes an explicit ``packs``/``packs_dir`` or
+    disables packs/shipped rulings — those still compile fresh on every call.
+    """
+    return tuple(_build_type_scheme_seed_events(
+        None, packs_dir=None, include_packs=True, apply_shipped_rulings=True))
+
+
 def build_type_scheme_seed_events(
+    packs: Mapping[str, Any] | None = None,
+    *,
+    packs_dir: Path | None = None,
+    include_packs: bool = True,
+    apply_shipped_rulings: bool = True,
+) -> list[dict[str, Any]]:
+    """Generate deterministic SKOS events for Core + Packs in topological order.
+
+    The default argument set is served from an ``lru_cache``-memoized builder
+    (#13722); a caller passing an explicit ``packs``/``packs_dir`` or a non-
+    default flag bypasses the memo and compiles fresh as before. Returns fresh
+    copies so a caller can mutate its own list safely.
+    """
+    if (packs is None and packs_dir is None and include_packs is True
+            and apply_shipped_rulings is True):
+        return [copy.deepcopy(ev) for ev in _default_type_scheme_seed_events()]
+    return _build_type_scheme_seed_events(
+        packs, packs_dir=packs_dir, include_packs=include_packs,
+        apply_shipped_rulings=apply_shipped_rulings,
+    )
+
+
+def _build_type_scheme_seed_events(
     packs: Mapping[str, Any] | None = None,
     *,
     packs_dir: Path | None = None,
@@ -1433,8 +1482,74 @@ def journal_needs_shipped_type_schemes(events: list[dict[str, Any]] | tuple[dict
     return False
 
 
+#: Shipped concepts a later vocabulary ruling RETIRED, with their replacement.
+#: Kept out of `build_type_scheme_seed_events` because a `ConceptSuperseded`
+#: event in the seed list would force `apply_skos_seed_events` off the batched
+#: three-event-type path (#13722 budget); `seed_type_schemes_to_store` applies
+#: these alongside the seed on the projection/journal path, and the record
+#: migration retires the stored row for existing Postgres tenants (#16871).
+_RETIRED_SHIPPED_CONCEPTS: tuple[tuple[str, str, str], ...] = (
+    ("dev:risk", "core:risk", CORE_OBJECT_TYPES_SCHEME),
+)
+
+
+def retired_shipped_concept_events() -> list[dict[str, Any]]:
+    """Idempotent ``ConceptSuperseded`` events for retired shipped concepts."""
+    return [
+        {
+            "type": "ConceptSuperseded",
+            "id": deterministic_concept_id(scheme, old),
+            "superseded_by": deterministic_concept_id(scheme, new),
+        }
+        for old, new, scheme in _RETIRED_SHIPPED_CONCEPTS
+    ]
+
+
+#: Guard for the seed-state set AND the per-tenant lock registry below.
+#: ⛔ NEVER held across DB I/O (#13722 Fix 1): the old process-global lock was
+#: held for the whole seed (~500 round trips) so every tenant waiting on ANY
+#: other tenant's seed serialized behind it. It is now acquired only to look
+#: up/create/refcount/release a PER-KEY lock.
 _RECORD_SEED_LOCK = threading.Lock()
+#: ``(cache_key, org_id, graph_id) → [threading.Lock, refcount]``. Entries are
+#: deleted when the last waiter/holder releases (refcount reaches 0), so the
+#: registry cannot grow without bound.
+_SEED_KEY_LOCKS: dict[tuple[str, str, str], list[Any]] = {}
 _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
+#: #16839: bounded per-tenant failure cooldown for best-effort live-write SKOS
+#: seeding. When a savepointed probe/seed fails (e.g. `QueryCanceled/57014`),
+#: immediate subsequent live writes skip seeding until the deadline expires
+#: rather than burning the live statement timeout on every write.
+RECORD_SEED_FAILURE_COOLDOWN_SECONDS: float = 60.0
+_RECORD_SEED_COOLDOWN_UNTIL: dict[tuple[str, str, str], float] = {}
+_RESPECT_RECORD_SEED_COOLDOWN: ContextVar[bool] = ContextVar(
+    "skos_respect_record_seed_cooldown", default=False)
+
+
+@contextlib.contextmanager
+def _seed_key_lock(key: tuple[str, str, str]):
+    """Serialize seeding for ONE ``(cache_key, org_id, graph_id)`` only (#13722)."""
+    with _RECORD_SEED_LOCK:
+        entry = _SEED_KEY_LOCKS.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _SEED_KEY_LOCKS[key] = entry
+        entry[1] += 1
+        lock = entry[0]
+    acquired = False
+    try:
+        lock.acquire()
+        acquired = True
+        yield
+    finally:
+        try:
+            if acquired:
+                lock.release()
+        finally:
+            with _RECORD_SEED_LOCK:
+                entry[1] -= 1
+                if entry[1] <= 0 and _SEED_KEY_LOCKS.get(key) is entry:
+                    del _SEED_KEY_LOCKS[key]
 
 #: Set while ``ensure_record_type_schemes_seeded`` is provisioning a caller's
 #: connection.  A generic unit-test double models the DB-API surface but is not
@@ -1449,6 +1564,215 @@ _ENSURE_DRIVER_REQUIRED: ContextVar[bool] = ContextVar(
 
 class _SeedConnectionUnsupported(RuntimeError):
     """A non-driver connection was handed to best-effort SKOS provisioning."""
+
+
+class _SeedCooldownActive(RuntimeError):
+    """Best-effort live-write SKOS seeding is in per-tenant failure cooldown (#16839)."""
+
+
+@contextlib.contextmanager
+def _respect_record_seed_cooldown():
+    """Opt a live-write caller into the bounded per-tenant failure cooldown (#16839)."""
+    token = _RESPECT_RECORD_SEED_COOLDOWN.set(True)
+    try:
+        yield
+    finally:
+        _RESPECT_RECORD_SEED_COOLDOWN.reset(token)
+
+
+def _seed_cooldown_remaining(key: tuple[str, str, str]) -> float:
+    with _RECORD_SEED_LOCK:
+        until = _RECORD_SEED_COOLDOWN_UNTIL.get(key)
+        if until is None:
+            return 0.0
+        remaining = until - time.monotonic()
+        if remaining <= 0.0:
+            _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
+            return 0.0
+        return remaining
+
+
+def _note_record_seed_failure(key: tuple[str, str, str]) -> None:
+    if RECORD_SEED_FAILURE_COOLDOWN_SECONDS <= 0.0:
+        return
+    with _RECORD_SEED_LOCK:
+        _RECORD_SEED_COOLDOWN_UNTIL[key] = (
+            time.monotonic() + RECORD_SEED_FAILURE_COOLDOWN_SECONDS
+        )
+
+
+def _clear_record_seed_failure(key: tuple[str, str, str]) -> None:
+    with _RECORD_SEED_LOCK:
+        _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
+
+
+def record_type_schemes_seed_in_cooldown(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> bool:
+    """Whether best-effort live-write SKOS seeding is currently in failure cooldown."""
+    key = (cache_key or str(id(record_conn)), org_id, graph_id)
+    return _seed_cooldown_remaining(key) > 0.0
+
+
+@lru_cache(maxsize=1)
+def _default_seed_probe_rows() -> tuple[str, str, str]:
+    """The shipped seed rows the DB probe compares against (#13722 Fix 2).
+
+    Built with the SAME row validators the single and batched write paths use
+    (:func:`record_projection._skos_scheme_row` / ``_skos_concept_row`` /
+    ``_skos_link_row``), so the probe cannot drift from what seeding writes.
+    Returned as three JSON arrays for ``jsonb_to_recordset``.
+    """
+    from tortoise.record_projection import (
+        _skos_concept_row,
+        _skos_link_row,
+        _skos_scheme_row,
+    )
+
+    schemes: list[dict[str, Any]] = []
+    concepts: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+    for ev in _default_type_scheme_seed_events():
+        ev_type = ev.get("type")
+        if ev_type == "ConceptSchemeUpserted":
+            row = _skos_scheme_row("", "", ev)
+            schemes.append({
+                "id": row[2], "slug": row[3], "role": row[4],
+                "governance_mode": row[5], "title": row[6],
+                "description": row[7],
+            })
+        elif ev_type == "ConceptCreated":
+            _node_params, p = _skos_concept_row("", "", ev)
+            concepts.append({
+                "node_key": p[2], "scheme_id": p[4], "slug": p[5],
+                "pref_label": p[6], "alt_labels": p[7],
+                "definition": p[8], "status": p[9], "origin": p[10],
+                "pack_id": p[11], "behavior": p[12],
+                "embedding": p[13], "superseded_by": p[14],
+                "superseded_at": (str(p[15]) if p[15] is not None else None),
+                "props": p[16],
+            })
+        elif ev_type == "ConceptLinked":
+            row = _skos_link_row("", "", ev)
+            links.append({
+                "rel_type": row[0], "props": row[1],
+                "src_id": row[2], "tgt_id": row[3],
+            })
+    return json.dumps(schemes), json.dumps(concepts), json.dumps(links)
+
+
+#: ONE tenant-scoped probe (#13722 Fix 2): verifies every shipped scheme,
+#: concept AND link row against the stored vocabulary using the SAME overwrite
+#: semantics the seed upserts use. Checking existence alone would let a release
+#: that changes shipped labels/definitions/behaviors/edges leave every existing
+#: tenant stale forever, so each expected row is compared field by field
+#: (COALESCE-guarded columns only fail on a non-null expectation; ``behavior``
+#: only when the shipped payload is non-empty; ``props`` by containment because
+#: the upsert merges). Returns a single boolean.
+_SKOS_DB_PROBE_SQL = (
+    "WITH exp_scheme AS ("
+    " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
+    "  id text, slug text, role text, governance_mode text,"
+    "  title text, description text)),"
+    " exp_concept AS ("
+    " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
+    "  node_key text, scheme_id text, slug text, pref_label text,"
+    "  alt_labels text, definition text, status text, origin text,"
+    "  pack_id text, behavior text, embedding text, superseded_by text,"
+    "  superseded_at text, props text)),"
+    " exp_link AS ("
+    " SELECT * FROM jsonb_to_recordset(%s::jsonb) AS t("
+    "  rel_type text, props text, src_id text, tgt_id text))"
+    " SELECT ("
+    "  NOT EXISTS ("
+    "   SELECT 1 FROM exp_scheme e"
+    "   LEFT JOIN public.concept_scheme c"
+    "    ON c.org_id = %s AND c.graph_id = %s AND c.id = e.id"
+    "   WHERE c.id IS NULL"
+    "    OR c.slug IS DISTINCT FROM e.slug"
+    "    OR c.role IS DISTINCT FROM e.role"
+    "    OR c.governance_mode IS DISTINCT FROM e.governance_mode"
+    "    OR c.title IS DISTINCT FROM e.title"
+    "    OR (e.description IS NOT NULL"
+    "        AND c.description IS DISTINCT FROM e.description))"
+    "  AND NOT EXISTS ("
+    "   SELECT 1 FROM exp_concept e"
+    "   LEFT JOIN public.concept c"
+    "    ON c.org_id = %s AND c.graph_id = %s AND c.node_key = e.node_key"
+    "   WHERE c.node_key IS NULL"
+    "    OR c.scheme_id IS DISTINCT FROM e.scheme_id"
+    "    OR c.slug IS DISTINCT FROM e.slug"
+    "    OR c.pref_label IS DISTINCT FROM e.pref_label"
+    "    OR c.alt_labels IS DISTINCT FROM e.alt_labels::jsonb"
+    "    OR c.status IS DISTINCT FROM e.status"
+    "    OR c.origin IS DISTINCT FROM e.origin"
+    "    OR (e.definition IS NOT NULL"
+    "        AND c.definition IS DISTINCT FROM e.definition)"
+    "    OR (e.pack_id IS NOT NULL"
+    "        AND c.pack_id IS DISTINCT FROM e.pack_id)"
+    "    OR (e.behavior::jsonb <> '{}'::jsonb"
+    "        AND c.behavior IS DISTINCT FROM e.behavior::jsonb)"
+    "    OR (e.embedding IS NOT NULL"
+    "        AND c.embedding IS DISTINCT FROM e.embedding::jsonb)"
+    "    OR (e.superseded_by IS NOT NULL"
+    "        AND c.superseded_by IS DISTINCT FROM e.superseded_by)"
+    "    OR (e.superseded_at IS NOT NULL"
+    "        AND c.superseded_at IS DISTINCT FROM e.superseded_at::timestamptz)"
+    "    OR NOT (c.props @> e.props::jsonb))"
+    "  AND NOT EXISTS ("
+    "   SELECT 1 FROM exp_link e"
+    "   LEFT JOIN public.relation r"
+    "    ON r.org_id = %s AND r.graph_id = %s"
+    "   AND r.rel_type = e.rel_type AND r.src_label = 'Concept'"
+    "   AND r.src_key = e.src_id AND r.tgt_label = 'Concept'"
+    "   AND r.tgt_key = e.tgt_id AND r.idx = 0"
+    "   WHERE r.rel_type IS NULL"
+    "    OR r.props IS DISTINCT FROM e.props::jsonb)"
+    " ) AS seeded"
+)
+
+
+def _record_vocabulary_present(
+    record_conn: Any, *, org_id: str = "", graph_id: str = "",
+) -> bool | None:
+    """Is the shipped vocabulary already seeded (and current) for this tenant?
+
+    Returns ``True``/``False`` on a real boolean answer, ``None`` when the
+    connection could not answer with one (a unit-test double's cursor).
+    A real SQLSTATE propagates so #16800's SAVEPOINT rolls the aborted
+    transaction back cleanly; a non-SQLSTATE error on a double falls through
+    to seeding with ``None``.
+    """
+    from tortoise.record_projection import scope_connection
+
+    scheme_json, concept_json, link_json = _default_seed_probe_rows()
+    try:
+        cursor = scope_connection(record_conn, org_id)
+        try:
+            cursor.execute(_SKOS_DB_PROBE_SQL, (
+                scheme_json, concept_json, link_json,
+                org_id, graph_id, org_id, graph_id, org_id, graph_id,
+            ))
+            row = cursor.fetchone()
+        finally:
+            close = getattr(cursor, "close", None)
+            if callable(close):
+                close()
+    except Exception as exc:
+        if getattr(exc, "pgcode", None) or getattr(exc, "sqlstate", None):
+            raise
+        return None
+    value = (row.get("seeded") if isinstance(row, Mapping)
+             else (row[0] if row else None))
+    if value is True:
+        return True
+    if value is False:
+        return False
+    return None
 
 
 def _has_driver_identity(conn: Any) -> bool:
@@ -1534,13 +1858,27 @@ def backfill_kind_concept_relations(
                 "JOIN public.concept c "
                 f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
                 f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+                "AND NOT EXISTS ("
+                "  SELECT 1 FROM public.relation r "
+                "  WHERE r.org_id = e.org_id "
+                "    AND r.graph_id = e.graph_id "
+                "    AND r.rel_type = %s "
+                "    AND r.src_label = %s "
+                "    AND r.src_key = e.node_key "
+                "    AND r.tgt_label = 'Concept' "
+                f"    AND r.tgt_key = e.{col} "
+                "    AND r.idx = 0"
+                ") "
                 # A custom Concept outside this seed can be deleted while
                 # its node_identity survives. Hold the target until commit.
                 "FOR KEY SHARE OF c "
                 "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
                 "DO NOTHING"
             )
-            cur.execute(sql, (rel_type, entity_label, org_id, graph_id))
+            cur.execute(
+                sql,
+                (rel_type, entity_label, org_id, graph_id, rel_type, entity_label),
+            )
             if getattr(cur, "rowcount", None) and cur.rowcount > 0:
                 inserted += int(cur.rowcount)
     return inserted
@@ -1557,8 +1895,15 @@ def seed_type_schemes_to_store(
     include_packs: bool = True,
     apply_shipped_rulings: bool = True,
     backfill_relations: bool = True,
+    already_scoped: bool = False,
 ) -> dict[str, int]:
-    """Idempotently seed Type Schemes & Concepts into FalkorDB/Journal/Postgres."""
+    """Idempotently seed Type Schemes & Concepts into FalkorDB/Journal/Postgres.
+
+    ``already_scoped`` is set by ``ensure_record_type_schemes_seeded`` after its
+    DB existence probe has already run ``scope_connection(record_conn, org_id)``
+    on this same transaction — avoiding a duplicate tenant-scope round trip when
+    the probe misses and falls through to seeding (#13722 Fix 2).
+    """
     if (
         record_conn is not None
         and _ENSURE_DRIVER_REQUIRED.get()
@@ -1571,30 +1916,44 @@ def seed_type_schemes_to_store(
     events = build_type_scheme_seed_events(
         packs, include_packs=include_packs, apply_shipped_rulings=apply_shipped_rulings,
     )
+    retirements = retired_shipped_concept_events()
     applied = 0
     backfilled_relations = 0
     if journal is not None:
         for ev in events:
             journal.append(ev)
+        for ev in retirements:
+            journal.append(ev)
     if projection is not None:
         for ev in events:
             projection.apply(ev)
             applied += 1
+        for ev in retirements:
+            projection.apply(ev)
     if record_conn is not None:
         from tortoise.live_write import replay_seed_events
 
         if backfill_relations:
-            from tortoise.record_projection import scope_connection
-
             # Take the same org lock as the legacy writer BEFORE touching
             # Concept rows, so neither can wait on a lock held by the other.
             # Under READ COMMITTED the scan sees earlier writers, and later
             # writers see the committed seed in their edge trigger (#16191).
-            with scope_connection(record_conn, org_id) as cur:
-                cur.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))",
-                    (org_id,),
-                )
+            lock_sql = (
+                "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))"
+            )
+            if already_scoped:
+                cur = record_conn.cursor()
+                try:
+                    cur.execute(lock_sql, (org_id,))
+                finally:
+                    close = getattr(cur, "close", None)
+                    if callable(close):
+                        close()
+            else:
+                from tortoise.record_projection import scope_connection
+
+                with scope_connection(record_conn, org_id) as cur:
+                    cur.execute(lock_sql, (org_id,))
         projected = replay_seed_events(
             events, record_conn, org_id=org_id, graph_id=graph_id,
         )
@@ -1682,6 +2041,7 @@ def seed_quiet_record_tenants(
     conn: Any,
     *,
     org_id: str | None = None,
+    graph_id: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently seed SKOS Type Schemes for quiet Postgres tenant graphs (#16502).
 
@@ -1689,6 +2049,10 @@ def seed_quiet_record_tenants(
     ``cs_core:objectTypes`` scheme in ``public.concept_scheme``.  Seed every
     such graph's core vocabulary now, so a later first write never lands a
     ``HAS_KIND`` edge against missing concepts.
+
+    When ``graph_id`` is provided it is seeded FIRST among any other quiet
+    graphs of the org (#13722 Fix 4), so the graph that triggered provisioning
+    is ready before unrelated quiet graphs are processed.
 
     Runs on the ``tortoise_record_app`` role (``NOBYPASSRLS``), which has no
     grant on ``public.graphs`` and reads ``public.record_cursor`` /
@@ -1760,6 +2124,12 @@ def seed_quiet_record_tenants(
         if callable(close):
             close()
 
+    if graph_id:
+        rows.sort(key=lambda row: 0 if (
+            row and len(row) >= 2
+            and str(row[0]) == org_id and str(row[1]) == graph_id
+        ) else 1)
+
     for row in rows:
         if not row or len(row) < 2:
             continue
@@ -1768,6 +2138,114 @@ def seed_quiet_record_tenants(
             continue
         _seed_one(row_org, row_graph)
     return summary
+
+
+@lru_cache(maxsize=1)
+def _shipped_graph_expectations() -> tuple[
+        frozenset[str], dict[str, tuple[Any, ...]], frozenset[tuple[str, str, str]]]:
+    """Expected shipped schemes/concepts/links for the graph content probe."""
+    schemes: set[str] = set()
+    concepts: dict[str, tuple[Any, ...]] = {}
+    links: set[tuple[str, str, str]] = set()
+    for ev in _default_type_scheme_seed_events():
+        t = ev.get("type")
+        if t == "ConceptSchemeUpserted":
+            schemes.add(str(ev.get("id")))
+        elif t == "ConceptCreated":
+            concepts[str(ev.get("id"))] = (
+                ev.get("scheme_id"),
+                ev.get("slug"),
+                ev.get("pref_label"),
+                tuple(str(a) for a in (ev.get("alt_labels") or ())),
+                ev.get("status") or "live",
+                ev.get("origin"),
+                ev.get("pack_id"),
+                ev.get("definition"),
+                ev.get("scope_note"),
+            )
+        elif t == "ConceptLinked":
+            links.add((
+                str(ev.get("src_id")),
+                str(ev.get("rel_type")),
+                str(ev.get("tgt_id")),
+            ))
+    return frozenset(schemes), concepts, frozenset(links)
+
+
+def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
+    """Is *graph* already carrying the current shipped SKOS vocabulary?
+
+    A content probe over the shipped ids/links plus the retired-concept status
+    (the graph counterpart of `_record_vocabulary_present`), so an upgraded
+    graph is re-seeded when core:risk / the new packs are missing or the
+    retired dev:risk Concept is still live (#16871).
+    """
+    exec_fn = getattr(projection, "_exec_skos_cypher", None)
+
+    def _run(cypher: str, params: dict[str, Any]) -> list[Any]:
+        if exec_fn is not None:
+            res = exec_fn(graph, cypher, params)
+        else:
+            res = graph.ro_query(cypher, params=params)
+        return list(getattr(res, "result_set", None) or ())
+
+    exp_schemes, exp_concepts, exp_links = _shipped_graph_expectations()
+    concept_ids = sorted(exp_concepts)
+    try:
+        scheme_rows = _run(
+            "MATCH (cs:ConceptScheme) WHERE cs.id IN $ids RETURN cs.id",
+            {"ids": sorted(exp_schemes)},
+        )
+        if {str(r[0]) for r in scheme_rows} != exp_schemes:
+            return False
+        concept_rows = _run(
+            "MATCH (c:Concept) WHERE c.id IN $ids RETURN c.id, c.schemeId, "
+            "c.slug, c.prefLabel, c.altLabels, c.status, c.origin, c.packId, "
+            "c.definition, c.scopeNote",
+            {"ids": concept_ids},
+        )
+        seen: set[str] = set()
+        for r in concept_rows:
+            cid = str(r[0])
+            seen.add(cid)
+            expected = exp_concepts.get(cid)
+            if expected is None:
+                continue
+            actual = (
+                r[1], r[2], r[3],
+                tuple(str(a) for a in (r[4] or ())),
+                r[5], r[6], r[7], r[8], r[9],
+            )
+            if actual != expected:
+                return False
+        if seen != set(concept_ids):
+            return False
+        link_rows = _run(
+            "MATCH (a:Concept)-[r]->(b:Concept) "
+            "WHERE a.id IN $ids AND b.id IN $ids "
+            "AND type(r) IN ['BROADER','RELATED','EXACT_MATCH'] "
+            "RETURN a.id, type(r), b.id",
+            {"ids": concept_ids},
+        )
+        if {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows} != set(exp_links):
+            return False
+        retired = retired_shipped_concept_events()
+        if retired:
+            old_ids = [ev["id"] for ev in retired]
+            ret_rows = _run(
+                "MATCH (c:Concept) WHERE c.id IN $ids "
+                "RETURN c.id, c.status, c.supersededBy",
+                {"ids": old_ids},
+            )
+            by_id = {ev["id"]: ev for ev in retired}
+            for r in ret_rows:
+                ev = by_id.get(str(r[0]))
+                if ev is not None and (
+                    r[1] != "superseded" or r[2] != ev["superseded_by"]):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001, RUF100 — unknown shape reads as stale
+        return False
 
 
 def ensure_graph_type_schemes_seeded(
@@ -1779,27 +2257,20 @@ def ensure_graph_type_schemes_seeded(
     graph = getattr(projection, "g", None)
     if graph is None:
         return 0
+    if _graph_vocabulary_present(projection, graph):
+        return 0
     exec_fn = getattr(projection, "_exec_skos_cypher", None)
-    if exec_fn is not None:
-        res = exec_fn(
+    if only_if_entities and exec_fn is not None:
+        ent_res = exec_fn(
             graph,
-            "MATCH (cs:ConceptScheme {id: $id}) RETURN count(cs)",
-            {"id": SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]},
+            "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
+            "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
+            "RETURN count(n) LIMIT 1",
+            {},
         )
-        rows = getattr(res, "result_set", None) or ()
-        if rows and rows[0] and int(rows[0][0] or 0) > 0:
+        ent_rows = getattr(ent_res, "result_set", None) or ()
+        if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
             return 0
-        if only_if_entities:
-            ent_res = exec_fn(
-                graph,
-                "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
-                "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
-                "RETURN count(n) LIMIT 1",
-                {},
-            )
-            ent_rows = getattr(ent_res, "result_set", None) or ()
-            if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
-                return 0
     summary = seed_type_schemes_to_store(projection=projection)
     with contextlib.suppress(Exception):
         projection._type_schemes_seeded = True
@@ -1879,6 +2350,7 @@ def mark_record_type_schemes_seeded(
     key = (cache_key, org_id, graph_id)
     with _RECORD_SEED_LOCK:
         _SEEDED_RECORD_TENANTS.add(key)
+        _RECORD_SEED_COOLDOWN_UNTIL.pop(key, None)
 
 
 def record_type_schemes_seeded(
@@ -1902,25 +2374,64 @@ def ensure_record_type_schemes_seeded(
     cache_key: str = "",
     defer_mark: bool = False,
 ) -> dict[str, int] | None:
-    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant."""
+    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant.
+
+    Coordination is PER-KEY (``(cache_key, org_id, graph_id)``) and held across
+    DB I/O only for that one key plus a short registry lock for the cache set
+    (#13722 Fix 1). On an in-memory cache miss, ONE tenant-scoped probe checks
+    whether every shipped scheme, concept and link row is present AND matches
+    the current shipped vocabulary — content, not just IDs (#13722 Fix 2) — so
+    a restart (or another process's seed) marks the tenant seeded after one
+    probe, while a release that changes shipped SKOS content still re-seeds.
+    """
     if record_conn is None:
         return None
     key = (cache_key or str(id(record_conn)), org_id, graph_id)
-    with _RECORD_SEED_LOCK:
-        if key in _SEEDED_RECORD_TENANTS:
-            return None
+    with _seed_key_lock(key):
+        with _RECORD_SEED_LOCK:
+            if key in _SEEDED_RECORD_TENANTS:
+                return None
+        respect_cooldown = _RESPECT_RECORD_SEED_COOLDOWN.get()
+        if respect_cooldown and _seed_cooldown_remaining(key) > 0.0:
+            raise _SeedCooldownActive(
+                "SKOS seeding skipped while per-tenant failure cooldown is active"
+            )
         token = _ENSURE_DRIVER_REQUIRED.set(True)
+        already_scoped = False
         try:
+            if _has_driver_identity(record_conn):
+                present = _record_vocabulary_present(
+                    record_conn, org_id=org_id, graph_id=graph_id,
+                )
+                if present is True:
+                    _clear_record_seed_failure(key)
+                    if not defer_mark:
+                        with _RECORD_SEED_LOCK:
+                            _SEEDED_RECORD_TENANTS.add(key)
+                    return None
+                if present is False:
+                    # The probe's scope_connection already scoped this
+                    # transaction; skip the duplicate in the seed below.
+                    already_scoped = True
             summary = seed_type_schemes_to_store(
                 record_conn=record_conn,
                 org_id=org_id,
                 graph_id=graph_id,
                 backfill_relations=True,
+                already_scoped=already_scoped,
             )
+        except _SeedConnectionUnsupported:
+            raise
+        except Exception:
+            if respect_cooldown:
+                _note_record_seed_failure(key)
+            raise
         finally:
             _ENSURE_DRIVER_REQUIRED.reset(token)
+        _clear_record_seed_failure(key)
         if not defer_mark:
-            _SEEDED_RECORD_TENANTS.add(key)
+            with _RECORD_SEED_LOCK:
+                _SEEDED_RECORD_TENANTS.add(key)
         return summary
 
 

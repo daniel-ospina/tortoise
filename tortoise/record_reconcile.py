@@ -215,11 +215,14 @@ THE TRIGGER DECISION, AND ITS DETECTION LATENCY
   ``session_narrative`` TEXT columns measured NULL) the graph copy is the ONLY
   copy and the graph-wide wipe DESTROYS it (see (5)'s unit-is-the-GRAPH rule below, `#11325`) — and on a
   SERVER graph that restore is refused PRE-WIPE unless
-  the graph name starts ``test_``/``tortoise_test`` (``record_restore._ask_the_wipe_guard``
-  → the projection's ``_assert_test_graph``, #2944), and no production name does
+  the graph name starts ``test_``/``tortoise_test`` or the exact resolved graph
+  name is confirmed by the operator (``--confirm-production-graph
+  <EXACT_GRAPH_NAME>`` / ``allow_production_graph``, #16802;
+  ``record_restore._ask_the_wipe_guard`` → the projection's
+  ``_assert_test_graph``, #2944), and no production name qualifies unconfirmed
   (``org_<org_id>``, its ``org_<org_id>_<gid>`` child and a legacy
   ``team_<org_id>`` alike; an embedded ``path=`` DB is exempt from that name
-  check, not from supervision), so on a production cache no shipped route clears
+  check, not from supervision), so on an unconfirmed production cache no shipped route clears
   the PROPERTY on either ANCHOR while keeping the entity (``tortoise_delete``
   reaches the node only by REMOVING it, and journals the delete that removes its
   record row; ``update_entity(…, story_arc=None)`` is REFUSED as server-managed
@@ -1184,7 +1187,9 @@ def reconcile_record_and_cache(
     wipe destroys it and the record has nothing to restore it from (the module
     docstring's (5) states the rule) — measured by
     `test_the_record_restore_writes_no_story_arc_on_any_node` arm (3), ⚠️ and
-    refused PRE-WIPE on a production server graph name, #2944's L2 guard; or a
+    refused PRE-WIPE on an unconfirmed production server graph name, #2944's L2
+    guard (an exact-name `--confirm-production-graph <EXACT_GRAPH_NAME>` /
+    `allow_production_graph` confirmation admits it, #16802); or a
     graph-side ``REMOVE n.story_arc`` that no in-tree instrument issues today;
     ⚠️ a ``:Point`` copy is repairable in place ON THE ROWS WHERE THE RECORD STILL
     HOLDS THE TEXT (the module docstring's (5) states the per-row bound and its
@@ -1518,8 +1523,10 @@ def log_result(result: RecordReconcileResult,
         # re-projection, whose write is additive —) and the not-projectable
         # column (the record holds the text on the rows where it survives and the
         # graph must NOT — its repair there is a destructive clear: a full
-        # restore's wipe — refused pre-wipe on a
-        # production SERVER graph name, #2944 L2 — or a graph-side
+        # restore's wipe — refused pre-wipe on an
+        # unconfirmed production SERVER graph name, #2944 L2 (the exact-name
+        # `--confirm-production-graph` / `allow_production_graph` confirmation
+        # admits it, #16802) — or a graph-side
         # REMOVE n.story_arc that no instrument ships today; ⚠️ on a `:Point` the
         # clear is `update_point(<id>, story_arc=None)`, which keeps the node and
         # needs no wipe — though its durability is the JOURNAL's only: a
