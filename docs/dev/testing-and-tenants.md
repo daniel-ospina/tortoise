@@ -35,7 +35,7 @@ uv run pytest tests/ -q
 # Shared docker lane (only on a machine serving FalkorDB on localhost:6379)
 TORTOISE_DB_URI='docker://:falkordb@localhost:6379/tortoise_test_matrix' uv run pytest tests/ -v
 
-# Embedded-only carve-out (17 embedded-only test files)
+# Embedded-only carve-out (URI-less opt-in; the full set lives in tests/_embedded.py)
 TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_embedded_lifecycle.py tests/test_guard.py -v
 ```
 
