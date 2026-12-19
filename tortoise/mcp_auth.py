@@ -40,8 +40,8 @@ from typing import Any
 
 from fastmcp.exceptions import AuthorizationError
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, Response
 
 from tortoise.body_limits import BodyTooLargeError, read_capped_body
 from tortoise.rate_buckets import (
@@ -2977,4 +2977,8 @@ class RequestBodySizeMiddleware(BaseHTTPMiddleware):
             except BodyTooLargeError:
                 return _jsonrpc_error(
                     -32600, self.MAX_BODY_DETAIL, status=413)
+            except ClientDisconnect:
+                # #16972: a client hanging up mid-body must not unwind through
+                # the middleware stack into uvicorn's error logger.
+                return Response(status_code=499)
         return await call_next(request)

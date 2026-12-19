@@ -24,8 +24,8 @@ from __future__ import annotations
 from typing import Any
 
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, Response
 from starlette.routing import get_route_path
 
 from tortoise.capture_spool import SPOOL_MAX_ENTRY_BYTES
@@ -195,4 +195,9 @@ class CappedBodyMiddleware(BaseHTTPMiddleware):
                     request, cap[0], cap[1])
             except BodyTooLargeError as exc:
                 return JSONResponse({"detail": exc.detail}, status_code=413)
+            except ClientDisconnect:
+                # #16972: a client hanging up mid-body is benign — return 499
+                # here instead of unwinding through stacked BaseHTTPMiddleware
+                # layers into Uvicorn's error logger.
+                return Response(status_code=499)
         return await call_next(request)

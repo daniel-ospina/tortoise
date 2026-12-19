@@ -18,6 +18,7 @@ import asyncio
 import atexit
 import contextlib
 import contextvars
+import copy
 import functools
 import hmac
 import inspect
@@ -28,11 +29,13 @@ import logging
 import math
 import os
 import re
+import sys
 import threading
 import time
+import traceback
 import unicodedata
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
@@ -42,6 +45,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse  # JSONResponse: billing webhook (#310)
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import ClientDisconnect
 from starlette.routing import Mount, get_route_path
 
 import tortoise
@@ -6438,6 +6442,566 @@ def _watcher_expected_on_this_host() -> bool:
     return bool(os.environ.get("FLY_APP_NAME"))
 
 
+_NO_SOURCE_TRACEBACK_LOGGERS: tuple[str, ...] = (
+    "uvicorn",
+    "uvicorn.error",
+    "uvicorn.access",
+    "tortoise",
+    "tortoise.api",
+)
+
+_TRACEBACK_FORMATTER_LOCK = threading.Lock()
+
+_TRACEBACK_CAUSE_MESSAGE = (
+    "\nThe above exception was the direct cause "
+    "of the following exception:\n\n"
+)
+_TRACEBACK_CONTEXT_MESSAGE = (
+    "\nDuring handling of the above exception, "
+    "another exception occurred:\n\n"
+)
+_TRACEBACK_MAX_GROUP_WIDTH = 15
+_TRACEBACK_MAX_GROUP_DEPTH = 10
+
+
+def _safe_str(
+    value: Any, what: str = "exception", func: Callable[[Any], str] = str
+) -> str:
+    try:
+        return func(value)
+    except Exception:
+        return f"<{what} {func.__name__}() failed>"
+
+
+def _stack_summary_without_linecache(tb: Any) -> traceback.StackSummary:
+    """Build a StackSummary straight from a traceback, never touching linecache.
+
+    ``StackSummary.extract``/``TracebackException`` call ``linecache.lazycache``
+    and ``linecache.checkcache`` unconditionally (even with lookup_lines=False),
+    so the frame list is walked here and each FrameSummary carries line="".
+    """
+    summary = traceback.StackSummary()
+    if tb is None:
+        return summary
+    frames = traceback.walk_tb(tb)
+    limit = getattr(sys, "tracebacklimit", None)
+    if limit is not None:
+        if limit < 0:
+            limit = 0
+        frames = itertools.islice(frames, limit)
+    for frame, lineno in frames:
+        code = frame.f_code
+        summary.append(
+            traceback.FrameSummary(
+                code.co_filename,
+                lineno,
+                code.co_name,
+                lookup_line=False,
+                line="",
+            )
+        )
+    return summary
+
+
+def _exception_type_name(exc_type: Any) -> str:
+    qualname = getattr(exc_type, "__qualname__", None)
+    if not isinstance(qualname, str) or not qualname:
+        qualname = getattr(exc_type, "__name__", None)
+    if not isinstance(qualname, str) or not qualname:
+        qualname = type(exc_type).__qualname__
+    module = getattr(exc_type, "__module__", None)
+    if module not in ("__main__", "builtins"):
+        if not isinstance(module, str):
+            module = "<unknown>"
+        qualname = f"{module}.{qualname}"
+    return qualname
+
+
+def _exception_notes(exc_value: Any) -> Any:
+    try:
+        return getattr(exc_value, "__notes__", None)
+    except Exception as exc:
+        return [f"Ignored error getting __notes__: {_safe_str(exc, '__notes__', repr)}"]
+
+
+def _format_syntax_error_without_source_lines(stype: str, exc_value: Any) -> str:
+    filename = getattr(exc_value, "filename", None)
+    lineno = getattr(exc_value, "lineno", None)
+    text = getattr(exc_value, "text", None)
+    offset = getattr(exc_value, "offset", None)
+    end_offset = getattr(exc_value, "end_offset", None)
+    msg = getattr(exc_value, "msg", None)
+
+    parts: list[str] = []
+    filename_suffix = ""
+    if lineno is not None:
+        parts.append(f'  File "{filename or "<string>"}", line {lineno}\n')
+    elif filename is not None:
+        filename_suffix = f" ({filename})"
+    if text is not None:
+        rtext = text.rstrip("\n")
+        ltext = rtext.lstrip(" \n\f")
+        spaces = len(rtext) - len(ltext)
+        parts.append(f"    {ltext}\n")
+        if offset is not None:
+            effective_end = end_offset if end_offset not in (None, 0) else offset
+            if offset == effective_end or effective_end == -1:
+                effective_end = offset + 1
+            colno = offset - 1 - spaces
+            end_colno = effective_end - 1 - spaces
+            if colno >= 0:
+                caretspace = "".join(
+                    c if c.isspace() else " " for c in ltext[:colno]
+                )
+                parts.append(
+                    f"    {caretspace}{'^' * (end_colno - colno)}\n"
+                )
+    msg_str = _safe_str(msg) if msg else "<no detail available>"
+    parts.append(f"{stype}: {msg_str}{filename_suffix}\n")
+    return "".join(parts)
+
+
+def _compute_suggestion(exc_value: Any, tb: Any, wrong_name: Any) -> str | None:
+    """CPython's did-you-mean suggestion helper; it walks frames/dirs only."""
+    compute = getattr(traceback, "_compute_suggestion_error", None)
+    if not callable(compute):
+        return None
+    try:
+        suggestion = compute(exc_value, tb, wrong_name)
+    except Exception:
+        return None
+    return suggestion if isinstance(suggestion, str) else None
+
+
+def _exception_str_value(exc_type: Any, exc_value: Any, exc_tb: Any) -> str:
+    value_str = _safe_str(exc_value)
+    if not isinstance(exc_type, type):
+        return value_str
+    if (
+        issubclass(exc_type, ImportError)
+        and getattr(exc_value, "name_from", None) is not None
+    ):
+        wrong_name = getattr(exc_value, "name_from", None)
+        suggestion = _compute_suggestion(exc_value, exc_tb, wrong_name)
+        if suggestion:
+            value_str += f". Did you mean: '{suggestion}'?"
+    elif (
+        issubclass(exc_type, (NameError, AttributeError))
+        and getattr(exc_value, "name", None) is not None
+    ):
+        wrong_name = getattr(exc_value, "name", None)
+        suggestion = _compute_suggestion(exc_value, exc_tb, wrong_name)
+        if suggestion:
+            value_str += f". Did you mean: '{suggestion}'?"
+        if (
+            issubclass(exc_type, NameError)
+            and wrong_name is not None
+            and wrong_name in sys.stdlib_module_names
+        ):
+            if suggestion:
+                value_str += f" Or did you forget to import '{wrong_name}'"
+            else:
+                value_str += f". Did you forget to import '{wrong_name}'"
+    return value_str
+
+
+def _safe_exception_tb(exc: Any) -> Any:
+    try:
+        return getattr(exc, "__traceback__", None)
+    except Exception:
+        return None
+
+
+class _TracebackNode:
+    """Linecache-free analogue of CPython's TracebackException node."""
+
+    def __init__(
+        self, exc_type: Any, exc_value: Any, exc_tb: Any, seen: set[int]
+    ) -> None:
+        seen.add(id(exc_value))
+        self.exc_type = exc_type
+        self.exc_value = exc_value
+        self.stack = _stack_summary_without_linecache(exc_tb)
+        self.str_value = _exception_str_value(exc_type, exc_value, exc_tb)
+        self.notes = _exception_notes(exc_value)
+        if exc_value is not None:
+            try:
+                self.suppress_context = bool(
+                    getattr(exc_value, "__suppress_context__", False)
+                )
+            except Exception:
+                self.suppress_context = False
+        else:
+            self.suppress_context = False
+        self.cause: _TracebackNode | None = None
+        self.context: _TracebackNode | None = None
+        self.exceptions: list[_TracebackNode] | None = None
+
+
+def _build_traceback_tree(exc_type: Any, exc_value: Any, exc_tb: Any) -> _TracebackNode:
+    seen: set[int] = set()
+    root = _TracebackNode(exc_type, exc_value, exc_tb, seen)
+    queue: list[tuple[_TracebackNode, Any]] = [(root, exc_value)]
+    while queue:
+        node, exc = queue.pop()
+        if exc is not None:
+            try:
+                cause_exc = getattr(exc, "__cause__", None)
+                context_exc = getattr(exc, "__context__", None)
+                suppress = bool(getattr(exc, "__suppress_context__", False))
+            except Exception:
+                cause_exc = context_exc = None
+                suppress = False
+        else:
+            cause_exc = context_exc = None
+            suppress = False
+        cause = None
+        if cause_exc is not None and id(cause_exc) not in seen:
+            cause = _TracebackNode(
+                type(cause_exc), cause_exc, _safe_exception_tb(cause_exc), seen
+            )
+        check_context = cause is None and exc is not None and not suppress
+        context = None
+        if (
+            context_exc is not None
+            and check_context
+            and id(context_exc) not in seen
+        ):
+            context = _TracebackNode(
+                type(context_exc), context_exc, _safe_exception_tb(context_exc), seen
+            )
+        exceptions = None
+        if isinstance(exc, BaseExceptionGroup):
+            exceptions = [
+                _TracebackNode(
+                    type(sub_exc), sub_exc, _safe_exception_tb(sub_exc), seen
+                )
+                for sub_exc in exc.exceptions
+            ]
+        node.cause = cause
+        node.context = context
+        node.exceptions = exceptions
+        if cause is not None:
+            queue.append((cause, cause_exc))
+        if context is not None:
+            queue.append((context, context_exc))
+        if exceptions:
+            queue.extend(zip(exceptions, exc.exceptions, strict=True))
+    return root
+
+
+def _format_exception_only_node(node: _TracebackNode) -> str:
+    is_syntax = isinstance(node.exc_type, type) and issubclass(
+        node.exc_type, SyntaxError
+    )
+    stype = _exception_type_name(node.exc_type)
+    parts: list[str] = []
+    if is_syntax:
+        parts.append(_format_syntax_error_without_source_lines(stype, node.exc_value))
+    else:
+        if not node.str_value:
+            parts.append(f"{stype}\n")
+        else:
+            parts.append(f"{stype}: {node.str_value}\n")
+    notes = node.notes
+    if isinstance(notes, Sequence) and not isinstance(notes, (str, bytes)):
+        for note in notes:
+            note_str = _safe_str(note, "note")
+            parts.extend(f"{line}\n" for line in note_str.split("\n"))
+    elif notes is not None:
+        parts.append(f"{_safe_str(notes, '__notes__', repr)}\n")
+    return "".join(parts)
+
+
+class _TracebackRenderContext:
+    def __init__(self) -> None:
+        self.exception_group_depth = 0
+        self.need_close = False
+
+    def indent(self) -> str:
+        return " " * (2 * self.exception_group_depth)
+
+    def emit(self, text: str, margin_char: str | None = None) -> str:
+        margin = "|" if margin_char is None else margin_char
+        indent = self.indent()
+        if self.exception_group_depth:
+            indent += margin + " "
+        if not text:
+            return ""
+        return "".join(indent + line for line in text.splitlines(keepends=True))
+
+
+def _format_traceback_node(
+    node: _TracebackNode,
+    ctx: _TracebackRenderContext,
+    *,
+    chain: bool = True,
+) -> str:
+    output: list[tuple[str | None, _TracebackNode]] = []
+    if chain:
+        current: _TracebackNode | None = node
+        while current is not None:
+            if current.cause is not None:
+                output.append((_TRACEBACK_CAUSE_MESSAGE, current))
+                current = current.cause
+            elif current.context is not None and not current.suppress_context:
+                output.append((_TRACEBACK_CONTEXT_MESSAGE, current))
+                current = current.context
+            else:
+                output.append((None, current))
+                break
+    else:
+        output.append((None, node))
+
+    parts: list[str] = []
+    for msg, item in reversed(output):
+        if msg is not None:
+            parts.append(ctx.emit(msg))
+        if item.exceptions is None:
+            if item.stack:
+                parts.append(ctx.emit("Traceback (most recent call last):\n"))
+                parts.append(ctx.emit("".join(item.stack.format())))
+            parts.append(ctx.emit(_format_exception_only_node(item)))
+        elif ctx.exception_group_depth > _TRACEBACK_MAX_GROUP_DEPTH:
+            parts.append(
+                ctx.emit(
+                    f"... (max_group_depth is {_TRACEBACK_MAX_GROUP_DEPTH})\n"
+                )
+            )
+        else:
+            is_toplevel = ctx.exception_group_depth == 0
+            if is_toplevel:
+                ctx.exception_group_depth += 1
+            if item.stack:
+                parts.append(
+                    ctx.emit(
+                        "Exception Group Traceback (most recent call last):\n",
+                        margin_char="+" if is_toplevel else None,
+                    )
+                )
+                parts.append(ctx.emit("".join(item.stack.format())))
+            parts.append(ctx.emit(_format_exception_only_node(item)))
+            exceptions = item.exceptions
+            num = len(exceptions)
+            n = (
+                num
+                if num <= _TRACEBACK_MAX_GROUP_WIDTH
+                else _TRACEBACK_MAX_GROUP_WIDTH + 1
+            )
+            ctx.need_close = False
+            for i in range(n):
+                last = i == n - 1
+                if last:
+                    ctx.need_close = True
+                truncated = i >= _TRACEBACK_MAX_GROUP_WIDTH
+                title = f"{i + 1}" if not truncated else "..."
+                parts.append(
+                    ctx.indent()
+                    + ("+-" if i == 0 else "  ")
+                    + f"+---------------- {title} ----------------\n"
+                )
+                ctx.exception_group_depth += 1
+                if not truncated:
+                    parts.append(_format_traceback_node(exceptions[i], ctx))
+                else:
+                    remaining = num - _TRACEBACK_MAX_GROUP_WIDTH
+                    plural = "s" if remaining > 1 else ""
+                    parts.append(
+                        ctx.emit(f"and {remaining} more exception{plural}\n")
+                    )
+                if last and ctx.need_close:
+                    parts.append(
+                        ctx.indent() + "+------------------------------------\n"
+                    )
+                    ctx.need_close = False
+                ctx.exception_group_depth -= 1
+            if is_toplevel:
+                ctx.exception_group_depth = 0
+    return "".join(parts)
+
+
+def _format_exception_without_source_lines(ei: Any) -> str:
+    """Render an ``exc_info`` tuple without reading or stat-ing Python source files.
+
+    Stdlib logging builds ``traceback.TracebackException``, whose constructor
+    still calls ``linecache.lazycache``/``checkcache`` (and ``os.stat``) even
+    with ``lookup_lines=False``. In the hosted API that runs on the event-loop
+    thread inside a traceback through the 65k-line hosted_api.py and was
+    measured as a 54 s stall (#16972). This renders the same traceback shape
+    from in-memory exception/traceback attributes only. Never raises.
+    """
+    try:
+        if not isinstance(ei, tuple) or len(ei) < 3:
+            return ""
+        exc_type, exc_value, exc_tb = ei[0], ei[1], ei[2]
+        if exc_type is None and exc_value is None and exc_tb is None:
+            return ""
+        if not isinstance(exc_type, type):
+            if exc_value is None:
+                return ""
+            exc_type = type(exc_value)
+        root = _build_traceback_tree(exc_type, exc_value, exc_tb)
+        ctx = _TracebackRenderContext()
+        rendered = _format_traceback_node(root, ctx)
+        if rendered.endswith("\n"):
+            rendered = rendered[:-1]
+        return rendered
+    except Exception:
+        try:
+            exc_type = ei[0] if isinstance(ei, tuple) and len(ei) > 0 else None
+            exc_value = ei[1] if isinstance(ei, tuple) and len(ei) > 1 else ei
+            name = (
+                getattr(exc_type, "__qualname__", None)
+                or type(exc_value).__qualname__
+            )
+            return f"{name}: {exc_value}"
+        except Exception:
+            return "<unformattable exception>"
+
+
+class _NoSourceLinesFormatter(logging.Formatter):
+    """Fallback delegating formatter for slotted/frozen inner formatters (#16972)."""
+
+    _tortoise_no_source_lines = True
+
+    def __init__(self, inner: logging.Formatter | None) -> None:
+        base: logging.Formatter = inner if inner is not None else logging.Formatter()
+        super().__init__(datefmt=getattr(base, "datefmt", None))
+        self._inner: logging.Formatter = base
+        if hasattr(base, "_style"):
+            self._style = base._style
+        if hasattr(base, "_fmt"):
+            self._fmt = base._fmt
+
+    def usesTime(self) -> bool:
+        return self._inner.usesTime()
+
+    def formatTime(
+        self, record: logging.LogRecord, datefmt: str | None = None
+    ) -> str:
+        effective_datefmt = (
+            datefmt if datefmt is not None else getattr(self._inner, "datefmt", None)
+        )
+        return self._inner.formatTime(record, effective_datefmt)
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        return self._inner.formatMessage(record)
+
+    def formatStack(self, stack_info: str) -> str:
+        return self._inner.formatStack(stack_info)
+
+    def formatException(self, ei: Any) -> str:
+        return _format_exception_without_source_lines(ei)
+
+    def format(self, record: logging.LogRecord) -> str:
+        if type(self._inner).format is logging.Formatter.format:
+            return super().format(record)
+        if record.exc_info and not record.exc_text:
+            rendered = self.formatException(record.exc_info)
+            if rendered:
+                record.exc_text = rendered
+        return self._inner.format(record)
+
+
+def _wrap_formatter_for_no_source_lines(
+    existing: logging.Formatter | None,
+) -> logging.Formatter:
+    """Shallow-copy an existing formatter and override only formatException.
+
+    Copying preserves isinstance (uvicorn DefaultFormatter/AccessFormatter) and
+    any custom ``format()`` that calls ``self.formatException(...)`` directly,
+    without mutating the original (which may be shared). The fallback wrapper is
+    used only when the formatter rejects the copy or attribute assignment.
+    """
+    if existing is not None:
+        try:
+            cloned = copy.copy(existing)
+            if cloned is existing:
+                return _NoSourceLinesFormatter(existing)
+            cloned.formatException = _format_exception_without_source_lines  # type: ignore[method-assign]
+            cloned._tortoise_no_source_lines = True  # type: ignore[attr-defined]
+            return cloned
+        except Exception:
+            return _NoSourceLinesFormatter(existing)
+    fresh = logging.Formatter()
+    fresh.formatException = _format_exception_without_source_lines  # type: ignore[method-assign]
+    fresh._tortoise_no_source_lines = True  # type: ignore[attr-defined]
+    return fresh
+
+
+def _sentry_logging_handlers() -> list[logging.Handler]:
+    """Sentry LoggingIntegration's internal handlers are attached to NO logger."""
+    handlers: list[logging.Handler] = []
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.logging import LoggingIntegration
+    except Exception:
+        return handlers
+    try:
+        client = sentry_sdk.get_client()
+        integration = (
+            client.get_integration(LoggingIntegration)
+            if client is not None
+            else None
+        )
+    except Exception:
+        return handlers
+    if integration is None:
+        return handlers
+    for attr in ("_event_handler", "_breadcrumb_handler", "_logs_handler"):
+        handler = getattr(integration, attr, None)
+        if isinstance(handler, logging.Handler):
+            handlers.append(handler)
+    return handlers
+
+
+def _disable_event_loop_traceback_source_reads() -> int:
+    """Wrap hosted logging handlers so exception formatting never reads source files.
+
+    Covers root, named hosted loggers, every logger in
+    ``logging.Logger.manager.loggerDict`` (e.g. fastmcp's non-propagating
+    loggers), ``logging.lastResort``, and Sentry's unattached LoggingIntegration
+    handlers. Idempotent; pytest runner handlers are skipped.
+    """
+    with _TRACEBACK_FORMATTER_LOCK:
+        loggers: list[logging.Logger] = [logging.getLogger()]
+        loggers.extend(
+            logging.getLogger(name) for name in _NO_SOURCE_TRACEBACK_LOGGERS
+        )
+        for obj in list(logging.Logger.manager.loggerDict.values()):
+            if isinstance(obj, logging.Logger):
+                loggers.append(obj)
+        candidates: list[logging.Handler] = []
+        for logger in loggers:
+            candidates.extend(list(logger.handlers))
+        if isinstance(logging.lastResort, logging.Handler):
+            candidates.append(logging.lastResort)
+        candidates.extend(_sentry_logging_handlers())
+
+        seen_ids: set[int] = set()
+        wrapped = 0
+        for handler in candidates:
+            hid = id(handler)
+            if hid in seen_ids:
+                continue
+            seen_ids.add(hid)
+            module_name = type(handler).__module__ or ""
+            if module_name.startswith(("_pytest", "pytest")):
+                continue
+            if getattr(handler, "rich_tracebacks", False):
+                with suppress(Exception):
+                    handler.rich_tracebacks = False
+            existing = handler.formatter
+            if getattr(existing, "_tortoise_no_source_lines", False):
+                continue
+            try:
+                handler.setFormatter(_wrap_formatter_for_no_source_lines(existing))
+            except Exception:
+                continue
+            wrapped += 1
+        return wrapped
+
+
 @asynccontextmanager
 async def _lifespan(app):
     """Compose the FastMCP sub-app's lifespan (session manager init) into
@@ -6532,6 +7096,11 @@ async def _lifespan(app):
     # synchronous/cheap — they cannot delay uvicorn's bind, and they mean the
     # machine reports its true liveness from the first millisecond.
     _start_liveness(app)
+    # ── #16972: disable synchronous linecache source-file reads during
+    # exception formatting on hosted loggers (including uvicorn.error and
+    # logging.lastResort) so a traceback through 65k-line hosted_api.py
+    # never stalls the asyncio event loop under CPU steal.
+    _disable_event_loop_traceback_source_reads()
 
     # ── #2444: optional Sentry activation for the hosted API (no-op without
     # SENTRY_DSN). Initialize before the app starts serving so captures are
@@ -6558,6 +7127,9 @@ async def _lifespan(app):
         await _sentry_init()
     except Exception:  # noqa: BLE001, RUF100 — init is guarded internally; belt-and-suspenders
         pass
+    # Sentry's LoggingIntegration attaches its handlers internally, not to any
+    # logger, so they only exist after init — wrap them here too (#16972).
+    _disable_event_loop_traceback_source_reads()
 
     async with mcp_http_app.lifespan(mcp_http_app):
         # ── #3284 Move A: pre-pay the first contacts, behind the listener.
@@ -46102,6 +46674,10 @@ async def _read_capped_body(request: Request, max_bytes: int, detail: str) -> by
         return await _body_limits.read_capped_body(request, max_bytes, detail)
     except _body_limits.BodyTooLargeError as exc:
         raise HTTPException(status_code=413, detail=exc.detail) from None
+    except ClientDisconnect:
+        # #16972: a client hanging up mid-body must not unwind through every
+        # middleware layer into uvicorn's error logger (and a traceback).
+        raise HTTPException(status_code=499, detail="Client disconnected") from None
 
 
 async def _read_internal_json_body(request: Request, *, required: bool = False) -> dict:
