@@ -4507,7 +4507,8 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             "collect(DISTINCT o.id), collect(DISTINCT s.id), "
             "collect(DISTINCT s.name), p.extractedFrom, p.provenanceSource, "
             "collect(DISTINCT src.id), collect(DISTINCT src.url), "
-            "collect(DISTINCT src.urlAliases)",
+            "collect(DISTINCT src.urlAliases), "
+            "collect(DISTINCT src.contentHash)",
             params={"ids": ids}).result_set
     except Exception as e:  # noqa: BLE001, RUF100 — enrichment is best-effort
         return f"{type(e).__name__}: {e}"
@@ -4569,6 +4570,14 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
             _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
             if _val:
                 _ids.append(_val)
+        # The document Source's contentHash is the `doc:<hash16>` identity a
+        # document-mode capture stamps as `session:doc:<hash16>` (sdk.py:83944),
+        # so the same document compares as ONE party across the two strings.
+        if len(row) > 12 and row[12]:
+            for _ch in row[12]:
+                _h = str(_ch or "").strip().casefold()
+                if _h:
+                    _ids.append("doc:" + _h[:16])
         _ids = list(dict.fromkeys(_ids))
         if _ids:
             p["source_identities"] = _ids
@@ -10955,6 +10964,13 @@ def _party_source_identities(row: object) -> set[str]:
         if not text:
             continue
         low = text.casefold()
+        if low.startswith("session:doc:"):
+            # A document-mode capture stamps `session:doc:<contentHash16>`
+            # (sdk.py:83944) — that names the DOCUMENT, not a session, so it is
+            # a party identity; `_enrich_point_priors` resolves the Source's
+            # contentHash to the same `doc:` identity.
+            out.add("doc:" + low.removeprefix("session:doc:"))
+            continue
         if low == "session.md" or low.startswith("session:"):
             continue
         out.add(text)
@@ -10967,19 +10983,19 @@ def _same_origin_source(new_item: object, prior: object, *,
 
     Decision A (#14198) / #14924: one party never replaces another's account.
     When BOTH sides state a party identity, any shared identity (a Source's id,
-    url or alias) is the same origin and a disjoint pair refuses. When only ONE
-    side states one — the normal shape for a graph prior whose document
-    provenance was never recorded — no difference is established and the pair
-    is not refused; only a multi-source batch's both-unstated pair refuses (the
-    fail-safe `connection_dispatch._same_source` applies to its in-batch stamp,
-    where both sides DO state an identity).
+    url or alias) is the same origin and a disjoint pair refuses. A party
+    stated on ONE side only is not proof of sameness — the fail-safe
+    `connection_dispatch._same_source` applies, so it refuses rather than
+    assuming agreement. Only a both-unstated pair is undetermined: it refuses
+    inside a multi-source batch (the batch names more than one party, so the
+    absence is an anchor failure) and is allowed otherwise.
     """
     new_ids = _party_source_identities(new_item)
     old_ids = _party_source_identities(prior)
     if new_ids and old_ids:
         return bool(new_ids & old_ids)
     if new_ids or old_ids:
-        return True
+        return False
     return not multi_source
 
 
@@ -11036,6 +11052,13 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
         return True
     prior_bindings = set(_value_bindings(old))
     if not prior_bindings:
+        return False
+    # A change of the claim's OTHER content is a change, not a restatement of
+    # its value: "room A" → "room B" and "2 dogs" → "2 cats" restate the
+    # prior's number while asserting something different. The boundary's
+    # identity read already owns this judgement; negation/scope is left to the
+    # polarity comparison below ("14 days, not 7 days" is a restatement).
+    if _identity_differences(cand, old) - {"negation", "scope"}:
         return False
     # Negated values are not assertions: "7 days, not 14 days" asserts 7, and
     # "14 days, not 7 days" restates 14 rather than introducing a new value.
@@ -11736,7 +11759,9 @@ def _value_bindings(content: str, *,
     while i < len(seq):
         t = seq[i]
         canon_t = _canon_token(_deaccent(t))
-        if canon_t in _NEGATION_MARKERS or _CLITIC_RE.search(canon_t):
+        is_negator = bool(canon_t in _NEGATION_MARKERS
+                          or _CLITIC_RE.search(t))
+        if is_negator:
             negated = True
         elif t in ("and", "but", "however", "while", "whereas"):
             negated = False
@@ -11802,8 +11827,10 @@ def _value_bindings(content: str, *,
             anchor = t
             # A negator scopes over the next VALUE only: a content word after
             # it ("not late; it is 14 days") ends the scope. "no longer" is
-            # the one multi-word negator and keeps it.
-            if t != "longer":
+            # the one multi-word negator and keeps it, and a negator token
+            # itself never ends its own scope ("never"/"none"/"cannot" are
+            # content words to this tokenizer).
+            if not is_negator and t != "longer":
                 negated = False
         i += 1
     return tuple(out)
@@ -17718,11 +17745,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"point supersedes={ref[:60]!r} repeats prior {old_id[:20]!r} "
                 "— skipped (a repeat is not an explicit reversal)")
             continue
-        _src_new = _party_source_identities(sr.get("source") or "")
-        _src_old = _party_source_identities(prior)
-        if ((_src_new and _src_old and not (_src_new & _src_old)) or (
-                not _src_new and not _src_old
-                and bool(embed_list.get("_multi_source")))):
+        if not _same_origin_source(
+                sr.get("source") or "", prior,
+                multi_source=bool(embed_list.get("_multi_source"))):
+            _src_new = _party_source_identities(sr.get("source") or "")
+            _src_old = _party_source_identities(prior)
             warnings.append(
                 f"point supersedes={ref[:60]!r} is across different sources "
                 f"({sorted(_src_new)} vs {sorted(_src_old)}) — supersession refused "
@@ -17757,11 +17784,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "connection dispatch: a state-change pair repeats the same "
                 "value — skipped (a repeat is not an explicit reversal)")
             continue
-        _osrc = _party_source_identities(_point_source_by_norm.get(_old_c, ""))
-        _nsrc = _party_source_identities(_point_source_by_norm.get(_new_c, ""))
-        if ((_osrc and _nsrc and not (_osrc & _nsrc)) or (
-                not _osrc and not _nsrc
-                and bool(embed_list.get("_multi_source")))):
+        if not _same_origin_source(
+                _point_source_by_norm.get(_new_c, ""),
+                _point_source_by_norm.get(_old_c, ""),
+                multi_source=bool(embed_list.get("_multi_source"))):
+            _osrc = _party_source_identities(_point_source_by_norm.get(_old_c, ""))
+            _nsrc = _party_source_identities(_point_source_by_norm.get(_new_c, ""))
             warnings.append(
                 "connection dispatch: state-change pair across different "
                 f"sources ({sorted(_osrc)} vs {sorted(_nsrc)}) — supersession "

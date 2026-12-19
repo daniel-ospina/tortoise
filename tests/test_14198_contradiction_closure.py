@@ -210,11 +210,29 @@ def test_point_level_supersede_refuses_a_different_document_prior():
     assert {ops[0]["src"], ops[0]["dst"]} == {_pid(REVERSAL), PRIOR_ID}
 
 
-def test_a_document_prior_and_a_session_stamped_candidate_are_not_refused():
-    """A graph prior's document url and a document-mode capture's session stamp
-    (`session:doc:<hash>`) are different namespaces: one stated side against
-    an unstated one establishes no difference, so the UPDATE/supersede is not
-    falsely refused (the #14924 comparison is only between two stated parties)."""
+def test_a_document_mode_capture_of_the_same_document_supersedes():
+    """A document-mode capture stamps `session:doc:<contentHash16>`, which names
+    the DOCUMENT: the prior Source's contentHash resolves to the same `doc:`
+    identity, so the one party's explicit reversal is allowed."""
+    out = _run(
+        {"entities": [], "events": [],
+         "points": [_statement(REVERSAL, source_ref="session:doc:1234abcd",
+                               supersedes=CERT)],
+         "operators": []},
+        search={"points": [{"id": PRIOR_ID, "content": CERT,
+                            "kind": "statement", "when": "2026-01-15",
+                            "source_ref": "https://docs.example/guide",
+                            "source_identities": ["src_abc",
+                                                  "https://docs.example/guide",
+                                                  "doc:1234abcd"]}],
+                "query_coverage": RESOLVED})
+    assert len(out["supersessions"]) == 1, out["supersessions"]
+    assert out["payload"]["operators"] == []
+
+
+def test_a_different_document_capture_cannot_supersede_a_document_prior():
+    """#14924: another document's capture (`session:doc:<other hash>`) states a
+    different document party, so it cannot replace the prior's account."""
     out = _run(
         {"entities": [], "events": [],
          "points": [_statement(REVERSAL, source_ref="session:doc:1234abcd",
@@ -226,8 +244,28 @@ def test_a_document_prior_and_a_session_stamped_candidate_are_not_refused():
                             "source_identities": ["src_abc",
                                                   "https://docs.example/guide"]}],
                 "query_coverage": RESOLVED})
-    assert len(out["supersessions"]) == 1, out["supersessions"]
-    assert out["payload"]["operators"] == []
+    assert out["supersessions"] == [], out["supersessions"]
+    ops = out["payload"]["operators"]
+    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
+
+
+def test_a_session_capture_cannot_supersede_a_document_prior():
+    """#14924 fail-safe: a party stated on ONE side only is not proof of
+    sameness, so an unstated session capture cannot retire a document's claim."""
+    out = _run(
+        {"entities": [], "events": [],
+         "points": [_statement(REVERSAL, source_ref="session:s2",
+                               supersedes=CERT)],
+         "operators": []},
+        search={"points": [{"id": PRIOR_ID, "content": CERT,
+                            "kind": "statement", "when": "2026-01-15",
+                            "source_ref": "https://docs.example/guide",
+                            "source_identities": ["src_abc",
+                                                  "https://docs.example/guide"]}],
+                "query_coverage": RESOLVED})
+    assert out["supersessions"] == [], out["supersessions"]
+    ops = out["payload"]["operators"]
+    assert len(ops) == 1 and ops[0]["op_type"] == "NAND", ops
 
 
 def test_session_stamps_do_not_establish_a_source_difference():
@@ -311,3 +349,42 @@ def test_a_restated_value_beside_a_negated_other_is_still_a_repeat():
     assert v2._repeats_prior_value(
         "The travel booking window is 14 days, not 7 days.",
         "The travel booking window is 14 days.") is True
+
+
+def test_a_negated_value_is_not_asserted_by_a_negator_word():
+    """A negator that is not a stopword (`never`) must not end its own scope:
+    the asserted reading is empty, so the polarity flip is a change."""
+    assert v2._value_bindings(
+        "The limit is never 30 days.", asserted_only=True) == ()
+    assert v2._repeats_prior_value(
+        "The limit is never 30 days.", "The limit is 30 days.") is False
+
+
+@pytest.mark.parametrize(
+    ("candidate", "prior"),
+    [
+        ("Correction: the meeting is at 3pm in room B.",
+         "The meeting is at 3pm in room A."),
+        ("The crate contains 2 cats.", "The crate contains 2 dogs."),
+    ],
+    ids=["room-a-to-b", "2-dogs-to-2-cats"],
+)
+def test_a_change_of_the_non_value_content_is_not_a_repeat(candidate, prior):
+    """The value is restated but the claim's other content changed: a
+    restatement of the number does not make the claim the same."""
+    assert v2._repeats_prior_value(candidate, prior) is False
+
+
+def test_a_one_sided_source_refuses_a_multi_source_update():
+    """The #14924 fail-safe: a stated document party against an unstated
+    candidate refuses the UPDATE — the mirror of connection_dispatch._same_source."""
+    prior = {"id": "pt_1", "content": "The limit is 30 days.",
+             "about_entities": ["limit"], "when": "2026-01-01",
+             "source_ref": "doc-a",
+             "source_identities": ["doc-a", "https://docs.example/a"]}
+    d = v2.classify_consolidation(
+        {"content": "The limit is now 90 days.", "about_entities": ["limit"],
+         "when": "2026-04-01"},
+        [prior], entity_mentions=["limit"], current_date="2026-04-01",
+        multi_source=True)
+    assert d.decision != "UPDATE", d
