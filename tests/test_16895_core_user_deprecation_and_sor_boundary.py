@@ -106,10 +106,11 @@ def test_gtm_pack_triggers_match_sales_cycle_and_sales_motion():
     master = v2.build_master_list()
     pack_kinds = master["pack_kinds"]
     for story in (
-        "The sales cycle slipped a quarter after the procurement review",
-        "The sales motion is not yet standardised across regions",
+        "The sales cycle slipped while the sprint deploy waited",
+        "The sales motion stalled during the sprint deploy review",
     ):
         hit = v2._select_pack_kinds(story, pack_kinds)
+        assert "dev:issue" in hit, (story, list(hit))
         assert {"gtm:deal", "gtm:icp"} <= set(hit), (story, list(hit))
 
 
