@@ -447,8 +447,12 @@ def test_a_negator_scopes_across_the_modifier_to_its_value(candidate, prior):
         ("The limit is 14 days, no wait, 30 days.",
          "The limit is 14 days."),
         ("The limit is 14 days, no cap, 30 days.", "The limit is 14 days."),
+        ("The limit is 14 days - no wait, 30 days.",
+         "The limit is 14 days."),
+        ("The limit is 14 days (see note) - no wait, 30 days.",
+         "The limit is 14 days."),
     ],
-    ids=["no-wait", "no-cap"],
+    ids=["no-wait", "no-cap", "dash", "parens-dash"],
 )
 def test_a_clause_break_ends_the_negation_scope(candidate, prior):
     """A negator in one clause does not swallow the next clause's value, so
@@ -456,9 +460,16 @@ def test_a_clause_break_ends_the_negation_scope(candidate, prior):
     assert v2._repeats_prior_value(candidate, prior) is False
 
 
-def test_a_negator_in_another_clause_leaves_the_value_asserted():
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "There is no change, the window is 30 days.",
+        "There is no change - the window is 30 days.",
+    ],
+    ids=["comma", "dash"],
+)
+def test_a_negator_in_another_clause_leaves_the_value_asserted(candidate):
     """"There is no change, the window is 30 days." restates 30 days — the
     `no` belongs to the other clause, not to the value."""
     assert v2._repeats_prior_value(
-        "There is no change, the window is 30 days.",
-        "The window is 30 days.") is True
+        candidate, "The window is 30 days.") is True
