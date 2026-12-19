@@ -18921,7 +18921,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         "entities": payload_entities, "points": payload_points,
         "events": payload_events, "operators": payload_operators,
         "supersessions": supersessions,
-        "conflicts": payload_conflicts,
+        # #14198: omitted while empty, so a capture with no cross-capture
+        # conflict keeps its payload key set (and bytes) unchanged.
+        **(({"conflicts": payload_conflicts}) if payload_conflicts else {}),
         "telemetry": {
             "extractor": {"version": extractor_version, "mode": "byok",
                           "calibration_version": "v2"},
