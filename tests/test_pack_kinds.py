@@ -19,6 +19,7 @@ import pytest  # noqa: I001
 from tortoise.pack_registry import (
     CANONICAL_EVENT_KINDS,
     CANONICAL_OBJECT_KINDS,
+    CORE_ADDITIONAL_OBJECT_KINDS,
     CORE_KINDS,
     PackManifest,
     PackRegistry,
@@ -1057,7 +1058,7 @@ class TestV3BackwardCompatibility:
         """§6.2a regression: the CURRENT registry packs (v2) load unchanged."""
         registry = PackRegistry(REPO_PACKS_DIR)
         loaded = registry.load_all()
-        assert loaded == 7  # dev, marketing, product-strategy, project-management, agent-ops (#1933), venture (#2725), portfolio (#9663)
+        assert loaded == 9  # dev, marketing, product-strategy, project-management, agent-ops (#1933), venture (#2725), portfolio (#9663), finance + gtm (#16871)
         assert not registry.errors, f"v2 packs must load clean: {registry.errors}"
 
 
@@ -1491,9 +1492,16 @@ class TestCanonicalObjectKindAlignment:
         """
         from tortoise.extractor import _OBJECT_KIND_VOCAB
 
-        canonical_lower = {k.lower() for k in CANONICAL_OBJECT_KINDS}
-        assert canonical_lower >= _OBJECT_KIND_VOCAB
-        assert canonical_lower - _OBJECT_KIND_VOCAB == {
+        # #16871: the core Object vocabulary includes the additional
+        # core:objectTypes concepts (`budget`, `risk`), which the legacy
+        # subset now admits too; the documented gap stays the four
+        # commitment-state kinds.
+        core_lower = {
+            k.lower()
+            for k in (CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS)
+        }
+        assert core_lower >= _OBJECT_KIND_VOCAB
+        assert core_lower - _OBJECT_KIND_VOCAB == {
             "strategy", "plan", "goal", "target",
         }
 

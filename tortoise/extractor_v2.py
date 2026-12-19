@@ -1264,6 +1264,11 @@ def master_kind_forms(master: dict) -> set[str]:
                     kinds.add(f"{ns}:{kind.lower()}")
             else:
                 kinds.add(key.lower())
+    # #16871: core:risk is a governed core:objectTypes concept (like
+    # core:budget, which `_object_kind_forms` admits separately) — it belongs
+    # to the closed core vocabulary even though it is not a §5 canonical tuple
+    # member; keep the minted-kind gate aligned with the classifier index.
+    kinds |= {"risk", "core:risk"}
     return kinds
 
 
@@ -1359,6 +1364,22 @@ _PACK_TRIGGERS = {
     # matches).
     "portfolio:": ("portfolio", "investment mandate", "investment policy",
                    "investment guidelines"),
+    # #16871: the composable finance and gtm packs carry trigger entries so
+    # compact-mode story selection gates them like every other shipped pack
+    # instead of injecting them whole into every prompt (the fail-open fallback).
+    # These are matched as SUBSTRINGS (`t in story`), so the same invariant the
+    # `portfolio:` row documents holds here: no bare generic word. `margin`
+    # matched "marginal", `deal` matched "ideal", `pipeline` matched every CI/CD
+    # story, `quota` matched "quotation", `sales` matched "wholesale", and
+    # `forecast` matched a weather forecast — each selected finance/gtm ALONE
+    # and suppressed the all-packs fallback, dropping every other pack's kinds.
+    "finance:": ("finance", "financial", "revenue", "revenue stream", "invoice",
+                 "gross margin", "profit margin", "operating margin",
+                 "cash flow", "revenue forecast", "financial forecast",
+                 "cash flow forecast", "pricing strategy", "pricing model"),
+    "gtm:": ("go-to-market", "go to market", "gtm", "sales deal",
+              "sales pipeline", "sales quota", "sales team", "sales call",
+              "win rate", "ideal customer profile", "commercial deal"),
     "agent-ops:": ("standard operating", "protocol", "token acknowledgement",
                     "destructive action", "policy", "standing rule"),
     # NOTE (#2031): the legacy "epistemic-team:" entry was removed — it
@@ -2004,8 +2025,29 @@ def _render_master_compact(master: dict, story: str | None,
     g = master.get("memory_granularity") or {}
     if story:
         low = story.lower()
-        sub = {k: v for k, v in g.items()
-               if any(t in low for t in _PACK_TRIGGERS.get("dev:", ()) + _PACK_TRIGGERS.get("product-strategy:", ()))}
+        # Select granularity by the SAME namespace resolution that selects pack
+        # kinds, instead of a hardcoded dev/product-strategy pair: the old pair
+        # meant a finance-only or gtm-only story rendered no granularity block,
+        # while any dev/product-strategy mention pulled in EVERY pack's rows
+        # (#16871). Mirror `_select_pack_kinds`: honour the installed-namespace
+        # gate, include closure partners, and fall back to all rows when no
+        # offerable namespace matched (that call then returns all pack kinds);
+        # trigger-less namespaces are always selected.
+        installed_ns = _installed_pack_ns(master)
+        matched = {ns for ns, triggers in _PACK_TRIGGERS.items()
+                   if any(t in low for t in triggers)}
+        offerable = set(_PACK_TRIGGERS if installed_ns is None else installed_ns)
+        matched_offerable = matched & offerable
+        selected_namespaces = {f"{k.split(':', 1)[0]}:" for k in selected}
+        triggerless_ns = {
+            ns for ns in selected_namespaces if _PACK_TRIGGERS.get(ns) is None}
+        if matched_offerable or triggerless_ns:
+            selected_ns = matched_offerable | selected_namespaces
+            sub = {k: v for k, v in g.items()
+                   if _PACK_TRIGGERS.get(f"{k}:") is None
+                   or f"{k}:" in selected_ns}
+        else:
+            sub = dict(g)
         if sub:
             lines.append(_group("MEMORY GRANULARITY", sub))
     return _compact_guarantee_tail(master, lines)
@@ -14823,9 +14865,16 @@ def _object_kind_forms(master: dict) -> set[str]:
     forms = master_kind_forms(master)
     # Phase 3 (#15783): core:budget is a governed Core Type Scheme object concept
     # and is always writable alongside core §5 kinds (core:spec lives in
-    # core:documentGenres rather than core:objectTypes).
-    forms |= {"budget", "core:budget"}
+    # core:documentGenres rather than core:objectTypes). #16871 promoted
+    # `core:risk` the same way, with `dev:risk` as its backward-compatible read
+    # alias, so both spellings are writable alongside core:budget.
+    forms |= {"budget", "core:budget", "risk", "core:risk"}
     gate = _installed_pack_ns(master)
+    # `dev:risk` is a RETIRED pack spelling; only admit it where the dev pack
+    # is installed (or the gate is ungated), else the S5 write gate would admit
+    # a `dev:` form on a graph whose gate excludes `dev:` (#5163 scope).
+    if gate is None or "dev:" in gate:
+        forms.add("dev:risk")
     pack_forms = _PACK_OBJECT_FORMS.get(gate)
     if pack_forms is None:
         pack_forms = set()

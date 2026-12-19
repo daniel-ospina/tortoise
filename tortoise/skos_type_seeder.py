@@ -97,6 +97,8 @@ SCHEME_SPECS: tuple[tuple[str, str, str, str], ...] = (
 _SHIPPED_PACK_NAMESPACES: frozenset[str] = frozenset({
     "agent-ops",
     "dev",
+    "finance",
+    "gtm",
     "portfolio",
     "marketing",
     "product-strategy",
@@ -124,6 +126,7 @@ _SCHEME_FOR_CORE_PARENT_NAME: dict[str, str] = {
     "agreement": CORE_OBJECT_TYPES_SCHEME,
     "standard": CORE_OBJECT_TYPES_SCHEME,
     "rule": CORE_OBJECT_TYPES_SCHEME,
+    "risk": CORE_OBJECT_TYPES_SCHEME,
     "budget": CORE_OBJECT_TYPES_SCHEME,
     "indicator": CORE_OBJECT_TYPES_SCHEME,
     "target": CORE_OBJECT_TYPES_SCHEME,
@@ -167,12 +170,14 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     "dev:technicalDebt": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
     "product-strategy:customerProblem": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
     "dev:incident": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
-    "dev:risk": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     # Ruling 2: feature/requirement detached to Object; condition -> requirement;
     # core:rule lives directly under core:Object (linked RELATED <-> core:standard, #14936)
     "product-strategy:feature": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "product-strategy:requirement": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "venture:condition": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:requirement"),
+    # #16871: composable gtm pack; its ideal customer profile narrows the
+    # product-strategy customer segment concept.
+    "gtm:icp": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:customerSegment"),
     # Ruling 3: customer/competitor moved to core:subjectTypes under core:Subject
     "product-strategy:customer": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
     "product-strategy:competitor": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
@@ -369,6 +374,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         CANONICAL_DOCUMENT_KINDS,
         CANONICAL_EVENT_KINDS,
         CANONICAL_OBJECT_KINDS,
+        CORE_ADDITIONAL_OBJECT_KINDS,
         CORE_SUBCLASSES,
     )
     from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
@@ -400,7 +406,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         )
 
     # 2. core:objectTypes
-    core_object_kinds = set(CANONICAL_OBJECT_KINDS) | {"budget"}
+    core_object_kinds = set(CANONICAL_OBJECT_KINDS) | set(CORE_ADDITIONAL_OBJECT_KINDS)
     core_obj_altitudes: dict[str, str] = {
         "goal": "spine",
         "strategy": "spine",
@@ -409,6 +415,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         "indicator": "spine",
         "target": "spine",
         "rule": "spine",
+        "risk": "ops",
         "standard": "spine",
         "agreement": "spine",
         "budget": "spine",
@@ -423,6 +430,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     core_obj_alts: dict[str, tuple[str, ...]] = {
         "budget": ("budget", "spending envelope", "budget envelope", "cost budget"),
         "other": ("other", "Other"),
+        "risk": ("risk", "dev:risk", "threat", "hazard"),
         "rule": (
             "rule",
             "agent-ops:rule",
@@ -445,6 +453,11 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
             "An atomic, durable operational directive or invariant governing how "
             "people, teams, or systems act (distinct from core:standard). "
             "Encompasses principles and actionable policy clauses."
+        ),
+        "risk": (
+            "An identified hazard or exposure that has not yet become an incident; "
+            "a managed risk carries likelihood as its confidence and links to the "
+            "requirement, goal, or component it threatens."
         ),
         "standard": "A formalized consensus specification or benchmark (distinct from core:rule).",
         "tag": "Retired legacy object tag kind (deprecated in Phase 3).",
@@ -1469,6 +1482,29 @@ def journal_needs_shipped_type_schemes(events: list[dict[str, Any]] | tuple[dict
     return False
 
 
+#: Shipped concepts a later vocabulary ruling RETIRED, with their replacement.
+#: Kept out of `build_type_scheme_seed_events` because a `ConceptSuperseded`
+#: event in the seed list would force `apply_skos_seed_events` off the batched
+#: three-event-type path (#13722 budget); `seed_type_schemes_to_store` applies
+#: these alongside the seed on the projection/journal path, and the record
+#: migration retires the stored row for existing Postgres tenants (#16871).
+_RETIRED_SHIPPED_CONCEPTS: tuple[tuple[str, str, str], ...] = (
+    ("dev:risk", "core:risk", CORE_OBJECT_TYPES_SCHEME),
+)
+
+
+def retired_shipped_concept_events() -> list[dict[str, Any]]:
+    """Idempotent ``ConceptSuperseded`` events for retired shipped concepts."""
+    return [
+        {
+            "type": "ConceptSuperseded",
+            "id": deterministic_concept_id(scheme, old),
+            "superseded_by": deterministic_concept_id(scheme, new),
+        }
+        for old, new, scheme in _RETIRED_SHIPPED_CONCEPTS
+    ]
+
+
 #: Guard for the seed-state set AND the per-tenant lock registry below.
 #: ⛔ NEVER held across DB I/O (#13722 Fix 1): the old process-global lock was
 #: held for the whole seed (~500 round trips) so every tenant waiting on ANY
@@ -1880,15 +1916,20 @@ def seed_type_schemes_to_store(
     events = build_type_scheme_seed_events(
         packs, include_packs=include_packs, apply_shipped_rulings=apply_shipped_rulings,
     )
+    retirements = retired_shipped_concept_events()
     applied = 0
     backfilled_relations = 0
     if journal is not None:
         for ev in events:
             journal.append(ev)
+        for ev in retirements:
+            journal.append(ev)
     if projection is not None:
         for ev in events:
             projection.apply(ev)
             applied += 1
+        for ev in retirements:
+            projection.apply(ev)
     if record_conn is not None:
         from tortoise.live_write import replay_seed_events
 
@@ -2099,6 +2140,114 @@ def seed_quiet_record_tenants(
     return summary
 
 
+@lru_cache(maxsize=1)
+def _shipped_graph_expectations() -> tuple[
+        frozenset[str], dict[str, tuple[Any, ...]], frozenset[tuple[str, str, str]]]:
+    """Expected shipped schemes/concepts/links for the graph content probe."""
+    schemes: set[str] = set()
+    concepts: dict[str, tuple[Any, ...]] = {}
+    links: set[tuple[str, str, str]] = set()
+    for ev in _default_type_scheme_seed_events():
+        t = ev.get("type")
+        if t == "ConceptSchemeUpserted":
+            schemes.add(str(ev.get("id")))
+        elif t == "ConceptCreated":
+            concepts[str(ev.get("id"))] = (
+                ev.get("scheme_id"),
+                ev.get("slug"),
+                ev.get("pref_label"),
+                tuple(str(a) for a in (ev.get("alt_labels") or ())),
+                ev.get("status") or "live",
+                ev.get("origin"),
+                ev.get("pack_id"),
+                ev.get("definition"),
+                ev.get("scope_note"),
+            )
+        elif t == "ConceptLinked":
+            links.add((
+                str(ev.get("src_id")),
+                str(ev.get("rel_type")),
+                str(ev.get("tgt_id")),
+            ))
+    return frozenset(schemes), concepts, frozenset(links)
+
+
+def _graph_vocabulary_present(projection: Any, graph: Any) -> bool:
+    """Is *graph* already carrying the current shipped SKOS vocabulary?
+
+    A content probe over the shipped ids/links plus the retired-concept status
+    (the graph counterpart of `_record_vocabulary_present`), so an upgraded
+    graph is re-seeded when core:risk / the new packs are missing or the
+    retired dev:risk Concept is still live (#16871).
+    """
+    exec_fn = getattr(projection, "_exec_skos_cypher", None)
+
+    def _run(cypher: str, params: dict[str, Any]) -> list[Any]:
+        if exec_fn is not None:
+            res = exec_fn(graph, cypher, params)
+        else:
+            res = graph.ro_query(cypher, params=params)
+        return list(getattr(res, "result_set", None) or ())
+
+    exp_schemes, exp_concepts, exp_links = _shipped_graph_expectations()
+    concept_ids = sorted(exp_concepts)
+    try:
+        scheme_rows = _run(
+            "MATCH (cs:ConceptScheme) WHERE cs.id IN $ids RETURN cs.id",
+            {"ids": sorted(exp_schemes)},
+        )
+        if {str(r[0]) for r in scheme_rows} != exp_schemes:
+            return False
+        concept_rows = _run(
+            "MATCH (c:Concept) WHERE c.id IN $ids RETURN c.id, c.schemeId, "
+            "c.slug, c.prefLabel, c.altLabels, c.status, c.origin, c.packId, "
+            "c.definition, c.scopeNote",
+            {"ids": concept_ids},
+        )
+        seen: set[str] = set()
+        for r in concept_rows:
+            cid = str(r[0])
+            seen.add(cid)
+            expected = exp_concepts.get(cid)
+            if expected is None:
+                continue
+            actual = (
+                r[1], r[2], r[3],
+                tuple(str(a) for a in (r[4] or ())),
+                r[5], r[6], r[7], r[8], r[9],
+            )
+            if actual != expected:
+                return False
+        if seen != set(concept_ids):
+            return False
+        link_rows = _run(
+            "MATCH (a:Concept)-[r]->(b:Concept) "
+            "WHERE a.id IN $ids AND b.id IN $ids "
+            "AND type(r) IN ['BROADER','RELATED','EXACT_MATCH'] "
+            "RETURN a.id, type(r), b.id",
+            {"ids": concept_ids},
+        )
+        if {(str(r[0]), str(r[1]), str(r[2])) for r in link_rows} != set(exp_links):
+            return False
+        retired = retired_shipped_concept_events()
+        if retired:
+            old_ids = [ev["id"] for ev in retired]
+            ret_rows = _run(
+                "MATCH (c:Concept) WHERE c.id IN $ids "
+                "RETURN c.id, c.status, c.supersededBy",
+                {"ids": old_ids},
+            )
+            by_id = {ev["id"]: ev for ev in retired}
+            for r in ret_rows:
+                ev = by_id.get(str(r[0]))
+                if ev is not None and (
+                    r[1] != "superseded" or r[2] != ev["superseded_by"]):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001, RUF100 — unknown shape reads as stale
+        return False
+
+
 def ensure_graph_type_schemes_seeded(
     projection: Any, *, only_if_entities: bool = False,
 ) -> int:
@@ -2108,27 +2257,20 @@ def ensure_graph_type_schemes_seeded(
     graph = getattr(projection, "g", None)
     if graph is None:
         return 0
+    if _graph_vocabulary_present(projection, graph):
+        return 0
     exec_fn = getattr(projection, "_exec_skos_cypher", None)
-    if exec_fn is not None:
-        res = exec_fn(
+    if only_if_entities and exec_fn is not None:
+        ent_res = exec_fn(
             graph,
-            "MATCH (cs:ConceptScheme {id: $id}) RETURN count(cs)",
-            {"id": SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]},
+            "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
+            "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
+            "RETURN count(n) LIMIT 1",
+            {},
         )
-        rows = getattr(res, "result_set", None) or ()
-        if rows and rows[0] and int(rows[0][0] or 0) > 0:
+        ent_rows = getattr(ent_res, "result_set", None) or ()
+        if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
             return 0
-        if only_if_entities:
-            ent_res = exec_fn(
-                graph,
-                "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
-                "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
-                "RETURN count(n) LIMIT 1",
-                {},
-            )
-            ent_rows = getattr(ent_res, "result_set", None) or ()
-            if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
-                return 0
     summary = seed_type_schemes_to_store(projection=projection)
     with contextlib.suppress(Exception):
         projection._type_schemes_seeded = True

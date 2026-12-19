@@ -221,7 +221,7 @@ class TestCompileValueBriefGating:
         # chain, and `agent-ops:ruleRevised` still reaches the classifier index.
         assert _brief_namespaces(brief) == {
             DEV, MARKETING, "product-strategy", "pm", "venture",
-            "portfolio",
+            "portfolio", "finance", "gtm",
         }, "the default brief must still compile the whole catalog"
 
     def test_explicit_none_is_byte_identical_to_the_default(self):
@@ -247,6 +247,7 @@ class TestCompileValueBriefGating:
         empty_gate = compile_value_brief(installed_namespaces=frozenset())
         assert _brief_namespaces(default) == {
             DEV, MARKETING, "product-strategy", "pm", "venture", "portfolio",
+            "finance", "gtm",
         }, ("fixture: the ungated brief must be non-trivially populated "
             "(#14936: `agent-ops` mints no brief key — see the sibling test)")
         assert _brief_namespaces(empty_gate) == set(), \
@@ -559,7 +560,10 @@ class TestPackKindDerivationFromBrief:
         a SET equality, so an addition and a removal each red it.
         """
         core_keys = {k for k in compile_value_brief() if k.startswith("core:")}
-        assert core_keys == set(CORE_OBJECT_KEYS), \
+        # #16871: core:risk is an additional core:objectTypes concept (like
+        # core:budget) — it belongs to the brief's core vocabulary even though it
+        # is not one of §5's canonical CORE_OBJECT_KEYS.
+        assert core_keys == set(CORE_OBJECT_KEYS) | {"core:risk", "core:budget"}, \
             "the brief's core keys and the canonical object kinds drifted"
 
 

@@ -103,6 +103,7 @@ def _collect_known_kinds() -> list[str]:
             PackRegistry,
             CANONICAL_POINT_KINDS,
             CANONICAL_OBJECT_KINDS,
+            CORE_ADDITIONAL_OBJECT_KINDS,
         )
         from .pack_registry import default_packs_dir
         packs_dir = default_packs_dir()
@@ -112,6 +113,7 @@ def _collect_known_kinds() -> list[str]:
         # Canonical base vocabulary (what CAN exist by default)
         kinds.extend(sorted(CANONICAL_POINT_KINDS))
         kinds.extend(sorted(CANONICAL_OBJECT_KINDS))
+        kinds.extend(sorted(CORE_ADDITIONAL_OBJECT_KINDS))
         # Pack kinds
         all_kinds = registry.list_all_kinds()
         for kind_field in ("pointKinds", "objectKinds"):

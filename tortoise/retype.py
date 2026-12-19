@@ -134,7 +134,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from tortoise.commit_schema import CORE_POINT_KINDS, EVENT_KINDS
-from tortoise.pack_registry import CANONICAL_OBJECT_KINDS
+from tortoise.pack_registry import (
+    CANONICAL_OBJECT_KINDS,
+    CORE_ADDITIONAL_OBJECT_KINDS,
+)
 from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
 #: The four labels a curated ``:Point`` may legitimately become. ``:Subject`` is
@@ -469,7 +472,7 @@ def kind_vocab(
     """
     vocab: dict[str, frozenset[str]] = {
         "Point": frozenset(CORE_POINT_KINDS),
-        "Object": frozenset(CANONICAL_OBJECT_KINDS),
+        "Object": frozenset(CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS),
         "Subject": _subject_kind_vocab(),
         "Event": frozenset(EVENT_KINDS),
     }

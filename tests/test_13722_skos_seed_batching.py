@@ -4,7 +4,7 @@ Behavioural coverage against a real Postgres (``TEST_RECORD_DB_URI``), kept to
 coarse outputs rather than statement shapes:
 
 1. A fresh seed issues a bounded number of round trips (<= 25 vs ~501 before)
-   and produces the exact shipped vocabulary (6 schemes, 170 concepts, 149 SKOS
+   and produces the exact shipped vocabulary (6 schemes, 174 concepts, 153 SKOS
    links), idempotently.  The ``behavior = '{}'`` upsert guard is preserved.
 2. A restart (empty in-memory seeded cache) probes the DB once and marks the
    tenant seeded without re-seeding; the next write stays <= 20 statements.
@@ -167,11 +167,11 @@ def test_fresh_seed_round_trip_budget_parity_and_idempotence() -> None:
         assert summary is not None
         assert len(conn.statements) <= 25, (
             f"fresh seed executed {len(conn.statements)} statements — expected <=25")
-        assert summary["schemes"] == 6 and summary["concepts"] == 170
-        assert summary["links"] == 149, summary
+        assert summary["schemes"] == 6 and summary["concepts"] == 174
+        assert summary["links"] == 153, summary
         app.commit()
 
-        assert _vocab_counts(admin, org, graph) == (6, 170, 149)
+        assert _vocab_counts(admin, org, graph) == (6, 174, 153)
         # Spot-check link semantics (not just row count): a known RELATED edge.
         with admin.cursor() as cur:
             cur.execute(
@@ -197,8 +197,8 @@ def test_fresh_seed_round_trip_budget_parity_and_idempotence() -> None:
         reseed = seed_type_schemes_to_store(
             record_conn=reseed_conn, org_id=org, graph_id=graph)
         app.commit()
-        assert reseed["applied"] == 325
-        assert _vocab_counts(admin, org, graph) == (6, 170, 149)
+        assert reseed["applied"] == 333
+        assert _vocab_counts(admin, org, graph) == (6, 174, 153)
         with admin.cursor() as cur:
             cur.execute(
                 "SELECT behavior->>'marker' FROM public.concept "
@@ -227,7 +227,7 @@ def test_restart_probes_db_and_does_not_reseed(monkeypatch) -> None:
         wrapped = _CountingConnection(app)
         seeder.ensure_record_type_schemes_seeded(wrapped, org_id=org, graph_id=graph)
         app.commit()
-        assert _vocab_counts(admin, org, graph) == (6, 170, 149)
+        assert _vocab_counts(admin, org, graph) == (6, 174, 153)
 
         # Simulate a process restart: the in-memory cache is gone.
         seeder._SEEDED_RECORD_TENANTS.clear()
@@ -289,7 +289,7 @@ def test_probe_reseeds_when_stored_shipped_vocabulary_is_stale() -> None:
         summary = seeder.ensure_record_type_schemes_seeded(
             app, org_id=org, graph_id=graph)
         app.commit()
-        assert summary is not None and summary["concepts"] == 170
+        assert summary is not None and summary["concepts"] == 174
         with admin.cursor() as cur:
             cur.execute(
                 "SELECT pref_label FROM public.concept "
@@ -366,14 +366,14 @@ def test_blocking_one_tenant_seed_does_not_stall_another() -> None:
         elapsed_b = time.monotonic() - t0
         assert write_b.applied
         assert elapsed_b < 5.0, f"tenant B write stalled {elapsed_b:.2f}s behind A"
-        assert _vocab_counts(admin, org_b, graph_b) == (6, 170, 149)
+        assert _vocab_counts(admin, org_b, graph_b) == (6, 174, 153)
         assert thread_a.is_alive(), "tenant A's seed should still be blocked"
 
         block.rollback()
         thread_a.join(timeout=15)
         assert not thread_a.is_alive()
         assert result_a and result_a[0] is not None
-        assert _vocab_counts(admin, org_a, graph_a) == (6, 170, 149)
+        assert _vocab_counts(admin, org_a, graph_a) == (6, 174, 153)
     finally:
         if block is not None:
             with contextlib.suppress(Exception):
@@ -438,7 +438,7 @@ def test_concurrent_same_graph_writers_serialize_positions() -> None:
         assert all(applied for _f, _l, applied in outcomes), outcomes
         positions = sorted(outcomes)
         assert [(first, last) for first, last, _ in positions] == [(1, 1), (2, 2)], outcomes
-        assert _vocab_counts(admin, org, graph) == (6, 170, 149)
+        assert _vocab_counts(admin, org, graph) == (6, 174, 153)
         with admin.cursor() as cur:
             cur.execute(
                 "SELECT seq FROM public.journal_event WHERE org_id=%s AND graph_id=%s "

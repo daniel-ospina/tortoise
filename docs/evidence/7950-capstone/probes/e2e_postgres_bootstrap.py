@@ -231,6 +231,7 @@ MIGRATIONS = [
     "20261218000000_record_source_stub_completion.sql",
     "20261218000100_record_capture_intake.sql",
     "20261219000000_record_journal_session_lifecycle_index.sql",
+    "20261219010000_record_skos_legacy_kind_map_16871.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

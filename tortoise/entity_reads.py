@@ -244,11 +244,11 @@ def list_layer(
         # answered `200 count: 0, truncated: false` for the spelling that
         # happened not to be the stored one — the "byte-identical to *this graph
         # names no such thing*" page this read exists not to produce, and it was
-        # a spelling the route's own refusal list recommends. The set is exactly
-        # {bare, core:bare} for a `core:`-namespaced kind and its bare form; an
-        # ARBITRARY namespace stays exact, because `kind_equivalents` folds ONLY
-        # the repo's `core:` namespace — `zzz:goal` names one value and must not
-        # pull in the bare `goal` rows.
+        # a spelling the route's own refusal list recommends. The set is
+        # {bare, core:bare} for a `core:`-namespaced kind and its bare form, plus
+        # any RETIRED spelling declared in `LEGACY_KIND_ALIASES` (#16871 — e.g.
+        # `dev:risk` for `core:risk`); any other arbitrary namespace stays exact
+        # — `zzz:goal` names one value and must not pull in the bare `goal` rows.
         # ⛔ `kind_is_known` appears nowhere in this rule: it is a boolean
         # VALIDATOR (reached on a create through the warn-not-block
         # `kind_other_layer` advisory, and none of those calls raises or
@@ -260,7 +260,10 @@ def list_layer(
         kcids: list[str] = []
         if kind not in NIL_KINDS:
             from tortoise.concept_cache import ConceptCache
-            from tortoise.skos_kind_resolver import resolve_kind_concept_id
+            from tortoise.skos_kind_resolver import (
+                legacy_alias_concept_ids,
+                resolve_kind_concept_id,
+            )
 
             _cc = None
             try:
@@ -286,6 +289,12 @@ def list_layer(
                     kcids = sorted(_cc.read_filter_concepts(_cid) or (_cid,))
                 else:
                     kcids = [_cid]
+            # #16871: pre-promotion rows keep their retired Concept's id (e.g.
+            # old dev:risk); include those ids so a kind filter finds them.
+            for alias_cid in legacy_alias_concept_ids(
+                    kind, table=_table_map.get(label)):
+                if alias_cid not in kcids:
+                    kcids.append(alias_cid)
         kcid_prop = "genreConceptId" if kind_prop == "documentKind" else "kindConceptId"
         if kcids:
             conditions.append(f"(n.{kind_prop} IN $kinds OR n.{kcid_prop} IN $kcids)")
@@ -414,24 +423,31 @@ def list_layer(
 
 
 def kind_equivalents(kind: str) -> list[str]:
-    """The spellings that NAME THE SAME KIND as ``kind`` — ``[bare, core:bare]``.
+    """The spellings that NAME THE SAME KIND as ``kind`` on the read path.
 
-    Deliberately NOT a namespace-stripping generalisation: an arbitrary namespace
-    (``zzz:goal``) is its own vocabulary item, so it answers only itself, while
-    the repo's ``core:`` namespace and the bare form are two spellings of one
-    value (``kind_layers.declares_subject`` states the same equivalence for the
-    binder). ``NIL_KINDS`` is its own pair for the same reason.
+    The base rule is ``[bare, core:bare]`` — deliberately NOT a namespace-stripping
+    generalisation: an arbitrary namespace (``zzz:goal``) is its own vocabulary
+    item, so it answers only itself, while the repo's ``core:`` namespace and the
+    bare form are two spellings of one value (``kind_layers.declares_subject``
+    states the same equivalence for the binder). ``NIL_KINDS`` is its own pair.
+
+    #16871: a RETIRED spelling declared in ``pack_registry.LEGACY_KIND_ALIASES``
+    (e.g. ``dev:risk`` for ``core:risk``, ``agent-ops:rule`` for ``core:rule``) is
+    also an equivalence member — stored rows carry those spellings verbatim.
     """
     from tortoise.kind_layers import NIL_KINDS
 
     if kind in NIL_KINDS:
         return sorted(NIL_KINDS)
+    from tortoise.skos_kind_resolver import legacy_equivalence_spellings
+
+    equivalents = set(legacy_equivalence_spellings(kind))
     namespace, sep, bare = kind.partition(":")
     if not sep:
-        return [kind, f"core:{kind}"]
-    if namespace == "core":
-        return [kind, bare]
-    return [kind]
+        equivalents |= {kind, f"core:{kind}"}
+    elif namespace == "core":
+        equivalents |= {kind, bare}
+    return sorted(equivalents)
 
 
 def layer_kind_values(proj: Any, label: str) -> frozenset[str]:

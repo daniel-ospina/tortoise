@@ -58,6 +58,7 @@ ontology:
     scheme: core:objectTypes
     schemeRole: kind
     prefLabel: Keyword
+    definition: A search term or phrase a campaign targets or tracks
     broader:
     - core:Object
     behavior:
@@ -66,6 +67,7 @@ ontology:
     scheme: core:objectTypes
     schemeRole: kind
     prefLabel: Competitor Content
+    definition: Content published by a competitor that a campaign tracks or responds to
     broader:
     - core:Object
     behavior:

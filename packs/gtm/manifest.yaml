@@ -1,0 +1,66 @@
+# Unified SKOS Concept Manifest — Go-to-Market (`gtm`)
+# Composable domain pack for commercial deals and ideal customer profiles.
+
+namespace: gtm
+name: Go-to-Market
+version: 0.1.0
+tier: free
+description: Go-to-market concepts — commercial deals and ideal customer profiles.
+ontology:
+  extends: core
+  concepts:
+  - slug: gtm:deal
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Deal
+    altLabels:
+    - sales deal
+    - opportunity
+    - commercial agreement
+    definition: A commercial agreement in negotiation or in force that binds a customer, the selling organization,
+      a product or offer, and the commitments exchanged between them.
+    scopeNote: Use for a commercial agreement with a customer; a general or non-commercial agreement
+      stays core:agreement.
+    broader:
+    - core:agreement
+    behavior:
+      altitude: spine
+      nearMisses:
+      - agreement
+  - slug: gtm:icp
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Ideal Customer Profile
+    altLabels:
+    - ICP
+    - ideal customer segment
+    - ideal buyer profile
+    definition: A description of the customer segment a product or offer is best suited to serve, combining
+      shared needs, characteristics, and buying conditions.
+    scopeNote: The profile of the customers a product or offer is best suited for; a general market
+      grouping stays product-strategy:customerSegment.
+    broader:
+    - product-strategy:customerSegment
+    behavior:
+      altitude: spine
+      nearMisses:
+      - customerSegment
+      - market
+  relations:
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: gtm:deal
+    toKind: product-strategy:customerSegment
+    cardinality: many_to_many
+  memory_granularity: 'Durable: commercial deal terms, the customer and offer a deal binds, and the
+    profile of customers the offers target. Ephemeral: meeting scheduling, call notes, and pipeline mechanics.'
+extraction:
+  active: true
+  sourceTypes:
+  - conversation
+  - document
+connectors: []
+tools: []
+depends_on:
+- product-strategy

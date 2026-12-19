@@ -1184,3 +1184,545 @@ def promote_decision_option(sdk, decision_id: str, option_id: str | None = None,
         "selection_result": link_res,
         "created_nodes": created_nodes,
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# #16869 — Track C1: Orthogonal `enforcement` level (`hard` / `soft`) on
+# governance kinds + deterministic pre-ranking feasibility gate.
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: Governance kinds that commonly carry ``enforcement: "hard" | "soft"``.
+#: Any entity explicitly setting ``enforcement`` in its properties is also
+#: honoured; omitting ``enforcement`` defaults to ``"soft"`` everywhere for
+#: 100% backward compatibility.
+GOVERNANCE_KINDS: frozenset[str] = frozenset({
+    "rule",
+    "core:rule",
+    "standard",
+    "core:standard",
+    "agreement",
+    "core:agreement",
+    "requirement",
+    "product-strategy:requirement",
+})
+
+ENFORCEMENT_LEVELS: frozenset[str] = frozenset({"hard", "soft"})
+DEFAULT_ENFORCEMENT_LEVEL: str = "soft"
+WAIVER_LABELS: frozenset[str] = frozenset({"approvedBy", "waivedBy"})
+
+
+def normalize_enforcement(value, *, door: str = "write") -> str:
+    """Validate and normalize an explicit ``enforcement`` value to ``'hard'`` or ``'soft'``."""
+    if not isinstance(value, str):
+        raise ValueError(
+            f"{door}: enforcement must be 'hard' or 'soft', got {value!r}"
+        )
+    normalized = value.strip().lower()
+    if normalized not in ENFORCEMENT_LEVELS:
+        raise ValueError(
+            f"{door}: enforcement must be 'hard' or 'soft', got {value!r}"
+        )
+    return normalized
+
+
+def effective_enforcement(props: dict | None) -> str:
+    """Return ``'hard'`` when *props* declares hard enforcement, else ``'soft'``."""
+    if not isinstance(props, dict):
+        return DEFAULT_ENFORCEMENT_LEVEL
+    raw = props.get("enforcement")
+    if isinstance(raw, str) and raw.strip().lower() == "hard":
+        return "hard"
+    return DEFAULT_ENFORCEMENT_LEVEL
+
+
+def is_live_waiver_node(props: dict | None) -> bool:
+    """Return True iff *props* represents a live (non-draft, non-terminal) node."""
+    if not isinstance(props, dict):
+        return False
+    from .live import is_terminal_status
+
+    status = props.get("status")
+    if isinstance(status, str) and status.strip().lower() == "draft":
+        return False
+    return not is_terminal_status(
+        status,
+        bool(props.get("outdated")),
+        is_closed=bool(props.get("isClosed")),
+        stage_slot=props.get("pipelineSlot"),
+    )
+
+
+def is_live_constraint_node(props: dict | None) -> bool:
+    """Return True iff *props* is a live node with ``enforcement == 'hard'``."""
+    return effective_enforcement(props) == "hard" and is_live_waiver_node(props)
+
+
+def constraint_display_kind(props: dict | None, label: str | None = None) -> str:
+    """Return the most specific ontology kind string for a constraint node."""
+    if isinstance(props, dict):
+        for key in ("objectKind", "subjectKind", "eventKind", "pointKind"):
+            val = props.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    if isinstance(label, str) and label.strip():
+        return label.strip()
+    return "entity"
+
+
+def constraint_display_name(props: dict | None, fallback_id: str) -> str:
+    """Return a concise human-readable label for a constraint node."""
+    if isinstance(props, dict):
+        for key in ("name", "content"):
+            val = props.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return fallback_id
+
+
+def _waived_targets_from_impl_operator(
+    edges: list[tuple[str, int]],
+    target_ids: set[str],
+    nodes_by_id: dict[str, dict],
+    labels_by_id: dict[str, str],
+) -> set[str]:
+    """Resolve waived target ids from one live ``approvedBy``/``waivedBy`` IMPL operator.
+
+    ``create_operator("IMPL", source, targets, label="approvedBy")`` and
+    ``_file_human_approval`` place the approval/waiver authority at ``idx == 0``
+    and the approved/waived items at ``idx >= 1``.  When a target sits at
+    ``idx >= 1``, ONLY the ``idx == 0`` source endpoint authorizes its waiver —
+    sibling targets at ``idx >= 1`` never keep a waiver alive once the approval
+    decision is deprecated.  If a caller placed a target at ``idx == 0``
+    (reverse orientation), only a live approval/decision Event or Subject at
+    ``idx >= 1`` qualifies.
+    """
+    src_ids = [tgt for tgt, idx in edges if idx == 0]
+    tgt_ids = [tgt for tgt, idx in edges if idx > 0]
+    waived: set[str] = set()
+
+    def _is_live_non_op(nid: str) -> bool:
+        node = nodes_by_id.get(nid)
+        return (
+            isinstance(node, dict)
+            and not bool(node.get("is_operator"))
+            and is_live_waiver_node(node)
+        )
+
+    def _is_live_approval_authority(nid: str) -> bool:
+        if not _is_live_non_op(nid):
+            return False
+        node = nodes_by_id.get(nid) or {}
+        if node.get("eventKind") in ("decision", "humanApproval"):
+            return True
+        return labels_by_id.get(nid) == "Subject"
+
+    for t in tgt_ids:
+        if t not in target_ids:
+            continue
+        if any(src != t and _is_live_non_op(src) for src in src_ids):
+            waived.add(t)
+
+    for t in src_ids:
+        if t not in target_ids or t in waived:
+            continue
+        if any(other != t and _is_live_approval_authority(other) for other in tgt_ids):
+            waived.add(t)
+
+    return waived
+
+
+def evaluate_hard_constraint_feasibility(
+    sdk,
+    proj,
+    menu: list[str],
+    *,
+    admitted_fn,
+    scenario_overlay: dict | None,
+    record_source: tuple | None,
+    resident_menu_lbl: dict[str, str],
+    graph_nand_links: list[dict],
+) -> dict[str, list[dict]]:
+    """Deterministic pre-ranking feasibility gate (#16869).
+
+    Inspects live hard constraints (``enforcement == "hard"``) contradicting
+    any option in *menu* (via live ``NAND`` operator or direct ``NAND`` /
+    ``refutes`` edge in either direction) and filters out violations that carry
+    a live waiver (``waived=True`` on the constraint/operator, or a live
+    ``approvedBy`` / ``waivedBy`` link from a live approval/decision node).
+
+    Works identically across FalkorDB graph-served and Postgres/JSONL
+    record-served paths without adding queries when no hard constraints fire.
+    """
+    if not menu:
+        return {}
+
+    menu_set = set(menu)
+    # Each candidate: (option_id, constraint_id, op_id_or_None, relation,
+    #                  constraint_props, constraint_label)
+    candidates: list[tuple[str, str, str | None, str, dict, str | None]] = []
+
+    if scenario_overlay is not None:
+        ov_nodes = scenario_overlay.get("nodes") or {}
+        ov_labels = scenario_overlay.get("labels") or {}
+
+        for op_id, entry in (scenario_overlay.get("operators") or {}).items():
+            if isinstance(op_id, str) and op_id.startswith("__draft_me_"):
+                continue
+            op_props = entry.get("props") or {}
+            if op_props.get("op_type") != "NAND":
+                continue
+            if not is_live_waiver_node(op_props):
+                continue
+            if op_props.get("waived") is True:
+                continue
+            tgts = [
+                e.get("tgt") for e in (entry.get("edges") or [])
+                if isinstance(e.get("tgt"), str) and e.get("tgt")
+            ]
+            menu_tgts = [t for t in tgts if t in menu_set]
+            if not menu_tgts:
+                continue
+            rel_label = op_props.get("label") or "NAND"
+            for opt_id in menu_tgts:
+                for other_id in tgts:
+                    if other_id == opt_id:
+                        continue
+                    c_props = ov_nodes.get(other_id)
+                    if not is_live_constraint_node(c_props):
+                        continue
+                    if not admitted_fn(other_id):
+                        continue
+                    if c_props.get("waived") is True:
+                        continue
+                    candidates.append((
+                        opt_id,
+                        other_id,
+                        op_id,
+                        str(rel_label),
+                        c_props,
+                        ov_labels.get(other_id),
+                    ))
+
+        for de in scenario_overlay.get("direct_edges") or []:
+            if not isinstance(de, dict):
+                continue
+            rel = de.get("rel")
+            if rel not in ("NAND", "refutes"):
+                continue
+            src, tgt = de.get("src"), de.get("tgt")
+            if not isinstance(src, str) or not isinstance(tgt, str) or src == tgt:
+                continue
+            pairs = []
+            if src in menu_set:
+                pairs.append((src, tgt))
+            if tgt in menu_set:
+                pairs.append((tgt, src))
+            rel_label = de.get("label") or rel or "NAND"
+            for opt_id, other_id in pairs:
+                c_props = ov_nodes.get(other_id)
+                if not is_live_constraint_node(c_props):
+                    continue
+                if not admitted_fn(other_id):
+                    continue
+                if c_props.get("waived") is True:
+                    continue
+                candidates.append((
+                    opt_id,
+                    other_id,
+                    None,
+                    str(rel_label),
+                    c_props,
+                    ov_labels.get(other_id),
+                ))
+    else:
+        for link in graph_nand_links:
+            opt_id = link.get("option_id")
+            cid = link.get("constraint_id")
+            if not opt_id or not cid or opt_id == cid or opt_id not in menu_set:
+                continue
+            op_props = link.get("op_props")
+            if op_props is not None:
+                if not is_live_waiver_node(op_props):
+                    continue
+                if op_props.get("waived") is True:
+                    continue
+            c_props = link.get("constraint_props")
+            if not is_live_constraint_node(c_props):
+                continue
+            if not admitted_fn(cid):
+                continue
+            if c_props.get("waived") is True:
+                continue
+            candidates.append((
+                opt_id,
+                cid,
+                link.get("op_id"),
+                str(link.get("relation") or "NAND"),
+                c_props,
+                link.get("constraint_label"),
+            ))
+
+    if not candidates:
+        return {}
+
+    # ── Waiver check (runs ONLY when >=1 candidate hard violation exists) ──
+    waived_targets: set[str] = set()
+    target_ids: set[str] = set()
+    target_labels: dict[str, str] = {}
+    for opt_id, cid, op_id, _rel, _cprops, clbl in candidates:
+        target_ids.add(opt_id)
+        target_ids.add(cid)
+        if opt_id in resident_menu_lbl:
+            target_labels[opt_id] = resident_menu_lbl[opt_id]
+        if isinstance(clbl, str) and clbl:
+            target_labels[cid] = clbl
+        if isinstance(op_id, str) and op_id:
+            target_ids.add(op_id)
+            target_labels[op_id] = "Point"
+
+    if scenario_overlay is not None:
+        ov_nodes = scenario_overlay.get("nodes") or {}
+        ov_labels = scenario_overlay.get("labels") or {}
+        for tid in target_ids:
+            if tid not in target_labels and tid in ov_labels:
+                target_labels[tid] = ov_labels[tid]
+        # 1. Operator-based waivers already hydrated in the overlay (0 queries).
+        for _wop_id, entry in (scenario_overlay.get("operators") or {}).items():
+            wprops = entry.get("props") or {}
+            if wprops.get("op_type") != "IMPL":
+                continue
+            if wprops.get("label") not in WAIVER_LABELS:
+                continue
+            if not is_live_waiver_node(wprops):
+                continue
+            op_edges: list[tuple[str, int]] = []
+            for e in (entry.get("edges") or []):
+                tgt = e.get("tgt")
+                if not isinstance(tgt, str) or not tgt:
+                    continue
+                try:
+                    idx = int(e.get("idx") if e.get("idx") is not None else 1)
+                except (TypeError, ValueError):
+                    idx = 1
+                op_edges.append((tgt, idx))
+            waived_targets |= _waived_targets_from_impl_operator(
+                op_edges, target_ids, ov_nodes, ov_labels,
+            )
+
+        # 2. Direct approvedBy/waivedBy edges (and any snapshot-only operator
+        #    waivers not hydrated into the scenario overlay), reusing the active
+        #    snapshot scope.
+        remaining = sorted(target_ids - waived_targets)
+        if remaining and record_source is not None:
+            src_kind, src_scope = record_source
+            if src_kind == "jsonl":
+                snap = sdk._journal_truth_snapshot()
+                snap_nodes = snap.get("nodes") or {}
+                snap_labels = snap.get("labels") or {}
+                snap_edges = snap.get("edges") or []
+                op_edges_by_op: dict[str, list[tuple[str, int]]] = {}
+                for edge in snap_edges:
+                    if not isinstance(edge, dict):
+                        continue
+                    rel = edge.get("rel")
+                    s, t = edge.get("src"), edge.get("tgt")
+                    if not isinstance(s, str) or not isinstance(t, str) or s == t:
+                        continue
+                    s_node = snap_nodes.get(s)
+                    t_node = snap_nodes.get(t)
+                    if rel == "IMPL" and isinstance(s_node, dict) and bool(s_node.get("is_operator")):
+                        try:
+                            idx = int(edge.get("idx") if edge.get("idx") is not None else 1)
+                        except (TypeError, ValueError):
+                            idx = 1
+                        op_edges_by_op.setdefault(s, []).append((t, idx))
+                        continue
+                    # Direct approvedBy/waivedBy edges (never match operator
+                    # Point edges here; those are resolved via their approving
+                    # source endpoint below). Missing nodes fail closed (None -> False).
+                    if rel not in WAIVER_LABELS:
+                        continue
+                    if (
+                        s in target_ids
+                        and isinstance(t_node, dict)
+                        and not bool(t_node.get("is_operator"))
+                        and is_live_waiver_node(t_node)
+                    ):
+                        waived_targets.add(s)
+                    if (
+                        t in target_ids
+                        and isinstance(s_node, dict)
+                        and not bool(s_node.get("is_operator"))
+                        and is_live_waiver_node(s_node)
+                    ):
+                        waived_targets.add(t)
+                for wop_id, op_edges in op_edges_by_op.items():
+                    wprops = snap_nodes.get(wop_id)
+                    if not isinstance(wprops, dict):
+                        continue
+                    if wprops.get("op_type") != "IMPL":
+                        continue
+                    if wprops.get("label") not in WAIVER_LABELS:
+                        continue
+                    if not is_live_waiver_node(wprops):
+                        continue
+                    waived_targets |= _waived_targets_from_impl_operator(
+                        op_edges, target_ids, snap_nodes, snap_labels,
+                    )
+            elif src_kind == "pg":
+                from collections.abc import Mapping
+
+                from . import record_serve
+
+                org_id, graph_id = src_scope
+                with sdk._scoped_pg_record(org_id) as (pg_conn, pg_cur):
+                    pg_cur.execute(
+                        "SELECT rel_type, src_label, src_key, tgt_label, tgt_key "
+                        "FROM public.relation "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND rel_type IN ('approvedBy', 'waivedBy') "
+                        "AND (src_key = ANY(%s) OR tgt_key = ANY(%s))",
+                        (org_id, graph_id, remaining, remaining),
+                    )
+                    pairs_to_check: list[tuple[str, str, str]] = []
+                    by_label: dict[str, set[str]] = {}
+                    for row in pg_cur.fetchall():
+                        vals = (
+                            tuple(row.values())
+                            if isinstance(row, Mapping)
+                            else tuple(row)
+                        )
+                        if len(vals) < 5:
+                            continue
+                        _rtype, slbl, skey, tlbl, tkey = vals[:5]
+                        if not isinstance(skey, str) or not isinstance(tkey, str) or skey == tkey:
+                            continue
+                        if skey in target_ids and skey not in waived_targets:
+                            pairs_to_check.append((skey, str(tlbl or ""), tkey))
+                            if tlbl:
+                                by_label.setdefault(str(tlbl), set()).add(tkey)
+                        if tkey in target_ids and tkey not in waived_targets:
+                            pairs_to_check.append((tkey, str(slbl or ""), skey))
+                            if slbl:
+                                by_label.setdefault(str(slbl), set()).add(skey)
+                    hydrated_waivers: dict[tuple[str, str], dict] = {}
+                    for wlbl, wkeys in by_label.items():
+                        if wlbl not in ("Point", "Subject", "Object", "Event", "Source"):
+                            continue
+                        batch = record_serve.read_nodes_batch(
+                            pg_conn, org_id=org_id, graph_id=graph_id,
+                            label=wlbl, keys=sorted(wkeys), cur=pg_cur,
+                        )
+                        for wk, wprops in batch.items():
+                            hydrated_waivers[(wlbl, wk)] = wprops
+                    for tid, wlbl, wkey in pairs_to_check:
+                        wprops = hydrated_waivers.get((wlbl, wkey)) or ov_nodes.get(wkey)
+                        if is_live_waiver_node(wprops):
+                            waived_targets.add(tid)
+    else:
+        # FalkorDB graph-served waiver lookup — strictly index-anchored per label.
+        from .live import EPISTEMIC_LABELS as _EPISTEMIC_LABELS
+
+        grouped: dict[str, list[str]] = {}
+        for tid in sorted(target_ids):
+            lbl = target_labels.get(tid)
+            if lbl in _EPISTEMIC_LABELS:
+                grouped.setdefault(lbl, []).append(tid)
+            else:
+                for fallback_lbl in _EPISTEMIC_LABELS:
+                    grouped.setdefault(fallback_lbl, []).append(tid)
+
+        for lbl, tids in grouped.items():
+            # Operator-based IMPL waivers (approvedBy / waivedBy).
+            # Anchor on the operator's source endpoint (`idx = 0`) so fan-out
+            # target siblings (`idx > 0`) never keep a waiver alive once the
+            # approval/waiver decision is deprecated.
+            for row in proj.g.ro_query(
+                f"MATCH (t:{lbl}) WHERE t.id IN $ids "
+                "WITH t "
+                "MATCH (wop:Point {is_operator:true})-[rt:IMPL]->(t) "
+                "WHERE wop.label IN ['approvedBy', 'waivedBy'] "
+                "  AND coalesce(wop.outdated, false) = false "
+                "WITH wop, t, rt "
+                "MATCH (wop)-[rw:IMPL]->(w) "
+                "WHERE coalesce(w.is_operator, false) = false "
+                "  AND coalesce(w.id, w.eventId) <> t.id "
+                "  AND ("
+                "    (coalesce(rt.idx, 1) > 0 AND coalesce(rw.idx, -1) = 0) "
+                "    OR ("
+                "      coalesce(rt.idx, -1) = 0 "
+                "      AND coalesce(rw.idx, 0) > 0 "
+                "      AND ("
+                "        w.eventKind IN ['decision', 'humanApproval'] "
+                "        OR 'Subject' IN labels(w)"
+                "      )"
+                "    )"
+                "  ) "
+                "RETURN DISTINCT t.id, wop.status, coalesce(wop.outdated, false), "
+                "       w.status, coalesce(w.outdated, false), "
+                "       coalesce(w.isClosed, false), w.pipelineSlot",
+                params={"ids": tids},
+            ).result_set:
+                tid = row[0]
+                if not tid or tid in waived_targets:
+                    continue
+                wop_ok = is_live_waiver_node({
+                    "status": row[1],
+                    "outdated": bool(row[2]),
+                })
+                w_ok = is_live_waiver_node({
+                    "status": row[3],
+                    "outdated": bool(row[4]),
+                    "isClosed": bool(row[5]),
+                    "pipelineSlot": row[6],
+                })
+                if wop_ok and w_ok:
+                    waived_targets.add(tid)
+
+            # Direct approvedBy / waivedBy edges.
+            rem_lbl = [tid for tid in tids if tid not in waived_targets]
+            if not rem_lbl:
+                continue
+            for row in proj.g.ro_query(
+                f"MATCH (t:{lbl}) WHERE t.id IN $ids "
+                "WITH * "
+                "MATCH (t)-[:approvedBy|waivedBy]-(w) "
+                "RETURN DISTINCT t.id, w.status, coalesce(w.outdated, false), "
+                "       coalesce(w.isClosed, false), w.pipelineSlot",
+                params={"ids": rem_lbl},
+            ).result_set:
+                tid = row[0]
+                if not tid or tid in waived_targets:
+                    continue
+                if is_live_waiver_node({
+                    "status": row[1],
+                    "outdated": bool(row[2]),
+                    "isClosed": bool(row[3]),
+                    "pipelineSlot": row[4],
+                }):
+                    waived_targets.add(tid)
+
+    # Assemble deduplicated, deterministic violations per option_id.
+    violations_by_option: dict[str, dict[tuple[str, str], dict]] = {}
+    for opt_id, cid, op_id, rel_label, c_props, clbl in candidates:
+        if (
+            opt_id in waived_targets
+            or cid in waived_targets
+            or (op_id is not None and op_id in waived_targets)
+        ):
+            continue
+        dedup_key = (cid, rel_label)
+        bucket = violations_by_option.setdefault(opt_id, {})
+        if dedup_key not in bucket:
+            bucket[dedup_key] = {
+                "id": cid,
+                "name": constraint_display_name(c_props, cid),
+                "kind": constraint_display_kind(c_props, clbl),
+                "enforcement": "hard",
+                "relation": rel_label,
+            }
+
+    return {
+        opt_id: [bucket[k] for k in sorted(bucket)]
+        for opt_id, bucket in violations_by_option.items()
+    }

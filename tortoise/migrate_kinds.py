@@ -187,6 +187,13 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # graph. The BARE `rule` row is deliberately absent: `rule` is still a
     # declared spelling, so it needs no migration.
     ("agent-ops:rule", "core:rule",                   "object"),
+    # #16871 (Track C): `risk` was the dev pack's objectKind until the ruling
+    # promoted it to a core:objectTypes concept directly under core:Object and
+    # retired `dev:risk` into it as a read alias. Rows already stored under
+    # `dev:risk` stay readable through LEGACY_KIND_ALIASES/altLabels; this is
+    # the OPT-IN convergence path, never a read precondition (#6146). Inert on
+    # a clean graph.
+    ("dev:risk", "core:risk",                        "object"),
     # #7848 owner ruling: `requirement` is an OBJECT kind declared once by
     # product-strategy (it used to be a dev pointKind). This row only matches
     # `:Object {objectKind:'requirement'}`, because `_do_migrate` derives the

@@ -19,6 +19,8 @@ OBJECTS (core)
 - core:indicator — An indicator definition — what is measured (unit, source, cadence, owner); carries no pass/fail
 - core:outcome — An outcome — the REALISED end state: what actually changed and why, as distinct from the goal it was intended to reach and the indicator that measures it. An outcome may match a goal or diverge widely from it (it can be positive or negative). When a pre-stated goal is reached, update its status (goalState: met) AND record the outcome as the realised result, linked to the goal or Event that brought it about when applicable — a goal's status alone is not a substitute for an outcome. Output is the direct thing produced (carried by the `produces` edge), distinct from the realised outcome
 - core:rule — An atomic, durable operational directive or invariant governing how people, teams, or systems act (distinct from core:standard)
+- core:risk — An identified hazard or exposure that has not yet become an incident (distinct from core:Problem, a realised deviation)
+- core:budget — Spending envelope, cost cap, or financial allocation for a project or organization
 
 SUBJECTS (core)
 - core:organization — An organization — a company, agency, or other collective entity
@@ -42,9 +44,9 @@ EVENTS
 - core:milestone — A milestone event — a dated achievement or checkpoint reached
 
 ALTITUDE TIERS (SKOS Concept.behavior.altitude)
-- SPINE — BUSINESS SPINE (durable model — goals, segments, pains, products/features, journeys, channels, components/interfaces, actors, decisions): core:user, core:skill, core:tool, core:workflow, core:agreement, core:standard, core:strategy, core:plan, core:goal, core:target, core:indicator, core:outcome, core:rule, core:organization, core:team, core:role, core:legalPerson, core:naturalPerson, core:agent, core:decision
+- SPINE — BUSINESS SPINE (durable model — goals, segments, pains, products/features, journeys, channels, components/interfaces, actors, decisions): core:user, core:skill, core:tool, core:workflow, core:agreement, core:standard, core:strategy, core:plan, core:goal, core:target, core:indicator, core:outcome, core:rule, core:budget, core:organization, core:team, core:role, core:legalPerson, core:naturalPerson, core:agent, core:decision
 - EXECUTION — EXECUTION (initiatives — projects, epics, campaigns, programs, sprints, milestones; link upward to Spine): core:Project, core:experiment, core:milestone
-- OPS — DAILY OPS (work & runtime — issues, PRs, code, bugs, incidents, routine events; NEVER promote Daily Ops chatter into Spine kinds): core:WorkItem, core:Problem, core:occurrence, core:deployment, core:review, core:meeting, core:friction
+- OPS — DAILY OPS (work & runtime — issues, PRs, code, bugs, incidents, routine events; NEVER promote Daily Ops chatter into Spine kinds): core:WorkItem, core:Problem, core:risk, core:occurrence, core:deployment, core:review, core:meeting, core:friction
 
 USER-PERSONAL-STATE VOCABULARY (Tier-A classification hint — the VALUE is the fact, retain verbatim; these are NOT kinds: do NOT emit them as entity/event/point kinds)
 - personal_best: A personal record/achievement VALUE — times, distances, scores, quantities ('my personal best 5K time is 27:12'). The VALUE is the fact; retain it verbatim.
@@ -54,6 +56,8 @@ USER-PERSONAL-STATE VOCABULARY (Tier-A classification hint — the VALUE is the 
 MEMORY GRANULARITY (what to keep, what to strip)
 - agent-ops: Durable: the rule text, the situation that created it, and the reasoning that supports or undermines it. Ephemeral: rule mechanics, approval logistics, tool-specific workarounds.
 - dev: Durable: problem-family reasoning — incident root causes and the chosen vs rejected mitigations; debt items with cost-of-delay framing (velocity tax, incident risk, owner); theme/epic allocation decisions; the delivery flow shape (theme → epic → issue → PR → deployment). Ephemeral: issue/PR numbers, CI status, test counts, commit hashes, tool workarounds, sprint mechanics.
+- finance: Durable: how revenue is generated and which goals, indicators, and targets measure each revenue stream. Ephemeral: individual invoices, payment dates, and accounting line items.
+- gtm: Durable: commercial deal terms, the customer and offer a deal binds, and the profile of customers the offers target. Ephemeral: meeting scheduling, call notes, and pipeline mechanics.
 - marketing: Durable: campaign strategy — which campaigns/channels/audiences are being pursued and why, the positioning decisions, the reasoning, the actual content pieces (they ARE the product), and the metric snapshots showing whether a strategy is working. Ephemeral: publishing mechanics, scheduling logistics.
 - pm: Durable: plan/goal/target state — what was decided, what's committed, the reasoning, and milestone outcomes. Ephemeral: card/board status, sprint burndown, assignment logistics, issue triage.
 - portfolio: Durable: the mandate a position or target is bound to and its current status; the weight each class, sector or geography is steered toward and the benchmark it is measured against; when each position was last marked, by whom and as of which date. Ephemeral: market commentary, macro narrative, the arithmetic of a mark, and restatements of a target or mandate already recorded.
