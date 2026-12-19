@@ -753,10 +753,13 @@ def _decision_node_role(node: Mapping[str, Any], goal_kinds: set[str]) -> str:
 def _ro_resolve_entity(
     g: Any,
     entity_id: str,
-    *,
-    extra_fields: Sequence[str] = (),
 ) -> tuple[list[str], dict[str, Any]] | None:
-    """Resolve one non-SKOS entity node by id, eventId, or url using ``ro_query``."""
+    """Resolve one non-SKOS entity node by id, eventId, or url using ``ro_query``.
+
+    Single-node ``LIMIT 1`` lookup preserves all node properties (including
+    canonical drift bindings and arbitrary SKOS ``behavior.values`` fields) while
+    stripping raw vector ``embedding`` arrays before returning.
+    """
     queries = (
         ("Point", "id"),
         ("Object", "id"),
@@ -768,7 +771,6 @@ def _ro_resolve_entity(
         ("Document", "id"),
         ("Document", "url"),
     )
-    node_map = _entity_scalar_map("n", extra_fields=extra_fields)
     for label, prop in queries:
         if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
             continue
@@ -777,12 +779,13 @@ def _ro_resolve_entity(
         rows = g.ro_query(
             f"MATCH (n:{label}) WHERE n.{prop} = $eid "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            f"RETURN labels(n) AS labels, {node_map} AS props LIMIT 1",
+            "RETURN labels(n) AS labels, properties(n) AS props LIMIT 1",
             params={"eid": entity_id},
         ).result_set
         if rows:
             lbls = list(rows[0][0] or [])
             props = dict(rows[0][1] or {})
+            props.pop("embedding", None)
             if is_operator_node(props):
                 continue
             return lbls, props
@@ -5395,9 +5398,7 @@ def entity_neighborhood_projection(
     catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
     cap = max(1, min(int(limit or 36), 100))
 
-    resolved = _ro_resolve_entity(
-        g, entity_id, extra_fields=_skos_value_fields(caches=caches, registry=registry)
-    )
+    resolved = _ro_resolve_entity(g, entity_id)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
     root_labels, root_raw = resolved
@@ -6007,7 +6008,7 @@ def work_cascade_projection(
     # Mode 1: Lazy 1-level child expansion for a specific parent_id
     if isinstance(parent_id, str) and parent_id.strip():
         req_pid = parent_id.strip()
-        resolved = _ro_resolve_entity(g, req_pid, extra_fields=extra_value_fields)
+        resolved = _ro_resolve_entity(g, req_pid)
         if resolved is None:
             raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
         p_labels, p_props = resolved

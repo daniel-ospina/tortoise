@@ -470,13 +470,17 @@ def test_event_id_parents_and_related_decisions_survive_indexed_arms(
             structural_in={"addresses", "partOfSprint", "realises"},
         )
         assert [c["child_id"] for c in children.get("ev_work_parent_01", [])] == [epic]
+        _assert_indexed_scalar_queries(recorder.queries)
 
-        lazy = work_cascade_projection(sdk, parent_id="ev_work_parent_01")
-        assert [item["id"] for item in lazy["items"]] == [epic]
-
+        recorder.queries.clear()
         related = _collect_related_decisions(proj.g, ["ev_work_parent_01"])
         assert any(d["decision_id"] == "ev_dec_01" for d in related)
         _assert_indexed_scalar_queries(recorder.queries)
+
+        recorder.queries.clear()
+        lazy = work_cascade_projection(sdk, parent_id="ev_work_parent_01")
+        assert [item["id"] for item in lazy["items"]] == [epic]
+        assert all(not _COALESCE_IN.search(q) for q in recorder.queries)
     finally:
         sdk.close()
 
