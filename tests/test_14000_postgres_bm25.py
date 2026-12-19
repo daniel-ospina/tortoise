@@ -20,7 +20,9 @@ Coarse-grained behaviour tests:
 from __future__ import annotations
 
 import json
+import os
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,42 +43,127 @@ FIXTURES: tuple[tuple[str, str], ...] = (
 )
 
 
-def _simple_lexemes(text: str) -> set[str]:
-    """Postgres ``simple`` tsvector lexemes for ASCII identifiers.
+#: The five fixture rows, as `(node_key, stored content, query)` on `public.point`.
+LIVE_FIXTURE_ROWS: tuple[tuple[str, str, str], ...] = (
+    ("p_err_4032", "ERR-4032", "ERR-4032"),
+    ("p_inv", "INV-2024-0091", "INV-2024-0091"),
+    ("p_abc_def", "abc_def", "abc_def"),
+    ("p_capstone", "test_7949_capstone_verdict_check", "test_7949_capstone_verdict_check"),
+    ("p_err_retry", "ERR-4032 retry", "ERR-4032"),
+)
 
-    Measured on PostgreSQL 16: ``to_tsvector('simple', 'abc_def')`` yields
-    ``'abc':1 'def':2`` and ``'ERR-4032'`` yields ``'err':1 '-4032':2``. The
-    shipped leg's ``plainto_tsquery(query)`` matches when every query lexeme is
-    present in the stored row; its OR-union terms match when any term's lexemes
-    are all present.
+
+def test_identifier_fixture_is_carried_by_the_shipped_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SHIPPED statement carries every #8933 fixture's match terms.
+
+    This replaces a Python regex simulator that re-implemented PostgreSQL
+    tokenisation and never called `record_lexical` at all — replacing the
+    shipped match with `FALSE` or changing `TS_CONFIG` left it green, and its
+    regex mis-modelled the tokeniser the docstring cited (PG keeps `'-4032'`
+    from `'ERR-4032'`; the regex yielded `'4032'`). The behaviour defended is
+    the statement the product actually sends: it must match on
+    `to_tsvector(<TS_CONFIG>, …)` against `plainto_tsquery(<TS_CONFIG>, …)` and
+    bind the raw query plus every OR-union term (identifier aliases, phrases,
+    and the `_`-preserving composites).
     """
-    return set(re.findall(r"[a-z0-9]+", text.lower()))
+    monkeypatch.setenv(rl.ENGINE_ENV, rl.ENGINE_TSVECTOR)
+    scope = SimpleNamespace(org_id="org_alpha", graph_id="graph_alpha")
+    # The tokeniser the docstring's model cites is the one declared setting.
+    assert rl.TS_CONFIG == "simple"
+    tsv = f"to_tsvector('simple', {rl.LABEL_SERVED['point'][2]})"
+    for _stored, query in FIXTURES:
+        terms, _degenerate = or_query_terms(query)
+        stmt = rl.text_statement("point", scope, query, 5)
+        assert stmt is not None
+        sql, params = stmt
+        # The WHERE clause IS the tsvector match at the declared config — not a
+        # constant (`FALSE`), and not a different config.
+        assert f"{tsv} @@ " in sql, sql
+        assert "plainto_tsquery('simple', %s)" in sql, sql
+        # Exact tier binds the raw query; union tier binds the OR terms.
+        assert query in params, (query, params)
+        for term in terms:
+            assert term in params, (query, term, params)
+        # The RPC form (the armed producer) carries the same terms as an array.
+        rpc_stmt = rl.rpc_text_statement("point", scope, query, 5)
+        assert rpc_stmt is not None
+        rpc_sql, rpc_params = rpc_stmt
+        assert "record_lexical_search_point" in rpc_sql
+        assert query in rpc_params
+        assert list(terms) in rpc_params
 
-
-def _shipped_leg_reaches(stored: str, query: str) -> bool:
-    stored_lex = _simple_lexemes(stored)
-    terms, _degenerate = or_query_terms(query)
-    for candidate in [query, *terms]:
-        lex = _simple_lexemes(candidate.strip('"'))
-        if lex and lex <= stored_lex:
-            return True
-    return False
-
-
-def test_identifier_fixture_passes_5_of_5_on_shipped_leg() -> None:
-    """The correctness gate: every fixture row is reachable by its own query."""
-    outcomes = [
-        (stored, _shipped_leg_reaches(stored, query))
-        for stored, query in FIXTURES
-    ]
-    hits = sum(1 for _stored, ok in outcomes if ok)
-    assert hits == 5, f"identifier fixture {hits}/5: {outcomes}"
     # The `_`-preserving seam is the term the identifier fixtures ride.
     for stored, query in FIXTURES:
         if "_" in stored:
             assert stored in underscore_run_terms(query), (stored, query)
             terms, _ = or_query_terms(query)
             assert stored in terms, (stored, terms)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_RECORD_DB_URI"),
+    reason="TEST_RECORD_DB_URI not set — live Postgres 16 tsvector fixture requires a Postgres instance",
+)
+def test_identifier_fixture_passes_5_of_5_on_live_shipped_leg() -> None:
+    """Execute the SHIPPED tsvector statement on Postgres 16 for all five rows.
+
+    The correctness gate: each fixture row is returned for its own query by
+    `record_lexical.text_statement` — the SQL the product runs, not a model of
+    it. Running the DDL/statement against a real instance is what catches a
+    tokeniser mismatch the expression vocabulary would hide.
+    """
+    psycopg2 = pytest.importorskip("psycopg2")
+    from tests.test_9078_record_written_by_production_path import _ensure_record_schema
+
+    owner_dsn = os.environ["TEST_RECORD_DB_URI"]
+    conn = psycopg2.connect(owner_dsn)
+    conn.autocommit = True
+    try:
+        _ensure_record_schema(conn)
+        cur = conn.cursor()
+        tag = uuid.uuid4().hex[:8]
+        org_id, graph_id = f"org14000_{tag}", f"g14000_{tag}"
+        cur.execute(
+            "INSERT INTO public.organizations (id, name, graph_name) VALUES (%s, %s, %s)",
+            (org_id, org_id, graph_id),
+        )
+        cur.execute(
+            "INSERT INTO public.graphs (id, org_id, name, namespace) VALUES (%s, %s, %s, %s)",
+            (graph_id, org_id, graph_id, f"org_{org_id}_{graph_id}"),
+        )
+        cur.execute(
+            "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+            "SELECT %s, %s, 'Point', k FROM unnest(%s::text[]) AS k",
+            (org_id, graph_id, [k for k, _c, _q in LIVE_FIXTURE_ROWS]),
+        )
+        for node_key, content, _query in LIVE_FIXTURE_ROWS:
+            cur.execute(
+                """
+                INSERT INTO public.point (
+                    org_id, graph_id, node_key, id, content, search_keys, quote,
+                    point_kind, status, created_at, updated_at, props
+                ) VALUES (%s, %s, %s, %s, %s, '', '', 'fact', 'live',
+                          '2026-12-05T00:00:00Z', '2026-12-06T00:00:00Z', '{}'::jsonb)
+                """,
+                (org_id, graph_id, node_key, node_key, content),
+            )
+        cur.execute("ANALYZE public.point")
+
+        scope = SimpleNamespace(org_id=org_id, graph_id=graph_id)
+        outcomes = []
+        for node_key, _content, query in LIVE_FIXTURE_ROWS:
+            stmt = rl.text_statement("point", scope, query, 5)
+            assert stmt is not None
+            sql, params = stmt
+            cur.execute(sql, params)
+            keys = [row[0] for row in cur.fetchall()]
+            outcomes.append((node_key, query, keys, node_key in keys))
+        hits = sum(1 for *_rest, ok in outcomes if ok)
+        assert hits == 5, f"identifier fixture {hits}/5: {outcomes}"
+    finally:
+        conn.close()
 
 
 def test_default_engine_is_tsvector_and_invalid_value_fails_safe(
@@ -349,6 +436,27 @@ def test_optional_bm25_index_script_is_guarded_and_not_a_migration() -> None:
     assert "RAISE NOTICE" in text
     for entity_type, (table, *_rest) in rl.LABEL_SERVED.items():
         assert f"ON public.{table}" in text, entity_type
+        # Statistics are load-bearing, not tidiness (`20261206000001`).
+        assert f"ANALYZE public.{table};" in text, entity_type
+    # ⛔ ParadeDB rejects a bare text expression in a bm25 index: every indexed
+    # `(props ->> ...)` expression must carry a tokenizer cast with an alias
+    # (v0.26.8 panics `indexed expression requires a tokenizer cast with an
+    # alias: (props ->> '_aliasText')`; v0.28 docs state the same requirement).
+    code = "\n".join(
+        line.split("--", 1)[0] for line in text.splitlines()
+    )
+    occurrences = len(re.findall(r"\(props ->> '_aliasText'\)", code))
+    casts = len(re.findall(
+        r"\(\(props ->> '_aliasText'\)::pdb\.simple\('alias=[a-z_]+'\)\)",
+        code,
+    ))
+    assert occurrences == casts >= 3, (
+        f"{occurrences} alias-mirror expressions, only {casts} tokenizer casts"
+    )
+    # `SET LOCAL` is a no-op outside a transaction block, so the DDL — timeouts
+    # included — must sit inside an explicit BEGIN/COMMIT.
+    assert text.index("BEGIN;") < text.index("SET LOCAL lock_timeout")
+    assert text.rindex("COMMIT;") > text.index("SET LOCAL statement_timeout")
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert migrations
     for migration in migrations:
