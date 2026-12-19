@@ -742,7 +742,15 @@ _CLAIM_ADVERBIAL_COMPLEMENTS: frozenset[str] = frozenset({
     "today", "tomorrow", "yesterday", "tonight", "now", "soon", "later",
     "already", "yet", "still", "daily", "weekly", "monthly",
     "quarterly", "yearly", "annually", "hourly", "immediately",
-    "early", "late", "ago",
+    "early", "late", "ago", "q1", "q2", "q3", "q4",
+})
+#: Prepositional complements that read as a predicate frame rather than a
+#: pre-nominal noun modifier (`invoice approved via email`).
+_CLAIM_COMPLEMENT_PREPOSITIONS: frozenset[str] = frozenset({
+    "via", "per", "within", "without", "through", "throughout", "using",
+    "upon", "against", "across", "since", "until", "till", "during",
+    "toward", "towards", "despite", "except", "inside", "outside",
+    "regarding", "concerning", "around", "behind", "beside", "beyond",
 })
 _CLAIM_TIME_COMPLEMENTS: frozenset[str] = frozenset({
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
@@ -1004,6 +1012,9 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             if (nxt in _STOPWORDS
                     or nxt in _CLAIM_ADVERBIAL_COMPLEMENTS
                     or nxt in _CLAIM_TIME_COMPLEMENTS
+                    or nxt in _CLAIM_COMPLEMENT_PREPOSITIONS
+                    or nxt in _CLAIM_REGULAR_PARTICIPLES
+                    or nxt in _CLAIM_IRREGULAR_PARTICIPLES
                     or nxt.isdigit()
                     or nxt in _NUMBER_WORDS
                     or (nxt.endswith("ly") and len(nxt) > 4
@@ -1012,6 +1023,7 @@ def is_claim_shaped_entity_name(name: object) -> bool:
             if (nxt in {"last", "next", "this", "past"}
                     and i + 2 < len(tokens)
                     and (tokens[i + 2] in _PHRASE_QUANTITY_WORDS
+                         or tokens[i + 2] in _CLAIM_TIME_COMPLEMENTS
                          or tokens[i + 2].isdigit()
                          or tokens[i + 2] in _NUMBER_WORDS)):
                 return True
