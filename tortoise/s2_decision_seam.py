@@ -211,8 +211,10 @@ BASE_URL_ENV = "TORTOISE_DECISION_BASE_URL"
 PLUGIN_IDENTITY_HEADER = "x-hindsight-decision-model"
 
 #: Context-window overflow retry bounds (`_within_window`). The first request
-#: is sent uncut; only a window-overflow refusal rebuilds it smaller, halving
-#: until MIN_QUESTION_TOKENS and then failing as unsendable.
+#: is sent uncut; only a window-overflow refusal rebuilds it smaller, starting
+#: at min(MAX_QUESTION_TOKENS, max_request_tokens // 2), halving until
+#: MIN_QUESTION_TOKENS and then failing as unsendable. A rebuilt payload that is
+#: byte-identical to the refused one is never re-sent.
 MAX_QUESTION_TOKENS = 26_000
 MIN_QUESTION_TOKENS = 3_000
 
@@ -251,10 +253,12 @@ class Provider:
 
 
 def _cloudflare_base_url() -> str:
-    explicit = (os.environ.get("CLOUDFLARE_AI_BASE_URL") or "").strip()
+    explicit = (os.environ.get("CLOUDFLARE_AI_BASE_URL")
+                or _dotenv_value(("CLOUDFLARE_AI_BASE_URL",)) or "").strip()
     if explicit:
         return explicit.rstrip("/")
-    account = (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    account = (os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+               or _dotenv_value(("CLOUDFLARE_ACCOUNT_ID",)) or "").strip()
     if account:
         return f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run"
     return ""
@@ -312,10 +316,14 @@ def resolve_provider(
     model alias (`gpt-6-luna`, `hs-decide-1-flash`, ...). An unknown name raises
     ``ValueError``; callers degrade rather than guessing a provider.
     """
-    if isinstance(provider, Provider):
+    explicit = isinstance(provider, Provider)
+    if explicit:
         spec = provider
     else:
-        raw = (provider if provider is not None else os.environ.get(PROVIDER_ENV) or DEFAULT_PROVIDER)
+        raw = (provider if provider is not None
+               else os.environ.get(PROVIDER_ENV)
+               or _dotenv_value((PROVIDER_ENV,))
+               or DEFAULT_PROVIDER)
         name = str(raw).strip().lower()
         canonical = PROVIDER_ALIASES.get(name, name)
         defaults = _provider_defaults()
@@ -324,8 +332,20 @@ def resolve_provider(
                 f"unknown decision provider {raw!r}; known: "
                 + ", ".join(sorted(defaults)))
         spec = defaults[canonical]
-    resolved_model = (model or os.environ.get(MODEL_ENV) or spec.model)
-    resolved_base = (base_url or os.environ.get(BASE_URL_ENV) or spec.base_url).rstrip("/")
+    if explicit:
+        # An already-resolved Provider is authoritative: env must not override
+        # the fields a caller (e.g. the benchmark's --model) set explicitly.
+        resolved_model = model or spec.model
+        resolved_base = (base_url or spec.base_url).rstrip("/")
+    else:
+        resolved_model = (model
+                          or os.environ.get(MODEL_ENV)
+                          or _dotenv_value((MODEL_ENV,))
+                          or spec.model)
+        resolved_base = (base_url
+                         or os.environ.get(BASE_URL_ENV)
+                         or _dotenv_value((BASE_URL_ENV,))
+                         or spec.base_url).rstrip("/")
     return replace(spec, model=resolved_model, base_url=resolved_base)
 
 
@@ -745,13 +765,14 @@ def _header_present(headers: Any, name: str) -> bool:
 def _check_served_by_plugin(spec: Provider, headers: Any, status: int) -> None:
     """Refuse an answer from vLLM's own ``/v1/systemone`` on a `hindsight` endpoint.
 
-    A 5xx/401/403/429 can come from vLLM before the plugin sees the request, so
-    those keep their ordinary degrade path; 2xx and 404 must carry the plugin's
-    identity header or the request is refused loudly.
+    A 5xx/401/403/429 can come from vLLM before the plugin sees the request, and
+    a 3xx is the redirect-refusing handler's own refusal; those keep their
+    ordinary degrade path. 2xx and 404 must carry the plugin's identity header
+    or the request is refused loudly.
     """
     if not spec.plugin_header:
         return
-    if status >= 500 or status in (401, 403, 429):
+    if status >= 500 or status in (401, 403, 429) or 300 <= status < 400:
         return
     # Hindsight Inference serves the model behind its own gateway (no plugin
     # header on that URL); only a self-hosted endpoint is checked for it.
@@ -1046,34 +1067,62 @@ def _within_window(
     timeout: float,
     trim: Callable[[Sequence[Mapping], Mapping, int],
                    tuple[Sequence[Mapping], Mapping]] | None = None,
+    stats: dict | None = None,
 ) -> tuple[Mapping, dict, str | None]:
     """Send ``state``/``questions`` uncut; only a context-window refusal rebuilds smaller.
 
     The endpoint counts tokens in its own vocabulary, so the first request is
     sent whole (no premature truncation). If the endpoint refuses it as over the
-    window, the request is rebuilt at a smaller token budget and halved on each
+    window, the request is rebuilt at a smaller token budget — starting at
+    ``min(MAX_QUESTION_TOKENS, max_request_tokens // 2)`` — and halved on each
     further refusal, down to :data:`MIN_QUESTION_TOKENS` (then raised as
-    :class:`Unavailable`). Any other failure propagates immediately.
+    :class:`Unavailable`). A rebuilt payload byte-identical to the one just
+    refused is never re-sent: the budget halves again instead. Any other failure
+    propagates immediately.
     """
     base_state = list(state)
     base_questions = questions
     budget: int | None = None if spec.max_request_tokens is None else spec.max_request_tokens
     current_state, current_questions = base_state, base_questions
+    payload = _build_request(spec, current_state, current_questions)
+    trimmed = False
     while True:
-        payload = _build_request(spec, current_state, current_questions)
         try:
-            return _decide(payload, transport=transport, timeout=timeout,
-                           provider=spec, questions=current_questions)
+            answers, usage, served = _decide(
+                payload, transport=transport, timeout=timeout,
+                provider=spec, questions=current_questions)
         except Unavailable as exc:
-            retry_at = MAX_QUESTION_TOKENS if budget is None else budget // 2
-            if not _overflowed_window(exc) or retry_at < MIN_QUESTION_TOKENS:
+            if not _overflowed_window(exc):
                 raise
-            budget = retry_at
-            if trim is not None:
-                current_state, current_questions = trim(base_state, base_questions, budget)
-            else:
-                current_state = _trim_state(base_state, budget)
-                current_questions = base_questions
+            budget = _next_window_budget(budget)
+            while True:
+                if budget < MIN_QUESTION_TOKENS:
+                    raise
+                if trim is not None:
+                    next_state, next_questions = trim(
+                        base_state, base_questions, budget)
+                else:
+                    next_state = _trim_state(base_state, budget)
+                    next_questions = base_questions
+                next_payload = _build_request(
+                    spec, next_state, next_questions)
+                if next_payload != payload:
+                    break
+                budget = _next_window_budget(budget)
+            current_state, current_questions, payload = (
+                next_state, next_questions, next_payload)
+            trimmed = True
+        else:
+            if trimmed and stats is not None:
+                stats["window_trimmed"] = True
+            return answers, usage, served
+
+
+def _next_window_budget(budget: int | None) -> int:
+    """The next smaller token budget after a context-window refusal."""
+    if budget is None:
+        return MAX_QUESTION_TOKENS
+    return min(MAX_QUESTION_TOKENS, budget // 2)
 
 
 def _record_served(stats: dict, served: str | None) -> None:
@@ -1427,6 +1476,7 @@ def vet_verdicts(
         "attribution_rejects": 0,
         "degraded": {},
         "by_outcome": {},
+        "window_trimmed": False,
     }
     verdicts: list[dict] = []
     rows = [c for c in candidates if isinstance(c, Mapping) and str(c.get("text") or "").strip()]
@@ -1462,7 +1512,8 @@ def vet_verdicts(
         state, questions = _vet_state_questions(chunk)
         try:
             answers, usage, served = _within_window(
-                state, questions, spec=spec, transport=transport, timeout=timeout)
+                state, questions, spec=spec, transport=transport, timeout=timeout,
+                stats=stats)
         except Unavailable as exc:
             # The whole chunk degrades together: the answers of a failed call do
             # not exist, so a per-item guess would be an invention — and no
@@ -1604,6 +1655,7 @@ def relation_choose(
         "calls": 0,
         "cost_usd": 0.0,
         "degraded_reason": None,
+        "window_trimmed": False,
     }
     if len(clean_criteria) <= 1:
         return (next(iter(clean_criteria), None), stats)
@@ -1624,7 +1676,8 @@ def relation_choose(
     try:
         stats["calls"] = 1
         answers, usage, served = _within_window(
-            state, questions, spec=spec, transport=transport, timeout=timeout_s)
+            state, questions, spec=spec, transport=transport, timeout=timeout_s,
+            stats=stats)
         _record_served(stats, served)
         _add_cost(stats, usage)
         chosen = _choice(answers, "rel_rel0", list(clean_criteria.keys()))
@@ -1632,8 +1685,9 @@ def relation_choose(
     except SchemaViolation:
         stats["degraded_reason"] = RULE_SCHEMA_REJECT
         return None, stats
-    except (Unavailable, TimeoutError, Exception):
+    except (Unavailable, TimeoutError) as exc:
         stats["degraded_reason"] = RULE_UNAVAILABLE
+        stats["degraded_detail"] = str(exc)
         return None, stats
 
 
@@ -1683,8 +1737,10 @@ def classify_tail(
         "calls": 0,
         "cost_usd": 0.0,
         "unavailable": 0,
+        "unavailable_reason": None,
         "schema_rejects": [],
         "skipped_no_offer": 0,
+        "window_trimmed": False,
     }
     desc = dict(descriptions or {})
     # An item with an empty offered set cannot be asked a `choice` question at
@@ -1727,14 +1783,16 @@ def classify_tail(
         state, questions = _classify_state_questions(chunk)
         try:
             answers, usage, served = _within_window(
-                state, questions, spec=spec, transport=transport, timeout=timeout)
-        except Unavailable:
+                state, questions, spec=spec, transport=transport, timeout=timeout,
+                stats=stats)
+        except Unavailable as exc:
             # Same short-circuit as the VET side: one unavailable call is the
             # step-level state, and continuing would be a serial retry ladder on
             # the write path. The tail is counted per BATCH here (there is no
             # per-item degraded record on this path — see the module docstring),
             # so the remaining chunks have nothing to add but more attempts.
             stats["unavailable"] += 1
+            stats["unavailable_reason"] = str(exc)
             break
         stats["calls"] += 1
         _add_cost(stats, usage)
@@ -1948,8 +2006,10 @@ def nli_choose(
         "calls": 0,
         "cost_usd": 0.0,
         "unavailable": 0,
+        "unavailable_reason": None,
         "schema_rejects": [],
         "skipped_no_offer": 0,
+        "window_trimmed": False,
     }
     rows: list[tuple[str, str, list[str]]] = []
     for iid, text, offered in items:
@@ -1989,9 +2049,11 @@ def nli_choose(
         state, questions = _nli_state_questions(chunk)
         try:
             answers, usage, served = _within_window(
-                state, questions, spec=spec, transport=transport, timeout=timeout)
-        except Unavailable:
+                state, questions, spec=spec, transport=transport, timeout=timeout,
+                stats=stats)
+        except Unavailable as exc:
             stats["unavailable"] += 1
+            stats["unavailable_reason"] = str(exc)
             break
         stats["calls"] += 1
         _add_cost(stats, usage)
@@ -2241,7 +2303,7 @@ def _rank_order(
         }
         answers, usage, served = _within_window(
             state, questions, spec=spec, transport=transport, timeout=timeout,
-            trim=_trim_rank_questions)
+            trim=_trim_rank_questions, stats=stats)
         stats["calls"] += 1
         _add_cost(stats, usage)
         _record_served(stats, served)
@@ -2309,6 +2371,7 @@ def rank_candidates(
         "input_tokens": 0.0,
         "schema_rejects": [],
         "degraded_reason": None,
+        "window_trimmed": False,
     }
     if spec is None:
         stats["degraded_reason"] = f"{RULE_UNAVAILABLE} ({provider_error})"
@@ -2337,7 +2400,8 @@ def rank_candidates(
                 }
             }
             answers, usage, served = _within_window(
-                state, questions, spec=spec, transport=transport, timeout=timeout)
+                state, questions, spec=spec, transport=transport, timeout=timeout,
+                stats=stats)
             stats["calls"] += 1
             _add_cost(stats, usage)
             _record_served(stats, served)
@@ -2353,8 +2417,9 @@ def rank_candidates(
         stats["schema_rejects"].append(exc.question)
         stats["degraded_reason"] = RULE_SCHEMA_REJECT
         return None, stats
-    except (Unavailable, TimeoutError, Exception):
+    except (Unavailable, TimeoutError) as exc:
         stats["degraded_reason"] = RULE_UNAVAILABLE
+        stats["degraded_detail"] = str(exc)
         return None, stats
 
 
@@ -2414,6 +2479,7 @@ def could_change(
         "input_tokens": 0.0,
         "choice": None,
         "degraded_reason": None,
+        "window_trimmed": False,
     }
     if spec is None:
         stats["degraded_reason"] = f"{RULE_UNAVAILABLE} ({provider_error})"
@@ -2433,7 +2499,8 @@ def could_change(
     try:
         stats["calls"] = 1
         answers, usage, served = _within_window(
-            state, questions, spec=spec, transport=transport, timeout=timeout)
+            state, questions, spec=spec, transport=transport, timeout=timeout,
+            stats=stats)
         _record_served(stats, served)
         _add_cost(stats, usage)
         chosen = _choice(answers, "impact", list(_COULD_CHANGE_CRITERIA))
@@ -2442,6 +2509,7 @@ def could_change(
     except SchemaViolation:
         stats["degraded_reason"] = RULE_SCHEMA_REJECT
         return True, stats
-    except (Unavailable, TimeoutError, Exception):
+    except (Unavailable, TimeoutError) as exc:
         stats["degraded_reason"] = RULE_UNAVAILABLE
+        stats["degraded_detail"] = str(exc)
         return True, stats

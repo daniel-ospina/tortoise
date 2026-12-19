@@ -108,6 +108,14 @@ def test_provider_selection_and_default_stays_jev(monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_API_KEY", "cf-test")
     assert seam._api_key("cloudflare") == "cf-test"
 
+    # An already-resolved Provider is authoritative over env overrides.
+    monkeypatch.setenv(seam.MODEL_ENV, "env-model")
+    explicit = seam.Provider(name="typesafe", model="explicit-model",
+                             base_url=seam.ENDPOINT, wire="systemone",
+                             path="/v1/systemone")
+    assert seam.resolve_provider(explicit).model == "explicit-model"
+    monkeypatch.delenv(seam.MODEL_ENV, raising=False)
+
 
 def test_each_provider_wire_shape_normalizes_to_one_canonical_answer():
     seen: dict[str, dict] = {}
@@ -243,6 +251,25 @@ def test_hs_decide_plugin_header_guard_refuses_plain_vllm(monkeypatch):
                         timeout=1.0)
     assert not isinstance(exc_info.value, seam.NotServedByPluginError)
 
+    # A 3xx is the redirect refusal, not a plugin-header violation.
+    err302 = urllib.error.HTTPError(
+        "http://localhost:8000/v1/systemone", 302, "Found", {}, None)
+    monkeypatch.setattr(seam, "_OPENER", _Opener(error=err302))
+    with pytest.raises(seam.Unavailable) as exc_info:
+        seam._http_post({"model": "hs-decide-1-flash", "state": [], "questions": {}},
+                        timeout=1.0)
+    assert not isinstance(exc_info.value, seam.NotServedByPluginError)
+    assert exc_info.value.status == 302
+
+    # The plugin refusal's message reaches the classify receipt.
+    def _refuse(_payload):
+        raise seam.NotServedByPluginError("not served by plugin")
+
+    _assign, tail_stats = seam.classify_tail(
+        [("t1", "text", ["a", "b"])], transport=_refuse, provider="hindsight")
+    assert tail_stats["unavailable"] == 1
+    assert "plugin" in (tail_stats["unavailable_reason"] or "")
+
 
 def test_batch_splitting_by_provider_question_cap_and_token_budget():
     requests: list[dict] = []
@@ -302,22 +329,11 @@ def test_within_window_sends_uncut_first_and_halves_only_on_overflow():
     state_chars: list[int] = []
     attempts: list[int] = []
 
-    def transport(payload):
-        attempts.append(1)
-        state_chars.append(sum(len(e["text"]) for e in payload["state"]))
-        if len(attempts) < 3:
-            raise seam.Unavailable(
-                "http 400", status=400,
-                body='{"detail": {"error_type": "max_tokens_exceeded"}}')
-        return {"model": "jev-1.14.0", **_answers_for_questions(payload)}
-
     # Directly through _within_window: a 12k token budget → 6k (24k chars) →
     # 3k (12k chars) trims the 30k-char state on each halving, and the first
     # request is still the uncut one.
     windowed = dataclasses.replace(seam.resolve_provider("typesafe"),
                                    max_request_tokens=12_000)
-    state_chars.clear()
-    attempts.clear()
 
     def overflow_transport(payload):
         attempts.append(1)
@@ -338,6 +354,29 @@ def test_within_window_sends_uncut_first_and_halves_only_on_overflow():
     assert len(attempts) == 3
     assert state_chars == [30_000, 24_000, 12_000], (
         f"uncut first, then halve the budget and trim — got {state_chars}")
+
+    # A rebuilt payload byte-identical to the refused one is never re-sent:
+    # with a 20k budget the 10k retry still fits the 30k-char state (40k chars),
+    # so the budget halves again to 5k (20k chars) before the next request.
+    dup_attempts: list[str] = []
+
+    def no_dup_transport(payload):
+        dup_attempts.append(json.dumps(payload, sort_keys=True))
+        if len(dup_attempts) < 2:
+            raise seam.Unavailable(
+                "http 400", status=400,
+                body='{"detail": {"error_type": "max_tokens_exceeded"}}')
+        return {"model": "jev-1.14.0", "answers": {}}
+
+    wide = dataclasses.replace(seam.resolve_provider("typesafe"),
+                               max_request_tokens=20_000)
+    answers, _usage, _served = seam._within_window(
+        state, questions, spec=wide,
+        transport=no_dup_transport, timeout=1.0,
+    )
+    assert answers == {}
+    assert len(dup_attempts) == 2 and dup_attempts[0] != dup_attempts[1], (
+        f"an identical rebuilt payload must not be re-sent — got {len(dup_attempts)} attempts")
 
     # A non-overflow Unavailable is NOT retried.
     plain_attempts: list[int] = []

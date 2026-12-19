@@ -194,7 +194,15 @@ services:
       TORTOISE_DECISION_PROVIDER: "${TORTOISE_DECISION_PROVIDER:-}"
       TORTOISE_DECISION_MODEL: "${TORTOISE_DECISION_MODEL:-}"
       TORTOISE_DECISION_BASE_URL: "${TORTOISE_DECISION_BASE_URL:-}"
+      TYPESAFE_API_KEY: "${TYPESAFE_API_KEY:-}"
+      JEV_API_KEY: "${JEV_API_KEY:-}"
       HS_DECIDE_API_KEY: "${HS_DECIDE_API_KEY:-}"
+      HINDSIGHT_DECISION_API_KEY: "${HINDSIGHT_DECISION_API_KEY:-}"
+      GOOGLE_API_KEY: "${GOOGLE_API_KEY:-}"
+      CLOUDFLARE_API_KEY: "${CLOUDFLARE_API_KEY:-}"
+      CF_API_TOKEN: "${CF_API_TOKEN:-}"
+      CLOUDFLARE_ACCOUNT_ID: "${CLOUDFLARE_ACCOUNT_ID:-}"
+      CLOUDFLARE_AI_BASE_URL: "${CLOUDFLARE_AI_BASE_URL:-}"
       # ── #8543: the off-box backup target — DECLARE or DECLINE, never silent ──
       # Durability = the store's persistence PLUS an off-box copy. AOF on the
       # sidecar covers a crash; it does NOT cover a lost volume or host. Pick

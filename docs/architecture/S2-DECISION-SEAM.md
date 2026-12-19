@@ -602,8 +602,9 @@ envelope is unwrapped. A provider refusal (OpenAI `refusal`, Gemini
 `x-hindsight-decision-model` header. A plain `vllm serve` answers
 `/v1/systemone` with vLLM's own route and omits the header, so the seam raises
 `NotServedByPluginError` (a subclass of `Unavailable`) instead of parsing an
-answer the model was not trained to give; 5xx/401/403/429 keep the ordinary
-degrade path since vLLM can emit them before the plugin sees the request.
+answer the model was not trained to give; 5xx/401/403/429 and 3xx redirect
+refusals keep the ordinary degrade path since vLLM can emit the former before
+the plugin sees the request.
 
 **Batch splitting and `_within_window` halving.** Chunks are bounded by
 `BATCH_MAX`, the provider's question cap (two questions per VET item, one per
@@ -611,9 +612,11 @@ classify/NLI item) and the provider's token budget, so a Cloudflare VET batch
 of 40 items becomes 32 + 8 rather than an 80-question 400. The first request
 for a chunk is always sent **uncut**; only an HTTP 400/422 whose body names a
 context-window overflow (`max_tokens_exceeded`, `context limit`, …) rebuilds
-the state at a smaller token budget, halving from `MAX_QUESTION_TOKENS` (26k,
-or `max_request_tokens // 2`) down to `MIN_QUESTION_TOKENS` (3k), then raises
-`Unavailable`. Any other failure degrades immediately — no retry ladder.
+the state at a smaller token budget — starting at `min(MAX_QUESTION_TOKENS,
+max_request_tokens // 2)` (26k or half the provider budget) — halving down to
+`MIN_QUESTION_TOKENS` (3k), then raises `Unavailable`. A rebuilt payload
+byte-identical to the one just refused is never re-sent; the budget halves
+again instead. Any other failure degrades immediately — no retry ladder.
 
 **`provider` on the receipt (#15958).** Every stats dict now carries
 `provider` (canonical provider name) beside `model`, `model_served`, `calls`,
