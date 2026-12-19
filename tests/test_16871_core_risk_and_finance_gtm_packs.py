@@ -197,6 +197,8 @@ def test_promoted_core_risk_is_offered_and_trigger_rows_do_not_steal_other_stori
         "The quotation listed a unit price; deploy the change",
         "Deploy the pricing page copy rewrite",
         "Fix the test after the weather forecast",
+        "The weather forecast predicted rain during the deploy",
+        "The wholesale report was filed before the sprint",
     ):
         hit = v2._select_pack_kinds(story, pack_kinds)
         assert "dev:issue" in hit, (story, list(hit))  # another pack genuinely matched
@@ -251,3 +253,80 @@ def test_promoted_kind_keeps_legacy_rows_readable_and_extractor_vocab_wide():
         _build_master_from_brief({}, installed_namespaces=frozenset({"marketing:"})))
     assert "dev:risk" not in other_gate
     assert "core:risk" in other_gate
+
+
+def test_compact_granularity_mirrors_gated_and_fallback_selection():
+    """Granularity selection honours the installed-namespace gate and the
+    all-packs fallback of `_select_pack_kinds`."""
+    from tortoise import extractor_v2 as v2
+
+    master = v2.build_master_list()
+    gated_ns = {"product-strategy", "pm"}
+    installed = frozenset(f"{ns}:" for ns in gated_ns)
+    gated_master = dict(
+        master,
+        pack_kinds={k: v for k, v in master["pack_kinds"].items()
+                    if k.split(":")[0] in gated_ns},
+        pack_refs={k: v for k, v in master.get("pack_refs", {}).items()
+                   if k.split(":")[0] in gated_ns},
+        memory_granularity={k: v for k, v in master["memory_granularity"].items()
+                            if k in gated_ns},
+        _installed_namespaces=installed,
+    )
+
+    # A story matching an UNINSTALLED namespace falls back to the brief's own
+    # kinds — its granularity rows must render too.
+    gated_rendered = v2._render_master_compact(
+        gated_master, "deploy the hotfix and fix the CI test failure")
+    assert "- product-strategy — Durable:" in gated_rendered
+    assert "- pm — Durable:" in gated_rendered
+
+    # An unmatched story falls back to all pack kinds — so all rows render.
+    unmatched = v2._render_master_compact(master, "lunch was fine")
+    assert "- finance — Durable:" in unmatched
+    assert "- dev — Durable:" in unmatched
+
+
+
+def test_additional_core_object_kinds_work_in_guards_and_legacy_manifest_parents(tmp_path):
+    """core:risk/core:budget agree across the core-kind helpers and legacy pack
+    manifest validation (parent shape and subclassOf normalization)."""
+    from tortoise.kind_guards import core_kind_names
+    from tortoise.kind_layers import core_sections
+    from tortoise.pack_registry import PackRegistry, normalize_concepts_ontology
+
+    sections = core_sections()
+    assert sections["core:risk"] == "objects"
+    assert sections["core:budget"] == "objects"
+    assert {"core:risk", "risk", "core:budget", "budget"} <= core_kind_names()
+
+    normalized = normalize_concepts_ontology({
+        "objectKinds": ["widget"],
+        "kindDefs": {"widget": {"description": "A widget"}},
+        "concepts": [{
+            "slug": "demo:widget", "scheme": "core:objectTypes",
+            "schemeRole": "kind", "prefLabel": "Widget",
+            "broader": ["core:risk"],
+        }],
+    }, "demo")
+    assert normalized["subclassOf"] == {"widget": "risk"}
+
+    packs_dir = tmp_path / "packs"
+    (packs_dir / "demo").mkdir(parents=True)
+    (packs_dir / "demo" / "manifest.yaml").write_text("""namespace: demo
+name: Demo
+version: 0.1.0
+tier: free
+ontology:
+  extends: core
+  objectKinds:
+  - widget
+  kindDefs:
+    widget:
+      description: A widget
+  subclassOf:
+    widget: risk
+""", encoding="utf-8")
+    reg = PackRegistry(packs_dir)
+    assert reg.load_all() == 1, reg.errors
+    assert reg.errors == {}

@@ -4291,6 +4291,8 @@ def _hand_built_master() -> dict:
             "core:risk": "An identified hazard or exposure that has not yet "
                          "become an incident (distinct from core:Problem, a "
                          "realised deviation)",
+            "core:budget": "Spending envelope, cost cap, or financial "
+                           "allocation for a project or organization",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "
@@ -4353,7 +4355,8 @@ def _hand_built_master() -> dict:
             "spine": ["core:user", "core:skill", "core:tool", "core:workflow",
                       "core:agreement", "core:standard", "core:strategy",
                       "core:plan", "core:goal", "core:target", "core:indicator",
-                      "core:outcome", "core:rule", "core:organization",
+                      "core:outcome", "core:rule", "core:budget",
+                      "core:organization",
                       "core:team", "core:role", "core:legalPerson",
                       "core:naturalPerson", "core:agent", "core:decision"],
             "execution": ["core:Project", "core:experiment", "core:milestone"],

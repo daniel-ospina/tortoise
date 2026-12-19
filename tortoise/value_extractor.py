@@ -679,14 +679,17 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                      "governing how people, teams, or systems act (distinct from "
                      "core:standard)",
         # #16871: `risk` was promoted out of the dev pack into core:objectTypes
-        # (with dev:risk as a read alias). Without this row the promotion removed
-        # the only risk kind the flag-off S2 prompt offered — the classifier
-        # index carried core:risk but the extraction master carried no risk kind
-        # at all. The gloss keeps the contrast with core:Problem (a REALISED
-        # deviation) that the retired dev:risk nearMisses carried.
+        # (with dev:risk as a read alias), and `core:budget` is preserved in
+        # Core. Without these rows the promotion removed the only risk kind the
+        # flag-off S2 prompt offered — the classifier index carried core:risk
+        # but the extraction master carried no risk kind at all. The gloss keeps
+        # the contrast with core:Problem (a REALISED deviation) that the retired
+        # dev:risk nearMisses carried.
         "core:risk": "An identified hazard or exposure that has not yet become "
                      "an incident (distinct from core:Problem, a realised "
                      "deviation)",
+        "core:budget": "Spending envelope, cost cap, or financial allocation "
+                       "for a project or organization",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order
@@ -882,37 +885,6 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
                    "description": desc, "synonyms": c_syns, "examples": [],
                    "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
-    # core:budget adds spending and cost phrases beyond the declared core kinds.
-    budget_rec = _concept_for_slug("core:budget")
-    if budget_rec is not None and budget_rec.status != "deprecated" and "core:budget" not in spec:
-        b_desc = budget_rec.definition or "Spending allocation or budget envelope"
-        b_syns = _extra_alt_labels(budget_rec, "budget")
-        spec["core:budget"] = {
-            "text": _surface("core:budget", b_desc, b_syns, []),
-            "section": "objects",
-            "description": b_desc,
-            "synonyms": b_syns,
-            "examples": [],
-            "nearMisses": [],
-        }
-    # #16871: core:risk is an additional core:objectTypes concept (like
-    # core:budget), so it is not in CANONICAL_OBJECT_KINDS / core_sections and
-    # needs its own candidate row — a kind the classifier must be able to assign.
-    risk_rec = _concept_for_slug("core:risk")
-    if risk_rec is not None and risk_rec.status != "deprecated" and "core:risk" not in spec:
-        r_desc = risk_rec.definition or (
-            "An identified hazard or exposure that has not yet become an incident"
-        )
-        r_syns = _extra_alt_labels(risk_rec, "risk")
-        spec["core:risk"] = {
-            "text": _surface("core:risk", r_desc, r_syns, []),
-            "section": "objects",
-            "description": r_desc,
-            "synonyms": r_syns,
-            "examples": [],
-            "nearMisses": list(CORE_KIND_NEAR_MISSES.get("core:risk", ())),
-        }
-
     for ns, pack in reg.packs.items():
         # #5163: the SAME namespace gate the brief applies. Without it the
         # kind INDEX (the classifier's candidate set) offers kinds from a

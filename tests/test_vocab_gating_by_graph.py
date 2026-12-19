@@ -563,7 +563,7 @@ class TestPackKindDerivationFromBrief:
         # #16871: core:risk is an additional core:objectTypes concept (like
         # core:budget) — it belongs to the brief's core vocabulary even though it
         # is not one of §5's canonical CORE_OBJECT_KEYS.
-        assert core_keys == set(CORE_OBJECT_KEYS) | {"core:risk"}, \
+        assert core_keys == set(CORE_OBJECT_KEYS) | {"core:risk", "core:budget"}, \
             "the brief's core keys and the canonical object kinds drifted"
 
 

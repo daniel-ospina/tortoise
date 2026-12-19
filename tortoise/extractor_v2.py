@@ -1370,7 +1370,8 @@ _PACK_TRIGGERS = {
     # These are matched as SUBSTRINGS (`t in story`), so the same invariant the
     # `portfolio:` row documents holds here: no bare generic word. `margin`
     # matched "marginal", `deal` matched "ideal", `pipeline` matched every CI/CD
-    # story, and `quota` matched "quotation" — each selected finance/gtm ALONE
+    # story, `quota` matched "quotation", `sales` matched "wholesale", and
+    # `forecast` matched a weather forecast — each selected finance/gtm ALONE
     # and suppressed the all-packs fallback, dropping every other pack's kinds.
     "finance:": ("finance", "financial", "revenue", "revenue stream", "invoice",
                  "gross margin", "profit margin", "operating margin",
@@ -2025,16 +2026,27 @@ def _render_master_compact(master: dict, story: str | None,
     g = master.get("memory_granularity") or {}
     if story:
         low = story.lower()
-        # Select granularity by the SAME namespace triggers that select pack
+        # Select granularity by the SAME namespace resolution that selects pack
         # kinds, instead of a hardcoded dev/product-strategy pair: the old pair
         # meant a finance-only or gtm-only story rendered no granularity block,
         # while any dev/product-strategy mention pulled in EVERY pack's rows
-        # (#16871). Trigger-less namespaces are always selected, matching
-        # `_select_pack_kinds`' own fail-open rule.
+        # (#16871). Mirror `_select_pack_kinds`: honour the installed-namespace
+        # gate, include closure partners, and fall back to all rows when no
+        # offerable namespace matched (that call then returns all pack kinds);
+        # trigger-less namespaces are always selected.
+        installed_ns = _installed_pack_ns(master)
         matched = {ns for ns, triggers in _PACK_TRIGGERS.items()
                    if any(t in low for t in triggers)}
-        sub = {k: v for k, v in g.items()
-               if _PACK_TRIGGERS.get(f"{k}:") is None or f"{k}:" in matched}
+        offerable = set(_PACK_TRIGGERS if installed_ns is None else installed_ns)
+        matched_offerable = matched & offerable
+        if matched_offerable:
+            selected_ns = matched_offerable | {
+                f"{k.split(':', 1)[0]}:" for k in selected}
+            sub = {k: v for k, v in g.items()
+                   if _PACK_TRIGGERS.get(f"{k}:") is None
+                   or f"{k}:" in selected_ns}
+        else:
+            sub = dict(g)
         if sub:
             lines.append(_group("MEMORY GRANULARITY", sub))
     return _compact_guarantee_tail(master, lines)

@@ -2626,7 +2626,9 @@ def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
         else {}
     )
 
-    canonical_object_parents = CANONICAL_OBJECT_KINDS
+    canonical_object_parents = (
+        CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+    )
 
     for _ks, _raw_slug, full_slug, scheme_slug, scheme_role, item in _iter_concepts_entries(
         raw_concepts, ns
@@ -4085,19 +4087,22 @@ class PackRegistry:
                 # The isinstance guard keeps a malformed manifest value (list,
                 # int) on the shape-error path instead of raising TypeError out
                 # of `_validate` (which surfaced as an opaque dropped-pack error).
+                core_object_parents = (
+                    CANONICAL_OBJECT_KINDS | CORE_ADDITIONAL_OBJECT_KINDS
+                )
                 if (not isinstance(parent, str) or not parent
                         or (not parent[0].isupper()
-                            and parent not in CANONICAL_OBJECT_KINDS)):
+                            and parent not in core_object_parents)):
                     errors.append(
                         f"subclassOf: parent kind '{parent}' must be PascalCase "
                         f"or a canonical lowercase object kind "
-                        f"(e.g. {', '.join(sorted(CANONICAL_OBJECT_KINDS))})"
+                        f"(e.g. {', '.join(sorted(core_object_parents))})"
                     )
                 # Check parent exists in core object kinds or core concepts.
                 # isinstance guard: a non-string parent already failed the shape
                 # check above — the frozenset membership test would otherwise
                 # raise TypeError for an unhashable value (e.g. a list).
-                core_parents = CANONICAL_OBJECT_KINDS | CORE_ENTITY_TYPES
+                core_parents = core_object_parents | CORE_ENTITY_TYPES
                 if isinstance(parent, str) and parent not in core_parents:
                     errors.append(
                         f"subclassOf: parent kind '{parent}' not found in core "

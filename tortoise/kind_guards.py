@@ -493,10 +493,13 @@ def core_kind_names() -> frozenset[str]:
     layer and is therefore NOT a legal fallback — see `_usable_fallback`).
     """
     from tortoise.extractor_v2 import CORE_OBJECT_KEYS, EVENTS, POINTS, SUBJECTS
+    from tortoise.pack_registry import CORE_ADDITIONAL_OBJECT_KINDS
 
     names: set[str] = set()
     for k in CORE_OBJECT_KEYS:
         names.update(kind_forms(k))
+    for k in sorted(CORE_ADDITIONAL_OBJECT_KINDS):
+        names.update(kind_forms(f"core:{k}"))
     for k in SUBJECTS:
         names.update(kind_forms(k))
     for k in POINTS:
