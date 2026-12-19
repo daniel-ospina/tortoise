@@ -11725,9 +11725,10 @@ _UNIT_WORDS = frozenset({
 
 #: Clause-ending punctuation, read from the RAW chunk because `_guard_token_seq`
 #: strips it from the token. A separator inside a numeral ("6:30", "1,000",
-#: "3.5") sits mid-chunk and never matches.
-_CLAUSE_END_PUNCT = re.compile(r"[,;:!?—–.]$")
-_CLAUSE_START_PUNCT = re.compile(r"^[,;:!?—–]")
+#: "3.5") sits mid-chunk and never matches; a closing quote/bracket after the
+#: mark (``change,"`` / ``note.)``) still ends the clause.
+_CLAUSE_END_PUNCT = re.compile(r"[,;:!?—–.][\"'”’)\]}]*$")
+_CLAUSE_START_PUNCT = re.compile(r"^[\"'“‘(\[{]*[,;:!?—–]")
 _DASH_TOKENS = frozenset({"-", "—", "–"})
 
 

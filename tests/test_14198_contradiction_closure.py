@@ -465,8 +465,9 @@ def test_a_clause_break_ends_the_negation_scope(candidate, prior):
     [
         "There is no change, the window is 30 days.",
         "There is no change - the window is 30 days.",
+        'There is no change," the window is 30 days.',
     ],
-    ids=["comma", "dash"],
+    ids=["comma", "dash", "quoted-comma"],
 )
 def test_a_negator_in_another_clause_leaves_the_value_asserted(candidate):
     """"There is no change, the window is 30 days." restates 30 days — the
