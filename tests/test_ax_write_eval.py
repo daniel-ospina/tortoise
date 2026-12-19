@@ -920,10 +920,11 @@ def _results_row(doc: str, number: int) -> str:
 
 
 
-def test_score_refuses_an_ambiguous_or_missing_source():
+def test_score_refuses_an_ambiguous_or_missing_source(tmp_path):
     """Exactly one of --db / --graph, or the run says so instead of guessing."""
     with pytest.raises(SystemExit):
-        axe.main(["score", "--id", "contradicting_claim"])
+        axe.main(["score", "--id", "contradicting_claim",
+                  "--gold", str(tmp_path / "gold.json")])
 
 
 @pytest.mark.parametrize("layer", axe.LAYERS)

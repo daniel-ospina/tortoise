@@ -37,7 +37,7 @@ description: >
   PyPI — measured: with `--index-url` the branch job ended on `setuptools 78.1.0`
   where main ends on `84.0.0`. This command is linux-only because PyTorch
   publishes no `+cpu`-SUFFIXED macOS wheel (the index does carry macOS wheels,
-  under their plain version names), and THREE `workflow_dispatch` callers use
+  under their plain version names), and TWO `workflow_dispatch` callers use
   this action (`eval-suite-manual.yml` and `perf-lane.yml`; #3992), which is fine
   on their `ubuntu-latest` runners; a future caller on macOS would fail loudly
   here rather than silently install CUDA.

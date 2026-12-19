@@ -1344,7 +1344,7 @@ AUTHORED_CONTROL_PLANE: frozenset[str] = frozenset()
 
 # §6.1 item 3. The catch-all clause is what makes this single-valued; the two
 # subpath carve-outs are what keep it from being two-valued.
-EVAL_PREFIXES = ("battery/", "tools/longmem_eval/", "tools/ask_", "tests/longmem_eval/")
+EVAL_PREFIXES = ("tools/longmem_eval/", "tools/ask_", "tests/longmem_eval/")
 SURFACE_FILES = ("tortoise/mcp_server.py", "tortoise/hosted_api.py", "tortoise/selfhost_api.py")
 NON_LEG_SURFACE = ("tortoise/hosted_api.py", "tortoise/selfhost_api.py")
 ENGINE_PREFIXES = ("tortoise/",)
@@ -1746,7 +1746,7 @@ def usage_index() -> dict[str, str]:
         return [p for p in out if p.is_file()]
 
     return {
-        "eval-harness": _blob(py("battery/**/*.py", "tools/longmem_eval/**/*.py", "tools/ask_*.py")),
+        "eval-harness": _blob(py("tools/longmem_eval/**/*.py", "tools/ask_*.py")),
         "tooling": _blob(py("tools/**/*.py", "graph-scripts/**/*.py", "apps/**/*.py", "benchmarks/**/*.py")),
         "skill-docs": _blob(py("skills/**/*.md", ".pi/**/*.md")),
         "docs": _blob(py("docs/**/*.md", "*.md")),
