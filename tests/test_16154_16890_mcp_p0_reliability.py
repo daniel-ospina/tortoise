@@ -381,6 +381,9 @@ def test_mcp_ui_enrichment_skipped_when_deadline_near_and_reads_use_read_pool(
     finally:
         monkeypatch.setattr(read_tool, "fn", orig_fn)
 
+    assert "tortoise_choices" in mcp_server._MCP_INTERACTIVE_WRITE_TOOLS
+    assert "tortoise_choices" not in mcp_server._MCP_INTERACTIVE_READ_TOOLS
+
 
 # ── #16154: interactive write protections ────────────────────────────────────
 

@@ -15921,6 +15921,7 @@ async def _dispatch_with_ui_enrichment_inner(
 _MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
     "tortoise_adjust_relationship",
     "tortoise_approve_merge",
+    "tortoise_choices",
     "tortoise_create_entity",
     "tortoise_delete_knowledge",
     "tortoise_graph_set_recording",
@@ -15941,7 +15942,6 @@ _MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
 _MCP_INTERACTIVE_READ_TOOLS: frozenset[str] = frozenset({
     "tortoise_check_confidence",
     "tortoise_check_connection",
-    "tortoise_choices",
     "tortoise_explore_connections",
     "tortoise_get_entity",
     "tortoise_graph_overview",
