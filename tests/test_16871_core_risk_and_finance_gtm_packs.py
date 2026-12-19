@@ -199,3 +199,20 @@ def test_promoted_core_risk_is_offered_and_trigger_rows_do_not_steal_other_stori
         hit = v2._select_pack_kinds(story, pack_kinds)
         assert "dev:issue" in hit, (story, list(hit))  # another pack genuinely matched
         assert not [k for k in hit if k.startswith(("finance:", "gtm:"))], (story, list(hit))
+
+def test_compact_render_selects_granularity_by_the_matched_namespace():
+    """A finance/gtm story gets its own granularity row (and not every pack's)."""
+    from tortoise import extractor_v2 as v2
+
+    master = v2.build_master_list()
+    finance_story = "Our revenue stream forecast missed the target"
+    rendered = v2._render_master_compact(master, finance_story)
+    assert "- finance — Durable:" in rendered
+    assert "- gtm — Durable:" not in rendered
+    assert "- dev — Durable:" not in rendered
+
+    gtm_story = "The sales deal closed after the ideal customer profile review"
+    gtm_rendered = v2._render_master_compact(master, gtm_story)
+    assert "- gtm — Durable:" in gtm_rendered
+    assert "- finance — Durable:" not in gtm_rendered
+
