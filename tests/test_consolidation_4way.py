@@ -1124,26 +1124,28 @@ class TestS3BatchEnrichment:
             sdk.close()
 
     def test_enrichment_resolves_a_document_source_content_hash(self, tmp_path):
-        """The document Source's contentHash is the `doc:<hash16>` identity a
-        document-mode capture stamps as `session:doc:<hash16>`, so the same
-        document compares as one party (and a different one refuses)."""
+        """A document-mode capture's Source contentHash is the `doc:<hash16>`
+        identity it stamps as `session:doc:<hash16>`, whatever the ingest's
+        sourceKind (a spreadsheet ingest stamps the same doc hash)."""
         from tortoise.ids import content_hash as _ch
         from tortoise.sdk import TortoiseSDK
-        db = os.path.join(tmp_path, "s3.db")
-        sdk = TortoiseSDK(db)
-        try:
-            h = _ch("the policy text")
-            sdk._create_source("https://docs.example/guide", "document",
-                               contentHash=h)
-            sdk._create_point("statement", "gym at 6pm", id="pt1",
-                              status="draft",
-                              extractedFrom="https://docs.example/guide")
-            pts = [{"id": "pt1", "content": "gym at 6pm",
-                    "kind": "statement"}]
-            v2._enrich_point_priors(sdk, pts)
-            assert f"doc:{h[:16]}" in pts[0].get("source_identities", []), pts[0]
-        finally:
-            sdk.close()
+        for kind in ("document", "spreadsheet"):
+            db = os.path.join(tmp_path, f"s3-{kind}.db")
+            sdk = TortoiseSDK(db)
+            try:
+                h = _ch("the policy text")
+                sdk._create_source("https://docs.example/guide", kind,
+                                   contentHash=h)
+                sdk._create_point("statement", "gym at 6pm", id="pt1",
+                                  status="draft",
+                                  extractedFrom="https://docs.example/guide")
+                pts = [{"id": "pt1", "content": "gym at 6pm",
+                        "kind": "statement"}]
+                v2._enrich_point_priors(sdk, pts)
+                assert f"doc:{h[:16]}" in pts[0].get("source_identities", []), \
+                    (kind, pts[0])
+            finally:
+                sdk.close()
 
     def test_enrichment_session_prior_carries_only_stateable_identities(self, tmp_path):
         """A session-captured prior exports no party identity a capture cannot
