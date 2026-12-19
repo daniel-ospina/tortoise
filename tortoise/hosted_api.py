@@ -428,6 +428,14 @@ _CAPTURE_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, min(_int_env("TORTOISE_CAPTURE_WORKERS", 4), 8)),
     thread_name_prefix="capture-extract")
 
+# #16899 review P2: the tenant-vocabulary compile is a cold-start manifest
+# walk, not an extraction. Sharing `_CAPTURE_EXECUTOR` with long/stalled
+# extractions made its 30 s bound a QUEUE-WAIT bound, so a healthy compile
+# timed out whenever the 4 extraction workers were parked — the exact state
+# #16893 targets. Give it its own small lane so the bound measures compile time.
+_CAPTURE_VOCAB_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-capture-vocab")
+
 # #13722: the capture RECORD-WRITE lane. The record phase (`:Session` MERGE +
 # turn write, the sessionCaptured Event mint, the `:Source` materialization)
 # is what the ACK's persistence promise depends on, and it must never queue
@@ -516,6 +524,8 @@ def _dispose_capture_executor() -> None:
     """Cancel queued captures and release the capture/onboarding pools at shutdown."""
     with contextlib.suppress(Exception):
         _CAPTURE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _CAPTURE_VOCAB_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
@@ -29144,7 +29154,11 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> None:
     (`RuntimeError` → 500/503) keeps its documented NULL→legacy-replay shape
     (test_hosted_api.py::TestSessionActorStamp2600 raise-shape (ii): a re-POST
     of a raise-shaped session must not re-extract, so the Session keeps its
-    original actor and no second actor's events are minted).
+    original actor and no second actor's events are minted). Deadline aborts
+    (pre-submit slot deadline, queued-future eviction, vocab-compile timeout)
+    are marked cancelled so they take THIS arm: on the deferred lane the ACK
+    already reported `accepted`, and a NULL would legacy-replay the retry into
+    zero extraction (#16899 review P1).
 
     The caller invokes this — on `_CAPTURE_MARKER_EXECUTOR`, never on the event
     loop — and holds the session's in-flight key until it lands, so a
@@ -30555,6 +30569,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_llm,
                     extraction, session_id, now)
+            except TimeoutError:
+                # A deadline-aborted attempt is ABANDONED, not a raise-shaped
+                # NULL (#16899 review P1): after the deferred ACK a NULL
+                # capture_ok would make the next same-session re-POST legacy-
+                # replay with zero extraction.
+                if attempt is not None:
+                    attempt.mark_cancelled()
+                raise
             except ValueError as e:
                 # inner provider-gate drift on the M2 lane → a clean fail-closed
                 # 503 (mirrors the v2 branch below; belt-and-braces so an
@@ -30604,16 +30626,17 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # stalling every concurrent request; it belongs on the capture
                     # pool with the rest of the capture residual.
                     _vocab_coro = _run_off_loop(
-                        _CAPTURE_EXECUTOR, build_master_list, sdk=sdk)
+                        _CAPTURE_VOCAB_EXECUTOR, build_master_list, sdk=sdk)
                     # #16893 review P2: bound the compile independently of the
                     # 900 s extraction deadline (an inline lane has no pre-submit
                     # watchdog at all). A timeout must NOT fall through to the
                     # default-vocabulary fail-open below: that silently drops the
                     # tenant's custom pack kinds AND leaves the queued compile
                     # future behind a wedged capture pool.
-                    _vocab_deadline = min(
-                        _capture_worker_deadline_s(),
-                        _CAPTURE_VOCAB_TIMEOUT_S)
+                    _worker_deadline = _capture_worker_deadline_s()
+                    _vocab_deadline = (
+                        _CAPTURE_VOCAB_TIMEOUT_S if _worker_deadline <= 0.0
+                        else min(_worker_deadline, _CAPTURE_VOCAB_TIMEOUT_S))
                     if _vocab_deadline > 0.0:
                         tenant_master = await asyncio.wait_for(
                             _vocab_coro, timeout=_vocab_deadline)
@@ -30675,6 +30698,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_v2,
                     extraction, session_id, now, master=tenant_master)
+            except TimeoutError:
+                # A deadline-aborted attempt is ABANDONED, not a raise-shaped
+                # NULL (#16899 review P1): after the deferred ACK a NULL
+                # capture_ok would make the next same-session re-POST legacy-
+                # replay with zero extraction.
+                if attempt is not None:
+                    attempt.mark_cancelled()
+                raise
             except ValueError as e:
                 # #16026: fail closed (see the M2 twin above) — this ValueError
                 # is the extractor adapter's provider-gate drift, whose text

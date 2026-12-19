@@ -136,7 +136,8 @@ def test_queued_extraction_future_evicted_on_worker_deadline_and_single_decremen
             # TimeoutError, never an unhandled CancelledError.
             with pytest.raises(TimeoutError):
                 await ha._run_capture_bounded(slot, _queued_work)
-            # Racing duplicate worker_done() calls must be strictly idempotent.
+            # Duplicate worker_done() calls must be strictly idempotent (the
+            # lock guard is the concurrency invariant).
             slot.worker_done()
             slot.worker_done()
             assert ha._capture_in_flight_count() == baseline
@@ -347,7 +348,8 @@ def test_concurrent_overdue_trickles_admit_at_most_one_tenant(
     monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE", "1")
     monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_HOST_BACKPRESSURE", "1")
     monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S", "60")
-    monkeypatch.setattr(ha.time, "monotonic", lambda: 1000.0)
+    fake_now = {"t": 1000.0}
+    monkeypatch.setattr(ha.time, "monotonic", lambda: fake_now["t"])
     monkeypatch.setattr(ha._monitoring, "capacity_snapshot",
                         lambda: {"reasons": ["cpu-steal"]})
 
@@ -396,11 +398,17 @@ def test_concurrent_overdue_trickles_admit_at_most_one_tenant(
 
         ha._capture_intake_kick(
             {"org_id": "org_a", "team_id": "t_a"}, None, trickle=True)
+        for _ in range(1000):
+            if first_blocked.is_set():
+                break
+            await asyncio.sleep(0)
+        assert first_blocked.is_set(), "org_a never entered the trickle path"
+        # Advance past the global trickle interval so ONLY the process-wide
+        # ACTIVE guard can refuse org_b (mutating that guard must redden).
+        fake_now["t"] += 120.0
         ha._capture_intake_kick(
             {"org_id": "org_b", "team_id": "t_b"}, None, trickle=True)
-
-        await asyncio.wait_for(first_blocked.wait(), timeout=2.0)
-        for _ in range(50):
+        for _ in range(1000):
             if counters.deferred:
                 break
             await asyncio.sleep(0)
@@ -499,14 +507,15 @@ def _install_pre_vocab_stubs(monkeypatch: pytest.MonkeyPatch):
         lambda *_a, **_k: {"turn_texts": [], "redacted_total": 0})
     monkeypatch.setattr(ha, "_write_capture_phase", lambda *_a, **_k: None)
     monkeypatch.setattr(ha, "_clear_capture_phase", lambda *_a, **_k: None)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", lambda *_a, **_k: None)
     return fake_sdk, fake_proj
 
 
 def _park_capture_executor(monkeypatch: pytest.MonkeyPatch):
-    """A 1-worker `_CAPTURE_EXECUTOR` whose only worker is parked on an Event,
-    so `build_master_list` (submitted there) is QUEUED and never runs."""
+    """A 1-worker `_CAPTURE_VOCAB_EXECUTOR` whose only worker is parked on an
+    Event, so `build_master_list` (submitted there) is QUEUED and never runs."""
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    monkeypatch.setattr(ha, "_CAPTURE_EXECUTOR", pool)
+    monkeypatch.setattr(ha, "_CAPTURE_VOCAB_EXECUTOR", pool)
     gate = threading.Event()
     started = threading.Event()
 
@@ -732,3 +741,105 @@ def test_pre_submit_deadline_inside_grace_join_is_not_a_client_disconnect(
         asyncio.run(_run())
     finally:
         _release_parked(pool, gate, blocker)
+
+
+def test_deferred_vocab_compile_timeout_after_ack_marks_abandoned_for_retry(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#16899 review P1: a vocab-compile timeout AFTER the deferred ACK must
+    write the abandoned marker (`capture_ok=false`) so a same-session re-POST
+    takes the TRUE-retry lane instead of legacy-replaying with zero extraction."""
+    _install_pre_vocab_stubs(monkeypatch)
+    monkeypatch.setattr(ha, "_CAPTURE_VOCAB_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 0.01)
+    markers: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        ha, "_capture_abandoned_marker",
+        lambda _proj, sid, lane: markers.append((sid, lane)))
+    session_key = "org_16893:deferred:sess_vocab_timeout_after_ack"
+    ha._CAPTURE_SESSIONS.pop(session_key, None)
+    baseline = ha._capture_in_flight_count()
+    pool, gate, blocker = _park_capture_executor(monkeypatch)
+
+    async def _run() -> None:
+        slot = ha._reserve_capture_slot(session_key)
+        assert ha._capture_in_flight_count() == baseline + 1
+        try:
+            ack = await ha._capture_session_impl(
+                _body(5), object(), _org_16893(), slot=slot, state={})
+        finally:
+            slot.release()
+        assert isinstance(ack, dict)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if (markers and ha._capture_in_flight_count() == baseline
+                    and session_key not in ha._CAPTURE_SESSIONS):
+                break
+            await asyncio.sleep(0.01)
+        assert markers == [("s16893_5", "v2")], (
+            "post-ACK vocab timeout did not write the abandoned marker")
+        assert ha._capture_in_flight_count() == baseline
+        assert session_key not in ha._CAPTURE_SESSIONS
+
+    try:
+        asyncio.run(_run())
+    finally:
+        _release_parked(pool, gate, blocker)
+
+
+def test_deferred_capture_blocked_in_pre_submit_status_write_hits_slot_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#16899 review P2: exercise the production `_arm_capture_slot_deadline`
+    call site. The vocab compile returns fast, then the deferred task blocks in
+    the pre-submit `extracting` status write — only the armed slot deadline can
+    cancel it and release both the slot and the session key."""
+    _install_pre_vocab_stubs(monkeypatch)
+    monkeypatch.setenv("TORTOISE_CAPTURE_WORKER_DEADLINE_S", "0.05")
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 0.01)
+    monkeypatch.setattr(
+        "tortoise.extractor_v2.build_master_list", lambda sdk=None: None)
+
+    blocked = asyncio.Event()
+    real_mark = ha._mark_capture_extraction_phase
+
+    async def _block_extracting(proj, session_id, phase, now, attempt=None):
+        if phase == "extracting":
+            blocked.set()
+            await asyncio.Event().wait()
+        return await real_mark(proj, session_id, phase, now, attempt=attempt)
+
+    monkeypatch.setattr(ha, "_mark_capture_extraction_phase", _block_extracting)
+    session_key = "org_16893:deferred:sess_pre_submit_write"
+    ha._CAPTURE_SESSIONS.pop(session_key, None)
+    baseline = ha._capture_in_flight_count()
+
+    async def _run() -> None:
+        slot = ha._reserve_capture_slot(session_key)
+        state: dict = {}
+        assert ha._capture_in_flight_count() == baseline + 1
+        try:
+            ack = await ha._capture_session_impl(
+                _body(6), object(), _org_16893(), slot=slot, state=state)
+        finally:
+            slot.release()
+        assert isinstance(ack, dict)
+        attempt = state.get("attempt")
+        assert attempt is not None
+        task = attempt._extraction_task
+        assert task is not None
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if (task.done() and ha._capture_in_flight_count() == baseline
+                    and session_key not in ha._CAPTURE_SESSIONS):
+                break
+            await asyncio.sleep(0.01)
+        assert blocked.is_set(), "task never reached the pre-submit status write"
+        assert task.cancelled(), (
+            "pre-submit status write was not cancelled by the slot deadline")
+        assert ha._capture_in_flight_count() == baseline, (
+            "pre-submit status write pinned the capture slot")
+        assert session_key not in ha._CAPTURE_SESSIONS, (
+            "pre-submit status write pinned the session key")
+
+    asyncio.run(_run())
