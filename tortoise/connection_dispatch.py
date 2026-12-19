@@ -645,7 +645,8 @@ def admissible_predicates(
     out: list[dict] = []
     for predicate in declared:
         verdict = relation_pair_verdict(
-            predicate, from_kind, to_kind, declared=declared)
+            predicate, from_kind, to_kind, declared=declared,
+            inherit_skos_broader=True)
         if verdict.accepted:
             spelling = canonical_predicate(verdict.predicate, declared) \
                 or verdict.predicate

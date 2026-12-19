@@ -195,6 +195,15 @@ _ENTITY_READ_PROPS: tuple[str, ...] = (
     "quantity", "quantityMinor", "quantityExponent", "unit", "minorUnitExponent",
     "definitionChangedAt", "sourceType", "feedSlug",
     "mitigation_charge", "mitigation_magnitude", "mitigation_strength",
+    "canonicalSystem", "canonical_system", "externalId", "external_id",
+    "externalIds", "external_ids", "lastSyncedAt", "last_synced_at",
+    "officialState", "official_state",
+    "altitude", "contradicts", "credibilityTier", "credibility_tier",
+    "driftSnoozedAt", "driftSnoozedBy", "driftSnoozedUntilSync", "driftSnoozedReason",
+    "driftDismissedAt", "driftDismissedBy", "driftDismissedAtSync", "driftDismissReason",
+    "driftRestoredAt", "driftRestoredBy", "driftRestoreReason",
+    "driftLastSyncAt", "driftLastSyncSource",
+    "driftWritebackAt", "driftWritebackBy", "driftWritebackIntent", "driftWritebackMode",
 )
 
 _SAFE_SCALAR_PROP_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -758,7 +767,8 @@ def _ro_resolve_entity(
 
     Single-node ``LIMIT 1`` lookup preserves all node properties (including
     canonical drift bindings and arbitrary SKOS ``behavior.values`` fields) while
-    stripping raw vector ``embedding`` arrays before returning.
+    stripping raw vector ``embedding`` arrays and full ``text`` blobs before
+    returning.
     """
     queries = (
         ("Point", "id"),
@@ -786,6 +796,7 @@ def _ro_resolve_entity(
             lbls = list(rows[0][0] or [])
             props = dict(rows[0][1] or {})
             props.pop("embedding", None)
+            props.pop("text", None)
             if is_operator_node(props):
                 continue
             return lbls, props

@@ -113,9 +113,6 @@ def test_spine_grounding_uses_label_indexed_scalar_queries(
         assert result[product][0]["distinct_sources"] == 4
         _assert_indexed_scalar_queries(recorder.queries)
         assert recorder.queries, "grounding must issue queries"
-        for q in recorder.queries:
-            assert "UNWIND $object_ids AS nid" in q, q
-            assert "MATCH (n:Object {id: nid})" in q or "MATCH (s:Source)-[:references]->(n:Object {id: nid})" in q or "MATCH (p:Point)" in q, q
         srcs = captured_sources[0]
         assert srcs
         assert all("embedding" not in s and "text" not in s for s in srcs)
@@ -337,6 +334,34 @@ def test_relation_guards_skos_broader_accepts_descendant_and_reverse() -> None:
     )
     assert pure.outcome == UNDECLARED_PAIR
 
+    # Registry-loaded declarations passed explicitly (SDK / connection dispatch)
+    # still inherit SKOS broader endpoints.
+    from tortoise.relation_guards import declared_relation_pairs
+    loaded = relation_pair_verdict(
+        "hasPart", "product-strategy:market", "gtm:icp",
+        from_label="Object", to_label="Object",
+        declared=declared_relation_pairs(), inherit_skos_broader=True,
+    )
+    assert loaded.outcome == ACCEPT
+
+    # Both endpoints narrower than a declared pair pass the scope gate
+    # (pm:issue inherits pm:card / core:WorkItem); multiple inherited pairs
+    # remain ambiguous and abstain rather than picking one.
+    both_narrow = relation_pair_verdict("hasPart", "pm:issue", "pm:issue")
+    assert both_narrow.outcome == rg.ABSTAIN
+    assert both_narrow.reason == rg.ABSTAIN_AMBIGUOUS_PAIR
+
+    # Sub-kinds of an unambiguous declared pair are accepted via inheritance.
+    inherited = relation_pair_verdict(
+        "hasPart", "dev:epic", "dev:issue",
+        from_label="Object", to_label="Object",
+    )
+    assert inherited.outcome == ACCEPT
+
+    # A bare label shared by two namespaces must not inherit either chain.
+    ambiguous = relation_pair_verdict("blocks", "issue", "pm:card")
+    assert ambiguous.outcome != ACCEPT
+
 
 def test_relation_guards_broader_fails_open_when_registry_unavailable(monkeypatch) -> None:
     import tortoise.domain_loader as dl
@@ -346,6 +371,15 @@ def test_relation_guards_broader_fails_open_when_registry_unavailable(monkeypatc
 
     monkeypatch.setattr(dl, "_get_registry", _boom)
     assert rg._skos_broader_ancestors("gtm:icp") == frozenset()
+    # With declarations injected, the registry read is the only failure and the
+    # exact declared pair still evaluates rather than raising or abstaining.
+    declared = {"hasPart": (("product-strategy:market",
+                             "product-strategy:customerSegment"),)}
+    assert relation_pair_verdict(
+        "hasPart", "product-strategy:market", "product-strategy:customerSegment",
+        from_label="Object", to_label="Object", declared=declared,
+        inherit_skos_broader=True,
+    ).outcome == ACCEPT
     assert relation_pair_verdict("hasPart", "product-strategy:market", "gtm:icp").outcome == rg.ABSTAIN
 
 

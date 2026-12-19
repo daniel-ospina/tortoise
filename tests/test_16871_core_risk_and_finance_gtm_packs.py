@@ -214,19 +214,24 @@ def test_compact_render_selects_granularity_by_the_matched_namespace():
     master = v2.build_master_list()
     finance_story = "Our revenue stream forecast missed the target"
     rendered = v2._render_master_compact(master, finance_story)
-    assert "- finance — Durable:" in rendered
-    assert "- product-strategy — Durable:" in rendered
-    # Closure partners now reach gtm through product-strategy, but unrelated
-    # namespaces stay out (not every pack's rows render).
-    assert "- portfolio — Durable:" not in rendered
-    assert "- venture — Durable:" not in rendered
+    headers = {
+        line.split(" — ")[0].removeprefix("- ")
+        for line in rendered.splitlines()
+        if line.startswith("- ") and " — Durable:" in line
+    }
+    # dev and marketing are closure partners now that finance/product-strategy/
+    # core:risk bridges connect them; portfolio and venture are not.
+    assert headers == {"finance", "gtm", "product-strategy", "dev", "marketing"}, headers
+    assert "portfolio" not in headers and "venture" not in headers
 
     gtm_story = "The sales deal closed after the ideal customer profile review"
     gtm_rendered = v2._render_master_compact(master, gtm_story)
-    assert "- gtm — Durable:" in gtm_rendered
-    assert "- finance — Durable:" in gtm_rendered
-    assert "- portfolio — Durable:" not in gtm_rendered
-    assert "- venture — Durable:" not in gtm_rendered
+    gtm_headers = {
+        line.split(" — ")[0].removeprefix("- ")
+        for line in gtm_rendered.splitlines()
+        if line.startswith("- ") and " — Durable:" in line
+    }
+    assert gtm_headers == {"finance", "gtm", "product-strategy", "dev", "marketing"}, gtm_headers
 
 
 def test_promoted_kind_keeps_legacy_rows_readable_and_extractor_vocab_wide():

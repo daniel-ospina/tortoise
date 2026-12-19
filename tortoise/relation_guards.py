@@ -714,7 +714,12 @@ def _skos_broader_ancestors(kind: str) -> frozenset[str]:
             except Exception:
                 hits = ()
             kind_hits = [r for r in hits if getattr(r, "scheme_role", "") == "kind"]
-            candidates = list(kind_hits or hits)
+            pool = list(kind_hits or hits)
+            # Two namespaces can share a local label (dev:issue / pm:issue);
+            # unioning their ancestor chains would bypass the module's
+            # ambiguity abstention, so only an unambiguous hit contributes.
+            unique = {str(r.id): r for r in pool}
+            candidates = [next(iter(unique.values()))] if len(unique) == 1 else []
         out: set[str] = set()
         seen: set[str] = set()
         stack = [rec.id for rec in candidates]
@@ -976,6 +981,7 @@ def relation_pair_verdict(
     from_label: str | None = None,
     to_label: str | None = None,
     declared: dict[str, tuple[tuple[str, str], ...]] | None = None,
+    inherit_skos_broader: bool | None = None,
 ) -> PairVerdict:
     """Decide one proposed edge against the packs' declared relations.
 
@@ -997,7 +1003,10 @@ def relation_pair_verdict(
     raw_predicate = predicate.strip() if isinstance(predicate, str) else ""
     if not raw_predicate:
         return _abstain(ABSTAIN_NO_PREDICATE, "", from_kind, to_kind)
-    use_skos_broader = declared is None
+    use_skos_broader = (
+        declared is None if inherit_skos_broader is None
+        else bool(inherit_skos_broader)
+    )
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:
@@ -1054,7 +1063,14 @@ def relation_pair_verdict(
             return True
         return isinstance(label, str) and label in in_scope
 
-    if not (_speaks(from_kind, from_label) or _speaks(to_kind, to_label)):
+    def _speaks_or_ancestor(kind: object, label: object,
+                            ancestors: frozenset[str]) -> bool:
+        return _speaks(kind, label) or any(
+            _speaks(anc, None) for anc in ancestors
+        )
+
+    if not (_speaks_or_ancestor(from_kind, from_label, from_ancestors)
+            or _speaks_or_ancestor(to_kind, to_label, to_ancestors)):
         return _abstain(ABSTAIN_OUTSIDE_SCOPE, canonical, from_kind, to_kind)
     matched, _ambiguous = _pair_matches(
         pairs, from_kind, to_kind, from_label, to_label,
