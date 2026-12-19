@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797715670,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "fixer",
+  "lane_id": "pi-cell-3.kfixer-16970-1797715670-p1382998-6395c04d",
+  "lease_until": 1797752270,
+  "pid": 1382998,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797715670,
+  "state": "RUNNING",
+  "tag": "16970",
+  "worktree": "/home/cmux/tortoise"
+}
