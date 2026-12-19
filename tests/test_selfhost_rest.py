@@ -207,6 +207,139 @@ class TestSearch:
             assert hits[0]["kind"] == "decision"
 
 
+class TestGetPointSourceWithholding:
+    def test_hybrid_point_source_withheld_and_missing_or_marker_only_404(
+            self, monkeypatch, tmp_path):
+        """#16945 / #3998: get_point grades labels(n) via publishable_payload."""
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            from tortoise import selfhost_api as _sha
+
+            sdk = _sha._sdk()
+            try:
+                sdk._get_proj().g._query(
+                    "CREATE (h:Point:Source {id:'hyb-pt-16945', is_operator:false, "
+                    "content:$c, text:$t, pointKind:'statement', "
+                    "content_hash:'SECRET-HASH-16945', "
+                    "url:'https://example.test/hyb-pt-16945'}), "
+                    "(p:Point {id:'plain-pt-16945', is_operator:false, "
+                    "content:'plain body 16945', pointKind:'statement'})",
+                    params={"c": "SECRET-SOURCE-16945", "t": "SECRET-SOURCE-16945"},
+                    read_only=False,
+                )
+            finally:
+                sdk.close()
+
+            withheld = tc.get("/v1/points/hyb-pt-16945")
+            assert withheld.status_code == 200, withheld.text
+            assert withheld.json()["content"] == ""
+            assert withheld.json()["kind"] == ""
+            assert "SECRET-SOURCE-16945" not in withheld.text
+            assert "SECRET-HASH-16945" not in withheld.text
+
+            plain = tc.get("/v1/points/plain-pt-16945")
+            assert plain.status_code == 200, plain.text
+            assert plain.json()["content"] == "plain body 16945"
+            assert plain.json()["kind"] == "statement"
+
+            assert tc.get("/v1/points/nonexistent-id").status_code == 404
+
+            class _MarkerOnlySDK:
+                def _get_point(self, point_id, *, served_out=None):
+                    assert isinstance(served_out, dict)
+                    return {"residency": "not-hot"}
+
+            monkeypatch.setattr(_sha, "_sdk", lambda: _MarkerOnlySDK())
+            assert tc.get("/v1/points/hyb-pt-16945").status_code == 404
+
+
+class TestSearchFallbackSourceWithholding:
+    def test_fallback_withholds_source_and_fails_closed_on_malformed_rows(
+            self, monkeypatch, tmp_path):
+        """#16945 / #3998: search fallback excludes :Source and grades labels."""
+        tc = _client_for_env(monkeypatch, tmp_path)
+        with tc:
+            from tortoise import selfhost_api as _sha
+            from tortoise.sdk import TortoiseSDK
+
+            sdk = _sha._sdk()
+            try:
+                sdk._get_proj().g._query(
+                    "CREATE (h:Point:Source {id:'hyb-srch-16945', is_operator:false, "
+                    "content:'SECRET-SEARCH-16945', pointKind:'statement', "
+                    "content_hash:'SECRET-HASH-16945', "
+                    "url:'https://example.test/hyb-srch-16945'}), "
+                    "(p:Point {id:'plain-srch-16945', is_operator:false, "
+                    "content:'plain searchable 16945', pointKind:'decision'})",
+                    read_only=False,
+                )
+            finally:
+                sdk.close()
+
+            def _fts_down(self, *args, **kwargs):
+                raise RuntimeError("fts unavailable")
+
+            monkeypatch.setattr(TortoiseSDK, "_tortoise_fts_query", _fts_down)
+
+            secret = tc.get("/v1/search", params={"q": "SECRET-SEARCH-16945"})
+            assert secret.status_code == 200, secret.text
+            assert secret.json() == []
+
+            plain = tc.get("/v1/search", params={"q": "plain searchable 16945"})
+            assert plain.status_code == 200, plain.text
+            assert len(plain.json()) == 1
+            assert plain.json()[0]["id"] == "plain-srch-16945"
+            assert plain.json()[0]["content"] == "plain searchable 16945"
+            assert plain.json()[0]["kind"] == "decision"
+
+            secret_props = {
+                "content": "SECRET-SEARCH-16945",
+                "text": "SECRET-SEARCH-16945",
+                "content_hash": "SECRET-HASH-16945",
+                "pointKind": "statement",
+            }
+
+            class _FakeProj:
+                def __init__(self):
+                    self.g = self
+
+                def query(self, q, params=None):
+                    assert "NOT n:Source" in q
+                    assert "labels(n)" in q
+                    rows = [
+                        ({"id": "empty-str-lbl", **secret_props}, ["Point", ""]),
+                        ({"id": "mixed-lbl", **secret_props}, ["Point", b"Source"]),
+                        ({"id": "none-lbl", **secret_props}, None),
+                        ({"id": "bool-lbl", **secret_props}, True),
+                        ({"id": "one-col", **secret_props},),
+                    ]
+
+                    class _Res:
+                        result_set = rows
+
+                    return _Res()
+
+            class _FakeSDK:
+                def _get_proj(self):
+                    return _FakeProj()
+
+                def _tortoise_fts_query(self, *args, **kwargs):
+                    raise RuntimeError("fts unavailable")
+
+            monkeypatch.setattr(_sha, "_sdk", lambda: _FakeSDK())
+            out = tc.get("/v1/search", params={"q": "SECRET-SEARCH-16945"})
+            assert out.status_code == 200, out.text
+            body = out.json()
+            assert len(body) == 5
+            for row in body:
+                assert row["content"] == "", row
+                assert row["kind"] == "", row
+                assert "text" not in row, row
+                assert "content_hash" not in row, row
+            assert "SECRET-SEARCH-16945" not in out.text
+            assert "SECRET-HASH-16945" not in out.text
+
+
 class TestStaticAuth:
     def test_no_key_401(self, monkeypatch, tmp_path):
         tc = _client_for_env(monkeypatch, tmp_path, TORTOISE_API_KEY="rest-secret")

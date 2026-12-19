@@ -507,9 +507,14 @@ async def list_points(
 @router.get("/points/{point_id}", response_model=PointResponse, dependencies=[Depends(_require_key)])
 async def get_point(point_id: str):
     """Get a single Point by id."""
+    from tortoise.residency import RESIDENCY_FIELD
+
     sdk = _sdk()
-    result = sdk._get_point(point_id)
-    if not result:  # get_point returns {} for a missing id (code-review P2)
+    served_out: dict = {}
+    result = sdk._get_point(point_id, served_out=served_out)
+    # get_point returns {} for a missing id (code-review P2), and a cache miss
+    # carrying only the residency marker is an absence too — never an empty 200.
+    if not result or not any(k != RESIDENCY_FIELD for k in result):
         raise HTTPException(status_code=404, detail="Point not found")
     return _point_out(result)
 
@@ -528,14 +533,24 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100)):
         _logger.exception("selfhost search failed")
         # Defensive CONTAINS fallback (FTS genuinely unavailable).
         try:
+            from tortoise.projection.entities import publishable_payload
+
             proj = sdk._get_proj()
             query = (
                 "MATCH (n:Point) WHERE n.is_operator = false "
+                "AND NOT n:Source "
                 "AND toLower(n.content) CONTAINS toLower($q) "
-                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+                "RETURN properties(n), labels(n) "
+                "ORDER BY n.createdAt DESC LIMIT $limit"
             )
             rows = proj.g.query(query, params={"q": q, "limit": limit}).result_set
-            return [_point_out(dict(r[0])) for r in rows]
+            return [
+                _point_out(publishable_payload(
+                    dict(r[0]),
+                    _normalize_labels(r[1] if len(r) > 1 else None),
+                ))
+                for r in rows
+            ]
         except Exception as e2:  # noqa: BLE001, RUF100
             _logger.exception("selfhost search fallback failed")
             raise HTTPException(status_code=500, detail="Internal error") from e2
