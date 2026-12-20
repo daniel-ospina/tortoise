@@ -1416,6 +1416,7 @@ class TestCaptureProvenanceThreading15892:
 
     @classmethod
     def _capture(cls, monkeypatch, *, document: bool = False,
+                 conversation: list[dict] | None = None,
                  extra_point: dict | None = None,
                  model_point_identity: tuple[str, str] | None = None,
                  model_supersede_pairs: list[dict] | None = None,
@@ -1438,7 +1439,8 @@ class TestCaptureProvenanceThreading15892:
                 row["doc_id"] = f"doc-{'ab'[i]}"
             return row
 
-        turns = [turn(0, cls.LEASE[0]), turn(1, cls.LEASE[1])]
+        turns = (conversation if conversation is not None else
+                 [turn(0, cls.LEASE[0]), turn(1, cls.LEASE[1])])
         _points = [{"content": text, "pointKind": "statement",
                     "about_entities": ["the lease"], "quote": text}
                    for text in cls.LEASE]
@@ -1498,6 +1500,9 @@ class TestCaptureProvenanceThreading15892:
             return escalate
 
         monkeypatch.setattr(llm_choice, "as_escalate", fake_as_escalate)
+        # Local opt-ins must not open a real arbiter or embedding classifier.
+        monkeypatch.delenv("TORTOISE_S2_DECISION_SEAM", raising=False)
+        monkeypatch.delenv("TORTOISE_CLASSIFY_LATER", raising=False)
         # The shipped configuration: escalate UNSET (armed), the Jev decider OFF — the
         # one rung a capture really constructs, and the one under test.
         monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
@@ -1638,12 +1643,47 @@ class TestCaptureProvenanceThreading15892:
             "link) and must not be re-pointed by the dispatch's episode identity; got "
             f"{[p.get('source_ref') for p in out['payload']['points']]}")
 
-    def test_two_documents_never_replace_each_other(self, monkeypatch) -> None:
-        out, asked = self._capture(monkeypatch, document=True)
+    @pytest.mark.parametrize("origin", ["labelled turns", "verified bytes"])
+    def test_two_documents_never_replace_each_other(self, monkeypatch, tmp_path, origin) -> None:
+        """#16006: verify source identity survives spool delivery, including same-named files."""
+        from tortoise import capture_spool as spool
+        from tortoise import document_ingest
+        from tortoise.source_identity import SourceKey, compute_content_hash
+
+        monkeypatch.setenv("TORTOISE_IMPORT_RECEIPT_DIR", str(tmp_path / "receipts"))
+        ids = ["src_aaaaaaaaaaaaaaaa", "src_bbbbbbbbbbbbbbbb"]
+        turns = []
+        for text, identity in zip(self.LEASE, ids, strict=True):
+            if origin == "labelled turns":
+                turns.append({"role": "user", "content": text, "doc_id": f"doc-{'ab'[len(turns)]}"})
+            else:
+                raw = f"<html><body><p>{text}</p></body></html>".encode()
+                source = SourceKey(id=identity, url=f"corpus://{len(turns)}/lease.html",
+                                   exists=True)
+                turn = document_ingest.source_turn_from_document(
+                    source, raw, compute_content_hash(raw), filename="lease.html")
+                assert turn == {"role": "user", "content": text, "source_id": identity}
+                turns.append(turn)
+
+        attempts = []
+
+        def receive(payload):
+            attempts.append(payload["conversation"])
+            if len(attempts) == 1:
+                return spool.PostOutcome(ok=False, status=503)
+            return spool.PostOutcome(ok=True, status=200)
+
+        snapshot = spool.Snapshot("s-15892", turns, source="session", machine_id="m" * 64)
+        spool.write_spool_entry(tmp_path, snapshot)
+        assert spool.flush_spool(tmp_path, receive, now=1).deferred == 1
+        retry = spool.read_spool_meta(tmp_path, snapshot.session_id)["next_attempt_at_ms"]
+        assert spool.flush_spool(tmp_path, receive, now=retry).filed == 1
+        out, asked = self._capture(monkeypatch, conversation=attempts[1])
         assert not out["errors"], out["errors"]
 
-        assert [p["source_ref"] for p in out["embed_list"]["points"]] == [
-            "doc-a", "doc-b"], out["embed_list"]["points"]
+        expected_refs = ["doc-a", "doc-b"] if origin == "labelled turns" else ids
+        assert [p["source_ref"] for p in out["embed_list"]["points"]] == (
+            expected_refs), out["embed_list"]["points"]
         assert any("DIFFERENT authors/sources" in a for a in asked), (
             "a two-document pair must be told the `#14924` ruling — this is the sentence "
             f"an unlabelled batch never got; asked: {[a[-80:] for a in asked]}")

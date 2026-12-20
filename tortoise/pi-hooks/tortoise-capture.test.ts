@@ -11,7 +11,8 @@
 // the probe.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import {
+import { syncBuiltinESMExports } from "node:module";
+import fs, {
   appendFileSync,
   chmodSync,
   existsSync,
@@ -11279,4 +11280,264 @@ test("#16006 Part 2: labelled turns skip text-only confirmation GETs while plain
   });
   assert.equal(plainServer.gets().length, 1);
   assert.equal(readSpoolEntry(plainSpool, plainSid)?.extraction_outcome, "unknown");
+});
+
+test("only the delivered file identity earns a receipt, including after a retry", async (t) => {
+  const dir = tmpSpool();
+  t.after(() => rmSync(dirname(dir), { recursive: true, force: true }));
+  const sid = "files";
+  const text = { role: "user" as const, content: "The lease says 1000." };
+  const first = [{ ...text, source_id: "a" }];
+  const second = [{ ...text, source_id: "b" }];
+  const received: unknown[] = [];
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    received.push(JSON.parse(String(init?.body)).conversation);
+    if (received.length === 1) writeSpoolEntry(dir, snapshot(sid, second));
+    const ok = received.length !== 2;
+    return { ok, status: ok ? 200 : 503, json: async () => ({}) };
+  };
+  const drain = (now: number) => flushSpool(TEST_CFG, { dir, fetchImpl, now });
+
+  writeSpoolEntry(dir, snapshot(sid, first));
+  const firstKey = readSpoolEntry(dir, sid)!.capture_key;
+  await drain(1);
+  assert.equal((await drain(2)).deferred, 1);
+  const retry = readSpoolEntry(dir, sid)!.next_attempt_at_ms;
+  assert.equal((await drain(retry)).filed, 1);
+  assert.deepEqual(received, [first, second, second]);
+  assert.notEqual(readSpoolEntry(dir, sid)!.filed_key, firstKey);
+
+  // Reordering keys or changing unrelated fields must not trigger a duplicate.
+  const again = [{ source_id: "b", ...text, filename: "another.html" }];
+  writeSpoolEntry(dir, snapshot(sid, again));
+  await drain(retry + 1);
+  assert.deepEqual(received, [first, second, second]);
+
+  // A 422 applies only to the submitted version; a 409 policy applies to both.
+  for (const [status, corrected] of [[422, true], [422, false], [409, true]] as const) {
+    const root = join(dir, `refused-${status}-${corrected}`);
+    const posts: unknown[] = [];
+    const respond = async (_url: string, init?: Record<string, unknown>) => {
+      if (init?.method === "GET") {
+        const detail = servedDetail(sid, [text], { extracted: 1, extraction: { outcome_known: true } });
+        return { ok: true, status: 200, json: async () => detail };
+      }
+      posts.push(JSON.parse(String(init?.body)).conversation);
+      if (posts.length === 1) {
+        if (corrected) writeSpoolEntry(root, snapshot(sid, second));
+        const detail = status === 409
+          ? { code: "capture_recording_disabled", message: "disabled" }
+          : "invalid file";
+        return { ok: false, status, json: async () => ({ detail }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    writeSpoolEntry(root, snapshot(sid, first));
+    await flushSpool(TEST_CFG, { dir: root, fetchImpl: respond, now: 1 });
+    assert.deepEqual(readSpoolTurns(root, sid), corrected ? second : first);
+    if (!corrected) writeSpoolEntry(root, snapshot(sid, first));
+    const due = Math.max(2, readSpoolEntry(root, sid)!.next_attempt_at_ms);
+    const later = await flushSpool(TEST_CFG, { dir: root, fetchImpl: respond, now: due });
+    await flushSpool(TEST_CFG, { dir: root, fetchImpl: respond, now: due + 1 });
+    if (status === 422 && corrected) {
+      assert.deepEqual(posts, [first, second]);
+      assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, second));
+    } else {
+      assert.equal(later.terminal, 1);
+      assert.deepEqual(posts, [first]);
+      assert.equal(readSpoolEntry(root, sid)!.filed_key, undefined);
+      if (status === 409) {
+        assert.equal(readSpoolEntry(root, sid)!.terminal_failure?.code, "capture_recording_disabled");
+      }
+    }
+  }
+});
+
+test("a text-only 504 lookup cannot confirm a change of source or origin removal", async (t) => {
+  const sid = "same-words";
+  const chat = { role: "user" as const, content: "Compare the lease." };
+  const claim = { role: "user" as const, content: "The lease says 1000." };
+  const first = [chat, { ...claim, source_id: "a" }];
+  const second = [chat, { ...claim, source_id: "b" }];
+  const removed = [chat, claim];
+  for (const [nextTurns, known] of [[second, false], [second, true], [removed, true]] as const) {
+    const dir = tmpSpool();
+    t.after(() => rmSync(dirname(dir), { recursive: true, force: true }));
+    const posts: unknown[] = [];
+    let gets = 0;
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      if (init?.method === "GET") {
+        gets += 1;
+        const detail = servedDetail(sid, first, {
+          extracted: known ? 1 : 0, extraction: { outcome_known: known },
+        });
+        return { ok: true, status: 200, json: async () => detail };
+      }
+      posts.push(JSON.parse(String(init?.body)).conversation);
+      const ok = posts.length !== 2;
+      return { ok, status: ok ? 200 : 504, json: async () => ({}) };
+    };
+    const drain = (now: number) => flushSpool(TEST_CFG, { dir, fetchImpl, now });
+    writeSpoolEntry(dir, snapshot(sid, first));
+    assert.equal((await drain(1)).filed, 1);
+    writeSpoolEntry(dir, snapshot(sid, nextTurns));
+    if (known) stampUnrecordedMarker(dir, sid);
+    assert.equal((await drain(2)).deferred, 1);
+    assert.equal(gets, 0);
+    const pending = readSpoolEntry(dir, sid)!;
+    assert.notEqual(pending.filed_key, pending.capture_key);
+    assert.equal(pending.extraction_outcome, known ? "unknown" : undefined);
+    const retry = pending.next_attempt_at_ms;
+    assert.equal((await drain(retry)).filed, 1);
+    await drain(retry + 1);
+    assert.deepEqual(posts, [first, nextTurns, nextTurns]);
+  }
+});
+
+test("a fresh file snapshot repairs a legacy log even with a matching receipt", async (t) => {
+  const sid = "lost-label";
+  const turns = [{ ...SPOOL_TURNS[0], source_ref: "original" }];
+  const earlier = [{ ...SPOOL_TURNS[0], source_ref: "earlier" }];
+  for (const [prior, failure] of [
+    ["same", undefined],
+    ["same", "metadata-unwritable"],
+    ["same", "after-log"],
+    ["reordered", "after-log"],
+    ["extra-field", "after-log"],
+    ["legacy-other-file", "after-log"],
+    ["filed-other-file", "after-log"],
+  ] as const) {
+    const dir = tmpSpool();
+    t.after(() => rmSync(dirname(dir), { recursive: true, force: true }));
+    const stem = join(dir, "entries", entryKey(sid));
+    const log = `${stem}.turns.jsonl`;
+    const metadata = `${stem}.meta.json`;
+    if (prior === "filed-other-file") {
+      writeSpoolEntry(dir, snapshot(sid, earlier));
+      const first = await flushSpool(TEST_CFG, { dir, fetchImpl: recordingServer().fetchImpl, now: 1 });
+      assert.equal(first.filed, 1);
+    } else {
+      const raw = {
+        same: turns,
+        reordered: [{ source_ref: "original", ...SPOOL_TURNS[0] }],
+        "extra-field": [{ ...turns[0], filename: "private.html" }],
+        "legacy-other-file": earlier,
+      }[prior];
+      const digest = createHash("sha256").update(JSON.stringify(raw), "utf8").digest("hex");
+      const key = createHash("sha256").update(`${sid}\u0000${digest}`, "utf8").digest("hex");
+      writeSpoolEntry(dir, snapshot(sid, SPOOL_TURNS.slice(0, 1)));
+      const meta = readSpoolEntry(dir, sid)!;
+      writeFileSync(metadata, JSON.stringify({ ...meta, content_digest: digest, capture_key: key, filed_key: key }));
+    }
+
+    if (failure) {
+      const rename = fs.renameSync;
+      try {
+        fs.renameSync = (from, to) => {
+          if (failure === "metadata-unwritable" && to === metadata) throw new Error("metadata unavailable");
+          rename(from, to);
+          if (failure === "after-log" && to === log) throw new Error("interrupted after publishing the log");
+        };
+        syncBuiltinESMExports();
+        const result = writeSpoolEntry(dir, snapshot(sid, turns));
+        assert.ok(!result.written && result.discards.length, failure);
+      } finally {
+        fs.renameSync = rename;
+        syncBuiltinESMExports();
+      }
+      const stored = readSpoolTurns(dir, sid);
+      if (failure === "after-log") assert.deepEqual(stored, turns);
+      if (stored[0]?.source_ref === "original") {
+        assert.notEqual(readSpoolEntry(dir, sid)?.filed_key, captureKey(sid, turns));
+      } else {
+        assert.deepEqual(stored, [SPOOL_TURNS[0]]);
+      }
+    }
+
+    const server = recordingServer();
+    if (failure !== "after-log") writeSpoolEntry(dir, snapshot(sid, turns));
+    await flushSpool(TEST_CFG, { dir, fetchImpl: server.fetchImpl, now: 2 });
+    assert.deepEqual(server.sessions.get(sid)?.conversation, turns, prior);
+    writeSpoolEntry(dir, snapshot(sid, turns));
+    await flushSpool(TEST_CFG, { dir, fetchImpl: server.fetchImpl, now: 3 });
+    assert.equal(server.posts(), 1, prior);
+    assert.equal(readSpoolEntry(dir, sid)!.filed_key, captureKey(sid, turns));
+  }
+});
+
+test("invalid origins cannot replace or partially file a capture", async (t) => {
+  const dir = tmpSpool();
+  t.after(() => rmSync(dirname(dir), { recursive: true, force: true }));
+  const sid = "pending-file";
+  const turns = [{ ...SPOOL_TURNS[0], doc_id: "a" }, { ...SPOOL_TURNS[1], source_id: "b" }];
+  writeSpoolEntry(dir, snapshot(sid, turns));
+  // `#16408` defines "" and null as absent (plain-chat-equivalent); non-string
+  // and whitespace values are corrupt and must be refused without touching disk.
+  for (const bad of ["  ", false, 42, ["b"], { id: "b" }]) {
+    const incoming = JSON.parse(JSON.stringify([turns[0], { ...turns[1], source_ref: bad }]));
+    const refused = writeSpoolEntry(dir, snapshot(sid, incoming));
+    assert.ok(!refused.written && refused.discards.length, JSON.stringify(bad));
+  }
+  assert.deepEqual(readSpoolTurns(dir, sid), turns);
+  const pending = recordingServer();
+  await flushSpool(TEST_CFG, { dir, fetchImpl: pending.fetchImpl, now: 1 });
+  assert.equal(pending.posts(), 1);
+  assert.deepEqual(pending.sessions.get(sid)?.conversation, turns);
+
+  const chat = SPOOL_TURNS.slice(0, 1);
+  const mixed = [...chat, turns[1]];
+  const partial = JSON.stringify(SPOOL_TURNS[1]).slice(0, -2);
+  for (const name of ["uncommitted", "legacy-chat"]) {
+    const control = join(dir, name);
+    writeSpoolEntry(control, snapshot(sid, chat));
+    const stem = join(control, "entries", entryKey(sid));
+    if (name === "legacy-chat") {
+      const meta = readSpoolEntry(control, sid)!;
+      writeFileSync(`${stem}.meta.json`, JSON.stringify({ ...meta, content_digest: undefined }));
+    } else {
+      appendFileSync(`${stem}.turns.jsonl`, partial);
+    }
+    const delivered = recordingServer();
+    const chatSummary = await flushSpool(TEST_CFG, { dir: control, fetchImpl: delivered.fetchImpl, now: 1 });
+    assert.equal(chatSummary.filed, 1);
+    assert.deepEqual(delivered.sessions.get(sid)?.conversation, chat);
+    assert.equal(readSpoolEntry(control, sid)!.filed_key, captureKey(sid, chat));
+  }
+
+  const copies = [
+    { name: "stripped", committed: turns, damaged: SPOOL_TURNS },
+    { name: "missing-digest", committed: turns, damaged: SPOOL_TURNS },
+    { name: "chat-digest", committed: turns, damaged: SPOOL_TURNS },
+    { name: "chat-prefix-digest", committed: turns, damaged: SPOOL_TURNS, tail: JSON.stringify(SPOOL_TURNS[0]) + "\n" },
+    { name: "malformed", committed: turns, damaged: [turns[0], { ...turns[1], source_id: false }] },
+    { name: "mismatched", committed: turns, damaged: [turns[0], { ...turns[1], source_id: "another-file" }] },
+    { name: "truncated", committed: mixed, damaged: chat, tail: partial },
+    { name: "truncated-id", committed: mixed, damaged: chat, tail: JSON.stringify(turns[1]).slice(0, -3) },
+    { name: "removed", committed: mixed, damaged: chat },
+  ];
+  for (const { name, committed, damaged, tail = "" } of copies) {
+    const root = join(dir, name);
+    writeSpoolEntry(root, snapshot(sid, committed));
+    const stem = join(root, "entries", entryKey(sid));
+    if (["missing-digest", "chat-digest", "chat-prefix-digest"].includes(name)) {
+      const meta = readSpoolEntry(root, sid)!;
+      const digest = name === "missing-digest" ? undefined : contentDigest(SPOOL_TURNS);
+      writeFileSync(`${stem}.meta.json`, JSON.stringify({ ...meta, content_digest: digest }));
+    }
+    const log = `${stem}.turns.jsonl`;
+    const original = damaged.map((turn) => JSON.stringify(turn) + "\n").join("") + tail;
+    writeFileSync(log, original);
+    const server = recordingServer();
+    const summary = await flushSpool(TEST_CFG, { dir: root, fetchImpl: server.fetchImpl, now: 1 });
+    assert.equal(server.posts(), 0, name);
+    assert.equal(summary.filed, 0, name);
+    assert.equal(readSpoolEntry(root, sid)!.filed_key, undefined);
+    assert.equal(readFileSync(log, "utf8"), original);
+    writeSpoolEntry(root, snapshot(sid, committed));
+    const now = Math.max(2, readSpoolEntry(root, sid)!.next_attempt_at_ms);
+    const retry = await flushSpool(TEST_CFG, { dir: root, fetchImpl: server.fetchImpl, now });
+    assert.equal(retry.filed, 1);
+    assert.deepEqual(server.sessions.get(sid)?.conversation, committed);
+    assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, committed));
+  }
 });

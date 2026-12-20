@@ -163,6 +163,415 @@ def test_capture_key_is_content_addressed():
     assert len(content_digest(TURNS)) == 64
 
 
+@pytest.mark.parametrize("refusal,corrected", [(None, True), (422, True), (422, False), (409, True)])
+def test_only_the_delivered_file_identity_earns_a_receipt(tmp_path, refusal, corrected):
+    """#16006 / #16627: only the delivered file version earns a receipt or 422 stop."""
+    from tortoise.__main__ import _parse_transcript
+    from tortoise.capture_spool import _log_path
+
+    sid = "files"
+    text = {"role": "user", "content": "The lease says 1000."}
+    first = [{**text, "source_id": "a"}]
+    second = [{**text, "source_id": "b"}]
+    received = []
+
+    def receive(payload):
+        received.append(payload["conversation"])
+        if len(received) == 1:
+            if corrected:
+                write_spool_entry(tmp_path, _snapshot(sid, second))
+            if refusal:
+                detail = ({"code": "capture_recording_disabled", "message": "disabled"}
+                          if refusal == 409 else "invalid file")
+                return PostOutcome(ok=False, status=refusal, detail=json.dumps({"detail": detail}))
+        if not refusal and len(received) == 2:
+            return PostOutcome(ok=False, status=503)
+        return PostOutcome(ok=True, status=200)
+
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    first_key = read_spool_meta(tmp_path, sid)["capture_key"]
+    flush_spool(tmp_path, receive, now=1)
+    if refusal:
+        current = second if corrected else first
+        assert read_spool_turns(tmp_path, sid) == current
+        if not corrected:
+            write_spool_entry(tmp_path, _snapshot(sid, first))
+        retry = max(2, read_spool_meta(tmp_path, sid)["next_attempt_at_ms"])
+        later = flush_spool(tmp_path, receive, now=retry)
+        flush_spool(tmp_path, receive, now=retry + 1)
+        saved = read_spool_meta(tmp_path, sid)
+        if refusal == 422 and corrected:
+            assert received == [first, second]
+            assert saved["filed_key"] == capture_key(sid, second)
+        else:
+            assert later.terminal == 1 and received == [first]
+            assert saved.get("filed_key") is None
+            if refusal == 409:
+                assert saved["terminal_failure"]["code"] == "capture_recording_disabled"
+        return
+
+    assert flush_spool(tmp_path, receive, now=2).deferred == 1
+    retry = read_spool_meta(tmp_path, sid)["next_attempt_at_ms"]
+    assert flush_spool(tmp_path, receive, now=retry).filed == 1
+    assert received == [first, second, second]
+    assert read_spool_meta(tmp_path, sid)["filed_key"] != first_key
+
+    # Unrelated fields and dictionary order cannot trigger a second delivery.
+    again = [{"source_id": "b", **text, "filename": "another.html"}]
+    write_spool_entry(tmp_path, _snapshot(sid, again))
+    flush_spool(tmp_path, receive, now=retry + 1)
+    assert received == [first, second, second]
+
+    # Appending on role and text alone would keep b in the prefix.
+    chat = _parse_transcript("User: See lease.html, source_id=b")
+    grown = [{**text, "source_id": "c", "filename": "private.html"},
+             {**text, "doc_id": "d", "source_ref": "lease.html"}, *chat]
+    write_spool_entry(tmp_path, _snapshot(sid, grown))
+    expected = [{**text, "source_id": "c"},
+                {**text, "doc_id": "d", "source_ref": "lease.html"},
+                {"role": "user", "content": "See lease.html, source_id=b"}]
+    path = _log_path(tmp_path, sid)
+    with path.open(encoding="utf-8") as log:
+        stored = [json.loads(line) for line in log if line.strip()]
+    assert stored == expected
+    # A foreign writer's private metadata must stay local on replay.
+    stored[1]["private_note"] = "local only"
+    path.write_text("".join(json.dumps(t) + "\n" for t in stored), encoding="utf-8")
+    assert flush_spool(tmp_path, receive, now=retry + 2).filed == 1
+    assert received[-1] == expected
+    assert read_spool_meta(tmp_path, sid)["filed_key"] == capture_key(sid, expected)
+
+
+@pytest.mark.parametrize("prior,failure", [
+    ("same", None),
+    ("same", "metadata-unwritable"),
+    ("same", "after-log"),
+    ("reordered", "after-log"),
+    ("extra-field", "after-log"),
+    ("legacy-other-file", "after-log"),
+    ("filed-other-file", "after-log"),
+])
+def test_fresh_file_snapshot_repairs_a_legacy_log_even_with_a_matching_receipt(
+        tmp_path, monkeypatch, prior, failure):
+    """#16006: an old receipt cannot hide a correction, even across an interrupted write."""
+    import hashlib
+
+    from tortoise.capture_spool import _log_path, _meta_path
+
+    sid = "lost-label"
+    turns = [{**TURNS[0], "source_ref": "original"}]
+    earlier = [{**TURNS[0], "source_ref": "earlier"}]
+    log = _log_path(tmp_path, sid)
+    metadata = _meta_path(tmp_path, sid)
+    if prior == "filed-other-file":
+        write_spool_entry(tmp_path, _snapshot(sid, earlier))
+        assert flush_spool(tmp_path, _Server().post, now=1).filed == 1
+    else:
+        raw = {
+            "same": turns,
+            "reordered": [{"source_ref": "original", **TURNS[0]}],
+            "extra-field": [{**turns[0], "filename": "private.html"}],
+            "legacy-other-file": earlier,
+        }[prior]
+        blob = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(blob.encode()).hexdigest()
+        key = hashlib.sha256(f"{sid}\u0000{digest}".encode()).hexdigest()
+        write_spool_entry(tmp_path, _snapshot(sid, TURNS[:1]))
+        meta = read_spool_meta(tmp_path, sid)
+        meta.update(content_digest=digest, capture_key=key, filed_key=key)
+        metadata.write_text(json.dumps(meta), encoding="utf-8")
+
+    if failure:
+        replace = os.replace
+
+        def interrupt(src, dst):
+            if failure == "metadata-unwritable" and Path(dst) == metadata:
+                raise OSError("metadata unavailable")
+            replace(src, dst)
+            if failure == "after-log" and Path(dst) == log:
+                raise OSError("interrupted after publishing the log")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(os, "replace", interrupt)
+            result = write_spool_entry(tmp_path, _snapshot(sid, turns))
+        assert not result["written"] and result["discards"]
+        stored = read_spool_turns(tmp_path, sid)
+        if failure == "after-log":
+            assert stored == turns
+        if stored == turns:
+            saved = read_spool_meta(tmp_path, sid) or {}
+            assert saved.get("filed_key") != capture_key(sid, turns)
+        else:
+            assert stored == [TURNS[0]]
+
+    server = _Server()
+    if failure != "after-log":
+        write_spool_entry(tmp_path, _snapshot(sid, turns))
+    flush_spool(tmp_path, server.post, now=2)
+    assert server.sessions.get(sid, {}).get("conversation") == turns
+    write_spool_entry(tmp_path, _snapshot(sid, turns))
+    flush_spool(tmp_path, server.post, now=3)
+    assert server.posts == 1
+    assert read_spool_meta(tmp_path, sid)["filed_key"] == capture_key(sid, turns)
+
+
+def test_invalid_origins_cannot_replace_or_partially_file_a_capture(tmp_path):
+    """#16006: corrupt or stripped origin logs are retained, never partially filed."""
+    from tortoise.capture_spool import _log_path, _meta_path
+
+    sid = "pending-file"
+    turns = [{**TURNS[0], "doc_id": "a"}, {**TURNS[1], "source_id": "b"}]
+    write_spool_entry(tmp_path, _snapshot(sid, turns))
+    # `#16408` defines "" and None as absent (plain-chat-equivalent); non-string
+    # and whitespace values are corrupt and must be refused without touching disk.
+    for bad in ("  ", False, 42, ["b"], {"id": "b"}):
+        incoming = [turns[0], {**turns[1], "source_ref": bad}]
+        refused = write_spool_entry(tmp_path, _snapshot(sid, incoming))
+        assert not refused["written"] and refused["discards"], bad
+    assert read_spool_turns(tmp_path, sid) == turns
+    pending = _Server()
+    flush_spool(tmp_path, pending.post, now=1)
+    assert pending.posts == 1
+    assert pending.sessions[sid]["conversation"] == turns
+
+    chat = TURNS[:1]
+    mixed = [*chat, turns[1]]
+    partial = json.dumps(TURNS[1])[:-2]
+    for name in ("uncommitted", "legacy-chat"):
+        control = tmp_path / name
+        write_spool_entry(control, _snapshot(sid, chat))
+        if name == "legacy-chat":
+            meta = read_spool_meta(control, sid)
+            del meta["content_digest"]
+            _meta_path(control, sid).write_text(json.dumps(meta), encoding="utf-8")
+        else:
+            with _log_path(control, sid).open("a", encoding="utf-8") as chat_log:
+                chat_log.write(partial)
+        delivered = _Server()
+        assert flush_spool(control, delivered.post, now=1).filed == 1
+        assert delivered.sessions[sid]["conversation"] == chat
+        assert read_spool_meta(control, sid)["filed_key"] == capture_key(sid, chat)
+
+    for name, committed, damaged, tail in (
+        ("stripped", turns, TURNS, ""),
+        ("missing-digest", turns, TURNS, ""),
+        ("chat-digest", turns, TURNS, ""),
+        ("chat-prefix-digest", turns, TURNS, json.dumps(TURNS[0]) + "\n"),
+        ("malformed", turns, [turns[0], {**turns[1], "source_id": False}], ""),
+        ("mismatched", turns, [turns[0], {**turns[1], "source_id": "another-file"}], ""),
+        ("truncated", mixed, chat, partial),
+        ("truncated-id", mixed, chat, json.dumps(turns[1])[:-3]),
+        ("removed", mixed, chat, ""),
+    ):
+        root = tmp_path / name
+        write_spool_entry(root, _snapshot(sid, committed))
+        if name in ("missing-digest", "chat-digest", "chat-prefix-digest"):
+            meta = read_spool_meta(root, sid)
+            if name == "missing-digest":
+                del meta["content_digest"]
+            else:
+                meta["content_digest"] = content_digest(TURNS)
+            _meta_path(root, sid).write_text(json.dumps(meta), encoding="utf-8")
+        log = _log_path(root, sid)
+        original = "".join(json.dumps(t) + "\n" for t in damaged) + tail
+        log.write_text(original, encoding="utf-8")
+        server = _Server()
+        summary = flush_spool(root, server.post, now=1)
+        assert server.posts == 0 and summary.filed == 0 and not summary.lost, name
+        assert read_spool_meta(root, sid).get("filed_key") is None
+        assert log.read_text(encoding="utf-8") == original
+        write_spool_entry(root, _snapshot(sid, committed))
+        retry = max(2, read_spool_meta(root, sid)["next_attempt_at_ms"])
+        assert flush_spool(root, server.post, now=retry).filed == 1
+        assert server.sessions[sid]["conversation"] == committed
+        assert read_spool_meta(root, sid)["filed_key"] == capture_key(sid, committed)
+
+
+@pytest.mark.parametrize("first_leg,second_leg,scenario", [
+    (leg1, leg2, scenario)
+    for leg1, leg2 in (("python", "pi"), ("pi", "python"))
+    for scenario in ("ab-12-stopped", "ab-12-rejected", "ab-12-waiting", "ab-21-rejected")
+])
+def test_16627_overlapping_409_and_422_across_python_and_pi(
+        tmp_path, first_leg, second_leg, scenario):
+    """#16627: orthogonal policy_stop (409) and rejected_failure (422) stay intact
+    symmetrically across Python and Pi clients sharing one spool directory."""
+    import subprocess
+
+    from tortoise.capture_spool import DISCARD_HTTP_REJECTED
+
+    ts_module = Path(__file__).resolve().parents[1] / "tortoise" / "pi-hooks" / "tortoise-capture.ts"
+    sid = "overlap-409-422"
+    a_turns = [{"role": "user", "content": "version a"}]
+    b_turns = [{"role": "user", "content": "version b"}]
+    c_turns = [{"role": "user", "content": "version c"}]
+    u_turns = [{"role": "user", "content": "qualifying capture"}]
+
+    def run_pi(sid_target: str, status: int, now_ms: float) -> dict:
+        script = f"""
+import {{ flushSpool }} from {json.dumps(str(ts_module))};
+const detail = {status} === 409
+  ? {{ detail: {{ code: "capture_recording_disabled", message: "disabled" }} }}
+  : {status} === 422
+    ? {{ detail: "invalid payload" }}
+    : {{}};
+const posts = [];
+const fetchImpl = async (_url, init) => {{
+  if (init?.method === "GET") return {{ ok: false, status: 404, json: async () => ({{}}) }};
+  posts.push(JSON.parse(String(init?.body)).conversation);
+  const ok = {status} === 200;
+  return {{ ok, status: {status}, json: async () => detail }};
+}};
+const s = await flushSpool(
+  {{ apiKey: "k", apiUrl: "https://api.example", timeoutMs: 1000 }},
+  {{ dir: {json.dumps(str(tmp_path))}, onlySessionId: {json.dumps(sid_target)}, fetchImpl, now: {int(now_ms)} }},
+);
+console.log(JSON.stringify({{ filed: s.filed, terminal: s.terminal, deferred: s.deferred, posts }}));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True, text=True, check=True,
+        )
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def run_leg(leg: str, sid_target: str, status: int, now_ms: float) -> dict:
+        if leg == "pi":
+            return run_pi(sid_target, status, now_ms)
+        posts = []
+
+        def post(payload):
+            posts.append(payload["conversation"])
+            if status == 200:
+                return PostOutcome(ok=True, status=200, body={"extracted": 1})
+            body = ({"detail": {"code": "capture_recording_disabled", "message": "disabled"}}
+                    if status == 409 else {"detail": "invalid payload"})
+            return PostOutcome(ok=False, status=status, detail=json.dumps(body))
+
+        s = flush_spool(tmp_path, post, now=now_ms, only_session_id=sid_target)
+        return {"filed": s.filed, "terminal": s.terminal, "deferred": s.deferred, "posts": posts}
+
+    def step_overlapping(first_status: int, second_status: int, edit_to_c_after: bool = False):
+        # Write the initial payload, then simulate first_leg and second_leg both
+        # holding the snapshot while their replies land in order.
+        write_spool_entry(tmp_path, _snapshot(sid, b_turns))
+        r1 = run_leg(first_leg, sid, first_status, 1000.0)
+        assert len(r1["posts"]) == 1
+        meta_after_1 = read_spool_meta(tmp_path, sid)
+        assert meta_after_1["terminal_failure"]["reason"] == "http_rejected"
+        # Simulate second_leg's already-in-flight reply arriving by clearing its
+        # pre-flight terminal check? Exercise real race via direct _quarantine_entry /
+        # Pi quarantineEntry with posted key/digest of b_turns!
+        posted_key = capture_key(sid, b_turns)
+        posted_digest = content_digest(b_turns)
+        if second_leg == "python":
+            from tortoise.capture_spool import _quarantine_entry
+            _quarantine_entry(
+                tmp_path, meta_after_1, DISCARD_HTTP_REJECTED,
+                ("HTTP 409 code=capture_recording_disabled: disabled"
+                 if second_status == 409 else "HTTP 422: invalid payload"),
+                1100.0,
+                code=("capture_recording_disabled" if second_status == 409 else None),
+                posted_key=posted_key,
+                posted_digest=posted_digest,
+            )
+        else:
+            detail = ("HTTP 409 code=capture_recording_disabled: disabled"
+                      if second_status == 409 else "HTTP 422: invalid payload")
+            code_js = json.dumps("capture_recording_disabled" if second_status == 409 else None)
+            script = f"""
+import {{ quarantineEntry, readSpoolEntry }} from {json.dumps(str(ts_module))};
+const meta = readSpoolEntry({json.dumps(str(tmp_path))}, {json.dumps(sid)});
+quarantineEntry(
+  {json.dumps(str(tmp_path))}, meta, "http_rejected", {json.dumps(detail)}, 1100,
+  undefined, {code_js} ?? undefined,
+  {{ key: {json.dumps(posted_key)}, digest: {json.dumps(posted_digest)} }},
+);
+"""
+            subprocess.run(["node", "--input-type=module", "-e", script], check=True)
+        if edit_to_c_after:
+            write_spool_entry(tmp_path, _snapshot(sid, c_turns))
+        return meta_after_1
+
+    if scenario == "ab-12-rejected":
+        # 409 parks first, then 422 lands on the same b_turns payload.
+        # Qualifying pass lifts 409 while restoring 422 (deadline unchanged),
+        # keeping b_turns terminal until genuinely edited to c_turns.
+        step_overlapping(409, 422, edit_to_c_after=False)
+        meta = read_spool_meta(tmp_path, sid)
+        assert meta["terminal_failure"]["code"] == "capture_recording_disabled", meta
+        assert meta["policy_stop"]["code"] == "capture_recording_disabled", meta
+        assert meta["rejected_key"] == capture_key(sid, b_turns), meta
+        deadline = meta["next_attempt_at_ms"]
+        probe = run_leg(second_leg, sid, 200, deadline - 1)
+        assert probe["terminal"] == 1 and probe["posts"] == [], probe
+        write_spool_entry(tmp_path, _snapshot("qualify", u_turns))
+        q = run_leg(first_leg, "qualify", 200, deadline)
+        assert q["filed"] == 1
+        after_rearm = read_spool_meta(tmp_path, sid)
+        assert "policy_stop" not in after_rearm, after_rearm
+        assert after_rearm["terminal_failure"]["reason"] == DISCARD_HTTP_REJECTED, after_rearm
+        assert after_rearm["terminal_failure"].get("code") is None, after_rearm
+        assert after_rearm["next_attempt_at_ms"] == deadline
+        unchanged = run_leg(second_leg, sid, 200, deadline + 1)
+        assert unchanged["terminal"] == 1 and unchanged["posts"] == [], unchanged
+        write_spool_entry(tmp_path, _snapshot(sid, c_turns))
+        meta_c = read_spool_meta(tmp_path, sid)
+        assert meta_c.get("terminal_failure") is None, meta_c
+        recovered = run_leg(first_leg, sid, 200, deadline + 2)
+        assert recovered["filed"] == 1 and recovered["posts"] == [c_turns]
+    elif scenario.startswith("ab-12-"):
+        step_overlapping(409, 422, edit_to_c_after=(scenario == "ab-12-waiting"))
+        meta = read_spool_meta(tmp_path, sid)
+        assert meta["terminal_failure"]["code"] == "capture_recording_disabled", meta
+        assert meta["policy_stop"]["code"] == "capture_recording_disabled", meta
+        deadline = meta["next_attempt_at_ms"]
+        # Before deadline and without qualifying pass, entry stays terminal.
+        probe = run_leg(second_leg, sid, 200, deadline - 1)
+        assert probe["terminal"] == 1 and probe["posts"] == [], probe
+        # Follow-up edit while stopped must remain stopped by policy_stop.
+        write_spool_entry(tmp_path, _snapshot(sid, c_turns))
+        meta_c = read_spool_meta(tmp_path, sid)
+        assert meta_c["terminal_failure"]["code"] == "capture_recording_disabled", meta_c
+        assert "rejected_key" not in meta_c, meta_c
+        assert meta_c["next_attempt_at_ms"] == deadline
+        # Qualifying pass files u and re-arms c (keeping its deadline).
+        write_spool_entry(tmp_path, _snapshot("qualify", u_turns))
+        q = run_leg(first_leg, "qualify", 200, deadline - 1)
+        assert q["filed"] == 1
+        meta_rearmed = read_spool_meta(tmp_path, sid)
+        assert meta_rearmed.get("terminal_failure") is None, meta_rearmed
+        assert meta_rearmed["next_attempt_at_ms"] == deadline
+        # After deadline, corrected c files.
+        rec = run_leg(second_leg, sid, 200, deadline)
+        assert rec["filed"] == 1 and rec["posts"] == [c_turns]
+    else:
+        # ab-21-rejected: 422 lands first, then 409 lands. Qualifying pass lifts
+        # 409 while restoring 422 for unchanged b_turns without changing deadline.
+        step_overlapping(422, 409)
+        meta = read_spool_meta(tmp_path, sid)
+        assert meta["policy_stop"]["code"] == "capture_recording_disabled", meta
+        assert meta["rejected_key"] == capture_key(sid, b_turns), meta
+        deadline = meta["next_attempt_at_ms"]
+        write_spool_entry(tmp_path, _snapshot("qualify", u_turns))
+        q = run_leg(second_leg, "qualify", 200, deadline)
+        assert q["filed"] == 1
+        after_rearm = read_spool_meta(tmp_path, sid)
+        assert "policy_stop" not in after_rearm, after_rearm
+        assert after_rearm["terminal_failure"]["reason"] == DISCARD_HTTP_REJECTED, after_rearm
+        assert after_rearm["terminal_failure"].get("code") is None, after_rearm
+        assert after_rearm["next_attempt_at_ms"] == deadline
+        # Unchanged b_turns stays terminal and NEVER re-POSTs when due.
+        unchanged = run_leg(first_leg, sid, 200, deadline + 1)
+        assert unchanged["terminal"] == 1 and unchanged["posts"] == [], unchanged
+        # Replacing with genuinely different content c_turns clears 422 and files.
+        write_spool_entry(tmp_path, _snapshot(sid, c_turns))
+        meta_c = read_spool_meta(tmp_path, sid)
+        assert meta_c.get("terminal_failure") is None, meta_c
+        recovered = run_leg(second_leg, sid, 200, deadline + 2)
+        assert recovered["filed"] == 1 and recovered["posts"] == [c_turns]
+    del a_turns
+
+
 # ── (3) A spool entry past its bound is discarded WITH A REASON ────────────
 
 
@@ -2816,6 +3225,257 @@ def test_a_confirmed_refusal_reaches_the_drain_as_FILED(tmp_path, monkeypatch):
     meta = read_spool_meta(root, "s-drain")
     assert meta["filed_key"], meta
     assert meta["filed_at"], meta
+
+
+@pytest.mark.parametrize("status", [504, 429, 409])
+def test_a_text_only_confirmation_cannot_file_a_change_of_source(tmp_path, monkeypatch, status):
+    """The previous file's words cannot override a timeout, capacity, or policy refusal."""
+    import io
+    from urllib.error import HTTPError
+
+    from tortoise.__main__ import _session_post
+    from tortoise.capture_spool import clear_terminal_failure
+
+    sid = "same-words"
+    chat = {"role": "user", "content": "Compare the lease."}
+    claim = {"role": "user", "content": "The lease says 1000."}
+    first = [chat, {**claim, "source_id": "a"}]
+    second = [chat, {**claim, "source_id": "b"}]
+    posts = []
+    waits = []
+    refusing = True
+    body = {
+        504: {},
+        429: {"detail": {"code": "capture_capacity_saturated", "retry_after": 7}},
+        409: {"detail": {"code": "capture_recording_disabled", "message": "disabled"}},
+    }[status]
+
+    def respond(req, timeout=None):
+        if req.get_method() == "POST":
+            posts.append(json.loads(req.data)["conversation"])
+            if len(posts) > 1 and refusing:
+                raise HTTPError(req.full_url, status, "refused", None,
+                                io.BytesIO(json.dumps(body).encode()))
+            return io.BytesIO(json.dumps({"session_id": sid, "extracted": 1}).encode())
+        detail = {"id": sid, "extracted": 1, "turn_points": [
+            {"id": f"{sid}_t{i}", **turn} for i, turn in enumerate([chat, claim])
+        ]}
+        return io.BytesIO(json.dumps(detail).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    post = _session_post("k", "https://api.example")
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    assert flush_spool(tmp_path, post, now=1).filed == 1
+    write_spool_entry(tmp_path, _snapshot(sid, second))
+    refused = flush_spool(tmp_path, post, now=2, sleep=waits.append)
+    assert refused.filed == 0
+    assert refused.outcomes[sid].status == status
+    pending = read_spool_meta(tmp_path, sid)
+    assert pending.get("filed_key") != pending["capture_key"]
+    assert posts[:2] == [first, second] and all(p == second for p in posts[2:])
+    retry = max(3, pending["next_attempt_at_ms"])
+    refusing = False
+    if status == 429:
+        assert refused.capacity_stopped and waits and set(waits) == {7}
+        assert refused.capacity["code"] == "capture_capacity_saturated"
+        assert pending["attempts"] == 0 and pending["next_attempt_at_ms"] == 0
+    elif status == 409:
+        assert pending["terminal_failure"]["code"] == "capture_recording_disabled"
+        assert flush_spool(tmp_path, post, now=retry).terminal == 1
+        assert posts == [first, second]
+        assert clear_terminal_failure(tmp_path, sid)
+    else:
+        assert refused.deferred == 1 and pending["next_attempt_at_ms"] > 2
+        assert posts == [first, second]
+    before_retry = list(posts)
+    assert flush_spool(tmp_path, post, now=retry).filed == 1
+    flush_spool(tmp_path, post, now=retry + 1)
+    assert posts == [*before_retry, second]
+
+
+def test_a_read_confirmation_does_not_rearm_policy_parked_entries_or_confirm_origin_removal(
+        tmp_path, monkeypatch):
+    """A GET confirmation must not release parked 409 entries or confirm removed origins."""
+    import io
+    from urllib.error import HTTPError
+
+    from tortoise.__main__ import _session_post
+    from tortoise.capture_spool import read_capture_status
+
+    parked_sid = "parked-409"
+    chat_sid = "chat-confirm"
+    origin_sid = "origin-removed"
+    write_spool_entry(tmp_path, _snapshot(parked_sid, TURNS))
+    park_body = json.dumps({"detail": {"code": "capture_recording_disabled", "message": "off"}})
+    flush_spool(
+        tmp_path,
+        lambda _p: PostOutcome(ok=False, status=409, detail=park_body),
+        now=100,
+    )
+    assert read_spool_meta(tmp_path, parked_sid)["policy_stop"]["code"] == "capture_recording_disabled"
+    assert read_capture_status(tmp_path)["reason"] == "capture_recording_disabled"
+
+    # A 409 whose GET confirms already-stored chat turns returns _ConfirmedWhileDisabled
+    # (a _ReadConfirmation), so parked_sid stays parked and status stays blocked.
+    write_spool_entry(tmp_path, _snapshot(chat_sid, TURNS))
+    gets = []
+
+    def respond(req, timeout=None):
+        if req.get_method() == "POST":
+            raise HTTPError(req.full_url, 409, "conflict", None, io.BytesIO(park_body.encode()))
+        gets.append(req.full_url)
+        detail = {"id": chat_sid, "extracted": 1, "turn_points": [
+            {"id": f"{chat_sid}_t{i}", **turn} for i, turn in enumerate(TURNS)
+        ]}
+        return io.BytesIO(json.dumps(detail).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    post = _session_post("k", "https://api.example")
+    res = flush_spool(tmp_path, post, now=200, only_session_id=chat_sid)
+    assert res.filed == 1 and len(gets) == 1
+    assert read_spool_meta(tmp_path, parked_sid)["policy_stop"]["code"] == "capture_recording_disabled"
+    assert read_capture_status(tmp_path)["reason"] == "capture_recording_disabled"
+
+    # Removing the last origin from an origin_sensitive entry must NOT run a text-only GET.
+    labelled = [{**TURNS[0], "source_id": "src-1"}]
+    write_spool_entry(tmp_path, _snapshot(origin_sid, labelled))
+    write_spool_entry(tmp_path, _snapshot(origin_sid, TURNS[:1]))
+    gets.clear()
+    res_removed = flush_spool(tmp_path, post, now=300, only_session_id=origin_sid)
+    assert res_removed.filed == 0 and gets == []
+    assert read_spool_meta(tmp_path, origin_sid)["policy_stop"]["code"] == "capture_recording_disabled"
+
+
+def test_confirmed_while_disabled_cas_miss_parks_newer_edit(tmp_path, monkeypatch):
+    """If a newer edit lands during a 409+GET confirmation, park it under policy_stop."""
+    import io
+    from urllib.error import HTTPError
+
+    from tortoise.__main__ import _session_post
+
+    sid = "cas-miss-409"
+    park_body = json.dumps({"detail": {"code": "capture_recording_disabled", "message": "off"}})
+    write_spool_entry(tmp_path, _snapshot(sid, TURNS[:1]))
+
+    def respond(req, timeout=None):
+        if req.get_method() == "POST":
+            raise HTTPError(req.full_url, 409, "conflict", None, io.BytesIO(park_body.encode()))
+        # Newer edit lands before confirmation finishes.
+        write_spool_entry(tmp_path, _snapshot(sid, TURNS))
+        detail = {"id": sid, "extracted": 1, "turn_points": [
+            {"id": f"{sid}_t0", **TURNS[0]}
+        ]}
+        return io.BytesIO(json.dumps(detail).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    res = flush_spool(tmp_path, _session_post("k", "https://api.example"), now=200)
+    assert res.filed == 0
+    meta = read_spool_meta(tmp_path, sid)
+    assert meta["policy_stop"]["code"] == "capture_recording_disabled"
+    assert meta["terminal_failure"]["code"] == "capture_recording_disabled"
+    assert meta.get("filed_key") is None
+
+
+def test_422_quarantines_crash_after_append_and_legacy_content_first_entries(tmp_path):
+    """Review P1 #1: permanent 422 must quarantine crash-after-append & legacy-order entries."""
+    import hashlib
+
+    from tortoise.capture_spool import _log_path, _meta_path
+
+    # Case A: #7708 crash-after-append (meta holds prefix K1, log holds TURNS K2)
+    sid_append = "append-422"
+    write_spool_entry(tmp_path, _snapshot(sid_append, TURNS[:1]))
+    with _log_path(tmp_path, sid_append).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(TURNS[1]) + "\n")
+    posts_a = []
+
+    def reject_a(payload):
+        posts_a.append(payload["conversation"])
+        return PostOutcome(ok=False, status=422, detail=json.dumps({"detail": "bad"}))
+
+    r1 = flush_spool(tmp_path, reject_a, now=100, only_session_id=sid_append)
+    assert len(r1.discarded) == 1
+    meta_a = read_spool_meta(tmp_path, sid_append)
+    assert meta_a["capture_key"] == capture_key(sid_append, TURNS)
+    assert meta_a["rejected_key"] == capture_key(sid_append, TURNS)
+    assert meta_a["terminal_failure"]["reason"] == "http_rejected"
+    deadline_a = meta_a["next_attempt_at_ms"]
+    r2 = flush_spool(tmp_path, reject_a, now=deadline_a + 1, only_session_id=sid_append)
+    assert r2.terminal == 1 and len(posts_a) == 1
+
+    # Case B: legacy content-first digest/key in meta
+    sid_legacy = "legacy-422"
+    write_spool_entry(tmp_path, _snapshot(sid_legacy, TURNS))
+    content_first = [{"content": t["content"], "role": t["role"]} for t in TURNS]
+    legacy_digest = hashlib.sha256(
+        json.dumps(content_first, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    legacy_key = hashlib.sha256(f"{sid_legacy}\u0000{legacy_digest}".encode()).hexdigest()
+    legacy_meta = read_spool_meta(tmp_path, sid_legacy)
+    legacy_meta.update(content_digest=legacy_digest, capture_key=legacy_key)
+    _meta_path(tmp_path, sid_legacy).write_text(json.dumps(legacy_meta), encoding="utf-8")
+    posts_b = []
+
+    def reject_b(payload):
+        posts_b.append(payload["conversation"])
+        return PostOutcome(ok=False, status=422, detail=json.dumps({"detail": "bad"}))
+
+    flush_spool(tmp_path, reject_b, now=100, only_session_id=sid_legacy)
+    meta_b = read_spool_meta(tmp_path, sid_legacy)
+    assert meta_b["rejected_key"] == capture_key(sid_legacy, TURNS)
+    assert meta_b["terminal_failure"]["reason"] == "http_rejected"
+    r2_b = flush_spool(
+        tmp_path, reject_b, now=meta_b["next_attempt_at_ms"] + 1, only_session_id=sid_legacy
+    )
+    assert r2_b.terminal == 1 and len(posts_b) == 1
+
+
+def test_phase1_replacement_clears_stale_422_on_post_log_crash(tmp_path, monkeypatch):
+    """Review P1 #2: crashing after Phase 2 log replace must not strand new content under old 422."""
+    from tortoise.capture_spool import _log_path
+
+    sid = "replace-422-crash"
+    first = [{**TURNS[0], "source_id": "bad-src"}]
+    second = [{**TURNS[0], "source_id": "good-src"}]
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    flush_spool(
+        tmp_path,
+        lambda _p: PostOutcome(ok=False, status=422, detail=json.dumps({"detail": "bad"})),
+        now=100,
+    )
+    meta_1 = read_spool_meta(tmp_path, sid)
+    assert meta_1["rejected_key"] == capture_key(sid, first)
+    assert meta_1["terminal_failure"]["reason"] == "http_rejected"
+    deadline = meta_1["next_attempt_at_ms"]
+
+    replace = os.replace
+    log = _log_path(tmp_path, sid)
+
+    def interrupt(src, dst):
+        replace(src, dst)
+        if Path(dst) == log:
+            raise OSError("crash after log publish")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        res = write_spool_entry(tmp_path, _snapshot(sid, second))
+    assert not res["written"] and res["discards"]
+    mid = read_spool_meta(tmp_path, sid)
+    assert mid.get("terminal_failure") is None, mid
+    assert "rejected_key" not in mid, mid
+    assert mid["pending_digest"] == content_digest(second)
+
+    delivered = []
+
+    def accept(payload):
+        delivered.append(payload["conversation"])
+        return PostOutcome(ok=True, status=200)
+
+    r = flush_spool(tmp_path, accept, now=deadline + 1)
+    assert r.filed == 1 and delivered == [second]
+    done = read_spool_meta(tmp_path, sid)
+    assert done["filed_key"] == capture_key(sid, second)
+    assert "pending_digest" not in done
 
 
 def test_a_503_stays_deferred_even_when_the_session_is_durable(monkeypatch):

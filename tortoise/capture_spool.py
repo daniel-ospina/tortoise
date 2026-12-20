@@ -636,6 +636,28 @@ def outcome_recorded(body) -> bool:
             and extracted >= 1)
 
 
+class _ReadConfirmation(PostOutcome):
+    """A read-back confirmed already-stored chat turns without a new 2xx POST."""
+
+
+class _ConfirmedWhileDisabled(_ReadConfirmation):
+    """A read-back confirmed stored chat turns, while the POST returned policy 409."""
+
+
+class _OriginRemoval(dict):
+    """Marks an origin-removal payload so transport refuses text-only confirmation."""
+
+
+def _recording_accepted(summary: FlushSummary) -> bool:
+    """True only when a genuine 2xx POST (not a read confirmation) filed a capture."""
+    if summary.filed <= 0:
+        return False
+    ok_outcomes = [o for o in summary.outcomes.values() if o.ok]
+    if not ok_outcomes:
+        return True
+    return any(not isinstance(o, _ReadConfirmation) for o in ok_outcomes)
+
+
 @dataclass
 class FlushSummary:
     #: POSTs this pass made. ⚠️ It counts EVENTS, not distinct entries: a pass
@@ -1068,10 +1090,91 @@ def content_digest(turns: list[dict]) -> str:
     return hashlib.sha256(_utf8(blob)).hexdigest()
 
 
+def _key_for_digest(session_id: str, digest: str) -> str:
+    seed = f"{session_id}\u0000{digest}"
+    return hashlib.sha256(_utf8(seed)).hexdigest()
+
+
 def capture_key(session_id: str, turns: list[dict]) -> str:
     """The stable, content-addressed client idempotency key."""
-    seed = f"{session_id}\u0000{content_digest(turns)}"
-    return hashlib.sha256(_utf8(seed)).hexdigest()
+    return _key_for_digest(session_id, content_digest(turns))
+
+
+def _saved_sha256(value: object) -> str | None:
+    """Keep malformed metadata out of refusal stamps and ledger entries."""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else None
+
+
+def _matches_saved_chat(meta: dict, turns: list[dict], digest: str) -> bool:
+    """Check whether plain-chat turns match saved digest/key (including legacy order)."""
+    if "capture_key" not in meta and "content_digest" not in meta:
+        return False
+    sid = meta.get("session_id")
+    if not isinstance(sid, str):
+        return False
+
+    def agrees(candidate: str) -> bool:
+        return (
+            meta.get("content_digest", candidate) == candidate
+            and (
+                "capture_key" not in meta
+                or meta["capture_key"] == _key_for_digest(sid, candidate)
+            )
+        )
+
+    if agrees(digest):
+        return True
+    # Legacy writers hashed input order (`content` first) before storing `role` first.
+    if all(not _has_source_identity([t]) for t in turns):
+        content_first = [{"content": t["content"], "role": t["role"]} for t in turns]
+        blob = json.dumps(content_first, separators=(",", ":"), ensure_ascii=False)
+        return agrees(hashlib.sha256(_utf8(blob)).hexdigest())
+    return False
+
+
+def _matches_saved_turns(
+    meta: dict,
+    turns: list[dict],
+    digest: str,
+    origin_sensitive: bool,
+) -> bool:
+    """Verify parsed turn log matches saved meta before delivering (#16006)."""
+    pending = meta.get("pending_digest")
+    if isinstance(pending, str) and pending and pending == digest:
+        return True
+    sid = meta.get("session_id")
+    if not isinstance(sid, str):
+        return False
+    if origin_sensitive:
+        return (
+            meta.get("content_digest") == digest
+            and meta.get("capture_key") == _key_for_digest(sid, digest)
+        )
+    if _matches_saved_chat(meta, turns, digest):
+        return True
+    # Preserve #7708 crash-after-append recovery for plain chat logs.
+    tc = meta.get("turns_count")
+    if isinstance(tc, int) and not isinstance(tc, bool) and 0 < tc < len(turns):
+        prefix = turns[:tc]
+        if _matches_saved_chat(meta, prefix, content_digest(prefix)):
+            return True
+    return False
+
+
+def _retain_unverified(root: Path, meta: dict, digest: str) -> dict:
+    """Record a retained refusal when stored turns disagree with saved metadata."""
+    saved_key = _saved_sha256(meta.get("capture_key"))
+    saved_digest = _saved_sha256(meta.get("content_digest"))
+    stamp = hashlib.sha256(
+        f"{saved_key or ''}:{saved_digest or ''}:{digest}".encode("ascii")
+    ).hexdigest()
+    return _record_refusal(root, {
+        "session_id": meta["session_id"],
+        "capture_key": saved_key,
+        "reason": DISCARD_TRANSCRIPT_TORN,
+        "retained": True,
+        "detail": "turns do not match the saved capture — kept for resubmission",
+    }, stamp=stamp)
 
 
 def _utf8(text: str) -> bytes:
@@ -2634,7 +2737,9 @@ def _discard_entry(root: Path, meta: dict, reason: str, detail: str = "") -> dic
 
 
 def _quarantine_entry(root: Path, meta: dict, reason: str, detail: str,
-                      now_ms: float, *, code: str | None = None) -> dict:
+                      now_ms: float, *, code: str | None = None,
+                      posted_key: str | None = None,
+                      posted_digest: str | None = None) -> dict:
     """Record a TERMINAL HTTP refusal WITHOUT unlinking the entry (#7708).
 
     A permanent 4xx is a *filing* failure, not a *capture* failure: the turn log
@@ -2662,24 +2767,75 @@ def _quarantine_entry(root: Path, meta: dict, reason: str, detail: str,
     (:func:`rearm_policy_parked_entries`), and it must be recoverable from the
     shared meta, because the arm that parks it and the pass that re-arms it are
     different processes (and may be different LEGS).
+
+    #16627: ``policy_stop`` (standing org 409) and ``rejected_key`` /
+    ``rejected_failure`` (payload-specific permanent 4xx) are stored
+    orthogonally so neither overwrites the other; ``terminal_failure`` is the
+    derived projection kept in sync via :func:`_sync_terminal_failure`.
     """
     record = record_discard(root, {
         "session_id": meta["session_id"],
-        "capture_key": meta.get("capture_key"),
+        "capture_key": posted_key if posted_key is not None else meta.get("capture_key"),
         "reason": reason,
         "detail": detail,
     })
     fresh = read_spool_meta(root, meta["session_id"])
-    if fresh is not None:
-        fresh["terminal_failure"] = {
-            "reason": reason, "detail": detail, "at": _now_iso(),
-            # Omitted when absent, so a marker written for a content-shaped
-            # refusal keeps the shape it always had.
-            **(({"code": code}) if code else {}),
-        }
-        fresh["attempts"] = _attempts(fresh) + 1
-        fresh["next_attempt_at_ms"] = now_ms + backoff_delay(fresh["attempts"]) * 1000
-        _write_meta(root, fresh)
+    if fresh is None:
+        return record
+    marker = {
+        "reason": reason,
+        "detail": detail,
+        "at": _now_iso(),
+        # Omitted when absent, so a marker written for a content-shaped
+        # refusal keeps the shape it always had.
+        **(({"code": code}) if code else {}),
+    }
+    if code == CAPTURE_RECORDING_DISABLED_CODE:
+        if _entry_is_filed(fresh):
+            return record
+        fresh["policy_stop"] = marker
+        _sync_terminal_failure(fresh)
+    elif reason == DISCARD_HTTP_REJECTED and posted_key is not None and posted_digest is not None:
+        fresh_turns = read_spool_turns(root, meta["session_id"])
+        if _entry_is_filed(fresh) or not fresh_turns or content_digest(fresh_turns) != posted_digest:
+            return record
+        pending_val = fresh.get("pending_digest")
+        if isinstance(pending_val, str) and pending_val:
+            key_matches = pending_val == posted_digest
+        else:
+            origin_sens = _has_source_identity(fresh_turns) or fresh.get("origin_sensitive") is True
+            key_matches = (
+                fresh.get("capture_key") == posted_key
+                or _matches_saved_turns(fresh, fresh_turns, posted_digest, origin_sens)
+            )
+        if not key_matches:
+            # An in-flight edit superseded the rejected payload (or a peer filed it).
+            return record
+        if fresh.get("capture_key") != posted_key or (isinstance(pending_val, str) and pending_val):
+            fresh["content_digest"] = posted_digest
+            fresh["capture_key"] = posted_key
+            fresh["turns_count"] = len(fresh_turns)
+            fresh.pop("pending_digest", None)
+        fresh["rejected_key"] = posted_key
+        fresh["rejected_failure"] = marker
+        _sync_terminal_failure(fresh)
+    elif reason == DISCARD_HTTP_REJECTED and _policy_stop_marker(fresh) is not None:
+        fresh_key = fresh.get("capture_key")
+        if isinstance(fresh_key, str) and fresh_key:
+            fresh["rejected_key"] = fresh_key
+            fresh["rejected_failure"] = marker
+        _sync_terminal_failure(fresh)
+    else:
+        fresh.pop("policy_stop", None)
+        fresh["terminal_failure"] = marker
+    fresh["attempts"] = _attempts(fresh) + 1
+    raw_window = _backoff_ms(fresh)
+    prior_window = raw_window if raw_window <= now_ms + RETRY_MAX_SECONDS * 1000 else 0.0
+    fresh["next_attempt_at_ms"] = max(
+        prior_window,
+        now_ms + backoff_delay(fresh["attempts"]) * 1000,
+    )
+    _write_meta(root, fresh)
     return record
 
 
@@ -2699,6 +2855,52 @@ def _terminal_marker(meta: dict) -> dict | None:
     """
     marker = meta.get("terminal_failure")
     return marker if isinstance(marker, dict) else None
+
+
+def _policy_stop_marker(meta: dict) -> dict | None:
+    """Return the standing policy-409 marker, falling back to legacy ``terminal_failure``."""
+    stop = meta.get("policy_stop")
+    if isinstance(stop, dict) and stop.get("code") == CAPTURE_RECORDING_DISABLED_CODE:
+        return stop
+    marker = _terminal_marker(meta)
+    if marker is not None and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE:
+        return marker
+    return None
+
+
+def _rejected_marker(meta: dict) -> dict | None:
+    """Return the payload-specific 4xx marker iff it matches ``meta['capture_key']``."""
+    rejected = meta.get("rejected_failure")
+    rejected_key = meta.get("rejected_key")
+    if (
+        isinstance(rejected, dict)
+        and isinstance(rejected_key, str)
+        and rejected_key
+        and rejected_key == meta.get("capture_key")
+    ):
+        return rejected
+    return None
+
+
+def _sync_terminal_failure(meta: dict, *, had_managed_marker: bool = False) -> None:
+    """Project orthogonal ``policy_stop`` / ``rejected_failure`` into ``terminal_failure``."""
+    if "rejected_key" in meta and meta.get("rejected_key") != meta.get("capture_key"):
+        meta.pop("rejected_key", None)
+        meta.pop("rejected_failure", None)
+    policy = _policy_stop_marker(meta)
+    rejected = _rejected_marker(meta)
+    if policy is not None:
+        meta["policy_stop"] = dict(policy)
+        meta["terminal_failure"] = dict(policy)
+    elif rejected is not None:
+        meta["terminal_failure"] = dict(rejected)
+    else:
+        existing = _terminal_marker(meta)
+        if existing is not None and (
+            existing.get("code") == CAPTURE_RECORDING_DISABLED_CODE
+            or had_managed_marker
+        ):
+            meta.pop("terminal_failure", None)
 
 
 def clear_terminal_failure(root: Path, session_id: str, *,
@@ -2735,9 +2937,15 @@ def clear_terminal_failure(root: Path, session_id: str, *,
     confusing wart in the meta.
     """
     meta = read_spool_meta(root, session_id)
-    if meta is None or "terminal_failure" not in meta:
+    if meta is None or not any(
+        k in meta
+        for k in ("terminal_failure", "policy_stop", "rejected_key", "rejected_failure")
+    ):
         return False
     meta.pop("terminal_failure", None)
+    meta.pop("policy_stop", None)
+    meta.pop("rejected_key", None)
+    meta.pop("rejected_failure", None)
     if reset_backoff:
         meta["attempts"] = 0
         meta["next_attempt_at_ms"] = 0
@@ -2801,9 +3009,8 @@ def policy_parked_ids(root: Path,
     parked: list[str] = []
     for meta in metas:
         session_id = meta.get("session_id")
-        marker = _terminal_marker(meta)
-        if (isinstance(session_id, str) and session_id and marker is not None
-                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
+        if (isinstance(session_id, str) and session_id
+                and _policy_stop_marker(meta) is not None):
             parked.append(session_id)
     return parked
 
@@ -2846,11 +3053,16 @@ def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
     for session_id in session_ids:
         with contextlib.suppress(Exception):
             meta = read_spool_meta(root, session_id)
-            marker = _terminal_marker(meta) if meta is not None else None
-            if marker is None or marker.get("code") != CAPTURE_RECORDING_DISABLED_CODE:
+            if meta is None or _policy_stop_marker(meta) is None:
                 continue
-            if clear_terminal_failure(root, session_id, reset_backoff=False):
-                cleared += 1
+            had_policy_stop = "policy_stop" in meta
+            meta.pop("policy_stop", None)
+            marker = _terminal_marker(meta)
+            if marker is not None and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE:
+                meta.pop("terminal_failure", None)
+            _sync_terminal_failure(meta, had_managed_marker=had_policy_stop)
+            _write_meta(root, meta)
+            cleared += 1
     return cleared
 
 
@@ -3450,6 +3662,17 @@ def write_spool_entry(
     stored, stored_state = (_read_turns_state(root, snapshot.session_id)
                             if entry_on_disk else ([], TURNS_ABSENT))
     new_digest = content_digest(snapshot.turns)
+    labelled = _has_source_identity(snapshot.turns)
+    origin_sensitive = (
+        labelled
+        or (prior or {}).get("origin_sensitive") is True
+        or _has_source_identity(stored)
+    )
+    stored_matches = (
+        len(stored) == len(snapshot.turns)
+        and (content_digest(stored) == new_digest if stored else not snapshot.turns)
+        and (not stored or _log_has_complete_records(log_path))
+    )
 
     # Dedup: an identical snapshot is a no-op (no rewrite, no re-upload) —
     # UNLESS it carries a lane the entry has never had. The lane is metadata,
@@ -3480,8 +3703,11 @@ def write_spool_entry(
         and _finite_instant((prior or {}).get("client_captured_at")) is None)
     if (
         prior
-        and len(stored) == len(snapshot.turns)
+        and stored_matches
         and prior.get("content_digest") == new_digest
+        and prior.get("capture_key") == _key_for_digest(snapshot.session_id, new_digest)
+        and (not origin_sensitive or prior.get("origin_sensitive") is True)
+        and not prior.get("pending_digest")
         and not lane_upgrade
         and not stamp_upgrade
     ):
@@ -3781,7 +4007,9 @@ def write_spool_entry(
     # so the marker itself never claims a lane it did not deliver, and note the
     # mechanism lives in the skip clause, not here. (#3516 §B review)
     if (prior and prior.get("content_digest") == new_digest
-            and prior.get("filed_key") and not lane_upgrade
+            and prior.get("filed_key") and stored_matches
+            and not prior.get("pending_digest")
+            and not lane_upgrade
             and not stamp_upgrade):
         meta["filed_key"] = prior["filed_key"]
         prior_lane_delivered = prior.get("filed_lane")
@@ -3799,6 +4027,22 @@ def write_spool_entry(
         if prior_stamp_delivered is not None:
             meta["filed_stamp"] = prior_stamp_delivered
         meta["filed_at"] = prior.get("filed_at")
+    if origin_sensitive:
+        meta["origin_sensitive"] = True
+    # #16627: preserve standing policy_stop across edits, and keep payload-specific
+    # rejected_failure only while the entry still holds the exact rejected key.
+    prior_policy = _policy_stop_marker(prior) if prior is not None else None
+    if prior_policy is not None:
+        meta["policy_stop"] = dict(prior_policy)
+    if (
+        prior is not None
+        and isinstance(prior.get("rejected_failure"), dict)
+        and isinstance(prior.get("rejected_key"), str)
+        and prior.get("rejected_key") == meta["capture_key"]
+    ):
+        meta["rejected_key"] = prior["rejected_key"]
+        meta["rejected_failure"] = dict(prior["rejected_failure"])
+    _sync_terminal_failure(meta)
 
     meta_text = json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
     entry_bytes = len(meta_text.encode("utf-8")) + log_bytes_after
@@ -3983,6 +4227,47 @@ def write_spool_entry(
 
     quarantine_note: str | None = None
     orphaned_log: Path | None = None
+    # #16006: Phase 1 crash-safe invalidation for non-append replacements of
+    # filed, origin-sensitive, or mid-replacement entries. Runs before any
+    # orphan link or log replace so a metadata write failure leaves the stored
+    # entry untouched and a post-log crash exposes no stale filed_key.
+    if (
+        not extends
+        and entry_on_disk
+        and prior is not None
+        and (prior.get("filed_key") or origin_sensitive or prior.get("pending_digest"))
+    ):
+        pending_meta = dict(prior)
+        pending_meta["pending_digest"] = new_digest
+        if origin_sensitive:
+            pending_meta["origin_sensitive"] = True
+        for _k in ("filed_key", "filed_lane", "filed_stamp", "filed_at"):
+            pending_meta.pop(_k, None)
+        if (
+            new_digest != prior.get("content_digest")
+            or meta["capture_key"] != prior.get("capture_key")
+        ):
+            pending_meta.pop("rejected_key", None)
+            pending_meta.pop("rejected_failure", None)
+            pending_meta.pop("terminal_failure", None)
+            _sync_terminal_failure(pending_meta)
+        try:
+            _atomic_write(
+                meta_path,
+                json.dumps(pending_meta, ensure_ascii=False, indent=2) + "\n",
+            )
+        except OSError as exc:
+            discards.append(record_discard(root, {
+                "session_id": snapshot.session_id,
+                "capture_key": meta["capture_key"],
+                "reason": DISCARD_WRITE_FAILED,
+                "detail": str(exc),
+            }))
+            return {
+                "written": False,
+                "bytes": _entry_bytes(root, snapshot.session_id),
+                "discards": discards,
+            }
     if divergent_bytes:
         # ⛔ THE LOG IS NEVER ABSENT (#14374). Link the old bytes into a fresh
         # orphan slot FIRST — the log KEEPS its name and its bytes — and let the
@@ -4760,6 +5045,7 @@ def _entry_is_filed(meta: dict) -> bool:
     """
     return bool(
         meta.get("filed_key")
+        and not meta.get("pending_digest")
         and meta.get("filed_key") == meta.get("capture_key")
         and _normalise_lane(meta.get("filed_lane"))
         == _normalise_lane(meta.get("capture_lane"))
@@ -5653,7 +5939,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         summary.conflict_record is not None
         and summary.conflict_record.get("code") == CAPTURE_RECORDING_DISABLED_CODE
     )
-    if (prior_is_standing and summary.filed == 0
+    if (prior_is_standing and not _recording_accepted(summary)
             and (parked_now is None or parked_now)):
         record = dict(prior)
         record["updated_at"] = _now_iso()
@@ -6119,7 +6405,7 @@ def _flush_claimed(
     # its own question at RECORD time (``policy_parked_ids(root)``), because the
     # record is written at pass END and a peer may park inside our window.
     summary.policy_parked = len(policy_parked)
-    if summary.filed > 0 and policy_parked:
+    if _recording_accepted(summary) and policy_parked:
         rearm_policy_parked_entries(root, policy_parked)
     # agent-infra#2100: record the box's state durably AFTER the loop, so every reader (the
     # drain line, `tortoise session health`, `pr-doctor`) sees the same answer
@@ -6306,6 +6592,12 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     # digest unchanged, and comparing meta-to-meta would stamp `filed_key`
     # over a turn that was never posted.
     posted_digest = content_digest(turns)
+    posted_key = _key_for_digest(sid, posted_digest)
+    labelled = _has_source_identity(turns)
+    origin_sensitive = labelled or meta.get("origin_sensitive") is True
+    if not _matches_saved_turns(meta, turns, posted_digest, origin_sensitive):
+        summary.discarded.append(_retain_unverified(root, meta, posted_digest))
+        return
     summary.attempted += 1
     payload = {
         # #7708 follow-up: the SAME normaliser at the wire as the writer, so a
@@ -6385,6 +6677,8 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     # by the CAS and stranded. `posted_stamp` is the value the 2xx actually
     # carried; `None` means the wire carried no stamp at all.
     posted_stamp = payload.get("client_captured_at")
+    if origin_sensitive and not labelled:
+        payload = _OriginRemoval(payload)
     outcome = post(payload)
     summary.outcomes[sid] = outcome
     if outcome.ok:
@@ -6452,7 +6746,12 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                 # skip clause above: `posted_stamp` is what the WIRE carried
                 # (normalised), so the raw disk value can never equal it.
                 and _finite_instant(fresh.get("client_captured_at")) == posted_stamp):
-            fresh["filed_key"] = fresh.get("capture_key") or capture_key(sid, fresh_turns)
+            if fresh.get("pending_digest") == posted_digest:
+                fresh["content_digest"] = posted_digest
+                fresh["capture_key"] = posted_key
+                fresh["turns_count"] = len(fresh_turns)
+                fresh.pop("pending_digest", None)
+            fresh["filed_key"] = fresh.get("capture_key") or posted_key
             # OMIT the key for a lane-less filing rather than writing `null`: the
             # TS leg's `readSpoolEntry` is a raw `JSON.parse`, so it would see
             # `null` where its own writer leaves `undefined`, and its strict
@@ -6476,6 +6775,15 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                 now_ms / 1000.0, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             fresh["attempts"] = 0
             fresh["next_attempt_at_ms"] = 0
+            if not isinstance(outcome, _ReadConfirmation):
+                if _has_source_identity(fresh_turns):
+                    fresh["origin_sensitive"] = True
+                else:
+                    fresh.pop("origin_sensitive", None)
+                fresh.pop("terminal_failure", None)
+                fresh.pop("policy_stop", None)
+                fresh.pop("rejected_key", None)
+                fresh.pop("rejected_failure", None)
             # #12379: the DURABLE half of the trace, written in the same CAS as
             # `filed_key` so it describes the content that was actually filed.
             # Set-only-when-present (the same omit-rather-than-write-null rule
@@ -6518,6 +6826,27 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
             elif outcome_recorded(outcome.body):
                 fresh.pop(UNRECORDED_OUTCOME_KEY, None)
             _write_meta(root, fresh)
+        elif isinstance(outcome, _ConfirmedWhileDisabled) and fresh is not None and not _entry_is_filed(fresh):
+            # The prior chat was confirmed durable by GET, but the POST returned
+            # policy 409 and a newer edit landed on disk meanwhile — park the new
+            # edit under the standing policy instead of counting it filed.
+            policy_conflict = {
+                "code": CAPTURE_RECORDING_DISABLED_CODE,
+                "status": 409,
+                "terminal": True,
+                "detail": outcome.detail,
+            }
+            summary.conflict = policy_conflict
+            summary.conflict_refusals += 1
+            summary.conflict_record = policy_conflict
+            summary.discarded.append(_quarantine_entry(
+                root, meta, DISCARD_HTTP_REJECTED,
+                f"HTTP 409 code={CAPTURE_RECORDING_DISABLED_CODE}: "
+                "changed capture parked while prior chat read-confirmed",
+                now_ms,
+                code=CAPTURE_RECORDING_DISABLED_CODE,
+            ))
+            return
         # else: the posted content WAS filed; the entry keeps the newer turns
         # and stays unfiled, so they are re-posted next time.
         summary.filed += 1
@@ -6539,6 +6868,8 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
             f"HTTP {outcome.status if outcome.status is not None else 'none'}: "
             f"{outcome.detail or 'permanent client error'}",
             now_ms,
+            posted_key=posted_key,
+            posted_digest=posted_digest,
         ))
         return
     quota = quota_refusal(outcome)
@@ -6680,6 +7011,8 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
             # (`http_rejected`), which is what `read_discards` and the rehearsal
             # grade on.
             code=conflict["code"],
+            posted_key=posted_key,
+            posted_digest=posted_digest,
         ))
         return
     pending["attempts"] = _attempts(meta) + 1
