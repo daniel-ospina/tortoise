@@ -1137,7 +1137,7 @@ class TestIngestCarriesTheReport:
                                           to_kind="dev:database"))
         assert out["relation_declarations"] == []
 
-    def test_a_reversed_rollup_entry_names_the_JUDGED_ends(self, sdk, monkeypatch):
+    def test_a_reversed_rollup_entry_names_the_JUDGED_ends(self, sdk):
         """Round-3 review F2 — `from`/`to` and `fromId`/`toId` must agree.
 
         With `direction="<-"` the relation runs target → source, so the
@@ -1145,10 +1145,6 @@ class TestIngestCarriesTheReport:
         connection's ARGUMENTS paired a database KIND with an API NODE: two
         halves of one entry naming different nodes.
         """
-        import tortoise.kind_pair_binding as _kpb
-
-        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
-        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
         out = sdk._ingest(_pair_bundle(reify=True, label="dependsOn",
                                        direction="<-"))
         entry = out["relation_declarations"][0]

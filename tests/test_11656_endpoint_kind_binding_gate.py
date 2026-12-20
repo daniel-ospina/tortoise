@@ -896,6 +896,7 @@ def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
         )
         assert v.verdict == "mismatch", f"{pred}({fk} <- {tk}) got {v}"
         assert v.reversed is True, f"{pred}({fk} <- {tk}) expected reversed=True"
+        assert 'pass `direction="<-"`' not in v.message, v.message
 
     assert (
         kind_pair_verdict(
@@ -936,6 +937,7 @@ def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
     )
     assert dep_rev.verdict == "mismatch"
     assert dep_rev.reversed is True
+    assert 'pass `direction="<-"`' in dep_rev.message
     assert (
         kind_pair_verdict(
             predicate="dependsOn",
@@ -956,6 +958,7 @@ def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
     )
     assert holds_rev.verdict == "mismatch"
     assert holds_rev.reversed is True
+    assert 'pass `direction="<-"`' not in holds_rev.message
 
     epic = sdk.create_entity("object", "Epic", objectKind="dev:epic")["node"]["id"]
     goal = sdk.create_entity("object", "Goal", objectKind="core:goal")["node"]["id"]
@@ -991,8 +994,40 @@ def test_r4_p1_2_operator_replay_respects_direction_basis(sdk, tmp_path):
     )
 
 
-def test_r4_p2_source_stewardship_enforced(sdk):
+def test_r4_p2_source_stewardship_enforced(sdk, monkeypatch):
+    from tortoise.kind_pair_binding import _CLOSURE_CACHE, _closure_for_declared
+    from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
+
     reg = _load_shipped_registry()
+    # Direct closure-isolation and uncached live Source registry checks (R5 P3-1).
+    assert "strategydoc" not in _closure_for_declared(reg, "Source")
+    assert "conversation" not in _closure_for_declared(reg, "Document")
+    assert (
+        kind_pair_verdict(
+            predicate="hasPart",
+            from_kind="conversation",
+            to_kind="conversation",
+            registry=reg,
+        ).verdict
+        == "mismatch"
+    )
+    _closure_for_declared(reg, "Document")
+    _closure_for_declared(reg, "Source")
+    assert "Document" in _CLOSURE_CACHE[reg]
+    assert "Source" not in _CLOSURE_CACHE[reg]
+
+    monkeypatch.setitem(SOURCE_KIND_DEFAULTS, "r5_live_feed", "T2")
+    assert "r5_live_feed" in _closure_for_declared(reg, "Source")
+    assert (
+        kind_pair_verdict(
+            predicate="authoredBy",
+            from_kind="r5_live_feed",
+            to_kind="naturalPerson",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+
     # Unit checks without labels verify Document and Source closures stay distinct
     # and registered source types resolve to `core`.
     assert (
@@ -1023,6 +1058,49 @@ def test_r4_p2_source_stewardship_enforced(sdk):
     assert sdk.link_entities("authoredBy", src_id, alice)
     with pytest.raises(KindPairViolationError):
         sdk.link_entities("authoredBy", src_id, goal)
+
+
+def test_r5_p2_mixed_direction_produces_reports_reversed_without_self_suggestion():
+    reg = _load_shipped_registry()
+    for bound_ns in (None, frozenset(), frozenset({"dev", "finance", "product-strategy"})):
+        v = kind_pair_verdict(
+            predicate="produces",
+            from_kind="core:goal",
+            to_kind="core:outcome",
+            direction="<-",
+            bound_ns=bound_ns,
+            registry=reg,
+        )
+        assert v.verdict == "mismatch", f"bound_ns={bound_ns} got {v}"
+        assert v.reversed is True, f"bound_ns={bound_ns} got {v}"
+        assert v.from_kind == "core:outcome"
+        assert v.to_kind == "core:goal"
+        assert "produces" not in v.alternatives, v.alternatives
+        assert 'pass `direction="<-"`' not in v.message, v.message
+
+    dev_v = kind_pair_verdict(
+        predicate="produces",
+        from_kind="dev:issue",
+        to_kind="dev:code",
+        direction="<-",
+        bound_ns=None,
+        registry=reg,
+    )
+    assert dev_v.verdict == "mismatch"
+    assert dev_v.reversed is True
+    assert "produces" not in dev_v.alternatives
+
+    assert (
+        kind_pair_verdict(
+            predicate="produces",
+            from_kind="product-strategy:product",
+            to_kind="finance:revenueStream",
+            direction="<-",
+            bound_ns=None,
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
 
 
 def test_r3_p1_3_structural_edge_enforced_under_cache_fold_denial(sdk, tmp_path, monkeypatch):

@@ -555,6 +555,7 @@ def _format_mismatch_message(
     alternatives: tuple[str, ...],
     is_reversed: bool,
     surface: str = "",
+    direction: str | None = None,
 ) -> str:
     prefix = f"{surface}: " if surface else ""
     dir_note = " (reversed orientation)" if is_reversed else ""
@@ -563,10 +564,15 @@ def _format_mismatch_message(
         pairs_text += f", ... (+{len(declared_pairs) - 8} more)"
     actions: list[str] = []
     if is_reversed:
-        actions.append(
-            f"Swap the endpoints to `{to_kind} --{predicate}--> {from_kind}` "
-            f"(or pass `direction=\"<-\"`)"
-        )
+        if direction == "<-":
+            actions.append(
+                f"Swap the endpoints to `{to_kind} --{predicate}--> {from_kind}`"
+            )
+        else:
+            actions.append(
+                f"Swap the endpoints to `{to_kind} --{predicate}--> {from_kind}` "
+                f"(or pass `direction=\"<-\"`)"
+            )
     if alternatives:
         actions.append(
             f"or use a declared predicate for `{from_kind} -> {to_kind}`: "
@@ -756,7 +762,13 @@ def kind_pair_verdict(
                 to_kind=f_clean,
                 matched_pack=hit.get("pack"),
             )
-        if rev_effective_rules:
+        forward_only_rules = [
+            r for r in all_rules
+            if r.get("effective_direction") != "<-" and r.get("direction") != "<-"
+        ]
+        if _match_rules(forward_only_rules, f_low, t_low, from_label, to_label) is not None:
+            j_f, j_t, j_fl, j_tl = t_clean, f_clean, to_label, from_label
+        elif rev_effective_rules:
             j_f, j_t, j_fl, j_tl = f_clean, t_clean, from_label, to_label
         else:
             j_f, j_t, j_fl, j_tl = t_clean, f_clean, to_label, from_label
@@ -796,6 +808,7 @@ def kind_pair_verdict(
             alternatives=alts,
             is_reversed=True,
             surface=surface,
+            direction=direction,
         )
         return KindPairVerdict(
             verdict="mismatch",
@@ -848,6 +861,7 @@ def kind_pair_verdict(
         alternatives=alts,
         is_reversed=False,
         surface=surface,
+        direction=direction,
     )
     return KindPairVerdict(
         verdict="mismatch",
