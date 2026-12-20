@@ -138,13 +138,14 @@ class TestSpineKindHygieneGuard:
             ("the agent-infra orchestrator", "product-strategy:market"),
         ],
     )
-    def test_deictic_session_phrases_dropped(self, name, kind):
+    def test_deictic_phrases_are_not_shape_judged(self, name, kind):
+        # A deictic phrase is a SEMANTIC judgment (#16175 / #15903): surface
+        # heuristics drop real business names ("the pricing page",
+        # "pricing-page", "the sign-up page") alongside them.
         action, normalized, reason = apply_spine_kind_hygiene(
             name, kind, universe=CATALOG_UNIVERSE
         )
-        assert action == "drop"
-        assert normalized == ""
-        assert reason == "deictic_session_phrase"
+        assert (action, normalized, reason) == ("keep", kind, "business_entity")
 
     @pytest.mark.parametrize(
         "name,kind",
@@ -185,6 +186,13 @@ class TestSpineKindHygieneGuard:
             ("ISO 27001", "product-strategy:feature"),
             ("the pricing page", "product-strategy:feature"),
             ("the adoption cycle", "product-strategy:customerProblem"),
+            ("pricing-page", "product-strategy:feature"),
+            ("ai-agent", "product-strategy:component"),
+            ("the sign-up page", "product-strategy:feature"),
+            ("the plan comparison table", "product-strategy:feature"),
+            ("www.acme.com", "product-strategy:product"),
+            ("api.stripe.com", "product-strategy:component"),
+            ("acme.co.uk", "product-strategy:market"),
         ],
     )
     def test_genuine_business_entities_kept_with_100_percent_recall(self, name, kind):
@@ -229,6 +237,12 @@ class TestOfflineBenchmarkScorer:
                 "Node.js", "the pricing page"}.issubset(names)
         assert {"_absorbed_point_result", "projection_eviction.py",
                 "#16668", "the product", "the pause fix"}.issubset(names)
+        deferred = [
+            it for it in data["items"] if it.get("want_action") == "defer"
+        ]
+        assert deferred and all(
+            it["category"] == "session_phrase" for it in deferred
+        ), deferred
 
     def test_scorer_passes_with_zero_spine_fp_and_full_recall(self):
         scorer = _load_scorer()
@@ -241,7 +255,8 @@ class TestOfflineBenchmarkScorer:
         assert cats["code_symbol"]["ok"] == cats["code_symbol"]["total"]
         assert cats["ticket_ref"]["ok"] == cats["ticket_ref"]["total"]
         assert cats["kind_echo"]["ok"] == cats["kind_echo"]["total"]
-        assert cats["session_phrase"]["ok"] == cats["session_phrase"]["total"]
+        assert "session_phrase" not in cats
+        assert report["deferred"] == 9
         assert cats["positive"]["ok"] == cats["positive"]["total"]
         assert cats["positive_edge"]["ok"] == cats["positive_edge"]["total"]
 
@@ -289,7 +304,6 @@ class TestAdmissionIntegration:
                 {"name": "PR #16976", "kind": "core:goal"},
                 {"name": "the product", "kind": "product-strategy:product"},
                 {"name": "goal", "kind": "core:goal"},
-                {"name": "the pause fix", "kind": "product-strategy:feature"},
             ],
             "points": [], "events": [], "operators": [], "relations": [],
         }
@@ -308,7 +322,7 @@ class TestAdmissionIntegration:
         ):
             assert admitted[symbol] == "dev:code"
         for noise in (
-            "#16668", "PR #16976", "the product", "goal", "the pause fix"
+            "#16668", "PR #16976", "the product", "goal"
         ):
             assert noise not in admitted
         demoted = {
@@ -319,12 +333,10 @@ class TestAdmissionIntegration:
         assert demoted["PR #16976"] == "bare_ticket_ref"
         assert demoted["the product"] == "bare_kind_echo"
         assert demoted["goal"] == "bare_kind_echo"
-        assert demoted["the pause fix"] == "deictic_session_phrase"
         stats = result["stats"]
         assert stats["reclassified_code_symbol"] == 3
         assert stats["bare_ticket_ref"] == 2
         assert stats["bare_kind_echo"] == 2
-        assert stats["deictic_session_phrase"] == 1
 
     def test_core_only_code_symbols_are_not_restored_to_spine_by_abstention(self):
         batch = {
@@ -358,7 +370,7 @@ class TestAdmissionIntegration:
             not is_business_spine_kind(k) for k in admitted.values()
         )
 
-    def test_core_only_code_symbol_only_batch_does_not_abstain(self):
+    def test_core_only_code_symbol_only_batch_applies_hygiene_drops(self):
         batch = {
             "entities": [
                 {"name": "_absorbed_point_result",
@@ -382,6 +394,36 @@ class TestAdmissionIntegration:
             ("projection_eviction.py", "code_symbol_no_declared_kind",
              "product-strategy:component"),
         }
+
+    def test_abstention_keeps_the_entity_layer_but_applies_hygiene_drops(self):
+        # The premise is absent for the entity layer (not one row types into a
+        # declared kind), so the rows hygiene left alone are kept whole — but a
+        # shape drop is not a kind verdict and must still land.
+        batch = {
+            "entities": [
+                {"name": "Acme", "kind": "Object"},
+                {"name": "#16668", "kind": "core:goal"},
+            ],
+            "points": [], "events": [], "operators": [], "relations": [],
+        }
+        result = admit_entities(batch, universe=CATALOG_UNIVERSE)
+        assert result["applied"] is True
+        assert result["entities"] == [
+            {"name": "Acme", "kind": "Object"}
+        ]
+        assert {(d["name"], d["verdict"]) for d in result["demoted"]} == {
+            ("#16668", "bare_ticket_ref"),
+        }
+        assert result["stats"]["abstained"], result["stats"]
+
+    def test_pure_abstention_without_hygiene_keeps_every_row(self):
+        batch = {
+            "entities": [{"name": "Acme", "kind": "Object"}],
+            "points": [], "events": [], "operators": [], "relations": [],
+        }
+        result = admit_entities(batch, universe=CATALOG_UNIVERSE)
+        assert result["applied"] is False
+        assert result["entities"] == [{"name": "Acme", "kind": "Object"}]
 
     def test_noise_only_batch_is_judged_not_abstained(self):
         batch = {
@@ -430,8 +472,6 @@ class TestAdmissionIntegration:
                  "lifecycle": "created", "supersedes": None, "note": None},
                 {"name": "the product", "kind": "product-strategy:product",
                  "lifecycle": "created", "supersedes": None, "note": None},
-                {"name": "the pause fix", "kind": "product-strategy:feature",
-                 "lifecycle": "created", "supersedes": None, "note": None},
             ],
             "events": [],
             "points": [{
@@ -469,7 +509,6 @@ class TestAdmissionIntegration:
         # either way it must never reach a Business Spine kind.
         for noise in (
             "tortoise/sense_making.py", "#16668", "the product",
-            "the pause fix",
         ):
             assert by_name.get(noise) not in BUSINESS_SPINE_KINDS
         assert all(

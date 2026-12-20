@@ -61,7 +61,17 @@ def evaluate(
     dev_ok = _declares_code_kind(universe)
 
     rows: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
     for item in items:
+        if item.get("want_action") == "defer":
+            # Semantic class owned by #16175's extractor optimization loop / #15903
+            # refinement: the deterministic guard must not judge it.
+            deferred.append({
+                "id": item["id"],
+                "name": item["name"],
+                "category": item["category"],
+            })
+            continue
         action, normalized_kind, reason = guard(
             item["name"], item["proposed_kind"], universe=universe,
         )
@@ -162,6 +172,8 @@ def evaluate(
         "code_kind_declared": dev_ok,
         "expected_reclassify_kind": "dev:code" if dev_ok else None,
         "n": len(rows),
+        "deferred": len(deferred),
+        "deferred_items": deferred,
         "positives": len(positives),
         "noise": len(noise),
         "business_spine_precision": round(precision, 4),
@@ -186,6 +198,7 @@ def render(report: Mapping[str, Any]) -> str:
         f"  dev:code declared: {report['code_kind_declared']}",
         f"  expected reclassify kind: {report['expected_reclassify_kind']}",
         f"  items: {report['n']} (positive={report['positives']} noise={report['noise']})",
+        f"  deferred to #16175 (semantic, not shape): {report['deferred']}",
         f"  business_spine_precision: {report['business_spine_precision']}",
         f"  business_spine_recall:    {report['business_spine_recall']}",
         f"  false_positive_rate:      {report['false_positive_rate']}",

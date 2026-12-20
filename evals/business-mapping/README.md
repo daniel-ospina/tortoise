@@ -49,7 +49,11 @@ zero keys) and exit 0 only when Business Spine false positives are 0% and
 positive-entity recall is 100%. `--core-only` grades against the core-only
 universe (the `dev` pack's `dev:code` is absent): code symbols must drop as
 `code_symbol_no_declared_kind` — never minted into a Business Spine kind and
-never into a kind the universe does not declare.
+never into a kind the universe does not declare. The `session_phrase` items
+carry `want_action: "defer"`: a deictic phrase (`"the pause fix"`) is a
+semantic judgment the deterministic guard must not make (three review rounds
+measured its over-drop), so they are excluded from this scorer's pass/fail and
+kept in the fixture for #16175's extractor optimization loop / #15903.
 
 Requires `~/.pi/agent/jev-config.json` (endpoint, model, key) and `PyYAML`. `run_relations.py` reads
 `packs/*/manifest.yaml` from the Tortoise checkout — set `TORTOISE_REPO` to point it elsewhere.

@@ -1,10 +1,10 @@
 """Deterministic Business Spine kind-hygiene guard (#16987 / #16175 / #15909).
 
-Routine coding-session extraction used to mint internal code symbols, raw
-ticket references, and generic session phrases into customer-facing Business
-Spine kinds (``product-strategy:*``, ``gtm:icp``, ``core:goal``). This module
-is the offline-safe post-extraction guard that fixes those shapes without any
-prompt change and without disabling extraction on agent sessions.
+Routine coding-session extraction used to mint internal code symbols and raw
+ticket references into customer-facing Business Spine kinds
+(``product-strategy:*``, ``gtm:icp``, ``core:goal``). This module is the
+offline-safe post-extraction guard that removes those SHAPE-DEFINED shapes
+without any prompt change and without disabling extraction on agent sessions.
 
 Call :func:`apply_spine_kind_hygiene` with a candidate entity's name, proposed
 kind, and the declared-kind ``universe`` the admission test grades against. It
@@ -16,10 +16,17 @@ is pure and deterministic:
   routed to ``dev:code`` when the graph DECLARES that kind. Agent sessions
   remain a first-class extraction source (#15909 Decision 3).
 * ``drop`` — a bare kind-echo (``"goal"``, ``"the product"``), a bare ticket
-  reference (``"#16668"``, ``"PR #16976"``), a deictic session phrase
-  (``"the pause fix"``, ``"dispatch-scout"``), or a code symbol in a graph
-  whose universe declares no code kind (``code_symbol_no_declared_kind`` —
-  never minted into a Business Spine kind, and never into an undeclared one).
+  reference (``"#16668"``, ``"PR #16976"``), or a code symbol in a graph whose
+  universe declares no code kind (``code_symbol_no_declared_kind`` — never
+  minted into a Business Spine kind, and never into an undeclared one).
+
+⛔ The guard only classifies CLOSED-VOCABULARY / RIGID-FORMAT shapes (code
+identifiers, file paths, ticket refs, kind echoes) — the class a regex can
+decide. Generic or anaphoric noun phrases (``"the pause fix"``, ``"the pricing
+page"``, ``"dispatch-scout"``) are a SEMANTIC judgment: surface heuristics
+cannot separate them from real names, and three review rounds measured the
+over-drop they cause. Those belong to #16175's extractor optimization loop /
+#15903's nightly refinement, not here.
 """
 from __future__ import annotations
 
@@ -33,8 +40,8 @@ __all__ = [
     "is_business_spine_kind",
 ]
 
-#: Business Spine kinds the extractor must not pollute with code symbols,
-#: ticket references, or generic session phrases.
+#: Business Spine kinds the extractor must not pollute with code symbols or
+#: ticket references.
 BUSINESS_SPINE_KINDS: frozenset[str] = frozenset({
     "product-strategy:product",
     "product-strategy:component",
@@ -73,6 +80,17 @@ _SNAKE_STEM = re.compile(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
 _DOTTED_CODE_PATH = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}$"
 )
+#: A dotted name whose final segment is a TLD is a DOMAIN (`api.stripe.com`),
+#: never a module path (`module.sub.attr`) — a closed-vocabulary check.
+_DOMAIN_TLDS: frozenset[str] = frozenset({
+    "com", "org", "net", "edu", "gov", "mil", "int", "io", "ai", "app",
+    "dev", "co", "uk", "de", "fr", "es", "it", "nl", "se", "no", "fi", "dk",
+    "pl", "pt", "eu", "ca", "us", "mx", "br", "au", "nz", "jp", "cn", "kr",
+    "in", "sg", "ch", "at", "be", "ie", "il", "xyz", "info", "biz", "me",
+    "tv", "sh", "gg", "cloud", "tech", "site", "online", "store", "shop",
+    "page", "so", "to", "ly", "fm", "am",
+})
+_WWW_PREFIX = re.compile(r"^www\.", re.IGNORECASE)
 
 # ── bare ticket / PR references ──────────────────────────────────────────────
 _BARE_TICKET = re.compile(r"^#?\d+$")
@@ -83,7 +101,7 @@ _PREFIXED_TICKET = re.compile(
     r"^(?:issue|ticket|pr|bug|eng)[-_]?\d+$", re.IGNORECASE
 )
 
-# ── bare generic kind-echoes ─────────────────────────────────────────────────
+# ── bare generic kind-echoes (closed vocabulary) ─────────────────────────────
 _KIND_ECHO_BASES: frozenset[str] = frozenset({
     "goal",
     "product",
@@ -102,25 +120,8 @@ _KIND_ECHOES: frozenset[str] = frozenset(
 )
 
 # ── deictic session/process phrases ──────────────────────────────────────────
-#: Unambiguous session artifacts: a lower-case `the <...> <noun>` ending in one
-#: of these is a deictic reference, never a business name.
-_SESSION_ARTIFACT_NOUNS: frozenset[str] = frozenset({
-    "fix", "patch", "diff", "branch", "commit", "refactor", "migration",
-    "reviewer", "orchestrator", "scout", "script", "snippet", "helper",
-    "wrapper", "invocation", "assertion", "runbook", "config", "flag",
-    "prompt", "gate",
-})
-#: Nouns a business name also ends in ("Pricing Page", "Adoption Cycle"); only
-#: a hyphenated or compound qualifier ("the product-teams page", "the
-#: per-dimension stop table") makes the reference deictic.
-_AMBIGUOUS_HEAD_NOUNS: frozenset[str] = frozenset({
-    "page", "table", "setting", "cycle", "loop", "round", "pass", "check",
-    "agent",
-})
-_SESSION_HEAD_NOUNS: frozenset[str] = (
-    _SESSION_ARTIFACT_NOUNS | _AMBIGUOUS_HEAD_NOUNS
-)
-_KEBAB_SLUG = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$")
+# ⛔ DELETED ON PURPOSE (see module docstring): a generic/anaphoric noun phrase
+# is a semantic judgment, not a shape. The classes above are the guard.
 
 
 def is_business_spine_kind(kind: object) -> bool:
@@ -144,6 +145,13 @@ def _code_file_path_reason(name: str) -> str | None:
     return None
 
 
+def _is_domain_like(name: str) -> bool:
+    if _WWW_PREFIX.match(name):
+        return True
+    parts = name.casefold().split(".")
+    return len(parts) >= 2 and parts[-1] in _DOMAIN_TLDS
+
+
 def _code_symbol_reason(name: str) -> str | None:
     if _LEADING_UNDERSCORE.match(name):
         return "code_symbol_leading_underscore"
@@ -153,7 +161,7 @@ def _code_symbol_reason(name: str) -> str | None:
         return "code_symbol_file_path"
     if _SNAKE_CASE.match(name):
         return "code_symbol_snake_case"
-    if _DOTTED_CODE_PATH.match(name):
+    if _DOTTED_CODE_PATH.match(name) and not _is_domain_like(name):
         segments = name.split(".")
         # Reject single-letter dotted acronyms like `U.S.A` and require at
         # least one multi-character lowercase/underscore identifier segment.
@@ -173,27 +181,6 @@ def _pending_drop_reason(name: str) -> str | None:
         return "bare_ticket_ref"
     if normalized in _KIND_ECHOES:
         return "bare_kind_echo"
-    # A deictic phrase is lower-case by construction ("the pause fix"); a
-    # Title-Case name ("The Adoption Cycle", "The Pricing Page") is a name,
-    # and dropping it would destroy real business knowledge.
-    if name.startswith("the "):
-        words = normalized.split()
-        if len(words) >= 2:
-            head = words[-1]
-            mods = words[1:-1]
-            if head in _SESSION_ARTIFACT_NOUNS:
-                return "deictic_session_phrase"
-            if head in _AMBIGUOUS_HEAD_NOUNS and (
-                len(mods) >= 2 or any("-" in m for m in mods)
-            ):
-                return "deictic_session_phrase"
-    if _KEBAB_SLUG.match(name.strip()) and any(
-        p in _SESSION_HEAD_NOUNS for p in name.strip().split("-")
-    ):
-        # A kebab slug is a session identifier when a segment names a session
-        # object ("dispatch-scout"); business spellings ("go-to-market",
-        # "soc-2", "iso-27001") stay names, never drops.
-        return "deictic_session_phrase"
     return None
 
 
@@ -203,12 +190,12 @@ def _universe_declares_code_kind(universe: object) -> bool:
 
         universe = declared_kind_universe()
     try:
-        for kind in universe:  # type: ignore[union-attr]
-            if str(kind).strip().casefold() in _CODE_KIND_SPELLINGS:
-                return True
+        return any(
+            str(kind).strip().casefold() in _CODE_KIND_SPELLINGS
+            for kind in universe  # type: ignore[union-attr]
+        )
     except TypeError:
         return False
-    return False
 
 
 def apply_spine_kind_hygiene(

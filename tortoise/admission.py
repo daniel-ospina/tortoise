@@ -1501,8 +1501,7 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         "ungrounded_entity": 0, "minutiae_entity": 0,
         "claim_shaped_entity": 0,
         "bare_kind_echo": 0, "bare_ticket_ref": 0,
-        "deictic_session_phrase": 0, "code_symbol_no_declared_kind": 0,
-        "reclassified_code_symbol": 0,
+        "code_symbol_no_declared_kind": 0, "reclassified_code_symbol": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
         "standalone_minutiae_events": 0,
@@ -1521,8 +1520,8 @@ def _demoted_entity(
 
     The ``verdict`` is the class (``not_typed`` / ``not_declared`` /
     ``ungrounded_entity`` / ``standalone_minutiae`` / the kind-hygiene drop
-    reasons ``bare_kind_echo`` / ``bare_ticket_ref`` / ``deictic_session_phrase``
-    / ``code_symbol_no_declared_kind``); ``reason`` is the tier that decided it,
+    reasons ``bare_kind_echo`` / ``bare_ticket_ref`` /
+    ``code_symbol_no_declared_kind``); ``reason`` is the tier that decided it,
     so a reader never has to re-run the check to know which.
     """
     name = str(entity.get("name") or "").strip()
@@ -1703,8 +1702,7 @@ def admission_test(
           "stats":           {entities, admitted, entities_demoted, not_typed,
                               not_declared, ungrounded_entity, minutiae_entity,
                               claim_shaped_entity, bare_kind_echo,
-                              bare_ticket_ref, deictic_session_phrase,
-                              code_symbol_no_declared_kind,
+                              bare_ticket_ref, code_symbol_no_declared_kind,
                               reclassified_code_symbol,
                               points, points_admitted, points_demoted,
                               ungrounded_quote, standalone_minutiae_points,
@@ -1780,21 +1778,21 @@ def admission_test(
     # ── entities second ──
     admitted: list[Mapping] = []
     demoted_entities: list[tuple[Mapping, str, str]] = []
+    hygiene_drops: list[tuple[Mapping, str, str]] = []
+    _hygiene_dropped: set[int] = set()
     declared_count = 0
-    hygiene_touched = 0
     _core_kinds = _core_concept_kinds()
-    for entity in rows:
+    for _idx, entity in enumerate(rows):
         hygiene_action, hygiene_kind, hygiene_reason = apply_spine_kind_hygiene(
             entity.get("name"), entity.get("kind"), universe=universe)
         if hygiene_action == "drop":
-            demoted_entities.append((entity, hygiene_reason, hygiene_reason))
+            hygiene_drops.append((entity, hygiene_reason, hygiene_reason))
             stats[hygiene_reason] = stats.get(hygiene_reason, 0) + 1
-            hygiene_touched += 1
+            _hygiene_dropped.add(_idx)
             continue
         if hygiene_action == "reclassify":
             entity = {**entity, "kind": hygiene_kind}
             stats["reclassified_code_symbol"] += 1
-            hygiene_touched += 1
         kind_verdict = classify_kind(entity.get("kind"), universe)
         if kind_verdict != DECLARED:
             demoted_entities.append((entity, kind_verdict, kind_verdict))
@@ -1836,12 +1834,14 @@ def admission_test(
                 continue
         admitted.append(entity)
 
-    if declared_count == 0 and not hygiene_touched:
+    if declared_count == 0:
         # ⛔ THE PREMISE IS ABSENT FOR THE ENTITY LAYER: not one entity in this
         # batch types into a declared kind. Either the vocabulary did not load
         # or the whole batch is untyped, and from here the two are
         # indistinguishable — so the ENTITY layer is kept whole instead of being
-        # deleted.
+        # deleted. A kind-hygiene DROP is a shape verdict, not a kind verdict
+        # (no vocabulary was consulted), so it stands on its own; only the
+        # rows hygiene left alone are kept.
         # ⛔ ENTITY LAYER ONLY, and the flag that used to decide this was the
         # bug: it was seeded from the CLAIM demotion list, so ONE unrelated
         # ungrounded claim turned this abstention into "every mention demoted,
@@ -1860,12 +1860,13 @@ def admission_test(
             "unreadable kind vocabulary — every entity was kept (the claim/"
             "event layer's own decisions stand, they were judged against a "
             "present source)")
-        if not demoted_items:
+        admitted = [e for i, e in enumerate(rows) if i not in _hygiene_dropped]
+        demoted_entities = []
+        if not demoted_items and not hygiene_drops:
             return _keep_all(rows, raw_points, raw_events, stats,
                              abstained=stats["abstained"], warnings=warnings)
-        admitted = list(rows)
-        demoted_entities = []
 
+    demoted_entities = demoted_entities + hygiene_drops
     for _entity, verdict, _reason in demoted_entities:
         if verdict == NOT_TYPED:
             stats["not_typed"] += 1
