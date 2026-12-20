@@ -336,8 +336,9 @@ class TestVerdictTable:
 class TestAbstention:
     def test_unknown_predicate_abstains_without_a_graph_read(self):
         # The #1934/#7551 predicate leg owns this case; warning twice for one
-        # fact is how a warning stops carrying information.
-        for predicate in ("related", "references", "inventedVerb",):
+        # fact is how a warning stops carrying information. `related` is no
+        # longer unknown — #16667's spine bridges declare concrete pairs for it.
+        for predicate in ("references", "inventedVerb",):
             v = relation_pair_verdict(predicate, "dev:api", "dev:database")
             assert v.outcome == ABSTAIN, predicate
             assert v.payload is None
@@ -1082,7 +1083,7 @@ class TestIngestCarriesTheReport:
         entry = out["relation_declarations"][0]
         assert entry["outcome"] == UNDECLARED_PAIR
         assert entry["predicate"] == "hasPart"
-        assert entry["from"] == "dev:epic" and entry["to"] == "dev:issue"
+        assert entry["from"] == "dev:bug" and entry["to"] == "dev:epic"
         assert entry["connection"] == "c1"
         # …and the EDGE really landed: reported, never refused (#1934).
         refs = out["ids"]["refs"]
@@ -1397,17 +1398,18 @@ def _pair_bundle(*, reify: bool, label: str, operator: str = "IMPL",
     }
 
 
-def _relation_bundle(predicate: str, *, from_kind: str = "dev:epic",
-                     to_kind: str = "dev:issue") -> dict:
+def _relation_bundle(predicate: str, *, from_kind: str = "dev:bug",
+                     to_kind: str = "dev:epic") -> dict:
     """Two Object endpoints of DECLARED kinds joined by a `{"relation": …}`
     connection — the route that writes through the projection primitive.
 
     `hasPart`/`dependsOn`/`ownedBy` are BOTH pack-declared and in
     `_VALID_EDGE_PREDICATES` (the allow-list `_check_connection` requires), so
-    this route really lands the edge. The default kinds (`dev:epic`,
-    `dev:issue`) are declared kinds but NOT `hasPart`'s declared pair
-    (`dev:theme -> dev:epic`), so the leg reaches an UNDECLARED verdict; the
-    declared case passes `dev:api`/`dev:database` (the `dependsOn` pair).
+    this route really lands the edge. The default kinds (`dev:bug`, `dev:epic`)
+    are declared kinds with no `hasPart` declaration between them even after
+    SKOS broader inheritance (`dev:epic -> dev:issue` now inherits through
+    `core:Project -> core:WorkItem`), so the leg reaches an UNDECLARED verdict;
+    the declared case passes `dev:api`/`dev:database` (the `dependsOn` pair).
     """
     return {
         "entities": [

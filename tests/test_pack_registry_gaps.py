@@ -831,9 +831,14 @@ class TestRelationWriteVerdict:
         # `finance:revenueStream —measuredBy→ core:indicator` and
         # `finance:revenueStream —hasTarget→ core:target`; gtm adds
         # `gtm:deal —addresses→ product-strategy:customerSegment`.
+        # 131 -> 135 IS A NAMED ADDITION: finance adds
+        # `finance:revenueStream —ownedBy→ Subject` and
+        # `product-strategy:product —produces→ finance:revenueStream`;
+        # product-strategy adds `core:risk —related→ core:goal` and
+        # `core:risk —related→ product-strategy:product`.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 131, (
+        assert len(relations) == 135, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "

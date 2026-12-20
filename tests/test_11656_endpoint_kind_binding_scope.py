@@ -497,8 +497,8 @@ class TestTheInventoryTheScopeCites:
         # population at this head.
         assert repeated == {
             "addresses": 31, "assignedTo": 2, "contains": 2, "dependsOn": 5,
-            "hasPart": 14, "hasTarget": 3, "measuredBy": 2, "ownedBy": 7,
-            "produces": 2, "realises": 6, "related": 10, "serves": 8,
+            "hasPart": 14, "hasTarget": 3, "measuredBy": 2, "ownedBy": 8,
+            "produces": 3, "realises": 6, "related": 12, "serves": 8,
             "targets": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
@@ -547,11 +547,12 @@ class TestTheInventoryTheScopeCites:
                 "authoredBy", "constrainedBy", "dependsOn", "deploysTo",
                 "groundedIn", "hasPart", "hasPart", "hasPart", "hasTarget",
                 "hasTarget", "hasTarget", "implements", "manifests", "marks",
-                "measuredBy", "measuredBy", "realises", "related", "related",
-                "related", "related", "related", "serves"]), cross
+                "measuredBy", "measuredBy", "produces", "realises", "related",
+                "related", "related", "related", "related", "related", "related",
+                "serves"]), cross
         assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "managedBy",
                                  "ownedBy", "ownedBy", "ownedBy", "ownedBy",
-                                 "ownedBy", "ownedBy", "ownedBy"], layer
+                                 "ownedBy", "ownedBy", "ownedBy", "ownedBy"], layer
         # ⛔ No `len(cross) + len(layer) == <N>` row here. The two exact sorted rows above FIX both lists, so
         # such a row is determined by them: any edit that makes it false has already reddened those two
         # `assert sorted(...)` rows first, and it can never be the failing row under any mutation (review F3

@@ -83645,7 +83645,7 @@ class TortoiseSDK:
                 verdict = relation_pair_verdict(
                     predicate, f_kind, t_kind,
                     from_label=f_label, to_label=t_label,
-                    declared=declared)
+                    declared=declared, inherit_skos_broader=True)
                 if verdict.reportable and verdict.payload is not None:
                     # The TARGET id travels with the judgement. A multi-target
                     # operator write reports one judgement per target, and

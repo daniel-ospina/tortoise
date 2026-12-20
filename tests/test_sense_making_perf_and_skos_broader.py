@@ -1,0 +1,537 @@
+"""Focused regressions for Sense-Making performance, Spine balance & SKOS broader."""
+from __future__ import annotations
+
+import re
+from operator import methodcaller
+from typing import Any
+
+from tortoise import ranking
+from tortoise import relation_guards as rg
+from tortoise.relation_guards import ACCEPT, REVERSED_PAIR, UNDECLARED_PAIR, relation_pair_verdict
+from tortoise.sense_making import (
+    _batch_compute_spine_grounding,
+    _batch_work_children,
+    _cascade_children_step,
+    _collect_related_decisions,
+    _spine_kind_priority,
+    business_spine_projection,
+    entity_neighborhood_projection,
+    focus_bar_options,
+    goal_cascade_projection,
+    work_cascade_projection,
+)
+
+
+class _RecordingGraph:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.queries: list[str] = []
+
+    def ro_query(self, cypher: str, *args: Any, **kwargs: Any) -> Any:
+        self.queries.append(str(cypher))
+        return self._inner.ro_query(cypher, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+_COALESCE_IN = re.compile(r"coalesce\([^)]*\)\s+IN\s+\$", re.IGNORECASE)
+
+
+def _assert_indexed_scalar_queries(queries: list[str]) -> None:
+    for q in queries:
+        assert "properties(" not in q, q
+        assert not _COALESCE_IN.search(q), q
+
+
+def _write(sdk: Any, cypher: str, params: dict[str, Any] | None = None) -> Any:
+    return methodcaller("query", cypher, params=params)(sdk._get_proj().g)
+
+
+def test_spine_grounding_uses_label_indexed_scalar_queries(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        product = sdk.create_entity(
+            "object", "Living Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        claim = sdk.create_entity("point", "Product claim", status="live")["node"]["id"]
+        _write(
+            sdk,
+            "MATCH (p:Object {id:$pid}), (c:Point {id:$cid}) "
+            "CREATE (c)-[:aboutObject]->(p)",
+            {"pid": product, "cid": claim},
+        )
+        for i in (1, 2, 3):
+            _write(
+                sdk,
+                "MATCH (n:Object {id:$pid}) "
+                "CREATE (s:Source {id:$sid, url:$url, credibilityTier:'T1', "
+                "sourceKind:'document', title:$title, "
+                "embedding:[0.1,0.2,0.3], text:'large blob'}) "
+                "CREATE (n)-[:references]->(s)",
+                {
+                    "pid": product,
+                    "sid": f"src_{i}",
+                    "url": f"https://example.com/{i}",
+                    "title": f"Spec {i}",
+                },
+            )
+        _write(
+            sdk,
+            "MATCH (p:Object {id:$pid}), (c:Point {id:$cid}) "
+            "CREATE (cs:Source {id:'claim_src', url:'https://example.com/claim', "
+            "credibilityTier:'T2', sourceKind:'document', embedding:[9.9]}) "
+            "CREATE (c)-[:references]->(cs)",
+            {"pid": product, "cid": claim},
+        )
+
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+        captured_sources: list[list[dict[str, Any]]] = []
+        original = ranking.compute_structural_grounding
+
+        def _spy(**kwargs: Any) -> dict[str, Any]:
+            captured_sources.append(list(kwargs.get("sources") or []))
+            return original(**kwargs)
+
+        monkeypatch.setattr(ranking, "compute_structural_grounding", _spy)
+        result = _batch_compute_spine_grounding(
+            proj.g,
+            [{
+                "id": product,
+                "layer": "Object",
+                "raw_props": {
+                    "id": product,
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "updatedAt": "2026-01-02T00:00:00Z",
+                },
+            }],
+        )
+        assert result[product][0]["distinct_sources"] == 4
+        _assert_indexed_scalar_queries(recorder.queries)
+        assert recorder.queries, "grounding must issue queries"
+        srcs = captured_sources[0]
+        assert srcs
+        assert all("embedding" not in s and "text" not in s for s in srcs)
+        assert any(s.get("credibilityTier") == "T1" for s in srcs)
+    finally:
+        sdk.close()
+
+
+def test_spine_balanced_buckets_scalar_projection_revenue_stream_and_priority(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        # Many items in two primary buckets would starve the rest under a global slice.
+        for i in range(30):
+            sdk.create_entity(
+                "object", f"BBB Product {i:02d}", objectKind="product-strategy:product"
+            )
+            sdk.create_entity(
+                "object", f"BBB Segment {i:02d}",
+                objectKind="product-strategy:customerSegment",
+            )
+        pain = sdk.create_entity(
+            "object", "Zzz Pain Point", objectKind="product-strategy:customerProblem"
+        )["node"]["id"]
+        journey = sdk.create_entity(
+            "object", "Zzz Journey", objectKind="product-strategy:userJourney"
+        )["node"]["id"]
+        channel = sdk.create_entity(
+            "object", "Zzz Channel", objectKind="marketing:channel"
+        )["node"]["id"]
+        infra = sdk.create_entity(
+            "object", "Zzz Infra", objectKind="dev:infrastructure"
+        )["node"]["id"]
+        rev = sdk.create_entity(
+            "object", "AAA Revenue", objectKind="finance:revenueStream"
+        )["node"]["id"]
+        rule = sdk.create_entity(
+            "object", "Zzz Governance Rule", objectKind="core:rule"
+        )["node"]["id"]
+
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+        res = business_spine_projection(sdk, limit=14)
+        _assert_indexed_scalar_queries(recorder.queries)
+        assert res["total_count"] > res["limit"]
+        assert res["truncated"] is True
+
+        by_bucket: dict[str, set[str]] = {}
+        for card in res["items"]:
+            if card["column"]:
+                by_bucket.setdefault(card["column"], set()).add(card["id"])
+            if card["strip"]:
+                by_bucket.setdefault(card["strip"], set()).add(card["id"])
+        for bucket in (
+            "markets_segments",
+            "pain_points_jobs",
+            "products_features",
+            "journeys_workflows",
+            "marketing_positioning",
+            "system_architecture",
+            "governance_constraints",
+        ):
+            assert by_bucket.get(bucket), f"balanced page starved {bucket}"
+        assert pain in by_bucket["pain_points_jobs"]
+        assert journey in by_bucket["journeys_workflows"]
+        assert channel in by_bucket["marketing_positioning"]
+        assert infra in by_bucket["system_architecture"]
+        assert rule in by_bucket["governance_constraints"]
+        assert rev in by_bucket["products_features"]
+
+        # Deterministic pagination across offset.
+        res2 = business_spine_projection(sdk, limit=14)
+        assert [c["id"] for c in res2["items"]] == [c["id"] for c in res["items"]]
+        page2 = business_spine_projection(sdk, limit=14, offset=14)
+        assert page2["items"]
+        assert not ({c["id"] for c in res["items"]} & {c["id"] for c in page2["items"]})
+
+        # Primary spine kinds sort ahead of internal operational kinds on ties.
+        assert _spine_kind_priority("product-strategy:product") < _spine_kind_priority(
+            "core:role"
+        )
+        assert _spine_kind_priority("finance:revenueStream") == 0
+    finally:
+        sdk.close()
+
+
+def test_spine_kind_priority_tie_break_on_live_projection(sdk_factory) -> None:
+    sdk = sdk_factory()
+    try:
+        sdk.create_entity("object", "AAA Agent", objectKind="core:agent")
+        market = sdk.create_entity(
+            "object", "ZZZ Market", objectKind="product-strategy:market"
+        )["node"]["id"]
+        res = business_spine_projection(sdk, limit=50)
+        col = next(c for c in res["columns"] if c["id"] == "markets_segments")
+        ids = [item["id"] for item in col["items"]]
+        assert market in ids
+        assert ids.index(market) == 0
+    finally:
+        sdk.close()
+
+
+def test_focus_bar_prioritizes_products_over_components_and_is_scalar(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        for i in range(5):
+            sdk.create_entity(
+                "object", f"AAA Component {i}",
+                objectKind="product-strategy:component",
+            )
+        product = sdk.create_entity(
+            "object", "Zzz Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+        opts = focus_bar_options(sdk, limit=5)
+        _assert_indexed_scalar_queries(recorder.queries)
+        assert product in {p["id"] for p in opts["products"]}
+    finally:
+        sdk.close()
+
+
+def test_work_and_goal_cascade_batch_queries_are_indexed_and_scalar(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        goal = sdk.create_entity(
+            "object", "Cut onboarding time", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        epic = sdk.create_entity(
+            "object", "Onboarding Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        task = sdk.create_entity(
+            "object", "Wire onboarding", objectKind="core:WorkItem", status="live"
+        )["node"]["id"]
+        sdk.link_entities("addresses", epic, goal, direction="->")
+        sdk.link_entities("hasPart", epic, task)
+        _write(
+            sdk,
+            "MATCH (e:Object {id:$eid}) SET e.embedding = [1.0, 2.0], "
+            "e.text = 'large child blob'",
+            {"eid": epic},
+        )
+
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+        work = work_cascade_projection(sdk, group_by="goal")
+        _assert_indexed_scalar_queries(recorder.queries)
+        assert [g["id"] for g in work["groups"]] == [goal]
+        assert all("embedding" not in item for item in work["groups"])
+
+        children = _batch_work_children(
+            proj.g,
+            [goal],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        assert [c["child_id"] for c in children[goal]] == [epic]
+        child_props = children[goal][0]["child_props"]
+        assert "embedding" not in child_props and "text" not in child_props
+        assert child_props.get("name") == "Onboarding Epic"
+
+        recorder.queries.clear()
+        steps = _cascade_children_step(
+            proj.g,
+            goal,
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        _assert_indexed_scalar_queries(recorder.queries)
+        assert any(s["child_id"] == epic for s in steps)
+        step_props = next(s["child_props"] for s in steps if s["child_id"] == epic)
+        assert "embedding" not in step_props and "text" not in step_props
+        assert step_props.get("goalState") is None or isinstance(step_props.get("goalState"), str)
+
+        cascade = goal_cascade_projection(sdk, goal, depth=1)
+        assert cascade["root"]["id"] == goal
+        node_by_id = {n["id"]: n for n in cascade["nodes"]}
+        assert epic in node_by_id
+        assert "embedding" not in node_by_id[epic]
+    finally:
+        sdk.close()
+
+
+def test_relation_guards_skos_broader_accepts_descendant_and_reverse() -> None:
+    ok_haspart = relation_pair_verdict(
+        "hasPart", "product-strategy:market", "gtm:icp",
+        from_label="Object", to_label="Object",
+    )
+    assert ok_haspart.outcome == ACCEPT
+    assert ok_haspart.payload is None
+
+    ok_targets = relation_pair_verdict(
+        "targets", "product-strategy:product", "gtm:icp",
+        from_label="Object", to_label="Object",
+    )
+    assert ok_targets.outcome == ACCEPT
+
+    rev = relation_pair_verdict(
+        "hasPart", "gtm:icp", "product-strategy:market",
+        from_label="Object", to_label="Object",
+    )
+    assert rev.outcome == REVERSED_PAIR
+    assert rev.payload and rev.payload["rule"] == rg.RULE_REVERSED
+    assert "hasPart" in rev.payload["declaredBetweenTheseKinds"]
+
+    # A pure declared= override stays pure (no registry broader expansion).
+    declared = {"hasPart": (("product-strategy:market",
+                             "product-strategy:customerSegment"),)}
+    pure = relation_pair_verdict(
+        "hasPart", "product-strategy:market", "gtm:icp",
+        from_label="Object", to_label="Object", declared=declared,
+    )
+    assert pure.outcome == UNDECLARED_PAIR
+
+    # Registry-loaded declarations passed explicitly (SDK / connection dispatch)
+    # still inherit SKOS broader endpoints.
+    from tortoise.relation_guards import declared_relation_pairs
+    loaded = relation_pair_verdict(
+        "hasPart", "product-strategy:market", "gtm:icp",
+        from_label="Object", to_label="Object",
+        declared=declared_relation_pairs(), inherit_skos_broader=True,
+    )
+    assert loaded.outcome == ACCEPT
+
+    # Both endpoints narrower than a declared pair pass the scope gate
+    # (pm:issue inherits pm:card / core:WorkItem); multiple inherited pairs
+    # remain ambiguous and abstain rather than picking one.
+    both_narrow = relation_pair_verdict("hasPart", "pm:issue", "pm:issue")
+    assert both_narrow.outcome == rg.ABSTAIN
+    assert both_narrow.reason == rg.ABSTAIN_AMBIGUOUS_PAIR
+
+    # Sub-kinds of an unambiguous declared pair are accepted via inheritance.
+    inherited = relation_pair_verdict(
+        "hasPart", "dev:epic", "dev:issue",
+        from_label="Object", to_label="Object",
+    )
+    assert inherited.outcome == ACCEPT
+
+    # A bare label shared by two namespaces must not inherit either chain.
+    ambiguous = relation_pair_verdict("blocks", "issue", "pm:card")
+    assert ambiguous.outcome != ACCEPT
+
+
+def test_relation_guards_broader_fails_open_when_registry_unavailable(monkeypatch) -> None:
+    import tortoise.domain_loader as dl
+
+    def _boom():
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(dl, "_get_registry", _boom)
+    assert rg._skos_broader_ancestors("gtm:icp") == frozenset()
+    # With declarations injected, the registry read is the only failure and the
+    # exact declared pair still evaluates rather than raising or abstaining.
+    declared = {"hasPart": (("product-strategy:market",
+                             "product-strategy:customerSegment"),)}
+    assert relation_pair_verdict(
+        "hasPart", "product-strategy:market", "product-strategy:customerSegment",
+        from_label="Object", to_label="Object", declared=declared,
+        inherit_skos_broader=True,
+    ).outcome == ACCEPT
+    assert relation_pair_verdict("hasPart", "product-strategy:market", "gtm:icp").outcome == rg.ABSTAIN
+
+
+def test_pack_manifest_gaps_and_finance_product_strategy_relations() -> None:
+    from tortoise.pack_registry import PackRegistry, default_packs_dir
+
+    reg = PackRegistry(default_packs_dir())
+    assert reg.load_all() == 9, reg.errors
+    assert reg.errors == {}
+    assert reg.unresolved_refs == {}
+    finance = {(r["predicate"], r["fromKind"], r["toKind"]) for r in reg.get_pack("finance").relations}
+    assert ("ownedBy", "finance:revenueStream", "Subject") in finance
+    assert ("produces", "product-strategy:product", "finance:revenueStream") in finance
+    ps = {
+        (r.get("predicate"), r.get("fromKind"), r.get("toKind"))
+        for r in reg.get_pack("product-strategy").relations
+    }
+    assert ("related", "core:risk", "core:goal") in ps
+    assert ("related", "core:risk", "product-strategy:product") in ps
+    assert relation_pair_verdict(
+        "ownedBy", "finance:revenueStream", "core:team",
+        from_label="Object", to_label="Subject",
+    ).outcome == ACCEPT
+    assert relation_pair_verdict(
+        "produces", "product-strategy:product", "finance:revenueStream",
+        from_label="Object", to_label="Object",
+    ).outcome == ACCEPT
+
+
+def test_target_quantity_and_dynamic_skos_values_survive_scalar_projection(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        goal = sdk.create_entity(
+            "object", "Fast Query Latency", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        ind = sdk.create_entity(
+            "object", "P95 Latency", objectKind="core:indicator", status="live"
+        )["node"]["id"]
+        target = sdk.create_entity(
+            "object", "Under 150ms", objectKind="core:target", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "MATCH (t:Object {id:$tid}) "
+            "SET t.quantityMinor = 150, t.quantityExponent = 0, t.unit = 'ms', "
+            "t.comparator = '<=', t.embedding = [0.5, 0.6]",
+            {"tid": target},
+        )
+        sdk.link_entities("measuredBy", goal, ind)
+        sdk.link_entities("hasTarget", ind, target)
+
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+        cascade = goal_cascade_projection(sdk, goal, depth=1)
+        assert all(not _COALESCE_IN.search(q) for q in recorder.queries)
+        assert any("quantityMinor: t.quantityMinor" in q for q in recorder.queries)
+
+        indicators = cascade.get("indicators") or []
+        assert indicators, "goal cascade must include measuredBy indicator"
+        targets = indicators[0].get("targets") or []
+        assert targets, "indicator must include hasTarget target"
+        assert targets[0]["id"] == target
+        assert targets[0]["quantity"] == 150.0
+        assert "embedding" not in targets[0]
+
+        # SKOS behavior.values fields (e.g. portfolio:allocationTarget -> targetPct)
+        # also survive scalar projection through _ro_resolve_entity -> _model_project_node.
+        _write(
+            sdk,
+            "CREATE (n:Object {id:'obj_alloc_target', name:'Core Equity Weight', "
+            "objectKind:'portfolio:allocationTarget', status:'live', targetPct:25, "
+            "embedding:[0.1, 0.2]})",
+        )
+        nbr = entity_neighborhood_projection(sdk, "obj_alloc_target")
+        focal = nbr["entity"]
+        assert focal["id"] == "obj_alloc_target"
+        assert focal.get("values", {}).get("Target Pct") == 25
+        assert "embedding" not in focal
+    finally:
+        sdk.close()
+
+
+def test_event_id_parents_and_related_decisions_survive_indexed_arms(
+    sdk_factory, monkeypatch
+) -> None:
+    sdk = sdk_factory()
+    try:
+        epic = sdk.create_entity(
+            "object", "Event-Backed Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (ev:Event {eventId:'ev_work_parent_01', name:'Launch Milestone', "
+            "eventKind:'core:milestone', status:'live'})",
+        )
+        _write(
+            sdk,
+            "MATCH (c:Object {id:$eid}), (ev:Event {eventId:'ev_work_parent_01'}) "
+            "CREATE (c)-[:addresses]->(ev)",
+            {"eid": epic},
+        )
+        _write(
+            sdk,
+            "CREATE (dec:Event {eventId:'ev_dec_01', name:'Approve Launch', "
+            "eventKind:'core:decision', status:'live'}) "
+            "WITH dec "
+            "MATCH (ev:Event {eventId:'ev_work_parent_01'}) "
+            "CREATE (ev)-[:consideredIn]->(dec)",
+        )
+
+        proj = sdk._get_proj()
+        recorder = _RecordingGraph(proj.g)
+        monkeypatch.setattr(proj, "g", recorder)
+
+        children = _batch_work_children(
+            proj.g,
+            ["ev_work_parent_01"],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        assert [c["child_id"] for c in children.get("ev_work_parent_01", [])] == [epic]
+        _assert_indexed_scalar_queries(recorder.queries)
+
+        recorder.queries.clear()
+        related = _collect_related_decisions(proj.g, ["ev_work_parent_01"])
+        assert any(d["decision_id"] == "ev_dec_01" for d in related)
+        _assert_indexed_scalar_queries(recorder.queries)
+
+        recorder.queries.clear()
+        lazy = work_cascade_projection(sdk, parent_id="ev_work_parent_01")
+        assert [item["id"] for item in lazy["items"]] == [epic]
+        assert all(not _COALESCE_IN.search(q) for q in recorder.queries)
+    finally:
+        sdk.close()
+
+
+def test_focus_bar_product_tie_break_is_deterministic_by_id(sdk_factory) -> None:
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (a:Object {id:'prod_z', name:'Same Product', "
+            "objectKind:'product-strategy:product', status:'live'}) "
+            "CREATE (b:Object {id:'prod_a', name:'Same Product', "
+            "objectKind:'product-strategy:product', status:'live'})",
+        )
+        opts = focus_bar_options(sdk, limit=10)
+        same_ids = [p["id"] for p in opts["products"] if p["label"] == "Same Product"]
+        assert same_ids == ["prod_a", "prod_z"]
+    finally:
+        sdk.close()

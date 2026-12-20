@@ -46,6 +46,18 @@ ontology:
     cardinality: one_to_many
     nearMisses:
     - related
+  - predicate: ownedBy
+    mechanism: IMPL
+    semantics: ownedBy
+    fromKind: finance:revenueStream
+    toKind: Subject
+    cardinality: many_to_one
+  - predicate: produces
+    mechanism: IMPL
+    semantics: produces
+    fromKind: product-strategy:product
+    toKind: finance:revenueStream
+    cardinality: one_to_many
   memory_granularity: 'Durable: how revenue is generated and which goals, indicators, and targets
     measure each revenue stream. Ephemeral: individual invoices, payment dates, and accounting line items.'
 extraction:

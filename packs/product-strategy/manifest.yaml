@@ -392,6 +392,16 @@ ontology:
     semantics: related
     fromKind: product-strategy:customerSegment
     toKind: product-strategy:jobToBeDone
+  - predicate: related
+    mechanism: IMPL
+    semantics: related
+    fromKind: core:risk
+    toKind: core:goal
+  - predicate: related
+    mechanism: IMPL
+    semantics: related
+    fromKind: core:risk
+    toKind: product-strategy:product
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
