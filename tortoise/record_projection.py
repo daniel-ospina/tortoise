@@ -1707,6 +1707,9 @@ class NodePatch:
     from_payload: frozenset[str] | None = None
     #: ``(column, payload key)`` renames when the journal's key differs.
     renames: tuple[tuple[str, str], ...] = ()
+    #: Renamed source keys whose explicit JSON null means "not supplied" — no
+    #: column write at all — rather than a clear.
+    null_is_absent: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1949,6 +1952,9 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
             Node("point", "Point", "id"),
             key_from="id",
             renames=(("content", "new_content"),),
+            # `new_content: null` is "no content edit" (#5240, #16304): the
+            # graph fold keeps the stored text, so the record must not clear it.
+            null_is_absent=frozenset({"new_content"}),
         ),
         note="extras ride the flat payload verbatim (an `annotator_*` key here "
              "is a node property of that exact name, never aliased)",
@@ -10027,6 +10033,9 @@ def _declared_mutations(
                           and k not in renamed_sources})
         for column, source_key in effect.renames:
             if source_key in record:
+                if (record[source_key] is None
+                        and source_key in effect.null_is_absent):
+                    continue
                 props[column] = record[source_key]
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused,
