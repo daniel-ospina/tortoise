@@ -452,6 +452,16 @@ _prewarm_embedder() {
             ;;
     esac
 
+    # Defense-in-depth alongside TORTOISE_EMBEDDER_WARMUP=0: when the embed
+    # backing is external, the in-process PyTorch model is never used.
+    local _backing="${TORTOISE_EMBED_BACKING:-}"
+    _backing="${_backing#"${_backing%%[![:space:]]*}"}"
+    _backing="${_backing%"${_backing##*[![:space:]]}"}"
+    if [ "${_backing,,}" = "external" ]; then
+        echo "tortoise: embedder boot pre-warm SKIPPED (TORTOISE_EMBED_BACKING=${TORTOISE_EMBED_BACKING}) — the external embed backing serves requests; the in-process model is not needed"
+        return 0
+    fi
+
     local _bound="${TORTOISE_BOOT_EMBEDDER_WARMUP_TIMEOUT_S:-300}"
     #: A bound this large cannot help: fly.toml's grace_period is 420 s, and a
     #: bound approaching it leaves no time for the app to bind and pass a check

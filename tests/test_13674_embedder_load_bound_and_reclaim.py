@@ -1059,6 +1059,20 @@ class TestTheBootPrewarm:
             "disabled — it would have paid the cold import anyway"
         )
 
+    @pytest.mark.parametrize("value", ["external", "  EXTERNAL  "])
+    def test_an_external_backing_also_skips_the_in_process_prewarm(
+            self, tmp_path, value):
+        """Defense-in-depth: external backing needs no in-process model."""
+        proc, bound = _run_prewarm(
+            tmp_path, {"TORTOISE_EMBED_BACKING": value})
+        assert proc.returncode == 0, proc.stderr
+        assert "RC=0" in proc.stdout
+        assert "SKIPPED" in proc.stdout, (
+            f"TORTOISE_EMBED_BACKING={value!r} did not skip the pre-warm: "
+            f"{proc.stdout!r}{proc.stderr!r}"
+        )
+        assert bound is None
+
     @pytest.mark.parametrize("value,expected", [
         (None, "300"),   # unset -> the documented default
         ("45", "45"),    # a usable value passes through unchanged

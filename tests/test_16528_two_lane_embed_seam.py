@@ -14,6 +14,7 @@ Pins the write-lane split on top of #14186/#16516:
 """
 from __future__ import annotations
 
+import http.client
 import http.server
 import io
 import json
@@ -1687,19 +1688,457 @@ def test_kind_classifier_rebuilds_spec_fitted_degraded_index(
     assert out["assignments"]["e1"]["mode"] == "knn"
 
 
+def test_kind_classifier_degraded_rebuild_makes_one_remote_call(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+    from tortoise.kind_classifier import KindClassifier
+
+    spec = {
+        "core:Event": {"text": "meeting event schedule", "section": "events"},
+        "core:Project": {"text": "project ticket workflow", "section": "objects"},
+    }
+
+    class _GoodEncoder:
+        def encode(self, texts):
+            return np.asarray(
+                [[1.0, 0.0, 0.0, 0.0] if "event" in t
+                 else [0.0, 1.0, 0.0, 0.0] for t in texts]), False
+
+    good_index = ki.KindIndex.build(spec, encoder=_GoodEncoder(), persist=False)
+    calls = {"n": 0}
+
+    def _flaky(texts, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("cloudflare down")
+        # A transient recovery would be a different-width vector; the
+        # classifier must never use it against the rebuilt degraded index.
+        return [[9.0] * 600 for _ in texts]
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _flaky)
+    clf = KindClassifier(
+        index=good_index, encoder=ki._DefaultEncoder(), model=None,
+        llm_tail=False)
+    out = clf.classify_items(
+        [{"id": "e1", "type": "event", "text": "meeting event schedule"}])
+    assert calls["n"] == 1
+    assert out["stats"]["classify_errors"] == 0
+    assert out["assignments"]["e1"]["kind"] == "core:Event"
+
+    # A transient healthy encode against the still-degraded injected index
+    # must be re-encoded into the index's local space, not matmul-crashed.
+    out2 = clf.classify_items(
+        [{"id": "e2", "type": "event", "text": "meeting event schedule"}])
+    assert calls["n"] == 2
+    assert out2["stats"]["classify_errors"] == 0
+    assert out2["assignments"]["e2"]["kind"] == "core:Event"
+
+
+def test_kind_classifier_rebuilds_on_same_width_space_mismatch(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+    from tortoise.kind_classifier import KindClassifier
+
+    spec = {
+        "core:Event": {"text": "event", "section": "events"},
+        "core:Project": {"text": "project", "section": "objects"},
+    }
+
+    class _GoodEncoder:
+        def encode(self, texts):
+            return np.asarray(
+                [[1.0, 0.0] if "event" in t else [0.0, 1.0]
+                 for t in texts]), False
+
+    good_index = ki.KindIndex.build(spec, encoder=_GoodEncoder(), persist=False)
+    assert good_index.vectors.shape == (2, 2)
+
+    tv = ki.import_tfidf_vectorizer()()
+    tv.fit(["event", "project"])
+    monkeypatch.setattr(ki, "_TFIDF", tv)
+
+    def _remote_down(texts, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _remote_down)
+    clf = KindClassifier(
+        index=good_index, encoder=ki._DefaultEncoder(), model=None,
+        llm_tail=False)
+    out = clf.classify_items(
+        [{"id": "e1", "type": "event", "text": "event"}])
+    assert clf.index.degraded is True
+    assert out["stats"]["classify_errors"] == 0
+    assert out["assignments"]["e1"]["kind"] == "core:Event"
+
+
+def test_kind_classifier_recovers_to_healthy_preserving_installed_namespaces(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+    import tortoise.value_extractor as ve
+    from tortoise.kind_classifier import KindClassifier
+
+    spec = {
+        "core:Event": {"text": "meeting event schedule", "section": "events"},
+        "core:Project": {"text": "project ticket workflow", "section": "objects"},
+    }
+    seen: list = []
+
+    def _compile(**kw):
+        seen.append(kw.get("installed_namespaces"))
+        return spec
+
+    monkeypatch.setattr(ve, "compile_kind_index_spec", _compile)
+    monkeypatch.setattr(ki, "DEFAULT_CACHE_DIR", tmp_path)
+    ki._clear_index_cache()
+    state = {"up": True}
+
+    def _encode(texts, **kw):
+        if not state["up"]:
+            raise RuntimeError("down")
+        return [[1.0, 0.0] if "event" in t else [0.0, 1.0]
+                for t in texts]
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _encode)
+    try:
+        clf = KindClassifier(
+            model=None, installed_namespaces=["ns1"], llm_tail=False)
+        assert clf.index.degraded is False
+        assert seen[-1] == ["ns1"]
+
+        state["up"] = False
+        out1 = clf.classify_items(
+            [{"id": "e1", "type": "event",
+              "text": "meeting event schedule"}])
+        assert clf.index.degraded is True
+        assert seen[-1] == ["ns1"]
+        assert out1["stats"]["classify_errors"] == 0
+
+        state["up"] = True
+        out2 = clf.classify_items(
+            [{"id": "e2", "type": "event",
+              "text": "meeting event schedule"}])
+        assert clf.index.degraded is False
+        assert seen[-1] == ["ns1"]
+        assert out2["stats"]["classify_errors"] == 0
+        assert out2["assignments"]["e2"]["kind"] == "core:Event"
+    finally:
+        ki._clear_index_cache()
+
+
+def test_kind_classifier_does_not_widen_injected_subset_index(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+    import tortoise.value_extractor as ve
+    from tortoise.kind_classifier import KindClassifier
+
+    spec = {
+        "core:Event": {"text": "meeting event schedule", "section": "events"},
+    }
+
+    class _GoodEncoder:
+        def encode(self, texts):
+            return np.asarray([[1.0, 0.0] for _ in texts]), False
+
+    subset = ki.KindIndex.build(spec, encoder=_GoodEncoder(), persist=False)
+
+    def _explode(**kw):
+        raise AssertionError(
+            "injected subset index must not recompile the full catalog")
+
+    monkeypatch.setattr(ve, "compile_kind_index_spec", _explode)
+
+    def _remote_down(texts, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _remote_down)
+    clf = KindClassifier(
+        index=subset, encoder=ki._DefaultEncoder(), model=None,
+        llm_tail=False)
+    out = clf.classify_items(
+        [{"id": "e1", "type": "event", "text": "meeting event schedule"}])
+    assert clf.index.degraded is True
+    assert clf.index.kind_names == ["core:Event"]
+    assert out["stats"]["classify_errors"] == 0
+    assert out["assignments"]["e1"]["kind"] == "core:Event"
+
+
+def test_degraded_index_build_never_races_on_global_tfidf(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+
+    def _remote_down(texts, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _remote_down)
+    sentinel = object()
+    monkeypatch.setattr(ki, "_TFIDF", sentinel)
+    specs = [
+        {"core:Event": {"text": "meeting event schedule",
+                        "section": "events"}},
+        {"core:Project": {"text": "project ticket workflow",
+                          "section": "objects"}},
+    ]
+    results: list = [None, None]
+    errors: list = []
+
+    def _worker(i: int) -> None:
+        try:
+            results[i] = ki.build_degraded_index(specs[i])
+        except BaseException as exc:  # pragma: no cover — asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(i,))
+               for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10.0)
+        assert not thread.is_alive()
+    assert not errors
+    assert ki._TFIDF is sentinel
+    assert results[0].nearest(
+        results[0].encode_degraded(["meeting event schedule"])[0], k=1
+    )[0][0] == "core:Event"
+    assert results[1].nearest(
+        results[1].encode_degraded(["project ticket workflow"])[0], k=1
+    )[0][0] == "core:Project"
+
+    ki._clear_index_cache()
+    try:
+        built = ki.KindIndex.build(specs[0], persist=False)
+        assert built.degraded is True
+        assert ki._TFIDF is sentinel
+    finally:
+        ki._clear_index_cache()
+
+
+def test_read_paths_reject_non_finite_neural_vectors(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    monkeypatch.setattr(
+        embed_seam, "encode_read_texts",
+        lambda texts, **kw: [[float("nan"), 1.0] for _ in texts])
+    vecs, degraded = embeddings._encode(["a", "b"])
+    assert degraded is True
+    assert np.isfinite(vecs).all()
+
+    from tortoise.kind_index import _DefaultEncoder
+
+    v, d = _DefaultEncoder().encode(["alpha"])
+    assert d is True
+    assert np.isfinite(v).all()
+
+
 def test_encode_read_texts_bounds_a_slow_backing_wall_clock(monkeypatch):
     monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
     monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    release = threading.Event()
 
     class _SlowBacking:
         name = "worker"
 
         def encode(self, texts, *, timeout_s=None):
-            time.sleep(2.0)
+            release.wait(5.0)
             return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(embed_seam, "active_backing", lambda: _SlowBacking())
-    started = time.monotonic()
-    with pytest.raises(embed_seam.QueryEmbedBudgetExceeded):
-        embed_seam.encode_read_texts(["alpha"], max_wait_s=0.1)
-    assert time.monotonic() - started < 0.8
+    try:
+        started = time.monotonic()
+        with pytest.raises(embed_seam.QueryEmbedBudgetExceeded):
+            embed_seam.encode_read_texts(["alpha"], max_wait_s=0.1)
+        assert time.monotonic() - started < 0.8
+    finally:
+        release.set()
+
+
+def test_external_backing_chunks_cloudflare_batches(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "cloudflare")
+
+    def responder(n, request, timeout):
+        body = json.loads(request.data.decode("utf-8"))
+        return _FakeHTTPResponse(
+            {"result": {"data": [[1.0, 2.0] for _ in body["text"]]}})
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    rows = embed_seam.ExternalBacking().encode(
+        [f"t{i}" for i in range(114)])
+    assert len(rows) == 114
+    assert all(len(c["text"]) <= 32 for c in calls)
+    assert sum(len(c["text"]) for c in calls) == 114
+
+    # Cloudflare's 100-item cap binds even when max_batch is raised.
+    calls.clear()
+    monkeypatch.setenv(embed_seam.ENV_MAX_BATCH, "200")
+    rows = embed_seam.ExternalBacking().encode(
+        [f"t{i}" for i in range(114)])
+    assert len(rows) == 114
+    assert all(len(c["text"]) <= 100 for c in calls)
+    assert [len(c["text"]) for c in calls] == [100, 14]
+
+
+def test_external_backing_shared_deadline_expires_mid_batch(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_MAX_BATCH, "1")
+
+    def responder(n, request, timeout):
+        time.sleep(0.12)
+        return _FakeHTTPResponse({"vectors": [[1.0, 2.0]]})
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    with pytest.raises(TimeoutError, match="deadline exceeded"):
+        embed_seam.ExternalBacking().encode(["a", "b"], timeout_s=0.05)
+    assert len(calls) == 1
+
+
+def test_external_backing_stops_after_one_retry(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        raise urllib.error.URLError("still down")
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    with pytest.raises(RuntimeError, match="unreachable"):
+        embed_seam.ExternalBacking().encode(["a"], timeout_s=5.0)
+    assert len(calls) == 2
+
+
+def test_external_backing_skips_retry_when_deadline_is_close(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        raise urllib.error.URLError("down")
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    with pytest.raises(RuntimeError, match="unreachable"):
+        embed_seam.ExternalBacking().encode(["a"], timeout_s=0.2)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "first_error",
+    [TimeoutError("read timed out"),
+     http.client.RemoteDisconnected("closed"),
+     urllib.error.URLError(TimeoutError("wrapped timeout"))],
+)
+def test_external_backing_retries_read_errors_once(monkeypatch, first_error):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        if n == 1:
+            raise first_error
+        return _FakeHTTPResponse({"vectors": [[1.0, 2.0]]})
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    assert embed_seam.ExternalBacking().encode(["a"], timeout_s=5.0) == [
+        [1.0, 2.0]]
+    assert len(calls) == 2
+
+
+def test_external_backing_preserves_timeout_error_after_retry(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        raise TimeoutError("socket timed out")
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    with pytest.raises(TimeoutError, match="socket timed out"):
+        embed_seam.ExternalBacking().encode(["a"], timeout_s=5.0)
+    assert len(calls) == 2
+
+
+def test_external_backing_unwraps_url_error_timeout(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        raise urllib.error.URLError(TimeoutError("wrapped timeout"))
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    with pytest.raises(TimeoutError, match="wrapped timeout"):
+        embed_seam.ExternalBacking().encode(["a"], timeout_s=5.0)
+    assert len(calls) == 2
+
+
+def test_encode_read_texts_runs_external_backing_inline_with_guard(monkeypatch):
+    seen = {}
+
+    class _InlineExternal(embed_seam.ExternalBacking):
+        def encode(self, texts, *, timeout_s=None):
+            seen["thread"] = threading.current_thread()
+            seen["guard_busy"] = embed_seam._direct_writes_busy([self])
+            return [[1.0, 2.0] for _ in texts]
+
+    backing = _InlineExternal()
+    monkeypatch.setattr(embed_seam, "active_backing", lambda: backing)
+    rows = embed_seam.encode_read_texts(["a"], max_wait_s=1.0)
+    assert rows == [[1.0, 2.0]]
+    assert seen["thread"] is threading.current_thread()
+    assert seen["guard_busy"] is True
+    assert embed_seam._direct_writes_busy([backing]) is False
+
+
+@pytest.mark.parametrize(
+    "row",
+    ["ab", {"x": 1.0}, [True, 1.0], [float("nan")], [float("inf")],
+     [1.0, float("-inf")]],
+)
+def test_external_vector_rejects_malformed_rows(row):
+    with pytest.raises(ValueError):
+        embed_seam._external_vector(row, 0, "vectors")
+
+
+def test_external_rows_rejects_jagged_widths():
+    with pytest.raises(ValueError, match="jagged"):
+        embed_seam._external_rows({"vectors": [[1.0, 2.0], [3.0]]})
+
+
+def test_construct_write_external_uses_write_levers_with_query_fallback(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://query.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_MODEL, "query-model")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "openai")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_POOLING, "mean")
+    write = embed_seam._construct_write(embed_seam.BACKING_EXTERNAL)
+    assert write.url() == "http://query.test/embed"
+    assert write._format() == "openai"
+    assert write._pooling() == "mean"
+    assert write._value(
+        embed_seam.ENV_WRITE_EXTERNAL_MODEL,
+        embed_seam.ENV_EXTERNAL_MODEL) == "query-model"
+
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_EXTERNAL_URL, "http://write.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_MODEL, "write-model")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_FORMAT, "cloudflare")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_POOLING, "none")
+    assert write.url() == "http://write.test/embed"
+    assert write._format() == "cloudflare"
+    assert write._pooling() == "none"
+    assert write._value(
+        embed_seam.ENV_WRITE_EXTERNAL_MODEL,
+        embed_seam.ENV_EXTERNAL_MODEL) == "write-model"
+
+
+def test_external_backing_cloudflare_sanitizes_empty_and_oversized_texts(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "cloudflare")
+    calls = _install_fake_urlopen(
+        monkeypatch,
+        lambda n, request, timeout: _FakeHTTPResponse(
+            {"result": {"data": [[1.0, 2.0]] * 3}}))
+    long_text = " ".join(f"w{i}" for i in range(600))
+    assert embed_seam.ExternalBacking().encode(
+        ["", "   \n\t", long_text]) == [[1.0, 2.0]] * 3
+    sent = calls[-1]["text"]
+    assert sent[0] == " "
+    assert sent[1] == " "
+    assert len(sent[2].split()) == 512

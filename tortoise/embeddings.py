@@ -2863,7 +2863,7 @@ def _encode(texts: list[str]) -> tuple[np.ndarray, bool]:
                     and all(row is not None for row in vecs)):
                 arr = np.asarray(vecs, dtype=np.float64)
                 if (arr.ndim == 2 and arr.shape[0] == len(texts)
-                        and arr.shape[1] > 0):
+                        and arr.shape[1] > 0 and np.isfinite(arr).all()):
                     return arr, False
         except Exception:  # noqa: BLE001, RUF100
             logger.warning(
@@ -2886,7 +2886,9 @@ def _encode(texts: list[str]) -> tuple[np.ndarray, bool]:
                 ensure_embed_threads()
                 vecs = model.encode(texts, show_progress_bar=False)
                 if vecs is not None and len(vecs) > 0:
-                    return np.asarray(vecs, dtype=np.float64), False
+                    arr = np.asarray(vecs, dtype=np.float64)
+                    if np.isfinite(arr).all():
+                        return arr, False
             except Exception:  # noqa: BLE001, RUF100
                 logger.warning("embedding encode failed — TF-IDF fallback", exc_info=True)
     try:
@@ -3003,7 +3005,7 @@ def search_points(
                     and all(row is not None for row in vecs)):
                 arr = np.asarray(vecs, dtype=np.float64)
                 if (arr.ndim == 2 and arr.shape[0] == len(texts) + 1
-                        and arr.shape[1] > 0):
+                        and arr.shape[1] > 0 and np.isfinite(arr).all()):
                     dense_vecs = (arr[0], arr[1:])
         except Exception as exc:  # noqa: BLE001, RUF100
             logger.warning(
@@ -3014,13 +3016,14 @@ def search_points(
                     f"{embed_seam.resolve_backing()} backing "
                     f"({type(exc).__name__}: {exc})")[:400],
                 kind=EmbeddingModel.absent_reason())
-        if dense_vecs is None:
-            EmbeddingModel._unavailable(
-                context=(
-                    f"read: search_points seam encode returned no usable "
-                    f"vectors on the {embed_seam.resolve_backing()} backing"
-                )[:400],
-                kind=EmbeddingModel.absent_reason())
+        else:
+            if dense_vecs is None:
+                EmbeddingModel._unavailable(
+                    context=(
+                        f"read: search_points seam encode returned no usable "
+                        f"vectors on the {embed_seam.resolve_backing()} backing"
+                    )[:400],
+                    kind=EmbeddingModel.absent_reason())
     elif not force_sparse:
         model = EmbeddingModel.get()
         if model is not None:
@@ -3035,7 +3038,8 @@ def search_points(
                 ensure_embed_threads()
                 vecs = np.asarray(model.encode([query] + texts, show_progress_bar=False),  # noqa: RUF005
                                   dtype=np.float64)
-                dense_vecs = (vecs[0], vecs[1:])
+                if np.isfinite(vecs).all():
+                    dense_vecs = (vecs[0], vecs[1:])
             except Exception:  # noqa: BLE001, RUF100
                 dense_vecs = None
     if dense_vecs is not None:

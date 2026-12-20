@@ -48,6 +48,7 @@ constants — frozen on the calibrate split before the A/B per the plan.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 
@@ -164,6 +165,8 @@ class KindClassifier:
         back-compat path for a graph with no ``:PackInstall`` records).
         Ignored when ``index`` is injected (the caller supplied its own)."""
         self.encoder = encoder if encoder is not None else _default_encoder()
+        self._injected_index = index is not None
+        self._injected_encoder = encoder is not None
         self._installed_namespaces = installed_namespaces
         # Pass the RAW constructor arg: None (the production default path)
         # → load-then-build with persist+memoize; an injected stub encoder
@@ -326,42 +329,41 @@ class KindClassifier:
                 stats["embedding_errors"] += 1
                 assignments[iid] = self._fallback(item)
                 continue
-            if _degraded and not self.index.degraded:
-                from tortoise import embed_seam
-                try:
-                    vec_dim = len(vectors[0])
-                    idx_dim = len(self.index.vectors[0])
-                except Exception:
-                    vec_dim = idx_dim = None
-                if (embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS
-                        and vec_dim is not None and vec_dim != idx_dim):
+            if _degraded != self.index.degraded:
+                if _degraded and not self.index.degraded:
                     import tortoise.kind_index as ki
                     try:
-                        self.index = ki.build_degraded_index(
-                            self.index._spec_of())
+                        if self._injected_index:
+                            rebuilt = ki.build_degraded_index(
+                                self.index._spec_of())
+                        else:
+                            rebuilt = ki.build_degraded_index(
+                                installed_namespaces=self._installed_namespaces)
+                        self.index = rebuilt
                         self._restrict_cache.clear()
-                        vectors, _degraded = self.encoder.encode(
+                        vectors = self.index.encode_degraded(
                             [str(item["text"])])
+                        _degraded = True
                     except Exception:
                         pass
-            elif (not _degraded and self.index.degraded
-                    and getattr(self.index, "degraded", False)):
-                from tortoise import embed_seam
-                try:
-                    vec_dim = len(vectors[0])
-                    idx_dim = len(self.index.vectors[0])
-                except Exception:
-                    vec_dim = idx_dim = None
-                if (embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS
-                        and vec_dim is not None and vec_dim != idx_dim):
-                    try:
-                        restored = self._build_index(
-                            None, self._installed_namespaces)
-                        if restored is not None and not restored.degraded:
-                            self.index = restored
-                            self._restrict_cache.clear()
-                    except Exception:
-                        pass
+                elif not _degraded and self.index.degraded:
+                    if not self._injected_index and not self._injected_encoder:
+                        try:
+                            restored = self._build_index(
+                                None, self._installed_namespaces)
+                            if restored is not None and not restored.degraded:
+                                self.index = restored
+                                self._restrict_cache.clear()
+                        except Exception:
+                            pass
+            if (self.index.degraded
+                    and getattr(self.index, "_tfidf_vectorizer", None)
+                    is not None):
+                # Always encode against the index's own local TF-IDF space
+                # while it stays degraded (recovery skipped or failed).
+                with contextlib.suppress(Exception):
+                    vectors = self.index.encode_degraded(
+                        [str(item["text"])])
             try:
                 top = self.index.nearest(
                     vectors[0], k=5, restrict=self._restrict(item.get("type"))

@@ -108,6 +108,7 @@ import collections
 import contextlib
 import contextvars
 import functools
+import http.client
 import inspect
 import json
 import logging
@@ -434,6 +435,9 @@ DEFAULT_MAX_WAIT_MS_FOR_BACKING: dict[str, float] = {
 #: issue quotes (0.36 s/item). A larger batch raises per-item tail latency
 #: without improving the per-item cost, so this is a ceiling, not a target.
 DEFAULT_MAX_BATCH = 32
+
+#: Cloudflare Workers AI rejects a request carrying more than 100 items.
+_CLOUDFLARE_MAX_BATCH = 100
 
 #: #16528 — write chunks sent through the low-priority lane. Small enough that
 #: an arriving query waits at most ONE chunk's encode before preempting, large
@@ -1771,7 +1775,23 @@ class ExternalBacking:
             return {"model": model, "texts": list(texts)}
         if fmt == "openai":
             return {"model": model, "input": list(texts)}
-        body: dict[str, Any] = {"text": list(texts)}
+        try:
+            from .embeddings import _truncate_for_embedding
+        except Exception:  # pragma: no cover — lazy import guard
+            def _truncate_for_embedding(content: str, max_tokens: int) -> str:
+                return " ".join(content.split()[:max_tokens])
+
+        # Cloudflare Workers AI validates every string in the batch: an empty
+        # text or a >512-token text would 400 the whole request.
+        cleaned: list[str] = []
+        for raw in texts:
+            text = str(raw)
+            if not text or not text.strip():
+                cleaned.append(" ")
+                continue
+            truncated = _truncate_for_embedding(text, 512)
+            cleaned.append(truncated if truncated and truncated.strip() else " ")
+        body: dict[str, Any] = {"text": cleaned}
         pooling = self._pooling()
         if pooling not in ("none", "default"):
             body["pooling"] = pooling
@@ -1784,66 +1804,126 @@ class ExternalBacking:
             raise RuntimeError(
                 f"{self._url_env} is unset — the external embedding backing "
                 f"has nowhere to send work (#14186)")
+        fmt = self._format()
         budget = resolve_timeout_s() if timeout_s is None else timeout_s
+        max_b = max(1, int(resolve_max_batch()))
+        chunk_size = (
+            min(max_b, _CLOUDFLARE_MAX_BATCH)
+            if fmt == "cloudflare" else max_b)
         model = self._value(self._model_env, self._fallback_model_env)
         if not model:
             from .embeddings import EMBEDDING_MODEL
 
             model = EMBEDDING_MODEL
-        body = json.dumps(self._request_body(model, texts)).encode("utf-8")
         headers = {"content-type": "application/json"}
         token = self._value(self._token_env, self._fallback_token_env)
         if token:
             headers["authorization"] = f"Bearer {token}"
-        request = urllib.request.Request(
-            url, data=body, headers=headers, method="POST")
-        deadline = time.monotonic() + max(0.0, float(budget))
-        retry_used = False
-        first = True
-        while True:
-            timeout = (
-                budget if first
-                else max(0.2, deadline - time.monotonic()))
-            first = False
-            try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
-                break
-            except urllib.error.HTTPError as exc:
-                code = exc.code
+        items = list(texts)
+        if not items:
+            return []
+        deadline = time.monotonic() + max(0.05, float(budget))
+        all_rows: list[list[float]] = []
+        for offset in range(0, len(items), chunk_size):
+            chunk = items[offset:offset + chunk_size]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError(
+                    "external embedding batch deadline exceeded")
+            body = json.dumps(
+                self._request_body(model, chunk)).encode("utf-8")
+            request = urllib.request.Request(
+                url, data=body, headers=headers, method="POST")
+            retry_used = False
+            timeout = max(0.05, remaining)
+            while True:
                 try:
-                    detail = exc.read().decode("utf-8", "replace")[:400]
-                except Exception:
-                    detail = ""
-                finally:
-                    with contextlib.suppress(Exception):
-                        exc.close()
-                error = RuntimeError(
-                    f"external embedding endpoint answered HTTP {code}: "
-                    f"{detail}")
-                if code in (429, 502, 503, 504) and not retry_used:
-                    remaining = deadline - time.monotonic()
-                    if remaining > 0.25:
-                        retry_used = True
-                        time.sleep(min(0.15, remaining / 4.0))
-                        continue
-                raise error from exc
-            except urllib.error.URLError as exc:
-                error = RuntimeError(
-                    f"external embedding endpoint unreachable: {exc.reason}")
-                if not retry_used:
-                    remaining = deadline - time.monotonic()
-                    if remaining > 0.25:
-                        retry_used = True
-                        time.sleep(min(0.15, remaining / 4.0))
-                        continue
-                raise error from exc
-        rows = _external_rows(payload)
-        if len(rows) != len(texts):
+                    with urllib.request.urlopen(
+                            request, timeout=timeout) as response:
+                        payload = json.loads(response.read().decode("utf-8"))
+                    break
+                except urllib.error.HTTPError as exc:
+                    code = exc.code
+                    try:
+                        detail = exc.read().decode("utf-8", "replace")[:400]
+                    except Exception:
+                        detail = ""
+                    finally:
+                        with contextlib.suppress(Exception):
+                            exc.close()
+                    error = RuntimeError(
+                        f"external embedding endpoint answered HTTP {code}: "
+                        f"{detail}")
+                    if code in (429, 502, 503, 504) and not retry_used:
+                        remaining = deadline - time.monotonic()
+                        if remaining > 0.25:
+                            retry_used = True
+                            time.sleep(min(0.15, remaining / 4.0))
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0.0:
+                                raise error from exc
+                            timeout = remaining
+                            continue
+                    raise error from exc
+                except TimeoutError:
+                    if not retry_used:
+                        remaining = deadline - time.monotonic()
+                        if remaining > 0.25:
+                            retry_used = True
+                            time.sleep(min(0.15, remaining / 4.0))
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0.0:
+                                raise
+                            timeout = remaining
+                            continue
+                    raise
+                except (urllib.error.URLError, http.client.HTTPException,
+                        ConnectionError) as exc:
+                    reason = getattr(exc, "reason", exc)
+                    if isinstance(reason, TimeoutError):
+                        if not retry_used:
+                            remaining = deadline - time.monotonic()
+                            if remaining > 0.25:
+                                retry_used = True
+                                time.sleep(min(0.15, remaining / 4.0))
+                                remaining = deadline - time.monotonic()
+                                if remaining <= 0.0:
+                                    raise reason from exc
+                                timeout = remaining
+                                continue
+                        raise reason from exc
+                    error = RuntimeError(
+                        f"external embedding endpoint unreachable: {reason}")
+                    if not retry_used:
+                        remaining = deadline - time.monotonic()
+                        if remaining > 0.25:
+                            retry_used = True
+                            time.sleep(min(0.15, remaining / 4.0))
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0.0:
+                                raise error from exc
+                            timeout = remaining
+                            continue
+                    raise error from exc
+            rows = _external_rows(payload)
+            if len(rows) != len(chunk):
+                raise ValueError(
+                    f"external embedding endpoint returned {len(rows)} row(s) "
+                    f"for {len(chunk)} text(s)")
+            if all_rows:
+                expected_width = len(all_rows[0])
+                for row in rows:
+                    if len(row) != expected_width:
+                        raise ValueError(
+                            "external embedding endpoint returned a jagged "
+                            f"batch: expected width {expected_width}, got "
+                            f"{len(row)}")
+            all_rows.extend(rows)
+        if len(all_rows) != len(items):
             raise ValueError(
-                f"external embedding endpoint returned {len(rows)} row(s) for "
-                f"{len(texts)} text(s)")
-        return rows
+                f"external embedding endpoint returned {len(all_rows)} row(s) "
+                f"for {len(items)} text(s)")
+        return all_rows
 
     def close(self) -> None:
         return None
@@ -1877,12 +1957,27 @@ def _external_vector(row: Any, index: int, shape: str) -> list[float]:
     tells clients to reject empty and inconsistent-width vectors. This seam IS
     that edge for a remote backing, so it makes the same refusal.
     """
-    try:
-        vector = [float(x) for x in row]
-    except (TypeError, ValueError) as exc:
+    if not isinstance(row, list):
         raise ValueError(
-            f"external embedding answer's {shape}[{index}] is not a list of "
-            f"numbers: {exc}") from exc
+            f"external embedding answer's {shape}[{index}] is a "
+            f"{type(row).__name__}, not a list of numbers")
+    vector: list[float] = []
+    for x in row:
+        if isinstance(x, bool):
+            raise ValueError(
+                f"external embedding answer's {shape}[{index}] contains a "
+                f"bool, not a number")
+        try:
+            value = float(x)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"external embedding answer's {shape}[{index}] is not a list "
+                f"of numbers: {exc}") from exc
+        if not math.isfinite(value):
+            raise ValueError(
+                f"external embedding answer's {shape}[{index}] contains a "
+                f"non-finite number")
+        vector.append(value)
     if not vector:
         raise ValueError(
             f"external embedding answer's {shape}[{index}] is an EMPTY vector "
@@ -1911,27 +2006,41 @@ def _external_rows(payload: Any) -> list[list[float]]:
         raise ValueError(
             f"external embedding endpoint reported failure: "
             f"{payload.get('errors')!r}")
+    rows: list[list[float]] | None = None
     for key in ("vectors", "embeddings"):
         table = payload.get(key)
         if isinstance(table, list):
-            return [_external_vector(row, index, key)
+            rows = [_external_vector(row, index, key)
                     for index, row in enumerate(table)]
-    data = payload.get("data")
-    if isinstance(data, list):
-        rows: list[list[float]] = []
-        for index, item in enumerate(data):
-            try:
-                embedding = item["embedding"]
-            except (KeyError, TypeError) as exc:
-                raise ValueError(
-                    f"external embedding answer's `data` is not the OpenAI shape "
-                    f"(every item needs an `embedding` list): {exc}") from exc
-            rows.append(_external_vector(embedding, index, "data"))
+            break
+    if rows is None:
+        data = payload.get("data")
+        if isinstance(data, list):
+            rows = []
+            for index, item in enumerate(data):
+                try:
+                    embedding = item["embedding"]
+                except (KeyError, TypeError) as exc:
+                    raise ValueError(
+                        f"external embedding answer's `data` is not the OpenAI "
+                        f"shape (every item needs an `embedding` list): "
+                        f"{exc}") from exc
+                rows.append(_external_vector(embedding, index, "data"))
+    if rows is None:
+        result = payload.get("result")
+        if isinstance(result, dict) and isinstance(result.get("data"), list):
+            rows = [_external_vector(row, index, "result.data")
+                    for index, row in enumerate(result["data"])]
+    if rows is not None:
+        if rows:
+            expected_width = len(rows[0])
+            for index, row in enumerate(rows):
+                if len(row) != expected_width:
+                    raise ValueError(
+                        "external embedding answer has jagged widths: "
+                        f"row 0 has width {expected_width}, row {index} has "
+                        f"width {len(row)}")
         return rows
-    result = payload.get("result")
-    if isinstance(result, dict) and isinstance(result.get("data"), list):
-        return [_external_vector(row, index, "result.data")
-                for index, row in enumerate(result["data"])]
     raise ValueError(
         "external embedding answer carries none of vectors/embeddings/data "
         f"(keys: {sorted(payload)})")
@@ -3960,47 +4069,77 @@ def encode_read_texts(
     incoming = list(texts)
     if not incoming:
         return []
-    backing = active_backing()
     budget = resolve_timeout_s() if timeout_s is None else timeout_s
     effective_max_wait = (
         max_wait_s if max_wait_s is not None
         else _QUERY_ENCODE_MAX_WAIT_S.get())
-    if effective_max_wait is None:
+    if effective_max_wait is None and timeout_s is None:
         effective_max_wait = resolve_query_embed_budget_s()
-    if effective_max_wait <= 0.0:
-        raise QueryEmbedBudgetExceeded(
-            "embed seam: read batch has no remaining encode budget")
-    budget = min(budget, max(0.05, float(effective_max_wait)))
-    outcome: dict[str, Any] = {}
-    finished = threading.Event()
-
-    def _encode() -> None:
+    if effective_max_wait is not None:
+        if effective_max_wait <= 0.0:
+            raise QueryEmbedBudgetExceeded(
+                "embed seam: read batch has no remaining encode budget")
+        budget = min(budget, max(0.05, float(effective_max_wait)))
+    _begin_direct_write()
+    backing = None
+    bound = False
+    handoff = False
+    try:
         try:
-            outcome["rows"] = backing.encode(incoming, timeout_s=budget)
-        except BaseException as exc:  # propagated on the caller thread below
-            outcome["error"] = exc
-        finally:
-            finished.set()
+            backing = active_backing()
+            _direct_write_resolved(backing)
+            bound = True
+        except BaseException as exc:
+            _note_decline(exc)
+            raise
+        if isinstance(backing, ExternalBacking):
+            # ExternalBacking enforces the shared deadline itself via chunked
+            # socket timeouts, so it runs on the calling thread with no daemon.
+            try:
+                rows = backing.encode(incoming, timeout_s=budget)
+            except BaseException as exc:
+                _note_decline(exc)
+                raise
+        else:
+            outcome: dict[str, Any] = {}
+            finished = threading.Event()
 
-    # Wall-clock bound: a worker backing spends its 600 s startup wait inside
-    # encode() before honoring timeout_s, so waiting on the call itself would
-    # let a cold worker outlive the read budget (finding: #17024 review round 3).
-    threading.Thread(
-        target=_encode, name="embed-seam-read-batch", daemon=True).start()
-    if not finished.wait(budget):
-        exc = QueryEmbedBudgetExceeded(
-            f"embed seam: read batch exceeded {budget:.2f}s budget")
-        _note_decline(exc)
-        raise exc
-    if "error" in outcome:
-        _note_decline(outcome["error"])
-        raise outcome["error"]
-    rows = outcome.get("rows")
-    if rows is not None and len(rows) != len(incoming):
-        raise ValueError(
-            f"backing {getattr(backing, 'name', '?')!r} returned {len(rows)} "
-            f"row(s) for {len(incoming)} text(s)")
-    return rows
+            def _encode() -> None:
+                try:
+                    outcome["rows"] = backing.encode(incoming, timeout_s=budget)
+                except BaseException as exc:  # propagated below
+                    outcome["error"] = exc
+                finally:
+                    finished.set()
+                    _end_direct_write(backing)
+
+            # Wall-clock bound: a worker backing spends its 600 s startup wait
+            # inside encode() before honoring timeout_s, so waiting on the call
+            # itself would let a cold worker outlive the read budget (finding:
+            # #17024 review round 3).
+            thread = threading.Thread(
+                target=_encode, name="embed-seam-read-batch", daemon=True)
+            thread.start()
+            handoff = True
+            if not finished.wait(budget):
+                exc = QueryEmbedBudgetExceeded(
+                    f"embed seam: read batch exceeded {budget:.2f}s budget")
+                _note_decline(exc)
+                raise exc
+            if "error" in outcome:
+                _note_decline(outcome["error"])
+                raise outcome["error"]
+            rows = outcome.get("rows")
+        if rows is not None and len(rows) != len(incoming):
+            raise ValueError(
+                f"backing {getattr(backing, 'name', '?')!r} returned "
+                f"{len(rows)} row(s) for {len(incoming)} text(s)")
+        return rows
+    finally:
+        if bound and not handoff:
+            _end_direct_write(backing)
+        elif not bound:
+            _end_direct_write(None)
 
 
 def encode_texts(texts: Sequence[str], *,

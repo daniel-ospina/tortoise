@@ -35,6 +35,7 @@ import json
 import os
 import threading
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -217,8 +218,12 @@ class _DefaultEncoder:
     ``encode(texts)`` → ``(vectors: np.ndarray, degraded: bool)``.
     """
 
-    def __init__(self, *, force_degraded: bool = False) -> None:
+    def __init__(self, *, force_degraded: bool = False,
+                 local_degrade: bool = False,
+                 batch_timeout: bool = False) -> None:
         self._force_degraded = force_degraded
+        self._local_degrade = local_degrade or force_degraded
+        self._batch_timeout = batch_timeout
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, bool]:
         global _TFIDF
@@ -228,13 +233,18 @@ class _DefaultEncoder:
             pass
         elif embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
             try:
-                vecs = embed_seam.encode_read_texts(texts)
+                timeout_s = (
+                    embed_seam.resolve_timeout_s()
+                    if self._batch_timeout else None)
+                vecs = embed_seam.encode_read_texts(
+                    texts, timeout_s=timeout_s)
                 if (vecs is not None and len(vecs) == len(texts)
                         and len(vecs) > 0
                         and all(row is not None for row in vecs)):
                     arr = np.asarray(vecs, dtype=np.float64)
                     if (arr.ndim == 2 and arr.shape[0] == len(texts)
-                            and arr.shape[1] > 0):
+                            and arr.shape[1] > 0
+                            and np.isfinite(arr).all()):
                         return arr, False
             except Exception:  # degrade path
                 pass
@@ -245,10 +255,19 @@ class _DefaultEncoder:
                 try:
                     vecs = model.encode(texts, show_progress_bar=False)
                     if vecs is not None and len(vecs) > 0:
-                        return np.asarray(vecs, dtype=np.float64), False
+                        arr = np.asarray(vecs, dtype=np.float64)
+                        if (arr.ndim == 2 and arr.shape[0] == len(texts)
+                                and arr.shape[1] > 0
+                                and np.isfinite(arr).all()):
+                            return arr, False
                 except Exception:  # degrade path
                     pass
         TfidfVectorizer = import_tfidf_vectorizer()  # lazy + serialized: [embeddings] extra
+        if self._local_degrade:
+            vectorizer = TfidfVectorizer()
+            return np.asarray(
+                vectorizer.fit_transform(texts).toarray(),
+                dtype=np.float64), True
         with _TFIDF_LOCK:
             if _TFIDF is None:
                 _TFIDF = TfidfVectorizer()
@@ -256,18 +275,31 @@ class _DefaultEncoder:
             return _TFIDF.transform(texts).toarray(), True
 
 
-def build_degraded_index(spec: dict) -> KindIndex:
+def build_degraded_index(
+    spec: dict | None = None, *,
+    installed_namespaces: Sequence[str] | None = None,
+) -> KindIndex:
     """Build a fresh TF-IDF kind index fitted on the SPEC texts (#17024).
 
-    Resets the shared vectorizer so the degraded index's vocabulary is the
-    kind-spec vocabulary rather than whatever single item happened to be
-    encoded first, and never persists/memoizes the degraded build.
+    The vectorizer is LOCAL to the returned index (it never clears or mutates
+    the module-global ``_TFIDF``), and the degraded build is never
+    persisted/memoized.
     """
-    global _TFIDF
-    with _TFIDF_LOCK:
-        _TFIDF = None
-    return KindIndex.build(
-        spec, encoder=_DefaultEncoder(force_degraded=True), persist=False)
+    if spec is None:
+        from tortoise.value_extractor import compile_kind_index_spec
+
+        spec = compile_kind_index_spec(
+            installed_namespaces=installed_namespaces)
+    kind_names = sorted(spec)
+    texts = [spec[k]["text"] for k in kind_names]
+    TfidfVectorizer = import_tfidf_vectorizer()
+    vectorizer = TfidfVectorizer()
+    vectors = np.asarray(
+        vectorizer.fit_transform(texts).toarray(), dtype=np.float64)
+    return KindIndex(
+        kind_names, vectors,
+        {k: dict(spec[k]) for k in kind_names},
+        degraded=True, vectorizer=vectorizer)
 
 
 class KindIndex:
@@ -278,15 +310,26 @@ class KindIndex:
     """
 
     def __init__(
-        self, kind_names: list[str], vectors: np.ndarray, metadata: dict, *, degraded: bool = False
+        self, kind_names: list[str], vectors: np.ndarray, metadata: dict, *,
+        degraded: bool = False, vectorizer=None,
     ) -> None:
         self.kind_names = list(kind_names)
         self.vectors = np.asarray(vectors, dtype=np.float64)
         self.metadata = metadata  # kind → spec dict (text/synonyms/...)
         self.degraded = degraded
+        self._tfidf_vectorizer = vectorizer
         norms = np.linalg.norm(self.vectors, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         self._norm = self.vectors / norms
+
+    def encode_degraded(self, texts: list[str]) -> np.ndarray:
+        """Encode texts in THIS index's fitted TF-IDF space (degraded lane)."""
+        if self._tfidf_vectorizer is None:
+            raise RuntimeError(
+                "degraded KindIndex has no attached TF-IDF vectorizer")
+        return np.asarray(
+            self._tfidf_vectorizer.transform(texts).toarray(),
+            dtype=np.float64)
 
     # ── construction ───────────────────────────────────────────────────────
 
@@ -314,11 +357,26 @@ class KindIndex:
                     if not target.exists():
                         cached.persist(cache_dir=cache_dir)
                 return cached
-        enc = encoder or _DefaultEncoder()
+        if encoder is None:
+            try:
+                enc = _DefaultEncoder(
+                    local_degrade=True, batch_timeout=True)
+            except TypeError:
+                enc = _DefaultEncoder()
+        else:
+            enc = encoder
         kind_names = sorted(spec)
         texts = [spec[k]["text"] for k in kind_names]
         vectors, degraded = enc.encode(texts)
-        idx = cls(kind_names, vectors, {k: dict(spec[k]) for k in kind_names}, degraded=degraded)
+        vectorizer = None
+        if degraded:
+            TfidfVectorizer = import_tfidf_vectorizer()
+            vectorizer = TfidfVectorizer()
+            vectors = np.asarray(
+                vectorizer.fit_transform(texts).toarray(), dtype=np.float64)
+        idx = cls(
+            kind_names, vectors, {k: dict(spec[k]) for k in kind_names},
+            degraded=degraded, vectorizer=vectorizer)
         if persist:
             idx.persist(cache_dir=cache_dir)
         if memoize:
