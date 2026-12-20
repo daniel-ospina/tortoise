@@ -11,9 +11,11 @@ Coarse-grained behaviour tests:
    BM25 SQL (``@@@`` + ``paradedb.score``) across all served labels, honouring
    ``excluded_statuses`` / ``kinds`` / ``kind_concept_ids`` / hit props.
 4. When pg_search is unavailable (42883 / 42704 / 42703 / 0A000 / missing
-   function), the leg falls back to tsvector and DECLARES the fallback on the
-   leg trace (``pg_search_unavailable_fallback_tsvector``) — never claiming
-   BM25 ran (#2952). Tenant/permission refusals (42501) still fail closed.
+   function / XX000 pg_search missing-index panic), the leg falls back to
+   tsvector and DECLARES the fallback on the leg trace
+   (``pg_search_unavailable_fallback_tsvector``) — never claiming BM25 ran
+   (#2952). Tenant/permission refusals (42501) and unrelated XX000 errors still
+   fail closed.
 5. The optional BM25 index script is not a migration, and the cost/GB evidence
    cites `product/pricing.json`'s two rates.
 """
@@ -125,43 +127,63 @@ def test_identifier_fixture_passes_5_of_5_on_live_shipped_leg() -> None:
         cur = conn.cursor()
         tag = uuid.uuid4().hex[:8]
         org_id, graph_id = f"org14000_{tag}", f"g14000_{tag}"
-        cur.execute(
-            "INSERT INTO public.organizations (id, name, graph_name) VALUES (%s, %s, %s)",
-            (org_id, org_id, graph_id),
-        )
-        cur.execute(
-            "INSERT INTO public.graphs (id, org_id, name, namespace) VALUES (%s, %s, %s, %s)",
-            (graph_id, org_id, graph_id, f"org_{org_id}_{graph_id}"),
-        )
-        cur.execute(
-            "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
-            "SELECT %s, %s, 'Point', k FROM unnest(%s::text[]) AS k",
-            (org_id, graph_id, [k for k, _c, _q in LIVE_FIXTURE_ROWS]),
-        )
-        for node_key, content, _query in LIVE_FIXTURE_ROWS:
+        try:
             cur.execute(
-                """
-                INSERT INTO public.point (
-                    org_id, graph_id, node_key, id, content, search_keys, quote,
-                    point_kind, status, created_at, updated_at, props
-                ) VALUES (%s, %s, %s, %s, %s, '', '', 'fact', 'live',
-                          '2026-12-05T00:00:00Z', '2026-12-06T00:00:00Z', '{}'::jsonb)
-                """,
-                (org_id, graph_id, node_key, node_key, content),
+                "INSERT INTO public.organizations (id, name, graph_name) VALUES (%s, %s, %s)",
+                (org_id, org_id, graph_id),
             )
-        cur.execute("ANALYZE public.point")
+            cur.execute(
+                "INSERT INTO public.graphs (id, org_id, name, namespace) VALUES (%s, %s, %s, %s)",
+                (graph_id, org_id, graph_id, f"org_{org_id}_{graph_id}"),
+            )
+            cur.execute(
+                "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                "SELECT %s, %s, 'Point', k FROM unnest(%s::text[]) AS k",
+                (org_id, graph_id, [k for k, _c, _q in LIVE_FIXTURE_ROWS]),
+            )
+            for node_key, content, _query in LIVE_FIXTURE_ROWS:
+                cur.execute(
+                    """
+                    INSERT INTO public.point (
+                        org_id, graph_id, node_key, id, content, search_keys, quote,
+                        point_kind, status, created_at, updated_at, props
+                    ) VALUES (%s, %s, %s, %s, %s, '', '', 'fact', 'live',
+                              '2026-12-05T00:00:00Z', '2026-12-06T00:00:00Z', '{}'::jsonb)
+                    """,
+                    (org_id, graph_id, node_key, node_key, content),
+                )
+            cur.execute("ANALYZE public.point")
 
-        scope = SimpleNamespace(org_id=org_id, graph_id=graph_id)
-        outcomes = []
-        for node_key, _content, query in LIVE_FIXTURE_ROWS:
-            stmt = rl.text_statement("point", scope, query, 5)
-            assert stmt is not None
-            sql, params = stmt
-            cur.execute(sql, params)
-            keys = [row[0] for row in cur.fetchall()]
-            outcomes.append((node_key, query, keys, node_key in keys))
-        hits = sum(1 for *_rest, ok in outcomes if ok)
-        assert hits == 5, f"identifier fixture {hits}/5: {outcomes}"
+            scope = SimpleNamespace(org_id=org_id, graph_id=graph_id)
+            outcomes = []
+            for node_key, _content, query in LIVE_FIXTURE_ROWS:
+                stmt = rl.text_statement("point", scope, query, 5)
+                assert stmt is not None
+                sql, params = stmt
+                cur.execute(sql, params)
+                keys = [row[0] for row in cur.fetchall()]
+                outcomes.append((node_key, query, keys, node_key in keys))
+            hits = sum(1 for *_rest, ok in outcomes if ok)
+            assert hits == 5, f"identifier fixture {hits}/5: {outcomes}"
+        finally:
+            # Delete children before parents: `graphs.org_id` references
+            # `organizations(id)` with no ON DELETE CASCADE (mirrors
+            # tests/test_16614_lexical_rls_rpc.py).
+            cleanup = conn.cursor()
+            for table in ("point", "node_identity"):
+                cleanup.execute(
+                    f"DELETE FROM public.{table} WHERE org_id = %s",
+                    (org_id,),
+                )
+            cleanup.execute(
+                "DELETE FROM public.graphs WHERE id = %s AND org_id = %s",
+                (graph_id, org_id),
+            )
+            cleanup.execute(
+                "DELETE FROM public.organizations WHERE id = %s",
+                (org_id,),
+            )
+            cleanup.close()
     finally:
         conn.close()
 
@@ -325,6 +347,10 @@ def test_pg_search_text_search_executes_bm25_sql_with_tenant_scope(
         ("42703", "column t.node_key does not exist"),
         ("0A000", "access method \"bm25\" does not exist"),
         (None, "function paradedb.score(text) does not exist"),
+        (
+            "XX000",
+            "pg_search: could not determine the index to use for this query",
+        ),
     ],
 )
 def test_pg_search_unavailable_declares_fallback_to_tsvector(
@@ -368,6 +394,37 @@ def test_pg_search_permission_refusal_fails_closed(
 
     def behavior(sql: str, params: tuple):
         raise _PgError("app.current_org_id is required", "42501")
+
+    conn, opens = _install_fakes(monkeypatch, behavior)
+    trace: list[dict] = []
+    with pytest.raises(rl.RecordTextError):
+        rl.text_search(scope, "point", "dhow charter", 5, status_trace=trace)
+    assert conn.rollbacks == 0
+    assert len(opens) == 1
+    assert len(conn.cursor_obj.executed) == 1
+    assert trace == []
+
+
+@pytest.mark.parametrize(
+    "pgcode,msg",
+    [
+        (
+            "42501",
+            "pg_search: could not determine the index to use for this query "
+            "(permission denied)",
+        ),
+        ("XX000", "could not determine the index to use for this query"),
+        ("XX000", "pg_search: unexpected internal error in index serialization"),
+    ],
+)
+def test_pg_search_unavailable_refusals_and_unrelated_errors_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, pgcode: str, msg: str,
+) -> None:
+    monkeypatch.setenv(rl.ENGINE_ENV, rl.ENGINE_PG_SEARCH)
+    scope = SimpleNamespace(org_id="org_alpha", graph_id="graph_alpha")
+
+    def behavior(sql: str, params: tuple):
+        raise _PgError(msg, pgcode)
 
     conn, opens = _install_fakes(monkeypatch, behavior)
     trace: list[dict] = []
@@ -453,10 +510,21 @@ def test_optional_bm25_index_script_is_guarded_and_not_a_migration() -> None:
     assert occurrences == casts >= 3, (
         f"{occurrences} alias-mirror expressions, only {casts} tokenizer casts"
     )
-    # `SET LOCAL` is a no-op outside a transaction block, so the DDL — timeouts
-    # included — must sit inside an explicit BEGIN/COMMIT.
-    assert text.index("BEGIN;") < text.index("SET LOCAL lock_timeout")
-    assert text.rindex("COMMIT;") > text.index("SET LOCAL statement_timeout")
+    # Concurrent, non-transactional builds: a 3s transactional wrapper rolled
+    # back on any real corpus. ParadeDB >= v0.26.0 supports CONCURRENTLY.
+    assert code.count("CREATE INDEX CONCURRENTLY IF NOT EXISTS") == 5
+    assert "SET LOCAL" not in code
+    assert "statement_timeout = '3s'" not in code
+    assert "BEGIN;" not in code and "COMMIT;" not in code
+    assert "SET lock_timeout = '5s';" in code
+    assert "SET statement_timeout = '30min';" in code
+    # Guarded via psql so the CONCURRENTLY statements stay outside a transaction.
+    assert "\\gset" in text and "\\if :pg_search_installed" in text
+    assert "\\else" in text and "\\endif" in text
+    # Header states the real row identity and key_field's deprecation.
+    assert "(org_id, graph_id, node_key)" in text
+    assert "deprecated" in text.lower()
+    assert "primary row identity" not in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert migrations
     for migration in migrations:

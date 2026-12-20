@@ -29,11 +29,14 @@ Postgres, what is the default engine, and what happens when ParadeDB
   BM25 leg (`@@@` + `paradedb.score`) over the optional indexes in
   `supabase/optional/pg_search_bm25_indexes.sql` — **not** a migration.
 - **Declared fallback (#2952):** if `pg_search` is unavailable (PG `42883`,
-  `42704`, `42703`, `0A000`, … missing extension/index/operator/function), the
+  `42704`, `42703`, `0A000`, … missing extension/index/operator/function, or
+  the `XX000` `pg_search: could not determine the index to use for this query`
+  panic when pg_search is installed without the optional BM25 indexes), the
   leg falls back to `tsvector` and records
   `reason = "pg_search_unavailable_fallback_tsvector"` with
   `mechanism = "tsvector_fallback"` on the leg trace (`status_trace`) — it never
-  silently pretends BM25 ran. Tenant/permission refusals (`42501`) fail closed.
+  silently pretends BM25 ran. Tenant/permission refusals (`42501`) and unrelated
+  `XX000` errors fail closed.
 - **Identifiers:** the shipped leg reaches the five-row `#8933`/`#12298`
   identifier fixture **5/5**, reusing the already-shipped
   `tortoise.sparse.underscore_run_terms` (`#12360`) and identifier alias/phrase
@@ -103,8 +106,8 @@ searchable text per row, **1 GB of searchable text ≈ 850,678 Point rows**
 | unset / blank / invalid | `tsvector` (fail safe; invalid logs a warning) |
 | `TORTOISE_RECORD_LEXICAL_ENGINE=tsvector` | built-in `ts_rank_cd` + GIN, byte-identical to `#15597` |
 | `TORTOISE_RECORD_LEXICAL_ENGINE=pg_search` | ParadeDB BM25 (`t.node_key @@@ paradedb.parse(..., lenient => true)`, `paradedb.score(t.node_key)`) over `supabase/optional/pg_search_bm25_indexes.sql` |
-| `pg_search` missing (`42883` / `42704` / `42703` / `0A000` / missing function) | rollback/reopen, run `tsvector`, append `reason = "pg_search_unavailable_fallback_tsvector"` + `mechanism = "tsvector_fallback"` to `status_trace` |
-| `42501` (tenant GUC / permission refusal) | fail closed as `RecordTextError`; never falls back |
+| `pg_search` missing (`42883` / `42704` / `42703` / `0A000` / missing function, or `XX000` missing-index panic) | rollback/reopen, run `tsvector`, append `reason = "pg_search_unavailable_fallback_tsvector"` + `mechanism = "tsvector_fallback"` to `status_trace` |
+| `42501` (tenant GUC / permission refusal) or unrelated `XX000` | fail closed as `RecordTextError`; never falls back |
 
 The fallback entry is additive on the existing `fts` leg trace and does not
 claim BM25 ran (`#2952`); if `tsvector` itself also fails, the existing

@@ -154,6 +154,9 @@ PG_SEARCH_FALLBACK_MECHANISM = "tsvector_fallback"
 #: refusal (42501 stays fail-closed). 42883 undefined_function, 42704
 #: undefined_object, 42703 undefined_column, 0A000 feature_not_supported,
 #: 42809 wrong_object_type, 42P01 undefined_table, 58P01 undefined_file.
+#: ``XX000`` is deliberately NOT here: it is pgrx's generic internal_error and
+#: is classified only when a pg_search-named message reports a missing/
+#: undetermined index (see :func:`_is_pg_search_unavailable_error`).
 PG_SEARCH_UNAVAILABLE_CODES = frozenset({
     "42883", "42704", "42703", "0A000", "42809", "42P01", "58P01",
 })
@@ -811,9 +814,19 @@ def _is_rpc_missing_error(exc: BaseException) -> bool:
 def _is_pg_search_unavailable_error(exc: BaseException) -> bool:
     """True when pg_search is absent/unsupported — not a tenant refusal.
 
-    The declared fallback is for missing extension/index/operator/function
-    (42883, 42704, 42703, 0A000, …) or a message naming pg_search/paradedb/bm25
-    as missing. 42501 (RLS/GUC/privilege) and unrelated SQL errors fail closed.
+    The declared fallback is for a missing extension/index/operator/function:
+
+    * ``42883`` / ``42704`` / ``42703`` / ``0A000`` / … (``PG_SEARCH_UNAVAILABLE_CODES``);
+    * a message naming pg_search/paradedb/bm25 as missing;
+    * ``XX000`` — pgrx maps a Rust panic to ``ERRCODE_INTERNAL_ERROR``. The
+      exact case is ``pg_search`` installed WITHOUT the optional BM25 index:
+      ``t.node_key @@@ paradedb.parse(...)`` is planned as a per-row filter and
+      ParadeDB panics with ``pg_search: could not determine the index to use
+      for this query`` (v0.26.x sequentialscan/mod.rs). Only a pg_search-named
+      XX000 that reports a missing/undetermined index is classified; any other
+      Postgres internal error stays fail-closed.
+
+    ``42501`` (RLS/GUC/privilege) and unrelated SQL errors always fail closed.
     """
     cause = exc.__cause__ if isinstance(exc, RecordTextError) else exc
     if cause is None:
@@ -825,11 +838,22 @@ def _is_pg_search_unavailable_error(exc: BaseException) -> bool:
         return True
     message = str(cause).lower()
     named = any(token in message for token in ("pg_search", "paradedb", "bm25"))
-    missing = any(token in message for token in (
+    if not named:
+        return False
+    if code == "XX000":
+        return any(token in message for token in (
+            "could not determine the index",
+            "could not determine which index",
+            "no index to use",
+            "no such index",
+            "index not found",
+            "missing index",
+            "could not access the index",
+        ))
+    return any(token in message for token in (
         "does not exist", "undefined", "not installed", "unavailable",
         "could not access", "no such", "not found",
     ))
-    return named and missing
 
 
 def _pg_search_fallback_entry() -> dict:
