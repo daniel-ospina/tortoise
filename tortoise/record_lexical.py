@@ -137,6 +137,50 @@ LOG_NAME = "tortoise.record_lexical"
 #: a silent capability loss on all five labels (the `#15597` review P0).
 ARMING_ENV = "TORTOISE_RECORD_TEXT_LEG"
 
+#: #14000 — which PostgreSQL lexical engine serves the record's keyword leg.
+#: Default ``tsvector`` (built-in, no extension) so deployments without
+#: ParadeDB stay byte-identical and safe. ``pg_search`` opts into ParadeDB's
+#: BM25 leg (``@@@`` + ``paradedb.score``) when the extension and the optional
+#: BM25 indexes are installed; a missing extension/operator/function falls back
+#: to ``tsvector`` and declares the fallback on the leg trace.
+ENGINE_ENV = "TORTOISE_RECORD_LEXICAL_ENGINE"
+ENGINE_TSVECTOR = "tsvector"
+ENGINE_PG_SEARCH = "pg_search"
+PG_SEARCH_UNAVAILABLE_FALLBACK = "pg_search_unavailable_fallback_tsvector"
+PG_SEARCH_FALLBACK_MECHANISM = "tsvector_fallback"
+
+#: PostgreSQL error codes that mean the pg_search extension/index/operator/
+#: function is not available on this database — never a tenant or permission
+#: refusal (42501 stays fail-closed). 42883 undefined_function, 42704
+#: undefined_object, 42703 undefined_column, 0A000 feature_not_supported,
+#: 42809 wrong_object_type, 42P01 undefined_table, 58P01 undefined_file.
+#: ``XX000`` is deliberately NOT here: it is pgrx's generic internal_error and
+#: is classified only when a pg_search-named message reports a missing/
+#: undetermined index (see :func:`_is_pg_search_unavailable_error`).
+PG_SEARCH_UNAVAILABLE_CODES = frozenset({
+    "42883", "42704", "42703", "0A000", "42809", "42P01", "58P01",
+})
+
+
+def lexical_engine() -> str:
+    """Resolve the keyword engine from ``TORTOISE_RECORD_LEXICAL_ENGINE``.
+
+    Read at call time (tests/harnesses flip it in-process). Unset, blank, or
+    any invalid value resolves to :data:`ENGINE_TSVECTOR` — fail safe, never a
+    silent switch to an extension the deployment may not carry.
+    """
+    raw = (os.environ.get(ENGINE_ENV) or "").strip().lower()
+    if raw in ("", ENGINE_TSVECTOR):
+        return ENGINE_TSVECTOR
+    if raw == ENGINE_PG_SEARCH:
+        return ENGINE_PG_SEARCH
+    logging.getLogger(LOG_NAME).warning(
+        "%s=%r is not one of tsvector|pg_search — using %s",
+        ENGINE_ENV, raw, ENGINE_TSVECTOR,
+    )
+    return ENGINE_TSVECTOR
+
+
 #: The ts_rank configuration. ONE declared setting, no per-customer tuning
 #: (`#13099` §6). ``simple`` because our corpus is mixed-language and ``english``
 #: would stem Spanish/Spanish-English identifiers into collisions that the graph's
@@ -767,50 +811,83 @@ def _is_rpc_missing_error(exc: BaseException) -> bool:
     return "record_lexical_search_" in str(cause)
 
 
-def text_statement(
-    entity_type: str,
-    scope: Any,
-    query: str,
-    limit: int,
-    *,
-    where: Sequence[str] | None = None,
-    key_params: Sequence[Any] = (),
-    excluded_statuses: tuple | None = None,
-    kinds: Sequence[str] | None = None,
-    kind_concept_ids: Sequence[str] | None = None,
-    include_hit_props: bool = False,
-    keep_numeric: bool = False,
-    expansion_terms: Sequence[str] | None = None,
-) -> tuple[str, tuple[Any, ...]] | None:
-    """The lexical SELECT this module runs, as ``(sql, params)`` — ONE definition.
+def _is_pg_search_unavailable_error(exc: BaseException) -> bool:
+    """True when pg_search is absent/unsupported — not a tenant refusal.
 
-    ⛔ Named and exported for the same reason ``record_vector.knn_statement`` is:
-    the STATEMENT's shape is what the GIN index has to match, so a harness that
-    re-spells the SELECT to ``EXPLAIN`` it can only ever prove something about its
-    own spelling. ``tools/fault_in_13103.py`` plans **this** string.
+    The declared fallback is for a missing extension/index/operator/function:
 
-    ``where``/``key_params`` let a caller pass a predicate it has already built
-    (the folded-status arm's terminal-key exclusion). Omitted, the label's default
-    terminal-status predicate is built here.
+    * ``42883`` / ``42704`` / ``42703`` / ``0A000`` / … (``PG_SEARCH_UNAVAILABLE_CODES``);
+    * a message naming pg_search/paradedb/bm25 as missing;
+    * ``XX000`` — pgrx maps a Rust panic to ``ERRCODE_INTERNAL_ERROR``. The
+      exact case is ``pg_search`` installed WITHOUT the optional BM25 index:
+      ``t.node_key @@@ paradedb.parse(...)`` is planned as a per-row filter and
+      ParadeDB panics with ``pg_search: could not determine the index to use
+      for this query`` (v0.26.x sequentialscan/mod.rs). Only a pg_search-named
+      XX000 that reports a missing/undetermined index is classified; any other
+      Postgres internal error stays fail-closed.
 
-    ⛔ ``keep_numeric``/``expansion_terms`` ARE THE CALLER'S TOKENISER POLICY and
-    they are THREADED, never decided here. The graph leg is called with
-    ``build_or_query(query, keep_numeric=…, expansion_terms=…)``, so a record
-    read using the defaults while the graph leg used the caller's would tokenise
-    ONE query two ways — and since `#15597` the record is the leg that ANSWERS,
-    i.e. the coarse policy would be the one that ships.
+    ``42501`` (RLS/GUC/privilege) and unrelated SQL errors always fail closed.
     """
-    mapping = LABEL_SERVED.get(entity_type)
-    if mapping is None:
-        return None
-    table, key_column, text_expr, recency, extra = mapping
-    if limit <= 0:
-        return None
+    cause = exc.__cause__ if isinstance(exc, RecordTextError) else exc
+    if cause is None:
+        return False
+    code = getattr(cause, "pgcode", None)
+    if code == "42501":
+        return False
+    if code in PG_SEARCH_UNAVAILABLE_CODES:
+        return True
+    message = str(cause).lower()
+    named = any(token in message for token in ("pg_search", "paradedb", "bm25"))
+    if not named:
+        return False
+    if code == "XX000":
+        return any(token in message for token in (
+            "could not determine the index",
+            "could not determine which index",
+            "no index to use",
+            "no such index",
+            "index not found",
+            "missing index",
+            "could not access the index",
+        ))
+    return any(token in message for token in (
+        "does not exist", "undefined", "not installed", "unavailable",
+        "could not access", "no such", "not found",
+    ))
+
+
+def _pg_search_fallback_entry() -> dict:
+    """The declared fallback entry written to ``status_trace`` (#2952)."""
+    return {
+        "leg": "fts",
+        "ran": True,
+        "degraded": False,
+        "reason": PG_SEARCH_UNAVAILABLE_FALLBACK,
+        "count": 0,
+        "declined": True,
+        "provenance": "record_lexical",
+        "mechanism": PG_SEARCH_FALLBACK_MECHANISM,
+    }
+
+
+def _direct_where(
+    entity_type: str,
+    *,
+    where: Sequence[str] | None,
+    key_params: Sequence[Any],
+    excluded_statuses: tuple | None,
+    kinds: Sequence[str] | None,
+    kind_concept_ids: Sequence[str] | None,
+) -> tuple[list[str], tuple[Any, ...]]:
+    """Shared tenant-safe predicates for the direct tsvector and BM25 SQL."""
+    mapping = LABEL_SERVED[entity_type]
+    extra = mapping[4]
     if where is None:
         from .record_vector import _status_predicates
 
         where = _status_predicates(entity_type, excluded_statuses)
         key_params = ()
+    where = list(where)
     if entity_type == "point" and excluded_statuses != ():
         from .record_projection import _terminal_position_sql
 
@@ -837,6 +914,175 @@ def text_statement(
         # The label's own fixed predicate (the D10 split). Appended to the
         # caller's list rather than replacing it: a label can need both.
         where = [*where, extra]
+    return where, tuple(key_params)
+
+
+def _order_tail(entity_type: str, key_column: str, recency: tuple[str | None, str | None]) -> list[str]:
+    """The score-tie tail shared by the tsvector and BM25 statements."""
+    tail = []
+    created, updated = recency
+    if updated:
+        fallback = created or updated
+        tail.append(
+            f"CASE WHEN coalesce({updated}, '') = '' "
+            f"THEN coalesce({fallback}, '') ELSE {updated} END DESC")
+    elif created:
+        tail.append(f"coalesce({created}, '') DESC")
+    tail.append(f"coalesce({key_column}, '') DESC")
+    if entity_type in ("source", "document", "event"):
+        tail.append("t.node_key")
+    return tail
+
+
+def _hit_detail(entity_type: str, include_hit_props: bool) -> str:
+    if not include_hit_props:
+        return ""
+    fields = _HIT_FIELDS.get(entity_type)
+    detail = f", {', '.join(fields.values())}" if fields else ""
+    if entity_type in ("object", "subject"):
+        detail = ", t.created_at"
+    return detail
+
+
+def bm25_query_text(
+    query: str,
+    *,
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
+) -> str:
+    """The ParadeDB ``paradedb.parse`` query text for OUR tokeniser terms.
+
+    Reuses :func:`or_query_terms` (and therefore the shipped identifier aliases,
+    phrases and ``_``-preserving :func:`underscore_run_terms` seam) so the BM25
+    leg sees the same terms as the tsvector leg. Terms are OR-joined; phrases
+    already carry their own quotes and are kept whole.
+    """
+    terms, _degenerate = or_query_terms(
+        query, keep_numeric=keep_numeric,
+        expansion_terms=list(expansion_terms) if expansion_terms else None,
+    )
+
+    def _quote(term: str) -> str:
+        if len(term) >= 2 and term.startswith('"') and term.endswith('"'):
+            return term
+        escaped = term.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+
+    parts = [_quote(t) for t in terms if t]
+    return " OR ".join(parts) if parts else query
+
+
+def pg_search_statement(
+    entity_type: str,
+    scope: Any,
+    query: str,
+    limit: int,
+    *,
+    where: Sequence[str] | None = None,
+    key_params: Sequence[Any] = (),
+    excluded_statuses: tuple | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
+    include_hit_props: bool = False,
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
+) -> tuple[str, tuple[Any, ...]] | None:
+    """The opt-in ParadeDB ``pg_search`` BM25 SELECT as ``(sql, params)``.
+
+    Tenant scope, status/kind predicates, the D10 source/document split and the
+    recency/id tie order are the SAME contracts as :func:`text_statement`. The
+    query side carries our tokeniser terms (identifier aliases, phrases and
+    ``underscore_run_terms`` composites) through ``paradedb.parse``, and the
+    score is ParadeDB's own BM25 ``paradedb.score(t.node_key)``. The optional
+    BM25 indexes are in ``supabase/optional/pg_search_bm25_indexes.sql``.
+    """
+    mapping = LABEL_SERVED.get(entity_type)
+    if mapping is None or limit <= 0:
+        return None
+    table, key_column, _text_expr, recency, _extra = mapping
+    where, key_params = _direct_where(
+        entity_type, where=where, key_params=key_params,
+        excluded_statuses=excluded_statuses, kinds=kinds,
+        kind_concept_ids=kind_concept_ids,
+    )
+    order_tail = _order_tail(entity_type, key_column, recency)
+    detail = _hit_detail(entity_type, include_hit_props)
+    bm25_query = bm25_query_text(
+        query, keep_numeric=keep_numeric, expansion_terms=expansion_terms,
+    )
+    sql = (
+        f"SELECT {key_column} AS key, "
+        f"paradedb.score(t.node_key) AS score{detail} "
+        f"FROM public.{table} AS t "
+        f"WHERE t.org_id = %s AND t.graph_id = %s "
+        f"AND t.node_key @@@ paradedb.parse(%s::text, lenient => true) "
+    )
+    if where:
+        sql += f"AND {' AND '.join(where)} "
+    sql += f"ORDER BY score DESC, {', '.join(order_tail)} LIMIT %s"
+    return sql, (
+        scope.org_id, scope.graph_id, bm25_query,
+        *key_params, int(limit),
+    )
+
+
+def text_statement(
+    entity_type: str,
+    scope: Any,
+    query: str,
+    limit: int,
+    *,
+    where: Sequence[str] | None = None,
+    key_params: Sequence[Any] = (),
+    excluded_statuses: tuple | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
+    include_hit_props: bool = False,
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
+    engine: str | None = None,
+) -> tuple[str, tuple[Any, ...]] | None:
+    """The lexical SELECT this module runs, as ``(sql, params)`` — ONE definition.
+
+    ⛔ Named and exported for the same reason ``record_vector.knn_statement`` is:
+    the STATEMENT's shape is what the GIN index has to match, so a harness that
+    re-spells the SELECT to ``EXPLAIN`` it can only ever prove something about its
+    own spelling. ``tools/fault_in_13103.py`` plans **this** string.
+
+    ``where``/``key_params`` let a caller pass a predicate it has already built
+    (the folded-status arm's terminal-key exclusion). Omitted, the label's default
+    terminal-status predicate is built here.
+
+    ⛔ ``keep_numeric``/``expansion_terms`` ARE THE CALLER'S TOKENISER POLICY and
+    they are THREADED, never decided here. The graph leg is called with
+    ``build_or_query(query, keep_numeric=…, expansion_terms=…)``, so a record
+    read using the defaults while the graph leg used the caller's would tokenise
+    ONE query two ways — and since `#15597` the record is the leg that ANSWERS,
+    i.e. the coarse policy would be the one that ships.
+    """
+    mapping = LABEL_SERVED.get(entity_type)
+    if mapping is None:
+        return None
+    table, key_column, text_expr, recency, _extra = mapping
+    if limit <= 0:
+        return None
+    resolved_engine = lexical_engine() if engine is None else engine
+    if resolved_engine not in (ENGINE_TSVECTOR, ENGINE_PG_SEARCH):
+        raise ValueError(f"unknown lexical engine: {resolved_engine!r}")
+    if resolved_engine == ENGINE_PG_SEARCH:
+        return pg_search_statement(
+            entity_type, scope, query, limit,
+            where=where, key_params=key_params,
+            excluded_statuses=excluded_statuses, kinds=kinds,
+            kind_concept_ids=kind_concept_ids,
+            include_hit_props=include_hit_props, keep_numeric=keep_numeric,
+            expansion_terms=expansion_terms,
+        )
+    where, key_params = _direct_where(
+        entity_type, where=where, key_params=key_params,
+        excluded_statuses=excluded_statuses, kinds=kinds,
+        kind_concept_ids=kind_concept_ids,
+    )
     # ⛔ THE UNION, NOT EITHER HALF ALONE. Two tokenisers are in play and both
     # are RIGHT about different shapes, so the read asks for both:
     #
@@ -903,22 +1149,8 @@ def text_statement(
     # `created_at`, and `coalesce(key, '') DESC` on the identity. The graph leg
     # and this one must break a score tie the same way or the two orders diverge
     # at exactly the window boundary (#13103 round 3, requirement 6).
-    tail = []
-    created, updated = recency
-    if updated:
-        fallback = created or updated
-        tail.append(
-            f"CASE WHEN coalesce({updated}, '') = '' "
-            f"THEN coalesce({fallback}, '') ELSE {updated} END DESC")
-    elif created:
-        tail.append(f"coalesce({created}, '') DESC")
-    tail.append(f"coalesce({key_column}, '') DESC")
-    if entity_type in ("source", "document", "event"):
-        tail.append("t.node_key")
-    fields = _HIT_FIELDS.get(entity_type) if include_hit_props else None
-    detail = f", {', '.join(fields.values())}" if fields else ""
-    if include_hit_props and entity_type in ("object", "subject"):
-        detail = ", t.created_at"
+    tail = _order_tail(entity_type, key_column, recency)
+    detail = _hit_detail(entity_type, include_hit_props)
     if not include_hit_props:
         sql = (
             f"SELECT {key_column} AS key, {score} AS score "
@@ -986,6 +1218,7 @@ def text_search(
     timeout_ms: int | None = None,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
+    status_trace: list[dict] | None = None,
 ) -> list[tuple[str, float]]:
     """Lexical candidates from the record, best-first, in the graph leg's shape.
 
@@ -1122,6 +1355,7 @@ def text_search(
     def _build_direct_stmt(
         cur_where: list[str] | None,
         cur_key_params: Sequence[Any],
+        engine: str = ENGINE_TSVECTOR,
     ) -> tuple[str, tuple[Any, ...]] | None:
         stmt = text_statement(
             entity_type, scope, query, limit,
@@ -1132,6 +1366,7 @@ def text_search(
             include_hit_props=hit_props is not None,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,
+            engine=engine,
         )
         if stmt is None:
             return None
@@ -1158,7 +1393,8 @@ def text_search(
                         entity_type, scope, query, limit,
                         where=[*(cur_where or []), *neg_preds],
                         key_params=(*cur_key_params, *neg_params), include_hit_props=True,
-                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms,
+                        engine=engine)
                 tie = "coalesce(created_at, '') DESC, key DESC"
             elif kinds:
                 from .source_credibility import TIER_PRIORS
@@ -1168,10 +1404,73 @@ def text_search(
                     secondary = text_statement(
                         entity_type, scope, query, limit, kinds=sorted(others),
                         excluded_statuses=excluded_statuses, include_hit_props=True,
-                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms,
+                        engine=engine)
                 tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
             stmt = _combine_nominate(stmt, secondary, tie)
         return stmt
+
+    engine = lexical_engine()
+
+    def _reopen_after(cause: BaseException) -> None:
+        """Rollback/reopen through the ONE door after a fallback error.
+
+        The transaction-local statement_timeout and (when folded) the
+        REPEATABLE READ snapshot belong to the old transaction, so the fallback
+        must re-enter through `open_record` and re-read the fold.
+        """
+        nonlocal conn, cur, terminal_keys, where, key_params
+        if hasattr(conn, "rollback"):
+            conn.rollback()
+        with contextlib.suppress(Exception):
+            conn.close()
+        if timeout_ms is None:
+            conn = open_record(record_dsn, **snapshot)
+        else:
+            conn = open_record(
+                record_dsn, **snapshot,
+                statement_timeout_ms=max(
+                    1, min(int(timeout_ms), RECORD_STATEMENT_TIMEOUT_MS)))
+        cur = scope_connection(conn, scope.org_id)
+        if folded:
+            folded_props.clear()
+            fold = _rv._folded_terminal_keys(
+                conn, cur, scope, entity_type,
+                excluded_statuses,
+                folded_props=folded_props if named and hit_props is not None else None)
+            if fold is None:
+                raise RecordTextDeclined(
+                    f"the `{entity_type}` fold prefetch is over its row/event "
+                    "budget") from cause
+            terminal_keys, _available = fold
+            where = [f"{key_column} <> ALL(%s)"] if terminal_keys else None
+            key_params = (terminal_keys,) if terminal_keys else ()
+
+    def _run_tsvector() -> list:
+        """The shipped tsvector path: hardened RPC, then direct SQL on 42883."""
+        rpc_stmt = _build_rpc_stmt(terminal_keys)
+        if rpc_stmt is None:  # unreachable — LABEL_SERVED was checked above
+            return []
+        try:
+            return _search_rows(cur, *rpc_stmt)
+        except RecordTextError as rpc_err:
+            if not _is_rpc_missing_error(rpc_err):
+                raise
+            # Invariant 5 (#16614): graceful migration-skew fallback ONLY on
+            # UndefinedFunction (42883) for our lexical RPCs (older DB before
+            # `20261217010000_record_lexical_rls_search_rpc.sql` is applied).
+            # Never falls back on 42501 (missing GUC / privilege refusal).
+            _RPC_LOG.warning(
+                "record_lexical RPC unavailable for %s (migration "
+                "20261217010000_record_lexical_rls_search_rpc.sql not applied); "
+                "falling back to direct RLS table query",
+                entity_type,
+            )
+            _reopen_after(rpc_err)
+            direct_stmt = _build_direct_stmt(where, key_params)
+            if direct_stmt is None:
+                return []
+            return _search_rows(cur, *direct_stmt)
 
     try:
         cur = scope_connection(conn, scope.org_id)
@@ -1207,59 +1506,29 @@ def text_search(
             if terminal_keys:
                 where = [f"{key_column} <> ALL(%s)"]
                 key_params = (terminal_keys,)
-        rpc_stmt = _build_rpc_stmt(terminal_keys)
-        if rpc_stmt is None:  # unreachable — LABEL_SERVED was checked above
-            return []
-        try:
-            rows = _search_rows(cur, *rpc_stmt)
-        except RecordTextError as rpc_err:
-            if not _is_rpc_missing_error(rpc_err):
-                raise
-            # Invariant 5 (#16614): graceful migration-skew fallback ONLY on
-            # UndefinedFunction (42883) for our lexical RPCs (older DB before
-            # `20261217010000_record_lexical_rls_search_rpc.sql` is applied).
-            # Never falls back on 42501 (missing GUC / privilege refusal).
-            _RPC_LOG.warning(
-                "record_lexical RPC unavailable for %s (migration "
-                "20261217010000_record_lexical_rls_search_rpc.sql not applied); "
-                "falling back to direct RLS table query",
-                entity_type,
-            )
-            if hasattr(conn, "rollback"):
-                conn.rollback()
-            # ⛔ `rollback()` ends the read transaction, and with it the
-            # transaction-local `statement_timeout` and REPEATABLE READ
-            # snapshot `open_record` installed. Re-open through the ONE door
-            # so the slow direct fallback stays bounded and (when folded)
-            # still sees the fold's snapshot — reusing the stripped handle
-            # would run it unbounded outside the fold snapshot.
-            with contextlib.suppress(Exception):
-                conn.close()
-            if timeout_ms is None:
-                conn = open_record(record_dsn, **snapshot)
-            else:
-                conn = open_record(
-                    record_dsn, **snapshot,
-                    statement_timeout_ms=max(
-                        1, min(int(timeout_ms), RECORD_STATEMENT_TIMEOUT_MS)))
-            cur = scope_connection(conn, scope.org_id)
-            if folded:
-                folded_props.clear()
-                fold = _rv._folded_terminal_keys(
-                    conn, cur, scope, entity_type,
-                    excluded_statuses,
-                    folded_props=folded_props if named and hit_props is not None else None)
-                if fold is None:
-                    raise RecordTextDeclined(
-                        f"the `{entity_type}` fold prefetch is over its row/event "
-                        "budget") from rpc_err
-                terminal_keys, _available = fold
-                where = [f"{key_column} <> ALL(%s)"] if terminal_keys else None
-                key_params = (terminal_keys,) if terminal_keys else ()
-            direct_stmt = _build_direct_stmt(where, key_params)
-            if direct_stmt is None:
-                return []
-            rows = _search_rows(cur, *direct_stmt)
+        if engine == ENGINE_PG_SEARCH:
+            try:
+                pg_stmt = _build_direct_stmt(where, key_params, engine=ENGINE_PG_SEARCH)
+                if pg_stmt is None:
+                    return []
+                rows = _search_rows(cur, *pg_stmt)
+            except RecordTextError as pg_err:
+                if not _is_pg_search_unavailable_error(pg_err):
+                    raise
+                # #14000 / #2952: pg_search unavailable (extension/index/
+                # operator/function missing) falls back to tsvector and DECLARES
+                # it on the leg trace — never silently pretends BM25 ran.
+                _RPC_LOG.warning(
+                    "record_lexical pg_search unavailable for %s (%s); falling "
+                    "back to tsvector",
+                    entity_type, type(pg_err.__cause__ or pg_err).__name__,
+                )
+                if status_trace is not None:
+                    status_trace.append(_pg_search_fallback_entry())
+                _reopen_after(pg_err)
+                rows = _run_tsvector()
+        else:
+            rows = _run_tsvector()
     finally:
         # a failed close is not a read failure
         with contextlib.suppress(Exception):
@@ -1292,6 +1561,7 @@ def searcher(
     kind_concept_ids: Sequence[str] | None = None,
     hit_props: dict[str, dict] | None = None,
     nominate_resident_tiers: bool = False,
+    status_trace: list[dict] | None = None,
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
@@ -1316,6 +1586,7 @@ def searcher(
     scope = _resolve_scope(carried)
     if scope is None:
         return None
+    trace_sink: list[dict] = status_trace if status_trace is not None else []
 
     def _search(
         entity_type: str, query: str, limit: int,
@@ -1336,6 +1607,12 @@ def searcher(
             timeout_ms=timeout_ms,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,
+            status_trace=trace_sink,
         )
 
+    # #14000: search_engine.run_fts_query drains entries appended here into the
+    # caller's leg_trace, so a pg_search fallback is declared even when the
+    # searcher was built without an explicit sink.
+    _search.status_trace = trace_sink  # type: ignore[attr-defined]
+    _search._trace_consumed = 0  # type: ignore[attr-defined]
     return _search

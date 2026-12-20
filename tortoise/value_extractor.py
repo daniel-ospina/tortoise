@@ -372,15 +372,15 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     is gated" (#5339 review).** Reachable paths still fall back to the
     UNGATED union, deliberately:
 
-    * the SDK v2 extraction master: ``TortoiseSDK._commit_session_v2`` calls
-      ``extract_session_v2`` without a ``master``, so S1/S2/S4 and the S5
-      write gate fall through to ``build_master_list()`` (the union) while
-      the classify-later index in the same call IS gated (#5202);
+    * both SDK v2 doors (``TortoiseSDK._capture_session`` and
+      ``TortoiseSDK._commit_session_v2``) now compile and pass
+      ``build_master_list(self)``, failing open with a receipt warning only on
+      a resolver outage (matching ``hosted_api._capture_session_impl``);
     * ``extract_session_v2``'s classifier-construction ``except`` sets
       ``classify_later = False`` and continues on the master it was HANDED —
-      the ungated union when the caller passed none (the SDK v2 path), the
-      caller's gated tenant master otherwise — so the FAIL-OPEN belongs to
-      the no-master caller, not to the ``except``;
+      the ungated union only when a direct caller passes ``master=None``, the
+      caller's gated master otherwise — so any FAIL-OPEN belongs to a
+      no-master caller or resolver warning, not to the ``except``;
     * ``hosted_api._capture_session_impl`` catches a ``build_master_list``
       failure and proceeds with the default vocabulary.
 

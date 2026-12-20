@@ -1400,7 +1400,7 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                             out=None, kinds=None, kind_concept_ids=None,
-                            hit_props=None):
+                            hit_props=None, status_trace=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1556,7 +1556,8 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms, kinds=kinds,
                           kind_concept_ids=kind_concept_ids,
-                          hit_props=hit_props, nominate_resident_tiers=True)
+                          hit_props=hit_props, nominate_resident_tiers=True,
+                          status_trace=status_trace)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
             reader.residency_source = declared_by
@@ -26088,7 +26089,10 @@ class TortoiseSDK:
         """v2 path: S1→S5 via extractor_v2.extract_session_v2 → Layer-1-
         validated payload → POST. Errors are surfaced (ok=False) with the
         payload for inspection — never a silent partial write."""
-        from tortoise.extractor_v2 import extract_session_v2  # noqa: I001
+        from tortoise.extractor_v2 import (  # noqa: I001
+            build_master_list,
+            extract_session_v2,
+        )
         from tortoise.commit_schema import compile_vocab, validate_payload_dict
         from datetime import datetime, timezone
         model = extractor_model or _default_byok_model()
@@ -26110,10 +26114,26 @@ class TortoiseSDK:
         # (#4897's lesson). The rules are linear, so scanning the whole turn is
         # the cheap and correct choice; ``_extract_session_v2`` (the private
         # sibling) already scans uncapped.
+        # #14910/#5163: the extractor prompt must use the SAME graph-gated
+        # vocabulary the Layer-1 gate below validates against, so a configured
+        # graph is never offered kinds its write gate will refuse. Fail-open on
+        # the vocabulary read (the Layer-1 gate still fails closed on a
+        # resolver outage); the degradation is surfaced in the warnings.
+        _master = None
+        _master_warning = None
+        try:
+            _master = build_master_list(self)
+        except Exception as e:  # noqa: BLE001, RUF100
+            _logger.warning(
+                "commit_session_v2: graph pack vocabulary unavailable — "
+                "extraction uses the default vocabulary: %s", e, exc_info=True)
+            _master_warning = (
+                "pack vocabulary unavailable — extraction used the default "
+                f"vocabulary: {type(e).__name__}: {e}")
         out = extract_session_v2(
             model, _redact_turn_contents(conversation)[0],
             sdk=self, session_id=session_id, chunk_size=chunk_size,
-            session_date=session_date)
+            session_date=session_date, master=_master)
         # ⚠️ A `MERGE` verdict decided HERE has no applier on this path: only
         # ``_extract_session_v2`` reads ``out["merges"]`` (the ``merges = out.get("merges")``
         # line below its extraction call) and executes ``apply_merge_union``. This
@@ -26166,12 +26186,15 @@ class TortoiseSDK:
                             l1_errors.append(f"Layer-1 {field}: {r}")
         if l1_errors:
             errors = l1_errors + errors
+        _warnings_out = list(out.get("warnings", []) or [])
+        if _master_warning:
+            _warnings_out.append(_master_warning)
         result = {
             "session_id": session_id,
             "ok": not errors and payload is not None,
             "errors": errors,
             "payload": payload,
-            "warnings": out.get("warnings", []),
+            "warnings": _warnings_out,
             "minted_kinds": out.get("minted_kinds", []),
             "chain_notes": out.get("chain_notes", []),
             "link_before_create": out.get("link_before_create", []),
@@ -26875,6 +26898,7 @@ class TortoiseSDK:
         # existing session_id is a NO-OP replay (extraction_mode "replayed",
         # 0 new non-episodic nodes), byte-parity with hosted_api's replay
         # branch (meta mode "replayed" + the additive warning).
+        _master_warning = None
         if no_provider:
             # #3892 (owner ruling): no provider key — the capture is still a
             # capture. The Session MERGE + the mechanical turn loop above
@@ -26937,8 +26961,28 @@ class TortoiseSDK:
             extracted, meta = self._extract_session_llm(
                 extraction, session_id, now)
         else:
+            # #14910/#5163: the prompt and the write gate must agree on WHAT
+            # THIS GRAPH CAN HOLD. The hosted lane already passes the graph-gated
+            # master; this lane passed None, so the extractor compiled the
+            # catalog UNION — offering every pack's kinds on a graph that has
+            # explicitly selected an empty or narrower pack set, and the write
+            # gate then refused those entities (`UnapprovedKindNamespace`).
+            # Fail-open on the vocabulary read (never lose a capture), loud in
+            # the receipt's warnings.
+            _master_warning = None
+            _master = None
+            try:
+                from tortoise.extractor_v2 import build_master_list
+                _master = build_master_list(self)
+            except Exception as e:  # noqa: BLE001, RUF100
+                _logger.warning(
+                    "capture: graph pack vocabulary unavailable — extraction "
+                    "uses the default vocabulary: %s", e, exc_info=True)
+                _master_warning = (
+                    "pack vocabulary unavailable — capture used the default "
+                    f"vocabulary: {type(e).__name__}: {e}")
             extracted, meta = self._extract_session_v2(
-                extraction, session_id, now,
+                extraction, session_id, now, master=_master,
                 # #15700 Rung 0: threaded, and OFF by default — see the
                 # `document_fingerprint` paragraph on `_extract_session_v2`.
                 document_fingerprint=document_fingerprint)
@@ -26946,6 +26990,8 @@ class TortoiseSDK:
         # P1 #1529: the fail-closed assembly consumes the shared contract.
         extraction_errors = list(meta.get("errors") or [])
         extraction_warnings = list(meta.get("warnings") or [])
+        if _master_warning:
+            extraction_warnings.append(_master_warning)
         # #8501: the mint/materialize half now runs BEFORE extraction, so its
         # additive warnings are collected separately and folded into the same
         # fail-closed surface (never a silent drop).
@@ -28152,11 +28198,12 @@ class TortoiseSDK:
         TORTOISE_SESSION_LLM_MOCK=1 offline seam (hosted e2e runs the seam
         with provider keys scrubbed, #1468).
 
-        #2031: ``master`` is the optional pre-compiled master list — the
-        hosted capture passes the tenant-scoped master
-        (``build_master_list(sdk)`` — the tenant-scoped SDK) so tenant pack kinds reach the
-        prompts and write gates; None → the default master (self-host
-        unchanged, byte-identical).
+        #2031/#14910: ``master`` is the optional pre-compiled master list —
+        both the hosted capture and the SDK v2 doors (``_capture_session`` and
+        ``_commit_session_v2``) pass the graph-gated master
+        (``build_master_list(self)``) so only active pack kinds reach the
+        prompts and write gates; ``master=None`` keeps the ungated default
+        master for direct callers and unconfigured graphs.
 
         #14936: ``extract_mode`` / ``piece_chars`` are the DOCUMENT front, threaded
         straight through to ``extract_session_v2`` — ``"session"`` (the default)
@@ -49583,7 +49630,27 @@ class TortoiseSDK:
                                 _merged_labels[_veid] = _menu_lbl[_veid]
                         _scenario_overlay["nodes"] = _merged_nodes
                         _scenario_overlay["labels"] = _merged_labels
-            scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
+            # #16990: resolve freshly sourced Points' tier priors in memory;
+            # persist=False keeps the scenario arm strictly read-only. Probe
+            # first so a decision with no sourced evidence pays one read only.
+            _need_inherit = proj.g.ro_query(
+                "MATCH (n:Point) WHERE n.id IN $ids "
+                "AND (n.is_operator IS NULL OR n.is_operator = false) "
+                "AND (n.baseline_set IS NULL OR n.baseline_set <> true "
+                "     OR n.ep_alpha IS NULL OR n.ep_beta IS NULL "
+                "     OR (n.baseline_source = 'inherited-from-source' "
+                "         AND n.inherited_at IS NULL)) "
+                "MATCH (n)-[:extractedFrom]->(:Source) "
+                "RETURN DISTINCT n.id",
+                params={"ids": interior},
+            ).result_set
+            _inherited_priors = (
+                self._apply_source_inheritance(
+                    point_ids=[r[0] for r in _need_inherit], persist=False)
+                if _need_inherit else {})
+            scenario = self._get_ep().scenario(
+                interior, _overlay=_scenario_overlay,
+                _evidence=_inherited_priors)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}
         ep_version = scenario_basis.get("ep_version")
@@ -55428,6 +55495,25 @@ class TortoiseSDK:
         if require_calibration is None:
             require_calibration = _ep_require_calibration_default()
         if require_calibration:
+            # #16990: freshly sourced Points have no baseline until inheritance
+            # runs; resolve it for THIS claim before the calibration gate so a
+            # source-backed read sees its registered tier prior, while unsourced
+            # or untiered claims still fail closed. INSIDE the gate: the
+            # `require_calibration=False` opt-out (#7478 degenerate case) is a
+            # topology-only read, and it never asked for calibration — the
+            # inheritance call persists a baseline, so it must not run there.
+            proj = self._get_proj()
+            _needs_inherit = proj.g.ro_query(
+                "MATCH (n:Point {id:$id})-[:extractedFrom]->(:Source) "
+                "WHERE (n.baseline_set IS NULL OR n.baseline_set <> true "
+                "       OR n.ep_alpha IS NULL OR n.ep_beta IS NULL "
+                "       OR (n.baseline_source = 'inherited-from-source' "
+                "           AND n.inherited_at IS NULL)) "
+                "RETURN count(n)",
+                params={"id": claim_id},
+            ).result_set
+            if _needs_inherit and _needs_inherit[0][0]:
+                self._apply_source_inheritance(point_ids=[claim_id])
             # #7739: the read itself consumes exactly ONE claim —
             # ``ep.compute_confidence`` just reads that node's params — so the
             # gate is scoped to the claim. Scoping it to the claim's NEIGHBOUR
@@ -55458,7 +55544,9 @@ class TortoiseSDK:
         return view
 
     def _apply_source_inheritance(self, recency_decay: float | None = None,
-                                   recompute_interval: float | None = None):
+                                   recompute_interval: float | None = None,
+                                   *, point_ids: set[str] | list[str] | None = None,
+                                   persist: bool = True) -> dict[str, tuple[float, float]]:
         """Apply source credibility (tier → Beta prior) to Points via extractedFrom.
 
         Issue #398 — log-scale multi-source aggregation (replaces
@@ -55552,7 +55640,21 @@ class TortoiseSDK:
           - Assessment points (pointKind='assessment') are excluded — they are
             evidence ABOUT sources, not extracted FROM them.
 
-        ep.py is untouched (additive-only — another issue owns EP propagation).
+        Two READ-ONLY levers (#16990), both additive to the write path above:
+
+          - ``point_ids`` scopes all three arms (row query, revert pass, write
+            loop) to the named ``:Point`` ids, so a per-claim caller pays for
+            one claim instead of a graph scan. ``None`` keeps the whole-graph
+            sweep.
+          - ``persist=False`` is a DRY RUN: every derived prior is returned in
+            the ``{point_id: (alpha, beta)}`` map instead of written (no
+            ``_set_point_baseline``, no ``inherited_at`` refresh) and the revert
+            pass is skipped, so nothing in the call mutates the graph. The
+            freeze guard, epsilon guard and ``inherited_at`` time gate are the
+            same ones the write path uses, so a dry run derives the priors a
+            persisting run would. ``tortoise/ep.py``'s non-persisting
+            ``scenario()`` arm takes that map as its ``_evidence`` argument.
+            ``persist=True`` (the default) returns an empty map.
         """
         import os  # noqa: I001
         from datetime import datetime, timezone
@@ -55576,30 +55678,19 @@ class TortoiseSDK:
             recompute_interval = float(
                 os.environ.get("TORTOISE_EP_REINHERIT_INTERVAL", "3600")
             )
+        target_ids = None
+        if point_ids is not None:
+            target_ids = [pid for pid in point_ids if pid is not None]
+            if not target_ids:
+                return {}
+        derived: dict[str, tuple[float, float]] = {}
         proj = self._get_proj()
         now = datetime.now(timezone.utc)  # noqa: UP017
         from collections import defaultdict
-        # Per-source assessment factors (latest per (url, assessor), outdated
-        # filtered, reputation snapshotted at write). Batched — one query.
-        factor_by_source: dict[str, float] = {}
-        arows = proj.g.query(
-            "MATCH (p:Point {pointKind:'assessment'}) "
-            "WHERE (p.outdated IS NULL OR p.outdated = false) "
-            "RETURN p.targetSource, p.assessor, p.score, "
-            "coalesce(p.assessorReputation, 0.5), p.createdAt "
-            "ORDER BY p.createdAt",
-            params={},
-        ).result_set
-        latest_by_source: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
-        for tsrc, assessor, score, rep, _created in arows:
-            if not tsrc:
-                continue
-            try:
-                latest_by_source[tsrc][assessor] = (float(rep), float(score))
-            except (TypeError, ValueError):
-                continue
-        for tsrc, by_assessor in latest_by_source.items():
-            factor_by_source[tsrc] = assessment_factor(by_assessor.values())
+
+        def _read(cypher: str, params: dict):
+            q = proj.g.query if persist else proj.g.ro_query
+            return q(cypher, params=params).result_set
 
         # The query is BROADENED to every sourced point, not only the
         # inherit-eligible ones: a `set-by-author` authored-assertion baseline
@@ -55623,13 +55714,53 @@ class TortoiseSDK:
             "AND (s.credibilityTier IS NOT NULL OR s.sourceKind IS NOT NULL "
             "OR s.kindConceptId IS NOT NULL) "
         )
-        rows = proj.g.query(
+        row_params: dict[str, Any] = {}
+        if target_ids is not None:
+            where += "AND n.id IN $point_ids "
+            row_params["point_ids"] = target_ids
+        rows = _read(
             f"MATCH (n:Point)-[:extractedFrom]->(s:Source) {where} "
             "RETURN n.id, s.url, s.credibilityTier, s.sourceKind, "
             "s.sourceDate, s.ingestedAt, n.baseline_source, n.inherited_at, "
             "s.canonicalUrl, n.credibility, s.kindConceptId",
-            params={},
-        ).result_set
+            row_params,
+        )
+
+        # Per-source assessment factors (latest per (url, assessor), outdated
+        # filtered, reputation snapshotted at write). Batched — one query.
+        factor_by_source: dict[str, float] = {}
+        arows = []
+        if target_ids is None:
+            arows = _read(
+                "MATCH (p:Point {pointKind:'assessment'}) "
+                "WHERE (p.outdated IS NULL OR p.outdated = false) "
+                "RETURN p.targetSource, p.assessor, p.score, "
+                "coalesce(p.assessorReputation, 0.5), p.createdAt "
+                "ORDER BY p.createdAt",
+                {},
+            )
+        else:
+            _urls = sorted({r[1] for r in rows if r[1]})
+            if _urls:
+                arows = _read(
+                    "MATCH (p:Point {pointKind:'assessment'}) "
+                    "WHERE (p.outdated IS NULL OR p.outdated = false) "
+                    "AND p.targetSource IN $urls "
+                    "RETURN p.targetSource, p.assessor, p.score, "
+                    "coalesce(p.assessorReputation, 0.5), p.createdAt "
+                    "ORDER BY p.createdAt",
+                    {"urls": _urls},
+                )
+        latest_by_source: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
+        for tsrc, assessor, score, rep, _created in arows:
+            if not tsrc:
+                continue
+            try:
+                latest_by_source[tsrc][assessor] = (float(rep), float(score))
+            except (TypeError, ValueError):
+                continue
+        for tsrc, by_assessor in latest_by_source.items():
+            factor_by_source[tsrc] = assessment_factor(by_assessor.values())
 
         # Collect per-point source evidence, COLLAPSED BY SOURCE IDENTITY (#5543).
         #
@@ -55770,10 +55901,10 @@ class TortoiseSDK:
         agent_originated: set[str] = set()
         weak_bodies: dict[str, int] = defaultdict(int)
         if session_sources:
-            ref_rows = proj.g.query(
+            ref_rows = _read(
                 "MATCH (s:Source)-[:references]->(o:Source) RETURN s.url, o.url",
-                params={},
-            ).result_set
+                {},
+            )
             referenced: dict[str, set] = defaultdict(set)
             for s_url, o_url in ref_rows:
                 if s_url and o_url:
@@ -55785,11 +55916,11 @@ class TortoiseSDK:
             # NEUTRAL (untiered) source was misread as ORIGINATING. This query
             # is scoped to the session-bearing points, so it adds no row for
             # any other point.
-            attached_rows = proj.g.query(
+            attached_rows = _read(
                 "MATCH (n:Point)-[:extractedFrom]->(s:Source) "
                 "WHERE n.id IN $ids RETURN n.id, s.url",
-                params={"ids": sorted({pid for pid, _ in session_sources})},
-            ).result_set
+                {"ids": sorted({pid for pid, _ in session_sources})},
+            )
             attached_by_point: dict[str, set] = defaultdict(set)
             for _pid, _url in attached_rows:
                 if _url:
@@ -55813,15 +55944,21 @@ class TortoiseSDK:
             sourced_ids = set(point_sources)
         else:
             sourced_ids = set()
-        revert_rows = proj.g.query(
-            "MATCH (n:Point) WHERE n.baseline_source = 'inherited-from-source' "
+        revert_where = (
+            "WHERE n.baseline_source = 'inherited-from-source' "
             "AND (n.pointKind IS NULL OR n.pointKind <> 'assessment') "
             # #398: a label-bearing Point is never reverted to neutral — its
             # authored assertion is itself a source, so it always keeps a prior.
             "AND n.credibility IS NULL "
-            "RETURN n.id, n.inherited_at",
-            params={},
-        ).result_set
+        )
+        revert_params: dict[str, Any] = {}
+        if target_ids is not None:
+            revert_where += "AND n.id IN $point_ids "
+            revert_params["point_ids"] = target_ids
+        revert_rows = _read(
+            f"MATCH (n:Point) {revert_where}RETURN n.id, n.inherited_at",
+            revert_params,
+        )
         for pid, inherited_at in revert_rows:
             if pid in sourced_ids:
                 continue
@@ -55836,6 +55973,9 @@ class TortoiseSDK:
                     age = recompute_interval + 1
                 if age < recompute_interval:
                     continue  # within interval and not dirty-marked → keep
+            if not persist:
+                derived[pid] = (1.0, 1.0)
+                continue
             reverted = proj.g.query(
                 "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
                 "n.baseline_set, n.baseline_source, n.inherited_at, "
@@ -55887,13 +56027,13 @@ class TortoiseSDK:
         for pid in set(point_sources) | set(point_extra_support) | set(author_word):
             sources = point_sources.get(pid, [])
             # Fetch the point's current baseline marker state
-            row = proj.g.query(
+            row = _read(
                 "MATCH (n:Point {id:$id}) RETURN n.baseline_source, n.inherited_at, "
                 "coalesce(n.ep_alpha, 1.0), coalesce(n.ep_beta, 1.0), "
                 "coalesce(n.baseline_set, false), "
                 "coalesce(n.baseline_system_default, false)",
-                params={"id": pid},
-            ).result_set
+                {"id": pid},
+            )
             # #9262: an id this loop CANNOT resolve is not a point to derive a
             # baseline for, so skip it rather than call the writer with it.
             # ``MATCH (n:Point {id:$id})`` is the same labelled equality
@@ -56039,12 +56179,20 @@ class TortoiseSDK:
             # Epsilon guard: skip identical rewrites (no dirty churn).
             if is_inherited and abs(alpha - cur_a) < 1e-9 * max(1.0, abs(alpha)) \
                     and abs(beta - cur_b) < 1e-9 * max(1.0, abs(beta)):
-                # Refresh the gate stamp so dirty points settle after one pass.
-                self._touch_inherited_at(pid, now)
+                if persist:
+                    # Refresh the gate stamp so dirty points settle after one pass.
+                    self._touch_inherited_at(pid, now)
+                else:
+                    derived[pid] = (alpha, beta)
                 continue
 
-            self._set_point_baseline(pid, alpha, beta, source=BASELINE_SOURCE_INHERITED)
-            self._touch_inherited_at(pid, now)
+            if persist:
+                self._set_point_baseline(
+                    pid, alpha, beta, source=BASELINE_SOURCE_INHERITED)
+                self._touch_inherited_at(pid, now)
+            else:
+                derived[pid] = (alpha, beta)
+        return derived
 
     def _touch_inherited_at(self, point_id: str, now) -> None:
         """Stamp the per-point inheritance gate timestamp (graph-persisted)."""
@@ -62325,6 +62473,10 @@ class TortoiseSDK:
         # not a verdict (#15546 review). Hoisted above the call so the sink is in
         # scope where the trace entry is written, below.
         _text_route: dict = {}
+        # #14000: declared lexical-engine fallbacks (pg_search -> tsvector) are
+        # recorded by the record searcher on this request-local sink and merged
+        # into status_trace below so a fallback is named, never silent (#2952).
+        _text_status_trace: list[dict] = []
         # Request-local to this one searcher. Read only after a successful
         # record result, never when the worker timed out and may still run.
         _text_props: dict[str, dict] = {}
@@ -62332,7 +62484,7 @@ class TortoiseSDK:
             self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
             kinds=tuple(expanded_kinds or ()),
             kind_concept_ids=tuple(_filter_kcids or ()),
-            hit_props=_text_props)
+            hit_props=_text_props, status_trace=_text_status_trace)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even
@@ -62492,6 +62644,8 @@ class TortoiseSDK:
             # covers it.
             pg_text=_pg_text,
         )
+        # `run_fts_query` drains `_text_status_trace` into `status_trace`
+        # through the searcher's status_trace sink (#14000).
         # Only a completed text leg owns a stable snapshot. Other legs can
         # supply cold IDs too, even when the graph still serves the text leg.
         # The outer leg can also time out. Its late reply cannot change

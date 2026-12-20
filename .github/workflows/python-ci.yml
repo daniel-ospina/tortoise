@@ -5251,6 +5251,7 @@ jobs:
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
             tests/test_16614_lexical_rls_rpc.py \
+            tests/test_14000_postgres_bm25.py \
             tests/test_16656_lifecycle_events_rls_rpc.py \
             tests/test_7879_record_chain.py \
             tests/test_9318_journal_collision.py \

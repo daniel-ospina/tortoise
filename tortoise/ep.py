@@ -4252,7 +4252,8 @@ class TortoiseEP:
 
     def scenario(self, scope, *, max_iter: int | None = None,
                  tol: float | None = None, seed: int = 0,
-                 _overlay: dict | None = None) -> dict:
+                 _overlay: dict | None = None,
+                 _evidence: dict[str, tuple[float, float]] | None = None) -> dict:
         """Compute EP over a caller-supplied scope WITHOUT persisting anything.
 
         #15147 S8 — the non-persisting calculation arm. Computes the posterior
@@ -4284,6 +4285,13 @@ class TortoiseEP:
                 ordinary ``run()`` after a scenario therefore draws the same
                 shuffle sequence it would have drawn before this arm existed.
                 A fixed default keeps a scenario reproducible from its record.
+            _evidence: caller-supplied Beta priors ``{node_id: (alpha, beta)}``
+                merged OVER this engine's own evidence map for THIS call only
+                (the map is copied, so neither map is mutated and no sibling
+                engine sees the merge). For a caller that derived a prior in
+                memory and must NOT persist it — e.g. ``_rank_options`` handing
+                freshly sourced Points' tier priors to this non-persisting arm
+                (#16990). Like every other input to this arm it writes nothing.
 
         Returns:
             A result dict: ``scope`` (the requested ids this call ANSWERED
@@ -4388,11 +4396,12 @@ class TortoiseEP:
         # or the two arms disagree about the same node. A DICT COPY, for the same
         # reason `run()` copies: `__init__` only stores it, so nothing is
         # written, and no later mutation of this engine's map can reach a sibling.
+        scenario_evidence = {**dict(self._evidence), **(_evidence or {})}
         work = TortoiseEP(
             self.proj, damping=self.damping, n_quad=self.n_quad,
             max_iter=run_max_iter,
             tol=run_tol,
-            evidence=dict(self._evidence), emit=None,
+            evidence=scenario_evidence, emit=None,
         )
         if _overlay is None:
             _provider = getattr(self, "_record_overlay_provider", None)

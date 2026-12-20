@@ -3533,6 +3533,18 @@ def run_fts_query(
     _reserve_graph = pg_text is not None and graph_fts_enabled()
     _started = time.monotonic() if pg_text is not None else 0.0
 
+    def _drain_pg_text_trace() -> None:
+        """#14000: move record-leg fallback entries into the caller's trace."""
+        sink = getattr(pg_text, "status_trace", None)
+        if not isinstance(sink, list):
+            return
+        consumed = getattr(pg_text, "_trace_consumed", 0)
+        new = sink[consumed:]
+        with contextlib.suppress(Exception):
+            pg_text._trace_consumed = len(sink)  # type: ignore[attr-defined]
+        if new and leg_trace is not None and leg_trace is not sink:
+            leg_trace.extend(new)
+
     def _record_primary() -> list[tuple[str, float]] | None:
         """The RECORD's lexical page, or ``None`` when it could not answer.
 
@@ -3577,7 +3589,9 @@ def run_fts_query(
             if rows and verify is not None:
                 verifying = True
                 rows = verify(rows, remaining_read_ms(_started, timeout_ms))
+            _drain_pg_text_trace()
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
+            _drain_pg_text_trace()
             logger.info(
                 "record lexical leg did not answer (%s) — falling back to "
                 "the graph", scrub_error_for_log(e, query))
