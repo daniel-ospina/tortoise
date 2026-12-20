@@ -1633,7 +1633,9 @@ def test_the_write_failure_record_states_what_actually_remains_on_disk(tmp_path,
     meta_path = _meta_path(tmp_path, "sess-fail-meta")
 
     def fail_meta(path, text):
-        if Path(path) == meta_path:
+        # Phase 1 writes the intent meta BEFORE the log replace; the arm under
+        # test is the LATER meta write failing after the log replace landed.
+        if Path(path) == meta_path and log.read_text(encoding="utf-8") != old:
             raise OSError(28, "No space left on device", str(path))
         return real_atomic(path, text)
 

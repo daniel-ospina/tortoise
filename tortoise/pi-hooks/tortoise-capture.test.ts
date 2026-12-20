@@ -11681,3 +11681,38 @@ test("#16627 review: a legacy 409 marker survives a Phase-1 replacement crash", 
   assert.equal(res.terminal, 1);
   assert.equal(calls.length, 0);
 });
+
+test("#16627 review: a torn-log repair keeps the delivered stamp and does not re-POST", async () => {
+  // #3516 §B: the torn-log repair is where the stored log intentionally
+  // disagrees with the filed digest; the re-snapshot restores the identical
+  // turns, so the filed marker and its delivered stamp must carry.
+  const spool = tmpSpool();
+  const sid = "torn-stamp-carry";
+  const turns = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "hello" },
+  ];
+  const snap = {
+    sessionId: sid,
+    turns,
+    source: "t",
+    machineId: "m",
+    clientCapturedAt: 1700000010,
+    clientCapturedAtSource: "cli_observed",
+  };
+  writeSpoolEntry(spool, snap);
+  const server = recordingServer();
+  await flushSpool(TEST_CFG, { dir: spool, fetchImpl: server.fetchImpl, now: 1 });
+  assert.equal(server.posts(), 1);
+  assert.equal(readSpoolEntry(spool, sid)?.filed_stamp, 1700000010);
+
+  const log = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  const text = readFileSync(log, "utf8");
+  writeFileSync(log, text.slice(0, Math.max(1, Math.floor(text.length * 0.6))), "utf8");
+  writeSpoolEntry(spool, snap);
+
+  const after = readSpoolEntry(spool, sid)!;
+  assert.equal(after.filed_stamp, 1700000010, "the rewrite dropped the delivered stamp");
+  await flushSpool(TEST_CFG, { dir: spool, fetchImpl: server.fetchImpl, now: 10 ** 12 });
+  assert.equal(server.posts(), 1, "an already-filed entry was re-POSTed");
+});
