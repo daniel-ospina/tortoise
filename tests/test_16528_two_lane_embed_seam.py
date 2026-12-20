@@ -2086,13 +2086,25 @@ def test_encode_read_texts_runs_external_backing_inline_with_guard(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "row",
-    ["ab", {"x": 1.0}, [True, 1.0], [float("nan")], [float("inf")],
-     [1.0, float("-inf")]],
+    ("row", "match"),
+    [
+        ("ab", "not a list"),
+        ({"x": 1.0}, "not a list"),
+        ((1.0, 2.0), "not a list"),
+        ({1: 2.0}, "not a list"),
+        ([True, 1.0], None),
+        ([float("nan")], None),
+        ([float("inf")], None),
+        ([1.0, float("-inf")], None),
+    ],
 )
-def test_external_vector_rejects_malformed_rows(row):
-    with pytest.raises(ValueError):
-        embed_seam._external_vector(row, 0, "vectors")
+def test_external_vector_rejects_malformed_rows(row, match):
+    if match is None:
+        with pytest.raises(ValueError):
+            embed_seam._external_vector(row, 0, "vectors")
+    else:
+        with pytest.raises(ValueError, match=match):
+            embed_seam._external_vector(row, 0, "vectors")
 
 
 def test_external_rows_rejects_jagged_widths():
@@ -2110,9 +2122,7 @@ def test_construct_write_external_uses_write_levers_with_query_fallback(
     assert write.url() == "http://query.test/embed"
     assert write._format() == "openai"
     assert write._pooling() == "mean"
-    assert write._value(
-        embed_seam.ENV_WRITE_EXTERNAL_MODEL,
-        embed_seam.ENV_EXTERNAL_MODEL) == "query-model"
+    assert write.describe()["model"] == "query-model"
 
     monkeypatch.setenv(
         embed_seam.ENV_WRITE_EXTERNAL_URL, "http://write.test/embed")
@@ -2122,9 +2132,7 @@ def test_construct_write_external_uses_write_levers_with_query_fallback(
     assert write.url() == "http://write.test/embed"
     assert write._format() == "cloudflare"
     assert write._pooling() == "none"
-    assert write._value(
-        embed_seam.ENV_WRITE_EXTERNAL_MODEL,
-        embed_seam.ENV_EXTERNAL_MODEL) == "write-model"
+    assert write.describe()["model"] == "write-model"
 
 
 def test_external_backing_cloudflare_sanitizes_empty_and_oversized_texts(

@@ -230,6 +230,7 @@ class _DefaultEncoder:
         global _TFIDF
         from tortoise import embed_seam
 
+        self._last_vectorizer = None
         if self._force_degraded:
             pass
         elif embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
