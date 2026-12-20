@@ -75,9 +75,32 @@ export const BUCKET_LABELS = Object.freeze({
   other: 'Item',
 })
 
-export function formatEntityBucketLabel(bucket) {
+const GENERIC_KIND_TOKENS = new Set([
+  'object', 'subject', 'event', 'point', 'entity', 'source', 'staging',
+])
+
+function humanizeKindLabel(kind) {
+  const raw = String(kind ?? '').trim()
+  if (!raw) return ''
+  const tail = raw.split(':').pop().trim()
+  if (!tail || GENERIC_KIND_TOKENS.has(tail.toLowerCase())) return ''
+  const words = tail
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+  if (!words || GENERIC_KIND_TOKENS.has(words)) return ''
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
+}
+
+export function formatEntityBucketLabel(bucket, kind = '') {
   const key = String(bucket || '').trim()
-  return BUCKET_LABELS[key] || BUCKET_LABELS.other
+  if (key === 'products' || key === 'segments' || key === 'pain_points' || key === 'features') {
+    return BUCKET_LABELS[key]
+  }
+  return humanizeKindLabel(kind) || BUCKET_LABELS.other
 }
 
 export function formatSeedSummary(counts = {}) {
@@ -85,8 +108,12 @@ export function formatSeedSummary(counts = {}) {
   const segments = Number(counts.segments) || 0
   const painPoints = Number(counts.pain_points) || 0
   const features = Number(counts.features) || 0
+  const other = Number(counts.other) || 0
   const total = products + segments + painPoints + features
   if (!total) {
+    if (other > 0) {
+      return `We mapped ${pluralize(other, 'item')} from your site. Looks right?`
+    }
     return 'We read your site but could not map products, customer segments, pain points, or features yet. You can continue and add them by hand.'
   }
   return `We mapped ${pluralize(products, 'product')}, ${pluralize(segments, 'customer segment')}, ${pluralize(painPoints, 'pain point')}, and ${pluralize(features, 'feature')} from your site. Looks right?`
