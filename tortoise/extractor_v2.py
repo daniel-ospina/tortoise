@@ -12134,8 +12134,6 @@ _TEMPORAL_FRAME_NOUNS = (
 _AS_FRAME_PREPOSITIONS = ("of", "at", "per")
 _AS_FRAME_RE = re.compile(
     r"\bas\s+(?=(?:" + "|".join(_AS_FRAME_PREPOSITIONS) + r")\b)")
-_FROM_TEMPORAL_FRAME_RE = re.compile(
-    r"\bfrom\s+(?=the\s+(?:start|beginning|end)\b)")
 _FOR_TEMPORAL_FRAME_RE = re.compile(
     r"\bfor\s+(?=the\s+(?:" + "|".join(_TEMPORAL_FRAME_NOUNS) + r")\b"
     # Only a true trailing frame is neutralised: a clause head after the
@@ -12156,7 +12154,6 @@ def _clause_connectives(content: str) -> str:
     """
     text = _canonicalise_coordinations(_norm(content))
     text = _AS_FRAME_RE.sub("zzframe ", text)
-    text = _FROM_TEMPORAL_FRAME_RE.sub("zzframe ", text)
     text = _FOR_TEMPORAL_FRAME_RE.sub("zzframe ", text)
     return text
 
@@ -13148,7 +13145,8 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
                           *, generic_substitution: bool = True,
                           fold_pronouns: bool = False,
                           marker_scope_shared: bool = False,
-                          allow_value_anchored_so_and: bool = False
+                          allow_value_anchored_so_and: bool = False,
+                          allow_temporal_from_to: bool = False
                           ) -> frozenset[str]:
     """Every identity dimension in which ``a`` and ``b`` differ.
 
@@ -13257,10 +13255,14 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     # See `_CONNECTIVE_SLOTS` for the one-sided, synonym and cross-slot cases
     # that must keep folding.
     _conn_swap = _connective_swap(a, b)
-    if _conn_swap and not (
-        allow_value_anchored_so_and and _conn_swap == frozenset({"and", "so"})
-    ):
-        out.add("substituted_content")
+    if _conn_swap:
+        _rem_swap = set(_conn_swap)
+        if allow_value_anchored_so_and and {"and", "so"} <= _rem_swap:
+            _rem_swap -= {"and", "so"}
+        if allow_temporal_from_to and {"from", "to"} <= _rem_swap:
+            _rem_swap -= {"from", "to"}
+        if _rem_swap:
+            out.add("substituted_content")
     # A one-sided STATE word (#5134).  Read from the PAIR, not the token: the
     # state word is refused only when it is the whole distinguishing content of
     # a copula predicate, which is the same pair-read shape the connective guard
@@ -13824,16 +13826,58 @@ def supersede_allowed(a: str, b: str) -> bool:
 # is measurable: `tests/test_15700_unified_dedup.py` pins the guard against the
 # committed adversarial fixture, plain and with a hostile adjudicator.
 
-def _is_special_value_token(value: str) -> bool:
-    """Values that must stay strictly equal even under value-subset checks."""
+_TEMPORAL_FROM_RE = re.compile(r"\bfrom\s+the\s+(?:start|beginning|end)\b")
+_TEMPORAL_TO_RE = re.compile(r"\bto\s+(?:the\s+)?(?:start|beginning|end)\b")
+
+_SPECIAL_VALUE_UNIT_WORDS = {
+    "pound": "pound", "pounds": "pound", "gbp": "pound",
+    "dollar": "dollar", "dollars": "dollar", "usd": "dollar",
+    "euro": "euro", "euros": "euro", "eur": "euro",
+    "cent": "cent", "cents": "cent", "pence": "pence",
+    "percent": "percent", "percentage": "percent", "pct": "percent",
+    "bps": "bps",
+    "degree": "degree", "degrees": "degree",
+    "celsius": "celsius", "fahrenheit": "fahrenheit",
+}
+
+
+def _is_temporal_from_vs_non_temporal_to(a: str, b: str) -> bool:
+    """True only when one side has temporal-origin 'from the start/beginning/end'
+    (and no other 'from') while the other side has neither temporal 'to' nor 'from'."""
+    na, nb = _norm(a), _norm(b)
+    for from_side, to_side in ((na, nb), (nb, na)):
+        if not _TEMPORAL_FROM_RE.search(from_side):
+            continue
+        stripped = _TEMPORAL_FROM_RE.sub("zzframe ", from_side)
+        if re.search(r"\bfrom\b", stripped):
+            continue
+        if _TEMPORAL_TO_RE.search(to_side) or re.search(r"\bfrom\b", to_side):
+            continue
+        return True
+    return False
+
+
+def _special_value_signature(value: str, following: str = "") -> str | None:
+    """Canonical signature for values (clock, meridiem, currency, percent, units)
+    that must stay strictly equal even under value-subset checks."""
     if not value:
-        return False
-    return (
-        value.startswith("clock")
-        or value.startswith("meridiem-")
-        or value[0] in "$£€"
-        or value.endswith("%")
-    )
+        return None
+    if value.startswith("clock") or value.startswith("meridiem-"):
+        return value
+    sym_map = {"$": "dollar", "£": "pound", "€": "euro"}
+    if value[0] in sym_map:
+        return f"{value[1:]}:{sym_map[value[0]]}"
+    if value.endswith("%"):
+        return f"{value[:-1]}:percent"
+    unit = _SPECIAL_VALUE_UNIT_WORDS.get(following.lower())
+    if unit is not None:
+        return f"{value}:{unit}"
+    return None
+
+
+def _is_special_value_token(value: str, following: str = "") -> bool:
+    """True when a value carries a clock, meridiem, currency, percent, or unit."""
+    return _special_value_signature(value, following) is not None
 
 
 def hard_never_across_difference(
@@ -13855,9 +13899,10 @@ def hard_never_across_difference(
     closed-choice adjudication where ``a`` is the prior and ``b`` is the
     candidate: it admits ``b`` as a guard-clean candidate only when ``b`` has
     at least one value, every value in ``b`` is carried by ``a`` with ``<=``
-    multiplicity, all clock/meridiem/currency/percentage values match exactly,
-    shared anchor and following-noun bindings have zero conflicts, and the pair
-    shares at least 2 content tokens.
+    multiplicity, all clock/meridiem/currency/percentage/unit values match
+    exactly, shared anchor and following-noun bindings have zero conflicts
+    (preserving subsequence order for shared anchors), and the pair shares at
+    least 2 content tokens.
     """
     try:
         ta, tb = _guard_tokens(a), _guard_tokens(b)
@@ -13866,23 +13911,25 @@ def hard_never_across_difference(
         vals_a, vals_b = _fold_values(a), _fold_values(b)
         count_a, count_b = Counter(vals_a), Counter(vals_b)
         content_a, content_b = _content_tokens(a), _content_tokens(b)
-        _vals_so_and_match = (
-            (len(vals_a) >= 2 and count_a == count_b)
-            or (
-                allow_value_subset
-                and len(vals_b) >= 2
-                and all(n <= count_a[k] for k, n in count_b.items())
-            )
-        )
         _so_and_ok = (
-            _vals_so_and_match
+            allow_value_subset
+            and vals_a != vals_b
+            and len(vals_b) >= 2
+            and all(n <= count_a[k] for k, n in count_b.items())
             and bool(content_a - content_b)
             and bool(content_b - content_a)
+        )
+        _temporal_from_to_ok = (
+            allow_value_subset
+            and bool(vals_a)
+            and bool(vals_b)
+            and _is_temporal_from_vs_non_temporal_to(a, b)
         )
         identity = _identity_differences(
             a, b, generic_substitution=False, fold_pronouns=True,
             marker_scope_shared=True,
-            allow_value_anchored_so_and=_so_and_ok)
+            allow_value_anchored_so_and=_so_and_ok,
+            allow_temporal_from_to=_temporal_from_to_ok)
         if identity:
             return sorted(identity)[0]
         full_a = _value_bindings(a, with_following=True)
@@ -13895,32 +13942,53 @@ def hard_never_across_difference(
                 return "number"
             if not all(n <= count_a[k] for k, n in count_b.items()):
                 return "number"
-            special_a = Counter(v for v in vals_a if _is_special_value_token(v))
-            special_b = Counter(v for v in vals_b if _is_special_value_token(v))
+            special_a = Counter(
+                sig for _, v, f in full_a
+                if (sig := _special_value_signature(v, f)) is not None
+            )
+            special_b = Counter(
+                sig for _, v, f in full_b
+                if (sig := _special_value_signature(v, f)) is not None
+            )
             if special_a != special_b:
                 return "number"
             if len(content_a & content_b) < 2:
                 return "number"
             by_anc_a: dict[str, Counter[str]] = {}
             by_fol_a: dict[str, Counter[str]] = {}
+            by_anc_seq_a: dict[str, list[str]] = {}
             for anc, val, fol in full_a:
                 if anc:
                     by_anc_a.setdefault(anc, Counter())[val] += 1
+                    by_anc_seq_a.setdefault(anc, []).append(val)
                 if fol:
                     by_fol_a.setdefault(fol, Counter())[val] += 1
             by_anc_b: dict[str, Counter[str]] = {}
             by_fol_b: dict[str, Counter[str]] = {}
+            by_anc_seq_b: dict[str, list[str]] = {}
             for anc, val, fol in full_b:
                 if anc:
                     by_anc_b.setdefault(anc, Counter())[val] += 1
+                    by_anc_seq_b.setdefault(anc, []).append(val)
                 if fol:
                     by_fol_b.setdefault(fol, Counter())[val] += 1
             for anc in set(by_anc_a) & set(by_anc_b):
                 if not all(n <= by_anc_a[anc][v] for v, n in by_anc_b[anc].items()):
                     return "number"
+                _sup_it = iter(by_anc_seq_a[anc])
+                if not all(v in _sup_it for v in by_anc_seq_b[anc]):
+                    return "number"
             for fol in set(by_fol_a) & set(by_fol_b):
                 if not all(n <= by_fol_a[fol][v] for v, n in by_fol_b[fol].items()):
                     return "number"
+            for anc_b, val_b, fol_b in full_b:
+                if anc_b and fol_b and fol_b in content_b and fol_b not in content_a:
+                    a_fols = [
+                        f for a_, v, f in full_a
+                        if a_ == anc_b and v == val_b
+                    ]
+                    if a_fols and all(f and f in content_a for f in a_fols):
+                        return "number"
             value_subset_mode = True
         # Unconditional following-noun swap guard: the same following-token
         # multiset carrying a different (following_noun, value) multiset is a

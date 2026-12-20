@@ -29371,6 +29371,7 @@ class TortoiseSDK:
         #: outcomes rather than a guess: the question "is this source already
         #: on the claim?" is answerable from the graph and nowhere else.
         canonical_sources: dict[str, set[str]] = {}
+        _failed_source_read_ids: set[str] = set()
         if noops:
             nop_ids = [str(n.get("point_id") or "") for n in noops
                        if n.get("point_id")]
@@ -29412,6 +29413,7 @@ class TortoiseSDK:
                 except Exception as e:  # noqa: BLE001, RUF100 — additive
                     # An unreadable source set degrades to NOOP-with-unknown,
                     # never to a fabricated ATTACH_SOURCE (the ladder's rule).
+                    _failed_source_read_ids.update(nop_ids)
                     warnings.append(
                         f"{type(e).__name__}: noop source read failed — "
                         "source attach skipped for this capture")
@@ -29468,7 +29470,11 @@ class TortoiseSDK:
                     {"content": content_txt}, [],
                     decision={"decision": "NOOP", "prior_id": nid,
                               "reason": reason},
-                    prior_sources=canonical_sources,
+                    prior_sources=(
+                        canonical_sources
+                        if nid not in _failed_source_read_ids
+                        else None
+                    ),
                     source=source_key)
                 if _stage2["outcome"] == ATTACH_SOURCE:
                     try:
@@ -29553,8 +29559,6 @@ class TortoiseSDK:
                 for _m in merges
                 if _m.get("point_id") and str(_m.get("point_id") or "") not in canonical_rows
             })
-            _merge_ids_set = set(_merge_ids)
-            _merge_source_read_ok = True
             if _merge_ids:
                 try:
                     _mrows = proj.g.query(
@@ -29580,7 +29584,7 @@ class TortoiseSDK:
                             canonical_sources.setdefault(
                                 str(_pid), set()).add(str(_url))
                 except Exception as e:  # noqa: BLE001, RUF100 — additive
-                    _merge_source_read_ok = False
+                    _failed_source_read_ids.update(_merge_ids)
                     warnings.append(
                         f"{type(e).__name__}: merge source read failed — "
                         "source attach skipped for merge survivor(s)")
@@ -29626,7 +29630,7 @@ class TortoiseSDK:
                                   "reason": "near_dup_merge"},
                         prior_sources=(
                             canonical_sources
-                            if (_merge_source_read_ok or _mid not in _merge_ids_set)
+                            if _mid not in _failed_source_read_ids
                             else None
                         ),
                         source=source_key)

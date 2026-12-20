@@ -674,7 +674,13 @@ def test_value_subset_so_and_guard_eval_c_and_adversarial() -> None:
 
     # Single-value and minimal so/and subset swaps MUST stay refused even with
     # allow_value_subset=True and a hostile adjudicator.
+    # The first pair shares identical (following_noun, value) for 18 ("booths")
+    # so only the len(vals_b) >= 2 gate blocks it (kills Mutation 4).
     for pr, cd in (
+        (
+            "The team reserves 40 tables for guests, so 18 booths stay open.",
+            "Staff monitor 18 booths and prepare menus for guests.",
+        ),
         (
             "The goal is 40 restaurant accounts by December, so we track 18 held.",
             "The team tracks 18 restaurant accounts and logs monthly updates.",
@@ -694,3 +700,128 @@ def test_value_subset_so_and_guard_eval_c_and_adversarial() -> None:
             adjudicator=lambda _c, _p: {"same_claim": True, "prior_id": "pt_refused"},
         )
         assert refused.outcome not in svc.FOLD_OUTCOMES, (pr, cd, refused)
+
+
+def test_review_round1_p1_p2_guard_regressions_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P1 #1: directional from/to around temporal frame nouns must stay refused
+    # under BOTH allow_value_subset=False and allow_value_subset=True.
+    for pr, cd in (
+        (
+            "We moved the deadline from the start of the year.",
+            "We moved the deadline to the start of the year.",
+        ),
+        (
+            "We measured from the end of the quarter.",
+            "We measured to the end of the quarter.",
+        ),
+        (
+            "The rule applied from the start.",
+            "The rule applied to the start.",
+        ),
+        (
+            "We measured 5 samples from the end of the quarter.",
+            "We measured 5 samples to the end of the quarter.",
+        ),
+    ):
+        for flag in (False, True):
+            assert v2.hard_never_across_difference(
+                pr, cd, allow_value_subset=flag
+            ) == "substituted_content", (pr, cd, flag)
+
+    # P1 #2: causal so/and flips must stay refused under BOTH flags.
+    for pr, cd in (
+        (
+            "We shipped 5 boxes in rain so 2 crates broke.",
+            "We shipped 5 boxes and 2 crates arrived intact.",
+        ),
+        (
+            "We hit 5 targets so we earned 2 bonuses, which helped the team.",
+            "We hit 5 targets and we earned 2 bonuses this quarter.",
+        ),
+    ):
+        for flag in (False, True):
+            assert v2.hard_never_across_difference(
+                pr, cd, allow_value_subset=flag
+            ) == "substituted_content", (pr, cd, flag)
+
+    # P1 #3: spelled-out currency and percent drops must stay refused under subset mode.
+    for pr, cd in (
+        ("Budget is 48,000 pounds across 2 vans.", "Budget covers 2 vans."),
+        ("Budget is 50 dollars across 2 vans.", "Budget covers 2 vans."),
+        ("Margin is 50 percent across 2 regions.", "Margin spans 2 regions."),
+    ):
+        assert v2.hard_never_across_difference(
+            pr, cd, allow_value_subset=True
+        ) == "number", (pr, cd)
+
+    # P2 #4: subset anchor subsequence order and disjoint content following nouns.
+    for pr, cd in (
+        ("Targets went 18 then 40 then 22.", "Targets went 40 then 18."),
+        (
+            "We have 10 apples and 10 oranges and 5 pears.",
+            "We have 10 bananas and 5 pears.",
+        ),
+    ):
+        assert v2.hard_never_across_difference(
+            pr, cd, allow_value_subset=True
+        ) == "number", (pr, cd)
+
+    # P2 #5: failed noops ro_query propagates to merges on the same survivor so
+    # merges degrades to NOOP (source_state='unknown') instead of ATTACH_SOURCE.
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_DOCUMENT_FINGERPRINT", "0")
+    sdk, _events_dir = _make_sdk(tmp_path, "noop-merge-ro-fail")
+    try:
+        prior = sdk._create_point(
+            "statement",
+            "Alpha service requires nightly backup.",
+            session_id="seed-s1",
+        )
+        prior_id = prior["id"]
+        proj = sdk._get_proj()
+
+        class _ProxyGraph:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+
+            def ro_query(self, cypher: str, *args: Any, **kwargs: Any) -> Any:
+                if "extractedFrom" in cypher:
+                    raise RuntimeError("simulated source read outage")
+                return self._inner.ro_query(cypher, *args, **kwargs)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+        monkeypatch.setattr(proj, "g", _ProxyGraph(proj.g))
+        monkeypatch.setattr(
+            v2,
+            "extract_session_v2",
+            lambda model, conv, session_id=None, **kw: _extract_payload(
+                noops=[{"point_id": prior_id, "reason": "identical", "overlap": 1.0}],
+                merges=[{
+                    "point_id": prior_id,
+                    "session_ref": session_id,
+                    "overlap": 0.96,
+                    "reason": "near_dup_merge",
+                    "about_entities": [],
+                }],
+            ),
+        )
+        res = sdk.ingest_knowledge(
+            conversation=[{"role": "user", "content": "Alpha service nightly backup"}],
+            session_id="ro-fail-s2",
+        )
+        assert res["ok"] is True, res
+        assert res["sources_attached"] == 0, res
+        assert any("noop source read failed" in w for w in res["warnings"]), res
+        merged_pts = [pt for pt in (res.get("points") or []) if pt.get("id") == prior_id]
+        assert merged_pts, res.get("points")
+        assert all(
+            (pt.get("identity_outcome") or {}).get("source_state") == "unknown"
+            for pt in merged_pts
+        ), merged_pts
+    finally:
+        sdk.close()
