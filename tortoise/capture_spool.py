@@ -4055,8 +4055,16 @@ def write_spool_entry(
     # appears already fails that clause and re-posts without this guard. Keep it
     # so the marker itself never claims a lane it did not deliver, and note the
     # mechanism lives in the skip clause, not here. (#3516 §B review)
+    # The carry must NOT require `stored_matches` outright: the torn-log repair
+    # path is exactly where the stored log disagrees with `prior.content_digest`
+    # and the snapshot restores the identical turns that were already filed —
+    # dropping the marker there re-POSTs a byte-identical, already-filed entry
+    # (#3516 §B). A COMPLETE stored log holding different turns is the opposite
+    # case (a legacy/foreign log under a stale receipt): there the snapshot is a
+    # correction that must be delivered, not marked filed (#16006).
     if (prior and prior.get("content_digest") == new_digest
-            and prior.get("filed_key") and stored_matches
+            and prior.get("filed_key")
+            and (stored_matches or not _log_has_complete_records(log_path))
             and not prior.get("pending_digest")
             and not lane_upgrade
             and not stamp_upgrade):

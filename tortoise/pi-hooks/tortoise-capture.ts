@@ -3925,9 +3925,16 @@ export function writeSpoolEntry(
     // lane-less would otherwise keep its marker and be skipped by the drain
     // forever — the lane would never reach the wire. Mirrors the Python
     // writer's `and not lane_upgrade`.
+    // The carry must NOT require `storedMatches` outright: the torn-log repair
+    // path is exactly where the stored log disagrees with `prior.content_digest`
+    // and the snapshot restores the identical turns that were already filed —
+    // dropping the marker there re-POSTs a byte-identical, already-filed entry
+    // (#3516 §B). A COMPLETE stored log holding different turns is the opposite
+    // case (a legacy/foreign log under a stale receipt): there the snapshot is a
+    // correction that must be delivered, not marked filed (#16006).
     ...(prior?.filed_key &&
     prior.content_digest === newDigest &&
-    storedMatches &&
+    (storedMatches || !logHasCompleteRecords(logPath)) &&
     !prior.pending_digest &&
     !laneUpgrade &&
     // #3516 §B: the SAME invalidation for a stamp UPGRADE — the stamp is not
