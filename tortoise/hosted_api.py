@@ -31107,6 +31107,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # block's "returned no id/eventId" arm and report a shape that did not
     # happen.
     _capture_mint_failed = False
+    _session_source_linked = False
     if not session_existed or (retry_failed_capture and not store_only):
         try:
             # ⛔ #10893 (SECOND cycle) — OFF THE EVENT LOOP, and this is the
@@ -31184,6 +31185,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             await _run_off_loop(
                 _CAPTURE_WRITE_EXECUTOR, sdk._materialize_session_source,
                 session_id, event_id, now, body.conversation)
+            _session_source_linked = bool(event_id)
         except Exception:
             import logging
             logging.getLogger("tortoise.api").exception(
@@ -32928,6 +32930,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         _relation_write = meta.get("relation_write")
         if not isinstance(_relation_write, dict):
             _relation_write = None
+        from tortoise.sdk import _merge_write_links
+        _write_links = _merge_write_links(
+            [{"src_id": f"session:{session_id}", "dst_id": event_id,
+              "rel": "references"}]
+            if _session_source_linked and event_id else None,
+            meta.get("write_links"),
+        )
         _capture_connection_nudge = _capture_connection_warning(
             _relation_write, _capture_step_entities(meta),
             _capture_relations_dropped(meta), _capture_relations_stated(meta))
@@ -33011,6 +33020,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # stated" and "nothing was written" cannot be read as one state.
                 **({"relation_write": _relation_write}
                    if _relation_write is not None else {}),
+                **({"write_links": _write_links} if _write_links else {}),
                 # #4911: credential-shaped spans redacted from this capture's turn
                 # text before persistence — always present (0 when nothing
                 # matched), byte-parity with the SDK receipt.

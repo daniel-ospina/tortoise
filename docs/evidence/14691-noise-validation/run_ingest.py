@@ -161,6 +161,73 @@ def _stats(res: dict) -> dict:
     return stats if isinstance(stats, dict) else {}
 
 
+def compute_token_amplification(receipt: dict) -> dict:
+    """Summarize write-time LLM token amplification vs corpus size (measure only)."""
+    chars = int(receipt.get("corpus_chars") or 0)
+    corpus_tokens_est = round(chars / 4.0, 2) if chars > 0 else 0.0
+    per_pass: list[dict] = []
+    tot_calls = 0
+    tot_prompt = 0
+    tot_completion = 0
+    tot_cost = 0.0
+    tot_no_cost = 0
+    for p in receipt.get("passes") or []:
+        p_calls = 0
+        p_prompt = 0
+        p_completion = 0
+        p_cost = 0.0
+        p_no_cost = 0
+        for doc in p.get("documents") or []:
+            llm = _stats(doc.get("result") or {}).get("llm")
+            if not isinstance(llm, dict):
+                continue
+            p_calls += int(llm.get("calls") or 0)
+            p_prompt += int(llm.get("prompt_tokens") or 0)
+            p_completion += int(llm.get("completion_tokens") or 0)
+            p_cost += float(llm.get("cost_usd") or 0.0)
+            p_no_cost += int(llm.get("calls_without_cost") or 0)
+        p_total = p_prompt + p_completion
+        tot_calls += p_calls
+        tot_prompt += p_prompt
+        tot_completion += p_completion
+        tot_cost += p_cost
+        tot_no_cost += p_no_cost
+        per_pass.append({
+            "pass": p.get("pass"),
+            "calls": p_calls,
+            "prompt_tokens": p_prompt,
+            "completion_tokens": p_completion,
+            "total_tokens": p_total,
+            "cost_usd": round(p_cost, 6),
+            "calls_without_cost": p_no_cost,
+            "ratio_vs_corpus": (
+                round(p_total / corpus_tokens_est, 2) if corpus_tokens_est > 0 else None
+            ),
+        })
+    tot_tokens = tot_prompt + tot_completion
+    pass_count = len(per_pass)
+    return {
+        "corpus_chars": chars,
+        "corpus_tokens_est": corpus_tokens_est,
+        "pass_count": pass_count,
+        "calls": tot_calls,
+        "prompt_tokens": tot_prompt,
+        "completion_tokens": tot_completion,
+        "total_tokens": tot_tokens,
+        "cost_usd": round(tot_cost, 6),
+        "calls_without_cost": tot_no_cost,
+        "ratio_vs_single_corpus": (
+            round(tot_tokens / corpus_tokens_est, 2) if corpus_tokens_est > 0 else None
+        ),
+        "ratio_per_pass_avg": (
+            round(tot_tokens / (corpus_tokens_est * pass_count), 2)
+            if corpus_tokens_est > 0 and pass_count > 0
+            else None
+        ),
+        "per_pass": per_pass,
+    }
+
+
 def main() -> int:
     from tortoise.sdk import TortoiseSDK
 
@@ -260,6 +327,16 @@ def main() -> int:
     sdk.close()
 
     receipt["git_head"] = _git_head()
+    amp = compute_token_amplification(receipt)
+    receipt["token_amplification"] = amp
+    print(
+        f"\ntoken_amplification: calls={amp['calls']} "
+        f"prompt={amp['prompt_tokens']} completion={amp['completion_tokens']} "
+        f"total={amp['total_tokens']} corpus_tokens_est={amp['corpus_tokens_est']} "
+        f"ratio_vs_single={amp['ratio_vs_single_corpus']}x "
+        f"ratio_per_pass_avg={amp['ratio_per_pass_avg']}x "
+        f"cost_usd=${amp['cost_usd']:.6f} calls_without_cost={amp['calls_without_cost']}"
+    )
 
     (OUT / "ingest-receipt.json").write_text(
         json.dumps(receipt, indent=2, default=str) + "\n")

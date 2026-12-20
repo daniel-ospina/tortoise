@@ -5106,6 +5106,8 @@ ERR_IDEMPOTENCY_AMBIGUOUS = -32012
 # _sanitize_props reject is the fail-closed backstop.
 _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a tenant prop)
     "is_episodic", "sourcePath", "source_path", "id", "_server_id", "outdated", "contains_session",
+    "provenance_source_url", "provenance_source_kind",
+    "_provenance_source_url", "_provenance_source_kind",
     # #5196 round 3: the index-merge run token is written to the node by
     # `_upsert_source`'s `run_clause`, so it is DECLARED — but it is
     # server-minted and must stay caller-unsettable. Declaring it without
