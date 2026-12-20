@@ -1632,12 +1632,14 @@ def test_the_write_failure_record_states_what_actually_remains_on_disk(tmp_path,
     log.write_text(old, encoding="utf-8")
     meta_path = _meta_path(tmp_path, "sess-fail-meta")
 
-    def fail_meta(path, text):
-        if Path(path) == meta_path:
+    def fail_meta_after_log(path, text):
+        # Phase 1 writes the intent meta BEFORE the log replace; the arm under
+        # test is the later meta write failing after the log replace landed.
+        if Path(path) == meta_path and log.read_text(encoding="utf-8") != old:
             raise OSError(28, "No space left on device", str(path))
         return real_atomic(path, text)
 
-    monkeypatch.setattr(spool_mod, "_atomic_write", fail_meta)
+    monkeypatch.setattr(spool_mod, "_atomic_write", fail_meta_after_log)
     try:
         res = write_spool_entry(tmp_path, _snapshot("sess-fail-meta"), ROOMY)
     finally:
@@ -1674,4 +1676,34 @@ def test_the_write_failure_record_states_what_actually_remains_on_disk(tmp_path,
     assert "QUARANTINED to" not in detail, detail
     assert log.read_bytes() == log_bytes, "the entry still holds its stored bytes"
     assert not list(_entries(tmp_path).glob("*sess-fail-log*.orphan*")), (
+        "the re-collapsed extra link is dropped when the unlink succeeds")
+
+    # (c) the PHASE-1 (intent) META write fails BEFORE the replace -> the log
+    # replace never landed, so the extra link is re-collapsed and the record
+    # says so; meta and the stored turn bytes are untouched.
+    _write_meta(tmp_path, "sess-fail-intent")
+    log = _log_path(tmp_path, "sess-fail-intent")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    intent_bytes = b'{"note":"torn3"}\n'
+    log.write_bytes(intent_bytes)
+    meta_path = _meta_path(tmp_path, "sess-fail-intent")
+    meta_before = meta_path.read_bytes()
+
+    def fail_meta_before_log(path, text):
+        if Path(path) == meta_path and log.read_bytes() == intent_bytes:
+            raise OSError(28, "No space left on device", str(path))
+        return real_atomic(path, text)
+
+    monkeypatch.setattr(spool_mod, "_atomic_write", fail_meta_before_log)
+    try:
+        res = write_spool_entry(tmp_path, _snapshot("sess-fail-intent"), ROOMY)
+    finally:
+        monkeypatch.setattr(spool_mod, "_atomic_write", real_atomic)
+    assert res["written"] is False
+    detail = res["discards"][-1]["detail"]
+    assert "re-collapsed onto the live name" in detail, detail
+    assert "QUARANTINED to" not in detail, detail
+    assert log.read_bytes() == intent_bytes, "the entry still holds its stored bytes"
+    assert meta_path.read_bytes() == meta_before, "the failed write left meta byte-identical"
+    assert not list(_entries(tmp_path).glob("*sess-fail-intent*.orphan*")), (
         "the re-collapsed extra link is dropped when the unlink succeeds")

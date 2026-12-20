@@ -3722,6 +3722,17 @@ def write_spool_entry(
         and (content_digest(stored) == new_digest if stored else not snapshot.turns)
         and (not stored or _log_has_complete_records(log_path))
     )
+    # #3516: a filed entry whose log was TORN mid-record still carries a
+    # complete-record PREFIX of the same content, so a rewrite repairs the log
+    # without changing what the server already accepted — the filing marker and
+    # delivered stamp must survive it. A log holding DIFFERENT content (a stale
+    # or fake receipt) is not a prefix and must not carry the receipt.
+    stored_consistent = stored_matches or (
+        len(stored) <= len(snapshot.turns)
+        and (not stored
+             or content_digest(stored)
+             == content_digest(snapshot.turns[:len(stored)]))
+    )
 
     # Dedup: an identical snapshot is a no-op (no rewrite, no re-upload) —
     # UNLESS it carries a lane the entry has never had. The lane is metadata,
@@ -4056,7 +4067,7 @@ def write_spool_entry(
     # so the marker itself never claims a lane it did not deliver, and note the
     # mechanism lives in the skip clause, not here. (#3516 §B review)
     if (prior and prior.get("content_digest") == new_digest
-            and prior.get("filed_key") and stored_matches
+            and prior.get("filed_key") and stored_consistent
             and not prior.get("pending_digest")
             and not lane_upgrade
             and not stamp_upgrade):

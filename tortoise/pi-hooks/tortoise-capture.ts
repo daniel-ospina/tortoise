@@ -3671,6 +3671,16 @@ export function writeSpoolEntry(
     stored.length === snapshot.turns.length &&
     (stored.length > 0 ? contentDigest(stored) === newDigest : snapshot.turns.length === 0) &&
     (stored.length === 0 || logHasCompleteRecords(logPath));
+  // #3516: a filed entry whose log was TORN mid-record still carries a
+  // complete-record PREFIX of the same content, so a rewrite repairs the log
+  // without changing what the server already accepted — the filing marker and
+  // delivered stamp must survive it. A log holding DIFFERENT content (a stale
+  // or fake receipt) is not a prefix and must not carry the receipt.
+  const storedConsistent =
+    storedMatches ||
+    (stored.length <= snapshot.turns.length &&
+      (stored.length === 0 ||
+        contentDigest(stored) === contentDigest(snapshot.turns.slice(0, stored.length))));
 
   // Dedup: a snapshot that is byte-identical to what is stored already is a
   // no-op — no rewrite, no re-upload (incremental capture must not amplify
@@ -3927,7 +3937,7 @@ export function writeSpoolEntry(
     // writer's `and not lane_upgrade`.
     ...(prior?.filed_key &&
     prior.content_digest === newDigest &&
-    storedMatches &&
+    storedConsistent &&
     !prior.pending_digest &&
     !laneUpgrade &&
     // #3516 §B: the SAME invalidation for a stamp UPGRADE — the stamp is not
