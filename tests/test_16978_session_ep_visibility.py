@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from operator import methodcaller
 from types import SimpleNamespace
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -36,11 +37,16 @@ P_OTHER = "p-16978-other"
 VIS = frozenset({S_VIS, P_VIS})
 
 
+def _cypher(proj, cypher: str, params: dict | None = None) -> list:
+    from tortoise.projection import _replay_write_scope
+
+    with _replay_write_scope():
+        return methodcaller("query", cypher, params=params or {})(
+            proj.g).result_set
+
+
 def _session_count(proj, sid: str) -> int:
-    rows = proj.g.query(
-        "MATCH (s:Session {id:$sid}) RETURN count(s)",
-        params={"sid": sid},
-    ).result_set
+    rows = _cypher(proj, "MATCH (s:Session {id:$sid}) RETURN count(s)", {"sid": sid})
     return rows[0][0] if rows else 0
 
 
@@ -89,17 +95,19 @@ def env(tmp_path, monkeypatch):
     proj = sdk._get_proj()
 
     def _seed(sid: str, point_ids: list[str], ts: str) -> None:
-        proj.g.query(
+        _cypher(
+            proj,
             "MERGE (s:Session {id:$sid}) SET s.created_at=$ts, s.turn_count=0",
-            params={"sid": sid, "ts": ts},
+            {"sid": sid, "ts": ts},
         )
         for idx, pid in enumerate(point_ids):
-            proj.g.query(
+            _cypher(
+                proj,
                 "MATCH (s:Session {id:$sid}) "
                 "MERGE (p:Point {id:$pid}) "
                 "SET p.content=$content, p.pointKind='statement', p.createdAt=$ts "
                 "MERGE (s)-[:CONTAINS]->(p)",
-                params={
+                {
                     "sid": sid,
                     "pid": pid,
                     "content": f"body of {pid}",
@@ -119,7 +127,8 @@ def env(tmp_path, monkeypatch):
                 with contextlib.suppress(Exception):
                     anchor.close()
         ha.app.dependency_overrides.clear()
-        ha.app.dependency_overrides.update(prev_overrides)
+        for key, value in prev_overrides.items():
+            ha.app.dependency_overrides[key] = value
         set_ep_visibility_resolver(prev_resolver)
 
 
@@ -143,7 +152,7 @@ def test_empty_visibility_hides_all_session_surfaces(env, monkeypatch):
     assert detail.status_code == 404
     assert detail.json() == {"detail": "Session not found"}
 
-    deleted = env.client.delete(f"/v1/sessions/{S_VIS}")
+    deleted = env.client.request("DELETE", f"/v1/sessions/{S_VIS}")
     assert deleted.status_code == 404
     assert deleted.json() == {"detail": "Session not found"}
     assert _session_count(env.proj, S_VIS) == 1
@@ -173,10 +182,10 @@ def test_hidden_session_is_a_non_oracle_404_without_side_effects(env, monkeypatc
     assert missing.status_code == 404
     assert hidden.json() == missing.json() == {"detail": "Session not found"}
 
-    hidden_del = env.client.delete(f"/v1/sessions/{S_HIDDEN}")
+    hidden_del = env.client.request("DELETE", f"/v1/sessions/{S_HIDDEN}")
     assert hidden_del.status_code == 404
     assert _session_count(env.proj, S_HIDDEN) == 1
-    missing_del = env.client.delete("/v1/sessions/session_16978missing")
+    missing_del = env.client.request("DELETE", "/v1/sessions/session_16978missing")
     assert missing_del.status_code == 404
     assert hidden_del.json() == missing_del.json() == {"detail": "Session not found"}
     assert calls == []
@@ -233,7 +242,7 @@ def test_unrestricted_visibility_preserves_existing_behavior(env):
     assert sdk_read["extracted"] == 2
     assert {p["id"] for p in sdk_read["extracted_points"]} == {P_VIS, P_HIDDEN}
 
-    deleted = env.client.delete(f"/v1/sessions/{S_DEL}")
+    deleted = env.client.request("DELETE", f"/v1/sessions/{S_DEL}")
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
     assert _session_count(env.proj, S_DEL) == 0
