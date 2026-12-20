@@ -325,6 +325,24 @@ class KindClassifier:
                 stats["embedding_errors"] += 1
                 assignments[iid] = self._fallback(item)
                 continue
+            if _degraded and not self.index.degraded:
+                from tortoise import embed_seam
+                try:
+                    vec_dim = len(vectors[0])
+                    idx_dim = len(self.index.vectors[0])
+                except Exception:
+                    vec_dim = idx_dim = None
+                if (embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS
+                        and vec_dim is not None and vec_dim != idx_dim):
+                    import tortoise.kind_index as ki
+                    try:
+                        self.index = ki.KindIndex.build(
+                            self.index._spec_of(),
+                            encoder=ki._DefaultEncoder(force_degraded=True),
+                            persist=False)
+                        self._restrict_cache.clear()
+                    except Exception:
+                        pass
             try:
                 top = self.index.nearest(
                     vectors[0], k=5, restrict=self._restrict(item.get("type"))

@@ -2858,7 +2858,7 @@ def _encode(texts: list[str]) -> tuple[np.ndarray, bool]:
         return np.zeros((0, 0)), False
     if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
         try:
-            vecs = embed_seam.encode_texts(texts)
+            vecs = embed_seam.encode_read_texts(texts)
             if (vecs is not None and len(vecs) == len(texts)
                     and all(row is not None for row in vecs)):
                 arr = np.asarray(vecs, dtype=np.float64)
@@ -2998,16 +2998,29 @@ def search_points(
     dense_vecs = None
     if not force_sparse and embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
         try:
-            vecs = embed_seam.encode_texts([query, *texts])
+            vecs = embed_seam.encode_read_texts([query, *texts])
             if (vecs is not None and len(vecs) == len(texts) + 1
                     and all(row is not None for row in vecs)):
                 arr = np.asarray(vecs, dtype=np.float64)
                 if (arr.ndim == 2 and arr.shape[0] == len(texts) + 1
                         and arr.shape[1] > 0):
                     dense_vecs = (arr[0], arr[1:])
-        except Exception:  # noqa: BLE001, RUF100
+        except Exception as exc:  # noqa: BLE001, RUF100
             logger.warning(
                 "seam embedding encode failed — TF-IDF fallback", exc_info=True)
+            EmbeddingModel._unavailable(
+                context=(
+                    f"read: search_points seam encode failed on the "
+                    f"{embed_seam.resolve_backing()} backing "
+                    f"({type(exc).__name__}: {exc})")[:400],
+                kind=EmbeddingModel.absent_reason())
+        if dense_vecs is None:
+            EmbeddingModel._unavailable(
+                context=(
+                    f"read: search_points seam encode returned no usable "
+                    f"vectors on the {embed_seam.resolve_backing()} backing"
+                )[:400],
+                kind=EmbeddingModel.absent_reason())
     elif not force_sparse:
         model = EmbeddingModel.get()
         if model is not None:

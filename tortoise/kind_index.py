@@ -217,13 +217,18 @@ class _DefaultEncoder:
     ``encode(texts)`` → ``(vectors: np.ndarray, degraded: bool)``.
     """
 
+    def __init__(self, *, force_degraded: bool = False) -> None:
+        self._force_degraded = force_degraded
+
     def encode(self, texts: list[str]) -> tuple[np.ndarray, bool]:
         global _TFIDF
         from tortoise import embed_seam
 
-        if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+        if self._force_degraded:
+            pass
+        elif embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
             try:
-                vecs = embed_seam.encode_texts(texts)
+                vecs = embed_seam.encode_read_texts(texts)
                 if (vecs is not None and len(vecs) == len(texts)
                         and len(vecs) > 0
                         and all(row is not None for row in vecs)):

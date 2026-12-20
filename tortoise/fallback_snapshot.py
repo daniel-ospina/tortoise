@@ -874,7 +874,7 @@ def build_snapshot(proj) -> dict | None:
             from tortoise import embed_seam
             if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
                 import numpy as np
-                vecs = embed_seam.encode_texts(texts)
+                vecs = embed_seam.encode_read_texts(texts)
                 if (vecs is not None and len(vecs) == len(texts)
                         and all(row is not None for row in vecs)):
                     arr = np.asarray(vecs, dtype=np.float64)

@@ -1488,14 +1488,14 @@ def test_kind_index_default_encoder_uses_seam_when_not_inprocess(monkeypatch):
     from tortoise.kind_index import _DefaultEncoder
 
     monkeypatch.setattr(
-        embed_seam, "encode_texts",
+        embed_seam, "encode_read_texts",
         lambda texts, **kw: [[1.0, 0.0] for _ in texts])
     vecs, degraded = _DefaultEncoder().encode(["alpha", "beta"])
     assert vecs.shape == (2, 2)
     assert degraded is False
 
     monkeypatch.setattr(
-        embed_seam, "encode_texts",
+        embed_seam, "encode_read_texts",
         lambda texts, **kw: [None for _ in texts])
     vecs, degraded = _DefaultEncoder().encode(["alpha", "beta"])
     assert degraded is True
@@ -1517,7 +1517,7 @@ def test_kind_classifier_external_backing_never_loads_local_model(
     ki._evict_index(key)
 
     monkeypatch.setattr(
-        embed_seam, "encode_texts",
+        embed_seam, "encode_read_texts",
         lambda texts, **kw: [[1.0, 0.0] for _ in texts])
     idx = KindClassifier._build_index(None)
     assert idx.degraded is False
@@ -1530,7 +1530,7 @@ def test_kind_classifier_external_backing_never_loads_local_model(
     def _fail(texts, **kw):
         raise RuntimeError("cloudflare down")
 
-    monkeypatch.setattr(embed_seam, "encode_texts", _fail)
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _fail)
     monkeypatch.setattr(ki.KindIndex, "load", classmethod(lambda cls, *a, **k: None))
     ki._evict_index(key)
     degraded_idx = KindClassifier._build_index(None)
@@ -1544,7 +1544,7 @@ def test_embeddings_encode_and_search_points_use_seam_when_not_inprocess(
     monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
     _forbid_local_model(monkeypatch)
     monkeypatch.setattr(
-        embed_seam, "encode_texts",
+        embed_seam, "encode_read_texts",
         lambda texts, **kw: [[1.0, 0.0] for _ in texts])
     vecs, degraded = embeddings._encode(["a", "b"])
     assert vecs.shape == (2, 2)
@@ -1554,7 +1554,7 @@ def test_embeddings_encode_and_search_points_use_seam_when_not_inprocess(
         return [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]] if len(texts) == 3 else [
             [1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(embed_seam, "encode_texts", _rank)
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _rank)
     hits = embeddings.search_points(
         "query", [{"id": "p1", "content": "alpha"},
                   {"id": "p2", "content": "beta"}])
@@ -1562,7 +1562,7 @@ def test_embeddings_encode_and_search_points_use_seam_when_not_inprocess(
     assert hits[0]["score_arm"] == "vector"
 
     monkeypatch.setattr(
-        embed_seam, "encode_texts",
+        embed_seam, "encode_read_texts",
         lambda texts, **kw: [None for _ in texts])
     vecs, degraded = embeddings._encode(["a", "b"])
     assert degraded is True
@@ -1594,7 +1594,7 @@ def test_fallback_snapshot_uses_seam_when_not_inprocess(monkeypatch):
         g = _Graph()
 
     monkeypatch.setattr(
-        embed_seam, "encode_texts",
+        embed_seam, "encode_read_texts",
         lambda texts, **kw: [[1.0, 0.0] for _ in texts])
     snap = fs.build_snapshot(_Proj())
     assert snap is not None
@@ -1607,3 +1607,39 @@ def test_fallback_snapshot_uses_seam_when_not_inprocess(monkeypatch):
 
     monkeypatch.setattr(embed_seam, "encode_query", lambda query: None)
     assert fs._encode_query("query", snap) is None
+
+
+def test_read_paths_use_query_backing_even_when_write_lane_is_inprocess(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    _forbid_local_model(monkeypatch)
+    calls: list[list[str]] = []
+
+    class _ReadBacking:
+        name = "external"
+
+        def encode(self, texts, *, timeout_s=None):
+            calls.append(list(texts))
+            return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(embed_seam, "active_backing", lambda: _ReadBacking())
+    vecs, degraded = embeddings._encode(["alpha", "beta"])
+    assert vecs.shape == (2, 2)
+    assert degraded is False
+    assert calls == [["alpha", "beta"]]
+
+
+def test_search_points_external_backing_honors_armed_refusal(monkeypatch):
+    from tortoise.exceptions import EmbedderUnavailableError
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setenv("TORTOISE_EMBEDDING_MODEL_REQUIRED", "1")
+
+    def _fail(texts, **kw):
+        raise RuntimeError("remote down")
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _fail)
+    with pytest.raises(EmbedderUnavailableError):
+        embeddings.search_points(
+            "query", [{"id": "p1", "content": "alpha"}])

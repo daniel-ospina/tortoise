@@ -3945,6 +3945,34 @@ def _encode_texts_direct_write(
         _end_direct_write(backing if bound else None)
 
 
+def encode_read_texts(
+        texts: Sequence[str], *,
+        timeout_s: float | None = None) -> list[list[float]] | None:
+    """Encode a READ-lane batch through the configured QUERY backing (#17024).
+
+    Read-side callers (kind index/classifier, embeddings batch/search, fallback
+    snapshot) must follow ``resolve_backing()``, not the independent write lane
+    that :func:`encode_texts` serves. Uses the active query backing directly so
+    a non-inprocess backing never falls through to ``EmbeddingModel.get()``
+    even when ``TORTOISE_EMBED_WRITE_BACKING=inprocess`` is set explicitly.
+    """
+    incoming = list(texts)
+    if not incoming:
+        return []
+    backing = active_backing()
+    budget = resolve_timeout_s() if timeout_s is None else timeout_s
+    try:
+        rows = backing.encode(incoming, timeout_s=budget)
+    except Exception as exc:
+        _note_decline(exc)
+        raise
+    if rows is not None and len(rows) != len(incoming):
+        raise ValueError(
+            f"backing {getattr(backing, 'name', '?')!r} returned {len(rows)} "
+            f"row(s) for {len(incoming)} text(s)")
+    return rows
+
+
 def encode_texts(texts: Sequence[str], *,
                  timeout_s: float | None = None,
                  max_wait_s: float | None = None) -> list[list[float]] | None:
