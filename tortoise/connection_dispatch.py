@@ -337,20 +337,6 @@ REFUTATION_CUES: frozenset[str] = frozenset({
 #: a cue-position grammar — is a second syntax beside the declared set.
 NEGATION_CUES: frozenset[str] = REFUTATION_CUES - {"instead", "rather"}
 
-#: The explicit-reversal/update cues a `replacement` must show on the replacing side.
-#: Decision A (#14198): an implicit contradiction stays competing evidence; only an
-#: explicit same-person correction or reversal supersedes. The model's semantic label
-#: is not enough on its own — this is the Python policy check, not a prompt hint.
-EXPLICIT_REVERSAL_CUES: frozenset[str] = frozenset({
-    "now", "moved", "move", "switched", "switch", "changed", "change",
-    "reverted", "revert", "updated", "update", "supersede", "supersedes",
-    "superseded", "replaced", "replaces", "replacing", "instead",
-    "revoked", "revoke", "withdrawn", "withdrew", "withdraw",
-    "retracted", "retract", "retraction", "deprecated", "retired",
-    # Decision A names an explicit CORRECTION as a superseding act.
-    "correct", "corrects", "corrected", "correction", "corrections",
-})
-
 #: The tokens a cue CONSUMES as part of itself — keyed ``cue -> tokens that follow
 #: it``. ``no longer`` is a genuine reversal (``#14691``'s restatement shape) and
 #: the cue is the PAIR: *"the battery is no longer replaceable"* must reduce to
@@ -3980,111 +3966,6 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     return not scope.get("multi_source")
 
 
-_CLAUSE_SPLIT_PUNCT_RE = re.compile(r"[.;,:!?()\u2014]+|--")
-
-#: Conjunctions that open a NEW clause (so the negator on one side does not
-#: govern the cue on the other). ``and`` is here for the coordinated-clause
-#: shape ("we have NO issues AND SWITCHED to Adyen"); ``nor``/``or`` are NOT
-#: — splitting them would drop the negator the phrase itself carries.
-_CLAUSE_SPLIT_CONJUNCTIONS: frozenset[str] = frozenset({
-    "and", "but", "however", "though", "although", "whereas", "so", "then",
-    "because", "since", "while", "until", "unless",
-})
-
-#: Determiners that make a cue its clause's SUBJECT — the shape a post-cue
-#: negator needs ("THE CHANGE was not made"). Without one the cue is a verb or
-#: adverb ("we NOW have NO issue") and a following negator is about something
-#: else.
-_CUE_SUBJECT_DETERMINERS: frozenset[str] = frozenset({
-    "the", "a", "an", "this", "that", "these", "those", "any",
-    "his", "her", "its", "their", "our", "my", "your",
-})
-
-#: The negators that flip a reversal cue to "no change".
-_CUE_NEGATORS: frozenset[str] = frozenset({
-    "no", "not", "never", "nothing", "none", "nor", "nobody",
-    "nowhere", "without", "cannot", "cant", "dont", "doesnt", "didnt",
-    "isnt", "arent", "wasnt", "werent", "wont", "wouldnt", "shouldnt",
-    "couldnt", "hasnt", "havent", "aint",
-})
-
-
-def _split_reversal_clauses(content: object) -> list[list[str]]:
-    """Split raw content into clause token lists via the single ``_tokenise`` producer."""
-    clauses: list[list[str]] = []
-    for seg in _CLAUSE_SPLIT_PUNCT_RE.split(str(content or "")):
-        toks = _tokenise(seg)
-        if not toks:
-            continue
-        cur: list[str] = []
-        for tok in toks:
-            if tok in _CLAUSE_SPLIT_CONJUNCTIONS:
-                if cur:
-                    clauses.append(cur)
-                    cur = []
-                continue
-            cur.append(tok)
-        if cur:
-            clauses.append(cur)
-    return clauses
-
-
-def _is_active_cue_negator(seq: Sequence[str], k: int) -> bool:
-    tok = seq[k]
-    if tok not in _CUE_NEGATORS:
-        return False
-    if tok == "not" and k + 1 < len(seq) and seq[k + 1] == "only":
-        return False
-    return not (tok == "no" and k + 1 < len(seq) and seq[k + 1] == "longer")
-
-
-def _cue_is_negated(seq: Sequence[str], i: int) -> bool:
-    """A cue at ``seq[i]`` is negated within its OWN clause.
-
-    * BEFORE the cue: any negator in the clause ("no major change", "do not
-      expect there to be any meaningful change") — clause-wide, because the
-      modifier between negator and cue is unbounded.
-    * AFTER the cue: only when the cue is the clause's subject (a determiner
-      before it) and a negator follows within three tokens ("the change was
-      not made", "the change was completely not made", "this update never
-      happened").
-
-    Deliberately over-refuses rather than under-refuses: a refused reversal
-    leaves the pair as competing evidence; a missed negation retires a live
-    claim, and there is no un-supersede API (Decision A, #14198).
-    """
-    if any(_is_active_cue_negator(seq, k) for k in range(i)):
-        return True
-    if i == 0 or seq[i - 1] not in _CUE_SUBJECT_DETERMINERS:
-        return False
-    return any(_is_active_cue_negator(seq, k)
-               for k in range(i + 1, min(len(seq), i + 4)))
-
-
-def _has_explicit_reversal(content: object) -> bool:
-    """Whether a claim carries an explicit reversal/update cue (Decision A).
-
-    The Python policy gate on a `replacement` verdict: an implicit contradiction
-    stays competing evidence. `no longer` is two tokens and is matched as a pair.
-    A cue that is itself NEGATED within its clause ("there has not been any real
-    change", "the change was not made", "nothing changed") denies an update.
-    """
-    for cseq in _split_reversal_clauses(content):
-        if any(
-            cseq[i] == "no"
-            and cseq[i + 1] == "longer"
-            and not (i > 0 and cseq[i - 1] == "not")
-            for i in range(len(cseq) - 1)
-        ):
-            return True
-        if any(
-            tok in EXPLICIT_REVERSAL_CUES and not _cue_is_negated(cseq, i)
-            for i, tok in enumerate(cseq)
-        ):
-            return True
-    return False
-
-
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     """The refutation tokens in ``tokens`` as ACTUAL refutations, consumed as cues.
 
@@ -4929,17 +4810,6 @@ def _triage_one(
                         f"triage answered {answer} at the {rung} rung, but the two "
                         "sides are DIFFERENT sources and different sources never "
                         "replace each other — recorded as a contradiction instead")
-        if (verdict == NLI_SUPERSEDE
-                and not _has_explicit_reversal(b.get("content"))):
-            # Decision A (#14198): only an explicit same-person reversal
-            # supersedes; an implicit contradiction stays competing evidence.
-            record["explicit_reversal_missing"] = True
-            verdict = NLI_CONTRADICTION
-            evidence = (
-                f"triage answered {answer} at the {rung} rung, but no explicit "
-                "reversal or update cue appears on the replacing side — an "
-                "implicit contradiction stays competing evidence (NAND), not a "
-                "supersession")
         record |= {"verdict": verdict, "label": verdict, "band": "choice",
                    "evidence": evidence}
         stats[rung if rung in ("jev", "escalated") else "jev"] += 1

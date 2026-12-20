@@ -17,7 +17,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tortoise import connection_dispatch as cd
 from tortoise import extractor_v2 as v2
 from tortoise.commit_ops import apply_payload_conflicts, remap_conflict_point_refs
 from tortoise.commit_schema import (
@@ -131,7 +130,7 @@ def test_explicit_same_person_reversal_supersedes_and_is_same_channel():
     preserves history (CORRECTS record), with no competing NAND."""
     out = _run(
         {"entities": _ENTITIES, "events": [],
-         "points": [_statement(REVERSAL, supersedes=CERT)],
+         "points": [_statement(REVERSAL, supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search=_search())
     assert len(out["supersessions"]) == 1, out["supersessions"]
@@ -145,7 +144,7 @@ def test_explicit_reversal_across_different_sources_is_refused_and_keeps_conflic
     becomes competing evidence instead."""
     out = _run(
         {"entities": _ENTITIES, "events": [],
-         "points": [_statement(REVERSAL, source_ref="doc-b", supersedes=CERT)],
+         "points": [_statement(REVERSAL, source_ref="doc-b", supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search=_search(source_ref="doc-a"))
     assert out["supersessions"] == []
@@ -219,7 +218,7 @@ def test_point_level_supersede_refuses_a_different_document_prior():
     out = _run(
         {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="doc-b",
-                               supersedes=CERT)],
+                               supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search={"points": [{"id": PRIOR_ID, "content": CERT,
                             "kind": "statement", "when": "2026-01-15",
@@ -243,7 +242,7 @@ def test_a_document_mode_capture_of_the_same_document_supersedes():
     out = _run(
         {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:doc:1234abcd",
-                               supersedes=CERT)],
+                               supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search={"points": [{"id": PRIOR_ID, "content": CERT,
                             "kind": "statement", "when": "2026-01-15",
@@ -262,7 +261,7 @@ def test_a_different_document_capture_cannot_supersede_a_document_prior():
     out = _run(
         {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:doc:1234abcd",
-                               supersedes=CERT)],
+                               supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search={"points": [{"id": PRIOR_ID, "content": CERT,
                             "kind": "statement", "when": "2026-01-15",
@@ -282,7 +281,7 @@ def test_a_session_capture_cannot_supersede_a_document_prior():
     out = _run(
         {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:s2",
-                               supersedes=CERT)],
+                               supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search={"points": [{"id": PRIOR_ID, "content": CERT,
                             "kind": "statement", "when": "2026-01-15",
@@ -302,7 +301,7 @@ def test_session_stamps_do_not_establish_a_source_difference():
     out = _run(
         {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL, source_ref="session:s2",
-                               supersedes=CERT)],
+                               supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search={"points": [{"id": PRIOR_ID, "content": CERT,
                             "kind": "statement", "when": "2026-01-15",
@@ -462,7 +461,7 @@ def test_a_revised_document_supersedes_its_own_prior():
         {"entities": _ENTITIES, "events": [],
          "points": [_statement(REVERSAL,
                                source_ref="https://docs.example/guide",
-                               supersedes=CERT)],
+                               supersedes=CERT, supersedes_kind="explicit_reversal")],
          "operators": []},
         search={"points": [prior], "query_coverage": RESOLVED})
     assert len(out["supersessions"]) == 1, out["supersessions"]
@@ -613,34 +612,65 @@ def test_remap_and_apply_payload_conflicts_delegates_to_operators(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "text",
-    [
-        "There has not been any real change.",
-        "The design saw no major change.",
-        "We do not expect any change.",
-        "The change was not made.",
-        "This update never happened.",
-        "No change.",
-        "Nothing changed.",
-    ],
+    "supersedes_kind",
+    [None, "implicit_contradiction", "unknown_kind"],
+    ids=["omitted", "implicit", "unknown"],
 )
-def test_has_explicit_reversal_false_for_negated_cues(text):
-    assert cd._has_explicit_reversal(text) is False
+def test_point_supersede_ref_requires_explicit_reversal_kind(supersedes_kind):
+    """Decision A (#14198): point-level supersedes refuses anything not
+    classified as explicit_reversal and preserves competing NAND evidence."""
+    extra = {"supersedes": CERT}
+    if supersedes_kind is not None:
+        extra["supersedes_kind"] = supersedes_kind
+    out = _run(
+        {"entities": _ENTITIES, "events": [],
+         "points": [_statement(NEG, **extra)],
+         "operators": []},
+        search=_search())
+    assert out["supersessions"] == [], out["supersessions"]
+    assert out["payload"]["operators"] == []
+    conflicts = out["payload"]["conflicts"]
+    assert len(conflicts) == 1, conflicts
+    assert conflicts[0]["src"] == _pid(NEG) and conflicts[0]["dst"] == PRIOR_ID
+    res, _ = validate_payload_dict(out["payload"])
+    assert res.ok is True, res.errors
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "We switched to Postgres, not MySQL.",
-        "We switched to Postgres not MySQL",
-        "I am not sure, we changed to Postgres.",
-        "Not only did we switch to Postgres, we retired MySQL.",
-        "She no longer uses Python.",
-        "We did not use Redis; we moved to Postgres instead.",
-    ],
-)
-def test_has_explicit_reversal_true_for_unnegated_cues(text):
-    assert cd._has_explicit_reversal(text) is True
+def test_remap_conflict_refuses_self_nand_collapse_with_advisory():
+    adv: list[dict] = []
+    warns: list[str] = []
+    out = remap_conflict_point_refs(
+        [{"src": "pt_dup", "dst": "pt_prior", "direction": "unidirectional"}],
+        {"pt_dup": "pt_prior"},
+        advisories=adv,
+        warn=warns.append,
+    )
+    assert out == [], out
+    assert warns and "self-NAND" in warns[0], warns
+    assert adv and adv[0]["code"] == "conflict_self_edge_skipped", adv
+
+
+def test_apply_payload_conflicts_warns_and_advises_on_missing_dst(tmp_path):
+    from tortoise.commit_ops import apply_payload_conflicts
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(str(tmp_path / "missing_dst.db"))
+    try:
+        src_id = sdk._create_point("statement", NEG)["id"]
+        adv: list[dict] = []
+        warns: list[str] = []
+        created = apply_payload_conflicts(
+            sdk._get_proj(), sdk,
+            [{"src": src_id, "dst": "pt_does_not_exist", "direction": "unidirectional"}],
+            advisories=adv,
+            warn=warns.append,
+        )
+        assert created == [], created
+        assert warns and "pt_does_not_exist" in warns[0], warns
+        assert adv and adv[0]["code"] == "conflict_target_missing", adv
+        assert "pt_does_not_exist" in adv[0]["missing"], adv
+    finally:
+        sdk.close()
 
 
 def test_ingest_v2_write_payload_materializes_conflicts_as_nand_idempotently(tmp_path):

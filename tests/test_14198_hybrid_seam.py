@@ -905,7 +905,7 @@ class TestTheTwoStageJudge:
         assert model.calls[0]["max_tokens"] == llm_choice.ANSWER_MAX_TOKENS
 
     @pytest.mark.parametrize("label, newer", [(NLI_CONTRADICTION, ""),
-                                               ("replacement", "NEWER: B\n")])
+                                               ("replacement", "NEWER: B\nKIND: explicit_reversal\n")])
     def test_a_PROPOSED_WRITE_is_confirmed_by_a_second_call(
             self, label: str, newer: str) -> None:
         # ⛔ #15835: a `replacement` confirmation must also state its DIRECTION. The
@@ -925,7 +925,7 @@ class TestTheTwoStageJudge:
             # The seam's own spelling of the fourth label: the module promises this
             # caller still gets the 2-stage judge, so the confirmation must be asked.
             (("contradiction", "supersedes", "entailment", "neutral"), "supersedes",
-             "NEWER: B\n"),
+             "NEWER: B\nKIND: explicit_reversal\n"),
             # A caller that capitalises its offered set: `is_nli_choice` FOLDS, so the
             # four-label fast prompt arms — and the mutating-label test must fold too, or
             # this caller's write is minted with no confirmation at all.
@@ -1115,7 +1115,7 @@ class TestTheReplacementDirectionGate:
         """Markdown dressing and a restated line do not disturb the direction."""
         answer, stats = self._ask(
             "REASON: the second statement updates the first.\n"
-            f"{newer_line}\nLABEL: replacement")
+            f"{newer_line}\nKIND: explicit_reversal\nLABEL: replacement")
         assert answer == "replacement", f"a forward direction was vetoed ({newer_line!r})"
         assert not stats.get("confirm_direction_vetoes")
         assert not stats.get("confirm_overrides")
@@ -1127,7 +1127,7 @@ class TestTheReplacementDirectionGate:
             escalate=two_stage(
                 "replacement",
                 "REASON: the second statement moves the office.\n"
-                "NEWER: B\nLABEL: replacement"))
+                "NEWER: B\nKIND: explicit_reversal\nLABEL: replacement"))
         pair = out["supersede_pairs"][0]
         assert pair["superseded_content"] == old, pair
         assert pair["supersedes_by_content"] == new, pair
@@ -1280,6 +1280,38 @@ class TestTheReplacementDirectionGate:
                 "stated after the label is a hold, so no `replacement` could be confirmed")
             assert "A" in newer.group("side") and "B" in newer.group("side"), (
                 "the NEWER slot must offer both sides, not merely mention the heading")
+            kind_slot = list(llm_choice._KIND_LINE_RE.finditer(message))[-1]
+            assert kind_slot.start() < label.start(), (
+                "Stage 2 must elicit KIND BEFORE the LABEL it decides (Decision A)")
+            assert "explicit_reversal" in kind_slot.group("kind")
+            assert "implicit_contradiction" in kind_slot.group("kind")
+
+    def test_a_KIND_implicit_contradiction_downgrades_to_contradiction(self) -> None:
+        answer, stats = self._ask(
+            "REASON: bare incompatible values with no reversal cue.\n"
+            "NEWER: B\nKIND: implicit_contradiction\nLABEL: replacement",
+            stage_one="replacement",
+        )
+        assert answer == NLI_CONTRADICTION, answer
+        assert stats["confirm_reversal_downgrades"] == 1
+        assert stats["confirm_overrides"] == 1
+        assert not stats.get("confirm_direction_vetoes")
+
+    @pytest.mark.parametrize(
+        "confirm",
+        [
+            "REASON: no kind.\nNEWER: B\nLABEL: replacement",
+            "REASON: after label.\nNEWER: B\nLABEL: replacement\nKIND: explicit_reversal",
+            "REASON: none.\nNEWER: B\nKIND: none\nLABEL: replacement",
+            "REASON: bad.\nNEWER: B\nKIND: maybe\nLABEL: replacement",
+        ],
+        ids=["missing-kind", "kind-after-label", "kind-none", "kind-ambiguous"],
+    )
+    def test_missing_or_invalid_KIND_fails_closed_on_replacement(self, confirm: str) -> None:
+        answer, stats = self._ask(confirm, stage_one="replacement")
+        assert answer is None, answer
+        assert stats["confirm_held"] == 1
+        assert stats["confirm_overrides"] == 1
 
     TEXT_FOR_PROMPT = f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}"
 
@@ -2503,7 +2535,7 @@ class TestDeciderRungStage2Confirm15834:
         assert not esc_skip_stats.get("confirm_calls")
 
         # 2. Mutating Stage-1 confirmed by Stage-2 writes cleanly (`NEWER: B`).
-        m_ok = FakeModel(["REASON: B updates A.\nNEWER: B\nLABEL: replacement"])
+        m_ok = FakeModel(["REASON: B updates A.\nNEWER: B\nKIND: explicit_reversal\nLABEL: replacement"])
         esc_stats: dict[str, Any] = {}
         out_ok = dispatch_connections(
             pair,
@@ -2541,7 +2573,7 @@ class TestDeciderRungStage2Confirm15834:
         assert out_rev["supersede_pairs"] == []
 
         # 5. Cross-source confirmed `replacement` still triggers Guard 5 → NAND.
-        m_cross = FakeModel(["REASON: B updates A.\nNEWER: B\nLABEL: replacement"])
+        m_cross = FakeModel(["REASON: B updates A.\nNEWER: B\nKIND: explicit_reversal\nLABEL: replacement"])
         out_cross = dispatch_connections(
             batch("The lease says 1000.", "The lease now says 1200.",
                   source_a="doc-a", source_b="doc-b"),

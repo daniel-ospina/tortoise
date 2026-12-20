@@ -35587,7 +35587,11 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     if payload.conflicts:
         apply_payload_conflicts(
             proj, sdk,
-            remap_conflict_point_refs(payload.conflicts, point_resolved_ids),
+            remap_conflict_point_refs(
+                payload.conflicts, point_resolved_ids,
+                advisories=_write_advisories,
+            ),
+            advisories=_write_advisories,
         )
     return _write_advisories
 

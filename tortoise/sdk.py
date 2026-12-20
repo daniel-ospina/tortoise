@@ -29577,7 +29577,10 @@ class TortoiseSDK:
             )
             conflict_op_ids = apply_payload_conflicts(
                 proj, self,
-                remap_conflict_point_refs(conflicts, capture_point_id_map),
+                remap_conflict_point_refs(
+                    conflicts, capture_point_id_map, warn=warnings.append,
+                ),
+                warn=warnings.append,
             )
             operator_ids.extend(conflict_op_ids)
         # #2164: supersessions — client-derived records (the deterministic

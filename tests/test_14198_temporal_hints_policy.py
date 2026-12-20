@@ -15,6 +15,7 @@ import pytest
 
 from tortoise import connection_dispatch as cd
 from tortoise import extractor_v2 as v2
+from tortoise import llm_choice
 from tortoise.connection_dispatch import (
     NLI_CONTRADICTION,
     NLI_SUPERSEDE,
@@ -60,10 +61,32 @@ def _batch(a: str, b: str, *, source_a: str | None = "capture",
             "operators": [], "relations": []}
 
 
-def _label(value: str):
-    def escalate(_id, _text, offered):
-        return value if value in offered else None
-    return escalate
+class _TwoStageFake:
+    def __init__(self, stage1: str, stage2: str) -> None:
+        self._stage1 = stage1
+        self._stage2 = stage2
+        self.stage2_calls = 0
+        self.last_cost_usd = 0.0
+        self.last_prompt_tokens = 1
+        self.last_completion_tokens = 1
+        self.model = "fake"
+        self.last_route = "fake"
+
+    def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+        if "The fast pass proposed" in user:
+            self.stage2_calls += 1
+            return self._stage2
+        if "replacement" in user:
+            return self._stage1
+        return "none"
+
+
+def _escalate_stage2(kind: str, *, newer: str = "B", label: str = "replacement"):
+    model = _TwoStageFake(
+        "replacement",
+        f"REASON: test.\nNEWER: {newer}\nKIND: {kind}\nLABEL: {label}",
+    )
+    return llm_choice.as_escalate(model=model)
 
 
 @pytest.mark.parametrize(
@@ -71,14 +94,14 @@ def _label(value: str):
     [
         ("The battery is replaceable.", "The battery is not replaceable."),
         ("Kestrel deploys to staging.", "Kestrel deploys to production."),
-        ("The office is in Lisbon.", "The office is in Porto."),
+        ("The change was made.", "The change was, in practice, never made."),
+        ("The policy is in effect.", "We do not think the policy is no longer in effect."),
     ],
-    ids=["negation", "noun-substitution", "implicit-change"],
+    ids=["negation", "noun-substitution", "parenthetical-negation", "negated-no-longer"],
 )
-def test_replacement_without_explicit_reversal_stays_competing_evidence(a, b):
-    """Same source + model label `replacement`, but no explicit reversal cue:
-    Python downgrades to contradiction (no supersession)."""
-    out = dispatch_connections(_batch(a, b), escalate=_label("replacement"))
+def test_stage2_implicit_contradiction_stays_competing_evidence(a, b):
+    out = dispatch_connections(
+        _batch(a, b), escalate=_escalate_stage2("implicit_contradiction"))
     verdict = out["nand"][0]
     assert verdict["verdict"] == NLI_CONTRADICTION, verdict
     assert out["supersede_pairs"] == []
@@ -88,76 +111,27 @@ def test_replacement_without_explicit_reversal_stays_competing_evidence(a, b):
 @pytest.mark.parametrize(
     ("a", "b"),
     [
-        ("The office is in Lisbon.", "We moved the office to Porto."),
-        ("Priya owns the Northwind renewal.", "Daniel now owns the Northwind renewal."),
-        ("Support is 24 hours.", "Support is no longer 24 hours; it is now 8 hours."),
+        ("The service runs on MySQL.", "We migrated the service to Postgres."),
+        ("The office is in Lisbon.", "The office relocated to Porto."),
+        ("Pricing is $40 per seat.", "We raised the price to $60 per seat."),
+        ("The plan costs $40.", "The plan was revised to $60."),
+        ("We use Stripe for payments.", "We stopped using Stripe for payments."),
     ],
-    ids=["moved", "now", "no-longer"],
+    ids=["migrated", "relocated", "raised", "revised", "stopped"],
 )
-def test_explicit_same_person_reversal_supersedes(a, b):
-    out = dispatch_connections(_batch(a, b), escalate=_label("replacement"))
+def test_stage2_explicit_reversal_supersedes_without_lexical_allowlist(a, b):
+    out = dispatch_connections(
+        _batch(a, b), escalate=_escalate_stage2("explicit_reversal"))
     assert out["nand"][0]["verdict"] == NLI_SUPERSEDE, out["nand"][0]
     assert len(out["supersede_pairs"]) == 1, out["supersede_pairs"]
     assert [o["op_type"] for o in out["operators"]] == []
-
-
-@pytest.mark.parametrize(
-    "b",
-    [
-        "The battery is not replaceable, and there is no change to the design.",
-        "The battery is not replaceable \u2014 nothing changed in the spec.",
-        "The battery is not replaceable; no update was made.",
-    ],
-    ids=["no-change", "nothing-changed", "no-update"],
-)
-def test_a_negated_reversal_cue_is_not_an_explicit_reversal(b):
-    """A cue the claim itself negates ("no change", "nothing changed") denies
-    an update — it does not license a supersession (Decision A)."""
-    out = dispatch_connections(
-        _batch("The battery is replaceable.", b),
-        escalate=_label("replacement"))
-    assert out["nand"][0]["verdict"] == NLI_CONTRADICTION, out["nand"][0]
-    assert out["supersede_pairs"] == []
-    assert [o["op_type"] for o in out["operators"]] == ["NAND"]
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "The limit hasn't changed; it is 30 days.",
-        "The office is not moved.",
-        "Nothing was corrected in the spec.",
-        "The design saw no major change.",
-        "We do not expect there to be any meaningful change to the pricing plan.",
-        "The change was completely not made.",
-    ],
-    ids=["hasnt-changed", "not-moved", "nothing-corrected", "no-major-change",
-         "negator-far-before-cue", "post-cue-negator-with-modifier"],
-)
-def test_a_negated_cue_is_not_an_explicit_reversal(text):
-    assert cd._has_explicit_reversal(text) is False
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "We have no issues and switched to Adyen.",
-        "We now have no issue with Adyen.",
-        "The move was not made and we switched to Adyen.",
-        "We switched to Adyen with no disruption.",
-    ],
-    ids=["coordinated-clause", "now-no-issue", "negated-first-clause",
-         "no-in-a-phrase"],
-)
-def test_a_negator_outside_the_cues_clause_does_not_erase_it(text):
-    assert cd._has_explicit_reversal(text) is True
 
 
 def test_different_sources_never_replace_even_with_explicit_reversal():
     out = dispatch_connections(
         _batch("The office is in Lisbon.", "We moved the office to Porto.",
                source_a="doc-a", source_b="doc-b"),
-        escalate=_label("replacement"))
+        escalate=_escalate_stage2("explicit_reversal"))
     verdict = out["nand"][0]
     assert verdict["verdict"] == NLI_CONTRADICTION
     assert verdict.get("provenance_downgraded") is True
@@ -190,3 +164,10 @@ def test_classifier_repeat_does_not_update_and_real_value_change_still_does():
         [prior_14], entity_mentions=["travel booking window"],
         current_date="2026-04-01")
     assert d.decision != "UPDATE", d
+
+
+def test_s4_contract_and_template_both_advertise_supersedes_kind():
+    assert '"supersedes_kind"' in v2.OUTPUT_CONTRACT
+    assert '"supersedes_kind"' in v2.S4_TMPL
+    assert '"explicit_reversal"' in v2.S4_TMPL
+    assert '"implicit_contradiction"' in v2.S4_TMPL

@@ -693,12 +693,16 @@ OPERATOR_SEMANTICS_RULE = (
     "  a write'). Each such claim is a separate point, so each gets its own\n"
     "  dampener against the claim it bears on; wiring only the decision\n"
     "  leaves the forecast and the safeguard unexpressed.\n"
-    "- POINT-LEVEL SUPERSEDE (explicit reversal — F2): when a point EXPLICITLY\n"
-    "  corrects or reverses a claim or decision found in the graph search\n"
-    "  results, set its \"supersedes\" to the existing point's id or EXACT\n"
-    "  content copied from the graph search results — the write path folds a\n"
-    "  point-level CORRECTS supersession (the replaced point is marked\n"
-    "  outdated). A restatement or an incompatible claim is not a supersede.\n"
+    "- POINT-LEVEL SUPERSEDE (explicit reversal — F2 / Decision A): when a point\n"
+    "  EXPLICITLY corrects, updates, migrates, relocates, raises, revises, stops,\n"
+    "  or reverses a claim or decision found in the graph search results, set its\n"
+    "  \"supersedes\" to the existing point's id or EXACT content copied from the\n"
+    "  graph search results AND set \"supersedes_kind\": \"explicit_reversal\" — the\n"
+    "  write path folds a point-level CORRECTS supersession (the replaced point is\n"
+    "  marked outdated). For an incompatible claim with no explicit reversal (or a\n"
+    "  denial of change such as 'no change' / 'never changed'), set\n"
+    "  \"supersedes_kind\": \"implicit_contradiction\" (or omit \"supersedes\"):\n"
+    "  it stays competing evidence (NAND). A restatement is not a supersede.\n"
     "  Never invent an id or content: resolve against the search results only.\n"
     "  An ENTITY-level supersede is NOT this channel: it produces NO\n"
     "  reversal edge. An entity's own \"supersedes\" (with any lifecycle\n"
@@ -2855,6 +2859,7 @@ OUTPUT_CONTRACT = """{
               "quote": str|null,          # verbatim source text, <=200 chars (E3)
               "search_keys": [str, ...],  # 2-4 aliases + verbatim value tokens (E3)
               "supersedes": "existing-id|content|null",  # replaces a point found in the search results (CORRECTS fold; omit = none)
+              "supersedes_kind": "explicit_reversal|implicit_contradiction|null",  # required to supersede (Decision A)
               "source_turn_id": int|null}],  # {index}: turn in the SOURCE TRANSCRIPT (E3)
   "operators": [
     # ⛔ src/dst ORDER IS PART OF THE MEANING for all three mechanisms and is NOT
@@ -6249,13 +6254,17 @@ Rules:
   point capturing the replacement wired to BOTH entities (about_entities =
   [replacing, replaced]).
 - DECISION/CLAIM REVERSAL — POINT-LEVEL SUPERSEDE (#2552): when this
-  conversation EXPLICITLY CORRECTS or REVERSES a decision or claim present in
-  the search results, emit the reversing claim as its own point AND set its
-  "supersedes" to the existing point's id or EXACT content — the write path
-  folds a point-level CORRECTS supersession (the replaced point is marked
-  outdated). Only an explicit reversal or replacement qualifies; a restatement
-  or a merely incompatible claim is not a supersede. Never invent an id or
-  content — copy from the search results only.
+  conversation EXPLICITLY CORRECTS, updates, migrates, relocates, raises,
+  revises, stops, or REVERSES a decision or claim present in the search
+  results, emit the reversing claim as its own point, set its "supersedes" to
+  the existing point's id or EXACT content, AND set "supersedes_kind":
+  "explicit_reversal" — the write path folds a point-level CORRECTS
+  supersession (the replaced point is marked outdated). For a merely
+  incompatible claim with no explicit reversal (or a denial of change such as
+  'no change' / 'never changed'), set "supersedes_kind":
+  "implicit_contradiction" (or omit "supersedes"): it stays competing evidence
+  (NAND). A restatement is not a supersede. Never invent an id or content —
+  copy from the search results only.
 - DECISION EVENTS only when a real decision exists — never fabricate one for
   a supersession or completion.
 - ALTITUDE DISCIPLINE (#10061 / #16667): respect the ALTITUDE TIERS in the
@@ -17387,7 +17396,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         point_supersede_refs.append({
             "point_id": survivor_id, "ref": ref,
             "source": _extract_source_identity(p),
-            "content": str(p.get("content") or "")})
+            "content": str(p.get("content") or ""),
+            "supersedes_kind": str(p.get("supersedes_kind") or "").strip().lower()})
 
     for p in embed_list.get("points", []) or []:
         if not isinstance(p, dict):
@@ -17767,7 +17777,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if supersede_ref and supersede_ref not in ("null", "None"):
             point_supersede_refs.append({
                 "point_id": pid, "ref": supersede_ref,
-                "source": _pt_source, "content": content})
+                "source": _pt_source, "content": content,
+                "supersedes_kind": str(p.get("supersedes_kind") or "").strip().lower()})
         point_ids[n] = pid
         turn_idx = _resolve_source_turn(p, edus, warnings=warnings)
         pt_entry = {
@@ -17858,6 +17869,19 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"point supersedes={ref[:60]!r} is across different sources "
                 f"({sorted(_src_new)} vs {sorted(_src_old)}) — supersession refused "
                 "(#14924); competing evidence kept")
+            _refused_supersede_conflicts.append((pid, old_id))
+            continue
+        _skind = str(sr.get("supersedes_kind") or "").strip().lower()
+        if _skind != "explicit_reversal":
+            _why = (
+                "classified as implicit_contradiction"
+                if _skind == "implicit_contradiction"
+                else f"missing/unrecognized supersedes_kind={_skind!r} "
+                     "(expected 'explicit_reversal')"
+            )
+            warnings.append(
+                f"point supersedes={ref[:60]!r} {_why} (Decision A / #14198) "
+                "— supersession refused; competing evidence kept")
             _refused_supersede_conflicts.append((pid, old_id))
             continue
         pt_record_pairs.add((old_id, pid))
