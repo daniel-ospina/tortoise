@@ -55,6 +55,7 @@ from .sense_making import (
     search_entities,
     work_cascade_projection,
 )
+from .sense_making_health import projection_status as _projection_status
 from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitigation_multiplier
 
 logger = logging.getLogger(__name__)
@@ -724,7 +725,11 @@ async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> 
         nonlocal started
         started = True
         try:
-            return fn(sdk)
+            result = fn(sdk)
+            status = _projection_status(sdk=sdk, org=scoped_org)
+            if isinstance(result, dict):
+                result["projection_status"] = status
+            return result
         finally:
             sdk.close()
 
@@ -764,6 +769,9 @@ async def _run_write[T](
         started = True
         try:
             res, nodes_written, rtype, rid, detail = fn(sdk)
+            status = _projection_status(sdk=sdk, org=scoped_org)
+            if isinstance(res, dict):
+                res["projection_status"] = status
             ha._record_write_op(scoped_org, nodes_written=nodes_written)
             dirty = list(getattr(sdk, "_dirty_roots", ()) or ())
             return res, rtype, rid, detail, dirty
@@ -1425,7 +1433,11 @@ async def get_indicator_feeds(
 
     catalog = await ha._cp_offload(_build_catalog, op="sense_making.feeds.catalog") or []
 
-    return {"connected": connected, "catalog": catalog}
+    return {
+        "connected": connected,
+        "catalog": catalog,
+        "projection_status": _projection_status(sdk=None, org=scoped_org),
+    }
 
 
 _ALLOWED_SUGGEST_DEGRADED_REASONS: dict[str, str] = {
