@@ -1052,10 +1052,12 @@ def run_c1_c2(stores: _ThrowawayStores, tier: str, allowance_mb: float,
             stores, tier, allowance_mb, tmp, index, env, limits)
         sdk.close()
 
+    tier_allowance_mb = pricing_rates()["tier_graph_allowance_mb"][tier]
     c1_ok = (refusals == 0 and record_rows >= len(ids)
              and len(ids) >= 4)
     c2_bound_ok = max_resident_mb <= allowance_mb * 1.5
     c2_band_ok = max_resident_mb <= C2_WORKING_SET_BAND_MB
+    c2_tier_ok = max_resident_mb <= tier_allowance_mb
     c2_record_ok = record_rows == len(ids)
     c2_evicted_ok = len(evicted_ids) > 0
     restored_ids_set = set(restored_ids)
@@ -1066,7 +1068,6 @@ def run_c1_c2(stores: _ThrowawayStores, tier: str, allowance_mb: float,
         and not restore_error
         and set(sample) <= restored_ids_set
     )
-    tier_allowance_mb = pricing_rates()["tier_graph_allowance_mb"][tier]
     return {
         "C1": {
             "pass": bool(c1_ok),
@@ -1083,15 +1084,16 @@ def run_c1_c2(stores: _ThrowawayStores, tier: str, allowance_mb: float,
                 record_bytes / allowance_bytes, 2) if allowance_bytes else None,
         },
         "C2": {
-            "pass": bool(c2_bound_ok and c2_band_ok and c2_record_ok
-                         and c2_evicted_ok and c2_restore_ok and recall["pass"]),
+            "pass": bool(c2_bound_ok and c2_band_ok and c2_tier_ok
+                         and c2_record_ok and c2_evicted_ok and c2_restore_ok
+                         and recall["pass"]),
             "max_resident_graph_mb": max_resident_mb,
             "final_resident_graph_mb": final_resident_mb,
             "allowance_mb_configured": allowance_mb,
+            "tier_allowance_mb": tier_allowance_mb,
             "working_set_band_mb": C2_WORKING_SET_BAND_MB,
             "within_153mb_band": c2_band_ok,
-            "within_tier_allowance": max_resident_mb <= pricing_rates()[
-                "tier_graph_allowance_mb"][tier],
+            "within_tier_allowance": c2_tier_ok,
             "record_rows": record_rows,
             "corpus_nodes": len(ids),
             "corpus_text_bytes": record_bytes,

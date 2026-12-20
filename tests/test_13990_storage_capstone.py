@@ -28,8 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "tools" / "capstone_13990_verify.py"
 EVIDENCE = ROOT / "docs" / "evidence" / "13990-storage-capstone" / "measurement.json"
 
-# Prevent an ambient TORTOISE_API_KEY in the developer shell from making
-# `tortoise.auth` raise at import time; a real deployment value is left intact.
+# Mirror conftest's default secret pepper so an import in a bare shell works;
+# a real deployment value in the environment still wins (setdefault).
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-only")
 
 
