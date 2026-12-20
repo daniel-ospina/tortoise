@@ -807,10 +807,18 @@ def ingest_crawled_pages(
             warnings.append("Skipped one page because it could not be ingested.")
             continue
         source_url = str(receipt.get("source_url") or page_url)
-        source_id = _source_id(sdk, source_url)
+        try:
+            source_id = _source_id(sdk, source_url)
+        except Exception:
+            source_id = source_url
+            warnings.append(
+                "Saved a page from your website, but could not verify its source."
+            )
         receipt_status = str(receipt.get("status") or "")
         if receipt_status != "skipped_already_processed":
             written_pages += 1
+            if stats_out is not None:
+                stats_out["pages_written"] = written_pages
         seeded_title = str(receipt.get("title") or title)
         if source_url not in seen_sources:
             seen_sources.add(source_url)
@@ -840,7 +848,13 @@ def ingest_crawled_pages(
         # Durable provenance: read ONLY entities linked to THIS page's :Source
         # via the journaled ingest_knowledge pipeline (zero whole-graph scans,
         # zero unjournaled direct graph edges, zero race with other sessions).
-        rows = _entity_rows_for_source(sdk, source_url)
+        try:
+            rows = _entity_rows_for_source(sdk, source_url)
+        except Exception:
+            warnings.append(
+                "Saved a page from your website, but could not read back its mapped items yet."
+            )
+            rows = {}
         for eid, (labels, props) in rows.items():
             if admit is not None and not admit(eid):
                 continue
@@ -866,7 +880,7 @@ def ingest_crawled_pages(
         raise OnboardingSeedError(message, code=ERR_FETCH_FAILED, status_code=502)
 
     if stats_out is not None:
-        stats_out["pages_written"] = written_pages
+        stats_out.setdefault("pages_written", written_pages)
         stats_out["entities_reported"] = len(entities_by_id)
     preview_entities = list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES]
     counts_with_total = {**counts, "total_entities": sum(counts.values())}
