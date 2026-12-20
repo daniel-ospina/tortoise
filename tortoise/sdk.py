@@ -55479,21 +55479,24 @@ class TortoiseSDK:
             return ep_boundary_refusal(claim_id, inspection)
         if require_calibration is None:
             require_calibration = _ep_require_calibration_default()
-        # #16990: freshly sourced Points have no baseline until inheritance
-        # runs; resolve it for THIS claim before the calibration gate so a
-        # source-backed read sees its registered tier prior, while unsourced
-        # or untiered claims still fail closed.
-        proj = self._get_proj()
-        _needs_inherit = proj.g.query(
-            "MATCH (n:Point {id:$id})-[:extractedFrom]->(:Source) "
-            "WHERE (n.baseline_set IS NULL OR n.baseline_set <> true "
-            "       OR n.ep_alpha IS NULL OR n.ep_beta IS NULL) "
-            "RETURN count(n)",
-            params={"id": claim_id},
-        ).result_set
-        if _needs_inherit and _needs_inherit[0][0]:
-            self._apply_source_inheritance(point_ids=[claim_id])
         if require_calibration:
+            # #16990: freshly sourced Points have no baseline until inheritance
+            # runs; resolve it for THIS claim before the calibration gate so a
+            # source-backed read sees its registered tier prior, while unsourced
+            # or untiered claims still fail closed. INSIDE the gate: the
+            # `require_calibration=False` opt-out (#7478 degenerate case) is a
+            # topology-only read, and it never asked for calibration — the
+            # inheritance call persists a baseline, so it must not run there.
+            proj = self._get_proj()
+            _needs_inherit = proj.g.query(
+                "MATCH (n:Point {id:$id})-[:extractedFrom]->(:Source) "
+                "WHERE (n.baseline_set IS NULL OR n.baseline_set <> true "
+                "       OR n.ep_alpha IS NULL OR n.ep_beta IS NULL) "
+                "RETURN count(n)",
+                params={"id": claim_id},
+            ).result_set
+            if _needs_inherit and _needs_inherit[0][0]:
+                self._apply_source_inheritance(point_ids=[claim_id])
             # #7739: the read itself consumes exactly ONE claim —
             # ``ep.compute_confidence`` just reads that node's params — so the
             # gate is scoped to the claim. Scoping it to the claim's NEIGHBOUR
@@ -55620,7 +55623,21 @@ class TortoiseSDK:
           - Assessment points (pointKind='assessment') are excluded — they are
             evidence ABOUT sources, not extracted FROM them.
 
-        ep.py is untouched (additive-only — another issue owns EP propagation).
+        Two READ-ONLY levers (#16990), both additive to the write path above:
+
+          - ``point_ids`` scopes all three arms (row query, revert pass, write
+            loop) to the named ``:Point`` ids, so a per-claim caller pays for
+            one claim instead of a graph scan. ``None`` keeps the whole-graph
+            sweep.
+          - ``persist=False`` is a DRY RUN: every derived prior is returned in
+            the ``{point_id: (alpha, beta)}`` map instead of written (no
+            ``_set_point_baseline``, no ``inherited_at`` refresh) and the revert
+            pass is skipped, so nothing in the call mutates the graph. The
+            freeze guard, epsilon guard and ``inherited_at`` time gate are the
+            same ones the write path uses, so a dry run derives the priors a
+            persisting run would. ``tortoise/ep.py``'s non-persisting
+            ``scenario()`` arm takes that map as its ``_evidence`` argument.
+            ``persist=True`` (the default) returns an empty map.
         """
         import os  # noqa: I001
         from datetime import datetime, timezone

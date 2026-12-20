@@ -2209,8 +2209,17 @@ def test_get_confidence_inherits_fresh_source_tier_before_gate(sdk):
 
 
 def test_get_confidence_unsourced_and_untiered_still_fail_closed(sdk):
-    """#16990 keeps the #7739 fail-closed gate: no source and an untiered
-    source both still raise CalibrationError on the per-claim read."""
+    """#16990 keeps the #7739 fail-closed gate AND adds nothing behind it.
+
+    The gate itself is pre-existing behaviour
+    (``test_get_confidence_require_calibration_raises`` owns the bare case).
+    What THIS row defends is the NEW pre-gate inheritance call: for a claim
+    with no source, or with only a NEUTRAL (untiered ``document``) source, the
+    call must derive nothing, so the read still raises AND the refused read
+    writes no baseline prior (``ep_alpha``/``ep_beta``/``inherited_at``/
+    ``confidence``) onto the claim. A neutral source resolving a prior, or the
+    block writing before it has derived one, reddens both halves.
+    """
     ns = uuid.uuid4().hex[:12]
     bare = sdk._create_point(
         "statement", f"Bare unsourced claim {ns}",
@@ -2221,9 +2230,53 @@ def test_get_confidence_unsourced_and_untiered_still_fail_closed(sdk):
         "statement", f"Untiered-sourced claim {ns}",
         extractedFrom=untiered_url, status="live", dedup=False)
 
-    for pid in (bare["id"], untiered["id"]):
+    g = sdk._get_proj().g
+
+    def _calib_state(pid):
+        return g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.baseline_set, "
+            "       n.baseline_source, n.ep_alpha, n.ep_beta, "
+            "       n.inherited_at, n.confidence",
+            params={"id": pid}).result_set
+
+    pids = (bare["id"], untiered["id"])
+    before = {pid: _calib_state(pid) for pid in pids}
+    for pid in pids:
         with pytest.raises(CalibrationError, match=r"get_confidence.*uncalibrated"):
             sdk._get_confidence(pid, require_calibration=True)
+    # The refused read wrote nothing: no baseline, no prior, no gate stamp.
+    assert {pid: _calib_state(pid) for pid in pids} == before
+    _bs, _bsrc, alpha, beta, inherited_at, conf = _calib_state(untiered["id"])[0]
+    assert alpha is None and beta is None
+    assert inherited_at is None and conf is None
+
+
+def test_get_confidence_opt_out_read_does_not_persist_inheritance(sdk):
+    """The ``require_calibration=False`` opt-out (#7478) is a topology-only
+    read, so the #16990 pre-gate inheritance — which PERSISTS a baseline via
+    ``_set_point_baseline`` — must not run on it: a freshly sourced Point read
+    with the opt-out leaves no baseline prior on the graph."""
+    ns = uuid.uuid4().hex[:12]
+    url = f"https://example.org/16990/optout-{ns}"
+    sdk.register_source(url, "web", tier="T0")
+    p = sdk._create_point(
+        "statement", f"Opt-out sourced claim {ns}",
+        extractedFrom=url, status="live", dedup=False)
+
+    g = sdk._get_proj().g
+
+    def _calib_state():
+        return g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.baseline_set, "
+            "       n.baseline_source, n.ep_alpha, n.ep_beta, "
+            "       n.inherited_at",
+            params={"id": p["id"]}).result_set
+
+    before = _calib_state()
+    out = sdk._get_confidence(p["id"], require_calibration=False)
+    assert _calib_state() == before, (
+        "a require_calibration=False read must not persist a source baseline")
+    assert "mean" in out
 
 
 def test_rank_options_resolves_fresh_source_priors_without_writing(sdk):

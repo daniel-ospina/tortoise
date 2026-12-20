@@ -4285,6 +4285,13 @@ class TortoiseEP:
                 ordinary ``run()`` after a scenario therefore draws the same
                 shuffle sequence it would have drawn before this arm existed.
                 A fixed default keeps a scenario reproducible from its record.
+            _evidence: caller-supplied Beta priors ``{node_id: (alpha, beta)}``
+                merged OVER this engine's own evidence map for THIS call only
+                (the map is copied, so neither map is mutated and no sibling
+                engine sees the merge). For a caller that derived a prior in
+                memory and must NOT persist it — e.g. ``_rank_options`` handing
+                freshly sourced Points' tier priors to this non-persisting arm
+                (#16990). Like every other input to this arm it writes nothing.
 
         Returns:
             A result dict: ``scope`` (the requested ids this call ANSWERED
