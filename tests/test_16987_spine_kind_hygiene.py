@@ -69,6 +69,10 @@ class TestSpineKindHygieneGuard:
             ("Settings.json", "product-strategy:feature"),
             ("App.jsx", "product-strategy:feature"),
             ("Utils.py", "core:workflow"),
+            ("Utils.js", "product-strategy:component"),
+            ("App.js", "product-strategy:feature"),
+            ("os.path", "product-strategy:component"),
+            ("json.loads", "core:goal"),
         ],
     )
     def test_code_symbols_reclassified_out_of_spine_not_dropped(self, name, kind):
@@ -121,6 +125,10 @@ class TestSpineKindHygieneGuard:
             ("component", "product-strategy:component", "bare_kind_echo"),
             ("customer", "product-strategy:customerSegment", "bare_kind_echo"),
             ("segment", "product-strategy:customerSegment", "bare_kind_echo"),
+            ("workflow", "core:workflow", "bare_kind_echo"),
+            ("the workflow", "core:workflow", "bare_kind_echo"),
+            ("capability", "product-strategy:capability", "bare_kind_echo"),
+            ("job to be done", "product-strategy:jobToBeDone", "bare_kind_echo"),
             ("#16668", "core:goal", "bare_ticket_ref"),
             ("PR #16976", "core:goal", "bare_ticket_ref"),
             ("ISSUE-1234", "product-strategy:feature", "bare_ticket_ref"),

@@ -11,8 +11,8 @@
     "defer": "the deictic session phrase is a SEMANTIC judgment (#16175 / #15903), not a shape the deterministic guard may judge; excluded from this guard's scorer"
   },
   "source_of_truth": {
-    "keep": "Business Spine kinds declared by packs/product-strategy/manifest.yaml, packs/gtm/manifest.yaml, and core:goal in docs/ONTOLOGY.md",
-    "reclassify": "dev:code declared by packs/dev/manifest.yaml and present in the admission universe; #15909 Decision 3 (agent sessions stay extracted) and #14910 installed-pack gating. The protected set is every kind declared by packs/product-strategy/manifest.yaml and packs/gtm/manifest.yaml plus core:goal.",
+    "keep": "Business Spine kinds declared by packs/product-strategy/manifest.yaml, packs/gtm/manifest.yaml, plus core:goal and core:workflow in docs/ONTOLOGY.md",
+    "reclassify": "dev:code declared by packs/dev/manifest.yaml and present in the admission universe; #15909 Decision 3 (agent sessions stay extracted) and #14910 installed-pack gating. The protected set is every kind declared by packs/product-strategy/manifest.yaml and packs/gtm/manifest.yaml plus core:goal and core:workflow.",
     "drop": "ONTOLOGY \u00a73.9 abstention discipline and #16987 live-v4 evidence: a bare kind word or ticket number names no entity"
   },
   "bands": {
@@ -1089,6 +1089,102 @@
       "want_kind": "dev:code",
       "arguable": false,
       "why": "'Utils.py' is a capitalized-stem file path proposed for core:workflow, a core kind the product-strategy pack declares as Business Spine \u2014 the guard must reclassify it."
+    },
+    {
+      "id": "K-90",
+      "case": "code-symbol:js-filename",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": "Utils.js",
+      "proposed_kind": "product-strategy:component",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "'Utils.js' is a capitalized JS source filename, not a JS product name (Node.js / Next.js are the closed product list); it must reclassify to dev:code."
+    },
+    {
+      "id": "K-91",
+      "case": "code-symbol:js-filename",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": "App.js",
+      "proposed_kind": "product-strategy:feature",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "'App.js' is a JS source filename, not a product name; the closed JS-product list leaves it a file path."
+    },
+    {
+      "id": "K-92",
+      "case": "code-symbol:two-segment-dotted-path",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": "os.path",
+      "proposed_kind": "product-strategy:component",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "'os.path' is a two-segment dotted module path; module dotted paths are code symbols at any segment count."
+    },
+    {
+      "id": "K-93",
+      "case": "code-symbol:two-segment-dotted-path",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": "json.loads",
+      "proposed_kind": "core:goal",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "'json.loads' is a two-segment dotted module path; it must never be minted as a core goal."
+    },
+    {
+      "id": "K-94",
+      "case": "kind-echo:declared-spine-kind",
+      "category": "kind_echo",
+      "band": "clear",
+      "name": "workflow",
+      "proposed_kind": "core:workflow",
+      "want_action": "drop",
+      "want_kind": "",
+      "arguable": false,
+      "why": "Bare lower-case 'workflow' is a kind echo of the declared core:workflow spine kind, not a business entity."
+    },
+    {
+      "id": "K-95",
+      "case": "kind-echo:declared-spine-kind",
+      "category": "kind_echo",
+      "band": "clear",
+      "name": "the workflow",
+      "proposed_kind": "core:workflow",
+      "want_action": "drop",
+      "want_kind": "",
+      "arguable": false,
+      "why": "'the workflow' is the determiner form of the bare core:workflow kind echo."
+    },
+    {
+      "id": "K-96",
+      "case": "kind-echo:declared-spine-kind",
+      "category": "kind_echo",
+      "band": "clear",
+      "name": "capability",
+      "proposed_kind": "product-strategy:capability",
+      "want_action": "drop",
+      "want_kind": "",
+      "arguable": false,
+      "why": "Bare lower-case 'capability' is a kind echo of the declared product-strategy:capability spine kind."
+    },
+    {
+      "id": "K-97",
+      "case": "kind-echo:declared-spine-kind",
+      "category": "kind_echo",
+      "band": "clear",
+      "name": "job to be done",
+      "proposed_kind": "product-strategy:jobToBeDone",
+      "want_action": "drop",
+      "want_kind": "",
+      "arguable": false,
+      "why": "Bare 'job to be done' is the spaced form of the declared product-strategy:jobToBeDone kind echo."
     }
   ]
 }

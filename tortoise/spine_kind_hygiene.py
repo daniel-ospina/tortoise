@@ -69,6 +69,7 @@ BUSINESS_SPINE_KINDS: frozenset[str] = frozenset({
     "gtm:deal",
     "gtm:icp",
     "core:goal",
+    "core:workflow",
 })
 
 _SPINE_LOCAL_KINDS: frozenset[str] = frozenset(
@@ -100,7 +101,7 @@ _JS_PRODUCT_STEMS = frozenset({
 })
 _SNAKE_STEM = re.compile(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
 _DOTTED_CODE_PATH = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}$"
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$"
 )
 #: A dotted name whose final segment is a TLD is a DOMAIN (`api.example.com`),
 #: never a module path (`module.sub.attr`) — a closed-vocabulary check.
@@ -110,7 +111,15 @@ _DOMAIN_TLDS: frozenset[str] = frozenset({
     "pl", "pt", "eu", "ca", "us", "mx", "br", "au", "nz", "jp", "cn", "kr",
     "in", "sg", "ch", "at", "be", "ie", "il", "xyz", "info", "biz", "me",
     "tv", "sh", "gg", "cloud", "tech", "site", "online", "store", "shop",
-    "page", "so", "to", "ly", "fm", "am",
+    "page", "so", "to", "ly", "fm", "am", "travel", "agency", "solutions",
+    "technology", "media", "design", "health", "global", "group", "team",
+    "life", "world", "today", "news", "blog", "wiki", "academy", "education",
+    "school", "institute", "foundation", "community", "network", "systems",
+    "services", "works", "studio", "digital", "marketing", "consulting",
+    "finance", "capital", "fund", "bank", "insurance", "legal", "law",
+    "realty", "estate", "homes", "house", "land", "farm", "food", "restaurant",
+    "hotel", "art", "photo", "video", "music", "games", "care", "clinic",
+    "science", "engineering", "software", "computer", "email", "live",
 })
 _WWW_PREFIX = re.compile(r"^www\.", re.IGNORECASE)
 
@@ -124,19 +133,21 @@ _PREFIXED_TICKET = re.compile(
 )
 
 # ── bare generic kind-echoes (closed vocabulary) ─────────────────────────────
-_KIND_ECHO_BASES: frozenset[str] = frozenset({
-    "goal",
-    "product",
-    "feature",
-    "component",
-    "segment",
-    "market",
-    "customer",
-    "pain point",
-    "problem",
-    "icp",
-    "value proposition",
-})
+# Derived from the spine kinds themselves so a newly declared pack kind is
+# covered without editing a second list (a bare `workflow` / `capability` is a
+# kind echo just like a bare `goal` / `product`).
+
+def _kind_echo_spellings(kind: str) -> frozenset[str]:
+    local = kind.rpartition(":")[2]
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", local).casefold()
+    return frozenset({local.casefold(), spaced})
+
+
+_KIND_ECHO_BASES: frozenset[str] = frozenset(
+    {"segment", "pain point", "problem"}
+).union(
+    *(_kind_echo_spellings(k) for k in BUSINESS_SPINE_KINDS)
+)
 _KIND_ECHOES: frozenset[str] = frozenset(
     _KIND_ECHO_BASES | {f"the {b}" for b in _KIND_ECHO_BASES}
 )
@@ -187,7 +198,7 @@ def _code_file_path_reason(name: str) -> str | None:
             return "code_symbol_file_path"
         # `X.js` is how JS libraries/products are named (Node.js, next.js,
         # d3.js); anything else with a `.js` suffix is a file.
-        if stem[:1].isupper() or stem.casefold() in _JS_PRODUCT_STEMS:
+        if stem.casefold() in _JS_PRODUCT_STEMS:
             return None
         return "code_symbol_file_path"
     return "code_symbol_file_path"
@@ -205,8 +216,8 @@ def _code_symbol_reason(name: str) -> str | None:
         return "code_symbol_leading_underscore"
     if _CALL_EXPR.match(name):
         return "code_symbol_call_expression"
-    if _code_file_path_reason(name) is not None:
-        return "code_symbol_file_path"
+    if _CODE_FILE_PATH.match(name):
+        return _code_file_path_reason(name)
     if _SNAKE_CASE.match(name):
         return "code_symbol_snake_case"
     if _DOTTED_CODE_PATH.match(name) and not _is_domain_like(name):
