@@ -498,6 +498,11 @@ def seed_client(tmp_path, monkeypatch):
         "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
         json.dumps({"team-seed-001": 1_000_000}),
     )
+
+    async def _limits(org_id):
+        return {"org_id": org_id, "tier": "pro", "max_points": 10000}
+
+    monkeypatch.setattr(ha, "_resolve_org_limits_off_loop", _limits)
     monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
     monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
     monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
@@ -689,14 +694,46 @@ def test_seed_job_poll_requires_read_scope_and_graph_lock(seed_client):
     assert own.status_code == 200
     assert own.json()["status"] == "completed"
 
-    # A job stuck in "started" past the active TTL is evicted by the prune sweep.
+    # Pruning evicts only terminal jobs; a started job is not silently dropped.
     seed_routes._WEBSITE_SEED_JOBS["stale-job"] = {
         "job_id": "stale-job", "org_id": "team-seed-001", "graph_id": None,
-        "status": "started", "created_at": time.time() - seed_routes._JOB_ACTIVE_TTL_S - 5,
+        "status": "started", "created_at": time.time() - seed_routes._JOB_EVICT_S - 5,
         "result": None, "error": None, "code": None, "status_code": None,
     }
     seed_routes._prune_jobs(time.time())
+    assert "stale-job" in seed_routes._WEBSITE_SEED_JOBS
+    seed_routes._WEBSITE_SEED_JOBS["stale-job"]["status"] = "completed"
+    seed_routes._prune_jobs(time.time())
     assert "stale-job" not in seed_routes._WEBSITE_SEED_JOBS
+
+
+def test_endpoint_maps_quota_refusal_to_quota_exceeded(seed_client, monkeypatch):
+    from fastapi import HTTPException
+
+    client, _org_state = seed_client
+
+    async def _refuse(*_a, **_kw):
+        raise HTTPException(status_code=402, detail={"error_code": "QUOTA_EXCEEDED"})
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _refuse)
+    monkeypatch.setattr(
+        di,
+        "fetch_document",
+        lambda url, **_kw: di.FetchedDocument(
+            url=url,
+            requested_url=url,
+            content=HOMEPAGE_HTML,
+            content_type="text/html; charset=utf-8",
+        ),
+    )
+    started = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "max_pages": 1},
+    )
+    assert started.status_code == 202, started.text
+    failed = _poll_seed_job(client, started.json()["job_id"])
+    assert failed.status_code == 402
+    assert failed.json()["code"] == "quota_exceeded"
 
 
 def test_reseed_does_not_over_meter_written_entities(tmp_path, monkeypatch):

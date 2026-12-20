@@ -714,30 +714,21 @@ def merge_page_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     """Merge per-page ingest previews into the single onboarding preview."""
     seeded_pages: list[dict[str, str]] = []
     entities_by_id: dict[str, dict[str, Any]] = {}
-    counts = {key: 0 for key in _BUCKET_KEYS}
     warnings: list[str] = []
     for result in results:
         seeded_pages.extend(result.get("seeded_pages") or ())
-        overlap_counts: dict[str, int] = {}
         for entity in result.get("entities") or ():
-            eid = entity.get("id")
-            if not eid:
-                continue
-            if eid in entities_by_id:
-                bucket = str(entity.get("bucket") or "")
-                if bucket in counts:
-                    overlap_counts[bucket] = overlap_counts.get(bucket, 0) + 1
-            else:
-                entities_by_id[eid] = entity
-        page_counts = result.get("counts") or {}
-        for key in counts:
-            added = int(page_counts.get(key) or 0) - overlap_counts.get(key, 0)
-            if added > 0:
-                counts[key] += added
+            if entity.get("id"):
+                entities_by_id.setdefault(entity["id"], entity)
         warnings.extend(str(w) for w in (result.get("warnings") or ()))
+    counts = {key: 0 for key in _BUCKET_KEYS}
+    for entity in entities_by_id.values():
+        bucket = entity.get("bucket")
+        if bucket in counts:
+            counts[bucket] += 1
     return {
         "seeded_pages": seeded_pages,
-        "counts": {**counts, "total_entities": sum(counts.values())},
+        "counts": {**counts, "total_entities": len(entities_by_id)},
         "entities": list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES],
         "warnings": list(dict.fromkeys(warnings)),
         "spine_path": SPINE_PATH,

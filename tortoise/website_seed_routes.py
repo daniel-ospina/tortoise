@@ -39,7 +39,6 @@ logger = logging.getLogger(__name__)
 
 _OP = "onboarding.seed_website"
 _JOB_EVICT_S = 3600
-_JOB_ACTIVE_TTL_S = 600
 _MAX_ACTIVE_SEED_JOBS = 8
 
 _SAFE_ERROR_MESSAGES = {
@@ -55,7 +54,8 @@ _SAFE_ERROR_MESSAGES = {
 
 router = APIRouter(prefix="/v1", tags=["onboarding"])
 
-# job_id -> {job_id, org_id, status, created_at, result, error, code, status_code}
+# job_id -> {job_id, org_id, graph_id, graph_namespace, request_key, status,
+#            created_at, result, error, code, status_code}
 _WEBSITE_SEED_JOBS: dict[str, dict[str, Any]] = {}
 _WEBSITE_SEED_TASKS: set[asyncio.Task] = set()
 
@@ -77,10 +77,13 @@ def _safe_error(exc: OnboardingSeedError) -> dict[str, Any]:
 
 
 def _error_for_exception(exc: Exception) -> dict[str, Any]:
+    from tortoise.quota import QuotaExceededError
+
     status = getattr(exc, "status_code", None)
     status = int(status) if isinstance(status, int) and 400 <= status < 600 else 500
-    if status == 402:
+    if isinstance(exc, QuotaExceededError) or status == 402:
         code = "quota_exceeded"
+        status = 402
     elif status == 403:
         code = "forbidden"
     elif status == 404:
@@ -107,24 +110,25 @@ def _finish_job(job_id: str, **fields: Any) -> None:
 
 def _prune_jobs(now: float) -> None:
     for jid, job in list(_WEBSITE_SEED_JOBS.items()):
-        status = job.get("status")
-        age = now - float(job.get("created_at") or now)
-        expired = (
-            (status in ("completed", "failed") and age >= _JOB_EVICT_S)
-            or (status == "started" and age >= _JOB_ACTIVE_TTL_S)
-        )
-        if expired:
+        if (
+            job.get("status") in ("completed", "failed")
+            and now - float(job.get("created_at") or now) >= _JOB_EVICT_S
+        ):
             _WEBSITE_SEED_JOBS.pop(jid, None)
 
 
-def _active_job_for_org(org_id: str, now: float) -> dict[str, Any] | None:
+def _active_job_for(
+    org_id: str, graph_namespace: Any, request_key: tuple[str, tuple[str, ...], int]
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return (active job on this org+graph, whether its request matches)."""
     for job in _WEBSITE_SEED_JOBS.values():
-        if job.get("org_id") != org_id or job.get("status") != "started":
-            continue
-        if now - float(job.get("created_at") or now) >= _JOB_ACTIVE_TTL_S:
-            continue
-        return job
-    return None
+        if (
+            job.get("status") == "started"
+            and job.get("org_id") == org_id
+            and job.get("graph_namespace") == graph_namespace
+        ):
+            return job, job.get("request_key") == request_key
+    return None, False
 
 
 async def _run_seed_job(
@@ -143,18 +147,12 @@ async def _run_seed_job(
     from tortoise.metering import record_capture_usage
 
     org_id = scoped_org["org_id"]
-    token_limits: dict[str, Any] = {}
-    if "max_extraction_tokens" in scoped_org:
-        token_limits["max_extraction_tokens"] = scoped_org["max_extraction_tokens"]
     total_stats: dict[str, Any] = {}
 
     def _crawl():
         return crawl_website_pages(
             url=url, extra_urls=extra_urls, max_pages=max_pages
         )
-
-    def _remaining_tokens() -> int:
-        return remaining_document_tokens(org_id, token_limits)
 
     def _on_usage(model, prompt_tokens, completion_tokens):
         record_capture_usage(
@@ -169,31 +167,37 @@ async def _run_seed_job(
         pages, crawl_warnings = await ha._run_off_loop(
             ha._WEBSITE_SEED_EXECUTOR, _crawl
         )
-        await ha._run_off_loop(
-            ha._WEBSITE_SEED_EXECUTOR, enforce_cohort_cost_cap, scoped_org
-        )
+        limits = await ha._resolve_org_limits_off_loop(org_id)
         sdk = await _data_sdk_for_route(scoped_org, op=_OP)
         page_results: list[dict[str, Any]] = []
         warnings: list[str] = list(crawl_warnings)
+        allowance_stopped = False
+        meter_stopped = False
         dirty_roots: list[str] = []
         try:
-            await ha._check_org_limit_off_loop(
-                scoped_org, "documents", op=f"{_OP}.documents", sdk=sdk
-            )
             for page in pages:
+                await ha._check_org_limit_off_loop(
+                    scoped_org, "documents", op=f"{_OP}.documents", sdk=sdk
+                )
                 await ha._check_org_limit_off_loop(
                     scoped_org, "points", op=f"{_OP}.limit", sdk=sdk
                 )
+                await ha._run_off_loop(
+                    ha._WEBSITE_SEED_EXECUTOR, enforce_cohort_cost_cap, scoped_org
+                )
                 remaining = await ha._run_off_loop(
-                    ha._WEBSITE_SEED_EXECUTOR, _remaining_tokens
+                    ha._WEBSITE_SEED_EXECUTOR,
+                    remaining_document_tokens,
+                    org_id,
+                    limits,
                 )
                 if remaining <= 0:
+                    allowance_stopped = True
                     warnings.append(
                         "Stopped early because the document extraction allowance was exhausted."
                     )
                     break
                 page_stats: dict[str, Any] = {}
-
 
                 def _do_page(page=page, remaining=remaining, page_stats=page_stats):
                     return ingest_crawled_pages(
@@ -227,22 +231,61 @@ async def _run_seed_job(
                         page_stats.get(key) or 0
                     )
                 if page_stats.get("budget_unmeasured"):
-                    total_stats["budget_unmeasured"] = True
+                    meter_stopped = True
                     warnings.append(
                         "Stopped early because extraction usage could not be measured."
                     )
                     break
                 if page_stats.get("budget_exhausted"):
-                    total_stats["budget_exhausted"] = True
+                    allowance_stopped = True
                     warnings.append(
                         "Stopped early because the document extraction allowance was exhausted."
                     )
                     break
             dirty_roots = list(getattr(sdk, "_dirty_roots", ()) or ())
         finally:
+            dirty_roots = list(getattr(sdk, "_dirty_roots", ()) or dirty_roots)
             await asyncio.to_thread(sdk.close)
+            nodes_written = (
+                int(total_stats.get("points_written") or 0)
+                + int(total_stats.get("operators_written") or 0)
+                + int(total_stats.get("entities_written") or 0)
+                + int(total_stats.get("pages_written") or 0)
+            )
+            if nodes_written:
+                try:
+                    await ha._run_off_loop(
+                        ha._WEBSITE_SEED_EXECUTOR,
+                        ha._record_write_op,
+                        scoped_org,
+                        nodes_written=nodes_written,
+                    )
+                except Exception:
+                    logger.warning("seed write-op metering failed", exc_info=True)
+            if dirty_roots:
+                try:
+                    dream_ns = (
+                        scoped_org.get("graph_namespace")
+                        if scoped_org.get("graph_id")
+                        else None
+                    )
+                    ha._enqueue_dream(
+                        scoped_org["org_id"],
+                        dirty_roots,
+                        graph_namespace=dream_ns,
+                        record_tenant=ha._dream_record_tenant(scoped_org, dream_ns),
+                        default_graph_name=ha._default_graph_name(scoped_org),
+                    )
+                except Exception:
+                    logger.warning("seed dream enqueue failed", exc_info=True)
 
         if not page_results:
+            if allowance_stopped or meter_stopped:
+                raise OnboardingSeedError(
+                    _SAFE_ERROR_MESSAGES["quota_exceeded"],
+                    code="quota_exceeded",
+                    status_code=402,
+                )
             raise OnboardingSeedError(
                 warnings[0] if warnings else "Nothing could be read from that website.",
                 code="fetch_failed",
@@ -251,29 +294,6 @@ async def _run_seed_job(
         result = merge_page_results(page_results)
         result["warnings"] = list(dict.fromkeys(warnings))
         counts = result.get("counts") or {}
-        nodes_written = (
-            int(total_stats.get("points_written") or 0)
-            + int(total_stats.get("operators_written") or 0)
-            + int(total_stats.get("entities_written") or 0)
-            + int(total_stats.get("pages_written") or 0)
-        )
-        await ha._run_off_loop(
-            ha._WEBSITE_SEED_EXECUTOR,
-            ha._record_write_op,
-            scoped_org,
-            nodes_written=nodes_written,
-        )
-        if dirty_roots:
-            dream_ns = (
-                scoped_org.get("graph_namespace") if scoped_org.get("graph_id") else None
-            )
-            ha._enqueue_dream(
-                scoped_org["org_id"],
-                dirty_roots,
-                graph_namespace=dream_ns,
-                record_tenant=ha._dream_record_tenant(scoped_org, dream_ns),
-                default_graph_name=ha._default_graph_name(scoped_org),
-            )
         await ha._async_audit(
             request,
             scoped_org["org_id"],
@@ -289,8 +309,14 @@ async def _run_seed_job(
     except OnboardingSeedError as exc:
         _finish_job(job_id, status="failed", **_safe_error(exc))
     except Exception as exc:
-        logger.exception("website seed job failed (job=%s)", job_id)
-        _finish_job(job_id, status="failed", **_error_for_exception(exc))
+        err = _error_for_exception(exc)
+        if err["status_code"] < 500:
+            logger.warning(
+                "website seed job refused (job=%s code=%s)", job_id, err["code"]
+            )
+        else:
+            logger.exception("website seed job failed (job=%s)", job_id)
+        _finish_job(job_id, status="failed", **err)
     finally:
         asyncio.get_running_loop().call_later(
             _JOB_EVICT_S, lambda jid=job_id: _WEBSITE_SEED_JOBS.pop(jid, None)
@@ -323,11 +349,20 @@ async def seed_onboarding_website(
             content={"error": err["error"], "code": err["code"]},
         )
 
+    request_key = (primary, tuple(extras), cap)
     now = time.time()
     _prune_jobs(now)
     org_id = str(scoped_org["org_id"])
-    active = _active_job_for_org(org_id, now)
+    active, same_request = _active_job_for(
+        org_id, scoped_org.get("graph_namespace"), request_key
+    )
     if active is not None:
+        if not same_request:
+            return JSONResponse(
+                status_code=409,
+                content={"error": _SAFE_ERROR_MESSAGES["busy"], "code": "busy"},
+                headers={"Retry-After": "30"},
+            )
         job_id = str(active["job_id"])
         return JSONResponse(
             status_code=202,
@@ -351,6 +386,8 @@ async def seed_onboarding_website(
         "job_id": job_id,
         "org_id": scoped_org["org_id"],
         "graph_id": scoped_org.get("graph_id"),
+        "graph_namespace": scoped_org.get("graph_namespace"),
+        "request_key": request_key,
         "status": "started",
         "created_at": now,
         "result": None,
@@ -370,7 +407,20 @@ async def seed_onboarding_website(
         )
     )
     _WEBSITE_SEED_TASKS.add(task)
-    task.add_done_callback(_WEBSITE_SEED_TASKS.discard)
+
+    def _on_done(done: asyncio.Task, jid: str = job_id) -> None:
+        _WEBSITE_SEED_TASKS.discard(done)
+        job = _WEBSITE_SEED_JOBS.get(jid)
+        if job is not None and job.get("status") == "started":
+            _finish_job(
+                jid,
+                status="failed",
+                code="busy",
+                status_code=503,
+                error=_SAFE_ERROR_MESSAGES["busy"],
+            )
+
+    task.add_done_callback(_on_done)
     return JSONResponse(
         status_code=202,
         content={
@@ -390,9 +440,14 @@ async def website_seed_status(
     job = _WEBSITE_SEED_JOBS.get(job_id)
     if not job or job.get("org_id") != org.get("org_id"):
         raise HTTPException(status_code=404, detail="Job not found")
-    _scoped_org, _capabilities, visibility = await _authorize_workspace_access(
+    scoped_org, _capabilities, visibility = await _authorize_workspace_access(
         org, "read", _OP, graph_id=job.get("graph_id")
     )
+    if (
+        job.get("graph_namespace") is not None
+        and scoped_org.get("graph_namespace") != job.get("graph_namespace")
+    ):
+        raise HTTPException(status_code=404, detail="Job not found")
     if job.get("status") == "failed":
         return JSONResponse(
             status_code=int(job.get("status_code") or 502),
