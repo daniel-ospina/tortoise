@@ -2207,6 +2207,12 @@ def test_get_confidence_inherits_fresh_source_tier_before_gate(sdk):
     assert out["mean"] > 0.5
     assert out["alpha"] == pytest.approx(10.0)
 
+    # An invalidated source tier recomputes on the next read (the gate stamp
+    # cleared by _set_source_tier is honoured, not served stale).
+    sdk.manage_source_trust(url, tier="T4")
+    refreshed = sdk._get_confidence(p["id"], require_calibration=True)
+    assert refreshed["alpha"] == pytest.approx(1.1)
+
 
 def test_get_confidence_unsourced_and_untiered_still_fail_closed(sdk):
     """#16990 keeps the #7739 fail-closed gate: no source and an untiered
@@ -2263,7 +2269,9 @@ def test_rank_options_resolves_fresh_source_priors_without_writing(sdk):
             "MATCH (n) WHERE n:Point OR n:Subject OR n:Object OR n:Event "
             "RETURN coalesce(n.id, n.eventId), n.confidence, n.posterior_alpha, "
             "       n.posterior_beta, n.ep_alpha, n.ep_beta, n.ep_dirty, "
-            "       n.ep_dirty_at, n.ep_version, n.baseline_set "
+            "       n.ep_dirty_at, n.ep_version, n.baseline_set, "
+            "       n.baseline_source, n.baseline_alpha, n.baseline_beta, "
+            "       n.inherited_at, n.credibility, n.baseline_system_default "
             "ORDER BY coalesce(n.id, n.eventId)").result_set
         edges = g.ro_query(
             "MATCH (a)-[r:IMPL|NAND]->(b) "
@@ -2272,7 +2280,8 @@ def test_rank_options_resolves_fresh_source_priors_without_writing(sdk):
             "ORDER BY coalesce(a.id, a.eventId), coalesce(b.id, b.eventId)"
         ).result_set
         meta = g.ro_query("MATCH (m:EpMeta) RETURN m.ep_version").result_set
-        return repr((nodes, edges, meta))
+        return repr((nodes, edges, meta, sorted(sdk._evidence.items()),
+                     sorted(sdk._dirty_roots)))
 
     before = _snapshot()
     ranked = sdk._rank_options(dec)
