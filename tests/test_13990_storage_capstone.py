@@ -312,13 +312,23 @@ def test_throwaway_uri_guard_rejects_remote_and_canonical_16379(monkeypatch):
 
 
 def test_has_throwaway_stores_ignores_ambient_env_and_requires_pinned_images(monkeypatch):
+    # Stub the optional-dependency gate too, or this test passes trivially on
+    # the [test] install (no psycopg2) without ever reaching the docker probes.
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec",
+        lambda name, *a: object() if name == "psycopg2" else real_find_spec(name, *a),
+    )
     monkeypatch.setenv("TORTOISE_DB_URI", "docker://:@127.0.0.1:54321/ambient")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://u:p@127.0.0.1:54322/ambient")
     monkeypatch.delenv("TORTOISE_CAPSTONE_DB_URI", raising=False)
     monkeypatch.delenv("TORTOISE_CAPSTONE_RECORD_DSN", raising=False)
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
 
+    calls: list[list[str]] = []
+
     def _fake_run(cmd, **_kwargs):
+        calls.append(list(cmd[:3]))
         if cmd[:2] == ["docker", "info"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="27.0.0", stderr="")
         if cmd[:3] == ["docker", "image", "inspect"]:
@@ -327,6 +337,7 @@ def test_has_throwaway_stores_ignores_ambient_env_and_requires_pinned_images(mon
 
     monkeypatch.setattr(subprocess, "run", _fake_run)
     assert _has_throwaway_stores() is False
+    assert ["docker", "image", "inspect"] in calls
 
 
 def test_live_capstone_c1_to_c12_throwaway_scripted_run(tmp_path):
