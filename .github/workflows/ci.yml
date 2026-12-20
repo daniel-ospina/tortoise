@@ -1442,7 +1442,7 @@ jobs:
             --markdownlint-output "$RUNNER_TEMP/mdlint-pr.txt" \
             --markdownlint-expected-files "$EXPECTED_MD_FILES" \
             --lychee-output "$RUNNER_TEMP/lychee-pr.json" \
-            --baseline config/docs-lint-baseline.json
+            --baseline config/docs-lint-baseline.json && python3 tools/check_doc_affiliation.py --files-from "$RUNNER_TEMP/pr-md.txt"
       # ----- main-health path (#5215 Task 8 / D13) --------------------------
       # The PR path above cannot run on a schedule (there is no
       # `github.event.pull_request.base.sha`), so under `main_health` the
@@ -1554,7 +1554,7 @@ jobs:
             --markdownlint-output "$RUNNER_TEMP/mdlint-mh.txt" \
             --markdownlint-expected-files "$EXPECTED_MD_FILES" \
             --lychee-output "$RUNNER_TEMP/lychee-mh.json" \
-            --baseline config/docs-lint-baseline.json
+            --baseline config/docs-lint-baseline.json && python3 tools/check_doc_affiliation.py --files-from "$RUNNER_TEMP/changed-md.txt"
 
   dashboard-js-tests:
     needs: changes
